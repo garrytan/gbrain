@@ -68,6 +68,7 @@ export type ConnectionErrorCode =
   | 'NO_REFRESH_TOKEN'
   | 'VAULT_LOCK_BUSY'
   | 'VAULT_TRACKED_BY_GIT'
+  | 'VAULT_KEY_UNAVAILABLE'
   | 'REFRESH_LEASE_BUSY'
   | 'RATE_LIMITED'
   | 'UPSTREAM_RATE_LIMITED'
@@ -412,6 +413,16 @@ const PROBLEM_CATALOG: Readonly<Record<ConnectionErrorCode, ProblemTemplate>> = 
     defaultNextAction: 'Retry after Retry-After seconds.',
     anchor: 'concurrency-cas',
   },
+  VAULT_KEY_UNAVAILABLE: {
+    status: 503,
+    title: 'The saved keys can\'t be opened',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: null,
+    defaultNextAction: 'On the computer that runs GBrain, run gbrain custody doctor. It names the key that is missing.',
+    anchor: 'vault_key_unavailable',
+  },
   VAULT_TRACKED_BY_GIT: {
     status: 409,
     title: 'Git would commit the credential file',
@@ -546,6 +557,7 @@ function mapCredentialErrorCode(err: CredentialError): ConnectionErrorCode {
   switch (err.code) {
     case 'vault_lock_busy': return 'VAULT_LOCK_BUSY';
     case 'vault_tracked_by_git': return 'VAULT_TRACKED_BY_GIT';
+    case 'vault_key_unavailable': return 'VAULT_KEY_UNAVAILABLE';
     case 'refresh_lease_busy': return 'REFRESH_LEASE_BUSY';
     case 'vault_generation_changed': return 'GENERATION_CONFLICT';
     case 'write_scope_refused': return 'WRITE_SCOPE_REFUSED';

@@ -2,11 +2,12 @@
  * The two private keys. Each is one line in one private file, and never gets another name than its own: the machine key
  * outside every gbrain folder, the recovery key wherever the owner says. Nothing here prints or logs a key.
  */
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { flushDirectory } from '../fs-durable.ts';
 import { reachedStep } from './change.ts';
+import { MAX_KEY_FILE_BYTES, readPrivateKeyFile } from './key-file.ts';
 import { isIdentity, machineKeyIdOf, newIdentity, recipientOf, recoveryIdOf } from './envelope.ts';
 import { custodyError, invalid } from './errors.ts';
 import { holdFile, holdFolder, newFile } from './made.ts';
@@ -15,38 +16,13 @@ import { writeUnnamed } from './unnamed.ts';
 
 export interface OpenKey { identity: string; recipient: string; id: string }
 
-const MAX_KEY_FILE_BYTES = 4096;
-const octal = (mode: number): string => (mode & 0o777).toString(8).padStart(4, '0');
 
 export function machineKeyFolder(): string {
   const config = process.env.XDG_CONFIG_HOME;
   return join(config && isAbsolute(config) ? config : join(homedir(), '.config'), 'gbrain-machine-key');
 }
 
-export type KeyFileProblem =
-  | { problem: 'missing' } | { problem: 'not_regular' } | { problem: 'other_owner' } | { problem: 'unsafe_permissions'; mode: string };
-
-/** Reads a key file only when it is a regular private file of this user. The checks and the read share one descriptor. */
-export function readPrivateKeyFile(path: string): Buffer | KeyFileProblem {
-  let fd: number;
-  try {
-    if (lstatSync(path).isSymbolicLink()) return { problem: 'not_regular' };
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return { problem: 'missing' };
-    if (code === 'ELOOP') return { problem: 'not_regular' };
-    if (code === 'EACCES') return { problem: 'other_owner' };
-    throw error;
-  }
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_KEY_FILE_BYTES) return { problem: 'not_regular' };
-    if (process.getuid && stat.uid !== process.getuid()) return { problem: 'other_owner' };
-    if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) return { problem: 'unsafe_permissions', mode: octal(stat.mode) };
-    return readFileSync(fd);
-  } finally { closeSync(fd); }
-}
+export { readPrivateKeyFile, type KeyFileProblem } from './key-file.ts';
 
 /** Trims only the whitespace around the key and ignores letter case, because it may be typed from paper. One wrong character fails its own checksum. */
 async function parseKey(bytes: Buffer): Promise<{ identity: string; recipient: string } | null> {
