@@ -664,6 +664,71 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     expect(parsedMsgs).toEqual([{ role: 'user', text: 'Real message' }]);
   });
 
+  test('Outside Voice T7 & Red Team: custom/nested fenced and bare populated wrappers beat later excluded examples', () => {
+    const realEvent = {
+      title: 'Signed enterprise pilot',
+      summary: 'Acme Example signed its enterprise pilot agreement.',
+      event_date: '2026-04-12',
+      event_date_precision: 'day',
+      category: 'work',
+      significance: 4,
+      sentiment: 'positive',
+      confidence: 0.9,
+      people: [],
+    };
+    const excludedEvent = {
+      title: 'Hypothetical future merger',
+      summary: 'Excluded hypothetical example that must not be published.',
+      event_date: '2026-05-01',
+      event_date_precision: 'day',
+      category: 'work',
+      significance: 3,
+      sentiment: 'neutral',
+      confidence: 0.5,
+      people: [],
+    };
+    const excludedAtom = {
+      title: 'Excluded draft atom',
+      atom_type: 'insight' as const,
+      body: 'Must not replace the real atom.',
+      source_quote: 'Draft only.',
+      concepts: [],
+    };
+
+    // Outside Voice T7: custom wrapper keys & nested wrappers in first fence
+    const customAtoms = `${fence(JSON.stringify({ extracted_atoms: [ATOM_ORDINARY_CODE] }))}\n\nExcluded hypothetical example:\n${fence(JSON.stringify([excludedAtom]))}`;
+    const parsedCustomAtoms = parseAtomsOutcome(customAtoms);
+    expect(parsedCustomAtoms.ok).toBe(true);
+    expect(parsedCustomAtoms.atoms).toHaveLength(1);
+    expect(parsedCustomAtoms.atoms[0]?.title).toBe(ATOM_ORDINARY_CODE.title);
+
+    const customEvents = `${fence(JSON.stringify({ proposals: [realEvent] }))}\n\nExcluded:\n${fence(JSON.stringify([excludedEvent]))}`;
+    expect(parseJudgeJson(customEvents)?.map((e) => e.title)).toEqual(['Signed enterprise pilot']);
+
+    const nestedEvents = `${fence(JSON.stringify({ result: { events: [realEvent] } }))}\n\nExcluded:\n${fence(JSON.stringify([excludedEvent]))}`;
+    expect(parseJudgeJson(nestedEvents)?.map((e) => e.title)).toEqual(['Signed enterprise pilot']);
+
+    const customMsgs = `${fence(JSON.stringify({ data: [{ role: 'user', text: 'Real message' }] }))}\n\nExcluded:\n${fence(JSON.stringify([{ role: 'user', text: 'Excluded message' }]))}`;
+    expect(parseLlmJson<Array<{ role: string; text: string }>>(customMsgs, { array: true })).toEqual([
+      { role: 'user', text: 'Real message' },
+    ]);
+
+    // Red Team: bare populated wrapper before later fenced excluded example
+    const bareEvents = `${JSON.stringify({ events: [realEvent] })}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([excludedEvent]))}`;
+    expect(parseJudgeJson(bareEvents)?.map((e) => e.title)).toEqual(['Signed enterprise pilot']);
+
+    const bareAtoms = `${JSON.stringify({ atoms: [ATOM_ORDINARY_CODE] })}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([excludedAtom]))}`;
+    const parsedBareAtoms = parseAtomsOutcome(bareAtoms);
+    expect(parsedBareAtoms.ok).toBe(true);
+    expect(parsedBareAtoms.atoms).toHaveLength(1);
+    expect(parsedBareAtoms.atoms[0]?.title).toBe(ATOM_ORDINARY_CODE.title);
+
+    const bareMsgs = `${JSON.stringify({ messages: [{ role: 'user', text: 'Real message' }] })}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([{ role: 'user', text: 'Excluded message' }]))}`;
+    expect(parseLlmJson<Array<{ role: string; text: string }>>(bareMsgs, { array: true })).toEqual([
+      { role: 'user', text: 'Real message' },
+    ]);
+  });
+
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {
     const msgs = [{ speaker: 'Alice Example', timestamp: '2024-03-15T18:37:00Z', text: `${TICKS}ts\nconst seen = [];\n${TICKS}` }];
     const withCitation = `Parsed [Source: chat]:\n${JSON.stringify(msgs)}`;
