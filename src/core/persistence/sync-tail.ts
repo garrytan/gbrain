@@ -13,15 +13,12 @@ import { refreshProjectionStatistics } from '../search/projection-statistics.ts'
 import { extractManagedStaleLinks, type ManagedLinkExtraction } from './links-maintenance.ts';
 import { faultPoint } from './fault-points.ts';
 import { currentDrainLease } from './sync-lease.ts';
-import { readSyncTail, SYNC_TAIL_OP, type TailObligation } from './sync-tail-record.ts';
+import { readSyncTail, recordPassTail, SYNC_TAIL_OP, SYNC_TAIL_REST, type TailObligation } from './sync-tail-record.ts';
 import type { SyncResult } from '../../commands/sync.ts';
 
 /** The tail's link-extraction budget (it was the governed pass's `FINISH_BUDGET_MS`); a caller deadline shortens it. */
 export const SYNC_TAIL_BUDGET_MS = 5 * 60_000;
-/**
- * The budget inside a sync handed to the process that holds the brain: shorter, because the CLI hears nothing until the call
- * returns and gives up on one that is quiet for 5 minutes. What is left stays owed.
- */
+/** The budget inside a sync handed to the process that holds the brain, whose whole last call is bounded (`performOwnerSlice`). */
 export const OWNER_TAIL_BUDGET_MS = 2 * 60_000;
 /** Link extraction per tail, as before the move. */
 const SYNC_TAIL_MAX_PAGES = 1000;
@@ -38,6 +35,8 @@ export interface SyncTailReport {
   links?: ManagedLinkExtraction;
   /** Pages this run imported that the tail's link extraction left underived (present when links ran); they stay stale. */
   underived?: number;
+  /** The run went on with an unfinished one or with what an earlier tail left, so `underived` counts every page of the source still without links. */
+  whole_source?: true;
   /** With `deferBacklog`: the page cap and time the tail left for the stale backlog, for `drainSyncTailBacklog` to spend later. */
   backlog?: TailBacklogShare;
   notice?: Notice;
@@ -48,7 +47,8 @@ export interface SyncTailReport {
  * `failed` status and its notice. The obligation is cleared (compare-and-swap) only when every step ran; a checkpoint
  * that committed meanwhile keeps its own.
  */
-export interface TailBacklogShare { maxPages: number; deadlineAtMs: number }
+/** `owed`: the share spends an owed rest, so what it leaves is owed again. */
+export interface TailBacklogShare { maxPages: number; deadlineAtMs: number; owed?: true }
 
 /**
  * The pages the owed runs imported: a cursor run's from its manifest, a pass's from its committed import receipts.
@@ -75,15 +75,16 @@ export async function runSyncTail(engine: BrainEngine, sourceId: string, opts: {
   if (!owed) return null;
   const deadlineAt = Date.now() + Math.max(0, Math.min(opts.budgetMs ?? SYNC_TAIL_BUDGET_MS, opts.deadlineAtMs === undefined ? Infinity : opts.deadlineAtMs - Date.now()));
   const changed = owed.reduce((sum, item) => sum + (Number(item.changed) || 0), 0);
-  const extract = owed.some(item => item.extract);
+  // The newest run's opt-out holds for the pages it finds owed too: they stay owed.
+  const owedLinks = owed.filter(item => item.extract), last = owed[owed.length - 1]!, extract = last.extract;
   let statistics: SyncTailReport['statistics'] = 'not_needed', links: ManagedLinkExtraction | undefined, failure: string | null = null, imported = 0;
   try {
     await faultPoint('sync:tail_started', { sourceId });
     if (changed > 0) statistics = await refreshProjectionStatistics(engine, changed) ? 'refreshed' : 'failed';
     if (extract && deadlineAt > Date.now()) {
       // A cursor run's imports are its manifest's; a pass writes none, so its imports are its committed requests since its pin.
-      const passes = owed.filter(item => item.since);
-      const params = [owed.map(item => item.run_id), JSON.stringify(passes.map(item => ({ run_id: item.run_id, since: item.since, at: item.at }))), sourceId];
+      const passes = owedLinks.filter(item => item.since);
+      const params = [owedLinks.map(item => item.run_id), JSON.stringify(passes.map(item => ({ run_id: item.run_id, since: item.since, at: item.at }))), sourceId];
       const slugs = (await engine.executeRaw<{ slug: string }>(SYNC_TAIL_IMPORTED_SLUGS_SQL, params, { timeoutMs: Math.max(1, deadlineAt - Date.now()) })).map(row => row.slug);
       imported = slugs.length <= SYNC_TAIL_MAX_PAGES ? slugs.length
         : (await engine.executeRaw<{ n: number }>(IMPORTED_COUNT_SQL, params, { timeoutMs: Math.max(1, deadlineAt - Date.now()) }))[0]!.n;
@@ -94,41 +95,46 @@ export async function runSyncTail(engine: BrainEngine, sourceId: string, opts: {
     failure = error instanceof Error ? error.message : String(error);
   }
   const ran = failure === null && (!extract || links !== undefined);
-  // Imported pages are derived first, so the run left some underived only when it visited fewer pages than it imported;
-  // `remaining` is the source's whole stale backlog, older pages included, and is this run's to report only when passes
-  // before the owed one imported part of the run.
-  const visited = links ? links.pages + links.skipped : 0, reached = visited + (links?.failed ?? 0);
-  const resumed = owed.some(item => item.resumed);
-  const underived = links ? Math.max(0, imported - visited, resumed && !opts.deferBacklog ? links.remaining - links.skipped : 0) : 0;
-  const truncated = underived > 0 && (Date.now() >= deadlineAt || reached >= SYNC_TAIL_MAX_PAGES);
-  // What a truncated tail left stays owed as the source's stale pages, so the next tail goes on after the derived ones. A
-  // tail that could derive none of the pages it reached leaves nothing owed: the next would stop at the same ones. With
-  // `deferBacklog` the caller spends the unspent page cap on them, so only what is past that stays owed.
-  const keep = opts.deferBacklog ? !!links && (truncated || resumed) && links.remaining > SYNC_TAIL_MAX_PAGES - reached
-    : truncated && !(links!.pages === 0 && reached > 0);
-  const last = owed[owed.length - 1]!;
-  if (ran) await engine.executeRaw(keep
+  // Imported pages are derived first, so the run left some underived only when it reached fewer pages than it imported;
+  // `remaining` is the source's whole stale backlog, older pages included, and is reported (as such) only for a run that
+  // went on with an unfinished one or with a rest: its pages are among them.
+  const reached = links?.reached ?? 0, stale = links ? Math.max(0, links.remaining - links.skipped) : 0;
+  const capped = reached >= SYNC_TAIL_MAX_PAGES, cut = links !== undefined && (capped || Date.now() >= deadlineAt);
+  const own = links ? Math.max(0, imported - reached + (links.failed ?? 0)) : 0;
+  const rest = owedLinks.some(item => item.resumed), whole = last.resumed === true && !opts.deferBacklog && stale > own;
+  const underived = whole ? stale : own;
+  const truncated = cut && underived > 0;
+  // What a cut tail left is owed again as the source's stale pages, so the next tail goes on after the derived ones; not
+  // after a full tail that derived none of its pages: the next would reach the same ones.
+  const left: TailObligation[] = !extract ? owedLinks : cut && (own > 0 || rest && stale > 0) && !(capped && links!.pages === 0)
+    ? [{ run_id: SYNC_TAIL_REST, changed: 0, extract: true, at: last.at, resumed: true }] : [];
+  if (ran) await engine.executeRaw(left.length
     ? 'UPDATE op_checkpoints SET completed_keys=$4::text::jsonb,updated_at=now() WHERE op=$1 AND fingerprint=$2 AND completed_keys=$3::text::jsonb'
     : 'DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND completed_keys=$3::text::jsonb',
-  [SYNC_TAIL_OP, sourceId, JSON.stringify(owed), ...(keep ? [JSON.stringify([{ run_id: `${last.run_id}:rest`, changed: 0, extract: true, at: last.at, resumed: true } satisfies TailObligation])] : [])]).catch(() => undefined);
+  [SYNC_TAIL_OP, sourceId, JSON.stringify(owed), ...(left.length ? [JSON.stringify(left)] : [])]).catch(() => undefined);
   const status: SyncTailReport['status'] = failure !== null ? 'failed' : !ran ? 'deferred' : truncated ? 'truncated' : statistics === 'failed' ? 'degraded' : 'done';
-  const backlog = opts.deferBacklog && links ? { maxPages: SYNC_TAIL_MAX_PAGES - reached, deadlineAtMs: deadlineAt } : null;
-  return { status, runs: owed.length, statistics, ...(links ? { links, underived } : {}), ...(backlog && backlog.maxPages > 0 && backlog.deadlineAtMs > Date.now() ? { backlog } : {}),
-    ...(status === 'done' ? {} : { notice: tailNotice(sourceId, status, { statistics, underived, failure, owed: keep }) }) };
+  const backlog = opts.deferBacklog && links ? { maxPages: SYNC_TAIL_MAX_PAGES - reached, deadlineAtMs: deadlineAt, ...(rest && !left.length ? { owed: true as const } : {}) } : null;
+  return { status, runs: owed.length, statistics, ...(links ? { links, underived, ...(whole ? { whole_source: true as const } : {}) } : {}), ...(backlog && backlog.maxPages > 0 && backlog.deadlineAtMs > Date.now() ? { backlog } : {}),
+    ...(status === 'done' ? {} : { notice: tailNotice(sourceId, status, { statistics, underived, failure, whole, owed: left.length > 0 }) }) };
 }
 
 /** The stale-link backlog share a deferred tail left (`runSyncTail` with `deferBacklog`): the tail's unspent page cap, until its deadline. */
-export function drainSyncTailBacklog(engine: BrainEngine, sourceId: string, share: TailBacklogShare, signal?: AbortSignal): Promise<ManagedLinkExtraction> {
-  return extractManagedStaleLinks(engine, { sourceId, maxPages: share.maxPages, timeBudgetMs: Math.max(1, share.deadlineAtMs - Date.now()), signal, mentions: false });
+export async function drainSyncTailBacklog(engine: BrainEngine, sourceId: string, share: TailBacklogShare, signal?: AbortSignal): Promise<ManagedLinkExtraction> {
+  const links = await extractManagedStaleLinks(engine, { sourceId, maxPages: share.maxPages, timeBudgetMs: Math.max(1, share.deadlineAtMs - Date.now()), signal, mentions: false });
+  const capped = (links.reached ?? 0) >= share.maxPages;
+  if (share.owed && links.remaining > links.skipped && (capped ? links.pages > 0 : Date.now() >= share.deadlineAtMs)) {
+    await recordPassTail(engine, sourceId, SYNC_TAIL_REST, { changed: 0, extract: true, resumed: true });
+  }
+  return links;
 }
 
-function tailNotice(sourceId: string, status: Exclude<SyncTailReport['status'], 'done'>, d: { statistics: SyncTailReport['statistics']; underived?: number; failure: string | null; owed?: boolean }): Notice {
+function tailNotice(sourceId: string, status: Exclude<SyncTailReport['status'], 'done'>, d: { statistics: SyncTailReport['statistics']; underived?: number; failure: string | null; whole?: boolean; owed?: boolean }): Notice {
   const extract = { argv: ['gbrain', 'extract', '--stale', '--source-id', sourceId], consent: [], actor: 'agent' as const, requires_exclusive: false,
     why: 'Derives links for the pages this sync imported that are still stale; it changes no page content.',
     verify: { argv: ['gbrain', 'sync', 'status', '--source', sourceId, '--json'] } };
   if (status === 'truncated') {
     return { code: 'sync_tail_degraded', kind: 'degraded', fix: extract,
-      why: `The sync of source ${sourceId} is synced, but link extraction stopped at its budget with ${d.underived} imported page(s) not yet derived; their links and backlinks are missing until ${d.owed ? 'the next sync of this source, which goes on with them, or the fix derives them' : 'they are extracted'}.` };
+      why: `The sync of source ${sourceId} is synced, but link extraction stopped at its budget with ${d.underived} ${d.whole ? 'page(s) of the source' : 'imported page(s)'} not yet derived; their links and backlinks are missing until ${d.owed ? 'the next sync of this source, which goes on with them, or the fix derives them' : 'they are extracted'}.` };
   }
   if (status === 'degraded') {
     return { code: 'sync_tail_degraded', kind: 'degraded',

@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { performSync, type SyncResult } from '../src/commands/sync.ts';
+import { performOwnerSlice } from '../src/commands/sync/perform.ts';
 import { decisionId, decisionPath, serializeDecision } from '../src/core/entities/identity-decisions.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
@@ -20,8 +21,8 @@ import { submitRememberMutation } from '../src/core/persistence/memory-mutations
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { runAuthenticatedSyncSlice } from '../src/core/persistence/sync-administration.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
-import { readSyncTail } from '../src/core/persistence/sync-tail-record.ts';
-import { runSyncTail } from '../src/core/persistence/sync-tail.ts';
+import { readSyncTail, recordPassTail } from '../src/core/persistence/sync-tail-record.ts';
+import { drainSyncTailBacklog, runSyncTail } from '../src/core/persistence/sync-tail.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 
@@ -84,8 +85,8 @@ describe('links of a sync handed to the server (#13855)', () => {
       return Reflect.get(target, prop, receiver);
     } }) as unknown as BrainEngine;
     const cut = await runSyncTail(slow, 'default', { budgetMs: 1_000 });
-    expect(cut).toMatchObject({ status: 'truncated', underived: 29, links: { pages: 1 } });
-    expect(cut?.notice?.why).toContain('29 imported page(s) not yet derived');
+    expect(cut).toMatchObject({ status: 'truncated', underived: 29, whole_source: true, links: { pages: 1 } });
+    expect(cut?.notice?.why).toContain('29 page(s) of the source not yet derived');
     expect(cut?.notice?.why).toContain('the next sync of this source, which goes on with them');
     const { result } = await handed(engine, root);
     // The next step takes the 29 left, not the one that is done.
@@ -94,11 +95,67 @@ describe('links of a sync handed to the server (#13855)', () => {
     expect(await readSyncTail(engine, 'default')).toBeNull();
     expect((await handed(engine, root)).result.status).toBe('up_to_date');
   }, { setup }), 180_000);
+
+  test('a run that ends with nothing left to stamp still makes the links of its earlier slices', () => managedBrain(async ({ engine, root }) => {
+    commit(root, { 'seed.md': '---\ntitle: Seed\n---\n\nA first note.\n' });
+    await handed(engine, root);
+    await engine.setConfig('sync.include_working_tree', 'true');
+    // Notes in the working tree leave HEAD where it was, so the last slice finds the source at its commit already.
+    for (const [path, text] of Object.entries(ring(5))) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
+    // Without --no-embed: an opt-out keeps the run open, and its last slice then stamps the source anew.
+    const bounds = { maxPages: 5, maxMs: 60_000 }, options = { sourceId: 'default', noPull: true };
+    expect(await performOwnerSlice(engine, options, bounds)).toMatchObject({ status: 'partial', added: 5 });
+    expect(await performOwnerSlice(engine, options, bounds)).toMatchObject({ status: 'up_to_date', links: { pages: 5 } });
+    expect(await linked(engine)).toBe(5);
+    expect(await readSyncTail(engine, 'default')).toBeNull();
+  }, { setup }), 180_000);
+
+  test('a refresh does not keep a reminder for pages whose links can never be made', () => managedBrain(async ({ engine }) => {
+    await recordPassTail(engine, 'default', randomUUID(), { changed: 0, extract: true, resumed: true });
+    const stuck = new Proxy(engine, { get: (target, prop, receiver) => prop === 'countStalePagesForExtraction' ? async () => 1_001
+      : prop === 'listStalePagesForExtraction' ? async () => [] : Reflect.get(target, prop, receiver) }) as unknown as BrainEngine;
+    const tail = await runSyncTail(stuck, 'default', { deferBacklog: true });
+    await drainSyncTailBacklog(stuck, 'default', tail!.backlog!);
+    expect(await readSyncTail(engine, 'default')).toBeNull();
+  }, { setup }), 180_000);
+});
+
+describe('the last slice of a handed sync', () => {
+  const heldFile = { 'investors/fund-a.md': '---\ntitle: "Fund A"\ntype: company\nslug: fund-a\n---\nFund A invests in example companies.\n' };
+  const holds = async (engine: BrainEngine) => (await readGitSourceHolds(engine, { sourceIds: ['default'] }))[0]?.holds.length ?? 0;
+
+  test('ends in time: a step that would start late is left to the next sync', () => managedBrain(async ({ engine, root }) => {
+    commit(root, heldFile);
+    // A sync starts no step in the last 15 seconds before its deadline; the links outlast this one.
+    const endsAt = Date.now() + 20_000;
+    installFaultHook(async point => { if (point === 'sync:tail_started') await Bun.sleep(Math.max(0, endsAt - Date.now()) + 200); });
+    expect(await performOwnerSlice(engine, options, { maxPages: 25, maxMs: 1_000, totalMs: 20_000 })).toMatchObject({ status: 'first_sync' });
+    expect(await readSyncTail(engine, 'default')).not.toBeNull();
+    expect(await holds(engine)).toBe(1);
+    installFaultHook(undefined);
+    await handed(engine, root);
+    expect(await holds(engine)).toBe(0);
+    expect(await readSyncTail(engine, 'default')).toBeNull();
+  }, { setup }), 180_000);
+
+  test('does none of the last steps while sync is paused', () => managedBrain(async ({ engine, ctx, root }) => {
+    await put(ctx, 'people/alice-example', 'Alice Example'); await put(ctx, 'people/alice-e-example', 'Alice E. Example'); await settleManagedGitEffects(engine);
+    await handed(engine, root);
+    await engine.setConfig('sync.admission', 'classify_only');
+    commit(root, decision());
+    expect(await slice(engine, root)).toMatchObject({ status: 'partial', reason: 'admission_paused' });
+    expect((await engine.listIdentityDecisions()).decisions).toEqual([]);
+  }, { setup }), 180_000);
 });
 
 const slug = 'people/owner-example';
 const put = (ctx: OperationContext, page: string, title: string) => submitPageMutation(ctx, { operation: 'put_page', params: { slug: page, request_id: randomUUID(),
   content: `---\ntype: person\ntitle: ${title}\n---\n\nBody.\n` } });
+const decision = () => {
+  const members = ['people/alice-e-example', 'people/alice-example'].map(page => ({ source_id: 'default', slug: page }));
+  return { [decisionPath(decisionId(members))]: serializeDecision({ verdict: 'different', members, group_id: null, entity_id: null, canonical: null,
+    decided_by: 'owner', decided_at: '2026-12-01T00:00:00.000Z' } as never) };
+};
 const refusal = (ctx: OperationContext, fact: string) => submitRememberMutation(ctx, { fact, entity: slug, provenance: 'test', visibility: 'world' })
   .then(() => null, (error: { reason?: string }) => error.reason ?? 'refused');
 const facts = async (engine: BrainEngine) => (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE entity_slug=$1 AND expired_at IS NULL ORDER BY id', [slug])).map(row => row.fact);
@@ -134,9 +191,7 @@ for (const [lane, sync] of [['by itself', direct], ['handed to the server', hand
 
   test('a decision about two people committed on another machine is applied', () => managedBrain(async ({ engine, ctx, root }) => {
     await put(ctx, 'people/alice-example', 'Alice Example'); await put(ctx, 'people/alice-e-example', 'Alice E. Example'); await settleManagedGitEffects(engine);
-    const members = ['people/alice-e-example', 'people/alice-example'].map(page => ({ source_id: 'default', slug: page }));
-    commit(root, { [decisionPath(decisionId(members))]: serializeDecision({ verdict: 'different', members, group_id: null, entity_id: null, canonical: null,
-      decided_by: 'owner', decided_at: '2026-12-01T00:00:00.000Z' } as never) });
+    commit(root, decision());
     await sync(engine, root);
     expect((await engine.listIdentityDecisions()).decisions.map(decision => decision.verdict)).toEqual(['different']);
   }, { setup }), 180_000);

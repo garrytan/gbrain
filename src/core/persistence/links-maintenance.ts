@@ -22,6 +22,8 @@ export interface ManagedLinkExtraction { pages: number; created: number; removed
   attendance_skipped?: number;
   /** The mention pass (absent when the caller ran links only, as sync does). */
   mentions?: MentionPassResult; mention_due?: number; mention_last_pass_at?: string | null;
+  /** Pages the run took up, those that need no links (gone or quarantined since) included. */
+  reached?: number;
   limit?: number; selected_stale_pages?: number; selected_mention_due_pages?: number;
   /** #6803 (D3): the terminal counts (`gbrain extract --stale` only; sync's tail does not read them). */
   counts?: StaleExtractionCounts;
@@ -239,6 +241,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
   }
   if (tripped.size) result.systemic = [...tripped].map(([sourceId, error]) => ({ source_id: sourceId, code: error.code, reason: error.reason ?? null,
     message: error.message, fix: linkExtractionRetryFix(sourceId, false) }));
+  result.reached = started;
   result.remaining = await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs, held: 'exclude' });
   if (withMentions && !opts.signal?.aborted) {
     const mentionBudget = opts.maxPages !== undefined && !opts.slugs?.length ? Math.max(0, opts.maxPages - started) : undefined;

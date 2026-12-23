@@ -21,7 +21,7 @@ export async function runAuthenticatedSyncSlice(engine: BrainEngine, params: Rec
     `Source ${sourceId} is archived or missing, so nothing was synced. Choose an active source with --source, or ask the user to restore ${sourceId}.`,
     {fix:{argv:['gbrain','sources','list','--json'],consent:[],actor:'agent',why:'Lists sources with their archived state, read-only.',requires_exclusive:false}});
   await submissionAuthority({engine,remote:false,sourceId} as OperationContext,'submit_job',sourceId,source.incarnation,'__managed_sync_checkpoint__');
-  const controller=new AbortController();
+  const controller=new AbortController(),startedAt=Date.now();
   const timer=wire.timeoutSeconds>0?setTimeout(()=>controller.abort(),wire.timeoutSeconds*1000):undefined;
   timer?.unref?.();
   let work:Promise<Record<string,unknown>>|undefined;
@@ -40,7 +40,7 @@ export async function runAuthenticatedSyncSlice(engine: BrainEngine, params: Rec
         return {...result,source_id:sourceId};
       }
       const {performOwnerSlice}=await import('../../commands/sync/perform.ts');
-      return {...await performOwnerSlice(engine,{...wire.options,sourceId,signal:controller.signal},{maxPages:25,maxMs:1000}),source_id:sourceId};
+      return {...await performOwnerSlice(engine,{...wire.options,sourceId,signal:controller.signal},{maxPages:25,maxMs:1000,...(wire.timeoutSeconds>0?{timeoutAtMs:startedAt+wire.timeoutSeconds*1000}:{})}),source_id:sourceId};
     })();
     return await work;
   } finally {if(timer)clearTimeout(timer);unregister();}
