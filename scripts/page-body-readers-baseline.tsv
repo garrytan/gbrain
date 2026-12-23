@@ -616,6 +616,7 @@ src/core/persistence/prepared-maintenance.ts	stampMaintenancePage	call:serialize
 src/core/persistence/prepared-maintenance.ts	verifyMaintenanceOutputs	call:serializePageToMarkdown	SEGW	
 src/core/persistence/purged-intent.ts	intentCarriesPurgedContent	call:contentHash	META	
 src/core/persistence/purged-intent.ts	intentCarriesPurgedContent	field	STREAM	
+src/core/persistence/read-quote-guard.ts	storedBodyChunks	field	STREAM	yields an inline body whole and a segmented one from readSegmentedBody in chunks; the tool-call comparison never holds a segmented body (#13054)
 src/core/persistence/reconcile-audit.ts	auditCanonicalSource	sql	META	
 src/core/persistence/reconcile-merge.ts	reconcileCanonical	field	INLINE	
 src/core/persistence/reconcile-prepare.ts	prepareReconcileMutation	call:serializePageToMarkdown	INLINE	
@@ -837,6 +838,7 @@ src/eval/longmemeval/call-plan.ts	planPages	call:prepareMarkdownChunks	INLINE
 src/eval/longmemeval/call-plan.ts	planPages	field	INLINE	
 src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)
 src/core/repair/visibility.ts	readAtomLineageRows	sql	META	pure move from planLineage; length(compiled_truth) only, never returns body text
-src/core/transcripts/saved-turns.ts	readSavedTurns	field	INLINE	segmented pages read block by block (bodyLines); the string branch runs only for inline pages
+src/core/transcripts/saved-page.ts	keepAddedText	field	NONE	the body and timeline parsed from the checkout's day file, not a page row
+src/core/transcripts/saved-page.ts	readSavedParts	field	INLINE	segmented pages read block by block (bodyLines); the string branch runs only for inline pages
 src/mcp/scope-db-targets.ts	computeStep4PageSha256	field	INLINE	short-circuits segmented pages via isSegmentedPage(snap.page) before reading inline body fields for pre-budget expected_sha256
 src/mcp/scope-middleware.ts	derivePostResultSha256	field	NONE	not a stored Page row: reads the wire JSON compiled_truth field returned by get_page to verify post-dispatch expected_sha256

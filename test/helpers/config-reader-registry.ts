@@ -24,6 +24,7 @@ export interface InternalConfigState {
 }
 
 export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
+  { key: 'restore.', prefix: true, reason: 'what each backup restore detached (backup/quarantine.ts, rust-snapshot.ts), one record per restore; backup/restored-sources.ts reads the settings an older restore dropped from a skills source' },
   { key: 'dedupe.exa_spent_usd', reason: 'the running total gbrain dedupe --exa has paid Exa (entities/evidence/exa.ts); the total cap dedupe.exa_total_cap_usd is checked against it' },
   { key: 'dedupe.exa_cache.', prefix: true, reason: 'one cached Exa answer per query hash (entities/evidence/exa.ts), so a query is never paid for twice' },
   { key: 'dedupe.auto.', prefix: true, reason: 'the per-class switch gbrain dedupe auto --off/--on writes (entities/evidence/auto.ts, dedupe.auto.c2 and dedupe.auto.c7); planAutoLinks reads it' },
@@ -36,6 +37,8 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'policy.enforcement', reason: 'the enforcement mode with the owner\'s proof (policy/enforcement.ts); written only by an owner-confirmed gbrain policy enforce under withReservedConfigWrite, refused to config set' },
   { key: 'policy.tool_map', reason: 'the owner-approved tool map the policy hooks gate (policy/tool-map.ts); written only by an owner-confirmed gbrain policy map set under withReservedConfigWrite, refused to config set' },
   { key: 'policy.approval.', prefix: true, reason: 'one held or approved agent action per approval id (policy/approvals.ts); written by the policy guard and gbrain policy approve under withReservedConfigWrite, refused to config set' },
+  { key: 'transcripts.archive.ledger.~redacted.', prefix: true, reason: 'where a secret stood in each redacted message of a chat, as hashes and positions (transcripts/known-secrets.ts); without it a shortened chat can bring the secret back' },
+  { key: 'transcripts.archive.ledger.~own.', prefix: true, reason: 'what gbrain itself wrote on a chat\'s pages, as lengths and hashes (transcripts/saved-page.ts); it tells the chat\'s words from text someone added' },
   { key: 'transcripts.archive.pinned_timezone.', prefix: true, reason: 'the timezone the conversation archive pinned for a source on its first run (transcripts/archive.ts); a hand edit would re-slice every archived day' },
   { key: 'transcripts.archive.audience.', prefix: true, reason: 'the audience (personal or shared) the conversation archive last ran under per source (transcripts/archive.ts); it decides when earlier pages are kept to the owner' },
   { key: 'transcripts.archive.rescope_capped.', prefix: true, reason: 'the number of archive folders when the owner-only re-scope passed the per-source rule limit and kept the whole conversations/ folder to the owner instead (transcripts/archive.ts); status and doctor report it' },
@@ -57,6 +60,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'access.serves_derived', reason: 'whether two or more members are enabled, kept by the v309 trigger on access_members (search/private-visibility.ts servesPolicyFrom); a hand edit would lie about whom the brain serves' },
   { key: 'access.serves_since', reason: 'when the brain first served several people, set once by the v309 trigger and never cleared; it starts the unscoped-read grace (access/requester-scope.ts)' },
   { key: 'access.restrictions_present', reason: 'sticky member-access marker a v282 trigger sets once a page names readers or a member exists (search/private-visibility.ts); clearing it would send remote reads down the unrestricted fast path' },
+  { key: 'libraries.attached', reason: 'set by the statement that attaches a reference library (engine-sql/libraries.ts) and never cleared; search reads it to skip the libraries table on a brain that never attached one, so a hand edit would turn default library search off' },
   { key: '_internal.link_extraction_generation', reason: 'link-extraction watermark generation (link-extraction-watermark.ts)' },
   { key: '_internal.brain.audience_origin', reason: 'marks automatic init/setup brain.audience=personal stamps so explicit shared declarations or multi-user conversion take precedence (facts/writeback-audience.ts, #11372)' },
   { key: 'extract.all_db.links_progress', reason: 'cross-rerun links-walk resume state for gbrain extract all --source db (core/extract-db-progress.ts, #10477)' },
@@ -208,5 +212,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/sync-config-keys.ts', expr: 'key', why: P },
   { file: 'src/core/think/pages-budget.ts', expr: 'key', why: P },
   { file: 'src/core/vector-halfvec-lifecycle.ts', expr: 'key', why: P },
+  { file: 'src/core/libraries/host-access.ts', expr: 'key', why: P },
+  { file: 'src/libraries/runtime.ts', expr: 'key', why: P },
   { file: 'src/mcp/publish-gates.ts', expr: 'key', why: P },
 ];

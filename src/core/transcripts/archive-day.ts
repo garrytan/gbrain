@@ -214,6 +214,10 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   return { baseSlug, parts, messages: slice.messages.length };
 }
 
+/** The part pages a day has under the name it had before. */
+export const renamedPages = (before: ArchiveLedgerEntry | undefined, baseSlug: string): string[] =>
+  (before?.slug && before.slug !== baseSlug ? [before.slug, ...Array.from({ length: Math.max(0, (before.parts ?? 1) - 1) }, (_, i) => `${before.slug}-p${i + 2}`)] : []);
+
 export interface SavedDay {
   before: ArchiveLedgerEntry | undefined;
   input: ArchiveDayInput;
@@ -251,7 +255,7 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
   if (before.pending) return { ...write, state: 'waiting' };
   if (before.ids && before.reread === false && !gone.length && !fewer && before.hash) return write;
   if (partial && before.hash) return { ...write, state: 'kept' };
-  const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1)) : null;
+  const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1), messages) : null;
   if (!saved) return { ...write, state: lost && before.hash ? 'kept' : 'write' };
   if (partial) return { ...write, state: 'kept', before: { ...before, hash: 'unknown', messages: saved.turns.length, source: undefined } };
   // After a refused write the ledger can name messages that were never saved.

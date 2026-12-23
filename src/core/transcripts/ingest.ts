@@ -51,10 +51,12 @@ import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { clientRequestUuid } from '../persistence/preconditions.ts';
 import { digest } from '../persistence/digest.ts';
 import { classifyItemFailure, ItemRun } from '../item-failure.ts';
+import { mayHaveLibrary } from '../engine-sql/libraries.ts';
+import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
-import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, transcriptFullId, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
+import { fileHasTimes, TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, transcriptFullId, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
 import {
@@ -72,6 +74,7 @@ import {
   type TranscriptLayout,
 } from './render.ts';
 import { redactAgain } from './known-secrets.ts';
+import { keepAddedText } from './saved-page.ts';
 import { keepSavedTurns, readSavedTurns } from './saved-turns.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -270,7 +273,7 @@ export async function runTranscriptsIngest(
   const redactionPatterns = loadImportRedactionPatterns(opts.userPatternsPath);
   const coordinator = !opts.dryRun && opts.context && await managedPersistenceEnabled(engine) ? opts.context : null;
   const items = new ItemRun('transcripts.ingest_session');
-  // Read with the first session that renders. A dry run reads nothing from the brain: it plans every session as a
+  // Read with the first session that renders. A dry run doesn't look at stored pages: it plans every session as a
   // new one-page session at the default ceiling.
   let pageCeiling: number | undefined;
   let ownerStamp: SpeakerOwnerStamp | null | undefined;
@@ -324,7 +327,7 @@ export async function runTranscriptsIngest(
         // #12714: a page belongs to one file of a session, so from here on a resumed file goes by its own id.
         if (session.meta.segmentId) session.meta = { ...session.meta, sessionId: session.meta.segmentId };
         result.sessionsSeen++;
-        opts.onSession?.(session.meta.sessionId);
+        opts.onSession?.(session.unchecked?.safeId ?? session.meta.sessionId);
         if ((session.meta.raw as { unclear_removals?: number } | undefined)?.unclear_removals) result.unclearRemovals = (result.unclearRemovals ?? 0) + 1;
         const lastTs = lastMessageTs(session.messages);
         if (lastTs && lastTs > result.maxSessionTs) result.maxSessionTs = lastTs;
@@ -346,7 +349,7 @@ export async function runTranscriptsIngest(
         }
 
         const outcome: IngestSessionOutcome = {
-          sessionId: session.meta.sessionId,
+          sessionId: session.unchecked?.safeId ?? session.meta.sessionId,
           harness: opts.provider ?? session.meta.harness,
           baseSlug: '',
           parts: 0,
@@ -366,16 +369,26 @@ export async function runTranscriptsIngest(
           continue;
         }
 
+        // Asked again each time: a library can be attached while a long import runs.
+        if (session.unchecked && (session.unchecked.always || await mayHaveLibrary(engine))) {
+          outcome.error = "not saved: the file doesn't show clearly what a gbrain tool returned, so gbrain can't check the conversation for text from a reference library";
+          outcome.code = TOOL_RESULTS_MISSING;
+          result.sessionsErrored++;
+          result.cleanScan = false;
+          step = await gen.next();
+          continue;
+        }
+
         try {
           const redact = (s: ParsedSession) => redactSession(s, { userPatternsPath: opts.userPatternsPath, patterns: redactionPatterns });
           pageCeiling ??= opts.dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
           const stored = opts.dryRun
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, savedSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
-          const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1)) : null;
           const secrets = opts.dryRun ? null : await redactAgain(engine, { lane: 'import', sourceId: opts.sourceId ?? 'default', harness: opts.provider ?? session.meta.harness, id: transcriptFullId(session.meta.sessionId, opts.provider) },
             session, redact, { write: true });
           let redacted = secrets?.redacted ?? redact(session);
+          const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), redacted.session.messages) : null;
           outcome.redactions = redacted.redactionCount;
           const kept = saved && secrets && keepSavedTurns(saved, session, redacted, redact, { explains: secrets.explains });
           if (kept) {
@@ -399,7 +412,7 @@ export async function runTranscriptsIngest(
             // the first N eligible sessions — an upper bound on what the write
             // path would import.
             newWorkSessions++;
-          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, outcome, result })) {
+          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, savedSlug: stored.savedSlug, outcome, result })) {
             newWorkSessions++;
           }
           if (outcome.pending) {
@@ -454,9 +467,9 @@ export async function runTranscriptsIngest(
  */
 async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, run: {
   coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession;
-  rendered: RenderSessionResult; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
+  rendered: RenderSessionResult; savedSlug: string | null; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
 }): Promise<boolean> {
-  const { coordinator, items, path, session, redacted, rendered, outcome, result } = run;
+  const { coordinator, items, path, session, redacted, rendered, savedSlug, outcome, result } = run;
   const sourceKind = `transcript:${outcome.harness}`;
   // The RESOLVED base slug: identity dedup can resolve part 1 to an
   // EXISTING page under a different slug (same session id, changed
@@ -465,6 +478,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   // every re-run aborts on a nonexistent slug. The caller adopted the
   // stored slug (storedTranscriptLayout read it).
   let resolvedBaseSlug = rendered.baseSlug;
+  await keepAddedText(engine, opts.sourceId ?? 'default', savedSlug ?? rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(session) });
   for (const part of rendered.parts) {
     let r: { slug: string; status: 'imported' | 'skipped' | 'error' };
     try {
@@ -597,7 +611,7 @@ export async function submitTranscriptPart(
 ): Promise<{ slug: string; status: 'imported' | 'skipped' | 'error' }> {
   const snapshot = await engine.readPageSnapshot(part.slug, { sourceId, includeDeleted: true });
   const params = { slug: part.slug, content: part.content, source_id: sourceId, ...provenance,
-    ...(snapshot?.revision ? { expected_revision: snapshot.revision } : {}) };
+    ...(part.revision ?? snapshot?.revision ? { expected_revision: part.revision ?? snapshot!.revision } : {}) };
   if (await unchangedPutPage(ctx, params, snapshot)) return { slug: part.slug, status: 'skipped' };
   const { requestId, prior } = await transcriptPartRequest(ctx, sourceId, part.slug, params);
   const receipt = prior

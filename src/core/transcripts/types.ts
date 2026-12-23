@@ -25,6 +25,8 @@ import type { SpeakerOwnerBasis } from '../identity/speaker-owner.ts';
 import type { VoiceOriginatingEvent } from '../voice-ref/identity.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { slugifySegment } from '../sync.ts';
+import { carryWithheld } from '../libraries/session-mark.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 
 export type TranscriptFormat =
   | 'claude-code'
@@ -68,6 +70,10 @@ function collectConflictRefs(a: TranscriptMessage, b: TranscriptMessage): string
 }
 
 export function mergeMessageVoiceMetadata(cur: TranscriptMessage, incoming: TranscriptMessage): TranscriptMessage {
+  return carryWithheld(incoming, carryWithheld(cur, mergedVoice(cur, incoming)));
+}
+
+function mergedVoice(cur: TranscriptMessage, incoming: TranscriptMessage): TranscriptMessage {
   if (cur.voiceRefConflict || incoming.voiceRefConflict) {
     const refs = collectConflictRefs(cur, incoming);
     const sameRefs = (cur.voiceRefConflictRefs ?? []).length === refs.length &&
@@ -129,6 +135,12 @@ export interface TranscriptSessionMeta {
 }
 
 export interface ParsedSession {
+  /**
+   * The file doesn't show clearly what a gbrain read returned. The import leaves such a conversation unsaved on a brain
+   * with a library, and on every brain (`always`) when the conversation itself shows one. `safeId` names it without its
+   * title, which can repeat library text.
+   */
+  unchecked?: { always: boolean; safeId: string };
   meta: TranscriptSessionMeta;
   /** Oldest → newest. Empty-message sessions are skipped by the caller. */
   messages: TranscriptMessage[];
@@ -208,7 +220,8 @@ let filtered: WeakMap<ParsedSession, readonly TranscriptMessage[]> | undefined;
 /** The messages behind `filteredMessageIds`, which a page saved earlier may still show (saved-turns.ts drops them there). */
 export const filteredMessages = (session: ParsedSession): readonly TranscriptMessage[] => filtered?.get(session) ?? [];
 export function setFilteredMessages(session: ParsedSession, messages: readonly TranscriptMessage[]): void {
-  if (messages.length) (filtered ??= new WeakMap()).set(session, messages);
+  // Each once: a log can record a message several times, and every one named here takes one turn off the page.
+  if (messages.length) (filtered ??= new WeakMap()).set(session, [...new Map(messages.map((m) => [archiveMessageId(m), m])).values()]);
 }
 
 /** Whether the chat file dates its messages; Grok's has one time for the chat. */

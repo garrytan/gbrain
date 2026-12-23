@@ -63,7 +63,7 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { parseTranscriptMaxBytes, validateTranscriptMaxBytes } from './byte-cap.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
-import { mergeMessageVoiceMetadata, transcriptFullId, unclearRemovalsNote, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
+import { fileHasTimes, mergeMessageVoiceMetadata, transcriptFullId, unclearRemovalsNote, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId, daySignature } from './archive-message-id.ts';
 import { readIndexDays, settleAcceptedDays, storeIndexDays } from './archive-receipt.ts';
 import { daysMissingTurns, pinLedgerDays } from './archive-day-pins.ts';
@@ -72,9 +72,10 @@ import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type Red
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import { redactAgain, type KnownRedaction } from './known-secrets.ts';
 import {
-  addDays, assertTimeZone, keepSavedDay, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
+  addDays, assertTimeZone, keepSavedDay, renamedPages, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
+import { keepAddedText } from './saved-page.ts';
 
 export type { ArchiveChannel } from './archive-day.ts';
 
@@ -827,6 +828,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   // A dry run builds no write context, but reports the write path the real run would take with the same options.
   const managed = (dryRun ? !!(opts.context ?? opts.makeContext) : !!context) && await managedPersistenceEnabled(engine);
   const writeMode: ArchiveRunResult['write_mode'] = managed ? 'coordinator' : (!privacy.shared && isGitRepo(source.local_path) ? 'repo' : 'database');
+  const onDisk = writeMode === 'repo' ? (slug: string) => { const file = join(source.local_path!, slug + '.md'); return existsSync(file) ? readFileSync(file, 'utf8') : null; } : undefined;
   if (!dryRun) {
     const configured = await configuredSource(engine, opts.sourceId);
     await (configured === sourceId ? reconcileAudience(engine, configured, privacy) : reconcileWithoutRunLock(engine, configured, privacy));
@@ -1049,9 +1051,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       }
       const embeddingHold = hold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : hold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
       if (embeddingHold) rendered = renderArchiveDay({ ...dayInput, embeddingHold });
-      const renamed = before?.slug && before.slug !== rendered.baseSlug
-        ? [before.slug, ...Array.from({ length: Math.max(0, (before.parts ?? 1) - 1) }, (_, i) => before.slug + '-p' + (i + 2))]
-        : [];
+      const renamed = renamedPages(before, rendered.baseSlug);
+      await keepAddedText(engine, sourceId, before?.slug ?? rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(conv.session), onDisk });
       batch.push({
         outcome,
         parts: rendered.parts,

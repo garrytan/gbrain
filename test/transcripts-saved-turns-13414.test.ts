@@ -14,17 +14,20 @@ import { fmtSummary } from '../src/commands/transcripts.ts';
 import { addGroup, addMember, removeGroup } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { fenceLibraryExcerpt } from '../src/core/libraries/envelope.ts';
+import { carryWithheld, LIBRARY_REPLY_WITHHELD, withholdReply } from '../src/core/libraries/session-mark.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { ARCHIVE_TIMEZONE_KEY, archiveGroupPrincipal, readArchiveLedger, runTranscriptArchive, setArchiveEnabled, type ArchiveReader } from '../src/core/transcripts/archive.ts';
 import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
+import { geminiCliAdapter } from '../src/core/transcripts/gemini-cli.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { defaultUserPatternsPath, redactSession, renderSessionParts } from '../src/core/transcripts/render.ts';
 import { redactAgain } from '../src/core/transcripts/known-secrets.ts';
 import { keepSavedTurns, parseSavedTurns, sameWords } from '../src/core/transcripts/saved-turns.ts';
-import { setFilteredMessages, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from '../src/core/transcripts/types.ts';
+import { filteredMessages, setFilteredMessages, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from '../src/core/transcripts/types.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState, truncateCascade } from './helpers/reset-pglite.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -125,6 +128,64 @@ describe('lining up a saved page with a shorter chat file', () => {
     const undated = chat([full[5]!, say(6, 'five')]);
     setFilteredMessages(undated, [{ role: 'user', timestamp: '', text: 'one' }]);
     expect(again(bodies(chat(full)), undated)).toMatchObject({ kept: 5, removed: 0 });
+  });
+
+  test('a reply saved in full stays when the file now has a note in its place, and the note is not saved beside it', () => {
+    const asked = [say(0, 'one'), say(1, 'Tents stood in the park.'), say(2, 'ok'), say(3, 'More tents came.'), say(4, 'yes'), say(4, 'And blankets.', 'assistant')];
+    const omit = (list: TranscriptMessage[]) => list.map(m => (m.role === 'assistant' ? withholdReply(m) : m));
+    const start = (m: TranscriptMessage) => carryWithheld(m, { ...m, timestamp: at(0) });
+    for (const [stamp, meta] of [[(m: TranscriptMessage) => m, ['codex']], [start, ['grok', GROK]]] as const) {
+      const as = (list: TranscriptMessage[]) => chat(list.map(stamp), ...(meta as unknown as ['grok', typeof GROK]));
+      const page = bodies(as(asked));
+      expect(again(page, as(omit(asked)))).toMatchObject({ kept: 3, added: 0 });
+      expect(texts(again(page, as(omit(asked))))).toEqual(asked.map(m => m.text));
+      const more = [...omit(asked), say(6, 'And the next day?'), withholdReply(say(7, 'More of them.'))];
+      expect(texts(again(page, as(more)))).toEqual([...asked.map(m => m.text), 'And the next day?', LIBRARY_REPLY_WITHHELD]);
+      // A page that has the notes itself: nothing to keep, and a reply the file has again replaces its note.
+      expect(again(bodies(as(omit(asked))), as(more))).toBeNull();
+      expect(again(bodies(as(omit(asked))), as(asked))).toBeNull();
+    }
+    // At another time the note stands for a reply the page does not have; it proves nothing about the turns around it.
+    expect(texts(again(bodies(chat(asked)), chat([say(300, 'ok'), withholdReply(say(301, 'x'))])))).toEqual([...asked.map(m => m.text), 'ok', LIBRARY_REPLY_WITHHELD]);
+    // In the same minute too: with nothing else in common, the note is another reply's.
+    const same = [say(0, 'What is 2 + 2?'), { ...say(0, '4.'), role: 'assistant' as const }];
+    expect(texts(again(bodies(chat(same)), chat([say(0, 'Look at the old reports.'), withholdReply({ ...say(0, 'x'), role: 'assistant' as const })])))).toEqual(['What is 2 + 2?', '4.', 'Look at the old reports.', LIBRARY_REPLY_WITHHELD]);
+    // Of two equal replies in one minute one was taken back; the note stands for the other, run after run.
+    const twice = [say(0, 'Run it.'), say(1, 'Done.'), say(1, 'Done.'), say(2, 'Go on.')];
+    const oneLeft = chat([twice[0]!, withholdReply(twice[1]!), twice[3]!]);
+    setFilteredMessages(oneLeft, [twice[2]!]);
+    const first = again(bodies(chat(twice)), oneLeft)!;
+    const chatOf = (from: ParsedSession, ...more: TranscriptMessage[]) => { const next = chat([...from.messages, ...more]); setFilteredMessages(next, filteredMessages(from)); return next; };
+    expect(texts(first)).toEqual(['Run it.', 'Done.', 'Go on.']);
+    expect(texts(again(bodies(first.redacted.session), oneLeft)) ?? []).not.toContain(LIBRARY_REPLY_WITHHELD);
+    // Also when the page has only the kept one left, and the file still names the other.
+    expect(texts(again(bodies(first.redacted.session), chatOf(oneLeft, say(9, 'What now?'))))).toEqual(['Run it.', 'Done.', 'Go on.', 'What now?']);
+    // A reply saved half-way stays as far as the page has it, and one with a secret is known by the words around it.
+    const half = [say(0, 'Look it up.'), say(1, 'The tents stood in the park until')];
+    expect(texts(again(bodies(chat(half)), chat([half[0]!, withholdReply(say(1, `${half[1]!.text} winter.`)), say(5, 'Thanks.', 'user')])))).toEqual([half[0]!.text, half[1]!.text, 'Thanks.']);
+    const key = [say(0, 'What is the login?'), say(1, 'DB_PASSWORD=hunter2horse9staple is the one.')];
+    const page = bodies(chat(key));
+    expect(page.flat().join('\n')).toContain('<REDACTED:');
+    expect(texts(again(page, chat([key[0]!, withholdReply(key[1]!), say(5, 'Thanks.', 'user')])))![1]).toContain('<REDACTED:');
+    // A reply taken back is not kept because a note of the same minute stands for the next one.
+    const retried = chat([asked[0]!, withholdReply(say(1, 'Another answer.'))]);
+    setFilteredMessages(retried, [asked[1]!]);
+    expect(again(bodies(chat(asked.slice(0, 2))), retried)).toBeNull();
+  });
+
+  test('a message taken back, though the log records it more than once, takes one turn off the page', async () => {
+    const [first, second] = [0, 30].map(second => ({ role: 'user' as const, timestamp: at(5).replace(':00.000Z', `:${String(second).padStart(2, '0')}.000Z`), text: 'Try again.' }));
+    const now = chat([say(6, 'six', 'user')]);
+    setFilteredMessages(now, [second!, second!]);
+    expect(texts(again(bodies(chat([first!, second!, say(6, 'six', 'user')])), now))).toEqual(['Try again.', 'six']);
+    // As Gemini CLI writes it: every message once when it is said, and gbrain reads it once more for the turn it keeps.
+    const file = join(base, 'gemini', '.gemini', 'tmp', 'p', 'chats', 'session-2026-12-08T11-05-ab123456.jsonl');
+    mkdirSync(dirname(file), { recursive: true });
+    const row = (id: string, m: TranscriptMessage) => ({ id, timestamp: m.timestamp, type: 'user', content: [{ text: m.text }] });
+    writeFileSync(file, lines([{ sessionId: 'ab123456-1111-4222-8333-444455556666', projectHash: 'p', startTime: at(5), lastUpdated: at(5), kind: 'main' },
+      row('m2', second!), { $set: { lastUpdated: at(5) } }, { $rewindTo: 'm2' }, row('m3', say(6, 'six', 'user')), { $set: { lastUpdated: at(6) } }]));
+    const read = (await geminiCliAdapter.parse(file).next()).value as ParsedSession;
+    expect(filteredMessages(read)).toEqual([second!]);
   });
 
   test('a long message taken back leaves every part of it', () => {
@@ -359,10 +420,15 @@ function writeGrok(turns: string[], lastActive: number) {
     ? { type: 'user', content: [{ type: 'text', text: t }] } : t.startsWith('SUMMARY') ? { type: 'user', synthetic_reason: 'compaction_meta', content: [{ type: 'text', text: t }] } : { type: 'assistant', content: t, model_id: 'm' }))]));
   writeFileSync(join(dirname(grokFile), 'summary.json'), JSON.stringify({ info: { id: ID, cwd: '/w' }, created_at: at(0), last_active_at: at(lastActive) }));
 }
+/** What a tool gives when gbrain answers from a reference library. */
+const LIBRARY = fenceLibraryExcerpt({ librarySlug: 'lib-a', citationId: 'cit:v1:lib-a:0123456789abcdef:doc:p1#raw_bytes=0-9;slice=0123456789abcdef', text: 'Synthetic report of tents.' });
 function writeCodex(turns: Array<[number, string]>, padding = 0) {
   const rows: unknown[] = [{ timestamp: at(0), type: 'session_meta', payload: { id: ID, timestamp: at(0), cwd: '/w', originator: 'codex_cli_rs', cli_version: '1', source: 'cli' } }];
   for (const [minute, text] of turns) {
-    rows.push(text.endsWith('?') ? { timestamp: at(minute), type: 'event_msg', payload: { type: 'user_message', message: text } }
+    if (text === LIBRARY) rows.push(
+      { timestamp: at(minute), type: 'response_item', payload: { type: 'function_call', name: 'mcp__gbrain__query', call_id: 'c', arguments: '{}' } },
+      { timestamp: at(minute), type: 'response_item', payload: { type: 'function_call_output', call_id: 'c', output: JSON.stringify({ content: [{ type: 'text', text: LIBRARY }] }) } });
+    else rows.push(text.endsWith('?') ? { timestamp: at(minute), type: 'event_msg', payload: { type: 'user_message', message: text } }
       : { timestamp: at(minute), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } });
     if (padding) rows.push({ timestamp: at(minute), type: 'response_item', payload: { type: 'function_call_output', output: 'x'.repeat(padding) } });
   }
@@ -493,6 +559,26 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
       await ingest(codexFile);
       expect((await imported())[0]!.fm.speaker_owner).toBeUndefined();
     }
+  }, 180_000);
+
+  test('replies after library text that an older version saved in full stay, imported and archived', async () => {
+    const turns = [...EARLY, ...LATE].map((t, i): [number, string] => [i * 2, t]);
+    writeCodex(turns.slice(0, 4));
+    await ingest(codexFile);
+    await archive(13, files('codex'));
+    const now: Array<[number, string]> = [...turns.slice(0, 1), [1, LIBRARY], ...turns.slice(1)];
+    writeCodex(now.slice(0, 5));
+    expect(await ingest(codexFile)).toMatchObject({ keptTurns: 2, cleanScan: true });
+    expect((await archive(14, files('codex'))).days.map(d => d.status)).toEqual(['kept']);
+    for (const page of [(await imported())[0]!.body, await archived()]) expect(said(page)).toEqual(EARLY);
+    writeCodex(now);
+    await ingest(codexFile);
+    expect(await archive(15, files('codex'))).toMatchObject({ written: 1, errors: [] });
+    for (const page of [(await imported())[0]!.body, await archived()]) expect(said(page)).toEqual([...EARLY, LATE[0]!, LIBRARY_REPLY_WITHHELD]);
+    const settled = [await imported(), await archivedPages(engine)];
+    await ingest(codexFile);
+    expect(await archive(16, files('codex'))).toMatchObject({ written: 0, errors: [] });
+    expect([await imported(), await archivedPages(engine)]).toEqual(settled);
   }, 180_000);
 
   test('an archived day a reset left with less keeps its page; new messages after it are added', async () => {

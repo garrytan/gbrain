@@ -92,8 +92,8 @@ gbrain transcripts ingest --all --include-guardian         # also import Codex g
 gbrain transcripts status                    # found vs imported, per harness
 ```
 
-Importing a chat again adds what is new and keeps the turns already on its page, also when the tool has shortened the
-chat file since ([which turns stay](conversation-archive.md#when-a-tool-shortens-its-chat-file)).
+Importing a chat again adds what is new. It keeps the turns already on its page, also when the tool has shortened the
+chat file since, and the notes and dated entries someone added to the page ([which turns stay](conversation-archive.md#when-a-tool-shortens-its-chat-file)).
 
 `--since last` starts from the newest turn the previous clean run saw, or from the time that run started if that is
 earlier, so a turn written while it was reading is picked up by the next run. A session resumed into a new file (Claude

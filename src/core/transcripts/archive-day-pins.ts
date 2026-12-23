@@ -84,7 +84,7 @@ async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug
   // The session was active after that day, so its last message is newer unless nothing else is.
   const newLast = (times: Map<number, string>) => latest > dayEnd && times.has(messages.length - 1);
   const starts = [...free.keys()].filter(n => stampsOf(free[n]!).length);
-  const turns = starts.length ? (await readSavedTurns(engine, sourceId, row.slug, String(page.frontmatter.id).slice(0, -1)))?.turns ?? [] : [];
+  const turns = starts.length ? (await readSavedTurns(engine, sourceId, row.slug, String(page.frontmatter.id).slice(0, -1), messages.map(m => ({ ...m, timestamp: '' }))))?.turns ?? [] : [];
   const runFrom = (start: number, at: number) => {
     const run = new Map<number, string>();
     const fromTop = !start && !at;

@@ -66,3 +66,59 @@ test('archive commits only its day files, pushes them, and the synced database m
   expect(again.written).toBe(0);
   expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
 }, 180_000);
+
+/** One day of a chat, run after run, in the git checkout; `undated` is a chat whose file has one time for all (Grok). */
+function dayOf(day: string, undated = false) {
+  type Said = ['user' | 'assistant', string, string];
+  const run = async (...turns: Said[]) => {
+    const chat = conversation('codex', `codex-repo-${day}`, turns.map(([role, time, text]) => [role, `${day}T${time}:00.000Z`, text]));
+    if (undated) {
+      chat.session.meta.raw = { ...chat.session.meta.raw, timestamp_source: 'summary.json' };
+      chat.session.messages.slice(0, -1).forEach(m => { m.timestamp = ''; });
+    }
+    const result = await withEnv({ ...identity, GBRAIN_JOB_CHILD_CLI: cli, GBRAIN_HOME: join(dir, 'home') }, () => runTranscriptArchive(engine, { mode: 'backfill', from: day, to: day, now: new Date('2026-11-12T00:00:00Z'), readers: [staticReader('codex', [chat])] }));
+    expect(result).toMatchObject({ write_mode: 'repo', written: 1, errors: [] });
+  };
+  const slug = async () => (await archivedPages(engine)).find(p => p.slug.includes(`/codex/${day}/`))!.slug;
+  const file = async () => join(root, `${await slug()}.md`);
+  const add = async (text: string) => { const f = await file(); writeFileSync(f, `${readFileSync(f, 'utf8').trimEnd()}\n\n${text}\n`); return f; };
+  const blocks = async () => readFileSync(await file(), 'utf8').split('\n---\n').slice(1).join('\n---\n').trim().split(/\n{2,}/).map(block => block.replace(/ \(.*?\)/, ''));
+  return { run, slug, file, add, blocks };
+}
+const ROWS = '<!-- timeline -->\n\n- **2026-11-11** | Bought seeds';
+
+test.each(['committed', 'not committed'])('text someone wrote into a day file stays when the day goes on (%s, not synced)', async how => {
+  const { run, add, blocks } = dayOf(how === 'committed' ? '2026-11-10' : '2026-11-11');
+  await run(['user', '08:00', 'plan the garden'], ['assistant', '08:01', 'tomatoes first']);
+  const file = await add(`My own note.\n\n${ROWS}`);
+  if (how === 'committed') { git(root, 'commit', '-qm', 'note', '--', file); git(root, 'push', '-q'); }
+  await run(['user', '08:00', 'plan the garden'], ['assistant', '08:01', 'tomatoes first'], ['user', '09:00', 'and the beans?']);
+  expect(await blocks()).toEqual(['My own note.', '**User**: plan the garden', '**Assistant**: tomatoes first', '**User**: and the beans?', '<!-- timeline -->', '- **2026-11-11** | Bought seeds']);
+}, 180_000);
+
+test('a note in a day file is no one\'s words when the chat was shortened, and a reply that grew stays whole', async () => {
+  const { run, add, blocks } = dayOf('2026-11-07');
+  await run(['user', '08:00', 'plan the garden'], ['assistant', '08:01', 'tomatoes first, I think']);
+  await run(['user', '08:00', 'plan the garden'], ['assistant', '08:01', 'tomatoes first, I think\nand then the beans']);
+  await add('My own note.');
+  await run(['user', '09:00', 'and the peas?']);
+  expect(await blocks()).toEqual(['My own note.', '**User**: plan the garden', '**Assistant**: tomatoes first, I think\nand then the beans', '**User**: and the peas?']);
+}, 180_000);
+
+test('a note in the day file of a chat without message times stays, and no turn is written twice', async () => {
+  const { run, add, blocks } = dayOf('2026-11-06', true);
+  await run(['user', '08:00', 'plan the garden with me, please'], ['assistant', '08:01', 'tomatoes first, then the beans']);
+  await add('My own note.');
+  await run(['user', '08:00', 'plan the garden with me, please'], ['assistant', '08:01', 'tomatoes first, then the beans'], ['user', '09:00', 'and the peas?']);
+  expect(await blocks()).toEqual(['My own note.', '**User**: plan the garden with me, please', '**Assistant**: tomatoes first, then the beans', '**User**: and the peas?']);
+}, 180_000);
+
+test('a note and a dated entry that only the database has stay, next to those in the file', async () => {
+  const { run, slug, add, blocks } = dayOf('2026-11-05');
+  await run(['user', '08:00', 'plan the garden'], ['assistant', '08:01', 'tomatoes first']);
+  const page = (await engine.getPage(await slug(), { sourceId: 'conversations' }))!;
+  await engine.putPage(page.slug, { type: page.type, title: page.title, compiled_truth: `${page.compiled_truth}\n\nA note from elsewhere.`, timeline: '- **2026-11-10** | Dug the beds', frontmatter: page.frontmatter }, { sourceId: 'conversations' });
+  await add(`My own note.\n\n${ROWS}`);
+  await run(['user', '08:00', 'plan the garden'], ['assistant', '08:01', 'tomatoes first'], ['user', '09:00', 'and the peas?']);
+  expect(await blocks()).toEqual(['A note from elsewhere.', 'My own note.', '**User**: plan the garden', '**Assistant**: tomatoes first', '**User**: and the peas?', '<!-- timeline -->', '- **2026-11-10** | Dug the beds\n- **2026-11-11** | Bought seeds']);
+}, 180_000);

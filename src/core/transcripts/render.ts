@@ -58,6 +58,7 @@ import { ensureWellFormed } from '../text-safe.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import type { ParsedSession, TranscriptMessage, TranscriptSessionMeta } from './types.ts';
 import { buildTranscriptSlug, transcriptFullId, utcTimestamp } from './types.ts';
+import { LIBRARY_REPLY_WITHHELD, withheldText } from '../libraries/session-mark.ts';
 
 // ── Shared line format (imessage-slack builtin; escaping lives in outside-content.ts) ──
 
@@ -159,6 +160,15 @@ export function addScanOnlyTurn(turns: ScanOnlyTurns, next: TranscriptMessage | 
   else turns.set(next, [text]);
 }
 
+/** Text the page leaves out, such as a title written from library text: read for secrets, never saved. */
+export function scanOnly(session: ParsedSession, text: string | null | undefined): ParsedSession {
+  if (!text) return session;
+  const turns = scanOnlyTurns(session) ?? new Map();
+  addScanOnlyTurn(turns, undefined, text);
+  setScanOnlyTurns(session, turns);
+  return session;
+}
+
 /**
  * Compile the import-lane redaction pattern set ONCE per run. The harvest
  * defaults include a slack-channel pattern that also matches issue/PR refs
@@ -258,13 +268,17 @@ export function redactSession(
   };
   const planned = session.messages.map(m => {
     for (const text of turns?.get(m) ?? []) planMessage(text);
+    const hidden = withheldText(m);
+    for (const text of hidden) planMessage(text);
     const imperative = IMPERATIVE_RES.some((re) => re.test(m.text));
     imperativeFlags.push(imperative);
     if (imperative) imperativesFlagged++;
     // Speaker labels are persisted into the anchor line, so they get the
     // same redaction as bodies (a secret or private name in a display name
     // must not bypass the scan).
-    return { m, text: planMessage(m.text, known?.get(m)), speaker: m.speaker ? plan(m.speaker) : undefined };
+    // A withheld reply was read above, so its placeholder neither answers a label nor hides one from the next message.
+    const text = hidden.length && m.text === LIBRARY_REPLY_WITHHELD ? plan(m.text) : planMessage(m.text, known?.get(m));
+    return { m, text, speaker: m.speaker ? plan(m.speaker) : undefined };
   });
   for (const text of turns?.get(undefined) ?? []) planMessage(text);
   const titlePlan = session.meta.title ? plan(session.meta.title) : undefined;
@@ -323,6 +337,8 @@ export interface RenderedPart {
   /** The keys this collector renders (and so owns on re-ingest), and the body. */
   frontmatter: Record<string, unknown>;
   body: string;
+  /** The revision of the page this part replaces, once its added text was read (saved-page.ts). */
+  revision?: string;
 }
 
 export function renderPartContent(frontmatter: Record<string, unknown>, body: string): string {
