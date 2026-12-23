@@ -133,8 +133,9 @@ prints what would have been the input (exit 0).
 
   let privatePage: boolean;
   try {
-    privatePage = privateSaveRequested(flagPresent(args, '--visibility') ? flagValue(args, '--visibility') ?? '' : undefined, '--visibility');
+    privatePage = args.map((arg, i) => arg === '--visibility' && privateSaveRequested(args[i + 1] ?? '', arg)).some(Boolean);
     if (privatePage && !save) throw opError('invalid_params', '--visibility private needs --save, because only a saved page has a visibility.', 'Add --save, or leave --visibility out.');
+    if (privatePage && isThinClient(tryLoadConfig())) throw opError('invalid_params', 'This gbrain uses a remote brain, where think saves no page, so --visibility private has nothing to mark.', 'Leave --save and --visibility out, and save the answer with put_page and visibility: private in its frontmatter; or run the command on the brain host.');
   } catch (e) {
     return exitCliError(e, 'think', { json });
   }
@@ -240,7 +241,7 @@ prints what would have been the input (exit 0).
 
       // Persist if --save (the runThink path doesn't auto-persist; CLI does it explicitly)
       if (save) {
-        const persisted = await persistSynthesis(engine, result, { sourceId, allowedSources, private: privatePage }).catch(deferPending);
+        const persisted = await persistSynthesis(engine, result, { sourceId, allowedSources, ...(privatePage ? { private: true } : {}) }).catch(deferPending);
         savedSlug = persisted?.slug || undefined;  // '' = persist-skip signal (#10)
         evidenceInserted = persisted?.evidenceInserted ?? 0;
         for (const w of persisted?.warnings ?? []) result.warnings.push(w);

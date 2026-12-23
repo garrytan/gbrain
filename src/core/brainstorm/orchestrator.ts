@@ -232,6 +232,8 @@ export interface BrainstormOptions {
    * saved instead of landing under a fresh nonce.
    */
   ideaSlug?: string;
+  /** The caller asked for a private idea page; kept in the checkpoint, so a `--resume` saves it private too. */
+  ideaPrivate?: boolean;
 }
 
 /** One idea emitted to the user, with citation transparency (D6). */
@@ -276,6 +278,8 @@ export interface BrainstormResult {
    * resuming a run that already saved one, else the caller's `ideaSlug`.
    */
   idea_slug?: string;
+  /** Set when this run or the one it resumes asked for a private page. */
+  idea_private?: boolean;
   /** Cost actuals (codex r2 #10). */
   cost: {
     estimated_usd: number;
@@ -873,6 +877,7 @@ async function _runBrainstormInner(
     failed_crosses: prevCheckpoint?.failed_crosses.slice() ?? [],
     judge_done: false,
     idea_slug: prevCheckpoint?.idea_slug ?? opts.ideaSlug,
+    ...(prevCheckpoint?.idea_private || opts.ideaPrivate ? { idea_private: true } : {}),
   };
   let crossesSinceFlush = 0;
   const flush = (): void => {
@@ -1085,6 +1090,7 @@ async function _runBrainstormInner(
     short_of_target: farResult.short_of_target,
     judge_failed: judgeFailed,
     idea_slug: liveCheckpoint.idea_slug,
+    ...(liveCheckpoint.idea_private ? { idea_private: true } : {}),
     cost: {
       estimated_usd: estimate,
       actual_usd: actual,

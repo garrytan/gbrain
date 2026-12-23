@@ -8,7 +8,7 @@
  * Seams: injected chat transport. PGLite in the unit lane; the e2e wrapper reruns the cases on Postgres.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -51,6 +51,7 @@ for (const kind of testBackends()) {
     let engine: BrainEngine;
     let close: (() => Promise<void>) | undefined;
     let calls = 0;
+    let judging = true;
     const home = mkdtempSync(join(tmpdir(), 'gbrain-save-private-'));
 
     beforeAll(async () => {
@@ -60,7 +61,7 @@ for (const kind of testBackends()) {
         calls++;
         const seen = (opts.messages as Array<{ content: unknown }>).map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n');
         const text = /\(close=.* × far=.*\)/.test(seen)
-          ? JSON.stringify({ ideas: [...seen.matchAll(/## Idea (\S+)/g)].map(m => ({ id: m[1], scores: { originality: 4, resistance: 4, thesis_density: 4, concrete_grounding: 4, cognitive_load: 4 }, note: 'ok' })) })
+          ? !judging ? 'nothing usable' : JSON.stringify({ ideas: [...seen.matchAll(/## Idea (\S+)/g)].map(m => ({ id: m[1], scores: { originality: 4, resistance: 4, thesis_density: 4, concrete_grounding: 4, cognitive_load: 4 }, note: 'ok' })) })
           : seen.includes('## Idea 1') ? `1. ${SAID} one\n2. ${SAID} two` : JSON.stringify({ answer: `${SAID}.`, citations: [], gaps: [] });
         return { text, blocks: [{ type: 'text', text }], stopReason: 'end', model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
           usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 } } as never;
@@ -108,6 +109,16 @@ for (const kind of testBackends()) {
       try { await withEnv({ GBRAIN_HOME: home, GBRAIN_NO_BRAINSTORM_PREVIEW: '1' }, run); } catch (error) { if (error !== left) throw error; } finally { for (const spy of spies) spy.mockRestore(); }
       return { exit, said: said.join('\n') };
     };
+    /** The judge answers nothing usable, so the run keeps its checkpoint, and the page can't be stored. */
+    const withFailingSave = async (run: () => Promise<void>) => {
+      const read = engine.readPageSnapshot;
+      judging = false;
+      engine.readPageSnapshot = async function (this: BrainEngine, ...args: Parameters<BrainEngine['readPageSnapshot']>) {
+        if (args[0].startsWith('wiki/ideas/')) throw new Error('connection lost');
+        return read.apply(this, args);
+      } as typeof engine.readPageSnapshot;
+      try { await run(); } finally { engine.readPageSnapshot = read; judging = true; }
+    };
     const saved = async (pattern: string) => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug LIKE $1', [pattern])).map(row => row.slug);
 
     test('think saves an answer that only the owner reads, from its first write', async () => {
@@ -143,42 +154,102 @@ for (const kind of testBackends()) {
       expect(await ownerSees(closed!)).toContain(SAID);
     }, 60_000);
 
+    test.each([['brainstorm', runBrainstormCommand, []], ['lsd', runLsdCommand, ['--save']]] as const)('a %s run that stopped before it saved is still private when it is resumed', async (name, run, flags) => {
+      const stopped = await cli(() => withFailingSave(() => run(engine, [QUESTION, ...flags, '--visibility', 'private'])));
+      expect(await saved('wiki/ideas/%')).toEqual([]);
+      const id = /--resume (\S+)/.exec(stopped.said)![1]!;
+      await cli(() => run(engine, [QUESTION, ...flags, '--resume', id]));
+      const [slug] = await saved(`wiki/ideas/%-${name}-%`);
+      expect(await storedLabels(engine, slug!)).toEqual(['private']);
+      expect(await othersSee(slug!)).not.toContain(SAID);
+      expect(await ownerSees(slug!)).toContain(SAID);
+    }, 60_000);
+
+    test('a page somebody opened since stays open when its run is resumed, and a deleted one comes back private', async () => {
+      const slug = 'wiki/ideas/opened';
+      const save = (text: string) => persistSavedIdea(engine, { slug, content: idea(text), provenanceVia: 'brainstorm', private: 'before' });
+      await save(SAID);
+      expect(await storedLabels(engine, slug)).toEqual(['private']);
+      await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter||'{"visibility":"world"}' WHERE slug=$1`, [slug]);
+      await save(`${SAID} again`);
+      expect(await othersSee(slug)).toContain(`${SAID} again`);
+      await engine.softDeletePage(slug, { sourceId: 'default' });
+      await save(`${SAID} later`);
+      expect(await ownerSees(slug)).toContain(`${SAID} later`);
+      expect(await othersSee(slug)).not.toContain(SAID);
+    }, 60_000);
+
+    test('the think operation saves a private page on the brain\'s own machine', async () => {
+      const think = (args: Record<string, unknown>) => dispatchToolCall(engine, 'think', { question: QUESTION, ...args }, { remote: false, sourceId: 'default' });
+      for (const args of [{ save: true, visibility: 'Private' }, { visibility: 'private' }]) expect(JSON.stringify(await think(args))).toContain('invalid_params');
+      expect(calls).toBe(0);
+      await think({ save: true, visibility: 'private' });
+      expect(await storedLabels(engine, ANSWER)).toEqual(['private']);
+      expect(await othersSee(ANSWER)).not.toContain(SAID);
+    }, 60_000);
+
     test('a value gbrain cannot use, or nothing to save, refuses before a model is called', async () => {
       const runs: Array<() => Promise<void>> = [];
       for (const value of [['Private'], ['world'], ['']]) {
         runs.push(() => runThinkCli(engine, [QUESTION, '--save', '--visibility', ...value]), () => runBrainstormCommand(engine, [QUESTION, '--visibility', ...value]));
       }
       runs.push(() => runThinkCli(engine, [QUESTION, '--save', '--visibility']), () => runBrainstormCommand(engine, [QUESTION, '--visibility']), () => runThinkCli(engine, [QUESTION, '--visibility', 'private']),
+        () => runThinkCli(engine, [QUESTION, '--save', '--visibility', 'private', '--visibility', 'world']),
         () => runBrainstormCommand(engine, [QUESTION, '--no-save', '--visibility', 'private']), () => runBrainstormCommand(engine, [QUESTION, '--json', '--visibility', 'private']), () => runLsdCommand(engine, [QUESTION, '--visibility', 'private']));
       for (const run of runs) {
         const { exit, said } = await cli(run);
         expect(exit).toBeGreaterThan(0);
         expect(said).toContain('--visibility');
       }
+      const remoteHome = mkdtempSync(join(tmpdir(), 'gbrain-save-private-remote-'));
+      mkdirSync(join(remoteHome, '.gbrain'));
+      writeFileSync(join(remoteHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', remote_mcp: { issuer_url: 'http://127.0.0.1:9', mcp_url: 'http://127.0.0.1:9/mcp', oauth_client_id: 'x' } }));
+      const onRemote = await cli(() => withEnv({ GBRAIN_HOME: remoteHome }, () => runThinkCli(engine, [QUESTION, '--save', '--visibility', 'private'])));
+      rmSync(remoteHome, { recursive: true, force: true });
+      expect(onRemote.exit).toBeGreaterThan(0);
+      expect(onRemote.said).toContain('remote brain');
       expect(calls).toBe(0);
       expect(await saved('synthesis/%')).toEqual([]);
       expect(await saved('wiki/ideas/%')).toEqual([]);
     }, 60_000);
 
-    test('dream.drift.visibility makes new drift reports the owner\'s, and a label set on a report wins', async () => {
+    let judged = 0;
+    const drift = () => runPhaseDrift(engine, { dryRun: false, auditPath: join(home, 'audit.jsonl'), judge: async () => { judged++; return { drifted: true, confidence: 0.9, reasoning: `${SAID} ${judged}` }; } });
+    const REPORT = `reports/drift-${DAY}`;
+
+    test('dream.drift.visibility makes a new drift report the owner\'s, and only visibility: world on a report that is there wins', async () => {
       await engine.setConfig('dream.drift.enabled', 'true');
-      const slug = `reports/drift-${DAY}`;
-      let judged = 0;
-      const drift = () => runPhaseDrift(engine, { dryRun: false, auditPath: join(home, 'audit.jsonl'), judge: async () => { judged++; return { drifted: true, confidence: 0.9, reasoning: `${SAID} ${judged}` }; } });
-      await engine.setConfig('dream.drift.visibility', 'Private');
-      const refused = await drift();
-      expect(refused.status).toBe('failed');
-      expect(refused.detail).toContain('dream.drift.visibility');
-      expect(judged).toBe(0);
-      expect(await saved('reports/%')).toEqual([]);
       await engine.setConfig('dream.drift.visibility', 'private');
       await drift();
-      expect(await storedLabels(engine, slug)).toEqual(['private']);
-      expect(await othersSee(slug)).not.toContain(SAID);
-      expect(await ownerSees(slug)).toContain(SAID);
-      await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter||'{"visibility":"world"}' WHERE slug=$1`, [slug]);
+      expect(await storedLabels(engine, REPORT)).toEqual(['private']);
+      expect(await othersSee(REPORT)).not.toContain(SAID);
+      expect(await ownerSees(REPORT)).toContain(SAID);
+      const label = (value: string) => engine.executeRaw('UPDATE pages SET frontmatter=jsonb_set(frontmatter,$1::text[],$2::text::jsonb) WHERE slug=$3', [['visibility'], value, REPORT]);
+      await label('"world"');
       await drift();
-      expect(await othersSee(slug)).toContain(SAID);
+      expect(await othersSee(REPORT)).toContain(SAID);
+      await engine.softDeletePage(REPORT, { sourceId: 'default' });
+      await drift();
+      expect(await ownerSees(REPORT)).toContain(SAID);
+      expect(await othersSee(REPORT)).not.toContain(SAID);
+      for (const value of ['null', '""', '"Private "']) {
+        await label(value);
+        await drift();
+        expect([value, (await othersSee(REPORT)).includes(SAID)]).toEqual([value, false]);
+      }
+    }, 60_000);
+
+    test('a dream.drift.visibility gbrain cannot use writes no report and calls no judge', async () => {
+      await engine.setConfig('dream.drift.enabled', 'true');
+      judged = 0;
+      for (const value of ['Private', 'world', '', '  ']) {
+        await engine.setConfig('dream.drift.visibility', value);
+        const refused = await drift();
+        expect(refused.status).toBe('failed');
+        expect(refused.detail).toContain('dream.drift.visibility');
+      }
+      expect(judged).toBe(0);
+      expect(await saved('reports/%')).toEqual([]);
     }, 60_000);
 
     test('a managed brain stores the label with the text, in the database and in the file', async () => {
@@ -187,7 +258,7 @@ for (const kind of testBackends()) {
         const others = async (slug: string) => JSON.stringify(await dispatchToolCall(managed, 'get_page', { slug }, { remote: true, transport: 'http', sourceId: 'default' }).catch(error => String(error)));
         await persistSynthesis(managed, answered(SAID), { sourceId: 'default', private: true });
         const slug = 'wiki/ideas/managed';
-        expect(await persistSavedIdea(managed, { slug, content: idea(SAID), provenanceVia: 'brainstorm', private: true })).toMatchObject({ dbSaved: true });
+        expect(await persistSavedIdea(managed, { slug, content: idea(SAID), provenanceVia: 'brainstorm', private: 'now' })).toMatchObject({ dbSaved: true });
         for (const page of [ANSWER, slug]) {
           expect([page, await storedLabels(managed, page)]).toEqual([page, ['private']]);
           expect(await others(page)).not.toContain(SAID);

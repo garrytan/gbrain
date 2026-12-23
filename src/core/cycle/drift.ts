@@ -35,7 +35,7 @@ import { OperationError } from '../ops/contract.ts';
 import { DRIFT_REPORT_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
 import { publishOrHold, type PublicationHold } from '../persistence/accepted-pending.ts';
 import { declareDerivation, deriveTrust } from '../trust/taint.ts';
-import { keptReaderLabels, PRIVATE_LABEL } from '../trust/page-write.ts';
+import { PRIVATE_LABEL, savedPageLabels } from '../trust/page-write.ts';
 
 export interface DriftPhaseOpts {
   brainDir?: string;
@@ -74,7 +74,7 @@ async function loadDriftConfig(engine: BrainEngine): Promise<DriftConfig> {
     allowUnpriced: await loadAllowUnpriced(engine),
     autoUpdate: autoStr === 'true',
     maxPerCycle: maxPerStr ? Math.max(1, parseInt(maxPerStr, 10) || 20) : 20,
-    visibility: (await engine.getConfig('dream.drift.visibility'))?.trim() || null,
+    visibility: await engine.getConfig('dream.drift.visibility'),
   };
 }
 
@@ -387,8 +387,7 @@ export async function runPhaseDrift(
       { table: 'takes' as const, id: j.candidate.takeId }, ...j.evidenceIds.map(id => ({ table: 'timeline_entries' as const, id }))]),
       { channel: 'derive:drift' });
     const prior = await engine.readPageSnapshot(reportSlug, { sourceId: 'default', includeDeleted: true });
-    // A label somebody set on today's report wins over the setting.
-    const frontmatter = { ...(config.visibility ? PRIVATE_LABEL : {}), ...keptReaderLabels(prior?.page), report_type: 'drift' };
+    const frontmatter = { ...savedPageLabels(prior?.page, config.visibility === null ? undefined : 'before'), report_type: 'drift' };
     if (maintenance) {
       const report = serializeMarkdown(frontmatter, buildReportBody(judged, config, modelId), '',
         { type: 'note', title: `Drift report ${cycleDate}`, tags: [] });

@@ -26,7 +26,7 @@ import { loadConfig } from '../core/config.ts';
 import { StructuredAgentError } from '../core/errors.ts';
 import { parseMarkdown, serializeMarkdown } from '../core/markdown.ts';
 import { importFromContent } from '../core/import-file.ts';
-import { keptReaderLabels, PRIVATE_LABEL, privateSaveRequested } from '../core/trust/page-write.ts';
+import { privateSaveRequested, savedPageLabels, type PrivateRequest } from '../core/trust/page-write.ts';
 import { privateRequestRefusal } from '../core/persistence/visibility-request.ts';
 import { misspelledReaderKeys, readersNoncanonicalRefusal } from '../core/persistence/readers-request.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget, writePageThrough, type WriteThroughResult } from '../core/write-through.ts';
@@ -318,6 +318,7 @@ async function runBrainstormCli(
       profile: effectiveProfile,
       skipCostPreview: skipPreview,
       ideaSlug: shouldSave ? freshSlug : undefined,
+      ideaPrivate: parsed.private,
       // v0.39.0.0 T10 cost-cap surface — wired in master, preserved here.
       maxCostUsd: parsed.maxCost,
       maxCostFlag: parsed.maxCostFlag,
@@ -365,7 +366,7 @@ async function runBrainstormCli(
     const body = formatBrainstormMarkdown(result, { onlyPassed: false, includeMeta: true });
     const content = serializeMarkdown(fmObj, body, '', { type: 'note', title, tags: [] });
 
-    const outcome = await persistSavedIdea(engine, { slug, content, provenanceVia: profile.label, private: parsed.private });
+    const outcome = await persistSavedIdea(engine, { slug, content, provenanceVia: profile.label, private: parsed.private ? 'now' : result.idea_private ? 'before' : undefined });
     const msg = formatSaveOutcome(outcome, { profileLabel: profile.label, slug });
     if (msg.stdout) console.log(msg.stdout);
     for (const line of msg.stderr) console.error(line);
@@ -415,11 +416,11 @@ export interface SaveMessage {
  * hold nothing the database lacks (`replaceableFile`); otherwise nothing is
  * saved and `held` says why. The file write is bound to the bytes compared, so
  * an edit landing during the save is kept (`skipped: 'file_changed'`). The page keeps the labels that say who reads it,
- * and `private` (the caller asked for it) adds `visibility: private` in the same write.
+ * and `private` (this save or the run it resumes asked for it) adds `visibility: private` in the same write.
  */
 export async function persistSavedIdea(
   engine: BrainEngine,
-  args: { slug: string; content: string; sourceId?: string; provenanceVia: string; private?: boolean },
+  args: { slug: string; content: string; sourceId?: string; provenanceVia: string; private?: PrivateRequest },
 ): Promise<SaveOutcome> {
   const sourceId = args.sourceId ?? 'default';
   const wait = currentCliWriteWait();
@@ -429,7 +430,7 @@ export async function persistSavedIdea(
   // overwrite binds to the revision it read (expected_revision), and the door's compare-before-replace guards the file.
   try {
     prior = await engine.readPageSnapshot(args.slug, { sourceId, includeDeleted: true });
-    const labels = { ...keptReaderLabels(prior?.page), ...(args.private ? PRIVATE_LABEL : {}) };
+    const labels = savedPageLabels(prior?.page, args.private);
     if (Object.keys(labels).length) content = withLabels(args.content, labels);
     if (await managedPersistenceEnabled(engine)) {
       const response = await submitPageMutation({ engine, config: loadConfig() ?? { engine: engine.kind } as never, remote: false, dryRun: false, sourceId,

@@ -97,7 +97,8 @@ or source can read it. To keep one for its owner:
 | [Pinned questions](pinned-questions.md) | Nothing to do: their pages are always the owner's |
 
 The label is stored together with the text, so the page is never open in between.
-It stays when GBrain writes the same page again. To share the page later, set
+It stays when GBrain writes the same page again, and a `--resume` of such a
+brainstorm run saves its page as private too. To share the page later, set
 `visibility: world` on it. A connection you let read private pages still reads it.
 
 <a id="remote-writes-private-facts"></a>

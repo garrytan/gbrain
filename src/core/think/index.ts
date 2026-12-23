@@ -43,7 +43,7 @@ import { evidenceTitlesEnabled } from '../search/evidence-date.ts';
 import { startThinkDecide, thinkAbstainResult, type ThinkAbstention } from './decide.ts';
 import { classifyIntent } from './intent.ts';
 import { declareDerivation, deriveTrust, type TaintRef } from '../trust/taint.ts';
-import { keptReaderLabels, PRIVATE_LABEL } from '../trust/page-write.ts';
+import { savedPageLabels } from '../trust/page-write.ts';
 import { withGuestAnswer, type GuestStamp } from '../guests/marker.ts';
 import { publishSinglePage, THINK_SYNTHESIS_KIND } from '../generations/adapters/single-page.ts';
 import { maintenancePreflight, publishMaintenancePage } from '../persistence/prepared-maintenance.ts';
@@ -1220,8 +1220,7 @@ export async function persistSynthesis(
     date: today,
     pages_gathered: result.pagesGathered,
     takes_gathered: result.takesGathered,
-    ...keptReaderLabels(prior?.page),
-    ...(scope.private ? PRIVATE_LABEL : {}),
+    ...savedPageLabels(prior?.page, scope.private ? 'now' : undefined),
     ...(result.persist?.unverified_claims.length ? { unverified_claims: result.persist.unverified_claims.map(c => ({ ...c, sources: ['think evidence'], detected_at: today })) } : {}),
   };
   const maintenance = await maintenancePreflight(engine, sourceId);

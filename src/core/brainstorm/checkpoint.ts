@@ -69,6 +69,8 @@ export interface BrainstormCheckpoint {
    * second one under a fresh nonce. Absent when the caller did not save.
    */
   idea_slug?: string;
+  /** The run was asked to save its page as private. */
+  idea_private?: boolean;
 }
 
 const CURRENT_SCHEMA: 2 = 2;
