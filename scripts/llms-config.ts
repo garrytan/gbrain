@@ -588,6 +588,13 @@ export const SECTIONS: DocSection[] = [
     optional: true,
     entries: [
       {
+        title: "docs/guides/reporting-bugs-with-an-agent.md",
+        description:
+          "How to report and fix GBrain bugs with a coding agent: what to check before filing, how to validate a fix, report order, and follow-up.",
+        path: "docs/guides/reporting-bugs-with-an-agent.md",
+        includeInFull: false,
+      },
+      {
         title: "docs/TESTING.md",
         description:
           "Test command tiers, the test-isolation lint (R1-R4), the canonical PGLite block, withEnv, the E2E DB lifecycle, and the file taxonomy. Maintainer-facing.",
