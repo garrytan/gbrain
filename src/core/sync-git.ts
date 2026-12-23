@@ -67,6 +67,8 @@ export interface RemovedPathSlugResolution {
   slugs: Map<string, string>;
   /** Foreign-origin fallbacks the caller must skip (and should log). */
   refused: RefusedSlugResolution[];
+  /** Paths whose slug was only derived from the name: no page records the file. */
+  derived?: ReadonlySet<string>;
 }
 
 /** Separator-normalize for source_path comparisons (mirrors sync-reconcile.ts). */
@@ -227,7 +229,7 @@ export async function resolveSlugsForRemovedPaths(
       slugs.set(f.path, f.slug);
     }
   }
-  return { slugs, refused };
+  return { slugs, refused, derived: new Set(fallbacks.map(f => f.path)) };
 }
 
 /**

@@ -195,4 +195,58 @@ exec '${realGit}' "$@"
     expect(await slugs()).toEqual(['keep', 'memories/mine', 'more', 'new']);
     expect(untracked()).toBe('?? memories/mine.md');
   }, 90_000);
+
+  const brainOnly = (slug: string) => engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'Only the brain has this.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
+
+  test('a file of that name was deleted long before the note was made: the note stays', async () => {
+    writeFileSync(join(seed, 'memo.md'), note('an old memo')); upstream('memo');
+    git(seed, 'rm', '-q', 'memo.md'); upstream('no memo');
+    await cloneByHand('--depth=1');
+    await sync();
+    await Bun.sleep(1100); // Git keeps whole seconds
+    writeFileSync(join(clone, 'memo.md'), note('another memo'));
+    await sync({ full: true });
+    expect(await slugs()).toContain('memo');
+    await cloneByHand('--depth=1');
+    const said = await sync({ full: true });
+    expect(await slugs()).toEqual(['gone', 'keep', 'memo', 'more', 'old']);
+    expect(said).toContain('Git last deleted a file of that name before the page was made');
+    expect(untracked()).toBe('');
+  }, 90_000);
+
+  test('a note that a merge commit itself added is known as committed', async () => {
+    git(seed, 'checkout', '-qb', 'topic'); writeFileSync(join(seed, 'topic.md'), note('topic')); git(seed, 'add', '-A'); git(seed, 'commit', '-qm', 'topic');
+    git(seed, 'checkout', '-q', 'main'); writeFileSync(join(seed, 'main.md'), note('main')); git(seed, 'add', '-A'); git(seed, 'commit', '-qm', 'main');
+    git(seed, 'merge', '-q', '--no-ff', '--no-commit', 'topic'); writeFileSync(join(seed, 'merged.md'), note('merged')); upstream('merge');
+    await cloneByHand('--depth=1');
+    await sync();
+    await brainOnly('mine');
+    await engine.executeRaw("UPDATE pages SET source_path = 'mine.md' WHERE source_id = 'notes' AND slug = 'mine'", []);
+    git(seed, 'rm', '-q', 'merged.md'); upstream('no merged');
+    await sync({ full: true });
+    expect(await slugs()).toEqual(['gone', 'keep', 'main', 'mine', 'more', 'old', 'topic']);
+    expect(untracked()).toBe('?? mine.md');
+  }, 90_000);
+
+  test('an excluded file whose name leads to the slug of a page that is not its own', async () => {
+    writeFileSync(join(seed, 'diary-.md'), note('not for the brain')); upstream('diary');
+    const opts = { exclude: ['diary-.md'] };
+    await sync(opts);
+    await brainOnly('diary');
+    git(seed, 'rm', '-q', 'diary-.md'); upstream('no diary');
+    loseClone();
+    await sync(opts);
+    expect(await slugs()).toContain('diary');
+  }, 90_000);
+
+  test('the synced commit is there again after a run without it: a page that was never committed gets its file back', async () => {
+    await brainOnly('mine');
+    await engine.executeRaw("UPDATE pages SET source_path = 'mine.md' WHERE source_id = 'notes' AND slug = 'mine'", []);
+    deleteAndRename();
+    await cloneByHand('--depth=1');
+    expect(await sync({ noPull: true })).toContain('gone, mine, old');
+    await sync({ full: true });
+    expect(await slugs()).toEqual(['keep', 'mine', 'more', 'new']);
+    expect(untracked()).toBe('?? mine.md');
+  }, 90_000);
 });

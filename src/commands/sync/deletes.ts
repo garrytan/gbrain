@@ -102,7 +102,7 @@ export async function sweepUnsyncableModified(
 /** The removed-file drain. Returns a partial result when the run aborts mid-drain. */
 export async function runDeletesPhase(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin'>,
+  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'excluded'>,
   progress: SyncProgress,
 ): Promise<SyncResult | undefined> {
   const { engine, completed, pagesAffected, deletedSlugs, failedFiles } = run;
@@ -178,7 +178,8 @@ export async function runDeletesPhase(
           // Deliberately handled — checkpoint so a resume doesn't re-refuse.
           await markCompleted(run, r.path);
         }
-        const deletable = batch.filter(p => resolution.slugs.has(p));
+        // #13778: an excluded file was never imported, so a page that doesn't record it isn't its page.
+        const deletable = batch.filter(p => resolution.slugs.has(p) && !(resolution.derived?.has(p) && !plan.company && plan.excluded(p)));
         const slugs = deletable.map(p => resolution.slugs.get(p) as string);
 
         // Phase B: batch soft-delete (1 round-trip per batch). #4587: the

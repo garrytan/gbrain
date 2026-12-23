@@ -32,7 +32,7 @@ export async function hasSyncedCommit(root: string, commit: string, sourceId: st
 }
 
 export interface PageAge { slug: string; created_at: Date | string }
-const createdMs = (page: PageAge): number => new Date(page.created_at).getTime();
+export const createdMs = (page: PageAge): number => new Date(page.created_at).getTime();
 
 /**
  * Before a full sync moves the bookmark: remember that the commit the source was synced at is gone, and the newest page of
@@ -42,10 +42,10 @@ export async function recordLostHistory(engine: BrainEngine, sourceId: string, c
   await engine.updateSourceConfig(sourceId, { [LOST_HISTORY_KEY]: { commit, newest_page_ms: pages.reduce((newest, page) => Math.max(newest, createdMs(page)), 0) } });
 }
 
-/** The pages that may have had a file in history the repository lost; null when none was lost. */
-export async function pagesOfLostHistory(engine: BrainEngine, sourceId: string): Promise<{ commit: string; has: (page: PageAge) => boolean } | null> {
+/** The pages that may have had a file in history the repository lost; null when none was lost, or it is there again. */
+export async function pagesOfLostHistory(engine: BrainEngine, sourceId: string, root: string): Promise<{ commit: string; has: (page: PageAge) => boolean } | null> {
   const lost = (await readSourceConfig(engine, sourceId))[LOST_HISTORY_KEY] as { commit?: unknown; newest_page_ms?: unknown } | undefined;
-  if (typeof lost?.commit !== 'string' || typeof lost.newest_page_ms !== 'number') return null;
+  if (typeof lost?.commit !== 'string' || typeof lost.newest_page_ms !== 'number' || hasCommit(root, lost.commit)) return null;
   const { commit, newest_page_ms: newest } = lost as { commit: string; newest_page_ms: number };
   return { commit, has: page => !(createdMs(page) > newest) };
 }

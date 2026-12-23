@@ -164,22 +164,36 @@ export function planReconcileDeletes(
  * Forward-slash-normalized to match `normalizeReconcilePath` membership tests.
  */
 export function listEverCommittedPaths(repoPath: string): Set<string> | null {
+  const history = committedPathHistory(repoPath);
+  return history && new Set(history.keys());
+}
+
+/**
+ * The same paths with the time (ms) of the newest commit that deleted each, or null for one no commit deleted. `-c` adds
+ * what a merge commit itself added or deleted, which `git log` leaves out (#13778).
+ */
+export function committedPathHistory(repoPath: string): Map<string, number | null> | null {
   let stdout: string;
   try {
     stdout = execFileSync(
       'git',
-      ['-C', repoPath, '-c', 'core.quotepath=off', 'log', '--all', '--no-renames',
-        '--diff-filter=A', '--format=', '--name-only'],
+      ['-C', repoPath, 'log', '--all', '--no-renames', '-c', '--diff-filter=AD', '--format=%x01%ct', '--name-status', '-z'],
       { env: gitChildEnv(), encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
     );
   } catch {
     return null;
   }
-  const set = new Set<string>();
-  for (const line of stdout.split('\n')) {
-    if (line) set.add(line.replace(/\\/g, '/'));
+  const history = new Map<string, number | null>();
+  for (const commit of stdout.split('\x01').slice(1)) {
+    const [head, ...fields] = commit.split('\0');
+    const at = Number(head!.trim()) * 1000;
+    const entries = fields.map(field => field.replace(/^\n/, '')).filter(Boolean);
+    for (let i = 0; i + 1 < entries.length; i += 2) {
+      const path = entries[i + 1]!.replace(/\\/g, '/'), deleted = history.get(path) ?? null;
+      history.set(path, entries[i]!.startsWith('D') ? Math.max(at, deleted ?? 0) : deleted);
+    }
   }
-  return set;
+  return history;
 }
 
 /**

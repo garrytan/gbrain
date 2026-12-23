@@ -685,7 +685,7 @@ async function reconcileFullSyncDeletes(
         return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
       };
       const origins = company ? null : await stalePageOrigins(engine, {
-        sid, gitContextRoot, mayFetch, signal: opts.signal, pages: rows,
+        sid, gitContextRoot, previousCommit, mayFetch, signal: opts.signal, pages: rows,
         stale: plan.staleSlugs.map(slug => ({ slug, gitPath: toGitPath(pathBySlug.get(slug) ?? '') })),
       });
       if (origins) {
