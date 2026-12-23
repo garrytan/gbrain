@@ -963,6 +963,186 @@ describe('service edge cases', () => {
   });
 });
 
+describe('--status repair command', () => {
+  /** Publish with `flags`, stop the service, then return the publish receipt and the unhealthy `--status --json` document. */
+  const unhealthyAfter = async (flags: string[], edit?: (receipt: Record<string, unknown>) => void) => {
+    const f = fakeTailnet({ funnelCapable: true });
+    expect(await runMcpExpose([...flags, '--yes'], f.deps)).toBe(0);
+    const path = receiptPath(f.serveDir);
+    const before = readExposeReceipt(path)!;
+    if (edit) { const raw = JSON.parse(readFileSync(path, 'utf-8')); edit(raw); writeFileSync(path, JSON.stringify(raw)); }
+    f.stopService();
+    f.stdout.length = 0;
+    expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+    const doc = jsonDoc(f);
+    f.stdout.length = 0;
+    return { f, before, doc };
+  };
+  const settings = (r: ExposeReceipt) => ({ port: r.port, mode: r.mode, surface: r.surface, advertise: r.advertise, enable_dcr: r.enable_dcr, binary: r.tailscale.binary, dns_name: r.tailscale.dns_name });
+  const serveLine = (f: Fake) => readFileSync(wrapperPath(f.serveDir), 'utf-8').split('\n').filter(l => l.startsWith('exec '));
+  const publishes = (doc: { next_actions: string[] }) => doc.next_actions.filter(a => a.startsWith('gbrain mcp expose') && !a.includes('--remove') && !a.includes('--status'));
+
+  for (const flags of [
+    [], ['--surface', 'verbs'], ['--surface', 'core'], ['--surface', 'starter'], ['--surface', 'full'], ['--port', '4000'], ['--enable-dcr'], ['--funnel'], ['--no-tailscale'],
+    ['--port', '4000', '--funnel', '--surface', 'verbs', '--enable-dcr'],
+  ]) {
+    test(`running it after \`${['expose', ...flags].join(' ')}\` keeps every setting`, async () => {
+      const { f, before, doc } = await unhealthyAfter(flags);
+      const wrapper = serveLine(f);
+      const [command, ...others] = publishes(doc);
+      expect(others).toEqual([]);
+      expect(doc.message).toContain(command);
+      f.calls.length = 0;
+      expect(await runMcpExpose(command.split(' ').slice(3), f.deps)).toBe(0);
+      expect(settings(readExposeReceipt(receiptPath(f.serveDir))!)).toEqual(settings(before));
+      expect(serveLine(f)).toEqual(wrapper);
+      if (flags.includes('--no-tailscale')) expect(joinedCalls(f).filter(c => c.includes('tailscale'))).toEqual([]);
+    });
+  }
+  test('--no-service is repeated, so the repair installs no service', async () => {
+    const f = fakeTailnet();
+    writeExposeReceipt(receiptPath(f.serveDir), fullReceipt(f, { surface: 'core' }));
+    expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+    expect(publishes(jsonDoc(f))).toEqual(['gbrain mcp expose --surface core --no-service --yes']);
+  });
+  for (const [name, edit, missing] of [
+    ['no surface', (r) => { delete r.surface; }, ['--surface']],
+    ['an unknown surface', (r) => { r.surface = 'everything'; }, ['--surface']],
+    ['an unknown listing', (r) => { r.surface = 'full'; r.advertise = 'everything'; }, ['--surface']],
+    ['no DCR setting', (r) => { delete r.enable_dcr; }, ['--enable-dcr']],
+    ['neither', (r) => { delete r.surface; delete r.enable_dcr; }, ['--surface', '--enable-dcr']],
+    ['an unknown service state', (r) => { (r.service as Record<string, unknown>).state = ''; }, ['--no-service']],
+    ['a blank Tailscale binary', (r) => { r.tailscale = { binary: ' ', dns_name: null }; }, ['--no-tailscale']],
+    ['no Tailscale but an https address', (r) => { r.tailscale = { binary: null, dns_name: null }; }, ['--no-tailscale']],
+  ] as [string, (r: Record<string, unknown>) => void, string[]][]) {
+    test(`a receipt with ${name} prints no publish command and names the missing flags`, async () => {
+      const { doc } = await unhealthyAfter(['--surface', 'verbs'], edit);
+      expect(doc).toMatchObject({ status: 'error', reason: 'status_unhealthy' });
+      expect(publishes(doc)).toEqual([]);
+      expect(doc.message).toContain(`does not say what was used for ${missing.join(', ')}`);
+      expect(doc.message).not.toContain('--yes');
+    });
+  }
+  for (const [name, text] of [['not JSON', '{"version": 1, "surf'], ['JSON with fields missing', '{"version":1,"surface":"verbs"}']]) {
+    test(`a receipt that is ${name} prints no publish command and names every publish flag`, async () => {
+      for (const published of [true, false]) {
+        const f = fakeTailnet();
+        if (published) expect(await runMcpExpose(['--surface', 'verbs', '--yes'], f.deps)).toBe(0);
+        mkdirSync(f.serveDir, { recursive: true });
+        writeFileSync(receiptPath(f.serveDir), text);
+        f.stdout.length = 0;
+        expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(published ? 1 : 2);
+        const doc = jsonDoc(f);
+        expect(doc).toMatchObject({ reason: published ? 'leftovers_without_receipt' : 'not_exposed', receipt: null });
+        expect(publishes(doc)).toEqual([]);
+        expect(checkOf(doc, 'receipt')?.status).toBe('warn');
+        for (const flag of ['--port', '--funnel', '--surface', '--enable-dcr', '--no-tailscale', '--no-service']) expect(doc.message).toContain(flag);
+        expect(readFileSync(receiptPath(f.serveDir), 'utf-8')).toBe(text);
+      }
+    });
+  }
+  test('a --no-service re-run over an installed service keeps its settings on record, and the repair keeps them too', async () => {
+    const f = fakeTailnet({ funnelCapable: true });
+    expect(await runMcpExpose(['--surface', 'verbs', '--enable-dcr', '--yes'], f.deps)).toBe(0);
+    const wrapper = serveLine(f);
+    expect(await runMcpExpose(['--no-service', '--funnel', '--yes'], f.deps)).toBe(0);
+    expect(readExposeReceipt(receiptPath(f.serveDir))).toMatchObject({ surface: 'verbs', enable_dcr: true, mode: 'funnel' });
+    f.stopService();
+    f.stdout.length = 0;
+    expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+    const [command] = publishes(jsonDoc(f));
+    expect(command).toBe('gbrain mcp expose --funnel --surface verbs --enable-dcr --yes');
+    expect(await runMcpExpose(command.split(' ').slice(3), f.deps)).toBe(0);
+    expect(serveLine(f)).toEqual(wrapper);
+  });
+  for (const [name, flags, edit, differs] of [
+    ['surface', ['--surface', 'verbs'], (r) => { r.surface = 'full'; }, '--surface'],
+    ['DCR setting', [], (r) => { r.enable_dcr = true; }, '--enable-dcr'],
+  ] as [string, string[], (r: Record<string, unknown>) => void, string][]) {
+    test(`a receipt whose ${name} differs from the installed wrapper prints no publish command`, async () => {
+      const { doc } = await unhealthyAfter(flags, edit);
+      expect(publishes(doc)).toEqual([]);
+      expect(doc.message).toContain(`says about ${differs} does not match what is installed`);
+    });
+  }
+  test('an older receipt that recorded defaults over a kept service prints no publish command, also when the wrapper is gone', async () => {
+    for (const wrapperGone of [false, true]) {
+      const { f } = await unhealthyAfter(['--surface', 'verbs'], (r) => { r.surface = 'full'; });
+      if (wrapperGone) rmSync(wrapperPath(f.serveDir));
+      expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+      const doc = jsonDoc(f);
+      expect(publishes(doc)).toEqual([]);
+      expect(doc.message).toContain('--surface');
+    }
+  });
+  test('a --no-service publish of another port over an installed service prints no command that moves the service there', async () => {
+    const f = fakeTailnet({ funnelCapable: true });
+    expect(await runMcpExpose(['--no-tailscale', '--surface', 'full', '--enable-dcr', '--yes'], f.deps)).toBe(0);
+    await runMcpExpose(['--port', '4000', '--surface', 'verbs', '--funnel', '--no-service', '--yes'], f.deps);
+    expect(readExposeReceipt(receiptPath(f.serveDir))).toMatchObject({ port: 4000, mode: 'funnel' });
+    f.stopService();
+    f.stdout.length = 0;
+    expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+    const doc = jsonDoc(f);
+    expect(publishes(doc)).toEqual([]);
+    expect(doc.message).toContain('--port');
+  });
+  test('a Funnel receipt prints no public command while the live handler cannot be read; a tailnet receipt still repairs', async () => {
+    for (const funnel of [true, false]) {
+      const f = fakeTailnet({ funnelCapable: true });
+      expect(await runMcpExpose([...(funnel ? ['--funnel'] : []), '--yes'], f.deps)).toBe(0);
+      const run = f.deps.run!;
+      f.deps.run = async (argv, o) => (argv.join(' ') === `${TS} serve status --json` ? { status: 1, stdout: '', stderr: 'boom' } : run(argv, o));
+      f.stdout.length = 0;
+      expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+      expect(publishes(jsonDoc(f))).toEqual(funnel ? [] : ['gbrain mcp expose --yes']);
+    }
+  });
+  test('a wrapper gbrain cannot read a surface from prints no publish command', async () => {
+    const f = fakeTailnet();
+    expect(await runMcpExpose(['--yes'], f.deps)).toBe(0);
+    writeFileSync(wrapperPath(f.serveDir), '#!/bin/bash\nexit 0\n');
+    f.stopService();
+    f.stdout.length = 0;
+    expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+    expect(publishes(jsonDoc(f))).toEqual([]);
+  });
+  test('a handler that is private now is never made public again by the repair', async () => {
+    const f = fakeTailnet({ funnelCapable: true });
+    expect(await runMcpExpose(['--funnel', '--yes'], f.deps)).toBe(0);
+    await f.run([TS, 'serve', '--bg', '3131']);
+    f.stdout.length = 0;
+    expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+    const doc = jsonDoc(f);
+    expect(publishes(doc)).toEqual([]);
+    expect(doc.message).toContain('says about --funnel does not match what is installed');
+  });
+  test('a refused --no-tailscale re-run suggests no publish command, in the plan, the message or next_actions', async () => {
+    for (const flags of [[], ['--surface', 'verbs'], ['--funnel', '--surface', 'verbs']]) {
+      const f = fakeTailnet({ funnelCapable: true });
+      expect(await runMcpExpose([...flags, '--yes'], f.deps)).toBe(0);
+      const before = readExposeReceipt(receiptPath(f.serveDir));
+      for (const run of [['--yes'], ['--dry-run'], ['--yes', '--json']]) {
+        f.stdout.length = 0; f.stderr.length = 0;
+        await runMcpExpose(['--no-tailscale', ...run], f.deps);
+        const output = [...f.stdout, ...f.stderr].join('\n');
+        expect(output).toContain('gbrain mcp expose --remove --yes');
+        expect(output).not.toContain('without --no-tailscale');
+        expect(output).not.toMatch(/gbrain mcp expose (?!--remove)/);
+      }
+      expect(readExposeReceipt(receiptPath(f.serveDir))).toEqual(before);
+    }
+  });
+  test('the human output prints the same command', async () => {
+    const f = fakeTailnet();
+    expect(await runMcpExpose(['--surface', 'verbs', '--yes'], f.deps)).toBe(0);
+    f.stopService();
+    f.stdout.length = 0;
+    expect(await runMcpExpose(['--status'], f.deps)).toBe(1);
+    expect(f.stdout.join('\n')).toContain('gbrain mcp expose --surface verbs --yes');
+  });
+});
+
 describe('--status', () => {
   test('without a receipt: human exit 0, --json exit 2 not_exposed', async () => {
     const f = fakeTailnet();
@@ -2368,11 +2548,11 @@ describe('scoped off + honest recovery (adversarial-review batch)', () => {
     expect(await runMcpExpose(['--yes', '--no-tailscale', '--json'], f.deps)).toBe(1);
     const doc = jsonDoc(f);
     expect(doc).toMatchObject({ status: 'error', reason: 'tailscale_receipt_present' });
-    expect(doc.message).toBe(`This brain is already published on your tailnet at https://${DNS}; run \`gbrain mcp expose --remove --yes\` first, or re-run without --no-tailscale.`);
+    expect(doc.message).toBe(`This brain is already published on your tailnet at https://${DNS}; nothing was changed. To take it off the tailnet, run \`gbrain mcp expose --remove --yes\` first, then publish again with --no-tailscale and the other flags you used.`);
     expect(checkOf(doc, 'plan')).toMatchObject({ status: 'fail' });
     expect(checkOf(doc, 'plan')?.detail).toContain(`Tailscale REFUSED (--no-tailscale): this brain is already published on your tailnet at https://${DNS}`);
     expect(checkOf(doc, 'consent')).toBeUndefined();
-    expect(doc.next_actions).toEqual(['gbrain mcp expose --remove --yes', 'gbrain mcp expose --yes']);
+    expect(doc.next_actions).toEqual(['gbrain mcp expose --remove --yes']);
     expect(doc.receipt).toEqual(before);
     expect(readExposeReceipt(receiptPath(f.serveDir))).toEqual(before);
     expect(joinedCalls(f).some(c => c.includes('--bg') || c.startsWith('systemctl --user enable') || c.startsWith('systemctl --user restart'))).toBe(false);

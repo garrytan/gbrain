@@ -105,13 +105,18 @@ gbrain mcp expose --status --json
 - `effective_engine: "pglite"` → note the single-writer rule (below) before
   continuing; `"postgres"` → concurrent local commands stay fine.
 - `--status` reports `status: "not_exposed"` (exit 2 with `--json`) →
-  Phase 2. `status: "exposed"` → skip to Phase 3 with the printed
+  Phase 2, unless its `receipt` check is `warn`: the brain was published
+  before and its settings can't be read. Ask the user which flags they used
+  (`message` lists them) and pass those in Phase 2; never use the examples'
+  defaults there. `status: "exposed"` → skip to Phase 3 with the printed
   `mcp_url`. `status: "pending"` → the certificate or service is still coming
   up; re-run `--status` in a minute before changing anything.
   `reason: "leftovers_without_receipt"` (exit 1) → an interrupted run left
   the wrapper, the unit / service or a `:443` handler behind; run the exact
   `gbrain mcp expose --remove --yes …` line from `next_actions` (it carries
-  `--force` only when a handler stands alone), then Phase 2.
+  `--force` only when a handler stands alone), then Phase 2. If the user had
+  published before, ask which flags they used (`message` lists them) and pass
+  the same ones; the defaults can publish more than they chose.
 - The brain is already reachable over HTTPS by other means (an existing
   `serve --http` behind ngrok / a reverse proxy, or a brain hosted elsewhere) →
   do NOT run `gbrain mcp expose`. Go straight to hosted access: choose the
@@ -166,7 +171,7 @@ Relay every prompt the command surfaces:
 | `tailscale_unknown` (exit 1) — `tailscale serve --bg` did not finish within 60s | The CLI is waiting on the operator (an enablement step the pre-checks could not see). Have them run the printed `tailscale serve --bg <port>` by hand to see its prompt, then re-run |
 | `tailscale_needs_login` | Linux: `sudo tailscale set --operator=$USER` then `sudo tailscale up`; macOS: `tailscale up` or open the Tailscale app and sign in; then re-run |
 | `tailscale_login_manual` (exit 2) — "tailscale at <path> is not a system install, so gbrain will not run it with sudo" | The `tailscale` on `PATH` is user-writable (e.g. `~/.local/bin`); gbrain never runs it as root. The printed command names that path — `sudo <path> set --operator=$USER && sudo <path> up` (a bare `sudo tailscale` would not find a binary outside sudo's `secure_path`). Running it is the operator choosing to trust that binary: say so, let them run it themselves, then re-run the printed command |
-| `tailscale_receipt_present` (exit 1, `plan` fails) — "This brain is already published on your tailnet at <url>" | `--no-tailscale` was passed while a live Serve/Funnel mapping is on record. Run `gbrain mcp expose --remove --yes` first, or drop `--no-tailscale` |
+| `tailscale_receipt_present` (exit 1, `plan` fails) — "This brain is already published on your tailnet at <url>" | `--no-tailscale` was passed while a live Serve/Funnel mapping is on record. Nothing was changed. To take it off the tailnet, run `gbrain mcp expose --remove --yes` first, then publish again with `--no-tailscale` and the other flags the user published with; ask if you don't know them |
 | `tailscale_daemon_not_running` (exit 2) | macOS `open -a Tailscale`; Linux `sudo systemctl enable --now tailscaled`; then re-run |
 | `foreign_serve_config` — "tailscale serve already proxies :443 to …" (exit 1) | Show the user what the existing handler proxies (`tailscale serve status`); only `--force` on their explicit yes. A handler owned by another terminal's foreground `tailscale serve` session cannot be taken over — it must be stopped in that terminal |
 | `foreign_listener` — "Something already answers on 127.0.0.1:<port> and no expose receipt claims it" (exit 1, refused BEFORE anything is published; ANY listener counts — an accepted TCP connect from a non-HTTP service as much as a 404) | Stop the other process, pick another `--port`, or pass `--no-service` to publish it as-is. If it is a gbrain server left by an interrupted run, `gbrain mcp expose --remove --yes` first (receipt-less recovery) |
@@ -183,7 +188,7 @@ Relay every prompt the command surfaces:
 | `tailscale_missing` (exit 1, `--no-install`) / `tailscale_unsupported_platform` / `tailscale_install_failed` (exit 1) | Tailscale is not installed and was not (or could not be) installed. Relay the printed install command or `https://tailscale.com/download`, have the user sign in, then re-run |
 | `tailscale_publish_unconfirmed` (exit 1) — `serve --bg` exited 0 but the re-read shows no handler (or could not be read) | Run `tailscale serve status`; `gbrain mcp expose --remove --yes` clears a handler for the port without a receipt (`--force` when no wrapper or service of gbrain's exists yet), then re-run |
 | `service_install_failed` (exit 1) | The handler IS published and the receipt written with `service.state: stopped`. Read the error and `~/.gbrain/serve/serve.err`, fix, re-run; or `gbrain mcp expose --remove --yes` |
-| `status_unhealthy` (`--status`, exit 1) | A named check failed (`tailscale.publish`, `service`, `verify.local`); apply that row, then `gbrain mcp expose --yes` repairs |
+| `status_unhealthy` (`--status`, exit 1) | A named check failed (`tailscale.publish`, `service`, `verify.local`); apply that row, then run the exact `gbrain mcp expose … --yes` line from `next_actions`; it repeats the settings the user published with. No such line → `message` names the flags the receipt doesn't hold or that gbrain couldn't match with what is installed: ask the user what they want for those, never publish with the defaults instead |
 | `recovered_without_receipt` (`--remove`, exit 0) | The receipt-less recovery finished: report what was removed and what was left (the admin token stays) |
 
 Never work around a classified error by editing Tailscale state by hand;

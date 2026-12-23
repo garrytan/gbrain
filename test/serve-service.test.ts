@@ -514,6 +514,7 @@ exit 0
     expect(r1.status).toBe(1);
     expect(r1.stderr).toContain('admin token file missing or unreadable');
     expect(r1.stderr).toContain('re-run: gbrain mcp expose');
+    expect(r1.stderr).toContain('gbrain mcp expose --status');
     expect(existsSync(noToken.record)).toBe(false);
     // baked path is gone, but a `gbrain` sits on PATH → used, with a log line on stdout
     const gone = scaffold(['/nonexistent/gbrain']);
