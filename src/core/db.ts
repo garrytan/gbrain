@@ -4,6 +4,7 @@ import { traceSqlOptions } from './sql-trace.ts';
 import { CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL, seedChunkFtsReadinessFromPool } from './postgres-engine/chunk-fts-readiness.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { beginReadWrite } from './postgres-engine/read-write-transactions.ts';
+import { assertSameAddress, rememberedAddress } from './postgres-engine/remembered-address.ts';
 import { warnPoolerPrepareOffOnce } from './pooler-notice.ts';
 import { GBrainError, type EngineConfig } from './types.ts';
 import { SCHEMA_SQL } from './schema-embedded.generated.ts';
@@ -585,6 +586,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
         'database_url_mismatch',
       );
     }
+    assertSameAddress(config, sql);
     return false; // joined an existing singleton — caller is a borrower
   }
 
@@ -622,6 +624,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
       array_types: resolveArrayTypes(url),
       ...readPoolPipelineOptions(url),
       ...transactionPipelineOptions(url),
+      ...rememberedAddress(config),
     };
     opts.connection = { ...timeouts, application_name: gbrainApplicationName() };
     if (typeof prepare === 'boolean') {

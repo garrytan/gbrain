@@ -16,7 +16,7 @@ import { importFile, importImageFile, isImageFilePath, type ImportResult } from 
 import { gitFirstCommitDates } from '../core/git-first-commit.ts';
 import { gitLsFiles, gitLsFilesWithStderr, gitWorktreeRootAndPrefix } from '../core/git-visible-files.ts';
 import { currentCompanyBrainSync, importCompanyBrainFile } from '../core/company-brain/profile.ts';
-import { loadConfig, gbrainPath } from '../core/config.ts';
+import { gbrainPath } from '../core/config.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import {
@@ -59,7 +59,6 @@ import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { importSourceRefusal } from './import-source-refusal.ts';
 import { extractImportLinks, importLinksJsonFields, importLinksResultFields, importLinksSummaryLines } from './import-links.ts';
 import { wrapShadowSibling } from '../shadow/state.ts';
-import { workerEngineConfig } from '../core/postgres-engine/worker-config.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
 import { formatRemovableVolumeTccMessage, handleRemovableVolumeWalkError } from '../core/macos-removable-volume.ts';
 import { assertHostRemovableVolumeReadable, hostMacOsVolumeProbe, rethrowHostRemovableVolumeTcc } from './macos-removable-volume-host.ts';
@@ -498,7 +497,7 @@ export async function runImport(
   // v0.22.13 (PR #490 Q2): shared parseWorkers helper rejects bad input
   // (--workers 0, -3, "foo") with a loud error instead of silently falling
   // through to 1. Mirrors sync.ts's flag handling.
-  const { clampWorkersForConnectionBudget, parseWorkers, resolveMaxConnections } = await import('../core/sync-concurrency.ts');
+  const { clampWorkersForConnectionBudget, parseWorkers, resolveMaxConnections, workerDatabaseUrl } = await import('../core/sync-concurrency.ts');
   let workerCount: number;
   try {
     workerCount = parseWorkers(workersArg ?? undefined) ?? 1;
@@ -879,20 +878,17 @@ export async function runImport(
   let workerFailed = false;
   try {
     if (actualWorkers > 1) {
-      // v0.22.13 (PR #490 A1 + Q3): use engine.kind discriminator (not config.engine
-      // string sniff) and fall back to serial when database_url is unset. Both
-      // checks belt-and-suspenders so we never crash on a null assertion.
-      const config = loadConfig();
-      if (engine.kind === 'pglite' || !config?.database_url) {
+      const databaseUrl = workerDatabaseUrl(engine);
+      if (!databaseUrl) {
         for (let i = 0, batch: string[]; i < files.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(files, i, managedImport && !company));
       } else {
         const { PostgresEngine } = await import('../core/postgres-engine.ts');
-        const { connectWithRetry, resolvePoolSize } = await import('../core/db.ts');
+        const { connectWithRetry: connect, resolvePoolSize } = await import('../core/db.ts');
+        const connectWithRetry = (await import('../core/postgres-engine/worker-database.ts')).connectWorkersOf(engine, connect);
         // Each child keeps the established two-connection pool. GBRAIN_POOL_SIZE
         // controls the parent pool; GBRAIN_MAX_CONNECTIONS clamps the child
         // count above so the combined footprint stays within the operator's cap.
         const workerPoolSize = Math.min(2, resolvePoolSize(2));
-        const databaseUrl = config.database_url;
 
         // v0.22.13 (PR #490 A2): connect workers serially so a partial failure
         // leaves us with the connected ones already pushed onto workerEngines
@@ -903,7 +899,7 @@ export async function runImport(
           for (let i = 0; i < actualWorkers; i++) {
             if (signal?.aborted) break;
             const eng = new PostgresEngine();
-            await connectWithRetry(eng, { ...workerEngineConfig(engine, databaseUrl), poolSize: workerPoolSize }, { retryConnectTimeout: true });
+            await connectWithRetry(eng, { database_url: databaseUrl, poolSize: workerPoolSize }, { retryConnectTimeout: true });
             workerEngines.push(wrapShadowSibling(engine, eng)); // shadow mode samples, follows and observes a worker's writes as the primary's
           }
 
