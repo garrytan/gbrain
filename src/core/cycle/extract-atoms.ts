@@ -1316,14 +1316,8 @@ export async function runPhaseExtractAtoms(
         try {
           outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel, embed: !batchRun.replayOnly, requestedVisibility: visibility, minFloorBase: heldMinFloorBase, ...withdrawnHints });
           heldRet = outcome.state === 'held' && item.kind === 'page' && !truncated ? await retireWithdrawnQuoteAtoms(engine, sourceId, item, promptContent, { runId, originLabel, omitRows }) : null;
-          if (outcome.state === 'held' && heldRet?.retired.length && !heldRet.deferred) {
-            outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel, embed: !batchRun.replayOnly, requestedVisibility: visibility, minFloorBase: Math.max(heldMinFloorBase ?? 0, typeof outcome.context.owned === 'number' ? outcome.context.owned : 0) || undefined });
-          }
-        } catch (pubErr) {
-          const committedRetires = [...renamed, ...(heldRet?.retired ?? [])];
-          if (committedRetires.length) await atomFiles?.write([], committedRetires).catch(() => {});
-          throw pubErr;
-        }
+          if (outcome.state === 'held' && heldRet?.retired.length && !heldRet.deferred) outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel, embed: !batchRun.replayOnly, requestedVisibility: visibility, minFloorBase: Math.max(heldMinFloorBase ?? 0, typeof outcome.context.owned === 'number' ? outcome.context.owned : 0) || undefined });
+        } catch (pubErr) { if (renamed.length || heldRet?.retired.length) await atomFiles?.write([], [...renamed, ...(heldRet?.retired ?? [])]).catch(() => {}); throw pubErr; }
         if (outcome.state === 'held') { if (renamed.length || heldRet?.retired.length) await atomFiles?.write([], [...renamed, ...(heldRet?.retired ?? [])]); continue; }
         const publishedSlugs = new Set(unmanagedAtoms.map(atom => atom.slug));
         await atomFiles?.write([...publishedSlugs], [...outcome.retired, ...renamed, ...(heldRet?.retired ?? [])].filter(s => !publishedSlugs.has(s)));
