@@ -63,6 +63,17 @@ export async function absentRecordedFile(engine: BrainEngine, sourceId: string, 
   if (!sourcePath || !isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile })) return null;
   const target = await resolvePageWriteTarget(engine, page.slug, sourceId, { includeDeleted: true });
   if (!target.ok || inSyncableTree(target.filePath)) return null;
+  if (existsSync(target.writeRoot)) {
+    const { classicDbOnlyVerdict, hasClassicDbOnlyConfig } = await import('../../commands/sync/db-only.ts');
+    const mode = await scannerSlugRootMode(engine, sourceId, target.writeRoot);
+    const gitRoot = gitTopLevel(target.writeRoot);
+    const dbOnlyScope = {
+      gitContextRoot: realpathSync(gitRoot ?? target.writeRoot),
+      syncScopeRoot: realpathSync(target.writeRoot),
+      slugRootMode: mode,
+    };
+    if (hasClassicDbOnlyConfig(dbOnlyScope) && classicDbOnlyVerdict(dbOnlyScope, page.slug) !== false) return null;
+  }
   const heldOrigins = await heldRenameOriginPaths(engine, sourceId);
   if (heldOrigins.has(sourcePath)) return null;
   const rel = relative(target.writeRoot, target.filePath);
@@ -197,10 +208,19 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
   if (!inspected.length) return result;
   const { collectSyncableFiles } = await import('../../commands/import.ts');
   const present = new Set(collectSyncableFiles(root, { strategy, metafilePages }).map(file => resolve(file)));
-  const candidates = inspected.filter(row => !present.has(resolve(fileOf(row))));
-  if (!candidates.length) return result;
+  const absent = inspected.filter(row => !present.has(resolve(fileOf(row))));
+  if (!absent.length) return result;
   const skipWorktree = gitRoot ? listSkipWorktreePaths(root) : null;
   if ((inGit || gitRoot) && (!gitRoot || skipWorktree === null)) return result;
+  const { partitionClassicDbOnlyItems } = await import('../../commands/sync/db-only.ts');
+  const dbOnlyScope = {
+    gitContextRoot: realpathSync(gitRoot ?? root),
+    syncScopeRoot: realpathSync(root),
+    slugRootMode: mode,
+  };
+  const { remaining: candidates } = partitionClassicDbOnlyItems(absent, dbOnlyScope, row => row.slug);
+  result.inspected -= absent.length - candidates.length;
+  if (!candidates.length) return result;
   const heldOrigins = await heldRenameOriginPaths(engine, sourceId);
   for (const row of candidates) {
     if (heldOrigins.has(row.source_path)) continue;

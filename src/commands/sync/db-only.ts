@@ -14,10 +14,10 @@ import { serr } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
-import { sourceDbOnlyVerdict, sourceDbOnlyVerdictUnderPrefix } from '../../core/persistence/source-storage.ts';
+import { sourceDbOnlyVerdict, sourceDbOnlyVerdictInScope } from '../../core/persistence/source-storage.ts';
 import type { SlugRootMode } from '../../core/sync-anchor.ts';
 import { gitRelativePath } from '../../core/sync-git.ts';
-import { DEFAULT_SOURCE_ID, resolveSlugForPath } from '../../core/sync.ts';
+import { DEFAULT_SOURCE_ID, resolveSlugForPath, slugifyPath } from '../../core/sync.ts';
 
 export type DbOnlyVerdict = boolean | 'unknown';
 
@@ -49,6 +49,11 @@ export function hasClassicDbOnlyConfig(scope: ClassicDbOnlyScope): boolean {
   return scope.syncScopeRoot !== scope.gitContextRoot && mayHaveGbrainYml(scope.gitContextRoot);
 }
 
+function expandSlugDir(dir: string): string[] {
+  const slugDir = slugifyPath(dir);
+  return slugDir ? [dir, `${slugDir}/`] : [dir];
+}
+
 /**
  * Evaluate whether `slug` is protected by `storage.db_only` (`true`), must be
  * held fail-closed because `gbrain.yml` is invalid/ambiguous (`'unknown'`), or
@@ -56,51 +61,55 @@ export function hasClassicDbOnlyConfig(scope: ClassicDbOnlyScope): boolean {
  */
 export function classicDbOnlyVerdict(scope: ClassicDbOnlyScope, slug: string): DbOnlyVerdict {
   const rel = gitRelativePath(scope.gitContextRoot, scope.syncScopeRoot);
-  if (!rel) return sourceDbOnlyVerdict(scope.syncScopeRoot, slug);
+  if (!rel) return sourceDbOnlyVerdict(scope.syncScopeRoot, slug, expandSlugDir);
 
   const rawRel = rel.toLowerCase();
+  const rawRelNfc = rel.normalize('NFC').toLowerCase();
   const probe = resolveSlugForPath(`${rel}/x.md`);
   const slugifiedRel = probe.endsWith('/x') ? probe.slice(0, -'/x'.length) : '';
+
+  let localSlug: string | null;
+  if (scope.slugRootMode === 'git-root') {
+    const matchedPrefix = (slugifiedRel && slug.startsWith(`${slugifiedRel}/`))
+      ? slugifiedRel
+      : slug.startsWith(`${rawRelNfc}/`) ? rawRelNfc
+      : slug.startsWith(`${rawRel}/`) ? rawRel
+      : '';
+    localSlug = matchedPrefix ? slug.slice(matchedPrefix.length + 1) : null;
+  } else {
+    localSlug = slug;
+  }
 
   // 1. Source-local gbrain.yml (at syncScopeRoot). In git-root mode, strip the
   // scope's leading prefix so a source-local bare rule matching the subpath name
   // (e.g. notes/gbrain.yml declaring "notes/") only matches notes/notes/*, while
   // still matching git-root-prefixed entries strictly deeper than "<prefix>/"
-  // (e.g. "notes/meetings/") for parity with managed sync, doctor, and import.
-  let verdict: DbOnlyVerdict;
-  if (scope.slugRootMode === 'git-root') {
-    const matchedPrefix = (slugifiedRel && slug.startsWith(`${slugifiedRel}/`))
-      ? slugifiedRel
-      : slug.startsWith(`${rawRel}/`) ? rawRel : '';
-    if (matchedPrefix) {
-      verdict = mergeDbOnlyVerdict(
-        sourceDbOnlyVerdict(scope.syncScopeRoot, slug.slice(matchedPrefix.length + 1)),
-        sourceDbOnlyVerdictUnderPrefix(scope.syncScopeRoot, slug, matchedPrefix),
-      );
-      if (slugifiedRel && slugifiedRel !== rawRel && matchedPrefix === slugifiedRel) {
-        const rawPrefixed = `${rawRel}/${slug.slice(slugifiedRel.length + 1)}`;
-        verdict = mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdictUnderPrefix(scope.syncScopeRoot, rawPrefixed, rawRel));
-      }
-    } else {
-      verdict = sourceDbOnlyVerdict(scope.syncScopeRoot, slug);
-    }
-  } else {
-    verdict = sourceDbOnlyVerdict(scope.syncScopeRoot, slug);
+  // (e.g. "notes/Meeting Notes/") for parity with managed sync, doctor, and import.
+  let verdict = sourceDbOnlyVerdict(scope.syncScopeRoot, localSlug ?? slug, expandSlugDir);
+  if (scope.slugRootMode === 'git-root' && localSlug !== null) {
+    verdict = mergeDbOnlyVerdict(
+      verdict,
+      sourceDbOnlyVerdictInScope(
+        scope.syncScopeRoot,
+        localSlug,
+        [rawRelNfc, ...(slugifiedRel ? [slugifiedRel] : [])],
+        { allowExactScope: false, expandSubDir: expandSlugDir },
+      ),
+    );
   }
 
   // 2. Repo-root gbrain.yml (at gitContextRoot, aligned with manageGitignoreAtGitRoot).
-  // Map slugs into repo-root coordinates using the actual lowercased git-relative
-  // directory spelling (never a lossy slugified alias) so "Notes Archive" matches
-  // "Notes Archive/meetings/" and never inherits a sibling "notes-archive/" rule.
-  let repoSlug: string;
-  if (scope.slugRootMode === 'source-root') {
-    repoSlug = slug ? `${rawRel}/${slug}` : '';
-  } else if (slugifiedRel && slugifiedRel !== rawRel && slug.startsWith(`${slugifiedRel}/`)) {
-    repoSlug = `${rawRel}/${slug.slice(slugifiedRel.length + 1)}`;
-  } else {
-    repoSlug = slug;
-  }
-  return mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdict(scope.gitContextRoot, repoSlug));
+  // Match only declarations rooted at this source's exact directory spelling
+  // (never a slugified alias of the scope prefix) so "Notes Archive/meetings/"
+  // never leaks to sibling "notes-archive", while subfolders below the scope
+  // expand with `expandSlugDir` so spaced/accented folders cover their slugs.
+  const repoVerdict = sourceDbOnlyVerdictInScope(
+    scope.gitContextRoot,
+    localSlug ?? '',
+    [rawRelNfc],
+    { allowExactScope: localSlug !== null, expandSubDir: expandSlugDir },
+  );
+  return mergeDbOnlyVerdict(verdict, repoVerdict);
 }
 
 export interface ClassicDbOnlyPartition<T> {

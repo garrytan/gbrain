@@ -47,6 +47,11 @@ import { createSyncRun, type SyncPlan } from '../src/commands/sync/sync-run.ts';
 import { commitAndPush } from '../src/core/git/commit-push.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { classicDbOnlyVerdict } from '../src/commands/sync/db-only.ts';
+import { missingRecordedFilesEntry } from '../src/commands/doctor/checks/missing-recorded-files.ts';
+import type { DoctorContext } from '../src/commands/doctor/context.ts';
+import type { Check } from '../src/commands/doctor.ts';
+import { absentRecordedFile } from '../src/core/persistence/detached-pages.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { createProgress } from '../src/core/progress.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -1013,5 +1018,245 @@ for (const backend of testBackends()) {
       const holdsAfterRetry = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
       expect(holdsAfterRetry.some(h => h.path === 'meetings/sparse-note.md')).toBe(false);
     }, 90_000);
+    test('spaced and accented storage.db_only folders are kept across incremental, working-tree, rename, and full sync', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('spaced-accented');
+      writeMd(repo, 'meetings/m1.md', 'Meeting 1');
+      writeMd(repo, 'Meeting Notes/kickoff.md', 'Kickoff Meeting');
+      writeMd(repo, 'Réunions/compte-rendu.md', 'Compte Rendu');
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      writeMd(repo, 'people/bob-example.md', 'Bob Example');
+      commitAll(repo, 'seed spaced and accented folders');
+
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(await liveSlugs(engine, sourceId)).toEqual([
+        'meeting-notes/kickoff',
+        'meetings/m1',
+        'people/alice-example',
+        'people/bob-example',
+        'reunions/compte-rendu',
+      ]);
+
+      writeFileSync(
+        join(repo, 'gbrain.yml'),
+        'storage:\n  db_only:\n    - meetings/\n    - "Meeting Notes/"\n    - "Réunions/"\n',
+      );
+      manageGitignoreAtGitRoot(repo, engine.kind);
+      git(repo, 'rm', '-r', '-q', '--cached', 'meetings', 'Meeting Notes', 'Réunions');
+      git(repo, 'rm', '-q', 'people/bob-example.md');
+      commitAll(repo, 'untrack db_only folders and delete bob');
+
+      const expectedKept = [
+        'meeting-notes/kickoff',
+        'meetings/m1',
+        'people/alice-example',
+        'reunions/compte-rendu',
+      ];
+      const inc = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(inc.status).toBe('synced');
+      expect(inc.deleted).toBe(1);
+      expect(await liveSlugs(engine, sourceId)).toEqual(expectedKept);
+
+      // Working-tree sync after removing ignored files from disk also keeps all three folders.
+      unlinkSync(join(repo, 'Meeting Notes/kickoff.md'));
+      unlinkSync(join(repo, 'Réunions/compte-rendu.md'));
+      const wt = await runClassicSync(home, { repoPath: repo, sourceId, workingTree: true });
+      expect(wt.deleted).toBe(0);
+      expect(await liveSlugs(engine, sourceId)).toEqual(expectedKept);
+
+      // Rename-paired untrack of a spaced/accented db_only file keeps the db_only page intact.
+      const sharedBody = 'Identical long body to trigger git rename detection for a spaced db_only folder note.\n'.repeat(6);
+      writeMd(repo, 'Meeting Notes/rename-pair.md', 'Rename Pair', '', sharedBody);
+      git(repo, 'add', '-f', 'Meeting Notes/rename-pair.md');
+      commitAll(repo, 'force-track spaced db_only file');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      git(repo, 'rm', '-q', '--cached', 'Meeting Notes/rename-pair.md');
+      writeMd(repo, 'people/copied-rename-pair.md', 'Rename Pair', '', sharedBody);
+      commitAll(repo, 'untrack spaced db_only file alongside identical tracked copy');
+      const renameInc = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(renameInc.deleted).toBe(0);
+      expect(await liveSlugs(engine, sourceId)).toEqual([
+        'meeting-notes/kickoff',
+        'meeting-notes/rename-pair',
+        'meetings/m1',
+        'people/alice-example',
+        'people/copied-rename-pair',
+        'reunions/compte-rendu',
+      ]);
+
+      // Full sync keeps all three folders even with GBRAIN_ALLOW_MASS_RECONCILE=1.
+      const full = await withEnv({ GBRAIN_ALLOW_MASS_RECONCILE: '1' }, () =>
+        runClassicSync(home, { repoPath: repo, sourceId, full: true }),
+      );
+      expect(full.deleted).toBe(0);
+      expect(await liveSlugs(engine, sourceId)).toEqual([
+        'meeting-notes/kickoff',
+        'meeting-notes/rename-pair',
+        'meetings/m1',
+        'people/alice-example',
+        'people/copied-rename-pair',
+        'reunions/compte-rendu',
+      ]);
+    }, 120_000);
+
+    test('monorepo subfolder sources match spaced/accented db_only folders without sibling rule leakage', async () => {
+      // 1) Verdict matrix covering source-root, git-root, repo vs local gbrain.yml, NFD/NFC, and sibling isolation.
+      const matrixRoot = join(workDir, `matrix-${++seq}`);
+      mkdirSync(matrixRoot, { recursive: true });
+      const cases: ReadonlyArray<{
+        name: string;
+        scope: string;
+        configAt: 'repo' | 'source';
+        declared: string;
+        mode: 'source-root' | 'git-root';
+        slug: string;
+        expected: boolean;
+      }> = [
+        { name: 'repo yml spaced scope + spaced subdir (source-root)', scope: 'Team Notes', configAt: 'repo', declared: 'Team Notes/Meeting Notes/', mode: 'source-root', slug: 'meeting-notes/m1', expected: true },
+        { name: 'repo yml spaced scope + spaced subdir (git-root)', scope: 'Team Notes', configAt: 'repo', declared: 'Team Notes/Meeting Notes/', mode: 'git-root', slug: 'team-notes/meeting-notes/m1', expected: true },
+        { name: 'repo yml spaced scope + accented subdir (source-root)', scope: 'Team Notes', configAt: 'repo', declared: 'Team Notes/Réunions/', mode: 'source-root', slug: 'reunions/r1', expected: true },
+        { name: 'repo yml spaced scope + accented subdir (git-root)', scope: 'Team Notes', configAt: 'repo', declared: 'Team Notes/Réunions/', mode: 'git-root', slug: 'team-notes/reunions/r1', expected: true },
+        { name: 'source yml git-root-prefixed spaced subdir', scope: 'notes', configAt: 'source', declared: 'notes/Meeting Notes/', mode: 'git-root', slug: 'notes/meeting-notes/m1', expected: true },
+        { name: 'source yml spaced scope + spaced subdir', scope: 'Team Notes', configAt: 'source', declared: 'Team Notes/Meeting Notes/', mode: 'git-root', slug: 'team-notes/meeting-notes/m1', expected: true },
+        { name: 'repo yml ascii scope + spaced subdir (source-root)', scope: 'notes', configAt: 'repo', declared: 'notes/Meeting Notes/', mode: 'source-root', slug: 'meeting-notes/m1', expected: true },
+        { name: 'sibling isolation: spaced rule never protects slug-named sibling (source-root)', scope: 'notes-archive', configAt: 'repo', declared: 'Notes Archive/meetings/', mode: 'source-root', slug: 'meetings/m1', expected: false },
+        { name: 'sibling isolation: spaced rule never protects slug-named sibling (git-root)', scope: 'notes-archive', configAt: 'repo', declared: 'Notes Archive/meetings/', mode: 'git-root', slug: 'notes-archive/meetings/m1', expected: false },
+        { name: 'sibling isolation: slug rule never protects spaced sibling (source-root)', scope: 'Notes Archive', configAt: 'repo', declared: 'notes-archive/meetings/', mode: 'source-root', slug: 'meetings/m1', expected: false },
+        { name: 'sibling isolation: slug rule never protects spaced sibling (git-root)', scope: 'Notes Archive', configAt: 'repo', declared: 'notes-archive/meetings/', mode: 'git-root', slug: 'notes-archive/meetings/m1', expected: false },
+        { name: 'non-db_only subdir in same scope stays deletable', scope: 'Team Notes', configAt: 'repo', declared: 'Team Notes/Meeting Notes/', mode: 'source-root', slug: 'people/alice-example', expected: false },
+        { name: 'whole-scope rule protects own scope only', scope: 'Notes Archive', configAt: 'repo', declared: 'Notes Archive/', mode: 'source-root', slug: 'people/alice-example', expected: true },
+        { name: 'whole-scope rule never leaks to slug-named sibling', scope: 'notes-archive', configAt: 'repo', declared: 'Notes Archive/', mode: 'source-root', slug: 'people/alice-example', expected: false },
+        { name: 'NFD scope directory matches NFC repo-root rule', scope: 'Cafe\u0301 Notes', configAt: 'repo', declared: 'Café Notes/Réunions/', mode: 'source-root', slug: 'reunions/r1', expected: true },
+      ];
+      for (let i = 0; i < cases.length; i++) {
+        const c = cases[i]!;
+        const gitContextRoot = join(matrixRoot, `case-${i}`);
+        const syncScopeRoot = join(gitContextRoot, c.scope);
+        mkdirSync(syncScopeRoot, { recursive: true });
+        writeFileSync(
+          join(c.configAt === 'repo' ? gitContextRoot : syncScopeRoot, 'gbrain.yml'),
+          `storage:\n  db_only:\n    - "${c.declared}"\n`,
+        );
+        expect(classicDbOnlyVerdict({ gitContextRoot, syncScopeRoot, slugRootMode: c.mode }, c.slug)).toBe(c.expected);
+      }
+
+      // 2) End-to-end sync on subfolder source with space + repo-root gbrain.yml (incremental + full)
+      //    AND sibling source notes-archive verifying zero rule leakage.
+      const repo = join(workDir, `sub-e2e-${++seq}`);
+      const home = join(workDir, `sub-home-${seq}`);
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(home, { recursive: true });
+      git(repo, 'init', '-q');
+      const teamDir = join(repo, 'Team Notes');
+      const siblingDir = join(repo, 'team-notes');
+      const notesDir = join(repo, 'notes');
+      writeMd(teamDir, 'Meeting Notes/m1.md', 'Team Meeting 1');
+      writeMd(teamDir, 'Réunions/r1.md', 'Team Reunion 1');
+      writeMd(teamDir, 'people/alice-example.md', 'Alice Example');
+      writeMd(teamDir, 'people/bob-example.md', 'Bob Example');
+      writeMd(siblingDir, 'Meeting Notes/s1.md', 'Sibling Meeting 1');
+      writeMd(siblingDir, 'people/carol-example.md', 'Carol Example');
+      writeMd(notesDir, 'Meeting Notes/n1.md', 'Notes Meeting 1');
+      writeMd(notesDir, 'people/dave-example.md', 'Dave Example');
+      writeMd(notesDir, 'people/eve-example.md', 'Eve Example');
+      commitAll(repo, 'seed subfolder sources');
+
+      const teamSid = `sub-team-${++seq}`;
+      const siblingSid = `sub-sibling-${++seq}`;
+      const notesSid = `sub-notes-${++seq}`;
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [teamSid, teamDir]);
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [siblingSid, siblingDir]);
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [notesSid, repo]);
+
+      await runClassicSync(home, { repoPath: teamDir, sourceId: teamSid });
+      await runClassicSync(home, { repoPath: siblingDir, sourceId: siblingSid });
+      await runClassicSync(home, { repoPath: repo, sourceId: notesSid, srcSubpath: 'notes' });
+
+      writeFileSync(
+        join(repo, 'gbrain.yml'),
+        'storage:\n  db_only:\n    - "Team Notes/Meeting Notes/"\n    - "Team Notes/Réunions/"\n',
+      );
+      writeFileSync(
+        join(notesDir, 'gbrain.yml'),
+        'storage:\n  db_only:\n    - "notes/Meeting Notes/"\n',
+      );
+      git(repo, 'rm', '-q', 'Team Notes/Meeting Notes/m1.md', 'Team Notes/Réunions/r1.md', 'Team Notes/people/bob-example.md');
+      git(repo, 'rm', '-q', 'team-notes/Meeting Notes/s1.md');
+      git(repo, 'rm', '-q', 'notes/Meeting Notes/n1.md', 'notes/people/eve-example.md');
+      commitAll(repo, 'remove db_only and control files across subfolder sources');
+
+      // Team Notes keeps both spaced & accented db_only pages and deletes bob.
+      const teamInc = await runClassicSync(home, { repoPath: teamDir, sourceId: teamSid });
+      expect(teamInc.deleted).toBe(1);
+      expect(await liveSlugs(engine, teamSid)).toEqual(['meeting-notes/m1', 'people/alice-example', 'reunions/r1']);
+      await runClassicSync(home, { repoPath: teamDir, sourceId: teamSid, full: true });
+      expect(await liveSlugs(engine, teamSid)).toEqual(['meeting-notes/m1', 'people/alice-example', 'reunions/r1']);
+
+      // Sibling team-notes must NOT inherit Team Notes/Meeting Notes/ rule: s1 IS deleted.
+      const sibInc = await runClassicSync(home, { repoPath: siblingDir, sourceId: siblingSid });
+      expect(sibInc.deleted).toBe(1);
+      expect(await liveSlugs(engine, siblingSid)).toEqual(['people/carol-example']);
+
+      // notes (--src-subpath git-root) with source-local notes/gbrain.yml keeps notes/meeting-notes/n1 and deletes eve.
+      const notesInc = await runClassicSync(home, { repoPath: repo, sourceId: notesSid, srcSubpath: 'notes' });
+      expect(notesInc.deleted).toBe(1);
+      expect(await liveSlugs(engine, notesSid)).toEqual(['notes/meeting-notes/n1', 'notes/people/dave-example']);
+      await runClassicSync(home, { repoPath: repo, sourceId: notesSid, srcSubpath: 'notes', full: true });
+      expect(await liveSlugs(engine, notesSid)).toEqual(['notes/meeting-notes/n1', 'notes/people/dave-example']);
+    }, 150_000);
+
+    test('gbrain doctor missing_recorded_files and absentRecordedFile agree with sync on kept db_only pages', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('doctor-db-only');
+      writeMd(repo, 'meetings/m1.md', 'Meeting 1');
+      writeMd(repo, 'Meeting Notes/kickoff.md', 'Kickoff');
+      writeMd(repo, 'Réunions/r1.md', 'Reunion 1');
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      writeMd(repo, 'people/bob-example.md', 'Bob Example');
+      commitAll(repo, 'seed doctor test');
+
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      writeFileSync(
+        join(repo, 'gbrain.yml'),
+        'storage:\n  db_only:\n    - meetings/\n    - "Meeting Notes/"\n    - "Réunions/"\n',
+      );
+      manageGitignoreAtGitRoot(repo, engine.kind);
+      git(repo, 'rm', '-r', '-q', '--cached', 'meetings', 'Meeting Notes', 'Réunions');
+      commitAll(repo, 'untrack db_only folders');
+
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+
+      const runDoctorCheck = async (): Promise<Check> => {
+        const checks = await withEnv({ GBRAIN_HOME: home }, () =>
+          missingRecordedFilesEntry.run({ engine, sourceIds: [sourceId] } as unknown as DoctorContext),
+        ) as Check[];
+        return checks[0]!;
+      };
+
+      const cleanCheck = await runDoctorCheck();
+      expect(cleanCheck.status).toBe('ok');
+      expect(cleanCheck.details).toMatchObject({ count: 0 });
+      expect(cleanCheck.fix).toBeUndefined();
+      expect(cleanCheck.message).not.toContain('soft-deletes them');
+
+      // absentRecordedFile also agrees that kept db_only pages are not absent for restore.
+      expect(await absentRecordedFile(engine, sourceId, { slug: 'meetings/m1', source_path: 'meetings/m1.md' })).toBeNull();
+      expect(await absentRecordedFile(engine, sourceId, { slug: 'meeting-notes/kickoff', source_path: 'Meeting Notes/kickoff.md' })).toBeNull();
+      expect(await absentRecordedFile(engine, sourceId, { slug: 'reunions/r1', source_path: 'Réunions/r1.md' })).toBeNull();
+
+      // Control: a genuinely removed non-db_only page whose DB row is live is still warned about, alone.
+      git(repo, 'rm', '-q', 'people/bob-example.md');
+      commitAll(repo, 'remove bob');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      await engine.executeRaw(`UPDATE pages SET deleted_at = NULL WHERE source_id = $1 AND slug = 'people/bob-example'`, [sourceId]);
+
+      const warnCheck = await runDoctorCheck();
+      expect(warnCheck.status).toBe('warn');
+      expect(warnCheck.details).toMatchObject({ count: 1 });
+      expect(warnCheck.message).toContain(`${sourceId}:people/bob-example (people/bob-example.md)`);
+      expect(warnCheck.message).not.toContain('meetings/');
+      expect(warnCheck.message).not.toContain('meeting-notes/');
+      expect(warnCheck.message).not.toContain('reunions/');
+      expect(await absentRecordedFile(engine, sourceId, { slug: 'people/bob-example', source_path: 'people/bob-example.md' })).toBe('people/bob-example.md');
+    }, 120_000);
   });
 }

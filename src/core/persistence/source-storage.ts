@@ -45,35 +45,74 @@ function load(root: string): StorageConfig | null {
  * overlap, it declares db_only in syntax resolving nothing, or a deprecated `supabase_only` list was ignored next to canonical keys. A caller deciding whether a missing file deletes its page
  * holds the page on `unknown` instead of guessing.
  */
-export function sourceDbOnlyVerdict(root: string, slug: string): boolean | 'unknown' {
+export function sourceDbOnlyVerdict(
+  root: string,
+  slug: string,
+  expandDir?: (dir: string) => readonly string[],
+): boolean | 'unknown' {
   try {
-    return dbOnlyVerdict(slug, load(root));
+    const config = load(root);
+    if (!config || !expandDir) return dbOnlyVerdict(slug, config);
+    return dbOnlyVerdict(slug, {
+      ...config,
+      db_only: config.db_only.flatMap(expandDir),
+      ...(config.ignored_db_only ? { ignored_db_only: config.ignored_db_only.flatMap(expandDir) } : {}),
+    });
   } catch {
     return 'unknown';
   }
 }
 
 /**
- * #13034: evaluate `slug` against `root/gbrain.yml` restricted to `db_only` and
- * `ignored_db_only` declarations strictly deeper than `<prefix>/` (e.g.
- * `notes/meetings/`, never bare `notes/`). Preserves cross-subsystem parity for
- * git-root monorepo sources whose source-local `gbrain.yml` uses git-root
- * prefixes without letting a bare `notes/` entry suppress every deletion under `notes/`.
+ * #13034: evaluate `localSlug` (relative to a monorepo subfolder scope) against
+ * `root/gbrain.yml` declarations rooted at one of `prefixes`. Matches scope
+ * prefixes by exact NFC-lowercased folder spelling so `Notes Archive/meetings/`
+ * never leaks to sibling `notes-archive`, while optionally expanding each
+ * subfolder suffix below the scope (e.g. `Meeting Notes/` -> `meeting-notes/`).
  */
-export function sourceDbOnlyVerdictUnderPrefix(root: string, slug: string, prefix: string): boolean | 'unknown' {
-  const scopePrefix = `${prefix.toLowerCase()}/`;
-  const deeper = (dir: string): boolean => {
-    const lower = dir.toLowerCase();
-    return lower.startsWith(scopePrefix) && lower !== scopePrefix;
+export function sourceDbOnlyVerdictInScope(
+  root: string,
+  localSlug: string,
+  prefixes: readonly string[],
+  options: { readonly allowExactScope: boolean; readonly expandSubDir?: (dir: string) => readonly string[] },
+): boolean | 'unknown' {
+  const scopePrefixes = [...new Set(prefixes.filter(Boolean).map(p => `${p.normalize('NFC').toLowerCase()}/`) )];
+  if (scopePrefixes.length === 0) return false;
+  const expand = options.expandSubDir ?? ((dir: string) => [dir]);
+  const matchDirs = (dirs: readonly string[]): { exact: boolean; subDirs: string[] } => {
+    let exact = false;
+    const subDirs: string[] = [];
+    for (const dir of dirs) {
+      const nfc = dir.normalize('NFC');
+      const lower = nfc.toLowerCase();
+      for (const sp of scopePrefixes) {
+        if (lower === sp) {
+          if (options.allowExactScope) exact = true;
+          break;
+        }
+        if (lower.startsWith(sp)) {
+          const sub = lower.slice(sp.length);
+          if (sub) subDirs.push(...expand(sub));
+          break;
+        }
+      }
+    }
+    return { exact, subDirs };
   };
   try {
     const config = load(root);
     if (!config) return false;
-    return dbOnlyVerdict(slug, {
+    const db = matchDirs(config.db_only);
+    if (db.exact && localSlug.length > 0) return true;
+    const ignored = config.ignored_db_only ? matchDirs(config.ignored_db_only) : null;
+    const subVerdict = dbOnlyVerdict(localSlug, {
       ...config,
-      db_only: config.db_only.filter(deeper),
-      ...(config.ignored_db_only ? { ignored_db_only: config.ignored_db_only.filter(deeper) } : {}),
+      db_only: db.subDirs,
+      ...(ignored ? { ignored_db_only: ignored.subDirs } : {}),
     });
+    if (subVerdict === true) return true;
+    if (ignored?.exact && localSlug.length > 0) return 'unknown';
+    return subVerdict;
   } catch {
     return 'unknown';
   }
