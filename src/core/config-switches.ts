@@ -72,6 +72,8 @@ export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
   'search.reranker.enabled': paid('searches send their results to your reranker', SEARCH_WORDS),
   'search.expansion': paid('searches ask your expansion model for other wordings', SEARCH_WORDS),
   'search.cross_modal.llm_intent': paid('searches ask your expansion model whether an image is meant', SEARCH_WORDS),
+  'search.unified_multimodal': paid('searches are embedded with your multimodal provider', SEARCH_WORDS),
+  'search.unified_multimodal_only': paid('searches are embedded only with your multimodal provider', SEARCH_WORDS),
   'search.crag_escalation': paid('a weak search is run again with query expansion', TRUE_ONLY),
   'search.crag_think': paid('a weak search may ask your chat model for an answer', TRUE_ONLY),
   // On spends without a price check.
@@ -117,7 +119,7 @@ export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
     'search.evidence_titles', 'search.fact_source_pages', 'search.graph_signals', 'search.intentWeighting', 'search.keywordOrFallback', 'search.keyword_phrase',
     'search.mcp_keyword_only', 'search.qualified_aliases', 'search.query_facts_arm', 'search.query_facts_block', 'search.rank_priors', 'search.relational_orient_onehop',
     'search.relational_planner', 'search.relational_retrieval', 'search.saved_facts_supersede', 'search.supersession_promote', 'search.temporal_fact_reserve',
-    'search.title_qualified', 'search.track_retrieval', 'search.unified_multimodal', 'search.unified_multimodal_only', 'search.vector_halfvec_index',
+    'search.title_qualified', 'search.track_retrieval', 'search.vector_halfvec_index',
     'search.vector_legacy_guard', 'serve.cli_socket', 'serve.vector_prewarm', 'shared_skills.migration.enabled', 'skillopt.capture_enabled', 'skillopt.models_strict',
     'sources.refresh_publish_diverged', 'storage.git_lfs', 'sync.bulk', 'sync.federated_v2', 'sync.foreground_priority', 'sync.git_first_commit_dates',
     'sync.include_working_tree', 'sync.job_drain', 'sync.level_reuse', 'sync.on_commit', 'sync.origin_twins.auto_resolve', 'sync.slug_conflicts.auto_remove',
@@ -144,7 +146,7 @@ export function switchWord(key: string, raw: string | null | undefined): boolean
   const word = onOffWord(raw);
   const entry = configSwitch(key);
   if (raw == null || raw.trim() === '' || word === false || !entry?.stored_on) return word;
-  if (entry.stored_on.includes(entry.any_case ? raw.trim().toLowerCase() : raw.trim())) return true;
+  if (entry.stored_on.includes(entry.any_case ? raw.trim().toLowerCase() : raw)) return true;
   return entry.held === 'unset' ? undefined : false;
 }
 

@@ -189,7 +189,7 @@ describe('settings that open access', () => {
 
   test('search.remote_private_pages keeps its own words', () => {
     for (const word of ['visible', 'true', '1']) expect(switchWord('search.remote_private_pages', word), word).toBe(true);
-    for (const word of ['on', 'yes', 'private', 'anything']) expect(switchWord('search.remote_private_pages', word), word).not.toBe(true);
+    for (const word of ['on', 'yes', 'private', 'anything', ' visible ', 'VISIBLE', 'TRUE']) expect(switchWord('search.remote_private_pages', word), word).not.toBe(true);
     expect(switchValueToStore('search.remote_private_pages', 'visible')).toEqual({ value: 'visible' });
     expect(switchValueToStore('search.remote_private_pages', 'private')).toEqual({ value: 'private' });
   });
