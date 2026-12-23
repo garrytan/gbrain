@@ -176,6 +176,54 @@ that was archived comes back unfederated when you restore it.
 page takes its file out of the repository again. Earlier commits keep the
 text.
 
+## Move a page to another source
+
+`gbrain pages move` takes a page out of one source and puts it into another
+source of the same brain, file and all:
+
+```bash
+gbrain pages move notes/plan --from default --to private-notes
+gbrain pages move notes/plan --from default --to private-notes --apply --expect <hash>
+```
+
+The first command only shows what would move and prints the second. It runs on
+the machine that holds both checkouts, with managed writes on, for up to 200
+pages at a time.
+
+**What goes along.** The page keeps its ID, so its links, tags, timeline,
+takes, versions, chunks and vectors stay attached, and nothing is embedded or
+paid for again. Its facts move, and so do the atoms and life events gbrain
+made from this page alone. A fact you withdrew stays withdrawn in both
+sources. The file goes to the other repository byte for byte, and each
+repository gets its commit.
+
+**What stays.** Facts that other pages hold about it stay with those pages.
+The old repository's earlier commits still contain the text, and so does
+every copy of that repository: a move tidies up, it doesn't take back what
+somebody already has.
+
+**Who can read it.** A move opens nothing. A page made from the moved one that
+was private only because of it gets `visibility: private` first. A page that
+leaves a private source gets that mark too, unless you pass `--open`.
+
+**Links.** Pages in a private source link to pages in the default source as
+usual. A link from a page in the default source to a moved page disappears
+from the graph the next time that page is saved, unless
+`link_resolution.cross_source` is on.
+
+**What it refuses,** with the reason and the way out: a name that is taken in
+the other source (also by a page deleted less than 72 hours ago), a file with
+changes that aren't imported yet, a path the other repository ignores, a page
+an access rule covers, a text erased there for good with `--purge`, and a page
+over 1 MiB.
+
+**The way back** is the same command with the two sources swapped. The output
+of `--apply` prints it.
+
+If the old file was edited while the page moved, it stays where it is and the
+command says so. If gbrain stops halfway, the page is already complete in its
+new source, and the old file is removed when the writer runs again.
+
 ## Federation flag
 
 Every source row stores `config.federated: boolean` in its JSONB config.
