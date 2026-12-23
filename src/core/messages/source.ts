@@ -74,7 +74,7 @@ export async function targetSource(engine: BrainEngine, app: MessageApp): Promis
   return { id: source.id, incarnation: source.incarnation };
 }
 
-/** The brain's name for the chat apps' folder, made the first time. It moves along when the brain is copied to another database. */
+/** The brain's name for the chat apps' files, made the first time. It moves along when the brain is copied to another database. */
 export async function messagesBrain(engine: BrainEngine): Promise<string> {
   const saved = await engine.getConfig(MESSAGES_BRAIN_KEY);
   if (saved?.trim()) return saved.trim();

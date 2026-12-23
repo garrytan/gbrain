@@ -1,11 +1,12 @@
 /**
  * Runs the chat apps' collectors for `gbrain serve --http` and saves what they receive. Each collector is a process of
  * its own (child.ts); this one starts it, starts it again when it stops, and holds the links being made. A second server
- * on the same folder does nothing until the first has gone, and one with another brain never touches it.
+ * for the same app does nothing until the first has gone. An app's messages belong to one brain, whose name is in their
+ * own file (`MESSAGES_BRAIN_KEY`), so that it also comes along in a backup; a server with another brain never touches them.
  */
 import type { Database } from 'bun:sqlite';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import type { CredentialVault } from '../creds/vault.ts';
@@ -76,10 +77,7 @@ export interface CollectorsOptions {
   vault: Pick<CredentialVault, 'get' | 'put' | 'delete'>;
   /** The pages of an app, asked for at every save so that a changed setting counts at once. */
   writer(app: MessageApp): Promise<{ writer: PageWriter; timezone: string; allGroups?: boolean }>;
-  /**
-   * The brain the pages go into. The folder belongs to the first brain that uses it, so that no other one on this machine
-   * gets the owner's messages. `host`: whether it may take a folder that belongs to none yet without being asked.
-   */
+  /** The brain the pages go into, asked for its name each time. `host`: this machine's main brain, which takes messages that belong to none yet. */
   brain: { id(): Promise<string>; host: boolean };
   /** The time of an app's last good report, kept in the brain's database. */
   reports: { get(app: MessageApp): Promise<number | null>; set(app: MessageApp, at: number): Promise<void> };
@@ -102,6 +100,8 @@ interface Running {
 }
 
 export class PairingRefused extends Error {}
+/** The app's messages are another server's work: another brain's, or this brain's while another server holds them. */
+class NotOurs extends PairingRefused {}
 
 /** All that a process with an outside chat client gets of the server's settings: no database address, no model keys. */
 export function clientEnv(): Record<string, string> {
@@ -136,10 +136,13 @@ export class MessageCollectors {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Turning off, linking and starting one app never overlap. */
   private readonly turns = new Map<Collected, Promise<unknown>>();
-  private lock: Database | null = null;
+  private readonly locks = new Map<MessageApp, Database>();
   private saving: Promise<void> | null = null;
-  /** The brain this folder belongs to when that isn't ours, and since when we know. */
-  private foreign: { brain: string; since: string } | null = null;
+  private brain: string | null = null;
+  /** Since when we know that an app's messages belong to another brain. */
+  private readonly foreignSince = new Map<MessageApp, string>();
+  /** An app waits for another server, so the next look comes sooner. */
+  private waiting = false;
   private readonly reread = new Map<Collected, number>();
   private readonly stopping = new AbortController();
 
@@ -149,18 +152,8 @@ export class MessageCollectors {
   }
 
   /** Starts every app that is on. */
-  start(): void { void this.begin(); }
-
-  private async begin(): Promise<void> {
-    // Without a folder nobody has connected an app, and there is nothing to hold.
-    const ready = !existsSync(this.root) || await this.owned();
-    if (this.stopping.signal.aborted) return;
-    if (!ready) { this.later('own', this.times.takeOver, () => this.start()); return; }
-    for (const app of COLLECTED) {
-      const queue = this.queue(app);
-      if (queue) noteStart(queue);
-      void this.turn(app, () => this.resume(app));
-    }
+  start(): void {
+    void this.tend();
     this.later('save', Math.min(this.times.first, this.times.save), () => void this.saveLoop());
   }
 
@@ -171,19 +164,19 @@ export class MessageCollectors {
     await this.saving;
     for (const queue of this.queues.values()) queue.close();
     this.queues.clear();
-    this.lock?.close();
-    this.lock = null;
+    for (const lock of this.locks.values()) lock.close();
+    this.locks.clear();
   }
 
-  list(): MessageConnection[] {
-    return COLLECTED.map(app => this.connection(app));
+  list(): Promise<MessageConnection[]> {
+    return Promise.all(COLLECTED.map(app => this.connection(app)));
   }
 
-  connection(app: MessageApp): MessageConnection {
-    const none = { app, account_label: null, last_message_at: null, last_ok_at: null, report_good_until: null, off_since: null, unsaved_messages: 0, held_groups: 0, possible_gap: null };
-    if (this.foreign) return { ...none, state: 'needs_you', problem: { code: 'other_brain', message: this.notHere(), since: this.foreign.since } };
-    const queue = this.queue(app);
-    return queue ? messageConnection(queue) : { ...none, state: 'off', problem: null };
+  async connection(app: MessageApp): Promise<MessageConnection> {
+    const { queue, foreign } = await this.look(app);
+    if (queue && !foreign) return messageConnection(queue);
+    return { app, state: foreign ? 'needs_you' : 'off', account_label: null, last_message_at: null, last_ok_at: null, report_good_until: null, off_since: null, unsaved_messages: 0, held_groups: 0, possible_gap: null,
+      problem: foreign === null ? null : { code: 'other_brain', message: foreign, since: this.foreignSince.get(app)! } };
   }
 
   pairing(app: Collected): Pairing | null { return this.pairings.get(app) ?? null; }
@@ -191,8 +184,7 @@ export class MessageCollectors {
   /** Starts a link and ends an open one. */
   startPairing(app: Collected, pair: NonNullable<CollectorStart['pair']>): Promise<Pairing> {
     return this.turn(app, async () => {
-      if (!await this.own(true)) throw new PairingRefused(this.notHere());
-      const queue = this.queue(app, true)!;
+      const queue = (await this.ours(app, true))!;
       if (isOn(queue) && WhatsAppLogin.exists(queue)) throw new PairingRefused('It is linked already. Turn it off first to link another phone.');
       const before = this.running.get(app);
       if (before) await this.end(before, 'stop', this.times.stop);
@@ -221,9 +213,7 @@ export class MessageCollectors {
    */
   off(app: Collected): Promise<boolean> {
     return this.turn(app, async () => {
-      if (!existsSync(this.root)) return false;
-      if (!await this.own()) throw new PairingRefused(this.notHere());
-      const queue = this.queue(app);
+      const queue = await this.ours(app);
       if (!queue) return false;
       if (isOn(queue)) turnOff(queue);
       this.pairings.delete(app);
@@ -238,10 +228,9 @@ export class MessageCollectors {
   }
 
   private async saveAll(): Promise<void> {
-    if (!existsSync(this.root) || !await this.owned()) return;
     for (const app of MESSAGE_APPS) {
-      const queue = this.queue(app);
-      if (!queue || this.stopping.signal.aborted) continue;
+      const queue = await this.oursOrLater(app);
+      if (!queue) continue;
       try {
         const reported = compareReports(queue, await this.options.reports.get(app));
         if (reported !== null) await this.options.reports.set(app, reported);
@@ -262,62 +251,87 @@ export class MessageCollectors {
   }
 
   private async saveLoop(): Promise<void> {
-    if (existsSync(this.root) && await this.owned()) {
-      void this.save();
-      this.endSilent();
-      // An app turned on from outside this process, by moving a login here, or one that left something unread.
-      for (const app of COLLECTED) {
-        const queue = this.queue(app);
-        if (queue && !this.running.has(app) && !this.timers.has(`restart:${app}`) && (isOn(queue) || queue.arrivalCount())) void this.turn(app, () => this.resume(app));
-      }
+    await this.tend();
+    void this.save();
+    this.later('save', this.waiting ? Math.min(this.times.takeOver, this.times.save) : this.times.save, () => void this.saveLoop());
+  }
+
+  /** Brings every app to where it belongs, also one that was turned on from outside this process, by moving a login here. */
+  private async tend(): Promise<void> {
+    this.waiting = false;
+    for (const app of COLLECTED) {
+      const queue = await this.oursOrLater(app);
+      if (!queue) continue;
+      this.endSilent(app, queue);
+      if (!this.running.has(app) && !this.timers.has(`restart:${app}`)) void this.turn(app, () => this.resume(app));
     }
-    this.later('save', this.times.save, () => void this.saveLoop());
   }
 
   /** A collector that is still there but has long stopped reporting is ended, so that it starts again. */
-  private endSilent(): void {
-    for (const [app, run] of this.running) {
-      const queue = this.queue(app)!;
-      const goodUntil = run.leftover ? 0 : Number(queue.get('good_until') ?? queue.get('on_since') ?? 0);
-      if ((!run.leftover && !isOn(queue)) || Date.now() - Math.max(goodUntil, run.startedAt) < this.times.silent) continue;
-      run.lastError = 'It had stopped reporting.';
-      run.kill();
+  private endSilent(app: Collected, queue: MessageQueue): void {
+    const run = this.running.get(app);
+    if (!run || (!run.leftover && !isOn(queue))) return;
+    const goodUntil = run.leftover ? 0 : Number(queue.get('good_until') ?? queue.get('on_since') ?? 0);
+    if (Date.now() - Math.max(goodUntil, run.startedAt) < this.times.silent) return;
+    run.lastError = 'It had stopped reporting.';
+    run.kill();
+  }
+
+  /**
+   * An app's queue, and why it isn't this brain's. The name is in the same file as the messages, and both it and the
+   * brain's own name are read each time: a folder can be put back and `messages.brain` can be set while the server runs.
+   */
+  private async look(app: MessageApp, create = false): Promise<{ queue: MessageQueue | null; foreign: string | null }> {
+    try { this.brain = await this.options.brain.id(); } catch (error) { if (!this.brain) throw error; }
+    if (this.stopping.signal.aborted) throw new NotOurs('The server is stopping.');
+    const brain = this.brain;
+    const fresh = create && !this.queue(app);
+    const queue = this.queue(app, create);
+    if (!queue) return { queue, foreign: null };
+    const owner = queue.get('brain') ?? (fresh || this.options.brain.host ? queue.tx(() => {
+      if (!queue.get('brain')) queue.set('brain', brain);
+      return queue.get('brain');
+    }) : null);
+    if (owner === brain) {
+      this.foreignSince.delete(app);
+      return { queue, foreign: null };
     }
-  }
-
-  /** Whether this server runs the apps here: the folder is our brain's, and no other server holds it. `claim` takes a folder that belongs to none. */
-  private async own(claim = this.options.brain.host): Promise<boolean> {
-    if (this.lock) return true;
-    const brain = await this.options.brain.id();
-    if (this.lock) return true;
-    if (this.stopping.signal.aborted) return false;
-    const path = join(this.root, 'brain');
-    const belongsTo = () => (existsSync(path) ? readFileSync(path, 'utf8').trim() : '');
-    const isOurs = (): boolean => {
-      const other = belongsTo();
-      this.foreign = other && other !== brain ? { brain: other, since: this.foreign?.since ?? new Date().toISOString() } : null;
-      return other ? other === brain : claim;
-    };
-    if (!isOurs()) return false;
-    const lock = holdLock(this.root, 'server');
-    if (!lock) return false;
-    if (!isOurs()) { lock.close(); return false; }
-    if (!belongsTo()) writeFileSync(path, `${brain}\n`, { mode: 0o600 });
-    this.lock = lock;
-    return true;
-  }
-
-  /** `own`, for work that comes again by itself: false when the brain can't be asked now. */
-  private async owned(): Promise<boolean> {
-    try { return await this.own(); } catch (error) {
-      this.options.log(`[messages] the chat apps wait: ${error instanceof Error ? error.message : String(error)}`);
-      return false;
+    if (!this.foreignSince.has(app)) {
+      this.foreignSince.set(app, new Date().toISOString());
+      // Only here, where the machine's owner reads it: with that name anyone who may write to this brain could take the messages.
+      if (owner) this.options.log(`[messages] ${app} belongs to another brain. To save its messages in this one from now on: gbrain config set ${MESSAGES_BRAIN_KEY} ${owner}`);
     }
+    return { queue, foreign: owner ? 'The messages of this app on this machine belong to another gbrain brain, so this one leaves them alone. The log of this server names the command that brings them here.'
+      : 'The messages of this app on this machine are its main brain’s, so this one leaves them alone.' };
   }
 
-  private notHere(): string {
-    return this.foreign ? `The chat apps on this machine belong to another gbrain brain, so this one leaves them alone. To save them in this one from now on: gbrain config set ${MESSAGES_BRAIN_KEY} ${this.foreign.brain}`
-      : 'Another gbrain server on this machine runs the chat apps. Use that one, or stop it.';
+  /** The queue for work on it; null when the app was never used here. Throws `NotOurs` when another server does that work. */
+  private async ours(app: MessageApp, create = false): Promise<MessageQueue | null> {
+    const { queue, foreign } = await this.look(app, create);
+    if (!queue) return null;
+    if (foreign) {
+      const run = isCollected(app) ? this.running.get(app) : undefined;
+      if (run) await this.end(run, 'stop', this.times.stop);
+      this.locks.get(app)?.close();
+      this.locks.delete(app);
+      throw new NotOurs(foreign);
+    }
+    if (!this.locks.has(app)) {
+      const lock = holdLock(messagesDir(app, this.root), 'server');
+      if (!lock) throw new NotOurs('Another gbrain server on this machine runs the chat apps. Use that one, or stop it.');
+      this.locks.set(app, lock);
+      noteStart(queue);
+    }
+    return queue;
+  }
+
+  /** `ours`, for work that comes again by itself. */
+  private async oursOrLater(app: MessageApp): Promise<MessageQueue | null> {
+    try { return await this.ours(app); } catch (error) {
+      this.waiting = true;
+      if (!(error instanceof NotOurs)) this.options.log(`[messages] ${app} waits: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
   }
 
   private queue(app: MessageApp, create = false): MessageQueue | null {
@@ -345,8 +359,8 @@ export class MessageCollectors {
 
   /** Brings an app to where it belongs after a start of the server or the end of its collector. */
   private async resume(app: Collected): Promise<void> {
-    const queue = this.queue(app);
-    if (!queue || this.running.has(app) || this.stopping.signal.aborted) return;
+    const queue = await this.oursOrLater(app);
+    if (!queue || this.running.has(app)) return;
     if (!WhatsAppLogin.exists(queue)) {
       if (!queue.arrivalCount() || Date.now() < (this.reread.get(app) ?? 0)) return;
       this.reread.set(app, Date.now() + this.times.reread);

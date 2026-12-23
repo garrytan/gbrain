@@ -40,10 +40,10 @@ export function mountMessageConnections(app: Express, ctx: Pick<ServeHttpContext
   const messageConnectionsLimit = ctx.adminLimits?.messageConnections ?? createAdminLimiters().messageConnections;
   const { guardMutation: guardMessageMutation, runIdempotentMutation, log } = createAdminMutations(app, ctx.issuerUrl, 'message-connections');
 
-  const read = (name: string, answer: (id: string) => object) => (req: Request, res: Response) => {
+  const read = (name: string, answer: (id: string) => object | Promise<object>) => async (req: Request, res: Response) => {
     const correlationId = randomUUID();
     try {
-      const body = answer(String(req.params.id ?? ''));
+      const body = await answer(String(req.params.id ?? ''));
       setSecurityHeaders(res, correlationId);
       res.status(200).json(body);
     } catch (error) {
@@ -59,7 +59,7 @@ export function mountMessageConnections(app: Express, ctx: Pick<ServeHttpContext
       }
     });
 
-  app.get('/admin/api/v1/message-connections', requireAdmin, messageConnectionsLimit, read('list', () => ({ ...stamp(), apps: collectors.list() })));
+  app.get('/admin/api/v1/message-connections', requireAdmin, messageConnectionsLimit, read('list', async () => ({ ...stamp(), apps: await collectors.list() })));
 
   app.get('/admin/api/v1/message-connections/:id/pairing', requireAdmin, messageConnectionsLimit, read('pairing', id =>
     shown(collectors.pairing(collectedApp(id)) ?? refuse('NO_OPEN_LINK', 'No link is being made.'))));
@@ -70,7 +70,7 @@ export function mountMessageConnections(app: Express, ctx: Pick<ServeHttpContext
   app.post('/admin/api/v1/message-connections/:id/off', requireAdmin, messageConnectionsLimit, guardMessageMutation, change('message_off', 'off', async id => {
     const name = collectedApp(id);
     const unlinked = await collectors.off(name);
-    return { ...stamp(), app: collectors.connection(name), unlinked };
+    return { ...stamp(), app: await collectors.connection(name), unlinked };
   }));
 
   // The answer can be replayed for the same Idempotency-Key, so it never holds the code; the GET does.

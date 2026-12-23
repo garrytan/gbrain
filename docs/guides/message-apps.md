@@ -58,7 +58,8 @@ gbrain messages group whatsapp --name "Bike trip" --member +15550001111 --member
 
 The messages belong to the brain that was running when you linked. A server with another brain, such as
 `gbrain --brain <name> serve --http`, leaves them alone and shows `other_brain`. To save them in that brain from then on, run
-the command it names (`gbrain config set messages.brain <id>`) there. You need it too after starting over with a new, empty brain.
+the command in that server's log (`gbrain config set messages.brain <id>`) there. You need it too after starting over with
+a new, empty brain. The brain's ID is in `queue.sqlite`, so a restored copy still belongs to it.
 
 ## When something stops
 

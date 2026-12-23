@@ -95,7 +95,7 @@ run('WhatsApp collector', () => {
   test('links by QR code, reads chats of every kind, and sends nothing a person could notice', async () => {
     const t = await setUp();
     await t.linked();
-    expect(t.collectors.connection('whatsapp')).toMatchObject({ state: 'working', account_label: '…9999', problem: null });
+    expect((await t.collectors.connection('whatsapp'))).toMatchObject({ state: 'working', account_label: '…9999', problem: null });
 
     const lunch = '120363000000000001@g.us';
     t.server.groups.set(lunch, { subject: 'Lunch', people: [t.dana, t.eve, t.owner] });
@@ -177,7 +177,7 @@ run('WhatsApp collector', () => {
     await t.server.direct(t.dana, { conversation: 'two' });
     await t.restart();
     await until('two', () => t.messages().length === 2);
-    await until('working', () => t.collectors.connection('whatsapp').state === 'working');
+    await until('working', async () => (await t.collectors.connection('whatsapp')).state === 'working');
   }, 60_000);
 
   test('says so when the phone ended the link, and doesn’t try again', async () => {
@@ -185,15 +185,15 @@ run('WhatsApp collector', () => {
     await t.linked();
     t.server.refuseLogin = '401';
     t.server.drop();
-    await until('needs you', () => t.collectors.connection('whatsapp').state === 'needs_you');
-    expect(t.collectors.connection('whatsapp').problem?.code).toBe('logged_out');
+    await until('needs you', async () => (await t.collectors.connection('whatsapp')).state === 'needs_you');
+    expect((await t.collectors.connection('whatsapp')).problem?.code).toBe('logged_out');
     const { connections } = t.server;
     await Bun.sleep(600);
     expect(t.server.connections).toBe(connections);
     // Linking again is possible then.
     t.server.refuseLogin = null;
     await t.linked();
-    expect(t.collectors.connection('whatsapp').state).toBe('working');
+    expect((await t.collectors.connection('whatsapp')).state).toBe('working');
   }, 60_000);
 
   test('ends the link when it is turned off, deletes the login and its key, and keeps what arrived', async () => {
@@ -203,7 +203,7 @@ run('WhatsApp collector', () => {
     await until('the message', () => t.messages().length === 1);
     expect(await t.collectors.off('whatsapp')).toBe(true);
     expect(t.server.linkedJid).toBeNull();
-    expect(t.collectors.connection('whatsapp')).toMatchObject({ state: 'off', unsaved_messages: 1, problem: null });
+    expect((await t.collectors.connection('whatsapp'))).toMatchObject({ state: 'off', unsaved_messages: 1, problem: null });
     expect(t.secrets.size).toBe(0);
     const queue = openQueue('whatsapp', t.root);
     expect(queue.db.query('SELECT count(*) AS n FROM login').get()).toEqual({ n: 0 });
@@ -223,7 +223,7 @@ run('WhatsApp collector', () => {
     expect(t.pairing().problem?.code).toBe('other_account');
     expect(t.server.linkedJid).toBeNull();
     expect(t.messages()).toEqual([]);
-    expect(t.collectors.connection('whatsapp').state).toBe('off');
+    expect((await t.collectors.connection('whatsapp')).state).toBe('off');
   }, 60_000);
 
   test('lets a code run out, ends a link that is no longer wanted, and refuses a second link', async () => {
@@ -237,7 +237,7 @@ run('WhatsApp collector', () => {
     expect(t.collectors.pairing('whatsapp')).toBeNull();
     await t.linked();
     await expect(t.collectors.startPairing('whatsapp', { method: 'qr' })).rejects.toThrow('linked already');
-    expect(t.collectors.connection('whatsapp').state).toBe('working');
+    expect((await t.collectors.connection('whatsapp')).state).toBe('working');
   }, 60_000);
 
   test('links and connects with the version WhatsApp offers when the library’s is too old', async () => {
@@ -247,7 +247,7 @@ run('WhatsApp collector', () => {
     await t.restart();
     await t.server.direct(t.dana, { conversation: 'Hello' });
     expect((await until('the message', () => t.messages()[0])).text).toBe('Hello');
-    expect(t.collectors.connection('whatsapp').state).toBe('working');
+    expect((await t.collectors.connection('whatsapp')).state).toBe('working');
   }, 60_000);
 
   test('says when WhatsApp asks for a passkey', async () => {
@@ -370,7 +370,7 @@ run('WhatsApp collector', () => {
     await until('the message', () => t.messages().some(m => m.text === 'Sent while nobody read'));
     await t.server.group(t.dana, '120363000000000001@g.us', { conversation: 'Same group' });
     await until('the group message', () => t.messages().some(m => m.text === 'Same group'));
-    expect(t.collectors.connection('whatsapp')).toMatchObject({ state: 'working', account_label: '…9999' });
+    expect((await t.collectors.connection('whatsapp'))).toMatchObject({ state: 'working', account_label: '…9999' });
     expect(t.messages().map(m => m.text).sort()).toEqual(['Same group', 'Sent while nobody read']);
     // What the other program sent stays sent: asked for again, it doesn't go out a second time.
     const said: string[] = [];
@@ -419,28 +419,28 @@ run('WhatsApp collector', () => {
     await until('all three', () => t.messages().length === 4);
     expect(t.messages().map(m => m.text).sort()).toEqual(['a chat begun after the copy', 'a group key given after the copy', 'a known chat', 'before the copy']);
     expect(t.server.askedAgain.length).toBeGreaterThan(0);
-    expect(t.collectors.connection('whatsapp')).toMatchObject({ state: 'working', problem: null });
+    expect((await t.collectors.connection('whatsapp'))).toMatchObject({ state: 'working', problem: null });
     expect(noticed(t.server.frames)).toEqual([]);
   }, 60_000);
 
   test('says so when nothing can be decrypted, asks for a new link when that lasts, and recovers by itself', async () => {
     const { t } = await restored({ waits: { unreadable: 300, outdated: 3000 } });
     t.server.resend = false;
-    const problem = () => t.collectors.connection('whatsapp');
+    const problem = async () => (await t.collectors.connection('whatsapp'));
     await t.server.direct(t.eve, { conversation: 'one' });
     await t.restart();
-    await until('failing', () => problem().state === 'failing' && problem().problem?.code === 'cannot_decrypt');
+    await until('failing', async () => (await problem()).state === 'failing' && (await problem()).problem?.code === 'cannot_decrypt');
     await Bun.sleep(3500);
     // One message is no reason to link again.
-    expect(problem().state).toBe('failing');
+    expect((await problem()).state).toBe('failing');
     await t.server.direct(t.eve, { conversation: 'two' });
     await t.server.direct(t.eve, { conversation: 'three' });
-    await until('a new link', () => problem().state === 'needs_you' && problem().problem?.code === 'login_outdated');
+    await until('a new link', async () => (await problem()).state === 'needs_you' && (await problem()).problem?.code === 'login_outdated');
     expect(t.messages().map(m => m.text)).toEqual(['before the copy']);
     t.server.resend = true;
     await t.server.direct(t.eve, { conversation: 'four' });
     await until('the message', () => t.messages().some(m => m.text === 'four'));
-    await until('working', () => problem().state === 'working');
+    await until('working', async () => (await problem()).state === 'working');
   }, 60_000);
 
   const send = async (t: Awaited<ReturnType<typeof setUp>>, to: string, text: string, id: string, times = { take: 3000, result: 8000, look: 20 }) => {
@@ -624,7 +624,7 @@ run('WhatsApp collector', () => {
     const sealed = Buffer.from(message!.content as Uint8Array);
     sealed[sealed.length - 1]! ^= 1;
     t.server.deliver({ tag: 'message', attrs: { id: t.server.id(), from: lunch, participant: t.dana.lid, participant_pn: t.dana.pn, addressing_mode: 'lid', t: '1798050000', type: 'text' }, content: [key!, { ...message!, content: sealed }] });
-    await until('failing', () => t.collectors.connection('whatsapp').problem?.code === 'cannot_decrypt');
+    await until('failing', async () => (await t.collectors.connection('whatsapp')).problem?.code === 'cannot_decrypt');
   }, 60_000);
 
   test('what the owner sends to his broadcast list stays there, and what somebody sends to his own goes to the chat with him', async () => {
@@ -667,7 +667,7 @@ run('WhatsApp collector', () => {
     expect(t.messages().map(m => [m.text, m.direction, m.sender])).toEqual([['Kept', 'in', t.dana.pn]]);
     expect(queue.arrivalCount()).toBe(0);
     expect(runs()).toEqual(before);
-    expect(t.collectors.connection('whatsapp').state).toBe('off');
+    expect((await t.collectors.connection('whatsapp')).state).toBe('off');
     queue.close();
   }, 60_000);
 

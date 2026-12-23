@@ -81,7 +81,8 @@ export function messageConnection(queue: MessageQueue): MessageConnection {
   const own = queue.get('problem');
   const collecting = own ? JSON.parse(own) as { code: string; message: string; since: number } : null;
   const saving = queue.saveProblem();
-  const problem = !on ? null : collecting ?? (saving && { code: 'save_failed', message: saving.message, since: saving.since });
+  // Also once it is off: what has arrived still has to reach its pages.
+  const problem = collecting ?? (saving && { code: 'save_failed', message: saving.message, since: saving.since });
   return {
     app: queue.app,
     state: !on ? 'off' : !problem ? 'working' : OWNER_PROBLEMS.has(problem.code) ? 'needs_you' : 'failing',

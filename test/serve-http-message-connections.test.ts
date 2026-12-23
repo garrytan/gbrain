@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import cookieParser from 'cookie-parser';
 import express from 'express';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo, Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -187,51 +187,120 @@ describe('/admin/api/v1/message-connections', () => {
     queue.close();
   });
 
-  test('a server with another brain gets no message, sees nothing of the owner’s and can change nothing, until the owner names it', async () => {
-    t = await setUp();
-    const link = async () => {
-      await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
-      await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
-    };
-    await link();
-    await t.collectors.stop();
-    const queue = openQueue('whatsapp', t.root);
-    queue.receive([message('a', 'for the first brain only')]);
+  /** A server whose brain goes by another name, on the folder `root`. */
+  const other = (root: string, over: { id?: () => Promise<string>; host?: boolean } = {}) => {
     const taken: string[] = [];
-    let id = 'brain-b';
-    const team = new MessageCollectors({ root: t.root, log: () => {}, brain: { id: async () => id, host: true }, reports: { get: async () => null, set: async () => {} },
+    const lines: string[] = [];
+    const brain = { id: over.id ?? (async () => 'brain-b'), host: over.host ?? true };
+    const collectors = new MessageCollectors({ root, log: line => lines.push(line), brain, reports: { get: async () => null, set: async () => {} },
       vault: { get: async key => t.secrets.get(key) ?? null, put: async () => {}, delete: async () => false },
       writer: async () => ({ timezone: 'UTC', writer: { write: async batch => { taken.push(batch.text); }, outcome: async () => 'none', page: async () => 'none' } }),
-      command: { cmd: ['false'], env: {} }, times: { takeOver: 30 } });
+      command: { cmd: ['false'], env: {} }, times: { takeOver: 30, first: 30 } });
+    return { collectors, taken, lines, brain };
+  };
+  const link = async () => {
+    await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
+    await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
+  };
+
+  test('a server with another brain gets no message, sees nothing of the owner’s and can change nothing, until the owner names it', async () => {
+    t = await setUp();
+    const team = other(t.root);
+    team.collectors.start();
+    expect((await team.collectors.connection('whatsapp')).state).toBe('off');
+    await link();
+    const queue = openQueue('whatsapp', t.root);
+    queue.receive([message('a', 'for the first brain only')]);
     try {
-      team.start();
-      await until('the look at the folder', () => team.connection('whatsapp').state === 'needs_you');
-      await team.save();
-      expect(team.connection('whatsapp')).toMatchObject({ account_label: null, last_message_at: null, unsaved_messages: 0, problem: { code: 'other_brain', message: expect.stringContaining('gbrain config set messages.brain brain-a') } });
-      await expect(team.startPairing('whatsapp', { method: 'qr' })).rejects.toThrow('another gbrain brain');
-      await expect(team.off('whatsapp')).rejects.toThrow('another gbrain brain');
-      expect(taken).toEqual([]);
+      // Also right after the link, and while the first server is gone.
+      for (const _ of [1, 2]) {
+        await team.collectors.save();
+        expect(await team.collectors.connection('whatsapp')).toMatchObject({ state: 'needs_you', account_label: null, last_message_at: null, last_ok_at: null, unsaved_messages: 0,
+          problem: { code: 'other_brain' } });
+        expect(JSON.stringify(await team.collectors.list())).not.toContain('brain-a');
+        expect(team.lines.filter(line => line.includes('gbrain config set messages.brain brain-a'))).toHaveLength(1);
+        await expect(team.collectors.startPairing('whatsapp', { method: 'qr' })).rejects.toThrow('another gbrain brain');
+        await expect(team.collectors.off('whatsapp')).rejects.toThrow('another gbrain brain');
+        await t.collectors.stop();
+      }
+      expect(team.taken).toEqual([]);
       expect(queue.unsavedCount()).toBe(1);
       expect(queue.db.query('SELECT count(*) AS n FROM runs WHERE ok=0').get()).toEqual({ n: 0 });
-      id = 'brain-a';
-      await until('the folder', () => team.connection('whatsapp').state !== 'needs_you');
-      await team.save();
-      expect(taken.join()).toContain('for the first brain only');
-    } finally { await team.stop(); queue.close(); }
+      team.brain.id = async () => 'brain-a';
+      await until('the page', () => team.taken.join().includes('for the first brain only'));
+    } finally { await team.collectors.stop(); queue.close(); }
   });
 
-  test('a mounted brain takes no folder that belongs to none yet, except when the owner links there', async () => {
+  test('a copy of the message file alone still belongs to its brain', async () => {
     t = await setUp();
-    t.brain.host = false;
+    await link();
     const queue = openQueue('whatsapp', t.root);
-    queue.receive([message('a', 'moved here')]);
+    queue.receive([message('a', 'in the backup')]);
+    const root = join(t.root, 'restored');
+    mkdirSync(join(root, 'whatsapp'), { recursive: true });
+    queue.db.query('VACUUM INTO ?').run(join(root, 'whatsapp/queue.sqlite'));
+    queue.close();
+    const team = other(root);
+    try {
+      await team.collectors.save();
+      expect(team.taken).toEqual([]);
+      expect(await team.collectors.connection('whatsapp')).toMatchObject({ unsaved_messages: 0, problem: { code: 'other_brain' } });
+    } finally { await team.collectors.stop(); }
+  });
+
+  test('a brain that gets another name while it runs stops collecting and saving at once', async () => {
+    t = await setUp({}, { save: 50 });
+    await link();
+    t.collectors.start();
+    const queue = openQueue('whatsapp', t.root);
+    t.brain.id = async () => 'brain-c';
     await t.collectors.save();
-    expect(t.saved).toEqual([]);
+    queue.receive([message('a', 'not for the new name')]);
+    await t.collectors.save();
+    await Bun.sleep(300);
+    expect(t.saved.join()).not.toContain('not for the new name');
     expect(queue.unsavedCount()).toBe(1);
-    await t.collectors.startPairing('whatsapp', { method: 'qr' });
+    // It holds nothing any more, so the brain the messages belong to can go on.
+    const owner = other(t.root, { id: async () => 'brain-a' });
+    await owner.collectors.save();
+    expect(owner.taken.join()).toContain('not for the new name');
+    await owner.collectors.stop();
+    queue.close();
+  });
+
+  test('nothing is shown while nobody can say whose brain it is', async () => {
+    t = await setUp();
+    await link();
+    const team = other(t.root, { id: async () => { throw new Error('no answer'); } });
+    await expect(team.collectors.connection('whatsapp')).rejects.toThrow('no answer');
+    await team.collectors.save();
+    expect(team.taken).toEqual([]);
+    await team.collectors.stop();
+  });
+
+  test('a mounted brain takes no messages that belong to none yet, also not by a refused link, but the owner may link there first', async () => {
+    t = await setUp();
+    const moved = openQueue('whatsapp', t.root);
+    moved.db.exec("CREATE TABLE login (type TEXT, id TEXT, value BLOB); INSERT INTO login VALUES ('creds','',x'00')");
+    moved.set('on', '1');
+    moved.receive([message('a', 'moved here')]);
+    const mounted = other(t.root, { host: false });
+    await expect(mounted.collectors.startPairing('whatsapp', { method: 'qr' })).rejects.toThrow('main brain');
+    await mounted.collectors.save();
+    expect(mounted.taken).toEqual([]);
+    expect(moved.get('brain')).toBeNull();
+    expect(await mounted.collectors.connection('whatsapp')).toMatchObject({ unsaved_messages: 0, problem: { code: 'other_brain' } });
+    await mounted.collectors.stop();
     await t.collectors.save();
     expect(t.saved.join()).toContain('moved here');
+    moved.close();
+
+    const fresh = other(join(t.root, 'fresh'), { host: false });
+    await fresh.collectors.startPairing('whatsapp', { method: 'qr' });
+    const queue = openQueue('whatsapp', join(t.root, 'fresh'));
+    expect(queue.get('brain')).toBe('brain-b');
     queue.close();
+    await fresh.collectors.stop();
   });
 
   test('what the app left unread is still read after its link has ended', async () => {
@@ -262,9 +331,11 @@ describe('/admin/api/v1/message-connections', () => {
     expect(problem).toMatchObject({ code: 'save_failed', message: 'The source "whatsapp" is archived.' });
     await t.collectors.save();
     expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'failing', problem: { since: problem.since } });
+    await t.call('/whatsapp/off', { body: {} });
+    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'off', unsaved_messages: 1, problem: { code: 'save_failed' } });
     t.pages.error = null;
     await t.collectors.save();
-    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'working', problem: null, unsaved_messages: 0 });
+    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'off', problem: null, unsaved_messages: 0 });
   });
 
   test('a second server on the same folder starts nothing', async () => {
@@ -273,7 +344,7 @@ describe('/admin/api/v1/message-connections', () => {
     await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
     const second = new MessageCollectors({ root: t.root, log: () => {}, brain: t.brain, reports: { get: async () => null, set: async () => {} }, vault: { get: async () => null, put: async () => {}, delete: async () => false }, writer: async () => { throw new Error('not this one'); }, command: { cmd: ['false'], env: {} } });
     second.start();
-    expect(second.connection('whatsapp').state).toBe('working');
+    expect((await second.connection('whatsapp')).state).toBe('working');
     await expect(second.startPairing('whatsapp', { method: 'qr' })).rejects.toThrow('Another gbrain server');
     await expect(second.off('whatsapp')).rejects.toThrow('Another gbrain server');
     await second.stop();
