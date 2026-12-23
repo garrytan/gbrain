@@ -11,6 +11,8 @@
  *
  * The record is one `op_checkpoints` row per page, open while the page keeps the recorded `deleted_at`. While it is open
  * the automatic purge leaves the page alone, and it reads as missing over MCP, `include_deleted` or not, except to the owner.
+ * An older gbrain on the same database does not ask the record, so the page's list of readers is set aside in it too and
+ * comes back with the page (`openFrontmatterSql`).
  */
 import type { BrainEngine } from '../engine.ts';
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
@@ -22,12 +24,11 @@ import { withFrontmatterLine, withStoredAccess } from './google-render.ts';
 import { NOBODY, normalizeReaders } from '../access/principals.ts';
 import { memberIdentity } from '../access/members.ts';
 import { readersOwner } from '../access/owner.ts';
-import { brainServes, brainShared } from '../access/serves.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { OWN_TEXT_BEGIN, ownTextOf, untouchedRenderSql } from './own-text.ts';
 import { materializedSnapshot } from '../persistence/segmented-apply.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from '../persistence/sync-delete-tombstones.ts';
-import { GOOGLE_HIDDEN_OP, googleHiddenPageSql, googleHiddenRecordSql } from '../engine-sql/google-hidden.ts';
+import { GOOGLE_HIDDEN_OP, googleHiddenPageSql, googleHiddenRecordSql, KEEP_AUTHOR_SQL, openFrontmatterSql, READERS_ASIDE } from '../engine-sql/google-hidden.ts';
 
 /**
  * A record is stamped far ahead: an older gbrain on the same database deletes any record it does not know that was not
@@ -62,14 +63,41 @@ const ADDED_SQL = `((p.content_author IS DISTINCT FROM 'connector:google' AND NO
 // A contact has `removed_at` either way: its address is a name, and the next contact of that name could take a kept page over (#13087).
 const GONE_SQL = `jsonb_build_object(CASE WHEN ${ADDED_SQL} AND p.frontmatter->>'google_contact_id' IS NULL THEN 'gone_at' ELSE 'removed_at' END, now())`;
 
+/**
+ * SQL: the readers of `p` for its record. `closed` is what the page gets instead: the owner ($4) alone when he could read
+ * it, so nobody gains access, else nobody. Nothing when an earlier list is lost already: the page stays closed.
+ */
+const ASIDE_SQL = `(SELECT CASE WHEN jsonb_typeof(o.fm) IS DISTINCT FROM 'object' OR o.fm->'${READERS_ASIDE}' IS NOT NULL THEN '{}'::jsonb
+    ELSE jsonb_build_object('readers', jsonb_build_object('token', gen_random_uuid(), 'listed', o.fm->'readable_by' IS NOT NULL, 'kept', o.fm->'readable_by',
+      'closed', CASE WHEN $4::text IS NOT NULL AND (o.fm->'readable_by' IS NULL OR gbrain_access_readers(o.fm) && $5::text[]) THEN jsonb_build_array('member:' || $4::text) ELSE '[]'::jsonb END)) END
+  FROM (SELECT ${openFrontmatterSql('p')} AS fm) o)`;
+
+/** The brain's owner, and what a list of readers can call him. */
+async function ownerNames(engine: BrainEngine): Promise<{ owner: string | null; names: string[] }> {
+  const { owner } = await readersOwner(engine);
+  return { owner, names: owner ? [`member:${owner}`, ...await memberIdentity(engine, owner).then((m) => m.identity, () => [])] : [] };
+}
+
+/** Runs a change of gbrain's own fields without losing who wrote the page's text, which still tells a person's text from a render when the item goes later. */
+export async function keepingOrigins<T>(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[], change: () => Promise<T>): Promise<T> {
+  const origins = await tx.executeRaw<{ id: number | string; origin: string }>('SELECT id, write_origin::text AS origin FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND write_origin IS NOT NULL', [sourceId, slugs]);
+  const result = await change();
+  await tx.executeRaw('UPDATE pages p SET write_origin = o.origin::jsonb FROM unnest($1::bigint[], $2::text[]) AS o(id, origin) WHERE p.id = o.id', [origins.map((o) => Number(o.id)), origins.map((o) => o.origin)]);
+  return result;
+}
+
 /** Records the pages a Google sync soft-deleted in this transaction (`deleted_at = now()`), contacts and calendar events included. `keep`: the item is still there upstream. */
-export async function recordHiddenGooglePages(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[], keep: boolean): Promise<void> {
+export async function recordHiddenGooglePages(tx: BrainEngine, sourceId: string, slugs: string[], keep: boolean): Promise<void> {
   if (slugs.length === 0) return;
+  const { owner, names } = await ownerNames(tx);
   await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
     SELECT '${GOOGLE_HIDDEN_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'slug', p.slug, 'deleted_at', p.deleted_at)
-        || CASE WHEN $3::boolean THEN '{}'::jsonb ELSE ${GONE_SQL} END), ${KEPT_UNTIL}
+        || CASE WHEN $3::boolean THEN '{}'::jsonb ELSE ${GONE_SQL} END || ${ASIDE_SQL}), ${KEPT_UNTIL}
       FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at = now()
-    ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = EXCLUDED.updated_at`, [sourceId, slugs, keep]);
+    ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = EXCLUDED.updated_at`, [sourceId, slugs, keep, owner, names]);
+  await keepingOrigins(tx, sourceId, slugs, () => tx.executeRaw(`UPDATE pages p SET ${KEEP_AUTHOR_SQL('p')},
+      frontmatter = p.frontmatter || jsonb_build_object('readable_by', ghp.completed_keys->0->'readers'->'closed', '${READERS_ASIDE}', ghp.completed_keys->0->'readers'->'token')
+    FROM op_checkpoints ghp WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at = now() AND ${googleHiddenRecordSql('p')} AND ghp.completed_keys->0->'readers' IS NOT NULL`, [sourceId, slugs]));
   await keepFromOlderPurge(tx, sourceId, slugs);
 }
 
@@ -89,7 +117,7 @@ export async function holdHiddenGmailPages(engine: Pick<BrainEngine, 'executeRaw
 }
 
 /** SQL: the page `p` has limits of its own: a list of readers, `visibility: private`, or an access rule narrower than one over every page of its kind. */
-const LIMITED_SQL = `(p.frontmatter->'readable_by' IS NOT NULL OR p.frontmatter->>'visibility' = 'private'
+const LIMITED_SQL = `(${openFrontmatterSql('p')}->'readable_by' IS NOT NULL OR p.frontmatter->>'visibility' = 'private'
   OR EXISTS (SELECT 1 FROM (SELECT source_id, prefix FROM access_rules UNION ALL SELECT source_id, prefix FROM access_pending_coverage) r
     WHERE r.source_id = p.source_id AND ${ruleCoversSql('p.slug', 'r.prefix')} AND NOT ${ruleCoversSql("(split_part(p.slug, '/', 1) || '/-')", 'r.prefix')}))`;
 
@@ -154,7 +182,7 @@ export async function pathWithAdditions(engine: Pick<BrainEngine, 'executeRaw'>,
 export async function threadPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, threadId: string): Promise<ThreadPage[]> {
   return engine.executeRaw<ThreadPage & Record<string, unknown>>(
     `SELECT q.slug, q.source_path, q.type, q.frontmatter, q.state, q.added, q.rules FROM (
-      SELECT p.id, p.slug, p.source_path, p.type, p.frontmatter,
+      SELECT p.id, p.slug, p.source_path, p.type, ${openFrontmatterSql('p')} AS frontmatter,
         CASE WHEN p.deleted_at IS NULL THEN 'live' WHEN ${googleHiddenPageSql('p')} THEN 'hidden' ELSE 'deleted' END AS state,
         ${ADDED_SQL} AS added,
         ARRAY(SELECT r.prefix FROM (SELECT prefix FROM access_rules WHERE source_id = $1 UNION ALL SELECT prefix FROM access_pending_coverage WHERE source_id = $1) r WHERE ${ruleCoversSql('p.slug', 'r.prefix')}) AS rules
@@ -190,12 +218,13 @@ export function withThreadAccess(markdown: string, path: string, pages: readonly
   return withStoredAccess(markdown, escapesRule(pages, path) ? [...pages, { type: 'email', frontmatter: { visibility: 'private', readable_by: [] } }] : pages);
 }
 
-/** Frontmatter of a page whose address names a removed message: `closed` once a sync closed it, so one the owner opened again stays open; `open` while the brain has one user. */
+/** Frontmatter of a page whose address names a removed message, once a sync named it. */
 const ADDRESS_MARK = 'address_names_removed_mail';
 
 /**
  * A page that still shows part of a removed message: its subject in the `address`, or in the `text` a person changed, which
- * a sync keeps whole; `message` when that text holds the message itself, because the last render is not known. `readers`: the list it had, null when it had none. `owner`: who can still read it over MCP.
+ * a sync keeps whole; `message` when that text holds the message itself, because the last render is not known. Only the
+ * last is `closed`. `readers`: the list it had, null when it had none. `owner`: the brain's owner, when he can read it over MCP.
  */
 export interface RemovedMailOnPage { source_id: string; slug: string; where: 'address' | 'text' | 'message'; closed: boolean; readers: string[] | null; owner: string | null }
 
@@ -210,11 +239,10 @@ export function addressNamesRemovedMail(path: string, thread: GmailThreadData): 
 }
 
 /**
- * Closes a page that still shows part of a removed message, so only the brain's owner can read it, and only when the
- * limits already in `markdown` (`withThreadAccess`) let the owner read it. A brain with one user
- * (no owner set, no members, `access.serves` not `several`) has no other reader, so the page is named and stays open,
- * unless it holds the message itself.
- * With members and no owner set, the owner's own agent can't be told apart, and the page is closed to every reader over MCP.
+ * What to do with a page that still shows part of a removed message. One that holds the message itself is closed to
+ * everyone but the brain's owner, and to him too when the limits already in `markdown` (`withThreadAccess`) leave him out or
+ * no owner is set. A subject in the address, or text a person changed, leaves the page as open as it was: the sync names it
+ * once, and the owner decides.
  */
 export async function closeForRemovedMail(engine: BrainEngine, sourceId: string, markdown: string, path: string, pages: readonly ThreadPage[], thread: GmailThreadData): Promise<{ markdown: string; found?: RemovedMailOnPage }> {
   const page = pages.find((p) => (p.source_path ?? `${p.slug}.md`) === path);
@@ -222,17 +250,13 @@ export async function closeForRemovedMail(engine: BrainEngine, sourceId: string,
   const own = page && showsRemovedMail(page, thread) ? await ownTextOf(engine, await wholePage(engine, page.slug, sourceId), parseMarkdown(markdown, path)) : { text: '', mixed: false };
   const inText = own.text !== '';
   if (!inAddress && !inText) return { markdown };
-  const { owner } = await readersOwner(engine);
-  const alone = !own.mixed && !owner && !await brainShared(engine) && (await brainServes(engine)).serves === 'one';
-  const mark = page ? frontmatterOf(page)[ADDRESS_MARK] : undefined;
-  const marked = inAddress ? withFrontmatterLine(markdown, ADDRESS_MARK, alone ? 'open' : 'closed') : markdown;
-  if (!inText && (mark === 'closed' || (alone && mark === 'open'))) return { markdown: marked };
+  const marked = inAddress ? withFrontmatterLine(markdown, ADDRESS_MARK, 'true') : markdown;
   const readers = normalizeReaders(parseMarkdown(markdown, path).frontmatter);
-  const found = { source_id: sourceId, slug: path.slice(0, -'.md'.length), where: own.mixed ? 'message' as const : inText ? 'text' as const : 'address' as const, readers };
-  if (alone || readers?.[0] === NOBODY) return { markdown: marked, found: { ...found, closed: !alone, owner: null } };
-  const groups = owner ? await memberIdentity(engine, owner).then((m) => m.identity, () => []) : [];
-  const ownerReads = owner !== null && (readers === null || readers.some((r) => r === `member:${owner}` || groups.includes(r)));
-  return { markdown: withFrontmatterLine(marked, 'readable_by', JSON.stringify(ownerReads ? [`member:${owner}`] : [])), found: { ...found, closed: true, owner: ownerReads ? owner : null } };
+  if (!own.mixed && ((!inText && page && frontmatterOf(page)[ADDRESS_MARK]) || readers?.[0] === NOBODY)) return { markdown: marked };
+  const { owner, names } = await ownerNames(engine);
+  const ownerReads = owner !== null && (readers === null || readers.some((r) => names.includes(r)));
+  const found = { source_id: sourceId, slug: path.slice(0, -'.md'.length), where: own.mixed ? 'message' as const : inText ? 'text' as const : 'address' as const, closed: own.mixed, readers, owner: ownerReads ? owner : null };
+  return { markdown: own.mixed ? withFrontmatterLine(marked, 'readable_by', JSON.stringify(ownerReads ? [`member:${owner}`] : [])) : marked, found };
 }
 
 /** `showsRemovedMail`, or an older page that does not record which messages it shows. */
@@ -240,7 +264,7 @@ export function mayShowRemovedMail(page: Pick<ThreadPage, 'frontmatter'>, thread
   return showsRemovedMail(page, thread) || !Array.isArray(frontmatterOf(page).message_ids);
 }
 
-const frontmatterOf = (page: Pick<ThreadPage, 'frontmatter'>) =>
+export const frontmatterOf = (page: Pick<ThreadPage, 'frontmatter'>) =>
   (typeof page.frontmatter === 'string' ? JSON.parse(page.frontmatter) : page.frontmatter ?? {}) as Record<string, unknown>;
 
 /** Whether the page still shows a message that has left the thread, or that sync no longer shows. */

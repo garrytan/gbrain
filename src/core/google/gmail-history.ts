@@ -2,14 +2,12 @@
  * What a saved Gmail page's version history still holds after its mail changed. The write that drops a message keeps the
  * page's earlier text as a version. No version is deleted, since one can hold the only copy of what a person wrote;
  * each version that may show more mail than the page is closed instead, so no reader over MCP gets it. That is every
- * version unless it records which messages it shows and the page shows all of them, and every version at all with
- * `google.gmail.redact_credentials` on, because earlier text can hold a value redaction now takes out.
+ * version unless it records which messages it shows and the page shows all of them.
  * The owner clears them with `gbrain pages prune-history`. The recorded events of a closed version become private with it,
  * and the brain is marked as holding lists of readers, so an older gbrain on the same database doesn't show it either.
  */
 import type { BrainEngine } from '../engine.ts';
 import { ACCESS_RESTRICTIONS_KEY } from '../search/private-visibility.ts';
-import { gmailRedactionOn } from './gmail-redact.ts';
 import { pageLabelIds } from './loops-exclusion.ts';
 import { hasExcludedGmailPageLabel } from './types.ts';
 
@@ -21,13 +19,12 @@ export async function versionsToClose(engine: BrainEngine, sourceId: string, slu
     `SELECT id, frontmatter->'message_ids' AS ids FROM pages WHERE source_id = $1 AND slug = $2 AND type = 'email' AND deleted_at IS NULL`, [sourceId, slug]);
   if (!page) return { pageId: 0, ids: [] };
   const shown = new Set(idsOf({ message_ids: typeof page.ids === 'string' ? JSON.parse(page.ids) : page.ids }) ?? []);
-  const redacting = await gmailRedactionOn(engine);
   const versions = await engine.executeRaw<{ id: number | string; frontmatter: unknown }>(
     `SELECT id, frontmatter FROM page_versions WHERE page_id = $1 AND NOT (frontmatter->>'visibility' IS NOT DISTINCT FROM 'private' AND frontmatter->'readable_by' IS NOT DISTINCT FROM '[]'::jsonb)`, [Number(page.id)]);
   const closing = versions.filter((v) => {
     const frontmatter = (typeof v.frontmatter === 'string' ? JSON.parse(v.frontmatter) : v.frontmatter) as Record<string, unknown> | null;
     const ids = idsOf(frontmatter);
-    return redacting || ids === null || ids.some((id) => !shown.has(id)) || hasExcludedGmailPageLabel(pageLabelIds(frontmatter ?? {}));
+    return ids === null || ids.some((id) => !shown.has(id)) || hasExcludedGmailPageLabel(pageLabelIds(frontmatter ?? {}));
   });
   return { pageId: Number(page.id), ids: closing.map((v) => Number(v.id)) };
 }

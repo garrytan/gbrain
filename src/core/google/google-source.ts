@@ -60,7 +60,8 @@ import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, t
 import { renderThreadPage, threadRelPath } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import { googleHiddenPageSql } from '../engine-sql/google-hidden.ts';
-import { closeForRemovedMail, holdHiddenGmailPages, mayShowRemovedMail, showsRemovedMail, threadPagePath, threadPages, withThreadAccess, type ThreadPage } from './hidden-pages.ts';
+import { READERS_ASIDE } from '../engine-sql/google-hidden.ts';
+import { closeForRemovedMail, frontmatterOf, holdHiddenGmailPages, mayShowRemovedMail, showsRemovedMail, threadPagePath, threadPages, withThreadAccess, type ThreadPage } from './hidden-pages.ts';
 import { OperationError } from '../ops/contract.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -248,6 +249,8 @@ function noteRemovedMail(summary: GoogleSyncSummary, page: ThreadPage | undefine
 async function withRemovedMailClosed(deps: GoogleSyncDeps, markdown: string, path: string, pages: ThreadPage[], thread: GmailThreadData, summary: GoogleSyncSummary): Promise<string> {
   const { markdown: out, found } = await closeForRemovedMail(deps.engine, deps.sourceId, withThreadAccess(markdown, path, pages), path, pages, thread);
   if (found) (summary.removedMailOnPage ??= []).push(found);
+  // A new page of the thread takes the limits of the others, a lost list included; `importRendered` names a page that lost its own.
+  if (!pages.some((p) => (p.source_path ?? `${p.slug}.md`) === path) && pages.some((p) => READERS_ASIDE in frontmatterOf(p))) (summary.readersLost ??= []).push(path.slice(0, -'.md'.length));
   return out;
 }
 
@@ -1477,6 +1480,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       ...(summary.keptForAdditions ? { kept_for_additions: [...new Set(summary.keptForAdditions)].map((slug) => ({ source_id: sourceId, slug })) } : {}),
       ...(summary.removedMailInHistory ? { removed_mail_in_history: [...new Set(summary.removedMailInHistory)] } : {}),
       ...(summary.removedMailOnPage ? { removed_mail_on_page: summary.removedMailOnPage } : {}),
+      ...(summary.readersLost ? { readers_lost: [...new Set(summary.readersLost)].map((slug) => ({ source_id: sourceId, slug })) } : {}),
       ...connectorHoldsResult(sourceId, holds.summary()),
     };
   } finally {

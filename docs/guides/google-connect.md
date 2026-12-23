@@ -531,10 +531,14 @@ calendar pages."*
   - `gbrain restore <slug> --source-id <id>` brings a hidden page back
     earlier. Without the managed writer add `--detach`: the page then lives in
     the database only.
+  - A hidden page's list of readers is set aside and comes back with it. If you
+    change its readers in the meantime, your change stays. If the list can't be
+    read any more, the page stays closed to everyone but the brain's owner, and
+    the sync result names it (`readers_lost`) with the command that sets it.
   - An older gbrain on the same database leaves a hidden page alone while its
-    mail is in Gmail or it is kept for what you added. It still deletes pages itself, and shows a
-    hidden page with `include_deleted` to people who could read it before, so
-    upgrade every machine.
+    mail is in Gmail or it is kept for what you added. A page it restores stays
+    closed to everyone but the brain's owner until this version's next sync
+    writes it. It still deletes pages itself, so upgrade every machine.
 - **Text you write into a Google page is kept.** When a sync writes the page of
   an email, event or contact again, your text moves below it, under "Notes added
   to this page", together with a title or field you changed. Edit or delete it
@@ -550,15 +554,13 @@ calendar pages."*
 - **A page can still show part of a removed message.** Its address keeps the
   date and subject of the first message, and text you wrote may quote the mail.
   When that subject is in no other message of the thread, or the page holds text
-  of yours, sync closes the page to everyone but the brain's owner
-  (`gbrain access owner set <member>`), names it (`removed_mail_on_page`) and
-  prints the command that opens it again. It stays open once you opened it, until
-  another message is removed. A brain with members and no owner closes it to every
-  agent, because it can't tell which one is yours. A brain with one user leaves it
-  open and prints how to close it. If you cleared the page's history and remove a
-  message before the next sync writes the page, gbrain can't tell your text from
-  that message. It then keeps both under your notes, closes the page on every
-  brain, and tells you to delete the message first.
+  of yours, the page stays open to the same readers. The sync result names it
+  once (`removed_mail_on_page`) and prints the command that closes it. If you
+  cleared the page's history and remove a message before the next sync writes
+  the page, gbrain can't tell your text from that message. It then keeps both
+  under your notes, closes the page to everyone but the brain's owner
+  (`gbrain access owner set <member>`; to every agent without one), and tells you
+  to delete the message first.
 - **Links and timelines.** Every autopilot or dream cycle extracts links and
   timeline entries for connector pages straight from the database (a connector
   source has no checkout), source-scoped and bounded by the cycle's 3-minute

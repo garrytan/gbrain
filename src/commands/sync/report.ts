@@ -5,6 +5,7 @@ import { isEmbeddingInfraCode, STRICT_REQUIRES_MANAGED } from '../../core/sync.t
 import { serr } from '../../core/console-prefix.ts';
 import { printManagedSyncDiagnostic, printManagedSyncNotes } from '../sync-diagnostics.ts';
 import type { SyncResult } from '../sync.ts';
+import { setReadersHint } from '../../core/engine-sql/google-hidden.ts';
 
 /**
  * v0.42.7 (#1696, D5): which terminal sync statuses warrant the end-of-sync
@@ -115,13 +116,18 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
   }
   for (const { source_id, slug, where, closed, readers, owner } of result.removed_mail_on_page ?? []) {
     const set = (list: string) => `gbrain repair visibility --source ${source_id} --slug ${slug} --readers ${list}`;
-    const edit = `change the readable_by line yourself: gbrain get ${slug} --source ${source_id} > page.md, then gbrain put ${slug} --source-id ${source_id} < page.md`;
+    const edit = `if it declines the page, change the readable_by line yourself: gbrain get ${slug} --source ${source_id} > page.md, then gbrain put ${slug} --source-id ${source_id} < page.md`;
+    const close = (you: string | null, limited: string[] | null) => you ? `To close it to everyone but you: ${set(you)}` : limited ? `To change who can read it: ${set('<members>')}`
+      : `To close it to everyone but you: gbrain access member add <you>, gbrain access owner set <you>, gbrain auth rescope --token <your agent's token> --member <you>, then ${set('<you>')}`;
     const why = where === 'address' ? 'its address still names a message that was removed from Gmail'
       : where === 'text' ? 'the text you added may quote a message that was removed from Gmail'
       : "a message that was removed from Gmail is still on it, in full, under 'Notes added to this page', because gbrain can't tell it from the text you added. Delete it there before you open the page again";
-    write(!closed ? `  NOTE: ${slug} stays open: ${why}. Everyone with a key to this brain can see that. To close it to everyone but you: gbrain access member add <you>, gbrain access owner set <you>, gbrain auth rescope --token <your agent's token> --member <you>, then ${set('<you>')}`
+    write(!closed ? `  NOTE: ${slug} stays open: ${why}. Everyone who can read the page can see that. ${close(owner, readers)} (${edit}).`
       : `  NOTE: ${slug} was closed to ${owner ? `everyone but you (${owner})` : 'every agent, yours included, because gbrain knows no owner (gbrain access owner set <member>)'}: ${why}. `
-        + `To open it again${readers?.length ? ' to the same readers' : ''}: ${set(readers?.length ? readers.map(r => r.replace(/^member:/, '')).join(',') : 'none')} (if it declines the page, ${edit}).`);
+        + `To open it again${readers?.length ? ' to the same readers' : ''}: ${set(readers?.length ? readers.map(r => r.replace(/^member:/, '')).join(',') : 'none')} (${edit}).`);
+  }
+  for (const { source_id, slug } of result.readers_lost ?? []) {
+    write(`  NOTE: ${slug} is back, but the list of readers it had could not be read, so it stays closed to everyone but the brain's owner. ${setReadersHint(source_id, slug)}`);
   }
   switch (result.status) {
     case 'up_to_date':

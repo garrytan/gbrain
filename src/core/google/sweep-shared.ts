@@ -20,12 +20,13 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
-import { withPrivateVisibility, withStoredAccess } from './google-render.ts';
+import { withFrontmatterLine, withPrivateVisibility, withStoredAccess } from './google-render.ts';
+import { openFrontmatterSql, READERS_ASIDE } from '../engine-sql/google-hidden.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { databaseTime, erasablePages, pagesKeptForAdditions, recordHiddenGooglePages, releaseHiddenGmailPages, type RemovedMailOnPage } from './hidden-pages.ts';
+import { databaseTime, erasablePages, frontmatterOf, keepingOrigins, pagesKeptForAdditions, recordHiddenGooglePages, releaseHiddenGmailPages, type RemovedMailOnPage } from './hidden-pages.ts';
 import { settleGmailHistory } from './gmail-history.ts';
 import { markRendered, ownTextOf, withOwnText } from './own-text.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
@@ -156,6 +157,8 @@ export interface GoogleSyncSummary {
   removedMailInHistory?: string[];
   /** Pages that still show part of a removed message (hidden-pages.ts closeForRemovedMail). */
   removedMailOnPage?: RemovedMailOnPage[];
+  /** Pages that came back closed, because the list of readers they had when a sync hid them can't be read. */
+  readersLost?: string[];
 }
 
 /** GST-3452: a provider usage or rate limit (gbrain.io's allowance, Google's quota); the next sync resumes. */
@@ -299,9 +302,12 @@ export async function importRendered(
   const slug = slugifyPath(relPath);
   // A hidden page is written again with its limits: what a person added to it comes back with it.
   const stored = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
-    'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2', [deps.sourceId, slug]);
+    `SELECT p.type, ${openFrontmatterSql('p')} AS frontmatter FROM pages p WHERE p.source_id = $1 AND p.slug = $2`, [deps.sourceId, slug]);
   const access = [...stored, { type: '', frontmatter: parseMarkdown(markdown, relPath).frontmatter }];
   markdown = withStoredAccess(markdown, access);
+  const lost = stored.map((p) => frontmatterOf(p)[READERS_ASIDE]).find((mark) => mark !== undefined);
+  if (lost !== undefined && out?.hide) markdown = withFrontmatterLine(markdown, READERS_ASIDE, JSON.stringify(lost));
+  else if (lost !== undefined) (summary.readersLost ??= []).push(slug);
   if (legacyPurgeCheckMarkdown) {
     let legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
     legacy = withStoredAccess(legacy, access);
@@ -404,10 +410,8 @@ export interface HiddenPage { slug: string; source_path: string | null; keep?: b
 const HIDE_BATCH = 200;
 
 async function hideInTransaction(tx: BrainEngine, sourceId: string, pages: ReadonlyArray<Pick<HiddenPage, 'slug' | 'keep'>>): Promise<number> {
-  // A soft delete clears who wrote the page's text, and that still tells a person's text from a render when the item goes later.
-  const origins = await tx.executeRaw<{ id: number | string; origin: string }>('SELECT id, write_origin::text AS origin FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND write_origin IS NOT NULL', [sourceId, pages.map((p) => p.slug)]);
-  const slugs = await tx.softDeletePages(pages.map((p) => p.slug), { sourceId });
-  await tx.executeRaw('UPDATE pages p SET write_origin = o.origin::jsonb FROM unnest($1::bigint[], $2::text[]) AS o(id, origin) WHERE p.id = o.id', [origins.map((o) => Number(o.id)), origins.map((o) => o.origin)]);
+  const all = pages.map((p) => p.slug);
+  const slugs = await keepingOrigins(tx, sourceId, all, () => tx.softDeletePages(all, { sourceId }));
   for (const keep of [true, false]) await recordHiddenGooglePages(tx, sourceId, pages.filter((p) => !!p.keep === keep).map((p) => p.slug), keep);
   return slugs.length;
 }

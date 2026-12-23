@@ -6,7 +6,7 @@ import { FENCE_CANDIDATE_OP, FENCE_SCAN_OP } from './fence-repair/census-store.t
 import { FENCE_UNCOMMITTED_OP } from './fence-repair/uncommitted.ts';
 import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
-import { GOOGLE_HIDDEN_OP, googleHiddenRecordSql } from './engine-sql/google-hidden.ts';
+import { GOOGLE_HIDDEN_OP, googleHiddenRecordSql, readersAsideSql } from './engine-sql/google-hidden.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
 
@@ -519,7 +519,7 @@ export async function purgeStaleCheckpoints(
     const rows = await engine.executeRaw<{ count: string | number }>(
       `WITH deleted AS (
          DELETE FROM op_checkpoints
-         WHERE op='${GOOGLE_HIDDEN_OP}' AND NOT EXISTS (SELECT 1 FROM pages p WHERE ${googleHiddenRecordSql('p', 'op_checkpoints')})
+         WHERE op='${GOOGLE_HIDDEN_OP}' AND NOT EXISTS (SELECT 1 FROM pages p WHERE (${googleHiddenRecordSql('p', 'op_checkpoints')}) OR ${readersAsideSql('p', 'op_checkpoints')})
            OR updated_at < now() - ($1 || ' days')::interval
            AND op<>'${GOOGLE_HIDDEN_OP}'
            AND op NOT IN ('managed-atoms','managed-atoms-generation','managed-connector','managed-connector-retry','managed-connector-state','managed-connector-migration')

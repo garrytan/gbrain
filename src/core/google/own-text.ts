@@ -21,6 +21,7 @@ import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts
 import { materializeSegmentedBody } from '../page-body/ingest.ts';
 import { extractTimelineFromContent } from '../timeline-extract.ts';
 import { gmailRedactionOn, redactMailSecrets } from './gmail-redact.ts';
+import { openFrontmatterSql, READERS_ASIDE } from '../engine-sql/google-hidden.ts';
 
 const HEADING = '## Notes added to this page';
 /** Opens the section; mail never holds it as it is, because gbrain changes such marks in text from outside. */
@@ -34,7 +35,7 @@ const renderedSql = (alias: string) => `COALESCE(starts_with(${alias}.write_orig
 /** SQL: a version `v` shows the same messages as the page `p`. */
 const sameMailSql = (v: string, p: string) => ['message_ids', 'message_id', 'message_count'].map((key) => `${v}.frontmatter->'${key}' IS NOT DISTINCT FROM ${p}.frontmatter->'${key}'`).join(' AND ');
 /** SQL: the version `v` holds what the page `p` holds. */
-const sameTextSql = (v: string, p: string) => ['compiled_truth', 'timeline', 'title', 'frontmatter', 'body_generation'].map((key) => `${v}.${key} IS NOT DISTINCT FROM ${p}.${key}`).join(' AND ');
+const sameTextSql = (v: string, p: string) => [...['compiled_truth', 'timeline', 'title', 'body_generation'].map((key) => `${v}.${key} IS NOT DISTINCT FROM ${p}.${key}`), `${v}.frontmatter IS NOT DISTINCT FROM ${openFrontmatterSql(p)}`].join(' AND ');
 /** SQL: no writer is recorded for the text of `p`, and its whole history has no other text for the same messages: it is as gbrain rendered it before origins were recorded. */
 export const untouchedRenderSql = (p: string) => `(${p}.write_origin IS NULL AND ${p}.version_history_gap_at IS NULL AND NOT EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = ${p}.id AND ${sameMailSql('pv', p)} AND NOT (${sameTextSql('pv', p)})))`;
 
@@ -89,7 +90,7 @@ function added(text: string, ...known: string[]): string[] {
 
 /** Frontmatter gbrain sets itself; any other field that no render has is a person's and is kept as a line of text. */
 const SYSTEM_KEYS = new Set([...HASH_EPHEMERAL_FRONTMATTER_KEYS, ...RECONCILE_SAFETY_KEYS, 'title', 'type', 'tags', 'visibility', 'readable_by', 'trust_tier', 'source_kind', 'ingested_via', 'source_uri',
-  'gmail_attachment_receipts', 'speaker_owner', 'thread_incomplete', 'noise', 'ingest_tier', 'facts_backstop', 'extract_atoms', 'conversation_parseable', 'address_names_removed_mail']);
+  'gmail_attachment_receipts', 'speaker_owner', 'thread_incomplete', 'noise', 'ingest_tier', 'facts_backstop', 'extract_atoms', 'conversation_parseable', 'address_names_removed_mail', READERS_ASIDE]);
 
 function addedFields(page: Text, known: Rendered, render: Rendered): string[] {
   const value = (v: unknown) => typeof v === 'string' ? v : stableJson(v);

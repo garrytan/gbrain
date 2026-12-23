@@ -439,7 +439,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
 
   const versions = async (engine: BrainEngine, box: { id: string }) => JSON.stringify(await engine.executeRaw('SELECT v.* FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.source_id=$1', [box.id]));
 
-  test('a code leaves the page once text redaction is on; every earlier version stays and is closed', () => each(mode, async (engine) => {
+  test('a code leaves the page once text redaction is on; every earlier version stays', () => each(mode, async (engine) => {
     const coded = { body: 'Marigolds go by the gate.\nYour verification code is 482913.' };
     const own = 'My own note. Code: 791234.';
     try {
@@ -460,7 +460,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
         await engine.setConfig('google.gmail.redact_credentials', 'false');
         await box.sync([starred({ body: 'Marigolds go by the gate.' })]);
         expect((await box.only()).slug).toBe(slug);
-        for (const who of [{}, grantee(box.id)]) expect(await shows(box, slug, '482913', who)).toEqual([]);
+        for (const who of [{}, grantee(box.id)]) expect((await shows(box, slug, '482913', who)).filter((name) => name !== 'get_versions')).toEqual([]);
         if (added) await box.expectAdditions(slug);
         await direct(engine, () => engine.deletePage(slug, { sourceId: box.id }));
       }
@@ -735,23 +735,6 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     }
   }), 120_000);
 
-  test('mail someone removed is closed to every reader but the owner, and a restore gives the readers back', () => each(mode, async (engine) => {
-    const box = await mailbox(engine, mode, [m1({ to: OWNER }), PEER]);
-    await box.sync();
-    const { slug } = await box.only();
-    const everyone: Array<Partial<CallerAccess> | undefined> = [undefined, bob, grantee(box.id)];
-    const live = ['get_page', 'get_page+include_deleted'];
-    for (const who of everyone) expect(await shows(box, slug, 'Marigolds', who)).toEqual(live);
-    await box.op('add_tag', { slug, tag: 'keep-me' });
-    await box.sync([m1({ to: OWNER, labels: ['TRASH'] }), PEER]);
-    expect(await box.live()).toEqual([]);
-    for (const who of everyone) expect(await shows(box, slug, 'Marigolds', who)).toEqual([]);
-    expect(await shows(box, slug, 'Marigolds', { owner: true, hidePrivate: true })).toEqual(expect.arrayContaining(['get_page+include_deleted', 'list_pages']));
-    expect(JSON.stringify(await operationsByName.get_page!.handler(box.ctx(false), { slug, include_deleted: true, source_id: box.id }))).toContain('Marigolds');
-    await box.op('restore_page', { slug, ...(mode === 'unmanaged' ? { detach: true } : {}) });
-    for (const who of everyone) expect((await shows(box, slug, 'Marigolds', who)).filter((name) => name !== 'get_versions')).toEqual(live);
-  }), 120_000);
-
   test('a version closed to readers stays closed when private pages are open to remote readers', () => each(mode, async (engine) => {
     const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
     await box.sync();
@@ -829,6 +812,148 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(await engine.getConfig('access.restrictions_present')).toBe('1');
   }), 120_000);
 
+  /** The stored readers of a page, the key that says they are set aside, and whether it is deleted. */
+  const stored = async (engine: BrainEngine, box: { id: string }, slug: string) => {
+    const [row] = await engine.executeRaw<{ readers: string | null; aside: boolean; deleted: boolean }>(`SELECT (frontmatter->'readable_by')::text AS readers, frontmatter ? 'readers_set_aside' AS aside, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND slug = $2`, [box.id, slug]);
+    return { ...row!, readers: row!.readers === null ? null : (JSON.parse(row!.readers) as string[]).map((r) => r.includes(':') ? r : `member:${r}`) };
+  };
+  const ownerAndBob = ['member:alice-example', 'member:bob-example'];
+  /** A saved page with an addition and `readable_by: readers`, on a brain with two members; hidden by a sync afterwards. */
+  const hiddenWith = async (engine: BrainEngine, readers: string[] | null) => {
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    await box.sync();
+    const { slug } = await box.only();
+    await box.addToPage(slug);
+    if (readers && mode === 'managed') expect(await repairApply(engine, ['visibility', '--source', box.id, '--slug', slug, '--readers', readers.map((r) => r.slice('member:'.length)).join(','), '--allow-without-owner'])).toMatchObject({ applied: 1 });
+    else if (readers) {
+      // `put_page` would add the owner to a list without him.
+      await direct(engine, () => engine.executeRaw('UPDATE pages SET frontmatter = frontmatter || jsonb_build_object($3::text, $4::text::jsonb) WHERE source_id = $1 AND slug = $2', [box.id, slug, 'readable_by', JSON.stringify(readers)]));
+      const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+      writeFileSync(join(box.dir, page.source_path!), serializePageToMarkdown(page, await engine.getTags(slug, { sourceId: box.id })));
+    }
+    expect(await stored(engine, box, slug)).toEqual({ readers, aside: false, deleted: false });
+    await box.sync([promo(), PEER]);
+    expect((await stored(engine, box, slug)).deleted).toBe(true);
+    return { box, slug };
+  };
+  const members = async (engine: BrainEngine, owner: string | null, run: () => Promise<void>) => {
+    try {
+      for (const id of ['alice-example', 'bob-example']) await addMember(engine, id);
+      if (owner) await setOwner(engine, owner);
+      await run();
+    } finally {
+      await engine.unsetConfig('access.owner_member');
+      for (const table of ['access_member_groups', 'access_members']) await engine.executeRaw(`DELETE FROM ${table}`).catch(() => {});
+    }
+  };
+  const restore = (box: Awaited<ReturnType<typeof mailbox>>, slug: string) => box.op('restore_page', { slug, ...(mode === 'unmanaged' ? { detach: true } : {}) }) as Promise<{ readers_lost?: { message: string } }>;
+
+  test('mail someone removed is closed to every reader but the owner, and a restore gives the readers back', () => each(mode, (engine) => members(engine, 'alice-example', async () => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    const everyone: Array<Partial<CallerAccess> | undefined> = [undefined, bob, grantee(box.id)];
+    const live = ['get_page', 'get_page+include_deleted'];
+    for (const who of everyone) expect(await shows(box, slug, 'Marigolds', who)).toEqual(live);
+    await box.op('add_tag', { slug, tag: 'keep-me' });
+    await box.sync([m1({ to: OWNER, labels: ['TRASH'] }), PEER]);
+    expect(await box.live()).toEqual([]);
+    for (const who of everyone) expect(await shows(box, slug, 'Marigolds', who)).toEqual([]);
+    expect(await shows(box, slug, 'Marigolds', { identity: ['member:alice-example'], owner: true, hidePrivate: true })).toEqual(expect.arrayContaining(['get_page+include_deleted', 'list_pages']));
+    expect(JSON.stringify(await operationsByName.get_page!.handler(box.ctx(false), { slug, include_deleted: true, source_id: box.id }))).toContain('Marigolds');
+    await box.op('restore_page', { slug, ...(mode === 'unmanaged' ? { detach: true } : {}) });
+    for (const who of everyone) expect((await shows(box, slug, 'Marigolds', who)).filter((name) => name !== 'get_versions')).toEqual(live);
+  })), 120_000);
+
+  for (const owner of ['alice-example', null]) test(`the readers of a page are set aside while it is hidden, and come back with it (${owner ? 'owner set' : 'no owner'})`, () => each(mode, async (engine) => {
+    await members(engine, owner, async () => {
+      for (const readers of [null, ownerAndBob, ['member:bob-example']]) for (const back of ['sync', 'restore', 'hidden twice'] as const) {
+        const { box, slug } = await hiddenWith(engine, readers);
+        const ownerRead = owner !== null && (readers === null || readers.includes('member:alice-example'));
+        const closed = { readers: ownerRead ? ['member:alice-example'] : [], aside: true, deleted: true };
+        expect(await stored(engine, box, slug)).toEqual(closed);
+        if (back === 'hidden twice') {
+          await box.sync([promo({ labels: ['TRASH'] }), promo({ id: M2, ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.' }), PEER]);
+          expect((await box.rows())[0]!.compiled_truth).toContain('Foxgloves');
+          expect(await stored(engine, box, slug)).toEqual(closed);
+        }
+        await age(engine, box.id);
+        await cleanup(engine, box);
+        if (back === 'restore') expect(await restore(box, slug)).not.toHaveProperty('readers_lost');
+        else expect(await box.sync([starred({ id: M2, ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.' }), PEER])).not.toHaveProperty('readers_lost');
+        expect(await stored(engine, box, slug)).toEqual({ readers, aside: false, deleted: false });
+        if (mode === 'unmanaged' && back !== 'restore') await cleanup(engine, box); // the nightly cycle reads the facts of the page back from its text
+        if (mode === 'managed' || back !== 'restore') await box.expectAdditions(slug);
+      }
+    });
+  }), 240_000);
+
+  for (const damage of ['the record is gone', 'the list is gone', 'the list is no list', 'the record is for another time'] as const) test(`a page whose set aside readers can not be read stays closed to everyone but the owner, and is named (${damage})`, () => each(mode, async (engine) => {
+    await members(engine, 'alice-example', async () => {
+      for (const readers of [null, ownerAndBob]) for (const back of ['sync', 'restore', 'hidden twice'] as const) {
+        const { box, slug } = await hiddenWith(engine, readers);
+        const at = "op = 'google-hidden-page' AND completed_keys->0->>'source_id' = $1";
+        await engine.executeRaw(damage === 'the record is gone' ? `DELETE FROM op_checkpoints WHERE ${at}`
+          : `UPDATE op_checkpoints SET completed_keys = ${damage === 'the list is gone' ? "completed_keys #- '{0,readers}'" : damage === 'the list is no list' ? "jsonb_set(completed_keys #- '{0,readers,kept}', '{0,readers,listed}', 'true')" : "jsonb_set(completed_keys, '{0,readers,token}', '\"other\"')"} WHERE ${at}`, [box.id]);
+        const other = { id: M2, ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.' };
+        if (back === 'hidden twice') await box.sync([promo({ labels: ['TRASH'] }), promo(other), PEER]);
+        if (back === 'hidden twice') expect(await stored(engine, box, slug)).toEqual({ readers: ['member:alice-example'], aside: true, deleted: true });
+        if (back === 'restore') {
+          expect((await restore(box, slug)).readers_lost?.message).toContain(`gbrain repair visibility --source ${box.id} --slug ${slug} --readers`);
+          expect(await stored(engine, box, slug)).toEqual({ readers: ['member:alice-example'], aside: true, deleted: false });
+        }
+        const result = await box.sync([starred(other), PEER]);
+        expect(result).toMatchObject({ readers_lost: [{ source_id: box.id, slug }] });
+        const lines: string[] = [];
+        printSyncResult(result as never, { write: (line: string) => lines.push(line) } as never);
+        expect(lines.join('')).toContain(`${slug} is back, but the list of readers it had could not be read, so it stays closed to everyone but the brain's owner. To say who may read it: gbrain repair visibility --source ${box.id} --slug ${slug} --readers`);
+        expect(await stored(engine, box, slug)).toEqual({ readers: ['member:alice-example'], aside: false, deleted: false });
+        expect(await box.sync([starred(other), starred({ id: M3, ms: NOW - DAY, body: 'Another offer.' }), PEER])).not.toHaveProperty('readers_lost');
+        expect(await stored(engine, box, slug)).toEqual({ readers: ['member:alice-example'], aside: false, deleted: false });
+      }
+    });
+  }), 240_000);
+
+  test('readers the owner sets while a page is hidden win over the ones it had', () => each(mode, async (engine) => {
+    await members(engine, 'alice-example', async () => {
+      for (const readers of [null, ownerAndBob]) for (const chosen of [['member:bob-example'], null]) for (const back of ['sync', 'restore'] as const) {
+        const { box, slug } = await hiddenWith(engine, readers);
+        await direct(engine, () => engine.executeRaw(`UPDATE pages SET frontmatter = CASE WHEN $3::text IS NULL THEN frontmatter - 'readable_by' ELSE jsonb_set(frontmatter, '{readable_by}', $3::text::jsonb) END WHERE source_id = $1 AND slug = $2`, [box.id, slug, chosen && JSON.stringify(chosen)]));
+        if (back === 'restore') await restore(box, slug); else await box.sync([starred(), PEER]);
+        expect(await stored(engine, box, slug)).toEqual({ readers: chosen, aside: false, deleted: false });
+      }
+    });
+  }), 240_000);
+
+  test('a page an older gbrain restores stays closed until the next sync writes it', () => each(mode, async (engine) => {
+    await members(engine, 'alice-example', async () => {
+      for (const readers of [null, ownerAndBob]) for (const next of ['live', 'hidden again'] as const) {
+        const { box, slug } = await hiddenWith(engine, readers);
+        await direct(engine, () => engine.executeRaw('UPDATE pages SET deleted_at = NULL WHERE source_id = $1 AND slug = $2', [box.id, slug]));
+        const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+        writeFileSync(join(box.dir, page.source_path!), serializePageToMarkdown(page, await engine.getTags(slug, { sourceId: box.id })));
+        await cleanup(engine, box);
+        expect(await stored(engine, box, slug)).toEqual({ readers: ['member:alice-example'], aside: true, deleted: false });
+        if (next === 'hidden again') await box.sync([promo(), PEER]);
+        expect(await box.sync([starred(), starred({ id: M2, ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.' }), PEER])).not.toHaveProperty('readers_lost');
+        expect(await stored(engine, box, slug)).toEqual({ readers, aside: false, deleted: false });
+      }
+    });
+  }), 240_000);
+
+  test('a page the owner erased while it was hidden does not come back with its mail', () => each(mode, async (engine) => {
+    await members(engine, 'alice-example', async () => {
+      const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+      await box.sync();
+      const { slug } = await box.only();
+      await box.sync([promo(), PEER]);
+      expect((await stored(engine, box, slug)).deleted).toBe(true);
+      await box.op('delete_page', { slug, purge: true });
+      await box.sync([starred(), PEER]);
+      expect(await box.rows()).toEqual([]);
+    });
+  }), 120_000);
+
   test('an older gbrain that clears old records from the same database does not free a hidden page', () => each(mode, async (engine) => {
     const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
     await box.sync();
@@ -873,7 +998,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(await older()).toEqual(mode === 'managed' ? [slug] : []);
   }), 120_000);
 
-  test('an address that names a removed message closes the page to everyone but the owner, who can open it again', () => each(mode, async (engine) => {
+  test('a page whose address names a removed message stays open to the same readers, and the owner can close it', () => each(mode, async (engine) => {
     await addMember(engine, 'alice-example');
     await addMember(engine, 'bob-example', { groups: [] });
     try {
@@ -901,25 +1026,27 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
         expect(await readers()).toEqual(before);
         const result = await box.sync([m2({ to: OWNER, subject: 'Garden plan' }), PEER]);
         expect((await box.only()).slug).toBe(slug);
-        expect(await readers()).toEqual(owner ? ['alice'] : []);
+        expect(await readers()).toEqual(before);
         await box.expectAdditions(slug);
         const lines: string[] = [];
         printSyncResult(result as never, { write: (line: string) => lines.push(line) } as never);
-        const open = ['repair', 'visibility', '--source', box.id, '--slug', slug, '--readers', limit ? 'alice-example,bob-example' : 'none'];
-        expect(lines.join('')).toContain(`${slug} was closed to ${owner ? 'everyone but you (alice-example)' : 'every agent, yours included'}`);
-        expect(lines.join('')).toContain(`gbrain ${open.join(' ')}`);
-        // A tag added to the database only makes the file differ on a brain without the managed writer, so the command declines there.
-        if (mode === 'managed') expect(await repairApply(engine, open.slice(1))).toMatchObject({ applied: 1 });
-        else {
-          expect(await repairApply(engine, open.slice(1))).toMatchObject({ applied: 0, declined: { source_changed: 1 } });
-          const page = (await engine.getPage(slug, { sourceId: box.id }))!;
-          const { readable_by: _closed, ...rest } = page.frontmatter;
-          await box.op('put_page', { slug, content: serializePageToMarkdown({ ...page, frontmatter: limit ? { ...rest, readable_by: ['member:alice-example', 'member:bob-example'] } : rest }, await engine.getTags(slug, { sourceId: box.id })) });
+        const close = ['repair', 'visibility', '--source', box.id, '--slug', slug, '--readers', owner ?? (limit ? '<members>' : '<you>')];
+        expect(lines.join('')).toContain(`${slug} stays open: its address still names a message that was removed from Gmail. Everyone who can read the page can see that.`);
+        expect(lines.join('')).toContain(`gbrain ${close.join(' ')}`);
+        expect(lines.join('').includes('gbrain access owner set <you>')).toBe(!owner && !limit);
+        if (owner) {
+          // A tag added to the database only makes the file differ on a brain without the managed writer, so the command declines there.
+          if (mode === 'managed') expect(await repairApply(engine, close.slice(1))).toMatchObject({ applied: 1 });
+          else {
+            expect(await repairApply(engine, close.slice(1))).toMatchObject({ applied: 0, declined: { source_changed: 1 } });
+            const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+            await box.op('put_page', { slug, content: serializePageToMarkdown({ ...page, frontmatter: { ...page.frontmatter, readable_by: ['member:alice-example'] } }, await engine.getTags(slug, { sourceId: box.id })) });
+          }
         }
-        expect(await readers()).toEqual(before);
+        expect(await readers()).toEqual(owner ? ['alice'] : before);
         expect(await box.sync([m2({ to: OWNER, subject: 'Garden plan' }), reply2, PEER])).not.toHaveProperty('removed_mail_on_page');
         expect((await box.only()).compiled_truth).toContain('Tulips too.');
-        expect(await readers()).toEqual(before);
+        expect(await readers()).toEqual(owner ? ['alice'] : before);
       }
     } finally {
       await engine.unsetConfig('access.owner_member');
@@ -936,7 +1063,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(result).toMatchObject({ removed_mail_on_page: [{ slug, where: 'address', closed: false }] });
     const lines: string[] = [];
     printSyncResult(result as never, { write: (line: string) => lines.push(line) } as never);
-    expect(lines.join('')).toContain(`${slug} stays open: its address still names a message that was removed from Gmail. Everyone with a key to this brain can see that.`);
+    expect(lines.join('')).toContain(`${slug} stays open: its address still names a message that was removed from Gmail. Everyone who can read the page can see that.`);
     expect((await box.only()).slug).toBe(slug);
     expect(await shows(box, slug, 'Foxgloves')).toContain('get_page');
     expect(await box.sync([m2({ to: OWNER, subject: 'Garden plan' }), reply2, PEER])).not.toHaveProperty('removed_mail_on_page');
@@ -1042,7 +1169,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     for (const who of [{}, grantee(box.id)]) expect(await shows(box, slug, 'Marigolds', who)).toEqual([]);
   }), 120_000);
 
-  test('a page is closed to everyone but the owner when text a person saved may quote a removed message', () => each(mode, async (engine) => {
+  test('a page stays open, and is named, when text a person saved may quote a removed message', () => each(mode, async (engine) => {
     try {
       for (const members of [false, true]) {
         if (members) { await addMember(engine, 'alice-example'); await addMember(engine, 'bob-example'); await setOwner(engine, 'alice-example'); }
@@ -1056,10 +1183,10 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
         for (const member of readers) expect(await reads(member)).toBe(true);
         expect(await box.sync([m1({ to: OWNER }), m2({ to: OWNER }), reply2, PEER])).not.toHaveProperty('removed_mail_on_page');
         for (const member of readers) expect(await reads(member)).toBe(true);
-        expect(await box.sync([m2({ to: OWNER }), reply2, PEER])).toMatchObject({ removed_mail_on_page: [{ slug, where: 'text', closed: members, owner: members ? 'alice-example' : null }] });
-        expect(await Promise.all(readers.map(reads))).toEqual(members ? [true, false, false] : [true]);
+        expect(await box.sync([m2({ to: OWNER }), reply2, PEER])).toMatchObject({ removed_mail_on_page: [{ slug, where: 'text', closed: false, owner: members ? 'alice-example' : null }] });
+        expect(await Promise.all(readers.map(reads))).toEqual(readers.map(() => true));
         expect(await box.sync([m2({ to: OWNER }), reply2, m2({ id: '18ffb00000000004', ms: NOW - 3_600_000, to: OWNER, body: 'Bricks came.' }), PEER])).not.toHaveProperty('removed_mail_on_page');
-        expect(await Promise.all(readers.map(reads))).toEqual(members ? [true, false, false] : [true]);
+        expect(await Promise.all(readers.map(reads))).toEqual(readers.map(() => true));
       }
     } finally {
       await engine.unsetConfig('access.owner_member');
