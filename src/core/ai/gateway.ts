@@ -81,7 +81,7 @@ import type { GBrainConfig } from '../config.ts';
 import { mergedProviderEnv } from './provider-env.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
-import { askWidthFirst, noteWrongWidth, recoverEmbeddingAnswer } from './embedding-answer-faults.ts';
+import { askWidthFirst, recoverEmbeddingAnswer } from './embedding-answer-faults.ts';
 import { orderEmbeddingRowsByIndex, wrapEmbeddingResponseOrderFetch } from './embedding-response-order.ts';
 import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
@@ -1672,7 +1672,7 @@ export async function embed(texts: string[], opts?: EmbedOpts): Promise<Float32A
     ? planned.flatMap(batch => capBatchItems(batch, perCall)) : planned;
 
   const allEmbeddings = await runAdmittedEmbedBatches(batches, truncated.length, sent, `${recipe.id}:${modelId}`,
-    batch => askWidthFirst(gw().widthChecks, `${recipe.id}:${modelId}:${expected}`, opts?.inputType, opts?.abortSignal, () => embedSubBatch(batch, model, providerOpts, expected, recipe, modelId, resolveTarget, opts)));
+    batch => embedSubBatch(batch, model, providerOpts, expected, recipe, modelId, resolveTarget, opts));
   return screenEmbeddings(truncated, sent, allEmbeddings, `${recipe.id}:${modelId}`);
 }
 
@@ -1781,8 +1781,13 @@ async function embedSubBatch(
     const maxRetries = hasAIInvocationGuard() || capped ? 0 : opts?.maxRetries ?? tracker?.providerRetries;
     let sent = false;
     const embedUsage = (r: unknown) => { const u = sdkInvocationUsage(r); return u && u.inputTokens > 0 ? u : null; };
+    const fitted = (answer: { embeddings: number[][] }) => answer.embeddings.map(e => fitMatryoshkaPrefix(recipe, modelId, e, expectedDims)); // PR #5921
+    const wrongWidth = (embeddings: number[][]) => {
+      const returned = embeddings.find(e => Array.isArray(e) && e.length !== expectedDims)?.length;
+      return returned === undefined ? undefined : embeddingDimMismatchError(modelId, returned, expectedDims, `gbrain migrate --embedding-model ${getEmbeddingModel()} --embedding-dimensions ${returned}`, { provider: recipe.id, baseUrl: gw().config?.base_urls?.[recipe.id], defaultBaseUrl: recipe.base_url_default });
+    };
     const callTransport = () => invokeAI({ operation: 'gateway.embed', kind: 'embedding', model: servedModel,
-      maxInputTokens: ceiling, maxOutputTokens: 0, estimatedInputTokens: estimate }, () => (sent = true, _embedTransport({
+      maxInputTokens: ceiling, maxOutputTokens: 0, estimatedInputTokens: estimate }, () => askWidthFirst(gw().widthChecks, `${servedModel}:${expectedDims}`, opts?.inputType, opts?.abortSignal, () => (sent = true, _embedTransport({
       model,
       values: texts,
       providerOptions: providerOpts,
@@ -1792,7 +1797,7 @@ async function embedSubBatch(
       // deadline) — shorter wins.
       abortSignal: withDefaultTimeout(opts?.abortSignal, AI_EMBED_TIMEOUT_MS),
       ...(maxRetries !== undefined ? { maxRetries } : {}),
-    }).catch(error => recoverEmbeddingAnswer(error, texts.length) as never)), embedUsage, err => unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : sdkInvocationUsage(err));
+    }).catch(error => recoverEmbeddingAnswer(error, texts.length) as never)), answer => wrongWidth(fitted(answer))), embedUsage, err => !sent || unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : sdkInvocationUsage(err));
     // Carry the threaded input_type across the SDK boundary via
     // __embedInputTypeStore (the adapter strips it from providerOptions —
     // see the store's doc comment). Populated only when dimsProviderOptions
@@ -1819,12 +1824,9 @@ async function embedSubBatch(
       );
     }
 
-    const embeddings: number[][] = result.embeddings.map((e: number[]) => fitMatryoshkaPrefix(recipe, modelId, e, expectedDims)); // PR #5921
-    for (const embedding of embeddings) {
-      if (Array.isArray(embedding) && embedding.length !== expectedDims) {
-        throw noteWrongWidth(gw().widthChecks, `${servedModel}:${expectedDims}`, embeddingDimMismatchError(modelId, embedding.length, expectedDims, `gbrain migrate --embedding-model ${getEmbeddingModel()} --embedding-dimensions ${embedding.length}`, { provider: recipe.id, baseUrl: gw().config?.base_urls?.[recipe.id], defaultBaseUrl: recipe.base_url_default }));
-      }
-    }
+    const embeddings = fitted(result);
+    const widthError = wrongWidth(embeddings);
+    if (widthError) throw widthError;
 
     recordSubBatchSuccess(recipe);
     return embeddings.map((e: number[]) => new Float32Array(e));

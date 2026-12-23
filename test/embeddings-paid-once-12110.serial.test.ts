@@ -9,7 +9,9 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { runEmbedCore, _resetEmbedQuarantineForTest } from '../src/commands/embed.ts';
-import { configureGateway, embed, embedQuery, resetGateway } from '../src/core/ai/gateway.ts';
+import { configureGateway, embed, embedQuery, resetGateway, withBudgetTracker } from '../src/core/ai/gateway.ts';
+import { withAIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
+import { BudgetTracker } from '../src/core/budget/budget-tracker.ts';
 import { EmbeddingZeroNormError } from '../src/core/ai/embedding-guard.ts';
 import { embedBatchWithBackoff } from '../src/core/embed-retry.ts';
 import { embedStaleForSource, embedStalePages } from '../src/core/embed-stale.ts';
@@ -80,6 +82,17 @@ describe('#12110 gateway', () => {
     expect(results.map(r => r.status)).toEqual(new Array(8).fill('rejected'));
     expect((results[7] as PromiseRejectedResult).reason.message).toContain(`returned ${DIMS / 2} but schema expects ${DIMS}`);
     expect(requests).toHaveLength(1);
+  });
+
+  test('the requests refused unsent cost nothing under a spend cap or a spend guard', async () => {
+    answer = () => ({ width: DIMS / 2 });
+    const tracker = new BudgetTracker({ maxCostUsd: 1, label: 'width' });
+    const settled: (number | null)[] = [];
+    await withBudgetTracker(tracker, () => withAIInvocationGuard(async () => ({ settle: async usage => { settled.push(usage && usage.inputTokens); } }),
+      () => Promise.allSettled(Array.from({ length: 5 }, (_, i) => embed(texts(2, i * 2))))));
+    expect(requests).toHaveLength(1);
+    expect(settled.sort()).toEqual([0, 0, 0, 0, 2]);
+    expect(tracker.totalSpent).toBeCloseTo(2 * 0.13 / 1_000_000, 12);
   });
 
   test('a repaired provider is asked again after five minutes, and a query is never held back', async () => {

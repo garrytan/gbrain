@@ -46,33 +46,30 @@ interface WidthCheck {
 }
 export type WidthChecks = Map<string, WidthCheck>;
 
-export function noteWrongWidth(checks: WidthChecks, key: string, error: EmbeddingWidthError): EmbeddingWidthError {
-  const check = checks.get(key) ?? {};
-  checks.set(key, Object.assign(check, { right: false, wrong: { error, until: Date.now() + WRONG_WIDTH_PAUSE_MS } }));
-  return error;
-}
-
 /**
- * Send one document request. While the model's width is unknown, it goes out alone and the requests beside it wait for its
- * answer; after a wrong width, the next ones are refused here without being sent until the pause is over. A query is
- * always sent: it is one input.
+ * Send one document request that is already admitted. While the model's width is unknown, it goes out alone and the
+ * requests beside it wait for its answer; after a wrong width (`wrongWidth` names it), the next ones are refused here
+ * without being sent until the pause is over. A query is always sent: it is one input.
  */
-export async function askWidthFirst<T>(checks: WidthChecks, key: string, inputType: string | undefined, signal: AbortSignal | undefined, request: () => Promise<T>): Promise<T> {
-  if (inputType === 'query') return request();
+export async function askWidthFirst<T>(checks: WidthChecks, key: string, inputType: string | undefined, signal: AbortSignal | undefined,
+  send: () => Promise<T>, wrongWidth: (answer: T) => EmbeddingWidthError | undefined): Promise<T> {
+  if (inputType === 'query') return send();
   const check = checks.get(key) ?? {};
   checks.set(key, check);
   if (check.asking) await settledOrAborted(check.asking, signal);
   if (check.wrong && Date.now() < check.wrong.until) throw new EmbeddingWidthError(check.wrong.error.message, check.wrong.error.fix!);
-  if (check.right || check.asking) return request();
-  let settled!: () => void;
-  check.asking = new Promise<void>(resolve => { settled = resolve; });
+  let settled: (() => void) | undefined;
+  if (!check.right && !check.asking) check.asking = new Promise<void>(resolve => { settled = resolve; });
   try {
-    const answer = await request();
-    check.right = true;
+    const answer = await send();
+    let error: EmbeddingWidthError | undefined;
+    // An answer that can't be read says nothing about the width; the caller refuses it with its own message.
+    try { error = wrongWidth(answer); } catch { return answer; }
+    check.right = !error;
+    check.wrong = error && { error, until: Date.now() + WRONG_WIDTH_PAUSE_MS };
     return answer;
   } finally {
-    check.asking = undefined;
-    settled();
+    if (settled) { check.asking = undefined; settled(); }
   }
 }
 
