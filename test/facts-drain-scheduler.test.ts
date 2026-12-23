@@ -160,12 +160,15 @@ describe('stdio serve wiring', () => {
     expect(h.timers.registered).toEqual([]);
   });
 
-  test('factsDrain: false and non-PGLite engines install nothing', async () => {
-    const off = harness({ kind: 'pglite', disconnect: async () => {} } as unknown as BrainEngine, false);
-    await runServe({ kind: 'pglite', disconnect: async () => {} } as unknown as BrainEngine, [], off.opts);
-    _resetStdoutRedirectForTests();
-    expect(off.timers.registered).toEqual([]);
-    off.stdin.emit('end'); await off.exited;
+  test('factsDrain: false and a Postgres engine install nothing', async () => {
+    for (const [kind, drain] of [['pglite', false], ['postgres', { run: async () => fakeResult('serve') }]] as const) {
+      const engine = { kind, disconnect: async () => {} } as unknown as BrainEngine;
+      const h = harness(engine, drain);
+      await runServe(engine, [], h.opts);
+      _resetStdoutRedirectForTests();
+      expect({ kind, timers: h.timers.registered.filter(t => t.ms === FACTS_DRAIN_TICK_MS) }).toEqual({ kind, timers: [] });
+      h.stdin.emit('end'); await h.exited;
+    }
   });
 
   test('#12057: stdio serve honors GBRAIN_SWEEP=0 and installs no facts drain timer', async () => {
