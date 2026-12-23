@@ -213,6 +213,20 @@ for (const backend of testBackends()) {
         expect(await read(s.git('rev-parse', 'HEAD'))).toEqual({ lost: ['draft'], checked: true });
       }), 120_000);
 
+      test('control: an earlier version Git does not have here settles nothing either', () => env(async () => {
+        const s = await source({ garden: note(['draft', 'house']) });
+        await s.change('garden', note(['house']));
+        await lock(s, 'garden');
+        const [row] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [s.id]);
+        const oid = s.git('rev-parse', 'HEAD~1:garden.md'), object = join(s.root, '.git/objects', oid.slice(0, 2), oid.slice(2));
+        const read = async () => tagsFileLost(engine, { sourceId: s.id, incarnation: row!.incarnation, root: s.root, path: 'garden.md', commit: s.git('rev-parse', 'HEAD'),
+          base: (await engine.readPageSnapshot('garden', { sourceId: s.id }))!, fileTags: ['house'] });
+        renameSync(object, `${object}.away`);
+        expect(await read()).toEqual({ lost: [], checked: false });
+        renameSync(`${object}.away`, object);
+        expect(await read()).toEqual({ lost: ['draft'], checked: true });
+      }), 120_000);
+
       test('a page an older version locked takes a write before any sync', () => env(async () => {
         const s = await source({ garden: note(['draft', 'house']) });
         await s.change('garden', note(['house']));
