@@ -105,7 +105,7 @@ function effectBytesSql(): string { return EFFECT_BYTES_SQL; }
 export async function redactWriteRequestRow(engine: Raw, redaction: RequestRedaction): Promise<void> {
   const text = (value: unknown) => value == null ? null : JSON.stringify(value);
   await engine.executeRaw(`UPDATE persistence_requests SET intent=NULL,compacted=true,error_message=NULL,terminal_reservation=$2,
-      outcome=$3::text::jsonb,error_detail=$4::text::jsonb WHERE id=$1::uuid`,
+      outcome=$3::text::jsonb,error_detail=$4::text::jsonb WHERE id=$1::uuid AND set_config('gbrain.retired_text','drop',true)='drop'`,
   [redaction.id, redaction.terminalReservation, text(redaction.outcome), text(redaction.errorDetail)]);
 }
 

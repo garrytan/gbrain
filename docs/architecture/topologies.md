@@ -898,6 +898,110 @@ runbook above.
    `unbound_source`, and the write path is the file, a commit and
    `gbrain sync` ([unbound sources](../guides/write-refusals.md#unbound-sources-on-postgres)).
 
+<a id="retire-lost-owner"></a>
+#### The owner machine is gone
+
+A PGLite brain copied to a new machine still names the old one as its owner, so
+writes wait for a host that never returns.
+`gbrain sources writer deactivate --retire-lost-owner` ends that ownership. Run
+it from an installation whose CLI writer has the full grant.
+
+**There is no going back to an older gbrain.** After the takeover, every gbrain
+from before this command, on any computer, can only read this brain. One that
+tries to change something is refused, and nothing changes:
+
+```
+owner_retired: this brain moved to another machine, and this gbrain is too old to write to it. Update gbrain on this computer; until then it can only read
+```
+
+An older `gbrain serve` that never opened this brain before is refused even for
+reads, because it would first have to register itself. The older gbrain may add its own suggestion to run `gbrain db-repair`. That does
+not help; update gbrain instead.
+
+**This doesn't cover a shared Postgres brain.** There the command refuses and
+changes nothing. If one of the machines sharing a Postgres brain is lost, reads
+still work, and so do writes to sources other machines own. Writes to the lost
+machine's sources are kept and wait. They publish once gbrain runs with that
+machine's gbrain folder, for example restored from a backup: set `GBRAIN_HOME` to
+the folder that holds its `.gbrain`, with the checkout at its old path. Without a
+backup there is no way to take those sources over yet.
+
+**Say to your agent:** *"I moved this brain to this computer, and the old one no
+longer runs gbrain. Show me what is still waiting for it, then take the brain
+over."*
+
+1. Update gbrain on the old computer, or shut that computer down, before you move
+   the brain: an older gbrain that can still open this brain's database folder can
+   archive its sources, or import files into it until this computer saves
+   something. Then make sure gbrain has stopped there. Also stop `gbrain serve` on
+   this one, and copy the database directory as a backup.
+2. Preview: `gbrain sources writer deactivate --retire-lost-owner --dry-run`.
+   It changes nothing and names the old owner, when it was last active, how many
+   writes wait (`writes.waiting`), how many it had started writing
+   (`writes.half_finished`), and unfinished follow-up work (`effects`, each with
+   its next command).
+3. The brain's owner runs the printed `apply_command` in a terminal and types the
+   first characters of the old machine's id. That confirms it has stopped
+   writing. No flag, pipe or `--yes` confirms it: without a terminal nothing
+   changes, the command exits 3 and prints what the owner has to run. An agent
+   passes that command on and never answers for them.
+   A connector source with held items blocks unless the copied checkout is at the
+   path it had, and the blocker says where to put it, so no held item is dropped
+   and no other brain's folder is touched. If the old machine was still removing
+   private text from its files, that blocks too and names the pages, because the
+   copied files may still hold the text. A waiting
+   upload keeps its text. One over 24 MiB (`large_uploads`) can't be resubmitted
+   from here: its text goes to a file in this machine's
+   `.gbrain/persistence/retired`, which `upload_copy` in step 5 names. A write that waits for the
+   database only, such as a private fact, stays queued, and this machine's next
+   write publishes it. A source
+   removal or purge that stopped partway (`stopped_removals`) is dropped, never
+   finished: the pages still left stay until someone removes the source again.
+   `unfinished_copies` names the hidden files, at their
+   old paths, in which a crash may have left a page's text. Not every one has to
+   exist. Delete those the copied checkout holds: `forget` and purges don't reach
+   them.
+4. The brain is classic now, and the next write claims it for this machine. If
+   the folder moved, first run `gbrain sources set-path <source> <folder>`.
+5. `gbrain repair failed-writes` previews the writes that ended;
+   `--apply --expect <hash>` resubmits the safe ones under their original author.
+   The rest are listed with their full content
+   ([classes](../reference/repair-runbook.md#failed-writes)). For a page file the
+   old machine was in the middle of replacing, `files[].before_copy` names a copy
+   of the version before that write, in this machine's `.gbrain/persistence/retired`.
+   Delete it, and any `upload_copy`, once you have checked the page: `forget` and
+   purges don't reach them.
+
+If the old machine had Git commits and pushes turned off for a source
+(`writer git-durability --disable`), they stay off when this one claims it. In a
+checkout that holds several sources, that turns them off for the whole checkout;
+`--enable` turns them back on.
+
+The database refuses the old machine from then on with
+[`owner_retired`](../guides/troubleshooting.md#owner-retired). It cannot open the
+moved brain, own a worktree, submit a write or finish one. A PGLite brain copied
+back to the old machine is taken back by the same command, run there; a prepared
+writer transfer does not open it.
+
+**What this cannot do.** GBrain cannot stop a computer it cannot reach.
+
+- The old machine still holds its own separate copy of the database. If gbrain
+  runs there again, it writes to that copy, and those changes never reach this
+  brain. If both machines push to one Git remote, the old one can push first.
+  This machine's push is then refused, nothing is overwritten, and the two copies
+  drift apart. Delete the old copy when you no longer need it.
+- Until the takeover is done, an older gbrain that can open this machine's
+  database directory, for example on a shared drive, can still change the brain.
+  That is why step 1 comes first.
+- GBrain asks for typed confirmation at a terminal, but it cannot tell a person
+  from an agent that controls a real terminal.
+
+**Copied machine identity.** If the whole gbrain folder or a virtual machine was
+cloned, both machines have the same id and the command refuses, because retiring
+it would lock out this machine too. Add `--copied-identity`: this machine gets a
+new id (the old file is kept as `host.json.copied-<uuid>`) and the shared id is
+retired.
+
 `min_writer_version` is not implemented: while the brain is managed, the database
 writer guard is the enforcement, and after deactivation that guard is inert.
 

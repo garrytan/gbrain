@@ -32,6 +32,10 @@
  *     page has not been written since; the listing names the reconcile
  *     command, and the write is a candidate again once the page changes.
  *
+ * #12976: writes a retired owner left waiting (`owner_retired`) are candidates too. Any other write made there (an edit, tag, link, take,
+ * delete, forget) and a half-finished one are listed as `review` with their content and never replayed; a page save is held (`page_changed`)
+ * when its page changed after it was made. A write whose author lost access is `no_access`: never replayed, its text not shown.
+ *
  * Explicit-only and preview-bound: the preview lists every candidate with its
  * class and saves the replay set, with each target page's revision, under its
  * hash; `--apply --expect <hash>` replays exactly that set. Each item is
@@ -60,8 +64,11 @@ import { factsAbsorbWriteKey, factsRetryDeadCommand } from '../facts/dead-absorb
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
-import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, PAGE_REMOVAL_OPERATIONS, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
+import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, PAGE_REMOVAL_OPERATIONS, RETIRED_REFUSAL_SQL, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
 import { isStatementTimeout } from '../persistence/bounded-reads.ts';
+import { localCliUnrestricted } from '../persistence/unsourced-put-fork.ts';
+import { credentialMemberOff } from '../engine-sql/owner-retirement.ts';
+import { INTERNAL_INTENT_KIND_SQL } from '../trust/channel.ts';
 import { readRequestIndexStates } from '../persistence/checkpoint-validation.ts';
 import { PERSISTENCE_REQUEST_REPLAY_ID_INDEX, PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX } from '../persistence/schema.ts';
 import { StatementDeadlineError, withStatementDeadline } from '../statement-deadline.ts';
@@ -73,6 +80,8 @@ const REMOTE_PREPARED_KEYS = ['source_kind', 'source_uri', 'ingested_via'];
 const PAGE_REMOVALS = PAGE_REMOVAL_OPERATIONS;
 const GUARD_REFUSAL = GUARD_REFUSAL_SQL('r');
 const DRIFT_REFUSAL = DRIFT_REFUSAL_SQL('r');
+const RETIRED_REFUSAL = RETIRED_REFUSAL_SQL('r');
+const HALF_FINISHED = `COALESCE((r.error_detail->>'half_finished')::boolean,false)`;
 /** #7602: a managed fact request refused because its entity page moved; extraction re-admits these since, but older ones stayed refused. */
 const FACTS_MOVED_REFUSAL = `(r.operation='extract_facts' AND r.state='conflict' AND r.error_code='revision_conflict'
   AND r.error_message IN (${FACTS_ENTITY_MOVED_MESSAGES.map(message => `'${message.replaceAll("'", "''")}'`).join(',')}))`;
@@ -106,8 +115,10 @@ interface FailedWrite {
   intent: Record<string, unknown>; authority: WriteAuthority; created_at: string; producer: string | null; error_code: string | null; page_id: string | null;
   /** #6693: the refusal's recorded origin (`pending_import`, `sync_held`), when the receipt carries one. */
   origin?: string | null;
+  /** #12976: a write a retired owner left; `page_changed` when its page was written or deleted after it was made. */
+  retired: boolean; half_finished: boolean; upload_copy: string | null; page_changed: boolean; files: unknown; source_incarnation: string; outcome: Record<string, unknown> | null;
 }
-type Disposition = 'replay' | 'already_written' | 'duplicate' | 'superseded' | 'unpinned_target' | 'file_database_drift';
+type Disposition = 'replay' | 'review' | 'no_access' | 'page_changed' | 'already_written' | 'duplicate' | 'superseded' | 'unpinned_target' | 'file_database_drift';
 /** A replay bound to the page revision the preview saw (null: no live page). */
 interface ApprovedWrite extends FailedWrite { revision: string | null; selection: string[] }
 interface FailedWriteItem extends RepairItem { failed: ApprovedWrite; hash: string; last: boolean }
@@ -174,11 +185,13 @@ function producerCommand(producer: string, sourceId: string): string {
 async function failedWrites(engine: BrainEngine, sourceIds: string[], opts: { id?: string; facts?: boolean } = {}): Promise<FailedWrite[]> {
   const { id, facts } = opts;
   const rows = await engine.executeRaw<FailedWrite>(`SELECT r.id::text, r.request_id::text, r.sequence::text, r.operation, r.source_id, r.slug, r.digest, r.state, r.intent, r.authority,
-      to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at, r.error_detail->>'origin' AS origin, r.error_code, r.page_id::text AS page_id,
-      CASE WHEN r.operation = ANY($2::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind') THEN NULL
+      to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at, r.error_detail->>'origin' AS origin, r.error_code, r.page_id::text AS page_id, r.source_incarnation::text AS source_incarnation, r.outcome,
+      ${RETIRED_REFUSAL} AS retired, ${HALF_FINISHED} AS half_finished, r.error_detail->>'upload_copy' AS upload_copy, r.error_detail->'files' AS files,
+      EXISTS (SELECT 1 FROM pages p WHERE p.source_id=r.source_id AND p.slug=r.slug AND GREATEST(p.updated_at,p.deleted_at)>r.created_at) AS page_changed,
+      CASE WHEN r.operation = ANY($2::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind') OR ${RETIRED_REFUSAL} AND NOT COALESCE(${INTERNAL_INTENT_KIND_SQL('r')}, false) THEN NULL
         ELSE r.operation || COALESCE(':' || (r.intent->>'kind'), '') END AS producer
     FROM persistence_requests r
-    WHERE r.source_id = ANY($1::text[]) AND NOT r.compacted AND r.intent IS NOT NULL AND (${GUARD_REFUSAL} OR ${DRIFT_REFUSAL}${facts ? ` OR ${FACTS_MOVED_REFUSAL}` : ''})
+    WHERE r.source_id = ANY($1::text[]) AND NOT r.compacted AND r.intent IS NOT NULL AND (${GUARD_REFUSAL} OR ${DRIFT_REFUSAL} OR ${RETIRED_REFUSAL}${facts ? ` OR ${FACTS_MOVED_REFUSAL}` : ''})
       ${id ? 'AND r.id=$3::uuid' : ''}
     ORDER BY r.sequence`, id ? [sourceIds, REPLAYABLE, id] : [sourceIds, REPLAYABLE]);
   if (id) return rows;
@@ -206,17 +219,18 @@ async function failedWrites(engine: BrainEngine, sourceIds: string[], opts: { id
  * runs them again. Reads no intents, and every read is one pass over the table, never one probe per candidate:
  * doctor runs this on every call.
  */
+type LostReason = 'source_changed' | 'writer_guard' | 'owner_retired';
 export async function lostCallerWrites(engine: BrainEngine, sourceIds: string[]):
-Promise<{ lost: { source_id: string; operation: string; reason: 'source_changed' | 'writer_guard'; count: number }[]; compacted: number;
-  not_replayable: { unpinned_target: number; revision_superseded: number } }> {
-  type Lost = { id: string; request_id: string; source_id: string; slug: string; operation: string; digest: string; sequence: string; reason: 'source_changed' | 'writer_guard';
+Promise<{ lost: { source_id: string; operation: string; reason: LostReason; count: number }[]; compacted: number;
+  not_replayable: { unpinned_target: number; revision_superseded: number }; retired_review: number }> {
+  type Lost = { id: string; request_id: string; source_id: string; slug: string; operation: string; digest: string; sequence: string; reason: LostReason;
     unpinned: boolean; stale_revision: boolean };
   const caller = `r.operation = ANY($2::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind')`;
-  const refused = `(${GUARD_REFUSAL} OR ${DRIFT_REFUSAL})`;
+  const refused = `(${GUARD_REFUSAL} OR ${DRIFT_REFUSAL} OR ${RETIRED_REFUSAL} AND NOT ${HALF_FINISHED})`;
   const [rows, [compacted]] = await Promise.all([
     engine.executeRaw<Lost>(
       `SELECT r.id::text, r.request_id::text, r.source_id, r.slug, r.operation, r.digest, r.sequence::text,
-        CASE WHEN r.state='conflict' THEN 'source_changed' ELSE 'writer_guard' END AS reason,
+        CASE WHEN r.state='conflict' THEN 'source_changed' WHEN r.error_code='owner_retired' THEN 'owner_retired' ELSE 'writer_guard' END AS reason,
         (r.operation='remember' AND jsonb_typeof(r.intent->'entity_slug') IS DISTINCT FROM 'string') AS unpinned,
         (r.operation='put_page' AND jsonb_typeof(r.intent->'expected_revision')='string' AND r.intent->>'expected_revision' IS DISTINCT FROM
           (SELECT p.knowledge_revision::text FROM pages p WHERE p.source_id=r.source_id AND p.slug=r.slug AND p.deleted_at IS NULL)) AS stale_revision
@@ -225,12 +239,14 @@ Promise<{ lost: { source_id: string; operation: string; reason: 'source_changed'
       ORDER BY r.sequence`, [sourceIds, REPLAYABLE]),
     // A compacted receipt keeps no intent, so an owner-produced put_page cannot be told from a caller's; remember and
     // add_timeline_entry are always caller writes.
-    engine.executeRaw<{ count: number }>(
-      `SELECT count(*)::int AS count FROM persistence_requests r
+    engine.executeRaw<{ count: number; review: number }>(
+      `SELECT count(*)::int AS count, (SELECT count(*)::int FROM persistence_requests r WHERE r.source_id = ANY($1::text[]) AND NOT r.compacted AND r.intent IS NOT NULL
+        AND ${RETIRED_REFUSAL} AND NOT COALESCE(${INTERNAL_INTENT_KIND_SQL('r')}, false) AND (${HALF_FINISHED} OR r.operation <> ALL($3::text[]) OR r.operation='put_page' AND r.intent ? 'kind')) AS review FROM persistence_requests r
       WHERE r.source_id = ANY($1::text[]) AND r.compacted AND (${GUARD_REFUSAL} OR ${DRIFT_REFUSAL}) AND r.operation = ANY($2::text[])`,
-      [sourceIds, REPLAYABLE.filter(operation => operation !== 'put_page')]),
+      [sourceIds, REPLAYABLE.filter(operation => operation !== 'put_page'), REPLAYABLE]),
   ]);
-  if (!rows.length) return { lost: [], compacted: Number(compacted?.count ?? 0), not_replayable: { unpinned_target: 0, revision_superseded: 0 } };
+  const retired_review = Number(compacted?.review ?? 0);
+  if (!rows.length) return { lost: [], compacted: Number(compacted?.count ?? 0), not_replayable: { unpinned_target: 0, revision_superseded: 0 }, retired_review };
   // Attempt rows this command submitted belong to their original (walked below), not to the listing.
   const requestIds = new Set(rows.map(row => row.request_id));
   const replays = new Set<string>();
@@ -288,7 +304,7 @@ Promise<{ lost: { source_id: string; operation: string; reason: 'source_changed'
   }
   const sorted = [...groups.values()].sort((a, b) => a.source_id.localeCompare(b.source_id) || a.operation.localeCompare(b.operation) || a.reason.localeCompare(b.reason));
   return { lost: sorted.map(group => ({ source_id: group.source_id, operation: group.operation, reason: group.reason, count: group.digests.size })), compacted: Number(compacted?.count ?? 0),
-    not_replayable: { unpinned_target: unpinned.size, revision_superseded: stale.size } };
+    not_replayable: { unpinned_target: unpinned.size, revision_superseded: stale.size }, retired_review };
 }
 
 async function pageRevision(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
@@ -403,6 +419,12 @@ async function dispositions(engine: BrainEngine, writes: FailedWrite[]): Promise
   for (const write of writes) {
     const walk = walks.get(write.id)!;
     if (walk.committed) { verdicts.set(write.id, { class: 'already_written', detail: 'replayed by gbrain repair failed-writes' }); continue; }
+    if (write.retired && (write.half_finished || write.upload_copy || !REPLAYABLE.includes(write.operation))) {
+      verdicts.set(write.id, { class: 'review', detail: write.half_finished ? 'the old machine stopped while writing it; compare the page with it, then make the change again only if it is missing'
+        : write.upload_copy ? 'this upload is too large to resubmit from here; its text is in the file upload_copy names, so upload it again if it is still wanted'
+        : `a ${write.operation} is never resubmitted for you; make it again yourself if it is still wanted` });
+      continue;
+    }
     const drifted = walk.lastFailed;
     if (drifted?.error_code === 'source_changed') {
       const [written] = await engine.executeRaw<{ later: boolean }>(
@@ -428,6 +450,8 @@ async function dispositions(engine: BrainEngine, writes: FailedWrite[]): Promise
     else if (found === 'superseded') verdicts.set(write.id, { class: 'superseded', detail: `a later ${row!.operation} of this page is ${row!.state}` });
     else if (write.operation === 'put_page' && typeof read === 'string' && read !== await pageRevision(engine, write.source_id, write.slug)) {
       verdicts.set(write.id, { class: 'superseded', detail: 'the page changed after the revision the caller read' });
+    } else if (write.retired && write.operation === 'put_page' && write.page_changed) {
+      verdicts.set(write.id, { class: 'page_changed', detail: 'the page changed or was deleted after this save was made; compare them and save again only what is missing' });
     } else if (write.operation === 'remember' && typeof write.intent.entity_slug !== 'string') {
       verdicts.set(write.id, { class: 'unpinned_target', detail: 'the fact was saved unattributed; replaying would infer its subject again' });
     } else verdicts.set(write.id, { class: 'replay' });
@@ -488,7 +512,13 @@ export const failedWritesRepair: RepairHandler = {
         const listing: NonNullable<RepairPlan['listing']> = [];
         const producers = new Map<string, string>();
         const replay: ApprovedWrite[] = [];
-        for (const write of rows) {
+        const full = await localCliUnrestricted(engine);
+        const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
+          'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
+        const incarnations = new Map(sources.map(row => [row.id, row.incarnation]));
+        const hidden = full ? 0 : rows.filter(write => write.retired).length;
+        if (hidden) residuals.withheld = hidden;
+        for (const write of full ? rows : rows.filter(write => !write.retired)) {
           const label = `${write.source_id}:${write.slug} ${write.operation} (${write.state} ${write.created_at}, request ${write.id})`;
           if (write.producer) {
             residuals[`producer_owned:${write.producer}`] = (residuals[`producer_owned:${write.producer}`] ?? 0) + 1;
@@ -503,18 +533,21 @@ export const failedWritesRepair: RepairHandler = {
             listing.push({ item: label, class: 'producer_owned', detail: facts ? run : `${forget ? 'resubmit' : 're-run'}: ${run}` });
             continue;
           }
-          const verdict = verdicts.get(write.id)!;
+          const verdict = write.retired && !await authorHasAccess(engine, { ...write, source_incarnation: incarnations.get(write.source_id) ?? '' })
+            ? { class: 'no_access' as const, detail: "its author no longer has access to this page, so it is not resubmitted and its text is not shown; restore the access (gbrain auth local-writer list, or the token's grant) and preview again" }
+            : write.retired && write.source_incarnation !== incarnations.get(write.source_id) && verdicts.get(write.id)!.class === 'replay'
+              ? { class: 'review' as const, detail: 'its source was removed and added again after it was made; make it again yourself if it is still wanted' }
+              : verdicts.get(write.id)!;
           if (verdict.class === 'replay') replay.push({ ...write, revision: await pageRevision(engine, write.source_id, write.slug), selection: scope.source_ids });
           else residuals[verdict.class] = (residuals[verdict.class] ?? 0) + 1;
-          listing.push({ item: label, class: verdict.class, ...(verdict.detail ? { detail: verdict.detail } : {}) });
+          listing.push({ item: label, class: verdict.class, ...(verdict.detail ? { detail: verdict.detail } : {}),
+            ...(write.retired && verdict.class !== 'replay' && verdict.class !== 'already_written' ? { write: { principal: write.authority.principal, ...(verdict.class === 'no_access' ? {} : { content: write.intent, ...(write.upload_copy ? { upload_copy: write.upload_copy } : {}), ...(write.files ? { files: write.files } : {}), ...(write.outcome?.persistence ? { git: write.outcome.persistence } : {}) }) } } : {}) });
         }
-        const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
-          'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
         const hash = previewHash({ kind: 'failed-writes-v1', brain_id: scope.brain_id, sources, selection: { source_ids: scope.source_ids },
           replay: replay.map(write => ({ id: write.id, digest: write.digest, revision: write.revision })) });
-        if (replay.length) await saveApprovedSet<ApprovedWrite>(engine, { command: 'failed-writes', hash }, replay);
+        if (replay.length) await saveApprovedSet<ApprovedWrite>(engine, { command: 'failed-writes', hash }, replay.map(write => ({ ...write, intent: {} }))); // the text stays in the request alone, where a purge finds it
         return { items: replay.map((write, index) => item(write, hash, index === replay.length - 1)), preview_hash: hash, residuals, listing,
-          warnings: [...[...producers].map(([what, note]) => `${what}: ${note}`),
+          warnings: [...(hidden ? [`${hidden} write(s) a retired machine left are not shown or resubmitted: this installation's CLI writer is limited to some sources, operations or pages. Run this from one with the full grant.`] : []), ...[...producers].map(([what, note]) => `${what}: ${note}`),
             ...(replay.length ? [`This preview recorded an approval checkpoint for its replay set (preview ${hash.slice(0, 12)}), which --apply --expect reads; no page content changed.`] : [])] };
       } catch (error) {
         throw await previewTimeoutRefusal(engine, error, scope);
@@ -588,9 +621,18 @@ async function replayParams(ctx: OperationContext, write: ApprovedWrite, request
   return { params };
 }
 
+/** Whether the write's stored authority would still be accepted. The list passes the current source, so a replaced one is judged by the author's grant. */
+async function authorHasAccess(engine: BrainEngine, write: FailedWrite): Promise<boolean> {
+  try { await authorizeStoredRequest(engine, write as unknown as WriteRequest); return !await credentialMemberOff(engine, write.authority.principal.id); } catch (error) {
+    if (error instanceof OperationError) return false;
+    throw error;
+  }
+}
+
 async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<RepairItemOutcome> {
   const [live] = await failedWrites(ctx.engine, [failed.source_id], { id: failed.id });
   if (!live || live.digest !== failed.digest) return { applied: false, outcome: 'changed_since_preview', reason: 'the failed request was compacted or changed' };
+  if (live.retired && !await localCliUnrestricted(ctx.engine)) return { applied: false, outcome: 'refused', reason: "permission_denied: this installation's CLI writer is limited to some sources, operations or pages" };
   const lane = laneContext(ctx, live.authority);
   await initializeLocalPersistence(lane);
   const attempt = await replayAttempt(ctx.engine, failed.id);
@@ -610,7 +652,8 @@ async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<Rep
     if (error instanceof OperationError) return { applied: false, outcome: 'authority_revoked', reason: `${error.code}: ${error.message}` };
     throw error;
   }
-  const prepared = await replayParams(lane, failed, attempt.id);
+  if (await credentialMemberOff(ctx.engine, stored.principal_id)) return { applied: false, outcome: 'authority_revoked', reason: 'permission_denied: its author is no longer an enabled member of this brain' };
+  const prepared = await replayParams(lane, { ...failed, intent: live.intent }, attempt.id);
   if ('refused' in prepared) return prepared.refused;
   const { params } = prepared;
   try {

@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { runSources } from '../src/commands/sources.ts';
+import { treesOverlap } from '../src/core/path-confine.ts';
 
 describe('gbrain sources set-path', () => {
   let engine: PGLiteEngine;
@@ -252,6 +253,59 @@ describe('gbrain sources set-path', () => {
     }
     expect(exitCode).toBe(6);
     expect(await readLocalPath('default')).toBeNull();
+  });
+
+  test('rejection: another source whose folder is gone, below a symlinked parent, still overlaps (#12976)', async () => {
+    const parent = makeDir();
+    const alias = join(makeDir(), 'alias');
+    symlinkSync(parent, alias);
+    mkdirSync(join(parent, 'notes'));
+    await seedSource('other-src', join(alias, 'notes', 'missing'));
+    const origErr = console.error;
+    const errs: string[] = [];
+    console.error = (...args: unknown[]) => { errs.push(args.join(' ')); };
+    try { await runSources(engine, ['set-path', 'default', join(parent, 'notes')]); } catch (err) { expect((err as Error).message).toContain('__test_exit_6__'); } finally { console.error = origErr; }
+    expect(errs.join('\n')).toContain('overlapping_path');
+    expect(await readLocalPath('default')).toBeNull();
+  });
+
+  test('a moved source takes the fallback folder with it; another source leaves it alone (#12976)', async () => {
+    const [first, second, other] = [makeDir(), makeDir(), makeDir()];
+    await engine.setConfig('sync.repo_path', first);
+    await runSources(engine, ['set-path', 'default', first]);
+    await seedSource('other-src', null as never);
+    await runSources(engine, ['set-path', 'other-src', other]);
+    expect(await engine.getConfig('sync.repo_path')).toBe(first);
+    await runSources(engine, ['set-path', 'default', second]);
+    expect(await engine.getConfig('sync.repo_path')).toBe(second);
+  });
+
+  test('a default source that never had a folder of its own takes the fallback folder with it (#12976)', async () => {
+    const [old, moved] = [makeDir(), makeDir()];
+    await engine.setConfig('sync.repo_path', old);
+    expect(await readLocalPath('default')).toBeNull();
+    await runSources(engine, ['set-path', 'default', moved]);
+    expect(await engine.getConfig('sync.repo_path')).toBe(moved);
+  });
+
+  test('a set-path that fails on the fallback folder changes neither path, so running it again finishes it (#12976)', async () => {
+    const [old, moved] = [makeDir(), makeDir()];
+    await engine.setConfig('sync.repo_path', old);
+    await runSources(engine, ['set-path', 'default', old]);
+    await engine.executeRaw(`CREATE FUNCTION test_no_fallback() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stopped here'; END $$`);
+    await engine.executeRaw("CREATE TRIGGER test_no_fallback BEFORE UPDATE ON config FOR EACH ROW WHEN (NEW.key='sync.repo_path') EXECUTE FUNCTION test_no_fallback()");
+    try { await expect(runSources(engine, ['set-path', 'default', moved])).rejects.toThrow('stopped here'); } finally { await engine.executeRaw('DROP FUNCTION test_no_fallback() CASCADE'); }
+    expect([await readLocalPath('default'), await engine.getConfig('sync.repo_path')]).toEqual([old, old]);
+    await runSources(engine, ['set-path', 'default', moved]);
+    expect([await readLocalPath('default'), await engine.getConfig('sync.repo_path')]).toEqual([moved, moved]);
+  });
+
+  test('Windows folders overlap when one holds the other or only their case differs (#12976)', () => {
+    for (const [a, b] of [['C:\\brain\\other', 'C:\\brain\\other\\nested'], ['C:\\brain', 'C:\\brain\\other'], ['C:\\', 'C:\\brain'], ['C:\\Brain\\other', 'c:\\brain\\other'], ['\\\\host\\share', '\\\\host\\share\\notes']]) {
+      expect([a, b, treesOverlap(a, b, '\\'), treesOverlap(b, a, '\\')]).toEqual([a, b, true, true]);
+    }
+    expect(treesOverlap('C:\\brain', 'C:\\brain-2', '\\')).toBe(false);
+    expect(treesOverlap('/brain', '/Brain', '/')).toBe(false);
   });
 
   test('--force still bypasses the realpath overlap guard', async () => {

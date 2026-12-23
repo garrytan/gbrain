@@ -1184,6 +1184,9 @@ const COLUMN_EXEMPTIONS = new Set<string>([
   'persistence_requests.consumer_host_id',
   'persistence_requests.published_at',
   'persistence_brain.writer_version_cutoff',
+  // #12976 (migration v361) — retired machine list. Same posture: persistence_brain is migration-created on PGLite,
+  // and no schema blob references the column.
+  'persistence_brain.retired_hosts',
   // #5974 (migration v198) — structured publication failure detail. Same
   // posture as v178: persistence_requests is migration-created on PGLite, no
   // index references the column, and every reader treats NULL as no detail.

@@ -3444,6 +3444,30 @@ gbrain repair failed-writes --source <id> --apply --expect <hash>
 gbrain repair failed-writes --source <id>                 # replayed writes now read already_written
 ```
 
+**Writes a retired machine left** (`owner_retired`, after
+[`--retire-lost-owner`](../architecture/topologies.md#retire-lost-owner)) are
+candidates too. A page save, timeline entry or `remember` replays under its
+original author. Three classes are only listed, each with a `write` field (in
+`--json`) that holds the author and, for the first two, the full content (a
+shared skill's files are base64):
+
+- `page_changed`: a page save whose page was updated or deleted after the save
+  was made. Compare them and save again only what is missing.
+- `review`: every other operation (edits, tags, links, takes, deletes and
+  `forget`), and any write the old machine had started publishing, with the
+  `files` it touched. Nothing here is ever replayed for you.
+- `no_access`: the author can no longer write that page (a revoked or narrowed
+  writer or token, a disabled or removed member, or a page they may no longer
+  read). The text stays stored but is not shown; restore the access and preview
+  again.
+
+An installation whose CLI writer is limited to some sources, operations or pages
+sees only how many there are (`withheld`) and can't resubmit any. Run the command
+from one with the full grant.
+
+These receipts keep their content until the same write commits later, however
+old they are.
+
 Candidates are failed receipts refused by the guard (`writer_coordinator_required`,
 or `storage_error` "Publication failed (P0001)" from releases that did not keep
 the guard's message) and conflict receipts refused `source_changed` at

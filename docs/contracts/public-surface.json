@@ -3531,6 +3531,7 @@
     "owner_ipc_peer_refused": 1,
     "owner_ipc_protocol": 1,
     "owner_marker_missing": 1,
+    "owner_retired": 1,
     "owner_unavailable": 1,
     "page_body_rows_unreadable": 1,
     "page_body_segmented": 1,

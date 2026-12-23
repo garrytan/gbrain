@@ -287,6 +287,7 @@ const PROTOCOL_GUARD_DIAGNOSTICS = new Map<string, readonly string[]>([
     'unsupported_mutation_protocol: recovery target mismatch',
     'writer_not_quiesced: canonical owner capability must be revalidated']],
   ['gbrain_guard_effect_protocol', [PROTOCOL_UNREADABLE]],
+  ['gbrain_guard_retired_owner', ['owner_retired: this host no longer owns this brain']],
   ['gbrain_guard_protocol_activation', [PROTOCOL_UNREADABLE,
     'writer_upgrade_required: the protocol floor cannot be lowered',
     'writer_not_quiesced: drain and verify all canonical owners before activation']],

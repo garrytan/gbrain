@@ -40,6 +40,7 @@ import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { EFFECT_BYTES_SQL, retainedReceiptBytes } from './receipt-bytes.ts';
 import { completeWrite, lockCounters } from './journal.ts';
 import { isTerminal, principalKey, requestPrincipal, type WriteRequest } from './model.ts';
+import { DROP_RETIRED_TEXT } from './terminal-classify.ts';
 
 export interface IntentRedactionTarget { id: string; principal_kind: string; principal_id: string }
 
@@ -304,7 +305,7 @@ export async function redactRequestIntents(tx: BrainEngine, targets: readonly In
     const retained = Math.min(Number(current.terminal_reservation), retainedReceiptBytes({ authority: current.authority, outcome, error_detail: detail,
       client_request_id: current.client_request_id }, { stage: 'compacted', effects: Number(effects.bytes) }));
     await tx.executeRaw(`UPDATE persistence_requests SET intent=NULL,compacted=true,error_message=NULL,terminal_reservation=$2,
-      outcome=$3::text::jsonb,error_detail=$4::text::jsonb WHERE id=$1::uuid`,
+      outcome=$3::text::jsonb,error_detail=$4::text::jsonb WHERE id=$1::uuid AND ${DROP_RETIRED_TEXT}`,
     [current.id, retained, outcome == null ? null : JSON.stringify(outcome), detail == null ? null : JSON.stringify(detail)]);
     for (const key of ['brain', principalKey(requestPrincipal(current))]) {
       await tx.executeRaw('UPDATE persistence_counters SET terminal_bytes=terminal_bytes-LEAST($2::bigint,terminal_bytes) WHERE key=$1', [key, Number(current.terminal_reservation) - retained]);

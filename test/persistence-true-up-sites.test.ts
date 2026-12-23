@@ -23,6 +23,7 @@ const SITES: Record<string, string> = {
   'src/core/persistence/embedding-settlement.ts': 'src/core/persistence/embedding-settlement.ts',
   'src/core/engine-sql/persistence-embedding-noop-settle.ts': 'src/core/persistence/embedding-noop-settle.ts',
   'src/core/persistence/effect-retry.ts': 'src/core/persistence/effect-retry.ts',
+  'src/core/engine-sql/owner-retirement.ts': 'src/core/persistence/owner-retirement.ts',
   'src/core/shared-skills/restore.ts': 'src/core/backup/snapshot.ts',
 };
 /** Files that may call the effect-journal settle helpers: the runner and the handlers it dispatches. */

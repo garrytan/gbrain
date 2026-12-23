@@ -11,6 +11,7 @@ import { adoptTransferredRootStamp, assertNoPhysicalRootOverlap, assertPhysicalR
   physicalRootMovedError, physicalRootMovedRefusal, readPhysicalRootReservation, readPhysicalRootStamp, reservePhysicalRootRecord, restampPhysicalRootDevice, samePhysicalBirth, writePhysicalRootStamp,
   type MovedPhysicalRoot, type PhysicalRootReservation } from './physical-root-record.ts';
 import type { WriterAdminStore } from '../engine-sql/writer-admin.ts';
+import { readRetiredHosts } from '../engine-sql/owner-retirement.ts';
 
 export { assertPhysicalRoot, isPhysicalRootMetadata, readPhysicalRootReservation } from './physical-root-record.ts';
 export interface PhysicalRootClaim { hostId: string; worktreeId?: string; coordinationPath?: string; }
@@ -70,7 +71,8 @@ export async function reservePhysicalRoot(tx: SqlEngine, path: string, opts: Phy
   if (reservation.brainId !== brainId) throw foreignPhysicalRootError();
   if (reservation.worktreeId !== worktreeId || reservation.coordinationPath !== coordinationPath) throw physicalRootError();
   const owner = await facts.worktree(worktreeId);
-  if (owner ? owner.owner_host_id !== opts.hostId : reservation.hostId !== opts.hostId) throw physicalRootError('Another host owns or has prepared this physical checkout.');
+  // #12976: a retired machine's gbrain leaves its reservation before the database refuses its claim; that one no longer holds the root.
+  if (owner ? owner.owner_host_id !== opts.hostId : reservation.hostId !== opts.hostId && !(await readRetiredHosts(tx)).includes(reservation.hostId)) throw physicalRootError('Another host owns or has prepared this physical checkout.');
   assertNoPhysicalRootOverlap(root);
   return reservation;
 }

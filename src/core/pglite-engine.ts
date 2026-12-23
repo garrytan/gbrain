@@ -111,6 +111,7 @@ import { moveSlugBindings, recordRenameAlias } from './page-state/rename-alias.t
 import { dropPhantomMigrationDuplicates } from './facts/ontology-rekey.ts';
 import { composablePgliteTransaction, refuseThroughEnclosing, runTransaction, transactionMemo, withStatementSignal } from './page-state/transactions.ts';
 import { configurePgliteCodecs, inCallerTransaction, PgliteStatementCache, untilSettled } from './pglite-statements.ts';
+import { declareRetiredOwnerAware } from './engine-sql/owner-retirement.ts';
 import { snapshotSchemaInputs } from './snapshot-schema-inputs.ts';
 import type { PageReadScope } from './types.ts';
 import type { PageReadPolicy } from './types.ts';
@@ -988,6 +989,7 @@ export class PGLiteEngine implements BrainEngine {
       try {
         const openedPath = this._savedConfig?.database_path || normalizedPath;
         await configurePgliteCodecs(this.db);
+        await declareRetiredOwnerAware(this.db);
         if (registerRoots && openedPath) clearLegacyMigrationReceipt(openedPath);
         if (registerRoots) await registerManagedFilesystemEngine(this, openedPath);
         await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, openedPath, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, openedPath);

@@ -21,6 +21,8 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { withFilesystemPublication } from '../persistence/filesystem-guard.ts';
 import type { BrainEngine } from '../engine.ts';
 import { digest } from '../persistence/digest.ts';
+import { readPhysicalRootStamp } from '../persistence/physical-root-record.ts';
+import { claimedWorktreeRoot } from '../persistence/topology-locks.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from './db-cursor.ts';
 import { CONNECTOR_KINDS_SQL, connectorCheckpointKey, connectorIdentity, isConnectorSourceKind, type ConnectorKind } from '../persistence/connector-identity.ts';
 import { connectorUsesDbCursor } from '../persistence/connector-kinds.ts';
@@ -97,16 +99,18 @@ export interface HoldCarry {
   unreadable?: string;
   /** The host that owns the source's worktree when it is not this host. */
   owner_host?: string;
+  /** The state folder of a retired owner's source, when the copied checkout is not there on this machine (#12976). */
+  missing_folder?: string;
 }
 
 const CONNECTOR_SOURCES_SQL = `SELECT id,incarnation::text AS incarnation,local_path,config FROM sources WHERE archived IS NOT TRUE AND config->>'kind' IN (${CONNECTOR_KINDS_SQL}) ORDER BY id`;
 
 /** True when the hold cannot be carried from this host: deactivation keeps refusing for it. */
 export function holdCarryBlocked(carry: HoldCarry): boolean {
-  return carry.items > 0 && (!carry.state_file || !!carry.unreadable || !!carry.owner_host);
+  return carry.items > 0 && (!carry.state_file || !!carry.unreadable || !!carry.owner_host || !!carry.missing_folder);
 }
 
-async function evaluateHoldCarry(engine: Exec, source: ConnectorSourceRow, hostId: string | null): Promise<{ holds: unknown; carry: HoldCarry } | null> {
+async function evaluateHoldCarry(engine: Exec, source: ConnectorSourceRow, hostId: string | null, lost: string[]): Promise<{ holds: unknown; carry: HoldCarry } | null> {
   const holds = (await readConnectorCursorState(engine, source, true))?.item_holds;
   const items = heldItems(holds).length;
   if (usesDbCursor(source.config.kind as ConnectorKind)) {
@@ -123,10 +127,14 @@ async function evaluateHoldCarry(engine: Exec, source: ConnectorSourceRow, hostI
   }
   // Nothing to carry and no copy left behind by an earlier, aborted deactivation.
   if (!items && !(classic && 'item_holds' in classic)) return null;
-  const [owner] = await engine.executeRaw<{ owner: string | null }>(`SELECT w.owner_host_id::text AS owner FROM persistence_source_bindings b
+  const [owner] = await engine.executeRaw<{ owner: string | null; worktree: string }>(`SELECT w.owner_host_id::text AS owner, w.id::text AS worktree FROM persistence_source_bindings b
     JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1 LIMIT 1`, [source.id]);
-  const foreign = owner?.owner && owner.owner !== hostId ? owner.owner : undefined;
-  return { holds, carry: { source_id: source.id, items, state_file: file, ...(unreadable ? { unreadable } : {}), ...(foreign ? { owner_host: foreign } : {}) } };
+  const retiring = !!owner && lost.includes(owner.worktree);
+  const foreign = owner?.owner && owner.owner !== hostId && !retiring ? owner.owner : undefined;
+  // The old path may hold another brain's folder on this machine: only the copied checkout carries this worktree's stamp.
+  const copied = retiring && file && existsSync(dirname(file)) && readPhysicalRootStamp(claimedWorktreeRoot(dirname(file))!)?.worktreeId === owner!.worktree;
+  const missing = retiring && file && !copied ? dirname(file) : undefined;
+  return { holds, carry: { source_id: source.id, items, state_file: file, ...(unreadable ? { unreadable } : {}), ...(foreign ? { owner_host: foreign } : {}), ...(missing ? { missing_folder: missing } : {}) } };
 }
 
 /**
@@ -135,12 +143,12 @@ async function evaluateHoldCarry(engine: Exec, source: ConnectorSourceRow, hostI
  * `.github-source.json`) on the host that owns the source. A source with no
  * state directory, an existing classic state file that does not parse, or a
  * worktree owned by another host cannot take its holds from here
- * (holdCarryBlocked). Read-only.
+ * (holdCarryBlocked), except on a `lost` worktree, whose owner is being retired. Read-only.
  */
-export async function planHoldCarry(engine: Exec, hostId: string | null): Promise<HoldCarry[]> {
+export async function planHoldCarry(engine: Exec, hostId: string | null, lost: string[] = []): Promise<HoldCarry[]> {
   const out: HoldCarry[] = [];
   for (const source of await engine.executeRaw<ConnectorSourceRow>(CONNECTOR_SOURCES_SQL)) {
-    const evaluated = await evaluateHoldCarry(engine, source, hostId);
+    const evaluated = await evaluateHoldCarry(engine, source, hostId, lost);
     if (evaluated) out.push(evaluated.carry);
   }
   return out;
@@ -153,14 +161,14 @@ export async function planHoldCarry(engine: Exec, hostId: string | null): Promis
  * that then aborted (and was resolved in managed mode since) is cleared.
  * Throws for a blocked carry; deactivation refuses those first.
  */
-export async function carryHoldsToClassicState(engine: Exec, hostId: string | null): Promise<HoldCarry[]> {
+export async function carryHoldsToClassicState(engine: Exec, hostId: string | null, lost: string[] = []): Promise<HoldCarry[]> {
   const carried: HoldCarry[] = [];
   for (const source of await engine.executeRaw<ConnectorSourceRow>(CONNECTOR_SOURCES_SQL)) {
-    const evaluated = await evaluateHoldCarry(engine, source, hostId);
+    const evaluated = await evaluateHoldCarry(engine, source, hostId, lost);
     if (!evaluated) continue;
     const { holds, carry } = evaluated;
     if (holdCarryBlocked(carry)) throw new Error(`connector source ${carry.source_id} cannot take its held items on this host`);
-    if (!carry.state_file || carry.unreadable || carry.owner_host) continue;
+    if (!carry.state_file || carry.unreadable || carry.owner_host || carry.missing_folder) continue;
     if (carry.state_file === DB_CURSOR_TARGET) {
       const identity = connectorIdentity(source.config.kind as ConnectorKind, source.config, source.local_path);
       const key = connectorDbCursorKey(source.id, source.incarnation, identity);

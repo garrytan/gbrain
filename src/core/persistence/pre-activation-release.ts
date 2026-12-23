@@ -47,6 +47,8 @@ export async function preActivationClaims(engine: SqlEngine): Promise<PreActivat
  * disabled and that nothing blocks. `blockers` re-runs inside the transaction.
  */
 export async function releasePreActivationClaims(engine: BrainEngine, opts: { expectedState?: string; requestId?: string;
+  /** #12976: ends a lost owner's work before its worktrees are retired (owner-retirement.ts). */
+  retire?: (tx: BrainEngine) => Promise<unknown>;
   blocked: (tx: BrainEngine) => Promise<OperationError | null> }): Promise<PreActivationClaim[]> {
   // A never-activated brain may have no CLI writer registration yet (activation creates it); the trusted local
   // operator running deactivate gets the same one, so the topology change has its administering principal.
@@ -82,6 +84,7 @@ export async function releasePreActivationClaims(engine: BrainEngine, opts: { ex
       if (refused) throw refused;
       const claims = await preActivationClaims(tx);
       if (!claims.length) return [];
+      await opts.retire?.(tx);
       const worktrees = [...new Set(claims.map(claim => claim.worktree_id))];
       await tx.executeRaw("UPDATE persistence_worktrees SET state='retired' WHERE id=ANY($1::uuid[]) AND state<>'retired'", [worktrees]);
       await tx.executeRaw('DELETE FROM persistence_source_bindings');

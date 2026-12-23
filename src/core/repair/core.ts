@@ -108,7 +108,8 @@ export interface RepairPlan {
   embedding_items?: RepairItem[];
 }
 
-export interface RepairListing { item: string; class: string; detail?: string; fix?: Action }
+/** `write` (#12976): the author and full content of a kept write that is not resubmitted, for the person who makes it again. */
+export interface RepairListing { item: string; class: string; detail?: string; fix?: Action; write?: Record<string, unknown> }
 
 /**
  * What the run was asked to do; preview-bound kinds read `expect`, `includeAmbiguous` and the `only`/`skip` path

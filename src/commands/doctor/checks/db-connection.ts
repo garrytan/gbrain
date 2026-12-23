@@ -32,7 +32,7 @@ import { STOP_DOCTOR, connectedEngine, cheapTier, type DoctorContext, type Docto
 import { DoctorBudgetError, budgetUnknownCheck } from '../budget.ts';
 
 async function runPgliteDataDir(ctx: DoctorContext): Promise<Check[]> {
-  const { args, engine, fastMode, progress } = ctx;
+  const { args, connectError, engine, fastMode, progress } = ctx;
   const checks: Check[] = [];
 
   // 3d. PGLite data-dir diagnosis (WAL-repair wave) + scratch-store probe
@@ -53,7 +53,7 @@ async function runPgliteDataDir(ctx: DoctorContext): Promise<Check[]> {
     const probeRequested = args.includes('--probe-pglite');
     let cfgForProbe: ReturnType<typeof loadConfig> = null;
     try { cfgForProbe = loadConfig(); } catch { /* no config — nothing to diagnose */ }
-    const pgliteInitFailed = !engine && !fastMode && cfgForProbe?.engine === 'pglite';
+    const pgliteInitFailed = !engine && !fastMode && cfgForProbe?.engine === 'pglite' && (connectError as { code?: unknown } | undefined)?.code !== 'owner_retired';
 
     const pathIssue = cfgForProbe?.database_path !== undefined
       ? inspectPgliteDatabasePath(cfgForProbe.database_path as string)
@@ -203,7 +203,8 @@ function classifiedConnectionCheck(e: unknown, dbSource?: DbUrlSource): Check {
     };
   }
   // C-3: a legacy lock whose owner cannot be proven dead never frees itself; its fix asks the user and starts with the preview.
-  const legacy = e as { code?: unknown; reason?: unknown; fix?: Action; message?: unknown } | null;
+  const legacy = e as { code?: unknown; reason?: unknown; fix?: Action; message?: unknown; suggestion?: unknown } | null;
+  if (legacy?.code === 'owner_retired' && legacy.fix) return { name: 'connection', status: 'fail', readiness_state: 'unknown', message: `${String(legacy.message)} ${String(legacy.suggestion)}`, details: { reason: 'owner_retired' }, fix: legacy.fix };
   if (legacy?.code === 'pglite_busy' && legacy.reason === 'legacy_owner_unverified' && legacy.fix) {
     return { name: 'connection', status: 'fail', readiness_state: 'unknown', message: `${String(legacy.message)} The database checks did not run.`,
       details: { reason: 'legacy_owner_unverified' }, fix: legacy.fix };

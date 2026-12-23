@@ -35,13 +35,13 @@ import { configDir } from '../config.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { acquireWorktree, getWorktreeBinding, readPersistenceBrain, type PersistenceBrainRow } from './ownership.ts';
-import { existingHostIdFor } from './identity.ts';
+import { currentVerifiedLocalWriter, existingHostIdFor, registerLocalWriter } from './identity.ts';
 import type { NativeLockHandle } from './native-lock.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
 import { assertWriterAdminUnlocked, readWriterAdminLock, WRITER_ADMIN_LOCKED_DOCS } from './admin-lock.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { recordTopologyChange } from './topology-receipts.ts';
-import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
+import { claimedWorktreeRoot, lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
 import { canonicalFilesystemPath, recordRelocatedRootProvenance } from './root-registry.ts';
 import { carryHoldsToClassicState, holdCarryBlocked, planHoldCarry, type HoldCarry } from '../connectors/item-holds-store.ts';
 import { assertPhysicalRoot, assertPhysicalRootReservation, PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from './physical-root-record.ts';
@@ -49,6 +49,10 @@ import { preActivationClaims, releasePreActivationClaims, type PreActivationClai
 import { PARK_AFTER_FAILURES } from './effect-model.ts';
 import { EMBEDDING_ZERO_NORM } from '../ai/embedding-guard.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
+import { faultPoint } from './fault-points.ts';
+import { readSourcePaths, readUnfinishedRemovals } from '../engine-sql/owner-retirement.ts';
+export { confirmOwnerStopped, retirementRequest } from './owner-retirement.ts';
+import { assertHostNotRetired, describeOwnerRetirement, identityAfterRetirement, planOwnerRetirement, retireLostOwners, type OwnerRetirement, type RetirementRequest } from './owner-retirement.ts';
 
 export const DEACTIVATE_DOCS = 'docs/architecture/topologies.md#deactivate-runbook';
 
@@ -92,6 +96,8 @@ export interface DeactivationReport {
   /** #6122: on a never-activated brain, the claimed sources a deactivation releases (dry run) or released. */
   pre_activation_claims?: PreActivationClaim[];
   local_markers?: LocalMarkerReport;
+  /** #12976 `--retire-lost-owner`: whose ownership ends (or ended), and the writes and follow-up work that ends with it. */
+  retirement?: OwnerRetirement;
 }
 
 type BrainRow = PersistenceBrainRow;
@@ -101,15 +107,15 @@ function readBrain(engine: BrainEngine, lock = false): Promise<BrainRow> {
   return readPersistenceBrain(engine, lock ? { lock: 'update' } : {});
 }
 
-/** Every piece of work that keeps the brain from quiescing, with its CLI exit. Read-only. */
-export async function deactivationBlockers(engine: BrainEngine): Promise<DeactivationBlocker[]> {
+/** Every piece of work that keeps the brain from quiescing, with its CLI exit; work of a `lost` worktree is retired instead, and while `retiring`, work that needs no checkout stays queued: this machine finishes it with its next write. Read-only. */
+export async function deactivationBlockers(engine: BrainEngine, lost: string[] = [], retiring = false): Promise<DeactivationBlocker[]> {
   const blockers: DeactivationBlocker[] = [];
   const lock = await readWriterAdminLock(engine);
   if (lock.locked) blockers.push({ kind: 'writer_admin_lock', id: 'persistence.writer_admin_lock', detail: `set at ${lock.set_at ?? 'unknown'}`,
     exit: 'gbrain sources writer unlock' });
   const requests = await engine.executeRaw<{ request_id: string; source_id: string; slug: string; operation: string; state: string; recovering: boolean }>(
     `SELECT request_id::text AS request_id, source_id, slug, operation, state, recovery IS NOT NULL AS recovering FROM persistence_requests
-     WHERE state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL ORDER BY sequence LIMIT 50`);
+     WHERE (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL) AND CASE WHEN worktree_id IS NULL THEN NOT $2 ELSE worktree_id<>ALL($1::uuid[]) END ORDER BY sequence LIMIT 50`, [lost, retiring]);
   for (const r of requests) {
     blockers.push({ kind: 'request', id: r.request_id, source_id: r.source_id, detail: `${r.operation} ${r.state}${r.recovering ? ', recovering' : ''} (${r.source_id}:${r.slug})`,
       exit: r.state === 'queued' && !r.recovering ? `gbrain cancel-write-request ${r.request_id} (MCP: cancel_write_request), or wait for the owner to publish it`
@@ -117,15 +123,15 @@ export async function deactivationBlockers(engine: BrainEngine): Promise<Deactiv
           : `gbrain sync --source ${r.source_id} --no-pull` });
   }
   const topology = await engine.executeRaw<{ id: string; operation: string; source_id: string; request_id: string; admission: boolean; automatic: boolean }>(
-    "SELECT id::text AS id, operation, source_id, request_id::text AS request_id, (state='recovering' AND recovery IS NULL) AS admission, COALESCE(outcome->>'expired_only','false')='true' AS automatic FROM persistence_topology_changes WHERE state='recovering' OR recovery IS NOT NULL ORDER BY created_at LIMIT 20");
+    "SELECT id::text AS id, operation, source_id, request_id::text AS request_id, (state='recovering' AND recovery IS NULL) AS admission, COALESCE(outcome->>'expired_only','false')='true' AS automatic FROM persistence_topology_changes WHERE recovery IS NOT NULL OR state='recovering' AND NOT ($1 AND operation IN ('remove','purge')) ORDER BY created_at LIMIT 20", [retiring]);
   for (const t of topology) blockers.push({ kind: 'topology_recovery', id: t.id, source_id: t.source_id,
     detail: !t.admission ? `${t.operation} for ${t.source_id} is recovering`
       : `${t.automatic ? 'automatic expired-archive purge' : t.operation} of ${t.source_id} (request ${t.request_id}) stopped before it finished`,
     exit: t.admission && t.automatic ? `the next automatic expired-archive purge finishes it, or gbrain sources purge with no source id finishes it now (gbrain sources writer status --source ${t.source_id} --json lists the request), then rerun deactivate`
       : t.admission ? `ask the user whether to finish it, because finishing deletes the rest of ${t.source_id}'s pages: to finish, rerun the same gbrain sources ${t.operation} command with all its original flags and --request-id ${t.request_id} (an automatic expired-archive purge finishes on its next run); to keep what is left, any other lifecycle change to the source (gbrain sources restore of an archived source, or archive then restore) abandons the request; then rerun deactivate`
-      : `gbrain sources writer status ${t.source_id} --json, then let the owner finish recovery` });
+      : `gbrain sources writer status ${t.source_id} --json, then let the owner finish recovery${retiring ? ': start gbrain on the old machine and copy the brain again, or run it here once with GBRAIN_HOME set to a copy of its gbrain folder' : ''}` });
   // GBRA-130 A-15: only work that can still change blocks, as activation checks; terminal failures are failedEffectHistory's.
-  const effects = await engine.executeRaw<EffectRow>(`${EFFECT_ROWS} WHERE e.state IN ('queued','running') OR e.recovery IS NOT NULL ORDER BY e.id LIMIT 50`);
+  const effects = await engine.executeRaw<EffectRow>(`${EFFECT_ROWS} WHERE (e.state IN ('queued','running') OR e.recovery IS NOT NULL) AND CASE WHEN e.worktree_id IS NULL THEN NOT $2 ELSE e.worktree_id<>ALL($1::uuid[]) END ORDER BY e.id LIMIT 50`, [lost, retiring]);
   for (const e of effects) {
     blockers.push({ kind: 'effect', id: e.effect_id, source_id: e.source_id, detail: `${e.kind} effect ${e.state}${e.recovering ? ', recovering' : ''}${e.error_code ? ` (${e.error_code})` : ''} for request ${e.request_id}`,
       exit: e.kind === 'links' || e.kind === 'facts-backstop'
@@ -134,19 +140,24 @@ export async function deactivationBlockers(engine: BrainEngine): Promise<Deactiv
           ? `wait for the owner to drain it, then rerun deactivate; one still queued after an hour is re-queued by gbrain repair embedding-effects --source ${e.source_id}`
           : 'wait for the owner to drain it, then rerun deactivate' });
   }
+  for (const e of await readUnfinishedRemovals(engine, lost)) blockers.push({ kind: 'effect', id: e.id, source_id: e.source_id,
+    detail: `the old machine had not finished removing private text from its files (${e.kind} effect ${e.state}): ${e.pages}`,
+    exit: `start gbrain on the old machine so it finishes${e.state === 'failed' ? ` (gbrain sources writer retry-effects ${e.source_id} --request-id ${e.request_id})` : ''}, then copy the brain again; or, with a copy of its whole gbrain folder, run gbrain here once with GBRAIN_HOME set to the folder that holds that .gbrain and the checkout at its old path. Until then nothing is taken over, because these files may still hold the text` });
   // Managed connector holds live in the managed checkpoint, which classic mode does not read. Deactivation copies
   // them into each source's classic state file; only a source whose holds have nowhere to go blocks it.
-  for (const carry of await planHoldCarry(engine, existingHostIdFor(engine))) {
+  for (const carry of await planHoldCarry(engine, existingHostIdFor(engine), lost)) {
     if (!holdCarryBlocked(carry)) continue;
     const resolve = `gbrain sources status ${carry.source_id} names each item's error; fix its cause, then gbrain sources retry-held ${carry.source_id} and gbrain sync --source ${carry.source_id} (a successful re-attempt clears the hold)`;
     blockers.push({ kind: 'connector_holds', id: carry.source_id, source_id: carry.source_id,
       detail: carry.owner_host
         ? `${carry.items} held item(s) on a worktree owned by host ${carry.owner_host}; deactivate cannot write that host's classic state`
+        : carry.missing_folder ? `${carry.items} held item(s), and the folder that records them, ${carry.missing_folder}, is not on this machine or is not the copied checkout`
         : carry.state_file
           ? `${carry.items} held item(s); the classic state file ${carry.state_file} does not parse (${carry.unreadable})`
           : `${carry.items} held item(s) and no classic state directory to carry them into`,
       exit: carry.owner_host
         ? `run deactivate on host ${carry.owner_host}; or ${resolve}`
+        : carry.missing_folder ? `copy the old checkout with its hidden files so that this folder is at ${carry.missing_folder}, or make that path a link to where it is now, then rerun; gbrain sources set-path ${carry.source_id} <folder> afterwards records its new place`
         : carry.state_file ? `move ${carry.state_file} aside, then rerun deactivate; or ${resolve}` : resolve });
   }
   const leases = await engine.executeRaw<{ id: string; holder_host: string; holder_pid: number }>(
@@ -188,8 +199,7 @@ export async function failedEffectHistory(engine: BrainEngine): Promise<FailedEf
  * publishes nothing and checks only the reservation's worktree id and token.
  * Each preview therefore lists what its own real run would refuse on.
  */
-export async function physicalRootBlockers(engine: BrainEngine, mode: 'managed' | 'classic'): Promise<DeactivationBlocker[]> {
-  const hostId = existingHostIdFor(engine);
+export async function physicalRootBlockers(engine: BrainEngine, mode: 'managed' | 'classic', hostId = existingHostIdFor(engine)): Promise<DeactivationBlocker[]> {
   const sources = mode === 'managed'
     ? await engine.executeRaw<{ id: string }>('SELECT source_id AS id FROM persistence_source_bindings ORDER BY source_id')
     : (await preActivationClaims(engine)).map(claim => ({ id: claim.source_id }));
@@ -240,36 +250,53 @@ async function keptSettings(engine: BrainEngine, brain: BrainRow): Promise<Deact
   return { skill_bundles_enabled: brain.skill_bundles_enabled === true, writer_protocol_floor: brain.writer_protocol_floor ?? 1, writer_protocol_registrations: Number(n) };
 }
 
+const cleanUpAfterCommit = (engine: BrainEngine) => faultPoint('deactivate:committed').then(() => cleanupRetiredManagedMarkers(engine));
 export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?: boolean; expectedState?: string; requestId?: string;
+  /** #12976: retire the owner a moved PGLite brain left behind (owner-retirement.ts). */
+  retireLostOwner?: RetirementRequest;
   hooks?: { afterLocks?: () => Promise<void> } } = {}): Promise<DeactivationReport> {
+  if (!opts.dryRun && !opts.retireLostOwner) await assertHostNotRetired(engine);
   const brain = await readBrain(engine);
   const topology = await retiredTopology(engine);
   const kept = await keptSettings(engine, brain);
-  const base = { dry_run: opts.dryRun === true, retired_worktrees: topology.worktrees, source_bindings: topology.bindings, kept };
+  const plan = opts.retireLostOwner ? await planOwnerRetirement(engine, opts.retireLostOwner) : null;
+  const lost = plan?.worktrees ?? [];
+  const keptHost = plan?.copiedIdentity ? null : existingHostIdFor(engine);
+  const base = { dry_run: opts.dryRun === true, retired_worktrees: topology.worktrees, source_bindings: topology.bindings, kept,
+    ...(plan ? { retirement: await describeOwnerRetirement(engine, plan) } : {}) };
   if (!brain.enabled) {
     // #6122: a disabled brain has no managed mode to convert, but sources claimed before activation fence classic sync;
     // deactivate releases them. Without claims a rerun only clears this host's retired markers.
     const claims = await preActivationClaims(engine);
     const classic = { ...base, mode: 'classic' as const, deactivated: false, mode_epoch: Number(brain.mode_epoch) };
-    if (!claims.length) return { ...classic, retired_worktrees: [], blockers: [], ...(opts.dryRun ? {} : { local_markers: await cleanupRetiredManagedMarkers(engine) }) };
-    const blockers = [...await deactivationBlockers(engine), ...await physicalRootBlockers(engine, 'classic')];
+    if (!claims.length && plan && !opts.dryRun) await engine.transaction(async tx => {
+      await readBrain(tx, true);
+      await assertWriterAdminState(tx, opts.expectedState);
+      await assertWriterAdminUnlocked(tx);
+      await retireLostOwners(tx, plan, identityAfterRetirement(engine, plan));
+    });
+    if (!claims.length) return { ...classic, retired_worktrees: [], blockers: [], ...(opts.dryRun ? {} : { local_markers: await cleanUpAfterCommit(engine) }) };
+    const blockers = [...await deactivationBlockers(engine, lost, !!plan), ...await physicalRootBlockers(engine, 'classic', keptHost)];
     if (opts.dryRun) return { ...classic, retired_worktrees: [], blockers, pre_activation_claims: claims };
     if (blockers.length) throw blockedError(blockers);
+    const hostId = plan ? identityAfterRetirement(engine, plan) : keptHost;
     const released = await releasePreActivationClaims(engine, { expectedState: opts.expectedState, requestId: opts.requestId,
-      blocked: async tx => { const inside = await deactivationBlockers(tx); return inside.length ? blockedError(inside) : null; } });
+      ...(plan ? { retire: tx => retireLostOwners(tx, plan, hostId) } : {}),
+      blocked: async tx => { const inside = await deactivationBlockers(tx, lost, !!plan); return inside.length ? blockedError(inside) : null; } });
     const worktrees = [...new Set(released.map(claim => claim.worktree_id))];
     return { ...classic, retired_worktrees: worktrees.map(id => ({ id, roots: [...new Set(released.filter(c => c.worktree_id === id).flatMap(c => c.roots))] })),
-      blockers: [], pre_activation_claims: released, local_markers: await cleanupRetiredManagedMarkers(engine) };
+      blockers: [], pre_activation_claims: released, local_markers: await cleanUpAfterCommit(engine) };
   }
-  const blockers = [...await deactivationBlockers(engine), ...await physicalRootBlockers(engine, 'managed')];
+  const blockers = [...await deactivationBlockers(engine, lost, !!plan), ...await physicalRootBlockers(engine, 'managed', keptHost)];
   if (opts.dryRun) {
-    const carried_holds = (await planHoldCarry(engine, existingHostIdFor(engine))).filter(c => c.items > 0 && !holdCarryBlocked(c));
+    const carried_holds = (await planHoldCarry(engine, keptHost, lost)).filter(c => c.items > 0 && !holdCarryBlocked(c));
     return { ...base, mode: 'managed', deactivated: false, mode_epoch: Number(brain.mode_epoch), blockers, carried_holds, failed_effects: await failedEffectHistory(engine) };
   }
   if (blockers.length) throw blockedError(blockers);
+  if (plan && !currentVerifiedLocalWriter()) await registerLocalWriter(engine, 'cli');
   const principal = await topologyPrincipal(engine);
   const requestId = opts.requestId ?? randomUUID();
-  const hostId = existingHostIdFor(engine);
+  const hostId = plan ? identityAfterRetirement(engine, plan) : keptHost;
   const locks: NativeLockHandle[] = [];
   let report: DeactivationReport;
   try {
@@ -299,12 +326,13 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
       await tx.executeRaw('SELECT id FROM persistence_worktrees ORDER BY id FOR UPDATE');
       await tx.executeRaw('SELECT id FROM sources ORDER BY id FOR UPDATE');
       await opts.hooks?.afterLocks?.();
-      const inside = await deactivationBlockers(tx);
+      const inside = await deactivationBlockers(tx, lost, !!plan);
       if (inside.length) throw blockedError(inside);
       // Written before commit: if the transaction then fails, the brain stays managed and ignores these files.
-      const carried_holds = await carryHoldsToClassicState(tx, hostId);
+      const carried_holds = await carryHoldsToClassicState(tx, hostId, lost);
       const failed_effects = await failedEffectHistory(tx);
       const retired = await retiredTopology(tx);
+      if (plan) await retireLostOwners(tx, plan, hostId);
       const [epoch] = await tx.executeRaw<{ mode_epoch: string }>(
         'UPDATE persistence_brain SET enabled=false, mode_epoch=mode_epoch+1 WHERE singleton=1 RETURNING mode_epoch::text');
       await tx.executeRaw("UPDATE persistence_worktrees SET state='retired' WHERE state<>'retired'");
@@ -322,7 +350,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
         retired_worktrees: retired.worktrees, source_bindings: retired.bindings, blockers: [], carried_holds, failed_effects };
     });
   } finally { for (const lock of locks.reverse()) await lock.release(); }
-  return { ...report, local_markers: await cleanupRetiredManagedMarkers(engine) };
+  return { ...report, local_markers: await cleanUpAfterCommit(engine) };
 }
 
 interface RetiredRecord { epochs: Set<number>; worktrees: Set<string>; roots: Set<string> }
@@ -371,7 +399,7 @@ function isStrictChildPath(base: string, candidate: string): boolean {
  * unlinking; other brains' files and a newer prepared claim are never touched;
  * a filesystem error keeps the file and reports it pending.
  */
-export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise<LocalMarkerReport> {
+export async function cleanupRetiredManagedMarkers(engine: BrainEngine, claimed: string[] = []): Promise<LocalMarkerReport> {
   const report: LocalMarkerReport = { state: 'cleared', removed: [], pending: [] };
   if (isReadOnlyEngine(engine)) return report;
   // An engine without raw SQL (Rust, D18) has no topology-change table, so it has no retired epoch to clean up.
@@ -516,15 +544,16 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   const known = retired.epochs.size > 0;
   /** removable, keep (normal), or a pending reason. */
   const judge = (value: Record<string, unknown>, root: string | null): 'remove' | 'keep' | string => {
+    const worktree = typeof value.worktree_id === 'string' ? value.worktree_id : typeof value.worktreeId === 'string' ? value.worktreeId : null;
+    // Worktree ids never repeat: a retired one is removed (#12976: also while the brain stays managed), any other (a newer prepared claim) is kept.
+    if (worktree && retired.worktrees.has(worktree)) return 'remove';
     const epoch = value.mode_epoch === undefined ? null : Number(value.mode_epoch);
     if (epoch !== null) {
       if (retired.epochs.has(epoch) && epoch < current) return 'remove';
       if (brain.enabled && epoch === current) return 'keep';
       return epoch > current ? 'newer_mode_epoch' : 'unknown_mode_epoch';
     }
-    // Worktree ids never repeat: a retired one is removed, any other (a newer prepared claim) is kept.
-    const worktree = typeof value.worktree_id === 'string' ? value.worktree_id : typeof value.worktreeId === 'string' ? value.worktreeId : null;
-    if (worktree) return retired.worktrees.has(worktree) ? 'remove' : 'keep';
+    if (worktree) return 'keep';
     if (root !== null && retired.roots.has(root) && !activeRoots.has(root)) return 'remove';
     return brain.enabled || !known ? 'keep' : 'unrecorded_pre_epoch_marker';
   };
@@ -540,6 +569,9 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
     }
   };
   const roots = new Set(retired.roots);
+  // #12976: a checkout copied to a path no deactivation recorded still carries the retired owner's markers.
+  const repoPath = await engine.getConfig('sync.repo_path');
+  for (const path of [...claimed, ...await readSourcePaths(engine), ...repoPath ? [repoPath] : []]) if (isAbsolute(path)) for (const root of [canonical(path), claimedWorktreeRoot(path)]) if (root) roots.add(root);
   for (const file of files) {
     const path = join(registry, file);
     try {

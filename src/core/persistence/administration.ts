@@ -140,6 +140,7 @@ async function writerClaim(engine: BrainEngine, params: Record<string, unknown>)
   const notice = await readManagedMode(engine) ? {} : { activation_required: CLAIM_BEFORE_ACTIVATION_NOTICE };
   // #8625: a moved checkout at the root the claim reserves is named with its exit.
   const worktree = claimedWorktreeRoot(root);
+  await (await import('./deactivation.ts')).cleanupRetiredManagedMarkers(engine, [worktree ?? root]); // #12976: a folder copied from a retired owner still carries its markers
   if (params.dry_run) {
     if (worktree) await inspectClaimedPhysicalRoot(engine, sourceId, worktree, 'claim', existingHostIdFor(engine), root);
     return { dry_run: true, action: 'writer_claim', source_id: sourceId, path: root, current: await getWorktreeBinding(engine, sourceId, existingHostIdFor(engine)), ...notice };
@@ -403,16 +404,16 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     if (params.source_id !== undefined) throw invalid('Deactivate is brain-wide: it converts every source of this brain back to classic mode. Omit the <source> argument.',
       'Run gbrain sources writer deactivate with no source; --dry-run first lists every source it converts and each blocker.',
       readFix('Previews the brain-wide deactivation and its blockers; changes nothing.', { argv: ['gbrain', 'sources', 'writer', 'deactivate', '--dry-run', '--json'] }));
-    keys(params, ['dry_run', 'admin_intent', 'expected_state', 'request_id']);
-    const { deactivatePersistence } = await import('./deactivation.ts');
+    keys(params, ['dry_run', 'admin_intent', 'expected_state', 'request_id', 'retire_lost_owner', 'copied_identity']);
+    const { confirmOwnerStopped, deactivatePersistence, retirementRequest } = await import('./deactivation.ts'), { retireLostOwner, flags } = retirementRequest(params);
     if (params.dry_run === true) {
       // DX-O13: a clean preview prints the state-bound command that applies exactly what it reviewed, so the
       // state is read before the preview and the command is printed only when nothing moved while it ran.
       const state = await writerAdminState(engine);
-      const report = await deactivatePersistence(engine, { dryRun: true });
+      const report = await deactivatePersistence(engine, { dryRun: true, retireLostOwner });
       const unchanged = state === await writerAdminState(engine);
-      return { ...report, action: operation, ...((report.mode === 'managed' || report.pre_activation_claims?.length) && report.blockers.length === 0 && unchanged
-        ? { apply_command: `gbrain sources writer deactivate --admin-intent writer_deactivate --expected-state ${state}` } : {}) };
+      return { ...report, action: operation, ...((report.mode === 'managed' || report.pre_activation_claims?.length || retireLostOwner) && report.blockers.length === 0 && unchanged
+        ? { apply_command: `gbrain sources writer deactivate${flags} --admin-intent writer_deactivate --expected-state ${state}` } : {}) };
     }
     let expectedState: string | undefined;
     try { expectedState = await requireWriterAdminIntent(engine, operation, params); }
@@ -421,7 +422,8 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       error.suggestion = `The current admin_state is ${await writerAdminState(engine)}. Review gbrain sources writer status --json, then rerun with --expected-state <that admin_state>.`;
       throw error;
     }
-    return { ...await deactivatePersistence(engine, { expectedState, requestId: params.request_id === undefined ? undefined
+    if (retireLostOwner) await confirmOwnerStopped(engine, retireLostOwner, ['gbrain', ...`sources writer deactivate${flags} --admin-intent writer_deactivate --expected-state ${expectedState}`.split(' ')]);
+    return { ...await deactivatePersistence(engine, { expectedState, retireLostOwner, requestId: params.request_id === undefined ? undefined
       : uuid(params.request_id, 'A valid deactivation request UUID is required.', 'Pass --request-id as a UUID, or omit it and gbrain generates one.') }) };
   }
   if (operation === 'writer_transfer_prepare' || operation === 'writer_transfer_accept' || operation === 'writer_transfer_cancel') return (await import('./transfer-administration.ts')).runWriterTransferAdministration(engine, operation, params);
