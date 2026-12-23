@@ -33,7 +33,7 @@ import { activeUnlinkedCopy, prepareMemoryMutation } from './memory-prepare.ts';
 import { requestChannelTrust } from '../trust/channel.ts';
 import type { FactCandidate, SingleFactIntent } from '../facts/single-prepare.ts';
 import { storedClaim } from '../facts/typed-claim.ts';
-import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies, refuseUndoReachingOtherFacts } from './forget-prepare.ts';
+import { moreTrustedCopyTier, ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies, refuseMemberForgetReachingOtherCopies, refuseUndoReachingOtherFacts } from './forget-prepare.ts';
 import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { READ_POLICY_KEY, resolveReadEligibility } from '../eligibility/policy.ts';
@@ -566,6 +566,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   if (!Number.isSafeInteger(id) || id <= 0) throw verbError(operation === 'forget' ? 'not_found' : 'fact_not_found',
     `No fact with id "${rawId}".`, 'Pass the fact id returned by remember or recall.');
   const remote = ctx.remote !== false;
+  if (!remote) await (await import('../policy/saved-rules.ts')).guardRuleRemoval(ctx.engine, id);
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   // GST-359 D: a remote caller that is one member (an attested person or a member-bound credential) withdraws only facts
   // on its own member page, and only there (the page is the withdrawal's subject), so another member's copy of the same
@@ -620,7 +621,11 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     // guardRemoteForget reads shared facts only: a more trusted private fact the owner reaches asks the owner the same way.
     throw ownerReach ? await forgetRequiresOwner(ctx.engine, { sourceId, factId: id, principal, reason, factTier: storedTrustTier(fact.trust_tier), writerTier: 'agent_written' }) : remoteForgetRaced(id);
   }
-  if (!ownPage) await refuseForgetReachingOtherCopies(ctx.engine, sourceId, fact, worldOnly, hidePrivate);
+  if (ownPage) await refuseMemberForgetReachingOtherCopies(ctx.engine, sourceId, id, targetHidden, ownPage);
+  else await refuseForgetReachingOtherCopies(ctx.engine, sourceId, fact, worldOnly, hidePrivate);
+  // A copy of the claim the withdrawal would also end counts like the fact named: a more trusted one asks the owner.
+  const copyTier = remote ? await moreTrustedCopyTier(ctx.engine, sourceId, id) : null;
+  if (copyTier) throw await forgetRequiresOwner(ctx.engine, { sourceId, factId: id, principal, reason, factTier: copyTier, writerTier: 'agent_written', copy: true });
   const slug = fact.source_markdown_slug ?? fact.entity_slug ?? UNATTRIBUTED_MEMORY_SLUG;
   enforceClientSlugFence(ctx, slug, operation); enforceSubagentSlugFence(ctx, slug, operation);
   // A page the fact is about that turned private since is one this credential may not write: the brain host withdraws that fact.

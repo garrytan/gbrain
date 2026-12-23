@@ -64,7 +64,7 @@ import { ACCESS_ID_RE } from '../core/access/principals.ts';
 import { peekLock } from '../core/pglite-lock.ts';
 import { claudePluginProvidesName, codexPluginProvidesName } from '../core/bootstrap/plugin-lanes.ts';
 import { claudeUserSettingsPath, type ClaudeHookEvent } from '../core/bootstrap/host-specs.ts';
-import { readHarnessReceiptState } from '../core/bootstrap/format.ts';
+import { harnessReceiptProblem, readHarnessReceiptState } from '../core/bootstrap/format.ts';
 import { smokeStdioRegistration } from './doctor/checks/harness-wiring.ts';
 import { finishFreshSetupMigrations } from './setup-migrations.ts';
 import { memoryLine, type MemoryCheck } from './init-first-value.ts';
@@ -548,6 +548,8 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     return 1;
   }
   const brainHome = configDir();
+  const damaged = flags.remove ? null : harnessReceiptProblem(brainHome);
+  if (damaged) return refuse(ownerConflict('harness_record_unreadable', damaged, { actor: 'user', why: 'Setup cannot tell what `gbrain bootstrap harness` already connected for this install.', user_message: damaged }), out);
   const teamSource = flags.source ?? (process.env.GBRAIN_SOURCE && isValidSourceId(process.env.GBRAIN_SOURCE) ? process.env.GBRAIN_SOURCE : null);
   if (flags.teamRun && !cfg && teamSource && teamSource !== 'default') {
     return refuse(opError('invalid_params', `A brand-new brain has only the source default, so the team template cannot use source ${teamSource}. Nothing was written.`,
@@ -1307,7 +1309,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   // The hook carries the block's rule, so it follows the block: none while no block could be placed (Hermes without a SOUL.md).
   const placed = instructions?.action === 'write' || instructions?.action === 'keep';
   const turnHook = preservedRemove || (!off && !placed) ? null : harness === 'hermes'
-    ? (off ? removeHermesTurnHook({ hermesHome: dirname(target.path), dryRun: flags.dryRun }) : syncHermesTurnHook({ hermesHome: dirname(target.path), access, dryRun: flags.dryRun, ...(Bun.which('bun', { PATH: process.env.PATH ?? '' }) || process.env.GBRAIN_CONTINUITY_HERMES_HOOK === '1' ? { gbrainHome: configDir() } : {}) }))
+    ? (off ? removeHermesTurnHook({ hermesHome: dirname(target.path), dryRun: flags.dryRun }) : syncHermesTurnHook({ hermesHome: dirname(target.path), access, dryRun: flags.dryRun }))
     : harness === 'openclaw'
       ? (off ? removeOpenclawTurnPlugin({ dryRun: flags.dryRun, workspace: flags.remove ? undefined : flags.workspace }) : syncOpenclawTurnPlugin({ access, dryRun: flags.dryRun, workspace: flags.workspace }))
       : isTurnRuleHarness(harness) ? turnRuleHookFor(harness, off, flags, projectDir, rerun.join(' ')) : null;
@@ -1490,7 +1492,7 @@ function turnRuleHookFor(harness: TurnRuleHarness, off: boolean, flags: SetupFla
 }
 
 function turnHookNotLoaded(harness: string, check: TurnHookVerdict, rerun: string[]): OperationError {
-  const fix = turnHookFix(harness, rerun);
+  const fix = turnHookFix(harness, rerun, check.reason);
   return opError('turn_hook_not_loaded', `The per-turn gbrain hook for ${harness} is not active: ${check.message}.${TURN_HOOK_NATIVE_INSPECT[harness] ? ` The harness's own check: ${TURN_HOOK_NATIVE_INSPECT[harness]}.` : ''}`, fix.why, { reason: check.reason, docs: 'docs/guides/repair.md#turn-hook-not-loaded', fix });
 }
 
