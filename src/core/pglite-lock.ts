@@ -1,5 +1,5 @@
 /** Kernel ownership for a persistent PGLite datastore; metadata is diagnostic. */
-import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, renameSync, realpathSync, readlinkSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, writeFileSync, rmdirSync, rmSync, renameSync, realpathSync, readlinkSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from './spawn.ts';
@@ -412,14 +412,16 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
     const nativeLock = await tryAcquireNativeLock(kernelPath);
     if (nativeLock) {
       let accepted = false;
+      let createdLockDir = false;
       try {
-        let migrated = false;
-        try { migrated = JSON.parse(readFileSync(markerPath, 'utf8')).protocol === protocol; } catch { /* first upgrade */ }
+        const migrated = hasKernelV1Marker(canonical);
         runPgliteCreateGuard(canonical);
         mkdirSync(canonical, { recursive: true });
         let reaped = false;
-        try { mkdirSync(lockDir); }
-        catch (error) {
+        try {
+          mkdirSync(lockDir);
+          createdLockDir = true;
+        } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
           const metadata = readMetadata(lockDir);
           if (!migrated || (metadata && metadata.protocol !== protocol)) {
@@ -433,7 +435,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
           }
         }
         opts.signal?.throwIfAborted();
-        writeFileSync(markerPath, JSON.stringify({ protocol }), { mode: 0o600 });
+        if (!migrated) writeFileSync(markerPath, JSON.stringify({ protocol }), { mode: 0o600 });
         const now = Date.now(), ownerToken = randomUUID(), lockPath = join(lockDir, LOCK_FILE);
         try { rmSync(join(lockDir, CLOSING_FILE), { force: true }); } catch { // silent-read-ok: clear any stale closing hint from a prior holder
         }
@@ -450,7 +452,15 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
         if (!(error instanceof PgliteBusyError) || error instanceof LiveServeLockError || performance.now() >= deadline) throw error;
         if (error instanceof LegacyOwnerUnverifiedError && performance.now() - (unverifiedSince ??= performance.now()) >= LEGACY_UNVERIFIED_GRACE_MS) throw error;
         refusal = error;
-      } finally { if (!accepted) await nativeLock.release(); }
+      } finally {
+        if (!accepted) {
+          // An empty directory with no protocol marker would block the next open as an unverifiable legacy lock.
+          if (createdLockDir) {
+            try { rmdirSync(lockDir); } catch { /* retain nonempty directories and preserve the acquisition error */ }
+          }
+          await nativeLock.release();
+        }
+      }
     } else {
       const error = busy(lockDir);
       if (error instanceof LiveServeLockError) {
