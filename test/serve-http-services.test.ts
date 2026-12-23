@@ -134,6 +134,8 @@ describe('/admin/api/v1/services', () => {
     expect(await agents()).toMatchObject([{ client: 'codex', last_used_at: null }]);
     await asAgent('codex', async c => {
       expect((await c.callTool({ name: 'tracker__list_issues', arguments: {} })).isError).toBeFalsy();
+      // The agent doesn't wait until the time is saved.
+      for (let i = 0; i < 100 && (await agents())[0].last_used_at === null; i++) await Bun.sleep(20);
       await must('DELETE', `${ACCOUNT}/agents/codex`);
       expect(JSON.stringify(await c.callTool({ name: 'tracker__list_issues', arguments: {} }))).toContain('service_not_granted');
     });
@@ -202,7 +204,7 @@ describe('/admin/api/v1/services', () => {
     test('a wrong code, or an answer from another sign-in server, leaves the login before it as it was', async () => {
       expect(await finish({ ...arrived, code: 'made-up' })).toMatchObject({ status: 409, body: { code: 'service_login_failed' } });
       untouched();
-      for (const iss of ['https://attacker.example', undefined]) {
+      for (const iss of ['https://attacker.example', undefined, null]) {
         const again = await approve((await must('POST', `${ACCOUNT}/login/start`, { redirect_uri: PAGE })).authorization_url);
         expect(await finish({ ...again, iss })).toMatchObject({ status: 409, body: { code: 'service_login_failed' } });
       }
@@ -264,8 +266,9 @@ describe('/admin/api/v1/services', () => {
     }
     await must('POST', `${API}/tracker`, { url: service.url });
     for (const redirect_uri of ['http://home.example/back', 'homeapp://back', '', undefined]) expect((await call('POST', `${ACCOUNT}/login/start`, { redirect_uri })).status).toBe(400);
-    for (const body of [{}, { access: 'write' }, { tools: [] }, { tools: [7] }, { tools: 'list_issues' }]) expect((await call('PUT', `${ACCOUNT}/agents/codex`, body)).status).toBe(400);
+    for (const body of [{}, { access: 'write' }, { tools: [] }, { tools: [7] }, { tools: 'list_issues' }, { access: 'read', tools: ['list_issues'] }]) expect((await call('PUT', `${ACCOUNT}/agents/codex`, body)).status).toBe(400);
     expect((await call('PUT', `${ACCOUNT}/agents/${encodeURIComponent('two words')}`, { tools: ['list_issues'] })).status).toBe(400);
+    expect((await call('POST', `${API}/tracker/accounts/Work/logout`)).status).toBe(400);
     expect(await call('PUT', `${API}/other/accounts/work/agents/codex`, { tools: ['x'] })).toMatchObject({ status: 404 });
     expect((await must('GET', API)).services[0].agents).toEqual([]);
   });

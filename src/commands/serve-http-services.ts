@@ -68,14 +68,14 @@ function returnAddress(body: Body): string {
   return address;
 }
 
-function toProblem(e: unknown, correlationId: string): Problem {
-  if (e instanceof InputError) return buildProblemDetails({ code: 'INVALID_REQUEST', detail: `${e.message}.`, correlationId, sideEffects: 'none' });
-  if (e instanceof NotFound) return buildProblemDetails({ code: 'CONNECTION_NOT_FOUND', detail: e.message, correlationId, sideEffects: 'none', fix: null });
-  if (!(e instanceof OperationError)) return normalizeConnectionError(e, { correlationId, upstream: 'vault', sideEffects: 'none' });
+function toProblem(e: unknown, correlationId: string, secrets: string[]): Problem {
+  if (e instanceof InputError) return buildProblemDetails({ code: 'INVALID_REQUEST', detail: `${e.message}.`, correlationId, secrets, sideEffects: 'none' });
+  if (e instanceof NotFound) return buildProblemDetails({ code: 'CONNECTION_NOT_FOUND', detail: e.message, correlationId, secrets, sideEffects: 'none', fix: null });
+  if (!(e instanceof OperationError)) return normalizeConnectionError(e, { correlationId, secrets, upstream: 'vault', sideEffects: 'none' });
   const known = CODES[e.code as keyof typeof CODES] as { class: string; summary: string } | undefined;
   const retryable = known?.class === 'retryable';
   return {
-    ...buildProblemDetails({ code: 'INVALID_REQUEST', title: known?.summary, detail: e.message, status: retryable ? 503 : known?.class === 'server' ? 502 : 409, correlationId, retryable, retryAfter: retryable ? 30 : null, sideEffects: 'none', reconcileHint: null, fix: e.suggestion ?? null }),
+    ...buildProblemDetails({ code: 'INVALID_REQUEST', title: known?.summary, detail: e.message, status: retryable ? 503 : known?.class === 'server' ? 502 : 409, correlationId, secrets, retryable, retryAfter: retryable ? 30 : null, sideEffects: 'none', reconcileHint: null, fix: e.suggestion ?? null }),
     type: `https://gbrain.dev/problems/${e.code.replace(/_/g, '-')}`, code: e.code,
   };
 }
@@ -94,7 +94,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
       if (!read.ok) { deps.sendProblem(res, read.problem); return; }
       send(res, 200, { api_version: CONNECTIONS_API_VERSION, ...await run(req, read.body, secrets) }, correlationId, secrets);
     } catch (e) {
-      const problem = toProblem(e, correlationId);
+      const problem = toProblem(e, correlationId, secrets);
       deps.log(`[services] ${problem.code} ${correlationId}`);
       deps.sendProblem(res, problem);
     }
@@ -124,7 +124,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
   app.get('/admin/api/v1/services', requireAdmin, connectionsLimit, answer(async req => {
     const rules = readRules();
     const [saved, agents] = await Promise.all([vault().list(), knownAgents(rules)]);
-    await keepLastUsed();
+    await keepLastUsed().catch(() => deps.log('[services] the times of use can\'t be kept'));
     const used = readLastUsed();
     const allowedAt = rules.unencrypted_logins_allowed_at ?? null;
     return {
@@ -186,13 +186,15 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     const state = text(body, 'state', true);
     const code = text(body, 'code', true);
     secrets.push(code);
+    const iss = body.iss === null ? null : text(body, 'iss') ?? null;
     const login = open.get(state);
     const service = at(req);
     if (!login || login.expiresAt <= now() || login.session !== hashSessionId(sessionOf(req)) || login.name !== service.name || login.account !== service.account || login.url !== service.url) {
       throw new InputError('this sign-in is not open any more, or was started elsewhere; start it again');
     }
     open.delete(state);
-    const entry = await login.finish(code, text(body, 'iss') ?? null);
+    const entry = await login.finish(code, iss);
+    secrets.push(...[entry.secret.access_token, entry.secret.refresh_token].filter(t => t !== undefined));
     return { account: service.account, scopes: entry.meta.scopes ?? null, renews: entry.secret.refresh_token !== undefined };
   }, true));
 
@@ -209,7 +211,8 @@ export function mountAdminServices(app: Express, deps: Deps): void {
 
   app.put('/admin/api/v1/services/:name/accounts/:account/agents/:client', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body) => {
     const service = at(req);
-    const wanted = body.access === 'read' && body.tools === undefined ? (await toolsOf(service)).filter(t => t.read_only).map(t => t.name) : body.tools;
+    if ((body.access === undefined) === (body.tools === undefined)) throw new InputError('send either access or tools');
+    const wanted = body.access === 'read' ? (await toolsOf(service)).filter(t => t.read_only).map(t => t.name) : body.tools;
     if (!Array.isArray(wanted) || wanted.length === 0) throw new InputError(body.access === 'read' ? `${service.name} marks no tool as reading` : 'access must be "read", or tools must name at least one tool');
     const grant = { user: text(body, 'user') ?? 'owner', brain: brainFor(text(body, 'brain')), client: param(req, 'client'), service: service.name, account: service.account, tools: [...new Set(wanted as string[])] };
     await editRules(r => { r.grants = [...r.grants.filter(g => slotOf(g) !== slotOf(grant)), grant]; });
@@ -228,7 +231,9 @@ export function mountAdminServices(app: Express, deps: Deps): void {
   }, false));
 
   app.post('/admin/api/v1/services/:name/accounts/:account/logout', requireAdmin, connectionsLimit, guardMutation, answer(async req => {
-    const { removed, ended } = await logout(vault(), param(req, 'name'), param(req, 'account'));
+    const account = param(req, 'account');
+    assertAccount(account);
+    const { removed, ended } = await logout(vault(), param(req, 'name'), account);
     return { removed, ended_at_service: ended };
   }, false));
 }
