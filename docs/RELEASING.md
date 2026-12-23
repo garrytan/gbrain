@@ -1402,8 +1402,8 @@ comments in the comment job), never PR code, with `permissions: {}` at the top,
 `pull-requests: read` for the gate and `pull-requests: write` only for the
 comment job. Missing, null, empty, or ambiguous head/base repository metadata
 (such as a deleted fork, missing repository id, spoofed name, or `fork: true`)
-fails closed. The check re-runs on `opened`, `reopened`, `synchronize` and a
-change of base branch; a title or description edit leaves its result alone
+fails closed. The check runs on `opened`, `reopened` and `synchronize`; a title or
+description edit or a new base branch starts nothing
 ([CI event parity](ci-event-parity.md#description-edits)).
 
 **No label or override bypass.** No label, human allowlist override, docs/typo
