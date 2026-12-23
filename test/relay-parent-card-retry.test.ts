@@ -250,7 +250,7 @@ describe('slow and hung programs', () => {
   test('stopping `gbrain relay listen` lets a running hand-off finish and records it', async () => {
     const message = alert({ at: Date.now() });
     const child = Bun.spawn(
-      [process.execPath, 'src/cli.ts', 'relay', 'listen', '--direct', '--json', '--db-path', dbPath, '--ghome-dir', ghomeDir, '--openclaw-bin', program('sleep 2')],
+      [process.execPath, 'src/cli.ts', 'relay', 'listen', '--direct', '--json', '--db-path', dbPath, '--ghome-dir', ghomeDir, '--openclaw-bin', program('sleep 3')],
       { cwd: join(import.meta.dir, '..'), env: { ...process.env, GBRAIN_HOME: workDir }, stdout: 'ignore', stderr: 'ignore' },
     );
     const deadline = Date.now() + 20_000;

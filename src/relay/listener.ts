@@ -362,7 +362,7 @@ export class RelayListener {
 
   private readonly handoffs = new Map<string, { work: RelayUpstreamWorkItem; done: Promise<void> }>();
   private running = false;
-  private stopping = false;
+  private stopped: Promise<void> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private inFlight = false;
@@ -443,7 +443,7 @@ export class RelayListener {
     const tick: RelayListenerTickResult = { pulled: items.length, triaged: 0, answered: 0, failed: 0, reconcile: {} as ReconcilePassSummary };
 
     for (const item of items) {
-      if (this.stopping) break;
+      if (this.stopped) break;
       if (item.intent && PARENT_CARD_INTENTS.has(item.intent)) await this.startHandoff(item, nowMs, tick);
       else await this.settleItem(item, nowMs, tick);
     }
@@ -927,7 +927,7 @@ export class RelayListener {
   async start(): Promise<void> {
     if (this.running) return;
     this.running = true;
-    this.stopping = false;
+    this.stopped = null;
     try {
       await this.register();
       await this.runOnce();
@@ -935,7 +935,7 @@ export class RelayListener {
       this.running = false;
       throw err;
     }
-    if (this.stopping) return;
+    if (this.stopped) return this.stopped;
 
     const safeTick = async (): Promise<void> => {
       if (!this.running || this.inFlight) return;
@@ -974,10 +974,16 @@ export class RelayListener {
     });
   }
 
+  /** Every caller waits for the same shutdown, so none closes the store under a hand-off that is still being recorded. */
   async stop(): Promise<void> {
-    if (!this.running) return;
-    this.running = false;
-    this.stopping = true;
+    if (this.running) {
+      this.running = false;
+      this.stopped = this.shutDown();
+    }
+    await this.stopped;
+  }
+
+  private async shutDown(): Promise<void> {
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
