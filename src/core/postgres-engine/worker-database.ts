@@ -1,7 +1,7 @@
 import type postgres from '#postgres';
 import type { BrainEngine } from '../engine.ts';
 import type { connectWithRetry } from '../db.ts';
-import { GBrainError } from '../types.ts';
+import { GBrainError, type EngineConfig } from '../types.ts';
 import { verifyPoolsReachSameDatabase } from './direct-route-crosscheck.ts';
 
 type Sql = ReturnType<typeof postgres>;
@@ -28,7 +28,8 @@ export async function assertWorkerReachesDatabaseOf(engine: BrainEngine, pool: S
   }
 }
 
-/** `connectWithRetry` for the workers of a parallel import into `engine`: each one proves it reached `engine`'s database before it is used. */
+/** `connectWithRetry` for the workers of a parallel import into `engine`: each one proves it reached `engine`'s database before it is used, and a mounted brain's workers never read the host's direct address (#13330). */
 export function connectWorkersOf(engine: BrainEngine, connect: typeof connectWithRetry): typeof connectWithRetry {
-  return (worker, config, opts) => connect(worker, { ...config, workerOf: engine } as Parameters<typeof connectWithRetry>[1], opts);
+  const mounted = (engine as { _savedConfig?: EngineConfig | null })._savedConfig?.mounted;
+  return (worker, config, opts) => connect(worker, { ...config, mounted, workerOf: engine } as Parameters<typeof connectWithRetry>[1], opts);
 }
