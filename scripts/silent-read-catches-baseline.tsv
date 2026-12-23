@@ -618,6 +618,7 @@ src/core/ai/base-url-probe.ts#maybeAttachVersionSuffixHint	catch_empty	1
 src/core/ai/build-gateway-config.ts#buildGatewayConfig	catch_empty	1
 src/core/ai/chat-fallback-planes.ts#readChatFallbackPlanes	catch_empty	3
 src/core/ai/decide/index.ts#runLlm	catch_empty	1
+src/core/ai/gateway-model-sources.ts#gatewaySettings>file	catch_empty	1	moved from src/core/ai/gateway.ts#resolveGatewayModels
 src/core/ai/gateway.ts#<module><anon@6>	catch_empty	1
 src/core/ai/gateway.ts#<module><anon@7>	catch_empty	1
 src/core/ai/gateway.ts#discoverBeforeOpenAICall	catch_empty	1
@@ -625,7 +626,6 @@ src/core/ai/gateway.ts#discoverBeforeOpenAICall<anon@1>	catch_empty	1
 src/core/ai/gateway.ts#isAvailable	catch_empty	1
 src/core/ai/gateway.ts#isThinkingModel	catch_empty	1
 src/core/ai/gateway.ts#refreshGatewayEnvFromFilePlane	catch_empty	1
-src/core/ai/gateway.ts#resolveGatewayModels	catch_empty	1
 src/core/ai/guarded-generation.ts#chatInvocation	catch_empty	1
 src/core/ai/key-warnings.ts#reportEmbeddingAuthFailure	catch_empty	1
 src/core/ai/multimodal-model.ts#multimodalEmbeddingModel	catch_empty	1

@@ -217,7 +217,7 @@ export async function loadGuardrailProvidersFromEnv(
   const target = pathToFileURL(file).href;
   if (!loadedSources.has(spec)) {
     let source = '';
-    try { source = readFileSync(file, 'utf8'); } catch { /* the import below reports it */ }
+    try { source = readFileSync(file, 'utf8'); } catch { /* silent-read-ok: the import below reports an unreadable module */ }
     loadedSources.set(spec, source);
   }
 

@@ -43,10 +43,11 @@ src/core/ai/decide/review-lane.ts	module_collection	1	W3: per-engine gateway sta
 src/core/ai/decide/runtime.ts	module_collection	1	W3: per-engine gateway state
 src/core/ai/decide/store.ts	module_collection	2	W3: per-engine gateway state
 src/core/ai/engine-gateway.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/ai/gateway-model-sources.ts	load_config	1	W3: AI settings arrive on the engine (moved from ai/gateway.ts)
 src/core/ai/gateway-model-sources.ts	module_collection	1	W3: per-engine gateway state
 src/core/ai/gateway-model-sources.ts	process_env	1	W3: AI settings arrive on the engine
 src/core/ai/gateway.ts	als_store	2	W2: engine scope (decision E) replaces ad hoc async context
-src/core/ai/gateway.ts	load_config	3	W3: AI settings arrive on the engine
+src/core/ai/gateway.ts	load_config	2	W3: AI settings arrive on the engine
 src/core/ai/gateway.ts	module_collection	1	W3: per-engine gateway state
 src/core/ai/gateway.ts	process_env	4	W3: AI settings arrive on the engine
 src/core/ai/invocation-guard.ts	als_store	3	W2: engine scope (decision E) replaces ad hoc async context
@@ -217,6 +218,7 @@ src/core/cli-preflight.ts	process_env	7	W6: settings plane out of the core
 src/core/cli-preflight.ts	process_global	10	W7: process-wide effects move to src/cli
 src/core/cli-preflight.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/cli-socket/execute.ts	load_config	1	W6: settings plane out of the core
+src/core/cli-socket/execute.ts	process_env	1	W6: settings plane out of the core (the claude command this serve would start inherits its environment)
 src/core/cli-socket/fs-guard.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/cli-socket/identity.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/cli-socket/output-capture.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
@@ -508,7 +510,8 @@ src/core/google/loops-reciprocity.ts	module_collection	1	W6: per-engine state, o
 src/core/google/people-calendar-sweep.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/google/sweep-shared.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/guarded-http.ts	process_env	1	W6: settings plane out of the core
-src/core/guardrails.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/guardrails.ts	fs_import	1	W7: filesystem boundary moves to the local app (the text of the module it imports, so the CLI socket identity names what this process runs)
+src/core/guardrails.ts	module_collection	2	W6: per-engine state, or mark as a constant table (the second keeps that text: an imported module is process-wide)
 src/core/guardrails.ts	process_env	2	W6: settings plane out of the core
 src/core/hardened-git.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/hardened-git.ts	process_env	2	W6: settings plane out of the core
