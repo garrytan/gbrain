@@ -144,8 +144,13 @@ confirmed), saying why. `gbrain doctor` runs the same check as `rules_regression
 ## Changing a saved send rule
 
 While `policy.enforcement` is `enforced`, changing a saved rule needs the owner. gbrain keeps its own copy of every
-saved rule that denies, asks before or drafts a send, and applies it to every send the policy hook checks, in every
-source of this brain, until you release it.
+saved rule that denies, asks before or drafts a send, and applies it until you release it, whichever source of this
+brain the session uses.
+
+Saved rules count in your own local Claude Code and Codex sessions, and in direct OpenClaw chats that gbrain can verify
+as yours. In groups, channels, relays, scheduled OpenClaw runs and other direct messages, gbrain doesn't read them, so
+they don't stop a send there. To block sends there too, run `gbrain policy deny send`: it blocks every send whose tool is
+in the [tool map](agent-policy.md#harness-hooks), in any chat.
 
 ```bash
 gbrain policy release        # list the send rules gbrain holds, with their numbers
@@ -162,15 +167,14 @@ gbrain policy release 2      # let number 2 go (asks for a short code)
 - A rule with an end date stops applying on that date.
 - The copy applies whomever the brain serves, so it also blocks a send after the brain becomes shared. The answer still
   doesn't quote the rule.
-- If a stored copy can't be read, every send asks until you release that copy.
+- If a stored copy can't be read, every send from those sessions and chats asks until you release that copy.
 - If a rule changes any other way, the held copy still applies until you release it. A stricter rule applies at once.
 - `gbrain policy enforce advisory` drops every copy, and turning enforcement on again starts from the rules saved then.
   In `advisory` and `host` mode nothing is held and nothing is refused.
 
 This covers changes made through gbrain. It is not protection against a program that runs as your own operating system
 user, which can edit the database or the harness's settings directly (see
-[what the hook does not protect against](agent-policy.md#setting-it-up)). To stop every send whatever the rules say, run
-`gbrain policy deny send`.
+[what the hook does not protect against](agent-policy.md#setting-it-up)).
 
 ## Errors
 

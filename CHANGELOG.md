@@ -661,7 +661,7 @@ This is a high-severity fix. If you use `policy.enforcement = enforced`, upgrade
 #### Fixed
 - While `policy.enforcement` is `enforced`, an agent on your machine could stop a saved send rule from applying without your code. It could forget, purge or correct the rule, edit or delete the page that held it, retire it, or change whom the brain serves. Now a saved rule that denies, asks before or drafts a send keeps applying until you release it.
 - A `forget` from a connected agent could also end a copy of the same claim that you had confirmed, whether or not enforcement was on. It now asks you first. When the copy is one the caller can't read, the answer says only that the claim is saved elsewhere.
-- A saved rule such as "Always save a draft first before sending" now applies to every send. A rule that names a person, company or topic still applies only to that.
+- A saved rule such as "Always save a draft first before sending" now applies whatever the send is about and whoever gets it. A rule that names a person, company or topic still applies only to that. Saved rules still count only in your own local sessions and in direct chats that GBrain can verify as yours.
 
 #### Added
 - `gbrain policy release` lists the saved send rules gbrain holds, and `gbrain policy release <number>` lets one go. Both need your own terminal.
@@ -670,7 +670,9 @@ This is a high-severity fix. If you use `policy.enforcement = enforced`, upgrade
 - `gbrain rules retire` and `gbrain access member rm --yes` ask you for a short code while enforcement is on. `advisory` and `host` mode are unchanged.
 - After you upgrade, restart `gbrain serve`. Until then, `gbrain forget` and a purge may be refused while enforcement is on.
 
-This doesn't protect against a program that runs as your own operating system user and edits the database or the harness's settings directly.
+Two limits:
+- Saved rules count in your own local sessions and in direct chats that GBrain can verify as yours. In groups, channels, relays, scheduled OpenClaw runs and other direct messages they don't stop a send, as before. To block sends there too, run `gbrain policy deny send`.
+- This doesn't protect against a program that runs as your own operating system user and edits the database or the harness's settings directly.
 
 ### Known issues
 - **Before you purge facts:** a purge can remove more than its preview shows, with `--yes` or without. Until this is fixed, purge only when the preview says it will remove exactly 1 fact, and don't use `--yes`.
