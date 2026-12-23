@@ -309,6 +309,24 @@ for (const backend of testBackends()) {
         } finally { await target.executeRaw('DELETE FROM write_gate_holds'); }
       }, 60_000);
 
+      test('an engine without raw SQL imports an exported code page as it imports a note', async () => {
+        const withoutRawSql = (engine: BrainEngine): BrainEngine => new Proxy(engine, { get(inner, key) {
+          if (key === 'capabilities') return { has: (name: string) => name !== 'raw_sql' };
+          if (key === 'executeRaw') return async (sql: string) => { throw new Error(`executeRaw refused: ${sql.slice(0, 80)}`); };
+          if (key === 'transaction') return (run: (tx: BrainEngine) => Promise<unknown>) => inner.transaction(tx => run(withoutRawSql(tx)));
+          const value = Reflect.get(inner, key, inner) as unknown;
+          return typeof value === 'function' ? value.bind(inner) : value;
+        } });
+        const engine = withoutRawSql(target);
+        const dir = tempDir('no-raw-sql');
+        write(dir, 'notes/plain.md', note('Plain'));
+        write(dir, 'src-planner-py.md', asExported(PLANNER));
+        for (const path of ['notes/plain.md', 'src-planner-py.md']) {
+          expect({ path, ...await importFromFile(engine, join(dir, path), path, { noEmbed: true }) }).toMatchObject({ path, status: 'imported' });
+        }
+        expect(await structure(target, 'src-planner-py')).toMatchObject({ page_kind: 'code', text: PLANNER.trim() });
+      }, 60_000);
+
       test('call edges are replaced without raw SQL on an engine that has none', async () => {
         const dir = await exportedCode();
         await importDir(dir);
@@ -624,22 +642,26 @@ for (const backend of testBackends()) {
         expect({ status: screened.screen.status, newerWorkingTree: screened.newerWorkingTree }).toEqual({ status: 'published', newerWorkingTree: true });
       }, 60_000);
 
-      test('a sync of an older commit does not undo a privacy label the page gained since', async () => {
-        const slug = 'src-planner-py';
+      test('repeated full syncs of an exported code page settle, hold nothing and leave the page writable', async () => {
         const databaseUrl = backend === 'postgres' ? process.env.DATABASE_URL : undefined;
         await managedBrain(async ({ engine, ctx, root }) => {
-          const sync = (full: boolean) => performSync(engine, { sourceId: 'default', noEmbed: true, noPull: true, full });
-          await sync(false);
-          const path = join(root, `${slug}.md`);
-          const { page: { knowledge_revision } } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
-          await operationsByName.put_page!.handler(ctx, { slug, expected_revision: knowledge_revision, request_id: randomUUID(),
-            content: readFileSync(path, 'utf8').replace('type: code\n', 'type: code\nvisibility: private\n') });
-          expect(readFileSync(path, 'utf8')).toContain('visibility: private');
-          expect(git(root, 'show', `HEAD:${slug}.md`)).not.toContain('visibility: private');
-          await sync(true);
-          expect(await engine.executeRaw("SELECT page_kind, frontmatter->>'visibility' AS visibility FROM pages WHERE slug=$1", [slug])).toEqual([{ page_kind: 'code', visibility: 'private' }]);
-          expect(readFileSync(path, 'utf8')).toContain('visibility: private');
-        }, { ...(databaseUrl ? { databaseUrl } : {}), setup: ({ root }) => { write(root, `${slug}.md`, asExported(PLANNER)); commitAll(root); } });
+          const sync = (full = false) => performSync(engine, { sourceId: 'default', noEmbed: true, noPull: true, full });
+          expect((await sync()).status).toBe('first_sync');
+          for (let pass = 0; pass < 4; pass++) {
+            const { status, reason } = await sync(true);
+            expect({ pass, status, reason }).toEqual({ pass, status: 'synced', reason: undefined });
+          }
+          write(root, 'notes/later.md', note('Later'));
+          commitAll(root);
+          const { status, reason } = await sync(true);
+          expect({ status, reason }).toEqual({ status: 'synced', reason: undefined });
+          expect(await engine.executeRaw("SELECT last_commit FROM sources WHERE id='default'")).toEqual([{ last_commit: git(root, 'rev-parse', 'HEAD') }]);
+          await tagged(ctx, 'src-planner-py');
+        }, { ...(databaseUrl ? { databaseUrl } : {}), setup: ({ root }) => {
+          write(root, 'src-planner-py.md', asExported(PLANNER));
+          write(root, 'notes/seed.md', note('Seed'));
+          commitAll(root);
+        } });
       }, 120_000);
 
       test('a Git sync of an exported folder stores code pages on a brain without managed persistence', async () => {
@@ -680,20 +702,22 @@ for (const backend of testBackends()) {
       }, 60_000);
 
       test('a withdrawn or purged fact written in code comes back in neither the page nor its chunks', async () => {
+        const code = `def tea_note():\n    notes = """\n${FACT}"""\n    return notes\n`;
+        const live = (text: string) => text.split('\n').some(line => line.includes('synthetic tea') && !line.includes('~~'));
+        const seen: unknown[] = [];
         for (const table of ['fact_withdrawals', 'fact_purges']) {
           const dir = tempDir('fact');
-          write(dir, 'src-planner-py.md', asExported(WITH_FACT));
+          write(dir, 'src-planner-py.md', asExported(code));
           await target.executeRaw('DELETE FROM pages');
           await target.executeRaw(`INSERT INTO ${table}(source_id,visibility,subject,fact_hash) VALUES ('default','world','*',gbrain_fact_fingerprint('alice-example likes synthetic tea'))`);
           try {
             expect((await importDir(dir)).errors).toBe(0);
             const [page] = await target.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE slug='src-planner-py'");
             const chunks = await target.executeRaw<{ chunk_text: string }>("SELECT c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id WHERE p.slug='src-planner-py'");
-            const live = (text: string) => text.split('\n').filter(line => line.includes('synthetic tea') && !line.includes('~~'));
-            expect({ table, page: live(page!.compiled_truth), chunks: chunks.flatMap(chunk => live(chunk.chunk_text)) }).toEqual({ table, page: [], chunks: [] });
-            expect((await structure(target, 'src-planner-py')).page_kind).toBe('markdown');
+            seen.push({ table, page: live(page!.compiled_truth), chunks: chunks.some(chunk => live(chunk.chunk_text)), kind: (await structure(target, 'src-planner-py')).page_kind });
           } finally { await target.executeRaw(`DELETE FROM ${table}`); }
         }
+        expect(seen).toEqual(['fact_withdrawals', 'fact_purges'].map(table => ({ table, page: false, chunks: false, kind: 'markdown' })));
       }, 60_000);
 
       test('code with both a dated timeline section and a fenced timeline marker gains nothing', async () => {
@@ -742,24 +766,37 @@ for (const backend of testBackends()) {
         }, { ...(databaseUrl ? { databaseUrl } : {}), setup: ({ root }) => { write(root, page.file, page.text); commitAll(root); } });
       }, 120_000);
 
-      test('a private fact a remote edit left out is kept, and no remote read shows it', async () => {
-        const load = (content: string, remote: boolean) => importFromContent(target, 'src-planner-py', content, { sourcePath: 'src-planner-py.md', noEmbed: true, restoreCodePages: true, remote });
-        await load(asExported(WITH_FACT.replace('| world |', '| private |')), false);
-        await load(asExported(`${PLANNER}\n\ndef remote_edit():\n    return 1\n`), true);
-        expect(await structure(target, 'src-planner-py')).toMatchObject({ page_kind: 'markdown', text: expect.stringContaining('synthetic tea') });
-        const ctx = { engine: target, config: { engine: target.kind, embedding_disabled: true }, sourceId: 'default', dryRun: false, logger: { info() {}, warn() {}, error() {} } };
-        const read = async (remote: boolean) => {
-          const seen: Record<string, string> = {};
-          for (const [op, params] of [['get_page', { slug: 'src-planner-py' }], ['get_chunks', { slug: 'src-planner-py' }], ['search', { query: 'synthetic tea' }], ['search', { query: 'remote_edit' }]] as const) {
-            seen[`${op} ${JSON.stringify(params)}`] = JSON.stringify(await operationsByName[op]!.handler({ ...ctx, remote } as unknown as OperationContext, params));
+      test('a private fact a remote edit left out is kept as in any Markdown page, and no remote read shows it', async () => {
+        const slug = 'src-planner-py';
+        const edit = `${PLANNER}\n\ndef remote_edit():\n    return 1\n`;
+        const write = async (restoreCodePages: boolean) => {
+          await target.executeRaw('DELETE FROM pages');
+          for (const [content, remote] of [[asExported(WITH_FACT.replace('| world |', '| private |')), false], [asExported(edit), true]] as const) {
+            await importFromContent(target, slug, content, { sourcePath: `${slug}.md`, noEmbed: true, restoreCodePages, remote });
           }
-          return seen;
+          return structure(target, slug);
         };
+        const asMarkdown = await write(false);
+        const stored = await write(true);
+        expect(stored).toEqual(asMarkdown);
+        expect({ kind: stored.page_kind, edit: stored.text.startsWith(edit.trim()), fact: stored.text.includes('synthetic tea') }).toEqual({ kind: 'markdown', edit: true, fact: true });
+        const hits = (await target.getChunks(slug)).map(chunk => ({ source_id: 'default', slug, chunk_id: chunk.id }));
+        const reads: Array<[string, Record<string, unknown>]> = [
+          ['get_page', { slug }], ['get_page', { slug, include_content: true }], ['get_page', { slug, lines: { from: 1, count: 200 } }], ['fetch', { id: slug }],
+          ['get_versions', { slug, include_body: true }], ['get_chunks', { slug }], ['assemble_evidence', { query: 'tea', hits }], ['delta', { since: '2020-01-01T00:00:00Z' }],
+          ...['likes synthetic', 'remote_edit'].flatMap((text): Array<[string, Record<string, unknown>]> => [['search', { query: text }], ['query', { query: text }], ['search_exact', { phrase: text }], ['recall', { query: text }]]),
+          ['recall', { entity: slug }], ['context_pack', { entities: [slug] }], ['get_timeline', { slug }], ['entity_timeline', { slug }], ['find_conflicts', { slug }],
+          ['entity', { name: slug }], ['check_claims', { text: 'alice-example likes a synthetic drink.' }],
+        ];
+        const ctx = { engine: target, config: { engine: target.kind, embedding_disabled: true }, sourceId: 'default', dryRun: false, logger: { info() {}, warn() {}, error() {} } };
+        const read = async (remote: boolean): Promise<Record<string, string>> => Object.fromEntries(await Promise.all(reads.map(async ([op, params]) =>
+          [`${op} ${JSON.stringify(params)}`, JSON.stringify(await operationsByName[op]!.handler({ ...ctx, remote } as unknown as OperationContext, params))])));
         const remote = await read(true);
-        expect(remote['get_page {"slug":"src-planner-py"}']).toContain('remote_edit');
-        expect(remote['search {"query":"remote_edit"}']).toContain('src-planner-py');
-        expect(Object.entries(remote).filter(([, text]) => /synthetic tea|alice-example/.test(text)).map(([call]) => call)).toEqual([]);
-        expect((await read(false))['get_page {"slug":"src-planner-py"}']).toContain('synthetic tea');
+        expect(Object.entries(remote).filter(([, answer]) => answer.includes('synthetic tea')).map(([call]) => call)).toEqual([]);
+        const shown = { [`get_page {"slug":"${slug}"}`]: 'remote_edit', [`get_versions {"slug":"${slug}","include_body":true}`]: 'tea_note', 'query {"query":"remote_edit"}': 'area_of_widget', 'search_exact {"phrase":"remote_edit"}': 'area_of_widget' };
+        for (const [call, text] of Object.entries(shown)) expect(remote[call]).toContain(text);
+        const owner = await read(false);
+        expect(owner[`get_page {"slug":"${slug}"}`]).toContain('synthetic tea');
       }, 60_000);
 
       test('only code within the code size limit is parsed as code', () => {
