@@ -12,7 +12,7 @@ import {
 
 type Mark = Record<string, unknown>;
 const isText = (value: unknown): boolean => typeof value === 'string';
-const isEmpty = (mark: Mark): boolean => Object.keys(mark).length === 0;
+const isEmpty = (mark: Mark): boolean => JSON.stringify(mark) === '{}';
 const isLock = (text: string): boolean => /^(?:gbrain )?\d+$/.test(text);
 const json = (own: (mark: Mark) => boolean) => (text: string): boolean => {
   const mark = JSON.parse(text) as Mark | null;
