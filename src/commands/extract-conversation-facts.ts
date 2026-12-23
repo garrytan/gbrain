@@ -110,7 +110,7 @@ import { conversationEntityHints } from '../core/facts/conversation-entity-hints
 import { rethrowIfAborted } from '../core/abort-check.ts';
 import { nonExtractableAuditFact, outcomeSession, regularPageVersionToken, terminalAuditFact, type DeclinedWindow } from '../core/facts/conversation-window-extract.ts';
 import type { FactsSendCheck } from '../core/facts/exclusions.ts';
-import { CHANGE_EXCLUSIONS, admitPage, loadConversationExclusions, skipExcludedPage, storedPageCheck, withoutExcludedPages } from '../core/facts/conversation-page-exclusions.ts';
+import { CHANGE_EXCLUSIONS, admitPage, loadConversationExclusions, parseAdmittedPage, skipExcludedPage, storedPageCheck, withoutExcludedPages } from '../core/facts/conversation-page-exclusions.ts';
 export { segmentObservationDate } from '../core/facts/conversation-window-extract.ts';
 import { processSegmentedConversationPage, type GrammarPreview } from '../core/facts/conversation-incremental.ts';
 import { countDryRunWholePageWindows, filterCronExcludedPages, mergeNoiseResultCounts, parseIncludeCronFlag, printNoiseSummaryLines, resolveConversationNoisePolicy, shouldReopenNoiseOutcome, skipCronPageByPolicy, type ConversationNoisePolicy } from '../core/facts/conversation-noise-policy.ts';
@@ -421,7 +421,6 @@ import { ConversationBodyTooLargeError, CONVERSATION_BODY_MAX_BYTES, readConvers
 import { CONVERSATION_WINDOW_BYTES, type ConversationWindow } from '../core/page-body/segment-conversation.ts';
 import { setExtractionReceipt } from '../core/extraction-watermark.ts';
 import { conversationSkip } from '../core/facts/conversation-skip.ts';
-import { runLlmFallback } from '../core/conversation-parser/llm-fallback.ts';
 import { resolveModel, resolveTierDefault } from '../core/model-config.ts';
 import { FAILED_EXIT_CODE } from '../core/exit-codes.ts';
 import { usageError } from '../cli/cli-error.ts';
@@ -941,16 +940,13 @@ async function processPage(
     parseResult.phase === 'no_match' &&
     state.llmFallbackModel
   ) {
-    await admitPage(state, page);
-    const fallbackMessages = await runLlmFallback({
+    const fallbackMessages = await parseAdmittedPage(state, page, {
       modelStr: state.llmFallbackModel,
       body,
       engine: state.engine,
       signal: state.signal,
       fallbackDate: deriveDateContext({ page, ...(fallbackDate ? { fallbackDate } : {}) }).fallbackDate,
-      propagateError: (error) =>
-        error instanceof BudgetExhausted ||
-        state.signal?.aborted === true,
+      propagateError: (error) => error instanceof BudgetExhausted || state.signal?.aborted === true,
     });
     if (fallbackMessages && fallbackMessages.length > 0) {
       messages = fallbackMessages;

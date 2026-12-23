@@ -48,6 +48,8 @@ and the page or session waits.
 - A session is one conversation: a word in one of its files keeps all of them out.
   Its files wait unsent and are deleted after the usual time for unread ones (90 days
   by default).
+- A plain word is found in a page of any size. Another pattern is tested on the whole text
+  at once; a page over 24 MB can't be tested that way and is left out.
 - A page whose `derived_from` or `source_slug` names an excluded conversation is
   left out too. If a note doesn't say what it was made from, gbrain can't tell.
 - Other notes are used, also when they contain one of the words.
@@ -82,7 +84,8 @@ than 50 pages, which makes no facts. Excluded conversations are never sent.
 - Facts have to be on for `--apply`. Switching them on also starts automatic
   facts from new pages, and the waiting sessions are then read by themselves,
   under the same exclusions. Session files that haven't been read aren't deleted
-  while facts are off.
+  while facts are off. Afterwards they get the full time again, counted from the
+  first sweep that finds facts on. Without a sweep in the last three days they stay.
 
 ## When it runs
 

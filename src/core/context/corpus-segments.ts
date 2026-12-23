@@ -859,32 +859,40 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
   return backlog;
 }
 
-/** gbrain#13603: in the spool, whether the last sweep found fact extraction on or off, and since when it is on again. */
+/** gbrain#13603: in the spool, whether fact extraction was on when a sweep or `gbrain config set` last looked, and since when. */
 const FACTS_SWITCH_FILE = 'facts-switch.json';
+/** How long such a look stays good. After a longer gap nobody knows whether facts were off in between. */
+const FACTS_SWITCH_GOOD_FOR_MS = 3 * 24 * 60 * 60 * 1000;
 
 /**
- * The sweep records the facts switch here for the retention GC, which runs in
- * a hook without a database: while facts are off no unread file is deleted,
- * and after they are on again it gets the full retention from that moment.
+ * The facts switch, for the retention GC, which runs in a hook without a
+ * database: an unread file is deleted only after facts were seen on for the
+ * full retention without a gap, so one that waits because they are off stays.
  */
 export function noteFactsSwitch(dir: string, on: boolean, now = Date.now()): void {
   const file = join(corpusSpoolDir(dir), FACTS_SWITCH_FILE);
   try {
-    const before = readFactsSwitch(dir);
-    if (on ? before?.on !== false : before?.on === false) return;
     if (!existsSync(corpusSpoolDir(dir))) return;
-    writeFileSync(`${file}.tmp-${process.pid}`, JSON.stringify({ on, at: now }), { mode: 0o600 });
+    const before = readFactsSwitch(dir);
+    const at = before?.on === on && now - before.seen <= FACTS_SWITCH_GOOD_FOR_MS ? before.at : now;
+    writeFileSync(`${file}.tmp-${process.pid}`, JSON.stringify({ on, at, seen: now }), { mode: 0o600 });
     renameSync(`${file}.tmp-${process.pid}`, file);
-  } catch { /* silent-read-ok: the next sweep writes it */ }
+  } catch { /* silent-read-ok: without a fresh record unread files stay, and the next sweep writes it */ }
 }
 
-function readFactsSwitch(dir: string): { on: boolean; at: number } | null {
+function readFactsSwitch(dir: string): { on: boolean; at: number; seen: number } | null {
   try {
-    const value = JSON.parse(readFileSync(join(corpusSpoolDir(dir), FACTS_SWITCH_FILE), 'utf8')) as { on?: unknown; at?: unknown };
-    return { on: value.on === true, at: Number(value.at) || 0 };
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? null : { on: false, at: 0 };
+    const { on, at, seen } = JSON.parse(readFileSync(join(corpusSpoolDir(dir), FACTS_SWITCH_FILE), 'utf8')) as { on?: unknown; at?: unknown; seen?: unknown };
+    return typeof at === 'number' && typeof seen === 'number' ? { on: on === true, at, seen } : null;
+  } catch { // silent-read-ok: null means not known, and unread files then stay
+    return null;
   }
+}
+
+/** Since when facts are known to be on; null when they are off or nobody has looked lately. */
+function factsOnSince(dir: string, now: number): number | null {
+  const facts = readFactsSwitch(dir);
+  return facts?.on && now - facts.seen <= FACTS_SWITCH_GOOD_FOR_MS ? facts.at : null;
 }
 
 /**
@@ -893,12 +901,13 @@ function readFactsSwitch(dir: string): { on: boolean; at: number } | null {
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
  * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1); one held by a deterministic failure
- * (corpusFailureHeld, #9279) is never extracted until a retry, so it stays. With `root` (the corpus dir),
- * the facts switch (noteFactsSwitch) keeps unfinished files too. Best-effort per file; never throws.
+ * (corpusFailureHeld, #9279) is never extracted until a retry, so it stays. With `root` (the corpus dir
+ * of a configured brain) an unfinished file also stays unless facts have been on for that long (noteFactsSwitch).
+ * Best-effort per file; never throws.
  */
-export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now(), root = dir): void {
+export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now(), root?: string): void {
   try {
-    const facts = readFactsSwitch(root);
+    const onSince = root === undefined ? 0 : factsOnSince(root, now);
     for (const name of readdirSync(dir)) {
       if (!name.endsWith('.txt')) continue;
       const p = join(dir, name);
@@ -906,7 +915,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         const age = now - statSync(p).mtimeMs;
         if (age <= retentionMs) continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
-        if (!finished && facts && (!facts.on || now - facts.at <= retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR)) continue;
+        if (!finished && (onSince === null || now - onSince <= retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR)) continue;
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
         if (age > ageLimit && (finished || !corpusFailureHeld(readCorpusFailure(p)))) rmSync(p, { force: true });
       } catch {

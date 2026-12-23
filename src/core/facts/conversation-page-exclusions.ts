@@ -1,9 +1,13 @@
 /** gbrain#13603: the exclusions in `extract-conversation-facts`: an excluded page is left out, counted and recorded, and the run goes on. */
+import { withAISendCheck } from '../ai/invocation-guard.ts';
+import type { MatchedMessage } from '../conversation-parser/types.ts';
+import { runLlmFallback, type RunLlmFallbackOpts } from '../conversation-parser/llm-fallback.ts';
 import { clearRecordedSkipSql } from '../engine-sql/derived-coverage.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { PageHeldError } from './conversation-window-extract.ts';
 import { recordFactsSkip } from './durable-coverage.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { pageSendCheck, type FactsSendCheck } from './exclusions.ts';
 
 export { loadConversationExclusions } from '../cycle/conversation-exclusions.ts';
@@ -22,7 +26,7 @@ const PIPELINE = 'conversation_facts';
 
 export function storedPageCheck(run: PageRun, page: Page): FactsSendCheck {
   return pageSendCheck(run.engine, run.sourceId, { slug: page.slug, type: page.type, title: page.title, frontmatter: page.frontmatter,
-    texts: [page.compiled_truth ?? '', page.timeline ?? '', run.parsedInput.get(page) ?? ''] });
+    texts: [...(isSegmentedPage(page) ? [] : [page.compiled_truth ?? '', page.timeline ?? '']), run.parsedInput.get(page) ?? ''] });
 }
 
 /** Throws PageHeldError when the page may not be sent; an earlier skip record goes when it may. */
@@ -30,6 +34,13 @@ export async function admitPage(run: PageRun, page: Page, opts: { clearRecord?: 
   const decision = await run.maySend(page)();
   if (decision !== 'send') throw new PageHeldError(page.slug, decision);
   if (opts.clearRecord) await clearRecordedSkipSql(run.engine, Number(page.id), PIPELINE);
+}
+
+/** The parser's model fallback. It sends the page piece by piece, so the page is asked about before each piece; one held piece holds the page. */
+export async function parseAdmittedPage(run: PageRun, page: Page, opts: RunLlmFallbackOpts): Promise<MatchedMessage[] | null> {
+  await admitPage(run, page);
+  return withAISendCheck(() => admitPage(run, page), () => runLlmFallback({ ...opts,
+    propagateError: error => error instanceof PageHeldError || opts.propagateError?.(error) === true }));
 }
 
 /** Counts and records an excluded page; every other error stays an error. */

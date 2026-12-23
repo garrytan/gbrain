@@ -205,7 +205,8 @@ the file's claim and before any provider call:
    down) are picked up by the next drain or sweep. To clear a backlog
    sooner, run `gbrain sweep --once --budget-ms 600000` on the brain host.
    A corpus file nothing has extracted is kept for three times
-   `dream.synthesize.corpus_retention_days` (90 days by default), and
+   `dream.synthesize.corpus_retention_days` (90 days by default), counted
+   only while facts are on and sweeps run, and
    `gbrain doctor` warns in `memory_writeback` once one is past plain
    retention. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
    The drain writes its skip reasons and failures to serve's stderr.

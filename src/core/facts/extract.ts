@@ -39,7 +39,7 @@ import { classifyNoiseTurn, isAgentMetaTalk } from '../transcripts/agent-noise-s
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { CHANGE_CUE } from './slots.ts';
 import { isNullLikeEntity } from './write-single.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { isAIInvocationPolicyError, withAISendCheck } from '../ai/invocation-guard.ts';
 
 /**
  * v0.31 (D15): kill-switch for fact extraction.
@@ -670,6 +670,18 @@ function speakerNote(input: ExtractInput): string {
       : '';
 }
 
+/** `chat` behind the send check, which is asked again before every provider call inside: a fallback model and the schema retry send the same text later. */
+function checkedChat(maySend: FactsSendCheck, held: { by?: FactsHold }): (request: ChatOpts) => Promise<ChatResult> {
+  const mustSend = async (): Promise<void> => {
+    const decision = await maySend();
+    if (decision !== 'send') { held.by = decision; throw new Error(`not sent: ${decision}`); }
+  };
+  return async request => {
+    await mustSend();
+    return withAISendCheck(mustSend, () => chat(request));
+  };
+}
+
 /** Strict extraction contract for callers that persist completion authority. */
 export async function extractFactsFromTurnWithOutcome(
   input: ExtractInput,
@@ -734,11 +746,7 @@ export async function extractFactsFromTurnWithOutcome(
   }`;
   let result: ChatResult;
   const held: { by?: FactsHold } = {};
-  const send = async (request: ChatOpts): Promise<ChatResult> => {
-    const decision = await input.maySend();
-    if (decision !== 'send') { held.by = decision; throw new Error(`not sent: ${decision}`); }
-    return chat(request);
-  };
+  const send = checkedChat(input.maySend, held);
   // The cap the last call was actually sent at. When the truncation retry
   // escalates to maxTokens*2, the malformed-output retry below must re-send
   // at the escalated cap — re-sending at 1x would just re-truncate.

@@ -936,7 +936,7 @@ async function runCorpusIngestPass(
 
       if (isDreamOutput(raw)) { await writeCorpusSkipSidecar(full, 'dream_output'); skip('dream_output'); continue; }
 
-      const sendGate = sessionGate(engine, full);
+      const sendGate = sessionGate(engine, full, raw);
       const held = await sendGate.hold();
       if (held) { skip(held); continue; }
 

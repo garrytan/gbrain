@@ -17,11 +17,13 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
-import { __setChatTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { __setChatTransportForTests, __setGenerateTextTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { CORPUS_EXCLUDED_SUFFIX, CORPUS_UNINGESTED_RETENTION_FACTOR, corpusBacklog, gcCorpusTurnFiles, noteFactsSwitch } from '../src/core/context/corpus-segments.ts';
 import { DISABLED_DEFAULT_EXCLUSIONS_KEY, EXCLUDE_PATTERNS_KEY } from '../src/core/cycle/conversation-exclusions.ts';
 import { readDerivedCoverageRowSql } from '../src/core/engine-sql/derived-coverage.ts';
 import { runFactsCatchUp } from '../src/core/facts/catch-up.ts';
+import { noteFactsSwitchedOff, sessionGate } from '../src/core/facts/exclusions.ts';
+import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { __resetFactsQueueForTests, getFactsQueue } from '../src/core/facts/queue.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
@@ -38,7 +40,7 @@ const MODEL = 'anthropic:claude-haiku-5-5';
 const KEYED: CapabilityReport = { embeddings: { available: false }, extraction: { available: true, provider: 'anthropic' }, search: 'keyword-only', mode: 'keyed' };
 const DAY = 24 * 60 * 60 * 1000;
 
-interface World { engine: BrainEngine; ctx: OperationContext; root: string; corpus: string; sent: string[]; onCall: { run?: () => Promise<void> } }
+interface World { engine: BrainEngine; ctx: OperationContext; root: string; corpus: string; sent: string[]; onCall: { run?: () => Promise<void | ChatResult['stopReason']> } }
 
 const wordIn = (o: ChatOpts) => /Made-up (\S+) talk/.exec(JSON.stringify(o.messages))?.[1] ?? 'other';
 const session = (word: string, turns = 1) => Array.from({ length: turns }, (_, i) =>
@@ -59,7 +61,8 @@ const record = async (w: World, slug: string, pipeline: 'facts_backstop' | 'conv
   return row && { outcome: row.outcome, reason: row.last_error_code };
 };
 const backstop = (w: World, slug: string, mode: 'inline' | 'queue' = 'inline') => w.engine.getPage(slug, { sourceId: 'default' }).then(p =>
-  runFactsBackstop({ slug, type: p!.type, compiled_truth: p!.compiled_truth, frontmatter: p!.frontmatter }, { engine: w.engine, sourceId: 'default', sessionId: null, source: 'sync:import', mode }));
+  runFactsBackstop({ slug, type: p!.type, frontmatter: p!.frontmatter, ...(isSegmentedPage(p!) ? { compiled_truth: body('lead'), segmentedPageId: Number(p!.id) } : { compiled_truth: p!.compiled_truth }) }, { engine: w.engine, sourceId: 'default', sessionId: null, source: 'sync:import', mode }));
+const renamePage = async (w: World, from: string, to: string) => { await w.engine.updateSlug(from, to, { sourceId: 'default' }); };
 const conversations = (w: World, extra: Record<string, unknown> = {}) => runExtractConversationFactsCore(w.engine, { sourceId: 'default', sleepMs: 0, ...extra });
 const failing = (engine: BrainEngine, key: string) => {
   const real = engine.getConfig.bind(engine);
@@ -83,9 +86,9 @@ for (const backend of testBackends()) {
         const onCall: World['onCall'] = {};
         __setChatTransportForTests(async (o: ChatOpts): Promise<ChatResult> => {
           sent.push(wordIn(o));
-          await onCall.run?.();
+          const stopReason = await onCall.run?.() || 'end';
           const text = '{"facts":[]}';
-          return { text, blocks: [{ type: 'text', text }], stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: MODEL, providerId: 'anthropic' };
+          return { text, blocks: [{ type: 'text', text }], stopReason, usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: MODEL, providerId: 'anthropic' };
         });
         const ctx = { engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as OperationContext;
         try { await run({ engine, ctx, root, corpus, sent, onCall }); } finally { __setChatTransportForTests(null); __resetFactsQueueForTests(); resetGateway(); }
@@ -178,8 +181,10 @@ for (const backend of testBackends()) {
         const now = Date.now();
         const age = (path: string, days: number) => utimesSync(path, new Date(now - days * DAY), new Date(now - days * DAY));
         age(old, 400);
-        await sweep(w);
         const collect = (at: number) => gcCorpusTurnFiles(join(w.corpus, 'sourced'), 30 * DAY, at, w.corpus);
+        const full = 30 * CORPUS_UNINGESTED_RETENTION_FACTOR * DAY;
+        collect(now); // no sweep has looked yet
+        await sweep(w);
         collect(now);
         expect(existsSync(old)).toBe(true);
         const done = file(w, 'sess-done.txt', session('ordinary'));
@@ -187,13 +192,122 @@ for (const backend of testBackends()) {
         age(done, 40);
         collect(now);
         expect(existsSync(done)).toBe(false); // a finished file goes as before
-        noteFactsSwitch(w.corpus, true, now);
-        collect(now + 30 * CORPUS_UNINGESTED_RETENTION_FACTOR * DAY - 1000);
+        const seenOn = (from: number, to: number) => { for (let at = from; at <= to; at += 2 * DAY) noteFactsSwitch(w.corpus, true, at); };
+        seenOn(now, now + full);
+        collect(now + full - 1000);
         expect(existsSync(old)).toBe(true);
-        collect(now + 30 * CORPUS_UNINGESTED_RETENTION_FACTOR * DAY + 1000);
+        await noteFactsSwitchedOff(w.engine); // as `gbrain config set` does, before any sweep
+        collect(now + full + 1000);
+        expect(existsSync(old)).toBe(true);
+        seenOn(now + full, now + 2 * full);
+        collect(now + 2 * full + 9 * DAY); // nobody has looked for more than a week
+        expect(existsSync(old)).toBe(true);
+        seenOn(now + 2 * full + 10 * DAY, now + 2 * full + 12 * DAY); // so the time starts again
+        collect(now + 2 * full + 13 * DAY);
+        expect(existsSync(old)).toBe(true);
+        seenOn(now + 2 * full + 14 * DAY, now + 3 * full + 12 * DAY);
+        collect(now + 3 * full + 13 * DAY);
         expect(existsSync(old)).toBe(false);
       });
     }, 180_000);
+
+    test('a session file that was replaced after it was read is tested by the text that was read', async () => {
+      await world(async w => {
+        await factsOn(w);
+        const path = file(w, 'sess-a.txt', session('medical'));
+        const real = w.engine.getConfig.bind(w.engine);
+        let reads = 0;
+        const between = spyOn(w.engine, 'getConfig').mockImplementation(async k => {
+          if (k === EXCLUDE_PATTERNS_KEY && ++reads === 2) writeFileSync(path, session('remainder')); // the sweep has read the file and is about to ask
+          return real(k);
+        });
+        try { expect(skipped(await sweep(w), 'excluded_conversation')).toBe(1); } finally { between.mockRestore(); }
+        expect(reads).toBeGreaterThan(1);
+        expect(readFileSync(path, 'utf8')).toContain('remainder');
+        expect(w.sent).toEqual([]);
+        expect(await sessionGate(w.engine, path, session('medical')).hold()).toBe('excluded_conversation');
+        expect(await sessionGate(w.engine, path, session('remainder')).hold()).toBeUndefined();
+      });
+    }, 180_000);
+
+    test('a word added during a call also stops the fallback model and the next piece of a page the parser reads by model', async () => {
+      for (const route of ['fallback', 'parser'] as const) for (const change of ['none', 'added'] as const) {
+        await world(async w => {
+          await factsOn(w);
+          configureGateway({ chat_model: MODEL, chat_fallback_chain: ['anthropic:claude-sonnet-5-5'], embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { ANTHROPIC_API_KEY: 'sk-test' } } as never);
+          __setChatTransportForTests(null);
+          let calls = 0;
+          __setGenerateTextTransportForTests((async () => {
+            if (++calls === 1) {
+              if (change === 'added') await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["canary"]');
+              if (route === 'fallback') throw new Error('the provider is down');
+            }
+            return { content: [{ type: 'text', text: route === 'parser' ? '[]' : '{"facts":[]}' }], finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 10 } };
+          }) as never);
+          try {
+            if (route === 'fallback') {
+              await put(w, 'meetings/a', 'meeting', body('canary'));
+              calls = 0;
+              await backstop(w, 'meetings/a');
+            } else {
+              await w.engine.setConfig('conversation_parser.llm_fallback_enabled', 'true');
+              await put(w, 'conversations/a', 'conversation', Array.from({ length: 250 }, (_, i) => `Made-up canary talk without speakers, ${change}, line ${i}.`).join('\n'));
+              calls = 0;
+              const result = await conversations(w);
+              if (change === 'added') expect(result.pages_skipped_excluded).toBe(1);
+            }
+          } finally { __setGenerateTextTransportForTests(null); }
+          expect([route, change, change === 'none' ? calls > 1 : calls]).toEqual([route, change, change === 'none' ? true : 1]);
+        });
+      }
+    }, 360_000);
+
+    test('a meeting that is deleted, retyped or edited during a call is not sent again', async () => {
+      const timeline = '\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-12-01** | A canary visit';
+      const changes: Record<string, (w: World) => Promise<unknown>> = {
+        none: async () => undefined,
+        deleted: w => w.engine.softDeletePage('meetings/a', { sourceId: 'default' }),
+        gone: w => w.engine.deletePage('meetings/a', { sourceId: 'default' }),
+        retyped: w => w.engine.executeRaw("UPDATE pages SET type='note' WHERE slug='meetings/a'"),
+        edited: w => w.engine.executeRaw("UPDATE pages SET timeline='', compiled_truth='Another text.' WHERE slug='meetings/a'"),
+      };
+      for (const [name, change] of Object.entries(changes)) {
+        await world(async w => {
+          await put(w, 'meetings/a', 'meeting', `${body('weekly')}${timeline}`);
+          await factsOn(w);
+          w.onCall.run = async () => {
+            w.onCall.run = undefined;
+            await change(w);
+            if (name !== 'none') await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["canary"]');
+            return 'length';
+          };
+          await backstop(w, 'meetings/a');
+          expect([name, w.sent.length]).toEqual([name, name === 'none' ? 2 : 1]);
+        });
+      }
+    }, 360_000);
+
+    test('a page stored in segments is tested whole: a word far down, a pattern across the whole text, and the notes made from it', async () => {
+      await world(async w => {
+        await w.engine.setConfig('pages.segmented_storage', 'on');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["^start-[\\\\s\\\\S]*-finish$"]');
+        const long = (word: string, last: string) => Array.from({ length: 1700 }, (_, i) => `Made-up ${word} talk, paragraph ${i}. ${'We look at the plan again in two weeks. '.repeat(20)}`).join('\n\n') + `\n\n${last}`;
+        await put(w, 'meetings/word', 'meeting', long('first', 'A medical visit.'));
+        await put(w, 'meetings/span', 'meeting', `start-${long('second', 'And that was the -finish')}`);
+        await put(w, 'meetings/fine', 'meeting', long('third', 'The end.'));
+        await put(w, 'meetings/off', 'meeting', long('fourth', 'The end.'), 'facts_backstop: false\n');
+        for (const name of ['word', 'span', 'fine', 'off']) expect(isSegmentedPage((await w.engine.getPage(`meetings/${name}`, { sourceId: 'default' }))!)).toBe(true);
+        await put(w, 'notes/span', 'note', body('note'), 'derived_from: meetings/span\n');
+        await put(w, 'notes/fine', 'note', body('allowed'), 'derived_from: meetings/fine\n');
+        await factsOn(w);
+        const preview = await runFactsCatchUp(w.engine, { sourceId: 'default', since: new Date(Date.now() - DAY) });
+        expect(preview).toMatchObject({ pages: 2, excluded: 3 }); // facts_backstop: false is never listed
+        for (const slug of ['meetings/word', 'meetings/span', 'notes/span']) expect(await backstop(w, slug)).toMatchObject({ skipped: 'excluded_conversation' });
+        expect(w.sent).toEqual([]);
+        for (const slug of ['meetings/fine', 'notes/fine']) await backstop(w, slug);
+        expect(new Set(w.sent)).toEqual(new Set(['third', 'allowed']));
+      });
+    }, 360_000);
 
     test('meetings, email and Slack pages: excluded ones are recorded and not sent; a note with the same word is sent', async () => {
       await world(async w => {
@@ -232,6 +346,12 @@ for (const backend of testBackends()) {
         expect(await note('notes/b', 'second', 'derived_from: [meetings/b, notes/a]')).toMatchObject(HELD);
         await w.engine.softDeletePage('meetings/a', { sourceId: 'default' });
         expect(await note('notes/c', 'third', 'source_slug: meetings/a')).toMatchObject(HELD);
+        await put(w, 'meetings/c', 'meeting', body('therapy'));
+        await renamePage(w, 'meetings/c', 'meetings/moved');
+        expect(await note('notes/f', 'renamed', 'derived_from: meetings/c')).toMatchObject(HELD);
+        await put(w, 'meetings/c', 'meeting', body('weekly')); // another page takes the old slug
+        expect(await note('notes/g', 'reused', 'derived_from: meetings/c')).toMatchObject(HELD);
+        w.sent.length = 0;
         await note('notes/d', 'fourth', 'derived_from: meetings/b');
         await note('notes/e', 'fifth', 'derived_from: notes/e');
         expect(w.sent).toEqual(['fourth', 'fifth']);
@@ -348,6 +468,7 @@ for (const backend of testBackends()) {
 
         await factsOn(w);
         await expect(runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true })).rejects.toThrow('limit in dollars');
+        await expect(runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd: NaN })).rejects.toThrow('limit in dollars');
         const run = await runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd: 5 });
         expect(run).toMatchObject({ done: 3, failed: [], stopped: null, excluded: 2, origin_not_recorded: 1 });
         expect(run.spent_usd).toBeGreaterThan(0);

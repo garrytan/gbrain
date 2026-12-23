@@ -70,7 +70,8 @@ import { commitExtractionPlan, planExtraction, readPageWatermark, type InputTrun
 import { offRulePage } from '../rules/admission.ts';
 import { normalizeSlug } from '../utils.ts';
 import { isFactsHold, pageSendCheck, type CapturedPage, type FactsHold, type FactsSendCheck } from './exclusions.ts';
-import { recordFactsSkip } from './durable-coverage.ts';
+import { computeExtractableContentHash, recordFactsSkip } from './durable-coverage.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 
 // The notability-filter vocabulary lives in notability-filter.ts; re-exported for existing importers.
 export { NOTABILITY_FILTERS, coerceNotabilityFilter, type FactNotabilityFilter } from './notability-filter.ts';
@@ -271,7 +272,8 @@ interface ParsedPageInput {
 }
 
 const capturedPage = (page: ParsedPageInput): CapturedPage => ({ slug: page.slug, type: page.type, frontmatter: page.frontmatter,
-  title: typeof page.frontmatter?.title === 'string' ? page.frontmatter.title : null, texts: [page.compiled_truth] });
+  title: typeof page.frontmatter?.title === 'string' ? page.frontmatter.title : null, texts: [page.compiled_truth],
+  unchanged: live => isSegmentedPage(live) ? page.segmentedPageId !== undefined : computeExtractableContentHash(live.compiled_truth) === computeExtractableContentHash(page.compiled_truth) });
 
 /** k for findCandidateDuplicates — ceiling on candidates considered. */
 const DEDUP_CANDIDATE_LIMIT = 5;
@@ -805,10 +807,12 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
   const observationDate = resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter });
   const { getFactsExtractionModel } = await import('./extract.ts');
   const { runSegmentedBackstop } = await import('./backstop-segments.ts');
+  const revision = (await ctx.engine.getPage(parsedPage.slug, { sourceId: ctx.sourceId }))?.knowledge_revision;
   const { results, stop } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },
     model: ctx.model ?? await getFactsExtractionModel(ctx.engine), observation: observationDate ? JSON.stringify(observationDate) : null, signal: abortSignal,
     extract: text => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate,
-      maySend: pageSendCheck(ctx.engine, ctx.sourceId, { ...capturedPage(parsedPage), texts: [parsedPage.compiled_truth, text] }) }, ctx, abortSignal) });
+      maySend: pageSendCheck(ctx.engine, ctx.sourceId, { ...capturedPage(parsedPage), texts: [parsedPage.compiled_truth, text],
+        unchanged: live => isSegmentedPage(live) && live.knowledge_revision === revision }) }, ctx, abortSignal) });
   const sum = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
   const reduced = results.reduce<PipelineResult>((a, b) => ({
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,

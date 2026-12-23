@@ -9,6 +9,22 @@
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 
+/** The slugs a page at `slug` was renamed or merged to, also when another page has taken the slug since. */
+export async function renamedSlugs(engine: BrainEngine, sourceId: string, slug: string): Promise<string[]> {
+  const found = new Set<string>();
+  for (const [table, sql] of [
+    ['slug_aliases', 'SELECT canonical_slug AS slug FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2'],
+    ['slug_rename_history', 'SELECT new_slug AS slug FROM slug_rename_history WHERE source_id = $1 AND old_slug = $2'],
+  ] as const) {
+    try {
+      for (const row of await engine.executeRaw<{ slug: string }>(sql, [sourceId, slug])) found.add(row.slug);
+    } catch (error) {
+      if (!isMissingSchemaObject(error, 'table', table)) throw error;
+    }
+  }
+  return [...found];
+}
+
 /** Records `old -> new` in the rename history and the slug aliases, inside the caller's transaction (a savepoint per half). */
 export async function recordRenameAliasRows(
   tx: Pick<BrainEngine, 'transaction'>,

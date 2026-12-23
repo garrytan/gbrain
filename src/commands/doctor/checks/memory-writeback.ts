@@ -290,7 +290,7 @@ async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typ
   if (backlog.pastRetention === 0) return gone || null;
   const kept = backlog.held ? ` (${backlog.held} held by a refusal that retrying cannot change are kept until extracted)` : '';
   return `${backlog.pastRetention} of ${backlog.pending} captured session file(s) are older than the ${days}-day corpus retention and were never extracted `
-    + `(oldest ${oldestDays}d); they are deleted at ${purgeDays}d${kept}. Extract them now: gbrain sweep --once --budget-ms 600000`
+    + `(oldest ${oldestDays}d); they are deleted at ${purgeDays}d if facts were on for all of that time${kept}. Extract them now: gbrain sweep --once --budget-ms 600000`
     + (gone ? `. Separately, ${gone}` : '');
 }
 

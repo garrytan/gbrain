@@ -425,7 +425,7 @@ async function runOne(job: HarvestJob): Promise<{
         );
         return { outcome: 'ok', reason: 'dream_output' };
       }
-      const sendGate = (await import('../facts/exclusions.ts')).sessionGate(job.engine, full);
+      const sendGate = (await import('../facts/exclusions.ts')).sessionGate(job.engine, full, raw);
       const held = await sendGate.hold();
       if (held) return { outcome: 'degraded', reason: held };
 
@@ -601,11 +601,11 @@ async function runWritebackTurn(job: HarvestJob, full: string, ingestedPath: str
   }
   if (await writerRefused(job)) return { outcome: 'degraded', reason: 'writer_coordinator_required' };
 
-  const sendGate = (await import('../facts/exclusions.ts')).sessionGate(job.engine, full);
+  const raw = await readFile(full, 'utf-8');
+  const sendGate = (await import('../facts/exclusions.ts')).sessionGate(job.engine, full, raw);
   const held = await sendGate.hold();
   if (held) return { outcome: 'degraded', reason: held };
 
-  const raw = await readFile(full, 'utf-8');
   const { runFactsPipeline } = await import('../facts/backstop.ts');
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), job.timeoutMs ?? HARVEST_JOB_TIMEOUT_MS);

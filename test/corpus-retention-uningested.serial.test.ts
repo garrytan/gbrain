@@ -74,6 +74,31 @@ describe('E-N1: session-end GC keeps un-ingested corpus files up to 3x retention
   });
 });
 
+describe('#13603: with a brain set up, an unread session file is deleted only after facts were seen on for that long', () => {
+  test('it stays while no sweep has looked, while facts are off, and until the full time with facts on has passed', async () => {
+    mkdirSync(join(tmp, '.gbrain'), { recursive: true });
+    writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite' }) + '\n');
+    const extracted = aged('old-done.txt', 40, true);
+    const waiting = aged('ancient-waiting.txt', 95, false);
+    await sessionEnd();
+    expect([existsSync(extracted), existsSync(waiting)]).toEqual([false, true]);
+    const { noteFactsSwitch } = await import('../src/core/context/corpus-segments.ts');
+    const seenOn = (days: number) => { for (let d = days; d >= 0; d -= 2) noteFactsSwitch(corpus(), true, Date.now() - d * DAY); };
+    seenOn(60);
+    await sessionEnd();
+    expect(existsSync(waiting)).toBe(true);
+    rmSync(join(corpus(), 'sourced', 'facts-switch.json'));
+    seenOn(92);
+    noteFactsSwitch(corpus(), false);
+    await sessionEnd();
+    expect(existsSync(waiting)).toBe(true);
+    rmSync(join(corpus(), 'sourced', 'facts-switch.json'));
+    seenOn(92);
+    await sessionEnd();
+    expect(existsSync(waiting)).toBe(false);
+  });
+});
+
 describe('E-N1: doctor memory_writeback names the un-extracted backlog before it is deleted', () => {
   let engine: PGLiteEngine;
   beforeAll(async () => {

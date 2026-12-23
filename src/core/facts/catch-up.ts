@@ -65,7 +65,9 @@ export interface CatchUpReport {
 interface Picked { row: CatchUpRow; page: Page }
 type Lane = { pipeline: 'facts_backstop' | 'conversation_facts'; types: readonly string[] | null; takes: (page: Page) => boolean };
 
-const NOTES: Lane = { pipeline: 'facts_backstop', types: null, takes: page => isSegmentedPage(page) || isFactsBackstopEligible(page.slug, page).ok };
+const NOTES: Lane = { pipeline: 'facts_backstop', types: null, 
+  // A body stored in segments is never too short; the other rules still apply to it.
+  takes: page => isFactsBackstopEligible(page.slug, isSegmentedPage(page) ? { type: page.type, frontmatter: page.frontmatter ?? {}, compiled_truth: 'x'.repeat(1000) } : page).ok };
 const CONVERSATIONS: Lane = { pipeline: 'conversation_facts', types: CONVERSATION_PIPELINE_TYPES, takes: () => true };
 
 /** Up to `limit` pages of one lane that may be sent, with the excluded ones counted beside them. */
@@ -144,7 +146,7 @@ async function extractPage(engine: BrainEngine, sourceId: string, { row, page }:
 
 export async function runFactsCatchUp(engine: BrainEngine, opts: CatchUpOptions): Promise<CatchUpReport> {
   if (await guestSourceSkip(engine, 'facts_backstop', opts.sourceId)) throw opError('invalid_params', `${opts.sourceId} is a guest source; facts are never made from it.`, 'Pass another source with --source.');
-  if (opts.apply && opts.maxUsd === undefined) throw opError('invalid_params', 'A paid run needs a limit in dollars.', 'Add --max-usd <amount>; the preview shows the estimated cost.');
+  if (opts.apply && !(Number.isFinite(opts.maxUsd) && opts.maxUsd! > 0)) throw opError('invalid_params', 'A paid run needs a limit in dollars.', 'Add --max-usd <amount>; the preview shows the estimated cost.');
   if (opts.apply && !await isFactsExtractionEnabled(engine)) {
     throw opError('config_error', 'Fact extraction is switched off, so nothing was sent.', 'Switch it on first: gbrain config set facts.extraction_enabled true. New pages and saved sessions then give facts again, too.');
   }
