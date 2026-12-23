@@ -14,7 +14,8 @@ async function runCustodyCheck(ctx: DoctorContext): Promise<Check[]> {
   if (!forOwner(ctx)) return checks;
   const [{ custodyDirs, storeStatus }, { keptBundles }, { examineStore }, { isCustodyError }, { configuredDestination }] = await Promise.all([
     import('../../../core/custody/state.ts'), import('../../../core/custody/bundle.ts'), import('../../../core/custody/inspect.ts'), import('../../../core/custody/errors.ts'), import('../../../core/custody/places.ts')]);
-  const dirs = custodyDirs();
+  let dirs: ReturnType<typeof custodyDirs>;
+  try { dirs = custodyDirs(); } catch { return checks; } // silent-read-ok: with an unusable GBRAIN_HOME there is no store, and the connection check says what is wrong with it
   if (storeStatus(dirs) === 'absent' && keptBundles(dirs).length === 0) return checks;
   const docs = 'docs/guides/credential-custody.md';
   const fix = agentFix(['gbrain', 'custody', 'doctor', '--json'], 'Names each problem and one safe next step; it changes nothing.', 'custody', { docs });
