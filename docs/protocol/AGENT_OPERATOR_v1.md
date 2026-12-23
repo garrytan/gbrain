@@ -1094,8 +1094,7 @@ wait while workers run.
 
 When gbrain's automatic PGLite WAL repair fails, it records that next to the
 brain (`<brain>.repair-failed.json`, never inside the data directory) and from
-then on refuses to open that folder at all (a backup put in its place, or a new
-brain created there, is another folder and opens): every command exits 3 with the
+then on refuses to open the brain at all: every command exits 3 with the
 consent payload (`effects: ["destructive"]`, `fix` =
 `gbrain pglite-repair --yes --expect <plan_hash>`, preview
 `gbrain pglite-repair --dry-run --json`), so nothing keeps writing into a
