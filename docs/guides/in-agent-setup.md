@@ -323,6 +323,20 @@ cancels every unfinished background job in one transaction, preserving its
 previous status for inspection. Completed history remains. No worker, connector,
 sync, native routine, or paid operation starts.
 
+A restore leaves out archived settings that you should choose on this machine:
+commands, addresses, provider keys, approvals given in advance and instructions for
+agents. Settings that only limit something come back, and so does every tool your own
+policy tool map gates. It also leaves out `.git`
+entries, folders Git treats as a repository, `.env` files, `bunfig.toml`,
+`tsconfig.json` and `jsconfig.json`, because programs started in the folder take
+their settings from them. The output names each one, and the backup file still holds them. Set
+again what you want here, for example your own proxy address with
+`gbrain config set provider_base_urls.openai <address>`. Standing rules and the owner
+policy come back unapproved, so approve what you want again (`gbrain rules list` and
+`gbrain policy show` print them, `gbrain policy accept` approves the policy).
+The output also lists restored files that agents, editors and shells read, such as
+`CLAUDE.md`: look at them before you open the folder in an agent.
+
 Archive paths are portable forward-slash names; traversal, reserved Windows
 names and ambiguous case or normalization collisions are rejected. Recognized
 nested paths are rebased using the recorded platform's path rules. Unrecognized

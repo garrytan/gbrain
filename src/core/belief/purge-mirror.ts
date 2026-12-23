@@ -30,6 +30,7 @@ import { appendBeliefEvents, type BeliefEventDraft } from './append.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers } from './purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
+import { repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
 import { declareWriteSource, deletePurgedMirroredTimelineEntries, holdsPurge, listPurgeMirroredTimelineEntries, listSameStatements, listSameTakes, readLivePageStorage, readPageIdBySlug, readPageName, readTakenFactIds, readWithheldLeft,
   listPurgedBodies, listRecordedPurges, refreshPurgedTimelinePageSearchVectors, type SameStatement, type SameTake } from '../engine-sql/facts-purge.ts';
 import { readConfigWithPrefix } from '../engine-sql/config.ts';
@@ -123,6 +124,10 @@ export interface ReplayedPurgeSourceRebuild {
 }
 
 const PENDING_REPLAY_CONFIG_PREFIX = 'purge_replay.pending.';
+
+/** What the live purge does first: facts a redirect moved off this deleted page belong to the page they moved to. False when this backup cannot tell which those are. */
+const movedFactsKeptApart = async (tx: BrainEngine, page: { id: number; slug: string }): Promise<boolean> =>
+  page.slug.includes('/') || await repointLegacyPhantomDerivationInputs(tx, page.id, { ifPresent: true }) !== null;
 
 /** A purge a restore applied to this brain, or could not confirm, by its own request id: what a repeated replay reports again, and an id no other purge may use. */
 export const REPLAYED_KEY = 'purge_replay.applied.';
@@ -358,8 +363,9 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
       const { page } = await replayedPage(tx, intent, ledger);
       if (!page) continue;
       const read = await readPurgeClaims(tx, intent.source_id, page.slug, page.id);
-      const refInputs = walkable ? await readReferencedPageDerivationInputs(tx, intent.source_id, page.slug, page.id) : { inputs: [], truncated: false };
-      const derivedClaims = walkable
+      const known = walkable && await movedFactsKeptApart(tx, page);
+      const refInputs = known ? await readReferencedPageDerivationInputs(tx, intent.source_id, page.slug, page.id) : { inputs: [], truncated: false };
+      const derivedClaims = known
         ? (await readDerivedPurgeClaims(tx, intent.source_id, [
             { table: 'pages', id: page.id },
             ...refInputs.inputs,
@@ -525,11 +531,12 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       pageReplaySegmentClaims = await readSegmentClaims(tx, src, restored.slug, restored.id);
       const reasons = run.reasons && run.present.has('persistence_requests') ? await pageChangeReasons(tx, src, restored.slug, restored.id) : [];
       const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
-      const refInputs = run.present.has('derivation_inputs')
+      const known = run.present.has('derivation_inputs') && await movedFactsKeptApart(tx, restored);
+      const refInputs = known
         ? await readReferencedPageDerivationInputs(tx, src, restored.slug, restored.id)
-        : { inputs: [], truncated: false };
+        : { inputs: [], truncated: run.present.has('derivation_inputs') };
       inputsTruncated = refInputs.truncated;
-      inputs = [{ table: 'pages', id: restored.id }, ...refInputs.inputs];
+      inputs = known || !run.present.has('derivation_inputs') ? [{ table: 'pages', id: restored.id }, ...refInputs.inputs] : [];
       // #9469: the live purge's sweep and row removal, shared, so the replay leaves no more of the page than the purge did.
       removeRows = async () => {
         const swept = await sweepPurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, requestId: intent.request, factIds, takeIds, needles: pageReplayNeedles, reasons,
