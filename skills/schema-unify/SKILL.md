@@ -80,6 +80,18 @@ This invokes the `unify-types` handler in dry-run mode and prints:
 - How many concept-redirect pages would become alias rows
 - How many edge-shaped pages would convert to real links
 - The synthesized catch-all rules for unknown types
+- Under **Warnings**, each redirect or edge page that would be kept, and why.
+  Pages that not everyone may read are only counted there; the warning gives the
+  `gbrain list` command that shows them
+
+A redirect or edge page is deleted only after its alias or link has been stored
+and read back, in the page's own source. A page that can't be replaced (the
+page it points to doesn't exist in that source or is itself being replaced, or
+a saved link or another name still depends on the page, or its note can't be
+kept) stays as it is, isn't counted as converted and is named in the warnings; the
+full list is under `per_phase.page_to_link.kept` and
+`per_phase.page_to_alias.kept` in the job's result. Correct those pages and run
+the job again to convert them.
 
 Review the output. If the proposed changes look wrong, **don't** proceed — file an issue or write a custom pack with adjusted mapping_rules.
 
@@ -171,11 +183,14 @@ WHERE source_id = 'default' AND frontmatter->>'legacy_type' IS NOT NULL;
 
 On PGLite there is no SQL shell, so use the CLI surface instead: `frontmatter.legacy_type` persists per page, so individual retypes can be reverted through the normal `put_page`/CLI surface, and the soft-delete restore and pack-flip revert below work on every engine.
 
-Page-to-alias and page-to-link source pages soft-delete with 72h TTL. Restore within that window:
+Page-to-alias and page-to-link source pages soft-delete with 72h TTL. List them (they have a `deleted_at` date) and restore within that window:
 
 ```bash
-gbrain restore <slug>
+gbrain list --include-deleted --source-id __all__ --limit 100000 --json
+gbrain restore <slug> --source-id <source> --force
 ```
+
+`--force` is needed because the page's row still exists; without it (or `--expected-revision`) the restore is refused with `revision_required`.
 
 Revert the active pack flip:
 
@@ -206,8 +221,11 @@ Brain has many custom types not covered by gbrain-base-v2 mapping_rules?
     Review by inspecting frontmatter.legacy_type after the migration.
 
 Federated brain (multiple sources)?
-  → Add --params source_id to scope the migration per-source. Each
-    source can be migrated independently.
+  → Without a source the job migrates every source, each page within its
+    own. To migrate one source, name it in the params:
+    --params '{"target_pack":"gbrain-base-v2","source_id":"team","apply":true}'
+    A setting the job doesn't know, or a source that doesn't exist, stops
+    it before any change. The active pack is switched for the whole brain.
 
 Worried about a specific cluster's mapping?
   → Fork gbrain-base-v2 (`gbrain schema fork gbrain-base-v2 my-pack`),
@@ -228,30 +246,31 @@ Outputs:
 - Active pack flipped to `gbrain-base-v2` atomically at end of successful run.
 
 Side effects:
-- Source pages soft-deleted with 72h restore TTL (`gbrain restore <slug>`).
+- Converted source pages soft-deleted with 72h restore TTL (`gbrain restore <slug> --source-id <source> --force`).
 - One-time cache invalidation on KNOBS_HASH_VERSION bump (5→6); self-healing in `cache.ttl_seconds`.
 - Search/query `--type X` expands through the active pack's alias closure (back-compat).
 
 Failure modes:
 - Concurrent submission rejected by the `gbrain-unify` db-lock; second call exits gracefully.
 - Catch-all retype excludes `page_to_link` + `page_to_alias` source types (caught in E2E pre-merge).
-- Phase failures abort the run before `active_pack_flipped`; partial state restorable via op_checkpoint resume.
+- Phase failures abort the run before `active_pack_flipped`; what was converted until then stays converted, and running the job again does the rest.
 
 ## When it fails
 
 Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block or notice block. Specific to this skill:
 
 - A second unify submission is rejected because the `gbrain-unify` lock is held ("already in progress"): wait for the running job (`gbrain jobs get <id>`); do not resubmit.
-- A phase fails before `active_pack_flipped`: the pack did not change; resume from the checkpoint rather than restarting from scratch.
+- A phase fails before `active_pack_flipped`: the pack did not change; run the job again. It only looks at pages that still have an old type.
 - The run reports a cost line: retyping can call a model, so confirm the budget with the user before submitting on a large brain.
 
 ## Anti-Patterns
 
 DON'T:
+- Expect a page with `visibility: private`, `readable_by` or a folder rule to be converted. It stays and is named.
 - Submit `unify-types` via the remote MCP `submit_job` op. PROTECTED handlers require trusted local callers (`gbrain jobs submit` on the brain host); remote MCP rejection is the intentional trust boundary.
 - Edit `mapping_rules` in `gbrain-base-v2.yaml` to skip clusters you don't trust. Fork the pack instead (`gbrain schema fork`) so the source-of-truth migration stays consistent across brains.
 - Run `unify-types` from inside an autopilot tick. The check is `manual_only` — autopilot deliberately never auto-fires it because pack upgrades are one-time consenting taxonomy decisions.
-- Hard-delete soft-deleted source pages before the 72h restore window. Use `gbrain restore <slug>` first if rollback is needed.
+- Hard-delete soft-deleted source pages before the 72h restore window. Use `gbrain restore <slug> --source-id <source> --force` first if rollback is needed.
 - Assume `frontmatter.legacy_type` survives every roundtrip. The marker is canonical for the immediate post-migration window; downstream re-imports may overwrite it.
 
 ## Output Format
