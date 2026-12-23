@@ -7,6 +7,8 @@
  * garrytan/gstack (`lib/eval-frontier.json`), which is checked against the
  * providers every day. A new id also needs its recipe and price rows.
  *
+ * `anthropic/fable` is for small smoke tests only; no counted eval reads it.
+ *
  * A changed judge starts a new series: rerun the baseline with the new judge
  * before comparing scores.
  */

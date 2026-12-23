@@ -21,7 +21,7 @@ const SEATS = Object.keys(frontier.models) as FrontierSeat[];
 
 describe('eval frontier seats', () => {
   test('holds the seats evals read, with a check date', () => {
-    expect(SEATS.sort()).toEqual(['anthropic/haiku', 'anthropic/opus', 'anthropic/sonnet', 'google/frontier', 'google/judge', 'openai/frontier']);
+    expect([...SEATS].sort()).toEqual(['anthropic/fable', 'anthropic/haiku', 'anthropic/opus', 'anthropic/sonnet', 'google/frontier', 'google/judge', 'openai/frontier']);
     expect(frontier.checked).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
