@@ -130,17 +130,22 @@ interface RepairSidecar {
   /** The open episode's (first) backup dir — the pre-damage forensic state. */
   episodeBackupPath: string | null;
   attempts: Array<{ ts: number; outcome: 'repaired' | 'failed'; backupPath: string | null }>;
+  /** Read from beside the data dir: it may be about another folder that was at this path. Never stored. */
+  sibling?: true;
 }
 
 /**
- * Durable repair-failed marker: a sibling `<dataDir>.repair-failed.json`
- * (never inside the data dir). Written when automatic WAL repair failed (or a
- * recently failed attempt put it on cooldown); while it exists
- * `PGLiteEngine.connect()` refuses before the lock or PGLite touch the data
- * dir, so no command keeps writing pg_wal/pg_subtrans into a damaged brain.
+ * Durable repair-failed marker: `.repair-failed.json` inside the data dir.
+ * Written when automatic WAL repair failed (or a recently failed attempt put
+ * it on cooldown); while it exists `PGLiteEngine.connect()` refuses before the
+ * lock or PGLite touch the data dir, so no command keeps writing
+ * pg_wal/pg_subtrans into a damaged brain. It is in the folder so that it goes
+ * wherever the damaged brain goes (moved, copied, to another disk), and a
+ * backup or a new brain at the same path opens (#13387). Older versions wrote
+ * a sibling `<dataDir>.repair-failed.json`, still the place when the folder
+ * can't be written; that one refuses whatever folder is there.
  * Cleared only by a completed `gbrain pglite-repair` (consented) or
- * `gbrain reinit-pglite`. It names the folder the repair failed on, so a
- * backup put in its place or a new brain created there opens (#13387).
+ * `gbrain reinit-pglite`.
  */
 const REPAIR_FAILED_SUFFIX = '.repair-failed.json';
 
@@ -156,6 +161,7 @@ export interface RepairFailedMarker {
   detail?: string;
 }
 
+/** The marker beside the data dir (an older version's, or the folder was not writable). */
 export function repairFailedMarkerPath(dataDir: string): string {
   return `${resolve(dataDir)}${REPAIR_FAILED_SUFFIX}`;
 }
@@ -183,65 +189,58 @@ function resolveExistingRepairFailedMarkerPath(dataDir: string): string | null {
   return null;
 }
 
-interface FolderIdentity { ino: string; birth: string }
-
-/** Which folder is at `dataDir`: a rename, a reboot and a remount keep both numbers (a device number they can change, so it isn't used). */
-function folderIdentity(dataDir: string): FolderIdentity | null {
-  try {
-    const { ino, birthtimeNs } = statSync(dataDir, { bigint: true });
-    return { ino: String(ino), birth: String(birthtimeNs) };
-  } catch { return null; } // silent-read-ok: no folder there, or one that cannot be read, has no identity to compare
-}
-
-const isFolderIdentity = (value: unknown): value is FolderIdentity =>
-  ['ino', 'birth'].every(key => /^\d{1,30}$/.test(String((value as Record<string, unknown> | null | undefined)?.[key])));
-
-/**
- * The creation time decides, because a new folder often gets the deleted one's inode number. A filesystem that records
- * no creation time reports 0, and then the inode decides. Runtimes round the time differently, by less than 1 µs.
- */
-function sameFolder(a: FolderIdentity, b: FolderIdentity): boolean {
-  const [x, y] = [BigInt(a.birth), BigInt(b.birth)];
-  if (x === 0n || y === 0n) return a.ino === b.ino;
-  return (x > y ? x - y : y - x) <= 1_000n;
-}
-
-/**
- * The marker an open of `dataDir` refuses on. With no folder there nothing is damaged. A marker from an older version names
- * no folder and would then refuse the brain created next, so it is removed; one that names its folder stays for that folder.
- */
-export function repairFailedMarkerForOpen(dataDir: string): RepairFailedMarker | null {
-  if (existsSync(dataDir)) return readRepairFailedMarker(dataDir);
-  const path = resolveExistingRepairFailedMarkerPath(dataDir);
-  if (path && !isFolderIdentity(readMarkerFile(path)?.folder)) clearRepairFailedMarker(dataDir);
-  return null;
-}
-
-function readMarkerFile(path: string): Partial<RepairFailedMarker> & { folder?: unknown } | null {
-  try { return JSON.parse(readFileSync(path, 'utf-8')); } catch { return null; } // silent-read-ok: callers treat an unreadable marker as one that names no folder
-}
-
-/** The marker, or null when absent or about another folder. One that is unreadable or names no folder still counts (fail closed). */
+/** The marker, or null when absent. An unreadable marker still counts (fail closed). */
 export function readRepairFailedMarker(dataDir: string): RepairFailedMarker | null {
   const path = resolveExistingRepairFailedMarkerPath(dataDir);
   if (!path) return null;
-  const raw = readMarkerFile(path);
-  const current = folderIdentity(dataDir);
-  if (current && isFolderIdentity(raw?.folder) && !sameFolder(raw.folder, current)) return null;
-  return {
-    ts: typeof raw?.ts === 'number' ? raw.ts : 0,
-    repair: typeof raw?.repair === 'string' ? raw.repair : 'unknown',
-    ...(typeof raw?.backup_path === 'string' ? { backup_path: raw.backup_path } : {}),
-    ...(typeof raw?.detail === 'string' ? { detail: raw.detail } : {}),
-  };
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf-8')) as Partial<RepairFailedMarker>;
+    return {
+      ts: typeof raw.ts === 'number' ? raw.ts : 0,
+      repair: typeof raw.repair === 'string' ? raw.repair : 'unknown',
+      ...(typeof raw.backup_path === 'string' ? { backup_path: raw.backup_path } : {}),
+      ...(typeof raw.detail === 'string' ? { detail: raw.detail } : {}),
+    };
+  } catch {
+    return { ts: 0, repair: 'unknown' };
+  }
+}
+
+/**
+ * The marker an open of `dataDir` refuses on. A sibling marker is about a folder that was there: with no folder there, a new
+ * brain may be created. The marker is removed once this process holds the lock (`locked`) and the folder it created is still
+ * empty, so a damaged folder put back in the meantime is refused.
+ */
+export function repairFailedMarkerForOpen(dataDir: string, locked = false): RepairFailedMarker | null {
+  const marker = readRepairFailedMarker(dataDir);
+  if (!marker) return null;
+  const folder = resolve(dataDir);
+  if (!locked) return folderIsAbsent(folder) ? null : marker;
+  if (!readdirSync(folder).every(name => name === '.gbrain-lock')) return marker;
+  clearRepairFailedMarker(dataDir);
+  return null;
+}
+
+/** Nothing at all at `path`; a link whose disk is not connected is something. */
+function folderIsAbsent(path: string): boolean {
+  try { lstatSync(path); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; } // silent-read-ok: any other error keeps the refusal
 }
 
 export function writeRepairFailedMarker(dataDir: string, marker: RepairFailedMarker): void {
-  try {
-    const tmp = `${repairFailedMarkerPath(dataDir)}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify({ ...marker, folder: folderIdentity(dataDir) }), { mode: 0o644 });
-    renameSync(tmp, repairFailedMarkerPath(dataDir));
-  } catch { /* best-effort: the open still fails with the repair error */ }
+  writeRepairState(dataDir, REPAIR_FAILED_SUFFIX, marker);
+}
+
+/** Writes `<dataDir>/<suffix>`, or `<dataDir><suffix>` when the folder can't be written. Atomic: a torn write must not read as no state. False: neither. */
+function writeRepairState(dataDir: string, suffix: string, state: object): 'folder' | 'sibling' | false {
+  for (const [place, path] of [['folder', join(resolve(dataDir), suffix)], ['sibling', `${resolve(dataDir)}${suffix}`]] as const) {
+    try {
+      const tmp = `${path}.tmp-${process.pid}`;
+      writeFileSync(tmp, JSON.stringify(state), { mode: 0o644 });
+      renameSync(tmp, path);
+      return place;
+    } catch { /* best-effort: the next place, or the open still fails with the repair error */ }
+  }
+  return false;
 }
 
 /**
@@ -262,13 +261,14 @@ export function clearRepairFailedMarker(dataDir: string): void {
   }
 }
 
-function sidecarPath(dataDir: string): string {
-  return `${dataDir}${SIDECAR_SUFFIX}`;
-}
+/** The attempts file is in the data dir, so a brain never inherits the attempts of another one that was at its path (#13387). Older versions wrote it beside. */
+const sidecarPath = (dataDir: string): string => join(resolve(dataDir), SIDECAR_SUFFIX);
+const siblingSidecarPath = (dataDir: string): string => `${resolve(dataDir)}${SIDECAR_SUFFIX}`;
 
 export function readRepairSidecar(dataDir: string): RepairSidecar {
   try {
-    const raw = JSON.parse(readFileSync(sidecarPath(dataDir), 'utf-8')) as Partial<RepairSidecar>;
+    const own = existsSync(sidecarPath(dataDir));
+    const raw = JSON.parse(readFileSync(own ? sidecarPath(dataDir) : siblingSidecarPath(dataDir), 'utf-8')) as Partial<RepairSidecar>;
     return {
       episodeStartedAt: typeof raw.episodeStartedAt === 'number' ? raw.episodeStartedAt : null,
       episodeBackupPath: typeof raw.episodeBackupPath === 'string' ? raw.episodeBackupPath : null,
@@ -278,22 +278,36 @@ export function readRepairSidecar(dataDir: string): RepairSidecar {
               !!a && typeof a.ts === 'number' && (a.outcome === 'repaired' || a.outcome === 'failed'),
           )
         : [],
+      ...(own ? {} : { sibling: true }),
     };
   } catch {
     return { episodeStartedAt: null, episodeBackupPath: null, attempts: [] };
   }
 }
 
-function writeRepairSidecar(dataDir: string, sidecar: RepairSidecar): void {
+function writeRepairSidecar(dataDir: string, { sibling, ...sidecar }: RepairSidecar): void {
+  if (writeRepairState(dataDir, SIDECAR_SUFFIX, sidecar) !== 'folder' || !sibling) return;
+  try { rmSync(siblingSidecarPath(dataDir), { force: true }); } catch { /* best-effort: the folder's own file is read first */ }
+}
+
+/**
+ * The open episode's backup when a repair may reuse it instead of taking a new one: under 24 hours old (an older one may
+ * predate real data), and recorded in this folder. A sibling file may be about another folder that was at this path;
+ * reusing its backup would delete this folder's WAL without a copy.
+ */
+export function reusableEpisodeBackup(sidecar: RepairSidecar): string | undefined {
+  const age = sidecar.episodeStartedAt === null ? -1 : Date.now() - sidecar.episodeStartedAt;
+  return !sidecar.sibling && age >= 0 && age < 24 * 3600 * 1000 ? sidecar.episodeBackupPath ?? undefined : undefined;
+}
+
+/** Marks the backup of an unresolved repair, so that a repair of another folder at this path never prunes it. */
+const UNRESOLVED_BACKUP = '.unresolved';
+function setBackupUnresolved(dataDir: string, backupPath: string | null, unresolved: boolean): void {
+  if (!backupPath || !listRepairBackups(dataDir).includes(backupPath) || isSymlink(backupPath)) return;
   try {
-    // Atomic tmp+rename: a kill/power-loss mid-write must not truncate the
-    // sidecar to invalid JSON (readRepairSidecar would then silently reset the
-    // episode/cooldown state — codex review). rename is atomic; a torn tmp is
-    // discarded on the next write.
-    const tmp = `${sidecarPath(dataDir)}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(sidecar), { mode: 0o644 });
-    renameSync(tmp, sidecarPath(dataDir));
-  } catch { /* best-effort — a sidecar write failure must never block recovery */ }
+    if (unresolved) writeFileSync(join(backupPath, UNRESOLVED_BACKUP), '');
+    else rmSync(join(backupPath, UNRESOLVED_BACKUP), { force: true });
+  } catch { /* best-effort: the episode in the attempts file protects it too */ }
 }
 
 /**
@@ -319,6 +333,12 @@ export function recordRepairAttempt(
   opts?: { closeEpisode?: boolean },
 ): void {
   const sidecar = readRepairSidecar(dataDir);
+  if (sidecar.sibling) {
+    // Maybe another folder's episode: keep its backup, and don't make it this folder's.
+    setBackupUnresolved(dataDir, sidecar.episodeBackupPath, true);
+    sidecar.episodeStartedAt = null;
+    sidecar.episodeBackupPath = null;
+  }
   sidecar.attempts.push({ ts: Date.now(), outcome, backupPath });
   if (sidecar.attempts.length > MAX_SIDECAR_ATTEMPTS) {
     sidecar.attempts = sidecar.attempts.slice(-MAX_SIDECAR_ATTEMPTS);
@@ -332,9 +352,12 @@ export function recordRepairAttempt(
       backupPath !== sidecar.episodeBackupPath &&
       (!sidecar.episodeBackupPath || !existsSync(join(sidecar.episodeBackupPath, 'pg_wal')))
     ) {
+      setBackupUnresolved(dataDir, sidecar.episodeBackupPath, false);
       sidecar.episodeBackupPath = backupPath;
     }
+    setBackupUnresolved(dataDir, sidecar.episodeBackupPath, true);
   } else if (opts?.closeEpisode !== false) {
+    setBackupUnresolved(dataDir, sidecar.episodeBackupPath, false);
     sidecar.episodeStartedAt = null;
     sidecar.episodeBackupPath = null;
   }
@@ -354,9 +377,10 @@ export function recordRepairAttempt(
  */
 export function closeRepairEpisodeIfOpen(dataDir: string): void {
   try {
-    if (!existsSync(sidecarPath(dataDir))) return;
+    if (!existsSync(sidecarPath(dataDir)) && !existsSync(siblingSidecarPath(dataDir))) return;
     const sidecar = readRepairSidecar(dataDir);
     if (sidecar.episodeStartedAt === null) return;
+    setBackupUnresolved(dataDir, sidecar.episodeBackupPath, sidecar.sibling === true);
     sidecar.episodeStartedAt = null;
     sidecar.episodeBackupPath = null;
     writeRepairSidecar(dataDir, sidecar);
@@ -436,7 +460,7 @@ export function pruneRepairBackups(dataDir: string): void {
   const keep = new Set(backups.slice(0, KEEP_EPISODES));
   if (sidecar.episodeBackupPath) keep.add(sidecar.episodeBackupPath);
   for (const dir of backups) {
-    if (!keep.has(dir)) {
+    if (!keep.has(dir) && !existsSync(join(dir, UNRESOLVED_BACKUP))) {
       try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
     }
   }
@@ -832,16 +856,10 @@ export async function attemptWalRepairAndRetry<T>(
     } catch { /* EPIPE under a closed-pipe daemon parent must not read as surgery failure */ }
 
     const sidecar = readRepairSidecar(dataDir);
-    // Stale-episode bound (red-team): an episode left open for a long time
-    // means the pinned backup may predate real data — take a fresh backup.
-    const episodeFresh =
-      sidecar.episodeStartedAt !== null &&
-      Date.now() - sidecar.episodeStartedAt >= 0 &&
-      Date.now() - sidecar.episodeStartedAt < 24 * 3600 * 1000;
     let receipt: WalRepairReceipt;
     try {
       receipt = await repairPgliteWal(dataDir, {
-        reuseBackupPath: episodeFresh ? sidecar.episodeBackupPath ?? undefined : undefined,
+        reuseBackupPath: reusableEpisodeBackup(sidecar),
       });
     } catch (err) {
       if (err instanceof WalRepairError) {
@@ -859,7 +877,7 @@ export async function attemptWalRepairAndRetry<T>(
       }
       // Pre-backup refusal (validation) — the dir was never touched, so there
       // is nothing to restore and `restored: true` reads as "dir intact".
-      recordRepairAttempt(dataDir, 'failed', sidecar.episodeBackupPath);
+      recordRepairAttempt(dataDir, 'failed', reusableEpisodeBackup(sidecar) ?? null);
       return {
         status: 'failed',
         receipt: null,

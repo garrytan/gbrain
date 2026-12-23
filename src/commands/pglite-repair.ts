@@ -35,6 +35,7 @@ import {
   listRepairBackups,
   readRepairSidecar,
   recordRepairAttempt,
+  reusableEpisodeBackup,
   repairPgliteWal,
   validateWalRepairTarget,
   WalRepairError,
@@ -322,16 +323,10 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
 
     process.stderr.write(`Repairing WAL of ${dataDir} in place…\n`);
     const sidecar = readRepairSidecar(dataDir);
-    // F4: only reuse a FRESH (<24h) episode backup — a stale pin may predate
-    // real data (same bound as the auto seam's episodeFresh).
-    const episodeFresh =
-      sidecar.episodeStartedAt !== null &&
-      Date.now() - sidecar.episodeStartedAt >= 0 &&
-      Date.now() - sidecar.episodeStartedAt < 24 * 3600 * 1000;
     let receipt;
     try {
       receipt = await repairPgliteWal(dataDir, {
-        reuseBackupPath: episodeFresh ? sidecar.episodeBackupPath ?? undefined : undefined,
+        reuseBackupPath: reusableEpisodeBackup(sidecar),
       });
     } catch (err) {
       if (err instanceof WalRepairError) {
@@ -347,7 +342,7 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
         );
         return 1;
       }
-      recordRepairAttempt(dataDir, 'failed', sidecar.episodeBackupPath);
+      recordRepairAttempt(dataDir, 'failed', reusableEpisodeBackup(sidecar) ?? null);
       emitError(opts.jsonOutput, 'repair_failed', String((err as Error)?.message ?? err));
       return 1;
     }
