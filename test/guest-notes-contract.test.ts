@@ -109,6 +109,7 @@ const CLASSIFIED: Record<string, Args | { skip: string }> = {
   extraction_pending: {},
   unread_conversations: {},
   recall: { query: SENTINEL, source_ids: [SRC, PLAIN] },
+  remember: skip('refused on a guest source; elsewhere its reply names saved facts (similar_facts), and guest pages make no facts'),
   context_pack: { entities: [GUEST] },
   delta: { since: '2026-01-01' },
   memory_recall: { query: SENTINEL },
