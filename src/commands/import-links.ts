@@ -26,7 +26,7 @@ export interface ImportLinkExtractionSummary {
  * same deterministic DB extractors as `sync` / `extract --stale` (zero LLM keys).
  * Imported slugs always run first; any remaining stale backlog (such as earlier
  * `wanted_links` origins unblocked by this import) drains within the same cap. A run that
- * imported nothing drains the backlog alone, when it met unchanged pages and one is stale.
+ * imported nothing starts only when one of the unchanged pages it met is stale.
  */
 export async function extractImportLinks(
   engine: BrainEngine,
@@ -34,8 +34,8 @@ export async function extractImportLinks(
     sourceId: string;
     managed: boolean;
     importedSlugs: readonly string[];
-    /** The run met unchanged pages: a run cut off after saving them may have left their links out. */
-    unchanged?: boolean;
+    /** The unchanged pages the run met: one cut off after saving them may have left their links out. */
+    unchangedSlugs?: readonly string[];
     noExtract?: boolean;
     company?: boolean;
     signal?: AbortSignal;
@@ -43,9 +43,9 @@ export async function extractImportLinks(
     maxPages?: number;
   },
 ): Promise<ImportLinkExtractionSummary | null> {
-  if (opts.noExtract || opts.company || (opts.importedSlugs.length === 0 && !opts.unchanged) || lacksRawSql(engine)) return null;
+  if (opts.noExtract || opts.company || (opts.importedSlugs.length === 0 && !opts.unchangedSlugs?.length) || lacksRawSql(engine)) return null;
   if (opts.signal?.aborted || requestSignal()?.aborted) return null;
-  if (opts.importedSlugs.length === 0 && await engine.countStalePagesForExtraction({ sourceId: opts.sourceId }) === 0) return null;
+  if (opts.importedSlugs.length === 0 && await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, slugs: opts.unchangedSlugs }) === 0) return null;
   const slugs = opts.importedSlugs.length ? { slugs: opts.importedSlugs } : {};
   const timeBudgetMs = opts.timeBudgetMs ?? IMPORT_LINKS_BUDGET_MS;
   const maxPages = opts.maxPages ?? Math.max(IMPORT_LINKS_MAX_PAGES, opts.importedSlugs.length);

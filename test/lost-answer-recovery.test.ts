@@ -746,6 +746,21 @@ describe('import of a file with paid output', () => {
   afterAll(() => engine.disconnect());
   beforeEach(() => resetPgliteState(engine));
 
+  test('a run over unchanged pages writes nothing when their links are built, also when another page has none yet', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-unchanged-import-'));
+    try {
+      writeFileSync(join(dir, 'a.md'), '---\ntype: note\ntitle: A\n---\n\nSee [[b]].\n');
+      writeFileSync(join(dir, 'b.md'), '---\ntype: note\ntitle: B\n---\n\nPlain.\n');
+      expect(await runImport(engine, [dir, '--no-embed'], { sourceId: 'default' })).toMatchObject({ imported: 2 });
+      await engine.putPage('extracts/receipt', { type: 'note', title: 'Receipt', compiled_truth: 'See [[b]].' }, { sourceId: 'default' });
+      expect(await engine.countStalePagesForExtraction({ sourceId: 'default' })).toBe(1);
+      const writes = async () => (await engine.executeRaw<{ value: string }>('SELECT last_value::text AS value FROM page_generation_clock_seq'))[0]!.value;
+      const before = await writes();
+      expect(await runImport(engine, [dir, '--no-embed'], { sourceId: 'default' })).toMatchObject({ imported: 0, skipped: 2 });
+      expect(await writes()).toBe(before);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 60_000);
+
   test('a lost save is repeated with the embeddings already paid for, before the commit and around it, also inside an import job', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-lost-import-'));
     try {

@@ -703,7 +703,7 @@ export async function runImport(
   let recoveredFrontmatter = 0;
   const resealed = { pages: 0, pendingChunks: 0, pendingChars: 0 };
   const importedSlugs: string[] = [];
-  let unchangedPages = 0;
+  const unchangedSlugs: string[] = [];
   const throughLostConnection = lostConnectionImport();
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
@@ -807,7 +807,7 @@ export async function runImport(
         } else {
           // 'unchanged' or no-error skip: content_hash matched a prior
           // successful import, so this file IS done for checkpoint purposes.
-          unchangedPages++;
+          if (result.slug) unchangedSlugs.push(result.slug);
           completed.add(relativePath);
           succeededPaths.push(importRelPath); // #3839
         }
@@ -1202,7 +1202,7 @@ export async function runImport(
     }
   }
 
-  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, unchanged: unchangedPages > 0, noExtract: opts.noExtract, company: Boolean(company), signal });
+  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, unchangedSlugs, noExtract: opts.noExtract, company: Boolean(company), signal });
   throwIfInterrupted();
   // Only a fully completed run removes resume state, including async metadata.
   if (errors === 0 && !company) clearCheckpoint(checkpointPath);
