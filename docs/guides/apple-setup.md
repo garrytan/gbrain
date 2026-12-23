@@ -142,7 +142,7 @@ gbrain imessage-attachment text --thread <thread id> --message <message id> --at
   --helper-host <the Mac's Tailscale address> --helper-port <the helper's port>
 ```
 
-Add `--proxy socks5h://127.0.0.1:1055` (your proxy's address) if that machine reaches Tailscale through a proxy. `--message` takes a message's `id` (its GUID), never a row number. To stop it, run `gbrain-apple-helper attachments-setup --off --token server` at the Mac.
+Add `--proxy socks5h://127.0.0.1:1055` (your proxy's address) if that machine reaches Tailscale through a proxy. `--message` takes a message's `id` (its GUID), never a row number. A thin client, whose brain is on another server, refuses the command. To stop it, run `gbrain-apple-helper attachments-setup --off --token server` at the Mac.
 
 ### What the answer means
 

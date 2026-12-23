@@ -215,8 +215,11 @@ answer="$(far "$named" "$server" +15550100 GUID-2 ATT-4)"
 printf %s "$answer" | field text | grep -qF 'Heron itinerary page 7 line 12' || { printf '%s\n' "$answer"; die "seven pages from another machine"; }
 refused "another machine, through the wrong message" attachment_not_found "$(far "$named" "$server" +15550100 GUID-2 ATT-1)"
 refused "a machine that may only send" apple_attachments_off "$(far "$listed" "$server" +15550100 GUID-1 ATT-1)"
+turned_away() { grep -c 'route=- status=403' "$log" || true; }
+before_stranger="$(turned_away)"
 answer="$(far "$stranger" "$server" +15550100 GUID-1 ATT-1)"
 ! printf %s "$answer" | grep -q Zebra && [ "$(printf %s "$answer" | field status)" != ok ] || die "a stranger got in"
+[ "$(turned_away)" -gt "$before_stranger" ] || die "the stranger never reached the helper, so this proved nothing"
 refused "another machine with the Mac's own token" apple_attachments_off "$(far "$named" "$reader" +15550100 GUID-1 ATT-1)"
 refused "the other machine's token on the Mac" apple_helper_unauthorized "$(GBRAIN_CONNECTOR_IMESSAGE_TOKEN="$server" attachment +15550100 GUID-1 ATT-1)"
 [ "$(curl -sS -m 20 -H "Authorization: Bearer $server" "http://127.0.0.1:$port/v1/imessage/threads" | field code)" = unauthorized ] || die "the other machine's token reads messages on the Mac"
@@ -254,6 +257,13 @@ bash "$repo/apple/helper/scripts/install.sh" >"$work/install.log" 2>&1 || { cat 
 restart_door
 expect_text GUID-1 ATT-1 'Zebra Harbor 4471'
 far_text "after going back and forward"
+"$helper" token add --name server --verifier "$(printf %s "$other$server" | shasum -a 256 | cut -d' ' -f1)" >"$work/replaced"
+grep -qF -- '--token server --from 100.64.0.10' "$work/replaced" || { cat "$work/replaced"; die "replacing the token doesn't say how to allow it again"; }
+refused "another machine, after its token was replaced" apple_helper_unauthorized "$(far "$named" "$server" +15550100 GUID-1 ATT-1)"
+"$helper" token add --name server --verifier "$(printf %s "$server" | shasum -a 256 | cut -d' ' -f1)"
+refused "another machine, before its token is named again" apple_attachments_off "$(far "$named" "$server" +15550100 GUID-1 ATT-1)"
+"$helper" attachments-setup --token server --from 100.64.0.10
+far_text "after it was named again"
 "$helper" attachments-setup --off --token server
 refused "another machine, after it was turned off" apple_attachments_off "$(far "$named" "$server" +15550100 GUID-1 ATT-1)"
 [ "$(curl -sS -m 20 -H "Authorization: Bearer $server" "http://127.0.0.1:$port/v1/imessage/threads" | field code)" = insufficient_scope ] || die "turning it off let the token read messages"

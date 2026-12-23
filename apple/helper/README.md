@@ -56,7 +56,7 @@ Any program already running as you can read the signing keychain's password, or 
 | `POST /v1/admin/contacts` | none; this Mac only | the `contacts-setup` command uses it to ask macOS for Contacts access |
 | `POST /v1/contacts/batch` | an owner key (`GBrain-Sign`) for any change, or a `write:contacts:enrich` token for additive ones | up to 200 changes to contacts; loopback and tailnet listeners, see [Changing contacts](#changing-contacts) |
 | `POST /v1/admin/contacts-write` | none; this Mac only | the `contacts-restore` command uses it |
-| `GET /v1/imessage/attachments` | `read:imessage`, and a token named by `attachments-setup` | one message's attachment ids, types and sizes; this Mac, and [one other machine](#from-one-other-machine) if you name it, see [Attachments](#attachments) |
+| `GET /v1/imessage/attachments` | `read:imessage` and a token named by `attachments-setup`; from another machine, the one token named for it | one message's attachment ids, types and sizes; this Mac, and [one other machine](#from-one-other-machine) if you name it, see [Attachments](#attachments) |
 | `GET /v1/imessage/attachment-text` | the same | the text of one image or PDF, page by page; the same machines |
 
 Without a cursor a thread page holds the newest messages, oldest first. With `since_rowid` it holds the messages after that row, in row order; `meta.next_since_rowid` is the cursor for the next page.

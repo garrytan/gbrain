@@ -492,6 +492,20 @@ let group = "chat900001"
         }
     }
 
+    @Test func theOtherMachinesTokenReadsAndChangesNoContacts() {
+        let contacts = ContactsHarness(), changes = WriteHarness()
+        contacts.store.records = [person("id-a", "alice")]
+        let grant = TokenGrant(name: "server", verifier: Token.verifier(fromHex: Token.hexDigest(attachmentToken))!, scopes: [AttachmentReader.scope], onlyFrom: tailnetPeer)
+        let settings = RouterSettings(listener: .tailnet(allowed: [tailnetPeer]), liveGrants: { [grant] }, liveEnabled: { ["contacts", "imessage"] },
+                                      sources: [contacts.source], version: "test", writer: changes.writer)
+        let door = Router(settings: settings, localAddresses: { [macTailnet] }), named = "Bearer \(attachmentToken)"
+        #expect(code(send(door, request(ContactsSource.route, auth: named), peer: tailnetPeer)) == "insufficient_scope")
+        let body = changes.body("batch-far-1", by: "enrich", changes: [["key": "key-far-01", "op": "fill", "id": "a", "field": "organization", "value": "x"]])
+        let write = door.handle(HTTPRequest(method: "POST", path: ContactsWriter.route, query: [:], headers: ["authorization": named, "host": tailnetHost], body: body),
+                                peer: tailnetPeer, port: 8792, requestId: "r")
+        #expect(code(write) == "insufficient_scope")
+    }
+
     @Test func aReadFromAnotherMachineReturnsNothingOnceItIsTurnedOff() {
         let fixture = Fixture.withAttachments()
         fixture.attach(1, to: 1, path: fixture.file("image.png", png(["Too Late"])))

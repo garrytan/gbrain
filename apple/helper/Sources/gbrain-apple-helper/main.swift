@@ -112,10 +112,15 @@ case "token":
     switch arguments.dropFirst().first {
     case "add":
         guard let verifier = value("--verifier") else { fail("token add needs --verifier <sha256 of the token>", code: 64) }
+        let machine = config.attachments?.remote.flatMap { $0.token == tokenName ? $0.address : nil }
         let lostAttachments = config.replaceToken(TokenEntry(name: tokenName, verifier: verifier.lowercased(), scopes: values("--scope")))
         save(config)
         print("token \(tokenName) saved")
-        if lostAttachments { print("This is a different token, so attachment reading is off for it. To allow it: \(name) attachments-setup --token \(tokenName)") }
+        if lostAttachments, let machine {
+            print("\(machine) can't read attachments with it any more. To allow that again, save the token without a --scope, then run: \(name) attachments-setup --token \(tokenName) --from \(machine)")
+        } else if lostAttachments {
+            print("This is a different token, so attachment reading is off for it. To allow it: \(name) attachments-setup --token \(tokenName)")
+        }
     case "remove":
         guard config.tokens.contains(where: { $0.name == tokenName }) else { fail("no token named \(tokenName)", code: 1) }
         config.tokens.removeAll { $0.name == tokenName }
@@ -161,10 +166,10 @@ case "attachments-setup":
     if let machine {
         print("\(machine) can now read the text of an attachment it asks for by id, with the token \(tokenName), from the next request on. The token works only from there and reads nothing else: no messages and no contacts. Nothing is imported.")
         if turnedOn { print("The iMessage source was off and is on now. No token on this Mac can read messages.") }
-        print("To stop: \(name) attachments-setup --off")
+        print("To stop: \(name) attachments-setup --off --token \(tokenName)")
         exit(0)
     }
-    print("The token \(tokenName) can now read the text of an attachment it asks for by id, from the next request on. Nothing is imported. It needs only the Full Disk Access \(HelperIdentity.appName) already uses. To stop: \(name) attachments-setup --off")
+    print("The token \(tokenName) can now read the text of an attachment it asks for by id, from the next request on. Nothing is imported. It needs only the Full Disk Access \(HelperIdentity.appName) already uses. To stop: \(name) attachments-setup --off --token \(tokenName)")
 
 case "extract-worker":
     exit(Worker.main(arguments: Array(arguments.dropFirst()), executable: programPath))
