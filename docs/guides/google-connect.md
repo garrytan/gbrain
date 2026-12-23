@@ -505,7 +505,7 @@ calendar pages."*
   recall` and every paid step, and only you can read it: `include_deleted`
   shows it to no one else.
   - While mail of the thread is still in Gmail, the page and what you added to
-    it (facts, tags, dated entries, takes, links) are kept until the thread
+    it (facts, tags, dated entries, takes, links, files) are kept until the thread
     gets a page again, and then come back at the same address.
   - When the whole thread left Gmail and you had added something to the page, it
     stays hidden and stored, the text of the email included, until you erase it:

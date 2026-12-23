@@ -1778,6 +1778,16 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(await engine.executeRaw('SELECT fact FROM facts WHERE id=$1', [fact!.id])).toEqual([{ fact: 'Fern Example plants foxgloves by the wall' }]);
   }), 120_000);
 
+  for (const bound of ['by its page', 'by its address']) for (const kind of ['mail', 'event'] as const) test(`a file someone attached to a page (${kind}, recorded ${bound}) keeps the page`, () => each(mode, async (engine) => {
+    const box = kind === 'mail' ? await mailbox(engine, mode, [m1({ to: OWNER }), PEER]) : await directory(engine, 'event');
+    if ('item' in box) await box.sync([box.item('one')]); else await box.sync();
+    const { slug } = await box.only();
+    const { page } = (await engine.readPageSnapshot(slug, { sourceId: box.id }))!;
+    await engine.upsertFile({ source_id: box.id, page_slug: slug, page_id: bound === 'by its page' ? page.id : null, filename: 'plan.pdf', storage_path: `${box.id}/plan.pdf`, content_hash: 'synthetic' });
+    expect(await outcome(engine, box, 'item' in box ? await box.sync([box.gone('one')]) : await box.sync([PEER], true))).toEqual(KEPT);
+    expect(await engine.executeRaw('SELECT page_slug, storage_path FROM files WHERE source_id=$1', [box.id])).toEqual([{ page_slug: slug, storage_path: `${box.id}/plan.pdf` }]);
+  }), 120_000);
+
   const ON_EVENT: Record<string, ((box: Awaited<ReturnType<typeof directory>>, engine: BrainEngine, slug: string, event: string) => Promise<unknown>) | null> = {
     'does not keep its page': null,
     'does not hide what a person added': (box, engine, slug) => direct(engine, () => engine.addTimelineEntry(slug, { date: '2026-05-01', source: 'user said', summary: 'Planted the beds' }, { sourceId: box.id })),

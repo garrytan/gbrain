@@ -66,7 +66,7 @@ const EXTRACTED_SQL = `(starts_with(f.source, '${CONVERSATION_FACTS_SOURCE_PREFI
 const NIGHTLY_ENTRY_SQL = `EXISTS (SELECT 1 FROM pages ev JOIN chronicle_page_state c ON ev.content_hash = ANY(c.event_hashes) WHERE ev.id = te.event_page_id AND c.source_id = p.source_id AND c.page_id = p.id)`;
 
 /**
- * SQL: the page `p` holds something its connector does not write: a fact, a take, a dated entry, a tag or a link, or text another writer saved, carried by a later render or not.
+ * SQL: the page `p` holds something its connector does not write: a fact, a take, a dated entry, a tag, a link or an attached file, or text another writer saved, carried by a later render or not.
  * What gbrain made from the page itself does not count while nobody touched it: the entry of an ended event, and what extract-conversation-facts wrote.
  */
 const ADDED_SQL = `((p.content_author IS DISTINCT FROM 'connector:google' AND NOT ${untouchedRenderSql('p')})
@@ -75,7 +75,8 @@ const ADDED_SQL = `((p.content_author IS DISTINCT FROM 'connector:google' AND NO
   OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND NOT ${EXTRACTED_SQL})
   OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id) OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id AND NOT ${NIGHTLY_ENTRY_SQL})
   OR EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id AND t.tag_source IS DISTINCT FROM 'frontmatter')
-  OR EXISTS (SELECT 1 FROM links l WHERE p.id IN (l.from_page_id, l.to_page_id) AND l.link_source = 'manual'))`;
+  OR EXISTS (SELECT 1 FROM links l WHERE p.id IN (l.from_page_id, l.to_page_id) AND l.link_source = 'manual')
+  OR EXISTS (SELECT 1 FROM files fl WHERE fl.page_id = p.id) OR EXISTS (SELECT 1 FROM files fl WHERE fl.page_id IS NULL AND fl.page_slug = p.slug AND COALESCE(fl.source_id, p.source_id) = p.source_id))`;
 
 /** SQL: how the record of the hidden page `p` says that its item is gone upstream: `gone_at` keeps a page that holds something a person added until the owner purges it, `removed_at` lets the purge have it. */
 // A contact has `removed_at` either way: its address is a name, and the next contact of that name could take a kept page over (#13087).
@@ -195,7 +196,7 @@ export interface ThreadPage {
   frontmatter: unknown;
   /** `hidden`: soft-deleted by a sync. `deleted`: any other soft delete. */
   state: 'live' | 'hidden' | 'deleted';
-  /** Holds something the mail does not: a fact, a take, a dated entry, a tag or a link, or text another writer saved. */
+  /** Holds something the mail does not: a fact, a take, a dated entry, a tag, a link or an attached file, or text another writer saved. */
   added: boolean;
   /** The access rules that cover it (a folder prefix or this one page). */
   rules: string[];
