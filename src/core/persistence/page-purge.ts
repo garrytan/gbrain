@@ -33,6 +33,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -204,6 +205,12 @@ export interface PreparedPagePurge {
   scrubbedDerived?: DerivedPageScrubResult;
   /** #12022: true when derived claims exceeded DERIVED_PURGE_NEEDLE_CAP during preparation. */
   derivedNeedlesTruncated?: boolean;
+  /** #13108: estimated serialized byte footprint of deleted_targets for receipt-budget validation. */
+  deletedTargetsBytes?: number;
+  /** #13108: live same-source derived pages hidden by this purge, sorted by slug. */
+  hiddenDerivedPages: Array<{ id: number; slug: string; sourcePath?: string | null; writeTarget?: Awaited<ReturnType<typeof import('../write-through.ts').resolvePageWriteTarget>> }>;
+  /** #13108: derived page ids actually hidden during purgePageInTransaction, consumed by unmanaged afterCommit. */
+  committedHiddenDerivedIds?: Set<number>;
 }
 
 /**
@@ -268,9 +275,26 @@ export async function preparePagePurge(engine: BrainEngine, row: WriteRequest, s
     }
   }
   crossDerivedKeys.sort((a, b) => a.sourceId.localeCompare(b.sourceId) || a.slug.localeCompare(b.slug));
+  const derivedPageIds = [...new Set(derivedWalk.rows.filter(r => r.table === 'pages' && /^\d+$/.test(r.id)).map(r => Number(r.id)))];
+  const rawHidden = derivedPageIds.length
+    ? (await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null }>(
+        'SELECT id, slug, source_path FROM pages WHERE source_id=$1 AND id=ANY($2::int[]) AND deleted_at IS NULL AND slug<>$3 ORDER BY slug',
+        [row.source_id, derivedPageIds, snapshot.page.slug],
+      )).map(r => ({ id: Number(r.id), slug: r.slug, sourcePath: r.source_path }))
+    : [];
+  const hiddenDerivedPages: PreparedPagePurge['hiddenDerivedPages'] = [];
+  if (rawHidden.length && !row.worktree_id && !row.authority.databaseOnlyReason) {
+    const { resolvePageWriteTarget } = await import('../write-through.ts');
+    for (const h of rawHidden) {
+      const writeTarget = h.sourcePath ? await resolvePageWriteTarget(engine, h.slug, row.source_id) : undefined;
+      hiddenDerivedPages.push({ ...h, ...(writeTarget ? { writeTarget } : {}) });
+    }
+  } else {
+    hiddenDerivedPages.push(...rawHidden);
+  }
   const linked = ledger ? await linkStreamSlugs(engine, row.source_id, snapshot.page.id) : [];
-  const derivedSlugs = [...new Set([...derived, ...linked])].filter(s => s !== snapshot.page.slug).sort();
-  return { needles, sweep, slugIndex: slugIndex?.state ?? 'missing', retention, derivedSlugs, ...(crossDerivedKeys.length ? { crossDerivedKeys } : {}), ...(derivedClaims.truncated ? { derivedNeedlesTruncated: true } : {}) };
+  const derivedSlugs = [...new Set([...derived, ...hiddenDerivedPages.map(d => d.slug), ...linked])].filter(s => s !== snapshot.page.slug).sort();
+  return { needles, sweep, slugIndex: slugIndex?.state ?? 'missing', retention, derivedSlugs, hiddenDerivedPages, ...(crossDerivedKeys.length ? { crossDerivedKeys } : {}), ...(derivedClaims.truncated ? { derivedNeedlesTruncated: true } : {}) };
 }
 
 /** The in-transaction journal lookups a statement timeout ends as `purge_lookup_timeout` (also the purge's fault-point seams). */
@@ -577,6 +601,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const walk = derivedFrom.truncated || heldTargets.length < targets.length ? 'truncated' as const : 'complete' as const;
   if (!retention) noteBelief({ kind: 'purged', table: 'pages', ids: [page.id], request: row.id, ...(walk === 'truncated' ? { derivedWalk: walk } : {}) });
   const derived = await hideDerivedRows(tx, derivedRows, { sourceId, requestId: row.id, reason: 'page purge' });
+  prepared.committedHiddenDerivedIds = new Set(derivedRows.filter(r => r.table === 'pages' && /^\d+$/.test(r.id)).map(r => Number(r.id)));
   const derivedScrub = await lookup('ledger_redaction', () => scrubDerivedPageFacts(tx, {
     sourceId,
     excludeSlugs: new Set([slug]),
@@ -671,8 +696,8 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       derived: { ...derived, truncated: derivedFrom.truncated },
       blobs } };
   // Validate target count and terminal_reservation BEFORE writing the out-of-transaction purge mirror intent.
-  if (derivedScrub.rewrittenPages.length) {
-    assertDerivedPurgeEffectsFit(row, derivedScrub.rewrittenPages, retention, derivedScrub.strippedRows, outcome);
+  if (derivedScrub.rewrittenPages.length || (prepared.deletedTargetsBytes ?? 0) > 0) {
+    assertDerivedPurgeEffectsFit(row, derivedScrub.rewrittenPages, retention, derivedScrub.strippedRows, outcome, prepared.deletedTargetsBytes ?? 0);
   }
   if (!retention) {
     const mirrorFactSeen = new Set(mirrorFacts.map(f => `${f.visibility}\u0000${f.subject}\u0000${f.fact_hash}`));
@@ -838,13 +863,16 @@ export async function deletePageWithSegments(tx: BrainEngine, sourceId: string, 
 /** #12022: hooks merged into `prepareDeletePageMutation` so derived entity pages B get effects, page locks, and post-commit projection rebuilds. */
 export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, preparedPurge: PreparedPagePurge | null | undefined) {
   if (!preparedPurge) return {};
+  let purgeHeld = false;
   return {
     ...(preparedPurge.derivedSlugs.length && row.worktree_id ? {
       validate: (tx: BrainEngine) => assertDerivedPurgeGitConsumers(tx, row.worktree_id),
     } : {}),
     ...(preparedPurge.derivedSlugs.length ? {
-      afterEffects: (tx: BrainEngine) =>
-        queueDerivedPurgeEffects(tx, row, preparedPurge.scrubbedDerived?.rewrittenPages ?? [], preparedPurge.retention, preparedPurge.scrubbedDerived?.strippedRows),
+      afterEffects: (tx: BrainEngine, outcome: Record<string, unknown>) => {
+        if (outcome.purge_held) { purgeHeld = true; return Promise.resolve(); }
+        return queueDerivedPurgeEffects(tx, row, preparedPurge.scrubbedDerived?.rewrittenPages ?? [], preparedPurge.retention, preparedPurge.scrubbedDerived?.strippedRows);
+      },
     } : {}),
     ...(!preparedPurge.retention || preparedPurge.derivedSlugs.length > 0 ? {
       afterCommit: async () => {
@@ -852,20 +880,69 @@ export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, pre
           appendPurgeCommitted(row.id);
           if (preparedPurge.crossDerivedKeys?.length) await markBeliefCommits(engine, [row.id]).catch(() => undefined);
         }
+        if (purgeHeld) return;
         if (preparedPurge.scrubbedDerived?.hasDerivationSweep) {
           await continueDerivationPurges(engine, row.source_id, { first: row.id, inline: true }).catch(() => undefined);
         }
         if (preparedPurge.scrubbedDerived?.rewrittenSlugs.length || preparedPurge.scrubbedDerived?.unsealedSlugs.length) {
           await rebuildScrubbedDerivedPages(engine, row.source_id, preparedPurge.scrubbedDerived.rewrittenSlugs, preparedPurge.scrubbedDerived.unsealedSlugs);
         }
-        if (!row.worktree_id && !row.authority.databaseOnlyReason && preparedPurge.scrubbedDerived?.rewrittenPages.length) {
+        if (!row.worktree_id && !row.authority.databaseOnlyReason && (preparedPurge.scrubbedDerived?.rewrittenPages.length || preparedPurge.hiddenDerivedPages.length)) {
           if (!(await sourceMirrorReadOnly(engine, row.source_id))) {
-            await mirrorScrubbedDerivedPagesToDisk(
-              engine,
-              row.source_id,
-              preparedPurge.scrubbedDerived.rewrittenPages,
-              preparedPurge.scrubbedDerived.scrubbedBySlug,
-            ).catch(() => undefined);
+            if (preparedPurge.scrubbedDerived?.rewrittenPages.length) {
+              await mirrorScrubbedDerivedPagesToDisk(
+                engine,
+                row.source_id,
+                preparedPurge.scrubbedDerived.rewrittenPages,
+                preparedPurge.scrubbedDerived.scrubbedBySlug,
+              ).catch(() => undefined);
+            }
+            if (preparedPurge.hiddenDerivedPages.length) {
+              const { deletePageThrough, scannerSlugRootMode } = await import('../write-through.ts');
+              const { replaceableFile } = await import('../facts/file-body-guard.ts');
+              const { absentCanonicalPath, findLiveFileClaimants } = await import('./file-claims.ts');
+              for (const hidden of preparedPurge.hiddenDerivedPages) {
+                if (!hidden.writeTarget?.ok) continue;
+                if (preparedPurge.committedHiddenDerivedIds && !preparedPurge.committedHiddenDerivedIds.has(hidden.id)) continue;
+                try {
+                  const { streamRegularFileDigests } = await import('./drift-classify.ts');
+                  const targetCheck = await streamRegularFileDigests(hidden.writeTarget.scanRoot, hidden.writeTarget.filePath);
+                  if (!targetCheck.ok) continue;
+                  const post = await engine.readPageSnapshot(hidden.slug, { sourceId: row.source_id, includeDeleted: true });
+                  if (!post || !post.page.deleted_at) continue;
+                  const file = await replaceableFile(engine, row.source_id, hidden.slug, hidden.writeTarget.filePath);
+                  if (!file.ok || file.expectedFileBytes === null) continue;
+                  const claimRoot = absentCanonicalPath(hidden.writeTarget.scanRoot);
+                  const canonicalPath = absentCanonicalPath(hidden.writeTarget.filePath);
+                  const mode = await scannerSlugRootMode(engine, row.source_id, claimRoot);
+                  const claimants = await findLiveFileClaimants(engine, {
+                    sourceId: row.source_id, slug: hidden.slug, pageId: Number(post.page.id),
+                    root: claimRoot, mode, path: hidden.writeTarget.filePath, canonicalPath,
+                    recordedUri: post.page.source_uri ?? null,
+                  });
+                  if (claimants.length) continue;
+                  const { relative: relPath, sep: pathSep } = await import('node:path');
+                  const { verifyDerivedHeadPinForRemoval } = await import('./derived-page-purge-companions.ts');
+                  const relToRoot = relPath(claimRoot, canonicalPath).split(pathSep).join('/');
+                  const { sha256 } = await import('./digest.ts');
+                  const expectedDigest = sha256(file.expectedFileBytes);
+                  const verifyHeadUnderLock = async () => (await verifyDerivedHeadPinForRemoval(
+                    engine, post,
+                    { root: claimRoot, path: canonicalPath, expectedBeforeHash: expectedDigest, content: null },
+                    relToRoot, mode,
+                  )).allow;
+                  if (!(await verifyHeadUnderLock())) continue;
+                  await deletePageThrough(engine, hidden.slug, {
+                    sourceId: row.source_id,
+                    target: hidden.writeTarget,
+                    expectedFileBytes: file.expectedFileBytes,
+                    beforeUnlink: verifyHeadUnderLock,
+                  });
+                } catch (err) { // silent-read-ok: post-commit best-effort unmanaged disk mirror leaves the committed DB purge intact
+                  rethrowCapabilityRefusal(err);
+                }
+              }
+            }
           }
         }
       },

@@ -93,8 +93,9 @@ const SYMLINK_MODE = '120000';
 /** Blob bytes one screening slice holds in memory at most (a single larger blob is read alone); each slice is released before the next. */
 const SCREEN_SLICE_BYTES = 32 * 1024 ** 2;
 
-export interface UnindexedFile { path: string; source_path: string; code: string; slug_taken: boolean; deleted_page: boolean }
-export interface UnindexedSample { path: string; code: string; slug_taken?: true; deleted_page?: true }
+export type UnindexedDeletedReason = 'soft_deleted' | 'purge_cascade' | 'purged';
+export interface UnindexedFile { path: string; source_path: string; code: string; slug_taken: boolean; deleted_page: boolean; deleted_reason?: UnindexedDeletedReason }
+export interface UnindexedSample { path: string; code: string; slug_taken?: true; deleted_page?: true; deleted_reason?: UnindexedDeletedReason }
 
 export interface UnindexedScan {
   source_id: string;
@@ -268,18 +269,24 @@ export async function findUnindexedFiles(engine: BrainEngine, sourceId: string, 
         'SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, slugs])).map(page => page.slug) : []);
       const deletedOrigins = [...new Set(fresh.flatMap(row => row.legacy ? [row.origin, row.legacy] : [row.origin]))];
       const markerFps = [...new Set(fresh.flatMap(row => { try { return [originMarkerFingerprint(sourceId, incarnation, row.origin)]; } catch { return []; } }))];
-      const deletedRows = fresh.length ? await engine.executeRaw<{ source_path: string | null; slug: string | null; fingerprint: string | null; marker: OriginDeletedValue }>(
-        `SELECT source_path, slug, NULL::text AS fingerprint, NULL::jsonb AS marker FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND source_path = ANY($2::text[])
+      const deletedRows = fresh.length ? await engine.executeRaw<{ source_path: string | null; slug: string | null; purge_cascade: boolean | null; fingerprint: string | null; marker: OriginDeletedValue }>(
+        `SELECT p.source_path, p.slug,
+           EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'pages' AND n.derived_id = p.id::text AND n.marked_at = p.deleted_at) AS purge_cascade,
+           NULL::text AS fingerprint, NULL::jsonb AS marker
+         FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NOT NULL AND p.source_path = ANY($2::text[])
          UNION ALL
-         SELECT NULL::text AS source_path, NULL::text AS slug, fingerprint, completed_keys->0 AS marker FROM op_checkpoints WHERE op=$3 AND fingerprint = ANY($4::text[])`,
+         SELECT NULL::text AS source_path, NULL::text AS slug, NULL::boolean AS purge_cascade, fingerprint, completed_keys->0 AS marker FROM op_checkpoints WHERE op=$3 AND fingerprint = ANY($4::text[])`,
         [sourceId, deletedOrigins, SYNC_ORIGIN_DELETED_OP, markerFps]) : [];
-      const deleted = new Map<string, Set<string>>();
+      const deleted = new Map<string, Map<string, 'soft_deleted' | 'purge_cascade'>>();
       const deletedMarkers = new Map<string, OriginDeletedValue>();
       for (const row of deletedRows) {
         if (row.source_path !== null) {
-          const set = deleted.get(row.source_path) ?? new Set<string>();
-          if (row.slug !== null) set.add(row.slug);
-          deleted.set(row.source_path, set);
+          const map = deleted.get(row.source_path) ?? new Map<string, 'soft_deleted' | 'purge_cascade'>();
+          if (row.slug !== null) {
+            const prev = map.get(row.slug);
+            map.set(row.slug, row.purge_cascade === true || prev === 'purge_cascade' ? 'purge_cascade' : 'soft_deleted');
+          }
+          deleted.set(row.source_path, map);
         } else if (row.fingerprint !== null) deletedMarkers.set(row.fingerprint, row.marker);
       }
       // #7149: a committed symlink's blob is its target path, not page content; it is named as one instead of screened.
@@ -294,16 +301,26 @@ export async function findUnindexedFiles(engine: BrainEngine, sourceId: string, 
       for (const row of fresh) {
         let markerDeleted = false;
         try { markerDeleted = isDeletedOriginMarker(deletedMarkers.get(originMarkerFingerprint(sourceId, incarnation, row.origin)), row.oid); } catch { markerDeleted = false; }
-        const code = codes.get(row.root) ?? 'unscreened', deletedPage = deleted.has(row.origin) || (row.legacy !== null && (deleted.get(row.legacy)?.has(resolveSlugForPath(row.root)) ?? false)) || markerDeleted;
+        const directReasons = deleted.get(row.origin);
+        const legacyReason = row.legacy !== null ? deleted.get(row.legacy)?.get(resolveSlugForPath(row.root)) : undefined;
+        let deletedReason: UnindexedDeletedReason | undefined;
+        if (directReasons && directReasons.size > 0) {
+          deletedReason = [...directReasons.values()].includes('purge_cascade') ? 'purge_cascade' : 'soft_deleted';
+        } else if (legacyReason) {
+          deletedReason = legacyReason;
+        } else if (markerDeleted) {
+          deletedReason = 'purged';
+        }
+        const code = codes.get(row.root) ?? 'unscreened', deletedPage = deletedReason !== undefined;
         const slugTaken = !deletedPage && taken.has(resolveSlugForPath(row.origin)), blocked = deletedPage || slugTaken;
         scan.unindexed++;
         if (slugTaken) scan.slug_taken++;
         if (deletedPage) scan.deleted_page++;
         scan.by_code[code] = (scan.by_code[code] ?? 0) + 1;
-        if (scan.samples.length < UNINDEXED_SAMPLE_LIMIT) scan.samples.push({ path: row.root, code, ...(slugTaken ? { slug_taken: true as const } : {}), ...(deletedPage ? { deleted_page: true as const } : {}) });
+        if (scan.samples.length < UNINDEXED_SAMPLE_LIMIT) scan.samples.push({ path: row.root, code, ...(slugTaken ? { slug_taken: true as const } : {}), ...(deletedPage ? { deleted_page: true as const, deleted_reason: deletedReason } : {}) });
         if (blocked ? keptBlocked < Math.min(keep, UNINDEXED_SAMPLE_LIMIT) : keptSchedulable < keep) {
           if (blocked) keptBlocked++; else keptSchedulable++;
-          scan.files.push({ path: row.root, source_path: row.origin, code, slug_taken: slugTaken, deleted_page: deletedPage });
+          scan.files.push({ path: row.root, source_path: row.origin, code, slug_taken: slugTaken, deleted_page: deletedPage, ...(deletedReason ? { deleted_reason: deletedReason } : {}) });
         }
       }
     }

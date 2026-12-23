@@ -470,8 +470,14 @@ export function decoratePublicationOutcome(row: WriteRequest, prepared: Prepared
     outcome.write_through = { written: false, skipped: FAST_IMPORT_OPERATION };
     return;
   }
-  const targetWritten = !skill && row.operation === 'remember' ? Boolean(prepared.file) : fileCount > 0;
-  outcome.persistence = { mode: fileCount ? 'filesystem' : 'database', ...(fileCount ? { file_written: !prepared.noop } : {}), ...(skill ? { git_state: 'not_requested' } : {}) };
+  const targetWritten = !skill && (row.operation === 'remember' || row.operation === 'delete_page') ? Boolean(prepared.file) : fileCount > 0;
+  const derivedRemoved = !skill && row.operation === 'delete_page' ? Math.max(0, fileCount - (prepared.file ? 1 : 0)) : 0;
+  outcome.persistence = {
+    mode: fileCount ? 'filesystem' : 'database',
+    ...(fileCount ? { file_written: row.operation === 'delete_page' ? Boolean(prepared.file) && !prepared.noop : !prepared.noop } : {}),
+    ...(derivedRemoved > 0 ? { derived_files_removed: derivedRemoved } : {}),
+    ...(skill ? { git_state: 'not_requested' } : {}),
+  };
   outcome.write_through = targetWritten ? { written: !prepared.noop, ...(row.authority.heldFor ? { held_for: row.authority.heldFor } : {}) }
     : { written: false, skipped: prepared.databaseOnlyReason ?? row.authority.databaseOnlyReason ?? (row.authority.heldFor ? 'db_only' : 'no_repo_configured'),
       ...(row.authority.heldFor ? { held_for: row.authority.heldFor } : {}) };
@@ -571,6 +577,30 @@ async function loadCompanionSnapshots(tx: BrainEngine, row: WriteRequest, compan
     snapshots.set(companion.slug, current);
   }
   return snapshots;
+}
+
+async function collectMultiPageEffectTargets(
+  tx: BrainEngine,
+  row: WriteRequest,
+  final: PageSnapshot | null,
+  prepared: PreparedMutation,
+  companions: readonly CompanionPage[],
+): Promise<{ pageTargets?: { slug: string; page_id: number; revision: string }[]; deletedTargets?: { slug: string; file: PageMutationFile }[] }> {
+  if (!companions.length) return {};
+  const pageTargets: { slug: string; page_id: number; revision: string }[] = [];
+  for (const slug of [row.slug, ...companions.map(companion => companion.slug)]) {
+    const page = slug === row.slug ? final : await tx.readPageSnapshot(slug, { sourceId: row.source_id, includeDeleted: true });
+    if (page && !page.page.deleted_at) pageTargets.push({ slug, page_id: Number(page.page.id), revision: page.revision });
+  }
+  pageTargets.sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
+  const deletedTargets = [
+    ...(prepared.file && prepared.file.content === null ? [{ slug: row.slug, file: prepared.file }] : []),
+    ...companions.flatMap(companion => companion.file && companion.file.content === null ? [{ slug: companion.slug, file: companion.file }] : []),
+  ];
+  return {
+    ...(pageTargets.length ? { pageTargets } : {}),
+    ...(deletedTargets.length ? { deletedTargets } : {}),
+  };
 }
 
 export async function publishMutation(engine: BrainEngine, row: WriteRequest, prepared: PreparedMutation,
@@ -729,8 +759,10 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       if (skill) await assertSharedSkillPersistence(tx, row.source_id);
       else {
         await guardKnowledgePages(tx);
-        await tx.lockPageKeys([{ sourceId: row.source_id, slug: row.slug },...(prepared.additionalPageKeys??[]),
-          ...companions.map(companion => ({ sourceId: row.source_id, slug: companion.slug }))]);
+        const rawLockKeys = [{ sourceId: row.source_id, slug: row.slug }, ...(prepared.additionalPageKeys ?? []),
+          ...companions.map(companion => ({ sourceId: row.source_id, slug: companion.slug }))];
+        const uniqueLockKeys = [...new Map(rawLockKeys.map(k => [`${k.sourceId}\u0000${k.slug}`, k])).values()];
+        await tx.lockPageKeys(uniqueLockKeys);
         snapshot = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
         // A rename moves an existing page (its old slug is an additional key): not a new page.
         createdPage = snapshot === null && !prepared.additionalPageKeys?.length;
@@ -801,17 +833,13 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
           return { path: record.path, planned: record.afterHash, note: f?.commit, ...(f?.expectedHeadPin ? { expectedHeadPin: f.expectedHeadPin } : {}) };
         }), lock ?? undefined,
         paths => Object.assign(outcome.persistence as object, { git_index_restored: paths })) });
-      // D2: a multi-page publication's Git and embedding effects walk every page it wrote (effect-targets.ts targets).
-      let pageTargets: { slug: string; page_id: number; revision: string }[] | undefined;
-      if (companions.length) {
-        pageTargets = [];
-        for (const slug of [row.slug, ...companions.map(companion => companion.slug)]) {
-          const page = slug === row.slug ? final : await tx.readPageSnapshot(slug, { sourceId: row.source_id, includeDeleted: true });
-          if (page && !page.page.deleted_at) pageTargets.push({ slug, page_id: Number(page.page.id), revision: page.revision });
-        }
-        pageTargets.sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
-      }
-      await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, { pushOnly: !!door, ...(pageTargets ? { pageTargets } : {}) }));
+      // D2: a multi-page publication's Git and embedding effects walk every page it wrote (effect-targets.ts targets),
+      // and #13108 passes any deleted files (purged source + cascade-hidden derived pages) as deletedTargets.
+      const multiTargets = await collectMultiPageEffectTargets(tx, row, final, prepared, companions);
+      await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, {
+        pushOnly: !!door,
+        ...multiTargets,
+      }));
       if (prepared.afterEffects) await withCoordinatedWrite(tx, [row.source_id], () => prepared.afterEffects!(tx, outcome), publicationAttribution(row, prepared.trust));
       await hooks.boundary?.('before_commit', row);
       const committed = await completeWrite(tx, current, prepared.failure ? 'failed' : 'committed', outcome, prepared.failure, current);

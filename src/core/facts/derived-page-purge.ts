@@ -33,7 +33,7 @@ import { CONSUMER_LAPSED_MS } from '../persistence/consumer-heartbeat.ts';
 import { jsonBytes, sha256 } from '../persistence/digest.ts';
 import { isGitHeadPin, type GitHeadPin } from '../persistence/effect-model.ts';
 import { FileBytes, hashFile } from '../persistence/large-file.ts';
-import { declarePersistenceProtocol, DERIVED_PURGE_GIT_CAPABILITY } from '../persistence/protocol.ts';
+import { declarePersistenceProtocol, DERIVED_PAGE_PURGE_GIT_CAPABILITY, DERIVED_PURGE_GIT_CAPABILITY } from '../persistence/protocol.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { assertHeldPageKeys } from '../page-state/guards.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
@@ -992,23 +992,42 @@ export async function scrubDerivedPageFacts(
  * derived-purge Git effects. Runs both in `validate` (before file publication
  * and strict door commits) and inside `purgePageInTransaction` / `afterEffects`.
  */
-export async function assertDerivedPurgeGitConsumers(
+async function assertWorktreeConsumerCapability(
   tx: BrainEngine,
   worktreeId: string | null | undefined,
+  capability: string,
+  message: string,
 ): Promise<void> {
   if (!worktreeId) return;
   const [incapable] = await tx.executeRaw<{ incapable: boolean }>(`SELECT
     EXISTS (SELECT 1 FROM persistence_consumers c JOIN persistence_worktrees w ON w.owner_host_id=c.host_id
       WHERE w.id=$1::uuid AND c.renewed_at>now()-($2::integer*interval '1 millisecond')
         AND NOT COALESCE($3=ANY(c.capabilities),false)) AS incapable`,
-    [worktreeId, CONSUMER_LAPSED_MS, DERIVED_PURGE_GIT_CAPABILITY]);
+    [worktreeId, CONSUMER_LAPSED_MS, capability]);
   if (incapable?.incapable) {
     throw opError(
       'writer_not_quiesced',
-      'An active persistence consumer does not support derived-purge Git effects.',
+      message,
       'Upgrade or stop older gbrain consumers on the canonical owner host, then retry this purge with a new request_id.',
     );
   }
+}
+
+export async function assertDerivedPurgeGitConsumers(
+  tx: BrainEngine,
+  worktreeId: string | null | undefined,
+): Promise<void> {
+  await assertWorktreeConsumerCapability(tx, worktreeId, DERIVED_PURGE_GIT_CAPABILITY,
+    'An active persistence consumer does not support derived-purge Git effects.');
+}
+
+/** #13108: verify every active consumer on the owner host supports v2 Git effects with deleted_targets. */
+export async function assertDerivedPagePurgeGitConsumers(
+  tx: BrainEngine,
+  worktreeId: string | null | undefined,
+): Promise<void> {
+  await assertWorktreeConsumerCapability(tx, worktreeId, DERIVED_PAGE_PURGE_GIT_CAPABILITY,
+    'An active persistence consumer does not support multi-file derived-page purge Git effects.');
 }
 
 /** Build ordered v2 effect payloads and enforce `WITHDRAWAL_LIMITS` before any Git door commit. */
@@ -1052,23 +1071,31 @@ export function assertDerivedPurgeEffectsFit(
   retention: boolean,
   strippedRows: Readonly<Record<string, readonly StrippedFenceRow[]>> | undefined,
   outcome: Record<string, unknown>,
+  deletedTargetsBytes = 0,
 ): void {
-  if (!targets.length) return;
-  const { orderedTargets, payload, mirrorPayload } = buildDerivedPurgeEffectPayloads(targets, retention, strippedRows);
+  if (!targets.length && deletedTargetsBytes <= 0) return;
   const reservation = Number(row.terminal_reservation ?? 0);
   if (!Number.isFinite(reservation) || reservation <= 0) return;
-  const payloadBytes = jsonBytes(payload);
-  const mirrorBytes = jsonBytes(mirrorPayload);
-  const gitHeadroom = 2048;
-  const effectsBytes =
-    (mirrorBytes + 'withdrawal-mirror'.length + 1024)
-    + (payloadBytes + 'embedding'.length + 1024)
-    + (payloadBytes + gitHeadroom + 'git'.length + 1024);
+  const gitHeadroom = 2048 + Math.max(0, deletedTargetsBytes);
+  let effectsBytes = gitHeadroom + 'git'.length + 1024;
+  let targetCount = 0;
+  if (targets.length) {
+    const { orderedTargets, payload, mirrorPayload } = buildDerivedPurgeEffectPayloads(targets, retention, strippedRows);
+    targetCount = orderedTargets.length;
+    const payloadBytes = jsonBytes(payload);
+    const mirrorBytes = jsonBytes(mirrorPayload);
+    effectsBytes =
+      (mirrorBytes + 'withdrawal-mirror'.length + 1024)
+      + (payloadBytes + 'embedding'.length + 1024)
+      + (payloadBytes + gitHeadroom + 'git'.length + 1024);
+  }
   const resultBytes = jsonBytes(outcome) + jsonBytes(row.authority) + 4096;
   if (resultBytes + effectsBytes > reservation) {
     throw opError(
       'withdrawal_capacity',
-      `Purging this page rewrites ${orderedTargets.length} derived target pages whose effects exceed this request's reserved receipt budget (${reservation} bytes), so nothing was purged.`,
+      targetCount > 0
+        ? `Purging this page rewrites ${targetCount} derived target pages whose effects exceed this request's reserved receipt budget (${reservation} bytes), so nothing was purged.`
+        : `Purging this page removes derived files whose Git effect exceeds this request's reserved receipt budget (${reservation} bytes), so nothing was purged.`,
       'Submit a fresh purge with a new request_id (or reduce derived facts referencing this page first).',
     );
   }
@@ -1147,22 +1174,35 @@ export async function queueDerivedPurgeEffects(
     "SELECT id::text AS id, worktree_id::text AS worktree_id, data FROM persistence_effects WHERE request_id=$1::uuid AND kind='git'",
     [row.id],
   );
-  if (existingGit && typeof existingGit.data?.relative_path === 'string') {
+  const upgradeSingle = existingGit && typeof existingGit.data?.relative_path === 'string';
+  const mergeMultiDeleted = !upgradeSingle && existingGit && (existingGit.data?.version === 2 || existingGit.data?.version === 3) && Array.isArray(existingGit.data.deleted_targets);
+  if (upgradeSingle || mergeMultiDeleted) {
     await assertDerivedPurgeGitConsumers(tx, existingGit.worktree_id);
-    const dtSlug = typeof existingGit.data.slug === 'string' ? existingGit.data.slug : row.slug;
-    const pushOnly = existingGit.data.push_only === true;
-    const deletedTarget = {
-      relative_path: existingGit.data.relative_path,
-      slug: dtSlug,
-      expected_hash: (existingGit.data.expected_hash as string | null | undefined) ?? null,
-      ...(!pushOnly && existingGit.data.head_pin !== undefined ? { head_pin: existingGit.data.head_pin } : {}),
-      ...(pushOnly ? { push_only: true } : {}),
-    };
-    const headPins = !pushOnly && isGitHeadPin(existingGit.data.head_pin)
-      ? { [existingGit.data.relative_path]: existingGit.data.head_pin }
-      : undefined;
+    if (mergeMultiDeleted) await assertDerivedPagePurgeGitConsumers(tx, existingGit.worktree_id);
+    let merged: Record<string, unknown>;
+    if (upgradeSingle) {
+      const dtSlug = typeof existingGit.data.slug === 'string' ? existingGit.data.slug : row.slug;
+      const pushOnly = existingGit.data.push_only === true;
+      const deletedTarget = {
+        relative_path: existingGit.data.relative_path as string,
+        slug: dtSlug,
+        expected_hash: (existingGit.data.expected_hash as string | null | undefined) ?? null,
+        ...(!pushOnly && existingGit.data.head_pin !== undefined ? { head_pin: existingGit.data.head_pin } : {}),
+        ...(pushOnly ? { push_only: true } : {}),
+      };
+      const headPins = !pushOnly && isGitHeadPin(existingGit.data.head_pin)
+        ? { [existingGit.data.relative_path as string]: existingGit.data.head_pin }
+        : undefined;
+      merged = { ...payload, ...(headPins ? { head_pins: headPins } : {}), deleted_target: deletedTarget };
+    } else {
+      const existingPins = existingGit.data.head_pins && typeof existingGit.data.head_pins === 'object' && !Array.isArray(existingGit.data.head_pins)
+        ? existingGit.data.head_pins as Record<string, unknown>
+        : undefined;
+      const { push_only: _pushOnly, ...existingData } = existingGit.data;
+      merged = { ...existingData, ...payload, version: 3, ...(existingPins ? { head_pins: existingPins } : {}) };
+    }
     await tx.executeRaw('UPDATE persistence_effects SET data=$2::text::jsonb, updated_at=now() WHERE id=$1::bigint',
-      [existingGit.id, JSON.stringify({ ...payload, ...(headPins ? { head_pins: headPins } : {}), deleted_target: deletedTarget })]);
+      [existingGit.id, JSON.stringify(merged)]);
   } else if (!existingGit) {
     await tx.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
       SELECT $1::uuid,'git',$3::text::jsonb,s.id,s.incarnation,b.worktree_id
