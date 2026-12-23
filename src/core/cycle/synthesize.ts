@@ -89,7 +89,7 @@ import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewT
 export { runSubagentsInline, runDrainRenewalTick };
 import { loadAllowedSlugPrefixes } from './filing-rules.ts';
 export { loadAllowedSlugPrefixes };
-import { DEFAULT_EXCLUDE_PATTERNS, type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
+import { type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
 import { discoverSynthesisCandidates, previewSynthesisCandidates } from './synthesize-discovery.ts';
 import { loadStorageConfig, isDbOnly } from '../storage-config.ts';
 import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -1717,12 +1717,12 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
     process.stderr.write(`[dream] dream.synthesize.mode "${modeRaw}" is not 'oneshot' | 'agentic'; using 'oneshot'.\n`);
   }
 
-  let excludePatterns: string[] = [...DEFAULT_EXCLUDE_PATTERNS];
+  let excludePatterns: string[] = [];
   if (excludeStr) {
     try {
       const parsed = JSON.parse(excludeStr);
       if (Array.isArray(parsed)) excludePatterns = parsed.filter(p => typeof p === 'string');
-    } catch { /* keep default */ }
+    } catch { /* unreadable: no exclusions */ }
   }
 
   // D1: max_prompt_tokens floored at MIN_PROMPT_TOKENS; null → use model lookup.
