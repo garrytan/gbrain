@@ -189,13 +189,16 @@ async function storeAliases(engine: BrainEngine): Promise<void> {
   for (const entry of readSpool()) {
     if (!entry.duplicate_of || entry.alias_stored) continue;
     const [o] = entry.occurrences;
-    await engine.executeRaw(`WITH named AS (UPDATE secret_store_occurrence SET created_by=$2 WHERE entry_id=$1 AND created_by=$3
-        AND commit_sha IS NOT DISTINCT FROM $5 AND path IS NOT DISTINCT FROM $6 AND line IS NOT DISTINCT FROM $7::integer RETURNING 1)
-      INSERT INTO secret_store_occurrence (entry_id,source_id,field,origin,commit_sha,path,line,created_by)
-      SELECT s.id,s.source_id,$4,'publish_rebuild',$5,$6,$7::integer,$2 FROM secret_store s WHERE s.id=$1 AND NOT EXISTS (SELECT 1 FROM named)
-        AND NOT EXISTS (SELECT 1 FROM secret_store_occurrence x WHERE x.entry_id=$1 AND x.created_by=$2)`,
+    // The entry's own time moves too, so the next backup carries the id.
+    const named = await engine.executeRaw(`WITH entry AS (UPDATE secret_store SET updated_at=now() WHERE id=$1 RETURNING id, source_id),
+      named AS (UPDATE secret_store_occurrence SET created_by=$2 WHERE entry_id=$1 AND created_by=$3
+        AND commit_sha IS NOT DISTINCT FROM $5 AND path IS NOT DISTINCT FROM $6 AND line IS NOT DISTINCT FROM $7::integer RETURNING 1),
+      added AS (INSERT INTO secret_store_occurrence (entry_id,source_id,field,origin,commit_sha,path,line,created_by)
+      SELECT id,source_id,$4,'publish_rebuild',$5,$6,$7::integer,$2 FROM entry WHERE NOT EXISTS (SELECT 1 FROM named)
+        AND NOT EXISTS (SELECT 1 FROM secret_store_occurrence x WHERE x.entry_id=$1 AND x.created_by=$2))
+      SELECT 1 FROM entry`,
     [entry.duplicate_of, aliasNote(entry.id), SPOOLED, o?.field ?? 'git', o?.commit ?? null, o?.path ?? null, o?.line ?? null]);
-    writeEntry({ ...entry, alias_stored: true });
+    if (named.length) writeEntry({ ...entry, alias_stored: true });
   }
 }
 

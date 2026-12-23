@@ -26,10 +26,12 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { restoreFiles } from '../src/core/secret-store/restore-files.ts';
+import { backupDue, backupStore } from '../src/core/secret-store/backup.ts';
 import { applyRestore, previewRestore } from '../src/core/secret-store/restore.ts';
 import { readSpool, refreshAllowedCache, spoolDir, spoolOnce } from '../src/core/secret-store/spool.ts';
 import { reveal, seal } from '../src/core/secret-store/store.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { createStorage } from '../src/core/storage.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -477,13 +479,25 @@ for (const backend of testBackends()) {
       const recorded = await places();
       expect(recorded).toMatchObject([{ entry_id: held.id, path: FILE }]);
       // An older version, or a publish cut short before it noted the place: only this host's spool knows the duplicate, until maintenance runs here.
+      const storage = await createStorage({ backend: 'local', bucket: 'b', localPath: join(root, '..', 'bucket') });
       for (const older of [true, false]) {
         if (older) await engine.executeRaw("UPDATE secret_store_occurrence SET created_by='publish redact (spooled)' WHERE slug IS NULL");
         else await engine.executeRaw('DELETE FROM secret_store_occurrence WHERE slug IS NULL');
-        for (let pass = 0; pass < 2; pass++) {
-          writeFileSync(join(spoolDir(), `${inFile}.json`), JSON.stringify({ ...entry, alias_stored: undefined, ...(older ? {} : { occurrences: [] }) }));
-          await secretPublishMaintenance(engine);
-        }
+        const local = { ...entry, alias_stored: undefined, ...(older ? {} : { occurrences: [] }) }, file = join(spoolDir(), `${inFile}.json`);
+        writeFileSync(file, JSON.stringify({ ...local, duplicate_of: 'ss_000000000000' }));
+        await secretPublishMaintenance(engine);
+        expect(readSpool()[0]!.alias_stored).toBeUndefined();
+        writeFileSync(file, JSON.stringify(local));
+        await backupStore(engine, storage);
+        expect(await backupDue(engine)).toBe(false);
+        await secretPublishMaintenance(engine);
+        expect(readSpool()[0]!.alias_stored).toBe(true);
+        expect(await backupDue(engine)).toBe(true);
+        await backupStore(engine, storage);
+        await secretPublishMaintenance(engine);
+        expect(await backupDue(engine)).toBe(false);
+        writeFileSync(file, JSON.stringify(local));
+        await secretPublishMaintenance(engine);
         expect(await places()).toEqual(older ? recorded : [{ entry_id: held.id, path: null, line: null }]);
       }
 
