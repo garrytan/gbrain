@@ -370,7 +370,7 @@ test/scripts/check-shown-mixed.test.ts	mixed checks	11	readFileSync
 test/scripts/check-shown-mixed.test.ts	public-surface	3	readFileSync
 test/scripts/check-shown.test.ts	checks with a guard fixture	2	readFileSync
 test/scripts/check-shown.test.ts	generated docs	4	readFileSync
-test/scripts/check-shown.test.ts	inputs a check could not judge stop, also beside a finding	16	readFileSync
+test/scripts/check-shown.test.ts	inputs a check could not judge stop, also beside a finding	16	exec-scan,readFileSync
 test/scripts/check-shown.test.ts	regen:all --check	3	readFileSync
 test/scripts/check-shown.test.ts	the marker	1	readFileSync
 test/scripts/check-test-discriminates.test.ts	(file-level)	7	exec-scan

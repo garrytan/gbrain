@@ -23,6 +23,10 @@ cd "$REPO_ROOT"
 # Render directly via bun + a one-liner that exposes the module function.
 bun -e "import { renderMetricGlossaryMarkdown } from './src/core/eval/metric-glossary.ts'; process.stdout.write(renderMetricGlossaryMarkdown());" > "$TMP"
 
+if [ ! -d "$(dirname "$COMMITTED")" ]; then
+  echo "ERROR: $(dirname "$COMMITTED") is not a directory, so there is nothing to compare." >&2
+  exit 2
+fi
 if [ ! -e "$COMMITTED" ]; then
   echo "ERROR: $COMMITTED not found." >&2
   echo "Run: bun run scripts/generate-metric-glossary.ts" >&2

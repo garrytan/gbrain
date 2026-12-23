@@ -29,7 +29,7 @@ export function mergedArgv(argv: string[]): string[] {
  * scripts/run-verify-parallel.sh.
  */
 export function shownFix(exitCode: number | null, output: string): string | null {
-  if (exitCode !== 1) return null;
+  if (exitCode !== 1 || output.includes('\0')) return null;
   const last = output
     .replace(/\x1b\[[0-9;]*m/g, '')
     .split('\n')

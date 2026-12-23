@@ -73,6 +73,13 @@ export function main(argv: string[], opts: { cwd?: string; env?: Record<string, 
     log(SEE);
     return 1;
   }
+  const lines = tbdLines(read(NOTICE_FILE));
+  if ('error' in policy && existsSync(join(root, POLICY_FILE)) && lines.length) {
+    log(`FAIL: ${POLICY_FILE} ${policy.error}, so this check cannot tell how the since: 'TBD' row(s) in ${NOTICE_FILE} would be dated.`);
+    log(`Fix:  restore ${POLICY_FILE} from master (git checkout origin/master -- ${POLICY_FILE}), then rerun.`);
+    log(SEE);
+    return 1;
+  }
   const direct = !('error' in policy) && policy.merge === 'direct';
   if (direct && argv.includes('--stamped')) {
     const unfolded = existsSync(join(root, CHANGELOG_FRAGMENT_DIR)) ? readdirSync(join(root, CHANGELOG_FRAGMENT_DIR)).filter((f) => f.endsWith('.md') && f !== 'README.md') : [];
@@ -86,7 +93,6 @@ export function main(argv: string[], opts: { cwd?: string; env?: Record<string, 
       return 1;
     }
   }
-  const lines = tbdLines(read(NOTICE_FILE));
   const showOnly = () => { if (!argv.includes('--stamped') && !('error' in policy)) log(shownLine('date or move each since: TBD row as the Fix line says, then bun run check:behavior-since')); };
   if (direct && lines.length) {
     log(`FAIL: ${lines.length} BEHAVIOR_CHANGES row(s) in ${NOTICE_FILE} say since: 'TBD' (line ${lines.join(', ')}).`);

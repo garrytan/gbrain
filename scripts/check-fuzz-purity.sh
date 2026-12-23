@@ -103,6 +103,18 @@ trap 'rm -rf "$TMP_BUNDLE_DIR"' EXIT
 violations=0
 blocks=0 # a target that could not be judged, or one that can start a process
 
+# True when the bundle names $1. A grep that could not read the bundle blocks.
+bundle_has() {
+  local rc=0
+  grep -F -q -- "$1" "$BUNDLE_JS" || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "[check-fuzz-purity] FAIL: cannot read the bundle of $target (grep exit $rc)." >&2
+    blocks=1
+    violations=$((violations + 1))
+  fi
+  [ "$rc" -eq 0 ]
+}
+
 for target in "${TARGET_FILES[@]}"; do
   if [ ! -f "$target" ]; then
     echo "[check-fuzz-purity] FAIL: target not found: $target" >&2
@@ -132,7 +144,6 @@ for target in "${TARGET_FILES[@]}"; do
     echo "[check-fuzz-purity] FAIL: $target bundle emitted $assets side-asset file(s); pure targets must be JS-only." >&2
     find "$SUB" -maxdepth 1 -type f ! -name '*.js' ! -name 'build.log' | head -5 >&2
     violations=$((violations + 1))
-    continue
   fi
 
   BUNDLE_JS="$SUB/$(basename "$target" .ts).js"
@@ -145,7 +156,7 @@ for target in "${TARGET_FILES[@]}"; do
 
   # Check each banned import pattern against the bundled output.
   for pattern in "${BANNED_PATTERNS[@]}"; do
-    if grep -F -q -- "$pattern" "$BUNDLE_JS"; then
+    if bundle_has "$pattern"; then
       echo "[check-fuzz-purity] FAIL: $target bundle contains banned import: $pattern" >&2
       grep -n -F -- "$pattern" "$BUNDLE_JS" | head -3 >&2
       case "$pattern" in *child_process*) blocks=1 ;; esac
@@ -156,7 +167,7 @@ for target in "${TARGET_FILES[@]}"; do
   # Check engine-path patterns (these appear as `// <path>` comments in Bun's
   # bundle output when a transitively-imported module is bundled in).
   for path_pat in "${BANNED_PATH_PATTERNS[@]}"; do
-    if grep -F -q -- "$path_pat" "$BUNDLE_JS"; then
+    if bundle_has "$path_pat"; then
       echo "[check-fuzz-purity] FAIL: $target transitively pulls in: $path_pat" >&2
       violations=$((violations + 1))
     fi

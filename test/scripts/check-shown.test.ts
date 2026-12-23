@@ -8,7 +8,7 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { SHOWN_MARKER, shownFix, shownLine } from '../../scripts/lib/check-shown.ts';
@@ -57,7 +57,7 @@ describe('the marker', () => {
     expect(shownFix(1, `src/a.ts:3 ${line}`)).toBeNull();
     expect(shownFix(1, '')).toBeNull();
     expect(shownFix(1, `${SHOWN_MARKER} \u00a0`)).toBeNull();
-    expect(shownFix(1, `${SHOWN_MARKER} a\rb`)).toBeNull();
+    for (const byte of ['\r', '\0']) expect(shownFix(1, `${SHOWN_MARKER} a${byte}b`)).toBeNull();
   });
 });
 
@@ -200,12 +200,18 @@ describe('inputs a check could not judge stop, also beside a finding', () => {
 
   test('fuzz-purity: an impure target is shown; one that does not bundle stops', () => {
     const impure = "import { readFileSync } from 'node:fs';\nexport const f = () => readFileSync('x');\n";
-    const run = (files: Record<string, string>) => runCheck(['bash', 'scripts/check-fuzz-purity.sh'], { cwd: tmp({ 'scripts/check-fuzz-purity.sh': readFileSync(join(REPO, 'scripts/check-fuzz-purity.sh'), 'utf8'), ...files }) });
+    const run = (files: Record<string, string>, env?: Record<string, string>) => runCheck(['bash', 'scripts/check-fuzz-purity.sh'], { env, cwd: tmp({ 'scripts/check-fuzz-purity.sh': readFileSync(join(REPO, 'scripts/check-fuzz-purity.sh'), 'utf8'), ...files }) });
     const pure = 'export const p = 1;\n';
     expectShown(run({ 'src/core/cjk.ts': impure, 'src/core/facts-fence.ts': pure }));
     expectStops(run({ 'src/core/cjk.ts': impure, 'src/core/facts-fence.ts': "import './missing-module.ts';\nexport {};\n" }));
     expectStops(run({ 'src/core/cjk.ts': impure }));
     expectStops(run({ 'src/core/cjk.ts': "import { execSync } from 'node:child_process';\nexport const f = () => execSync('x');\n", 'src/core/facts-fence.ts': pure }));
+    const asset = "import a from './a.bin' with { type: 'file' };\nimport { execSync } from 'node:child_process';\nexport const f = () => execSync(a);\n";
+    expectStops(run({ 'src/core/a.bin': 'x', 'src/core/cjk.ts': asset, 'src/core/facts-fence.ts': pure }));
+    expectShown(run({ 'src/core/a.bin': 'x', 'src/core/cjk.ts': asset.replace(/import \{ execSync.*\n/, '').replace('execSync(a)', 'a'), 'src/core/facts-fence.ts': pure }));
+    const broken = tmp({ grep: '#!/bin/sh\nexit 2\n' });
+    chmodSync(join(broken, 'grep'), 0o755);
+    expectStops(run({ 'src/core/cjk.ts': pure, 'src/core/facts-fence.ts': pure }, { PATH: `${broken}:${process.env.PATH}` }));
   });
 
   test('progress: a \\r progress write in src/ is shown', () => {
@@ -269,6 +275,9 @@ describe('checks that compare with a base ref', () => {
       if (merge === 'queue') expectStops(at('check-behavior-since.ts', root, { GBRAIN_RELEASE_BASE_REF: 'no-such-ref' }));
       writeFileSync(join(root, '.gstack/ship-policy.json'), '{');
       expectStops(at('check-behavior-since.ts', root, { ...env, GITHUB_REF: 'refs/heads/master' }));
+      expectStops(at('check-behavior-since.ts', root, env));
+      writeFileSync(join(root, 'VERSION'), '0.1.0\n');
+      expectStops(at('check-behavior-since.ts', root, env));
     }
   }, 30_000);
 });
@@ -338,11 +347,15 @@ describe('generated docs', () => {
 
   test('an internal page in a public llms file stops, and an output it cannot read stops', () => {
     const root = checkout();
-    for (const [file, text] of [['llms-full.txt', '\n## internal/sample.md\n'], ['llms.txt', '\n- [x](https://example.com/internal/sample.md)\n']] as const) {
+    for (const [file, text] of [['llms-full.txt', '\n## internal/sample.md\n'], ['llms-full.txt', '\n##  internal/sample.md\n'], ['llms.txt', '\n- [x](https://example.com/internal/sample.md)\n'], ['llms.txt', '\n- [x](internal/sample.md)\n']] as const) {
       const path = join(root, file);
       const committed = readFileSync(path, 'utf8');
-      writeFileSync(path, committed + text);
-      try { expectStops(runCheck(['bun', 'scripts/build-llms.ts', '--check'], { cwd: root })); } finally { writeFileSync(path, committed); }
+      try {
+        for (const changed of [committed + text, text.trimStart() + committed]) {
+          writeFileSync(path, changed);
+          expectStops(runCheck(['bun', 'scripts/build-llms.ts', '--check'], { cwd: root }));
+        }
+      } finally { writeFileSync(path, committed); }
     }
     for (const [file, argv] of [
       ['docs/guides/error-codes.md', ['bun', 'scripts/build-error-codes.ts', '--check']], ['scripts/structural-suites.tsv', ['bun', 'scripts/classify-tests.ts', '--check']],
@@ -354,6 +367,13 @@ describe('generated docs', () => {
       rmSync(path);
       mkdirSync(path);
       try { expectStops(runCheck(argv, { cwd: root })); } finally { rmSync(path, { recursive: true }); writeFileSync(path, committed); }
+    }
+    for (const script of ['check-tool-catalog-fresh.sh', 'check-eval-glossary-fresh.sh']) {
+      const dir = join(root, script.includes('tool') ? 'docs' : 'internal/docs/eval');
+      const aside = `${dir}-aside`;
+      renameSync(dir, aside);
+      writeFileSync(dir, 'not a folder\n');
+      try { expectStops(runCheck(['bash', `scripts/${script}`], { cwd: root })); } finally { rmSync(dir); renameSync(aside, dir); }
     }
   }, 60_000);
 

@@ -395,6 +395,16 @@ else
   trap '[ "$KEEP_LOGS" = "1" ] || rm -rf "$LOG_DIR"' EXIT
 fi
 
+# A record left by an earlier run in the same log dir would stand in for this one.
+for c in "${ALL_CHECKS[@]}"; do
+  for f in "$LOG_DIR/${c//:/_}".{log,exit,seconds}; do
+    if rm -f "$f" 2>/dev/null && [ ! -e "$f" ]; then continue; fi
+    echo "ERROR: cannot remove $f left by an earlier run; use an empty GBRAIN_VERIFY_LOG_DIR" >&2
+    exit 2
+  done
+done
+if ! : > "$LOG_DIR/outcomes.tsv"; then echo "ERROR: cannot write to $LOG_DIR" >&2; exit 2; fi
+
 # Resolve `timeout` for per-check wallclock cap. macOS doesn't ship one;
 # brew coreutils provides `gtimeout`. If neither is available, fall back to
 # bg-pid + sleep-cap (slightly less reliable but still bounded).
@@ -436,9 +446,6 @@ spawn_check() {
   SAFE_NAMES+=("$safe")
   LOG_FILE="$LOG_DIR/$safe.log"
   EXIT_FILE="$LOG_DIR/$safe.exit"
-  DEADLINE_FILE="$LOG_DIR/$safe.deadline"
-  # A record left by an earlier run in the same log dir would stand in for this one.
-  rm -f "$LOG_FILE" "$EXIT_FILE" "$DEADLINE_FILE" "$LOG_DIR/$safe.seconds"
   (
     started=$(date +%s)
     if [ -n "$TIMEOUT_BIN" ]; then
@@ -462,7 +469,7 @@ spawn_check() {
           if [ -n "$stop" ]; then kill "$n" 2>/dev/null; wait "$n" 2>/dev/null; exit 0; fi
           wait "$n"
         }
-        nap "$TIMEOUT" && : > "$DEADLINE_FILE" && kill -TERM "$pid" 2>/dev/null && \
+        nap "$TIMEOUT" && kill -TERM "$pid" 2>/dev/null && \
           nap 5 && kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
       cap_pid=$!
       wait "$pid" 2>/dev/null
@@ -480,7 +487,7 @@ spawn_check() {
       kill "$cap_pid" 2>/dev/null
       wait "$cap_pid" 2>/dev/null
       # A check that traps the TERM picks its own exit code; the deadline still passed.
-      [ -f "$DEADLINE_FILE" ] && rc=124
+      [ $(( $(date +%s) - started )) -ge "$TIMEOUT" ] && rc=124
     fi
     echo "$(( $(date +%s) - started ))" > "$LOG_DIR/$safe.seconds"
     echo "$rc" > "$EXIT_FILE"
@@ -530,6 +537,9 @@ xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\
 JUNIT_CASES=""
 ESC=$(printf '\033')
 
+# Break the two spellings of a GitHub workflow command, so a replayed log can't issue one.
+no_commands() { tr '\r' '\n' | sed -E -e 's/^([[:space:]]*)::/\1: :/' -e 's/##\[/# #[/g'; }
+
 # Print the fix a check asks for when its result is only shown; fail otherwise.
 # Same rule as shownFix in scripts/lib/check-shown.ts. The `error: script` line
 # is `bun run`'s own report of the check's exit code.
@@ -537,6 +547,8 @@ shown_fix() {
   local name="$1" rc="$2" log="$3" last fix
   [ "$rc" = "1" ] && [ -f "$log" ] || return 1
   case " ${SHOWN_CHECKS[*]} " in *" $name "*) ;; *) return 1 ;; esac
+  # bash drops NUL bytes from a variable, so a log that holds one is never shown.
+  [ "$(LC_ALL=C tr -d '\000' < "$log" | wc -c)" -eq "$(wc -c < "$log")" ] || return 1
   # Bytes, not characters (LC_ALL=C, grep -a): a log no tool can decode must not hide what follows the marker.
   last=$(export LC_ALL=C; sed -e "s/$ESC\[[0-9;]*m//g" -e 's/[[:space:]]*$//' "$log" |
     grep -avE '^$|^error: script "[^"]+" exited with code 1$' | tail -1) || return 1
@@ -554,7 +566,7 @@ for i in "${!ALL_CHECKS[@]}"; do
   LOG_FILE="$LOG_DIR/$safe.log"
 
   # No exit code on record (the worker was killed) is a failure of its own, never the check's own exit 1.
-  rc=$(cat "$EXIT_FILE" 2>/dev/null)
+  rc=$(cat "$EXIT_FILE" 2>/dev/null) || rc=""
   case "$rc" in ''|*[!0-9]*) rc="missing" ;; esac
   secs=""
   [ -f "$LOG_DIR/$safe.seconds" ] && secs=$(cat "$LOG_DIR/$safe.seconds" 2>/dev/null)
@@ -576,7 +588,7 @@ for i in "${!ALL_CHECKS[@]}"; do
   elif fix=$(shown_fix "$c" "$rc" "$LOG_FILE"); then
     SHOWN=$((SHOWN + 1))
     SHOWN_LIST+="  $c: $fix"$'\n'
-    SHOWN_REPORT+=$'\n--- '"$c"' (shown, not blocking) ---'$'\n'"$(tail -30 "$LOG_FILE" | sed -E 's/^([[:space:]]*):(:)/\1: \2/')"$'\n'
+    SHOWN_REPORT+=$'\n--- '"$c"' (shown, not blocking) ---'$'\n'"$(tail -30 "$LOG_FILE" | no_commands)"$'\n'
     printf '%s\tshown\t%s\t%s\t%s\n' "$c" "$rc" "$fix" "$secs" >> "$OUTCOMES"
     JUNIT_CASES+="    <testcase name=\"$c\" classname=\"verify\" file=\"verify\"><system-out>shown, not blocking: $(printf '%s' "$fix" | xml_escape)</system-out></testcase>"$'\n'
   else
