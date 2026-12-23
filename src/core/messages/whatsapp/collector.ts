@@ -98,6 +98,18 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => 
   signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
 });
 
+/** A message nobody sent again in time leaves a line in its chat that one is missing. */
+async function giveUpUnread(queue: MessageQueue, directory: ReturnType<typeof makeDirectory>, baileys: Baileys, before: number): Promise<void> {
+  for (const row of queue.db.query<{ id: string; wire: string }, [number]>('SELECT id,wire FROM unread WHERE since<?').all(before)) {
+    const [message] = await toMessages({ ...JSON.parse(row.wire) as WireMessage, message: { conversation: '' } }, directory, baileys, Date.now());
+    queue.tx(() => {
+      // A key of its own: should the message still arrive one day, it is added too.
+      if (message) queue.receive([{ ...message, key: `${message.key}?`, text: null, attachments: ['a message WhatsApp could not decrypt'] }]);
+      queue.db.query('DELETE FROM unread WHERE id=?').run(row.id);
+    });
+  }
+}
+
 export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
   const { queue, baileys, abort } = options;
   const waits = { ...WAITS, ...options.waits };
@@ -206,16 +218,6 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
       if (!wire.message) continue;
       queue.set('unreadable', null);
       if (!kept) received += queue.receive(await toMessages(wire, directory, baileys, Date.now()));
-    }
-  };
-  const giveUpUnread = async () => {
-    for (const row of queue.db.query<{ id: string; wire: string }, [number]>('SELECT id,wire FROM unread WHERE since<?').all(Date.now() - waits.unread)) {
-      const [message] = await toMessages({ ...JSON.parse(row.wire) as WireMessage, message: { conversation: '' } }, directory, baileys, Date.now());
-      queue.tx(() => {
-        // A key of its own: should the message still arrive one day, it is added too.
-        if (message) queue.receive([{ ...message, key: `${message.key}?`, text: null, attachments: ['a message WhatsApp could not decrypt'] }]);
-        queue.db.query('DELETE FROM unread WHERE id=?').run(row.id);
-      });
     }
   };
 
@@ -344,7 +346,7 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
         report();
         // An arrival that could not be read, such as a history the network cut off, gets another try.
         void read(++ticks % 12 === 0);
-        void giveUpUnread().catch(abort);
+        void giveUpUnread(queue, directory, baileys, Date.now() - waits.unread).catch(abort);
       } catch (error) { abort(error); }
     }, waits.report);
     const sends = setInterval(() => { try { sendWaiting(); } catch (error) { abort(error); } }, waits.outbox);
