@@ -1022,7 +1022,7 @@ export async function importFromFile(
     activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string> }> };
     /** Git first-commit date of the file (opt-in, see git-first-commit.ts); an undated page's fallback anchor. */
     firstCommitAt?: Date;
-    /** #12483: see OnStored. A streamed (oversized) file does not call it. */ onStored?: OnStored;
+    /** #12483: see OnStored. A streamed (oversized) file does not call it: only a full sync streams, and a full sync undoes no import that way. */ onStored?: OnStored;
     /** GBRA-217: a sync import's reason from Git and history-gap marker for the snapshot this import archives. */ history?: import('./page-state/versions.ts').VersionHistory;
     /** Wave B: the segmented-storage policy, read once per command; with the switch on, a Markdown file over the single-string ceiling imports streamed. Absent: it refuses as before. */
     bodyPolicy?: PageBodyPolicy;
@@ -1073,7 +1073,7 @@ export async function importFromFile(
   if (isCodeFilePath(relativePath)) {
     return importCodeFile(engine, relativePath, content, tagImportOriginUri({
       noEmbed: opts.noEmbed,
-      sourceId: opts.sourceId, history: opts.history,
+      sourceId: opts.sourceId, history: opts.history, onStored: opts.onStored,
     }, pathToFileURL(realpathOrResolve(filePath)).href));
   }
 

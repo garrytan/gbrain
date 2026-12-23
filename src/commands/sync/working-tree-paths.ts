@@ -143,7 +143,8 @@ export async function restoredWorkingTreePaths(engine: BrainEngine, sourceId: st
 
 /**
  * The gone paths a commit-only or full run may delete: none when they are most of the source or pass its delete caps, as
- * the working-tree valve of a `--working-tree` run decides (preflight.ts). They stay recorded.
+ * the working-tree valve of a `--working-tree` run decides (preflight.ts). They stay recorded. A full run's reconcile
+ * then counts them with every other page it would delete.
  */
 export async function deletableGonePaths(engine: BrainEngine, paths: WorkingTreePaths): Promise<readonly string[]> {
   const { gone, sourceId } = paths;
@@ -221,7 +222,7 @@ export async function importWithReceipt(paths: WorkingTreePaths | null | undefin
   }
 }
 
-/** Soft-deletes the page of a removed file whose delete is an undo, or leaves a receipt for an uncommitted removal. */
+/** Soft-deletes the page of a removed file whose delete is an undo, or leaves a receipt for an uncommitted removal when the page came from that file. */
 export async function softDeleteWorkingTreePage(engine: BrainEngine, paths: WorkingTreePaths, pagePath: string, slug: string): Promise<string[]> {
   const undo = paths.undo.get(pagePath), tracked = paths.tracked.get(pagePath);
   return maintenanceTransaction(engine, async tx => {
@@ -229,21 +230,9 @@ export async function softDeleteWorkingTreePage(engine: BrainEngine, paths: Work
     const [page] = await pageRows(tx, paths.sourceId, { slug });
     if (!page || page.deleted || (undo && (!isLeft(undo.receipt, page) || onDisk(paths.gitRoot, undo.path) !== false))) return [];
     const deleted = await tx.softDeletePages([slug], { sourceId: paths.sourceId });
-    if (deleted.length && tracked) paths.receipts.set(tracked.path, { page: Number(page.id), revision: (await pageRows(tx, paths.sourceId, { slug }))[0]!.revision, deleted: true });
+    if (deleted.length && tracked && page.source_path === pagePath) paths.receipts.set(tracked.path, { page: Number(page.id), revision: (await pageRows(tx, paths.sourceId, { slug }))[0]!.revision, deleted: true });
     return deleted;
   });
-}
-
-/** A full sync's undo of removed untracked files, before it reconciles the pages without a file. Returns the pages deleted. */
-export async function deleteGonePages(engine: BrainEngine, paths: WorkingTreePaths): Promise<number> {
-  const gone = undoPaths(paths, await deletableGonePaths(engine, paths));
-  const ids = new Map(gone.map(path => [paths.record[paths.checkout]![path]!.page, paths.pagePath(path)]));
-  let deleted = 0;
-  for (const page of ids.size ? await pageRows(engine, paths.sourceId, { ids: [...ids.keys()] }) : []) {
-    try { deleted += (await softDeleteWorkingTreePage(engine, paths, ids.get(Number(page.id))!, page.slug)).length; }
-    catch (error) { serr(`  Warning: the page of the removed file ${ids.get(Number(page.id))} was not deleted, the next sync tries again: ${error instanceof Error ? error.message : String(error)}`); }
-  }
-  return deleted;
 }
 
 /** After the run's writes, however they ended: its receipts, and no other checkout's receipt for a page it wrote. */

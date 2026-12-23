@@ -403,5 +403,96 @@ for (const backend of testBackends()) {
       await sync();
       expect(await restoredWorkingTreePaths(engine, 'notes', repo)).toEqual([]);
     }, 120_000);
+
+    const manyNotes = async () => {
+      for (let i = 0; i < 18; i++) write(`other-${i}`, `Committed ${i}.`);
+      git('add', '-A'); git('commit', '-qm', 'many notes'); await sync();
+      write('scratch', 'Untracked.'); await sync({ workingTree: true });
+    };
+
+    test('sync --full counts a removed untracked file together with the removed committed ones before it deletes', async () => {
+      await manyNotes(); await editPage('contacts', 'Saved in the database only.');
+      const all = Object.keys(await pages());
+      expect(all).toHaveLength(21);
+      for (const slug of all) if (slug !== 'notes/plan') unlinkSync(join(repo, `${slug}.md`));
+      await sync({ full: true });
+      expect(Object.keys(await pages())).toEqual(all);
+      expect((await pages())['notes/contacts']).toBe('Saved in the database only.');
+      await withEnv({ GBRAIN_ALLOW_MASS_RECONCILE: '1' }, () => sync({ full: true }));
+      expect(await pages()).toEqual({ 'notes/plan': 'Committed plan.' });
+      expect(existsSync(join(repo, 'notes/scratch.md'))).toBe(false);
+    }, 120_000);
+
+    test('sync --full keeps to sync.max_deletes across removed untracked and committed files', async () => {
+      await sync(); write('scratch', 'Untracked.'); await sync({ workingTree: true });
+      await engine.setConfig('sync.max_deletes.source.notes', '1');
+      unlinkSync(join(repo, 'notes/scratch.md')); unlinkSync(join(repo, 'notes/contacts.md'));
+      await sync({ full: true });
+      expect(await pages()).toEqual({ ...COMMITTED, 'notes/scratch': 'Untracked.' });
+      await engine.setConfig('sync.max_deletes.source.notes', '2');
+      await sync({ full: true });
+      expect(await pages()).toEqual({ 'notes/plan': 'Committed plan.' });
+    }, 120_000);
+
+    test('a page without a file that an uncommitted removal deleted is not given that file when it returns', async () => {
+      await sync(); write('idea', 'A file this source never imported.'); git('add', '-A'); git('commit', '-qm', 'idea');
+      await sync({ exclude: ['notes/idea.md'] });
+      await engine.putPage('notes/idea', { type: 'note', title: 'idea', compiled_truth: 'Saved without a file.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
+      unlinkSync(join(repo, 'notes/idea.md')); await sync({ workingTree: true });
+      git('checkout', '--', 'notes/idea.md'); await sync();
+      expect((await engine.getPage('notes/idea', { sourceId: 'notes', includeDeleted: true }))?.compiled_truth).toBe('Saved without a file.');
+      expect(await record()).toEqual({});
+    }, 120_000);
+
+    describe('code files', () => {
+      const SLUG = 'src-app-ts', CODE = 'export const version = 1;';
+      const writeCode = (text: string, name = 'app') => writeFileSync(join(repo, `src/${name}.ts`), `${text}\n`);
+      const syncCode = (extra: Record<string, unknown> = {}) => sync({ strategy: 'code', ...extra });
+      const code = async () => Object.fromEntries(Object.entries(await codeBodies()).map(([slug, body]) => [slug, body.trim()]));
+      const codeBodies = async () => Object.fromEntries((await engine.executeRaw<{ slug: string; body: string }>(
+        "SELECT slug, compiled_truth AS body FROM pages WHERE source_id='notes' AND deleted_at IS NULL ORDER BY slug")).map(r => [r.slug, r.body]));
+      beforeEach(async () => { mkdirSync(join(repo, 'src')); writeCode(CODE); git('add', '-A'); git('commit', '-qm', 'code'); await syncCode(); }, 120_000);
+
+      test('a restored code file does not overwrite the page saved at its slug since', async () => {
+        unlinkSync(join(repo, 'src/app.ts')); await syncCode({ workingTree: true });
+        await engine.executeRaw("DELETE FROM pages WHERE source_id='notes' AND slug=$1", [SLUG]);
+        await engine.putPage(SLUG, { type: 'code', page_kind: 'code', title: 'Kept', compiled_truth: 'Saved by an agent.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
+        git('checkout', '--', 'src/app.ts'); await syncCode();
+        expect(await code()).toEqual({ [SLUG]: 'Saved by an agent.' });
+      }, 120_000);
+
+      test('an edit saved while the undo is running is not overwritten', async () => {
+        unlinkSync(join(repo, 'src/app.ts')); await syncCode({ workingTree: true }); git('checkout', '--', 'src/app.ts');
+        await before('getPage', slug => slug === SLUG, async () => { await engine.executeRaw("DELETE FROM pages WHERE source_id='notes' AND slug=$1", [SLUG]);
+          await engine.putPage(SLUG, { type: 'code', page_kind: 'code', title: 'Kept', compiled_truth: 'Saved during the sync.', timeline: '', frontmatter: {} }, { sourceId: 'notes' }); }, () => syncCode());
+        expect(await code()).toEqual({ [SLUG]: 'Saved during the sync.' });
+      }, 120_000);
+
+      test('discarded edits, removals and new files are undone', async () => {
+        writeCode('export const version = 999;'); writeCode('export const scratch = true;', 'scratch'); await syncCode({ workingTree: true });
+        expect(await code()).toEqual({ [SLUG]: 'export const version = 999;', 'src-scratch-ts': 'export const scratch = true;' });
+        discardAll(); await syncCode();
+        expect(await code()).toEqual({ [SLUG]: CODE });
+        unlinkSync(join(repo, 'src/app.ts')); await syncCode({ workingTree: true });
+        expect(await code()).toEqual({});
+        discardAll(); await syncCode();
+        expect(await code()).toEqual({ [SLUG]: CODE });
+        expect(await syncCode()).toBe('up_to_date');
+      }, 120_000);
+    });
+
+    test('a restored file over the single-string ceiling does not overwrite the page saved at its slug since', async () => {
+      await engine.setConfig('pages.segmented_storage', 'on');
+      const line = '- journal line with enough text to fill a segment quickly\n';
+      writeFileSync(join(repo, 'notes/big.md'), `---\ntype: concept\ntitle: Big\n---\n\n# Big\n\n${line.repeat(Math.ceil(25 * 1024 ** 2 / line.length))}`);
+      git('add', '-A'); git('commit', '-qm', 'big'); await sync({ full: true });
+      expect(await engine.executeRaw("SELECT body_storage FROM pages WHERE source_id='notes' AND slug='notes/big'")).toEqual([{ body_storage: 'segmented' }]);
+      unlinkSync(join(repo, 'notes/big.md')); await sync({ workingTree: true });
+      expect(await pages()).toEqual(COMMITTED);
+      await engine.executeRaw("DELETE FROM pages WHERE source_id='notes' AND slug='notes/big'");
+      await engine.putPage('notes/big', { type: 'note', title: 'big', compiled_truth: 'Saved by an agent.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
+      git('checkout', '--', 'notes/big.md'); await sync();
+      expect((await pages())['notes/big']).toBe('Saved by an agent.');
+    }, 240_000);
   });
 }

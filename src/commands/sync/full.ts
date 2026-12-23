@@ -60,7 +60,7 @@ import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames,
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
-import { deleteGonePages, importWithReceipt, openWorkingTreePaths, saveReceipts, settleWorkingTreePaths, softDeleteWorkingTreePage, trackWorkingTreePaths, type WorkingTreePaths } from './working-tree-paths.ts';
+import { deletableGonePaths, importWithReceipt, openWorkingTreePaths, saveReceipts, settleWorkingTreePaths, softDeleteWorkingTreePage, trackWorkingTreePaths, undoPaths, type WorkingTreePaths } from './working-tree-paths.ts';
 import { buildLosslessWorkingTreeManifest } from '../../core/sync-delta.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 
@@ -220,10 +220,9 @@ export async function performFullSync(
   class UnreadablePathsAbort extends Error {}
   let reconcileResult: { deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] } | null = null;
   const advanceFull = async (): Promise<void> => {
-    const undone = workingTreePaths ? await deleteGonePages(engine, workingTreePaths) : 0;
     try {
+      if (workingTreePaths) undoPaths(workingTreePaths, await deletableGonePaths(engine, workingTreePaths));
       reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, workingTreePaths });
-      reconcileResult.deleted += undone;
     } finally {
       if (workingTreePaths) await saveReceipts(engine, workingTreePaths);
     }
@@ -553,7 +552,7 @@ async function reconcileFullSyncDeletes(
   opts: SyncOpts,
   input: { company: ReturnType<typeof currentCompanyBrainSync>; gitContextRoot: string; syncScopeRoot: string; slugRoot: string | undefined;
     metafilePages: MetafilePagesMode; previousCommit: string | null; holds: LegacyHolds | null;
-    /** #12483: the page of an uncommitted removal is deleted with its receipt. */
+    /** #12483: the page of a removed untracked file goes under the same delete limits, and that of an uncommitted removal with its receipt. */
     workingTreePaths: WorkingTreePaths | null },
 ): Promise<{ deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] }> {
   const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, workingTreePaths } = input;
@@ -714,7 +713,7 @@ async function reconcileFullSyncDeletes(
         deletableSlugs = [];
         for (const slug of plan.staleSlugs) {
           const sp = pathBySlug.get(slug);
-          if (sp && !everCommitted.has(toGitPath(sp))) dbOnlySlugs.push(slug);
+          if (sp && !everCommitted.has(toGitPath(sp)) && !workingTreePaths?.undo.has(sp)) dbOnlySlugs.push(slug);
           else deletableSlugs.push(slug);
         }
       } else if (!company) {
@@ -779,10 +778,11 @@ async function reconcileFullSyncDeletes(
         const sp = pathBySlug.get(slug);
         return sp != null && unsyncableReason(sp, reconcileSyncOpts) === 'malformed-path';
       }).length;
-      const removed = (slug: string) => workingTreePaths?.tracked.has(pathBySlug.get(slug) ?? '') === true;
+      const removed = (slug: string) => { const sp = pathBySlug.get(slug) ?? ''; return !!workingTreePaths && (workingTreePaths.tracked.has(sp) || workingTreePaths.undo.has(sp)); };
       for (const slug of deletableSlugs.filter(removed)) {
-        try { reconciledDeletes += (await softDeleteWorkingTreePage(engine, workingTreePaths!, pathBySlug.get(slug)!, slug)).length; }
-        catch { /* best-effort */ }
+        const sp = pathBySlug.get(slug)!;
+        try { reconciledDeletes += (await softDeleteWorkingTreePage(engine, workingTreePaths!, sp, slug)).length; }
+        catch (error) { serr(`  Warning: the page of the removed file ${sanitizePathForDisplay(sp)} was not deleted, sync again to retry: ${error instanceof Error ? error.message : String(error)}`); }
       }
       deletableSlugs = deletableSlugs.filter(slug => !removed(slug));
       for (let i = 0; i < deletableSlugs.length; i += DELETE_BATCH_SIZE) {
