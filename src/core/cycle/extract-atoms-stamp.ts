@@ -33,6 +33,30 @@ export async function runPhaseExtractAtomsStamped(engine: BrainEngine, opts: Ext
   return result;
 }
 
+/** An unscoped cycle holds the global lock. Take the extraction source's lock for this phase. */
+export async function runCycleExtractAtoms(
+  engine: BrainEngine,
+  opts: ExtractAtomsOpts,
+  sourceLock?: { id: string; onLost: (error: Error) => void },
+): Promise<PhaseResult> {
+  if (!sourceLock) return runPhaseExtractAtomsStamped(engine, opts);
+
+  const { LockUnavailableError, withRefreshingLock } = await import('../db-lock.ts');
+  try {
+    return await withRefreshingLock(engine, sourceLock.id, leaseSignal => runPhaseExtractAtomsStamped(engine, {
+      ...opts,
+      signal: opts.signal ? AbortSignal.any([opts.signal, leaseSignal]) : leaseSignal,
+    }), { ttlMinutes: 5, onLockLost: sourceLock.onLost });
+  } catch (error) {
+    if (!(error instanceof LockUnavailableError) || error.lockId !== sourceLock.id) throw error;
+    return {
+      phase: 'extract_atoms', status: 'skipped', duration_ms: 0,
+      summary: `skipped: another run holds ${sourceLock.id}`,
+      details: { reason: 'cycle_already_running', lock_id: sourceLock.id },
+    };
+  }
+}
+
 /**
  * Backlog sources with no `last_extract_atoms_at` inside the warn window.
  * Fail-open: an unreadable sources table returns null (callers do not warn).
