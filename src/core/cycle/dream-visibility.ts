@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { ownerOnlySourceSql } from '../access/owner-only.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { corpusFileSessionId } from '../context/corpus-segments.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -48,7 +49,7 @@ export async function closedWithInputs(engine: BrainEngine, pageIds: readonly nu
 
 export interface TranscriptRef { filePath: string; content?: string }
 
-/** The least length at which a session id names one conversation: inside a longer file name, or to open a file marked in its own header. */
+/** The least length at which a session id inside a longer file name names one conversation. */
 const SESSION_KEY_MIN = 12;
 /** A file name that holds a day or a long id names one conversation; any other name can belong to several. */
 const namesOne = (name: string): boolean => (name.match(/\d/g)?.length ?? 0) >= 6 || name.split(/[^a-z0-9]+/i).some(part => part.length >= 12 && /\d.*\d/.test(part));
@@ -73,10 +74,10 @@ function readFile(text: string): { header: Record<string, unknown>; bodies: stri
 /**
  * The transcripts whose conversation is private. A page decides over the header of its file, because a person may have
  * opened or closed the page since the file was written:
- * - a conversation page, or a file with a page (stored from this file, or the conversation of its session), as that page reads to others now;
- * - a file without a page by its own header, or when it has the same name as a page that not every reader gets.
- * With several pages one closed page is enough, also one that names the file as its transcript or holds its text. A
- * conversation page that no longer exists counts only with `missing: 'private'`; a deleted one keeps its mark.
+ * - a conversation page, or a file with a page stored from it, as that page reads to others now;
+ * - a file without such a page by its own header, or when it has the same name as a page that not every reader gets.
+ * Always private: a file in an owner-only source, and one whose session, text or path (as `raw_transcript`) a page has that
+ * not every reader gets. A conversation page that no longer exists counts only with `missing: 'private'`; a deleted one keeps its mark.
  */
 export async function privateTranscripts(engine: BrainEngine, refs: readonly TranscriptRef[], opts: { missing: 'private' | 'open' }): Promise<Set<string>> {
   const closed = new Set<string>(), openPage = new Set<string>();
@@ -98,11 +99,12 @@ export async function privateTranscripts(engine: BrainEngine, refs: readonly Tra
   }
   if (pages.length) {
     const found = await asOtherReader(engine, () => engine.executeRaw<{ file: string; known: boolean; opens: boolean | null; closed: boolean | null }>(
-      `SELECT e."filePath" AS file, p.id IS NOT NULL AS known, p.deleted_at IS NULL AND (p.source_path=e.path OR p.source_path IS NULL) AND NOT s.archived AS opens, CASE WHEN p.id IS NOT NULL THEN ${hiddenPageSql('p')} END AS closed
+      `SELECT e."filePath" AS file, p.id IS NOT NULL AS known, p.deleted_at IS NULL AND COALESCE(p.source_path=e.path, p.slug=regexp_replace(e.path, '\\.(md|mdx|txt)$', '', 'i')) AND NOT s.archived AS opens,
+              CASE WHEN ${ownerOnlySourceSql('e.source_id')} THEN true WHEN p.id IS NOT NULL THEN ${hiddenPageSql('p')} END AS closed
          FROM jsonb_to_recordset($1::text::jsonb) AS e("filePath" text, source_id text, slug text, path text)
          LEFT JOIN pages p ON p.source_id=e.source_id AND (p.slug=e.slug OR p.source_path=e.path) LEFT JOIN sources s ON s.id=p.source_id`, [JSON.stringify(pages)]));
     for (const row of found) {
-      if (row.known ? row.closed !== false : opts.missing === 'private' && row.file.startsWith(CONVERSATION_PAGE_URI_PREFIX)) closed.add(row.file);
+      if (row.closed || (row.known ? row.closed === null : opts.missing === 'private' && row.file.startsWith(CONVERSATION_PAGE_URI_PREFIX))) closed.add(row.file);
       else if (row.opens) openPage.add(row.file);
     }
   }
@@ -124,23 +126,16 @@ export async function privateTranscripts(engine: BrainEngine, refs: readonly Tra
   const names = new Set(rows.map(row => row.slug.split('/').pop() ?? '').filter(namesOne).map(sessionKey));
   const named = new Set(rows.flatMap(row => row.raw?.trim() ? [row.raw.trim().replace(/^(?:\.\/)+/, '')] : []));
   const sessions = new Set(rows.flatMap(row => row.session ? [sessionKey(row.session)] : []).filter(Boolean));
-  const markedAlone: Array<{ filePath: string; keys: string[] }> = [];
   for (const { filePath, header, bodies } of open) {
     const name = basename(filePath), ownPage = openPage.has(filePath);
     const stem = sessionKey(name.replace(/\.(md|txt)$/i, ''));
     const keys = [stem, sessionKey(corpusFileSessionId(name)),
       ...[header.session_id, (header.transcript_import as { session_id?: unknown } | undefined)?.session_id].flatMap(id => typeof id === 'string' ? [sessionKey(id)] : [])];
-    if (keys.some(key => sessions.has(key)) || [...sessions].some(key => key.length >= SESSION_KEY_MIN && stem.includes(key))
+    if ((!ownPage && isDerivationPrivate({ type: typeof header.type === 'string' ? header.type : null, frontmatter: header }))
+      || keys.some(key => sessions.has(key)) || [...sessions].some(key => key.length >= SESSION_KEY_MIN && stem.includes(key))
       || (!ownPage && names.has(sessionKey(slugifyPath(name.replace(/\.(md|txt)$/i, '')))))
       || [...named].some(raw => filePath === raw || filePath.split(sep).join('/').endsWith(`/${raw}`))
       || bodies.some(body => hashes.has(sha256(body)))) closed.add(filePath);
-    else if (!ownPage && isDerivationPrivate({ type: typeof header.type === 'string' ? header.type : null, frontmatter: header })) markedAlone.push({ filePath, keys: keys.filter(key => key.length >= SESSION_KEY_MIN) });
-  }
-  if (markedAlone.length) {
-    const opened = new Set((await asOtherReader(engine, () => engine.executeRaw<{ key: string }>(
-      `SELECT s.key FROM pages p JOIN sources src ON src.id=p.source_id AND NOT src.archived CROSS JOIN LATERAL (SELECT replace(replace(lower(p.frontmatter->'transcript_import'->>'session_id'), '-', ''), '_', '') AS key) s
-        WHERE s.key=ANY($1::text[]) AND p.type='conversation' AND p.deleted_at IS NULL AND NOT ${hiddenPageSql('p')}`, [markedAlone.flatMap(file => file.keys)]))).map(row => row.key));
-    for (const { filePath, keys } of markedAlone) if (!keys.some(key => opened.has(key))) closed.add(filePath);
   }
   return closed;
 }
