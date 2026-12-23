@@ -14,8 +14,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { collectSourceFiles, giveBackNames } from '../src/core/backup/source-files.ts';
-import { archiveExclusion } from '../src/core/backup/snapshot.ts';
+import { checkedRelativePath, writeInstallReceipt } from '../src/core/agent-install/state.ts';
+import { readBackupManifest } from '../src/core/backup/archive.ts';
+import { leaveOutActingFiles } from '../src/core/backup/restored-files.ts';
+import { collectOutsideFiles, giveBackNames, publishWithOutside } from '../src/core/backup/source-files.ts';
 import { createBackup, restoreBackup } from '../src/core/backup/rust-snapshot.ts';
 import { PHYSICAL_ROOT_MARKER } from '../src/core/persistence/root-metadata.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -108,18 +110,20 @@ describe.each(['new', 'previous release'] as const)('a %s brain', made => {
     await cli(home, ['files', 'upload', join(vault, 'media/photo.bin'), '--page', 'people/alice-example', '--source', 'vault']);
     const files = { vault: tree(vault), attachments: tree(attachments) };
     symlinkSync(join(home, 'elsewhere.md'), join(vault, 'notes', 'link.md'));
-    put(vault, { '.env': 'KEY=value\n' });
+    put(vault, { '.env': 'KEY=value\n', '.cache/x': 'x' });
     const before = await tables(home);
     for (const name of FILLED) expect(before[name]!.length, name).toBeGreaterThan(0);
     const archive = join(temporary, `${made.replace(' ', '-')}.gbrain-backup`);
     const created = await json(home, ['backup', 'create', '--output', archive, '--json']);
     const omitted = (created.manifest.omitted as string[]).join('\n');
     expect(omitted).toContain('links and special files: notes/link.md.');
-    expect(omitted).toContain('credential/environment filename: .env.');
+    expect(omitted).toContain('cache or browser profile: .cache.');
+    expect(created.manifest.entries.map((e: { path: string }) => e.path)).toContain('files/restored-sources/vault/.env');
 
     renameSync(home, `${home}-lost`);
     const into = join(temporary, `restored-${made.replace(' ', '-')}`);
     const restored = await json(temporary, ['backup', 'restore', archive, '--into', into, '--json']);
+    expect(restored.reconnect_required.join('\n')).toContain('Left out restored-sources/vault/.env');
     const after = await tables(into);
     expect(Object.keys(after)).toEqual(Object.keys(before));
     expect(Object.keys(before).filter(name => !Bun.deepEquals(after[name], before[name], true)).filter(name => !CHANGED_BY_RESTORE.includes(name))).toEqual([]);
@@ -151,64 +155,166 @@ describe.each(['new', 'previous release'] as const)('a %s brain', made => {
 });
 
 /** Collects the files of made-up sources the way `backup create` does. */
-function collect(root: string, sources: Array<{ id: string; local_path: string | null }>, used: Array<{ path: string; size: number }> = [], managedPaths: string[] = []) {
+function collect(root: string, sources: Array<{ id: string; local_path: string | null }>, options: { used?: number; managedPaths?: string[]; config?: Record<string, unknown> } = {}) {
   const work = mkdtempSync(join(temporary, 'work-'));
-  const result = collectSourceFiles({ root, work, sources: sources.map(s => ({ ...s, managed_relative_path: null })), managedPaths, storagePath: null, used, exclusion: archiveExclusion });
-  return { ...result, paths: result.files.map(f => f.path) };
+  const result = collectOutsideFiles({ root, work, sources: sources.map(s => ({ ...s, managed_relative_path: null })), managedPaths: options.managedPaths ?? [],
+    config: (options.config ?? {}) as never, used: [{ path: 'database.tar', size: options.used ?? 0 }] });
+  return { ...result, paths: result.files.map(f => f.path.slice(6)).sort() };
 }
-const GIB = 1024 ** 3;
+/** Unpacks collected files and gives them their names back, as a restore does. */
+function restoreFiles({ files, names, managed }: ReturnType<typeof collect>) {
+  const unpacked = mkdtempSync(join(temporary, 'unpacked-'));
+  for (const { path, file } of files) put(unpacked, { [path.slice(6)]: readFileSync(file) });
+  return { unpacked, ...giveBackNames(unpacked, files.map(f => f.path.slice(6)), managed, names) };
+}
+const CAP = 8 * 1024 ** 3;
+const room = (root: string): boolean => statfsSync(root).bavail * statfsSync(root).bsize > CAP + 1024 ** 3;
 
 describe('which files are collected', () => {
-  test('without room for everything, notes go first and the rest is named', () => {
+  test('without room for everything, notes go first and every other file is named', () => {
     const root = mkdtempSync(join(temporary, 'full-'));
-    put(root, { 'v/video.bin': 'x'.repeat(5000), 'v/small.bin': 'x', 'v/note.md': 'n'.repeat(3000) });
-    const { paths, omitted } = collect(root, [{ id: 'v', local_path: join(root, 'v') }], [{ path: 'database.tar', size: 8 * GIB - 4000 }]);
+    const videos = Array.from({ length: 25 }, (_, i) => `video-${i}.bin`);
+    put(root, { 'v/small.bin': 'x', 'v/note.md': 'n'.repeat(3000), ...Object.fromEntries(videos.map(name => [`v/${name}`, 'x'.repeat(5000)])) });
+    const { paths, omitted, leftOut } = collect(root, [{ id: 'v', local_path: join(root, 'v') }], { used: CAP - 8500 });
     // On a disk with less than 8 GiB free nothing fits, and everything is named instead.
-    if (statfsSync(root).bavail * statfsSync(root).bsize > 9 * GIB) expect(paths).toEqual(['files/restored-sources/v/note.md', 'files/restored-sources/v/small.bin']);
-    expect(omitted.join()).toContain('over the room left in the archive or on the disk: ');
-    expect(omitted.join()).toContain('video.bin');
+    if (room(root)) expect(paths).toEqual(['restored-sources/v/note.md', 'restored-sources/v/small.bin']);
+    expect(omitted.join()).toContain('more, listed in source_files_left_out in the backup file');
+    expect(Object.values(leftOut).flat()).toEqual(expect.arrayContaining(videos));
+  });
+
+  test('the configuration the archive also holds is counted', () => {
+    const root = mkdtempSync(join(temporary, 'config-'));
+    put(root, { 'v/note.md': 'n'.repeat(55) });
+    expect(collect(root, [{ id: 'v', local_path: join(root, 'v') }], { used: CAP - 55, config: { engine: 'pglite' } }).paths).toEqual([]);
   });
 
   test('a folder inside another source is archived once, and a missing one is named', () => {
     const root = mkdtempSync(join(temporary, 'nested-'));
     put(root, { 'v/a.md': 'a', 'v/code/b.md': 'b' });
     const { paths, sources, omitted } = collect(root, [{ id: 'inner', local_path: join(root, 'v/code') }, { id: 'outer', local_path: join(root, 'v') }, { id: 'gone', local_path: join(root, 'gone') }]);
-    expect(paths.sort()).toEqual(['files/restored-sources/outer/a.md', 'files/restored-sources/outer/code/b.md']);
+    expect(paths).toEqual(['restored-sources/outer/a.md', 'restored-sources/outer/code/b.md']);
     expect(sources).toEqual({ outer: 'restored-sources/outer', inner: 'restored-sources/outer/code' });
     expect(omitted).toEqual([`External source gone: ${join(root, 'gone')} (its files are not in this backup: the folder is not on this machine).`]);
   });
 
-  test('the files of a source an earlier restore left unconnected stay in the next backup; a connected one does not come back connected', () => {
+  test('a source connected to a folder of an earlier restore gets another one, also when it is the folder of all of them', () => {
     const root = mkdtempSync(join(temporary, 'again-'));
     put(root, { 'restored-sources/v/a.md': 'a' });
-    expect(collect(root, [{ id: 'v', local_path: null }]).paths).toEqual(['files/restored-sources/v/a.md']);
-    expect(collect(root, [{ id: 'v', local_path: join(root, 'restored-sources/v') }]).managed).toEqual(['restored-sources/v-2']);
-    expect(collect(root, [{ id: 'v', local_path: null }], [], ['restored-sources/v'])).toMatchObject({ paths: [], sources: { v: 'restored-sources/v' } });
+    expect(collect(root, [{ id: 'v', local_path: join(root, 'restored-sources/v') }])).toMatchObject({ paths: ['restored-sources-2/v/a.md'], sources: { v: 'restored-sources-2/v' } });
+    expect(collect(root, [{ id: 'all', local_path: join(root, 'restored-sources') }])).toMatchObject({ paths: ['restored-sources-2/all/v/a.md'], managed: ['restored-sources-2/all'] });
+  });
+
+  test('a restored folder that no source points at is archived', () => {
+    const root = mkdtempSync(join(temporary, 'left-'));
+    put(root, { 'restored-sources-2/v/a.md': 'a' });
+    expect(collect(root, [{ id: 'v', local_path: null }]).paths).toEqual(['restored-sources/v/a.md']);
+    expect(collect(root, [{ id: 'v', local_path: null }], { managedPaths: ['restored-sources-2/v'] }).paths).toEqual([]);
+  });
+
+  test('ordinary files that look like the work of a backup are archived; an unfinished backup is named', () => {
+    const root = mkdtempSync(join(temporary, 'plans-'));
+    put(root, { 'v/.gbrain-backup-plan.md': 'plan', 'v/.gbrain-backup-plans/a.md': 'a', 'v/restored-names': 'mine', 'v/.gbrain-backup-aB3dE6/config.json': '{}', 'v/.gbrain-backup-aB3dE6/database.tar': 'x' });
+    const { paths, omitted } = collect(root, [{ id: 'v', local_path: join(root, 'v') }]);
+    expect(paths).toEqual(['restored-sources/v/.gbrain-backup-plan.md', 'restored-sources/v/.gbrain-backup-plans/a.md', 'restored-sources/v/restored-names']);
+    expect(omitted.join()).toContain('work folder of an unfinished backup: .gbrain-backup-aB3dE6.');
+  });
+
+  test.skipIf(process.platform === 'win32')('names and ids that an archive refuses come back', () => {
+    const root = mkdtempSync(join(temporary, 'aux-'));
+    put(root, { 'v/What now?.md': '1', 'v/con.md': '2', 'v/restored-names/a.md': '3' });
+    mkdirSync(join(root, 'empty'));
+    const got = collect(root, [{ id: 'aux', local_path: join(root, 'v') }, { id: 'nul', local_path: join(root, 'empty') }]);
+    for (const path of [...got.managed, ...got.paths]) expect(checkedRelativePath(path)).toBe(path);
+    const { unpacked, managed, notices } = restoreFiles(got);
+    expect(tree(join(unpacked, got.sources.aux!))).toEqual(tree(join(root, 'v')));
+    expect(readdirSync(unpacked)).toEqual(['restored-sources']);
+    expect([managed.length, notices]).toEqual([2, []]);
   });
 
   test.skipIf(process.platform !== 'linux')('two names that differ only in case both come back', () => {
     const root = mkdtempSync(join(temporary, 'case-'));
     put(root, { 'v/Note.md': 'upper', 'v/note.md': 'lower', 'v/Dir/x.md': '1', 'v/dir/x.md': '2' });
-    const { files, names, managed } = collect(root, [{ id: 'v', local_path: join(root, 'v') }]);
-    const unpacked = mkdtempSync(join(temporary, 'unpacked-'));
-    for (const { path, file } of files) put(unpacked, { [path.slice(6)]: readFileSync(file) });
-    const { paths, notices } = giveBackNames(unpacked, files.map(f => f.path.slice(6)), managed, names);
+    const { unpacked, paths, notices } = restoreFiles(collect(root, [{ id: 'v', local_path: join(root, 'v') }]));
     expect(tree(join(unpacked, 'restored-sources/v'))).toEqual(tree(join(root, 'v')));
     expect(paths.sort()).toEqual(['restored-sources/v/Dir/x.md', 'restored-sources/v/Note.md', 'restored-sources/v/dir/x.md', 'restored-sources/v/note.md']);
     expect(notices).toEqual([]);
   });
 
-  test('an archive cannot use a name to write outside its folder or over another file', () => {
+  test('an archive cannot use a name to write outside its folder, over another file, or to leave folders Git would open', () => {
     const unpacked = mkdtempSync(join(temporary, 'names-'));
-    const own = ['../../out.md', '/out.md', 'a/../../../out.md', 'taken.md', ''];
-    const archived = own.map((_, i) => `restored-sources/v/.renamed-by-backup/${i}-x.md`);
-    put(unpacked, { 'restored-sources/v/taken.md': 'first', ...Object.fromEntries(archived.map(path => [path, 'x'])) });
-    const { paths, notices } = giveBackNames(unpacked, archived, ['restored-sources/v'], Object.fromEntries(archived.map((path, i) => [path, own[i]!])));
-    expect(paths).toEqual(archived);
-    expect(notices).toHaveLength(own.length);
-    expect(Object.keys(tree(unpacked)).sort()).toEqual([...archived, 'restored-sources/v/taken.md'].sort());
-    expect(readFileSync(join(unpacked, 'restored-sources/v/taken.md'), 'utf8')).toBe('first');
+    const own = ['restored-sources/v/../../out.md', '/out.md', 'elsewhere/out.md', 'restored-sources/v/taken.md', '',
+      `restored-sources/v/objects/${'o'.repeat(300)}`, `restored-sources/v/refs/${'r'.repeat(300)}/x`, `restored-sources/v/refs/a/${'r'.repeat(300)}/x`];
+    const archived = own.map((_, i) => `restored-names/${i}-x.md`), kept = ['restored-sources/v/taken.md', 'restored-sources/v/HEAD', 'restored-sources/v/config'];
+    put(unpacked, Object.fromEntries([...archived, ...kept].map(path => [path, 'first'])));
+    const managed = ['restored-sources/v', 'restored-names'];
+    const got = giveBackNames(unpacked, [...archived, ...kept], managed, Object.fromEntries(archived.map((path, i) => [path, own[i]!])));
+    expect(got).toMatchObject({ paths: [...archived, ...kept], managed });
+    expect(got.notices).toHaveLength(own.length);
+    leaveOutActingFiles(unpacked, got.paths, got.managed);
+    expect(readdirSync(join(unpacked, 'restored-sources/v')).sort()).toEqual(['HEAD', 'config', 'taken.md']);
+    expect(readdirSync(unpacked).sort()).toEqual(['restored-names', 'restored-sources']);
   });
+
+  test('a disk that refuses the larger archive still gets the database, and the backup says so', async () => {
+    const root = mkdtempSync(join(temporary, 'limit-'));
+    put(root, { 'v/a.md': 'a' });
+    const outside = collect(root, [{ id: 'v', local_path: join(root, 'v') }]);
+    const refuse = (code: string) => publishWithOutside(outside, root, {} as never, async given => {
+      if (given.files.length) throw Object.assign(new Error(code), { code });
+      return given;
+    });
+    expect(await refuse('EFBIG')).toMatchObject({ files: [], managed: [], sources: {} });
+    expect((await refuse('ENOSPC')).omitted.join()).toContain('No source files and no local attachments are in this backup');
+    await expect(refuse('EIO')).rejects.toThrow('EIO');
+  });
+});
+
+describe('backup after backup on PGLite', () => {
+  /** A brain with one source outside, and an in-agent install receipt when `installed`. */
+  async function brain(root: string, folder: string, installed: boolean): Promise<void> {
+    mkdirSync(join(root, '.gbrain'), { recursive: true });
+    const database = join(root, '.gbrain', 'brain.pglite');
+    const engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite', database_path: database });
+    await engine.initSchema();
+    await engine.executeRaw(`SELECT set_config('gbrain.topology_change','on',true)`);
+    await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('notes', 'notes', $1, '{}')`, [folder]);
+    await engine.disconnect();
+    writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: database, embedding_disabled: true }));
+    if (!installed) return;
+    put(root, { 'memory/a.md': 'managed' });
+    writeInstallReceipt({ format_version: 1, installation_id: crypto.randomUUID(), root, harness: 'grok-bot', source_id: 'default', database_path: database, state: 'ready', initialized: true, adopted: false,
+      managed_paths: ['memory'], owned_files: {}, native: { skill_id: 's', routine_id: 'r', verification: 'unverified' }, search_mode_confirmation_required: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+  }
+  const archived = (archive: string): string[] => readBackupManifest(archive).entries.map(e => e.path).filter(path => path.startsWith('files/restored'));
+
+  test.each([false, true])('the files stay in every later backup and none fails (in-agent install: %p)', async installed => {
+    const at = (name: string): string => join(temporary, `cycle-${installed}-${name}`);
+    const [first, second, third] = [at('1'), at('2'), at('3')];
+    put(at('folder'), { 'a.md': 'a', 'picture.bin': 'p', ...(process.platform === 'win32' ? {} : { 'What now?.md': 'odd' }) });
+    const files = tree(at('folder'));
+    await brain(first, at('folder'), installed);
+    await createBackup({ output: `${first}.bak`, root: first });
+    await restoreBackup({ archive: `${first}.bak`, into: second });
+    // Not connected yet.
+    await createBackup({ output: `${second}.bak`, root: second });
+    expect(archived(`${second}.bak`)).toEqual(archived(`${first}.bak`));
+    // Connected to the restored folder, then restored again.
+    const engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite', database_path: join(second, '.gbrain', 'brain.pglite') });
+    await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'notes'`, [join(second, 'restored-sources', 'notes')]);
+    await engine.disconnect();
+    await createBackup({ output: `${second}-connected.bak`, root: second });
+    await restoreBackup({ archive: `${second}-connected.bak`, into: third });
+    expect(tree(join(third, 'restored-sources-2', 'notes'))).toEqual(files);
+    const last = await createBackup({ output: `${third}.bak`, root: third });
+    expect(archived(`${third}.bak`)).toHaveLength(Object.keys(files).length);
+    expect((last.manifest.sources as Array<Record<string, unknown>>).find(s => s.id === 'notes')!.archived_files).toBe('restored-sources/notes');
+    // The folder can go once its files are elsewhere.
+    rmSync(join(third, 'restored-sources-2'), { recursive: true });
+    const gone = await createBackup({ output: `${third}-gone.bak`, root: third });
+    expect((gone.manifest.omitted as string[]).join()).toContain('External source notes: ');
+  }, 180_000);
 });
 
 const TARGET = detectAddonTarget();
@@ -230,4 +336,6 @@ test.skipIf(!HAVE_ADDON)('a Rust brain brings the files back too', async () => {
   expect(tree(join(into, 'restored-sources', 'vault'))).toEqual(files);
   expect(result.reconnect_required.join('\n')).toContain('Source vault: its files from the backup are in ');
   expect(result.reconnect_required.join('\n')).toContain('External source ext: /somewhere/else (its files are not in this backup');
+  const again = await createBackup({ output: `${into}.gbrain-backup`, root: into, addon });
+  expect(again.manifest.entries.filter(e => e.path.startsWith('files/restored'))).toHaveLength(2);
 });
