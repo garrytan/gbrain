@@ -50,12 +50,12 @@ export const WRITE_ATTRIBUTION_CONTENT_COLUMNS: Record<AttributedTable, readonly
 };
 /**
  * Columns whose change leaves attribution untouched: physical projections
- * (embeddings and their identity), the date the user last repeated a fact, and the trust tier and its origin record,
+ * (embeddings and their identity), the days the user repeated a fact, and the trust tier and its origin record,
  * which trust/schema.ts stamps and guards (a confirmation or backfill is not a
  * content rewrite, so it does not move last_write_*).
  */
 export const WRITE_ATTRIBUTION_PROJECTION_COLUMNS: Record<AttributedTable, readonly string[]> = {
-  facts: ['embedding', 'embedded_at', 'embedding_model', 'embedded_text_hash', 'source_window', 'last_confirmed_at', ...TRUST_ROW_COLUMNS],
+  facts: ['embedding', 'embedded_at', 'embedding_model', 'embedded_text_hash', 'source_window', 'last_confirmed_at', 'confirmed_days', ...TRUST_ROW_COLUMNS],
   takes: ['embedding', 'embedded_at', 'updated_at', 'embedding_model', 'embedded_text_hash', ...TRUST_ROW_COLUMNS],
   timeline_entries: [...TRUST_ROW_COLUMNS],
 };

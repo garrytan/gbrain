@@ -1,7 +1,8 @@
 /**
  * A preference the user says again must not age as if it had been said once.
  * GBrain answers `duplicate` for a repeat; the repeat's date is stored in
- * facts.last_confirmed_at and the session-start list ranks by it.
+ * facts.last_confirmed_at, its days in facts.confirmed_days, and the
+ * session-start list ranks by both.
  *
  * Protects, on PGLite and Postgres, on an unmanaged and a managed source: an
  * old preference repeated through `remember` or automatic capture is on the
@@ -192,6 +193,32 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     await remember(PREF);
     expect(await listed()).toContain(PREF);
   }), 60_000);
+
+  test('every day it was said counts, up to the last ten', () => run(async () => {
+    const ago = (days: number) => new Date(Date.now() - days * DAY);
+    const day = (days: number) => ago(days).toISOString().slice(0, 10);
+    const said = async (days: number) => {
+      extracts([{ fact: PREF, attributed_to: 'user' }]);
+      expect(await capture('mcp:extract_facts', `sess-${days}`, { validFrom: ago(days) })).toMatchObject({ inserted: 0, duplicate: 1 });
+    };
+    const days = async () => (await engine.executeRaw<{ days: string[] }>(
+      'SELECT to_jsonb(confirmed_days) AS days FROM facts WHERE source_id=$1 AND fact=$2', [sourceId, PREF]))[0].days;
+    await oldPreference();
+    // Said once more, three weeks ago: six newer notes still push it off a list of four.
+    await said(22);
+    expect(await listed()).not.toContain(PREF);
+    // Said on two other days as well, reported late: the date stays, the days count.
+    await said(28);
+    await said(35);
+    await said(35);
+    expect(await days()).toEqual([day(35), day(28), day(22)]);
+    expect((await rows())[0].last_confirmed_at!.toISOString().slice(0, 10)).toBe(day(22));
+    expect(await listed()).toContain(PREF);
+
+    for (let d = 14; d >= 4; d--) await said(d);
+    await said(50);
+    expect(await days()).toEqual([13, 12, 11, 10, 9, 8, 7, 6, 5, 4].map(day));
+  }), 90_000);
 
   test('only the user saying it counts', () => run(async () => {
     await oldPreference();

@@ -523,9 +523,10 @@ With default `recency_head` on `turn_context` and `context_pack`:
   activation and trust/confidence decay, rewarding trusted facts corroborated
   across distinct UTC days in the same visibility and member-page domain.
 - <a id="said-again"></a>**Said again:** When the user repeats a saved fact,
-  it ranks as if it had been saved on the day of the repeat, however old it is.
-  The list shows both dates: `created_at` stays the original one and
-  `last_confirmed_at` is the last repeat.
+  it ranks as if it had been saved on the day of the repeat, however old it is,
+  and every other day it was said (the last ten) adds to its rank. The list
+  shows both dates: `created_at` stays the original one and `last_confirmed_at`
+  is the last repeat.
 
 What counts as said again:
 
@@ -539,10 +540,11 @@ What counts as said again:
   A private fact stays private, and quoted, flagged or untrusted text never
   moves up.
 
-The date lives in the database (`facts.last_confirmed_at`), not in the page's
-`## Facts` table. It survives syncs and page edits. Rebuilding a brain from its
-Markdown files alone starts without it, and so does a fact whose text is edited
-in the file; those rank by their original date until the user says them again.
+The dates live in the database (`facts.last_confirmed_at` and
+`facts.confirmed_days`), not in the page's `## Facts` table. They survive syncs
+and page edits. Rebuilding a brain from its Markdown files alone starts without
+them, and so does a fact whose text is edited in the file; those rank by their
+original date until the user says them again.
 Recall keeps ranking, and showing confidence, by the original date.
 
 To opt out and restore legacy 24-hour-only fallback behavior:

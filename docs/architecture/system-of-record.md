@@ -96,7 +96,7 @@ also contain knowledge absent from canonical files and must be backed up.
 | `gbrain_cycle_locks` / migration ledger | Infrastructure. |
 | `op_checkpoint_paths` | Sync-resume checkpoint. Append-only progress banking; a completed sync makes it irrelevant. |
 | `config` (some keys) | Site-local routing config (e.g. `sync.repo_path`). |
-| `facts.last_confirmed_at` | When the user last repeated a saved fact. Ranks the session-start list only; a sync keeps it, a rebuild from Markdown starts without it and ranks by `created_at`. |
+| `facts.last_confirmed_at`, `facts.confirmed_days` | When the user last repeated a saved fact, and the last ten days they did. They rank the session-start list only; a sync keeps them, a rebuild from Markdown starts without them and ranks by `created_at`. |
 | Withdrawal ledger and page overlays | Authoritative withdrawal decisions must survive stale imports and owner downtime. Markdown mirrors can lag. |
 | Mutation journal, receipts, outbox, ownership and local registrations | Durable replay identity, publication recovery and authorization cannot be rebuilt from Markdown. |
 | Belief ledger (`belief_events`, `belief_page_lifetimes`, `belief_commit_marks`, `belief_redactions`, `belief_retier_manifest`) | What the brain had recorded, and when. Markdown holds only the current state, so the history cannot be rebuilt from it; a rebuild from Markdown starts a new, empty history. See [BELIEF_LEDGER.md](../designs/BELIEF_LEDGER.md). |

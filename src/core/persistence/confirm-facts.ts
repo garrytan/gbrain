@@ -2,7 +2,8 @@ import type { BrainEngine } from '../engine.ts';
 import { confirmFacts } from '../engine-sql/facts.ts';
 
 /**
- * The user said an already saved fact again: move its last_confirmed_at, which the session-start list ranks by.
+ * The user said an already saved fact again: record the day (last_confirmed_at, confirmed_days), which the
+ * session-start list ranks by.
  * `saidAt` is when they said it (now when unknown or in the future). Call it after the save committed, or inside a
  * savepoint: a failure is logged and dropped, because losing a repeat's date must never cost a saved fact.
  */

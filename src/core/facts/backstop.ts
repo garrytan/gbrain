@@ -1135,6 +1135,17 @@ function resolveNotabilityAdmission(filter: FactsBackstopCtx['notabilityFilter']
   return undefined;
 }
 
+/** Publishes a managed run's facts; the repeats its capture lane dropped are recorded only once that save went through. */
+async function publishManagedRun(ctx: FactsBackstopCtx, managed: ManagedFactsSession, run: {
+  facts: ExtractedFact[]; dropped: number[]; saidAgain: number[]; visibility: 'private' | 'world'; pageSlug?: string; originalSubjects: ReadonlyMap<ExtractedFact, string>;
+}): Promise<PipelineResult> {
+  const { publishManagedFacts } = await import('../persistence/facts-maintenance.ts');
+  const published = withCaptureDrops(run.dropped, run.facts.length || !run.dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, run.facts,
+    run.visibility, run.pageSlug, { withdrawn: 'skip', originalSubjects: run.originalSubjects }) : null);
+  await confirmRepeatedFacts(ctx.engine, ctx.sourceId, run.saidAgain, ctx.validFrom ?? ctx.turnAt);
+  return published;
+}
+
 async function runPipelineBodyInner(
   input: PipelineInput,
   ctx: FactsBackstopCtx,
@@ -1149,7 +1160,7 @@ async function runPipelineBodyInner(
   if (abortSignal?.aborted) {
     return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] };
   }
-  const { prepareManagedFactsSession, resumeManagedFacts, publishManagedFacts, resolveManagedFactsEmbedding,
+  const { prepareManagedFactsSession, resumeManagedFacts, resolveManagedFactsEmbedding,
     assertManagedFactsEmbedding } = await import('../persistence/facts-maintenance.ts');
   const derivation = await factsDerivation(ctx, input);
   const managed = await prepareManagedFactsSession(ctx, input, derivation);
@@ -1218,12 +1229,7 @@ async function runPipelineBodyInner(
   const { binding, facts, dropped, saidAgain, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntitySlugWithSource);
   const visibility = binding.visibility;
   if (!managed) await assertAmbientCaptureAdmissible(ctx.engine, ctx.source);
-  if (managed) {
-    const published = withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts,
-      visibility, input.pageSlug, { withdrawn: 'skip', originalSubjects: binding.originalSubjects }) : null);
-    await confirmRepeatedFacts(ctx.engine, ctx.sourceId, saidAgain, ctx.validFrom ?? ctx.turnAt);
-    return published;
-  }
+  if (managed) return publishManagedRun(ctx, managed, { facts, dropped, saidAgain, visibility, pageSlug: input.pageSlug, originalSubjects: binding.originalSubjects });
   await confirmRepeatedFacts(ctx.engine, ctx.sourceId, saidAgain, ctx.validFrom ?? ctx.turnAt);
 
   const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };

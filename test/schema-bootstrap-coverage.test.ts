@@ -1098,9 +1098,10 @@ const COLUMN_EXEMPTIONS = new Set<string>([
   // migration v265 (Wave B PR 4) — conversation window anchor. Same precedent: the facts table is migration-created,
   // so no schema-blob forward reference can exist; nullable column plus a CHECK, no index or FK.
   'facts.source_window',
-  // migration v361 — when the user last said a fact again. Same precedent: the facts table is migration-created,
-  // and the partial index on the column (idx_facts_confirmed) lives inside the same migration.
+  // migration v361 — when the user said a fact again. Same precedent: the facts table is migration-created,
+  // and the partial index (idx_facts_confirmed) lives inside the same migration.
   'facts.last_confirmed_at',
+  'facts.confirmed_days',
   // v0.42.56.0 (migration v122, #2390) — Life Chronicle ontology columns.
   // Same precedent as facts.claim_metric et al: the `facts` table itself is
   // migration-created (absent from PGLITE_SCHEMA_SQL), so no schema-blob

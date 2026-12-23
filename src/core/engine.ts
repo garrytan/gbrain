@@ -719,6 +719,8 @@ export interface FactRow {
   created_at_iso?: string;
   /** When the user last said this saved fact again. Set only by a `confirmed` read, and only on a fact that was repeated. */
   last_confirmed_at?: Date | null;
+  /** The UTC days ('YYYY-MM-DD', at most the last 10) the user said it again. Set with `last_confirmed_at`. */
+  confirmed_days?: string[];
   /** Who asserted the claim (migration v215); null when attribution is unavailable. */
   attributed_to?: FactAttribution | null;
   /** #5575: the stored trust tier and write origin (absent on brains before the trust migration). */

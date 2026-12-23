@@ -447,11 +447,10 @@ async function selectRankedHotFacts(
     const quotedProvenance = isQuotedMember(repMember) || scopeMembers.some(isQuotedMember);
 
     // Only the user's words set last_confirmed_at, but a flagged, quoted or outside copy still never moves up by it.
-    const lastConfirmedAt = quotedProvenance
-      ? null
-      : members
-          .filter((m) => canEnterRecencyHead({ trustTier: m.tier, unconfirmed: m.unconfirmed, quotedProvenance: isQuotedMember(m) }))
-          .reduce<Date | null>((max, { item: { last_confirmed_at: at } }) => (at && (!max || at > max) ? at : max), null);
+    const confirmedMembers = quotedProvenance
+      ? []
+      : members.filter((m) => m.item.last_confirmed_at && canEnterRecencyHead({ trustTier: m.tier, unconfirmed: m.unconfirmed, quotedProvenance: isQuotedMember(m) }));
+    const lastConfirmedAt = confirmedMembers.reduce<Date | null>((max, { item: { last_confirmed_at: at } }) => (at && (!max || at > max) ? at : max), null);
 
     const repRow: CandidateFact = {
       ...repMember.item,
@@ -502,9 +501,9 @@ async function selectRankedHotFacts(
         if (day) reinforcementDays.push(day);
       }
     }
-    // Said again: it ranks as if saved on that day, and the days it was seen before still count.
+    // Said again: it ranks as if saved on that day, and the days it was seen or said before still count.
     if (lastConfirmedAt) {
-      reinforcementDays.push(utcDayOf(firstObservedAt) ?? '');
+      reinforcementDays.push(utcDayOf(firstObservedAt) ?? '', ...confirmedMembers.flatMap((m) => m.item.confirmed_days ?? []));
       firstObservedAt = lastConfirmedAt;
       if (lastConfirmedAt > recencyAnchor) recencyAnchor = lastConfirmedAt;
     }

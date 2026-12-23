@@ -57,11 +57,11 @@ BEGIN
   ELSIF TG_TABLE_NAME IN ('facts','takes') AND TG_OP='UPDATE' THEN
     row_data := row_data - ARRAY['embedding_model','embedded_text_hash','write_origin'] - ${ROW_ATTRIBUTION_KEYS};
     old_data := old_data - ARRAY['embedding_model','embedded_text_hash','write_origin'] - ${ROW_ATTRIBUTION_KEYS};
-    -- Embedding completion, retrieval telemetry, the date the user last repeated a fact, write attribution
+    -- Embedding completion, retrieval telemetry, the days the user repeated a fact, write attribution
     -- (attribution-schema.ts; a journal backfill fills it) and the write origin
     -- record are physical projections. The trust tier is not: it stays guarded.
-    IF (row_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','last_confirmed_at','updated_at'])
-      = (old_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','last_confirmed_at','updated_at']) THEN RETURN NEW; END IF;
+    IF (row_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','last_confirmed_at','confirmed_days','updated_at'])
+      = (old_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','last_confirmed_at','confirmed_days','updated_at']) THEN RETURN NEW; END IF;
   END IF;
   IF TG_TABLE_NAME NOT IN (${sqlList(PAGE_CHILD_TABLES)}) THEN
     target_source := row_data->>'source_id'; old_source := old_data->>'source_id';

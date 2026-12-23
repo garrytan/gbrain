@@ -482,7 +482,7 @@ export async function listFactsSince(
     const confirmed = opts?.confirmed === true;
     const at = confirmed ? sqlFragment`last_confirmed_at` : eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`;
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``}${confirmed ? sqlFragment`, last_confirmed_at` : sqlFragment``} FROM facts
+      SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``}${confirmed ? sqlFragment`, last_confirmed_at, to_jsonb(confirmed_days) AS confirmed_days` : sqlFragment``} FROM facts
       WHERE source_id = ${source_id}
         ${eventTime && opts?.includeUndated !== true ? sqlFragment`AND valid_from IS NOT NULL` : sqlFragment``}
         AND ${at} >= ${since}${recallNarrowing(opts)}
@@ -493,20 +493,24 @@ export async function listFactsSince(
       ORDER BY ${at} DESC, id DESC
       LIMIT ${limit} OFFSET ${offset}
     `)).rows;
-    return rows.map(row => confirmed ? { ...rowToFact(row), last_confirmed_at: new Date(row.last_confirmed_at!) } : rowToFact(row));
+    return rows.map(row => confirmed ? { ...rowToFact(row), last_confirmed_at: new Date(row.last_confirmed_at!), confirmed_days: row.confirmed_days ?? [] } : rowToFact(row));
   }
 
 /**
- * Records that the user said these saved facts again at `at`. Only an active fact older than `at` moves, and only
- * forward, so a replay or an older transcript changes nothing. One row per statement: outside a transaction it never
- * holds one row's lock while waiting for another.
+ * Records that the user said these saved facts again at `at`: the UTC day joins confirmed_days (the last 10, as many as
+ * the session-start list counts: MAX_REINFORCEMENT_HISTORY), and last_confirmed_at only moves forward. An inactive fact,
+ * or one saved after `at`, does not change, and a replay changes nothing. One row per statement: outside a transaction it
+ * never holds one row's lock while waiting for another.
  */
 export async function confirmFacts(raw: EngineRawRead, sourceId: string, ids: readonly number[], at: Date): Promise<void> {
   for (const id of [...new Set(ids)].sort((a, b) => a - b)) {
-    await raw(`UPDATE facts SET last_confirmed_at = $3::text::timestamptz
+    await raw(`UPDATE facts SET last_confirmed_at = GREATEST(last_confirmed_at, $3::text::timestamptz),
+        confirmed_days = (SELECT array_agg(day ORDER BY day) FROM (
+          SELECT DISTINCT day FROM unnest(array_append(confirmed_days, $4::text::date)) AS day ORDER BY day DESC LIMIT 10) recent)
       WHERE id = $1 AND source_id = $2 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())
-        AND created_at < $3::text::timestamptz AND (last_confirmed_at IS NULL OR last_confirmed_at < $3::text::timestamptz)`,
-    [id, sourceId, at.toISOString()]);
+        AND created_at < $3::text::timestamptz
+        AND (last_confirmed_at IS NULL OR last_confirmed_at < $3::text::timestamptz OR NOT $4::text::date = ANY(confirmed_days))`,
+    [id, sourceId, at.toISOString(), at.toISOString().slice(0, 10)]);
   }
 }
 
@@ -854,6 +858,7 @@ export async function getFactsHealth(exec: LegacyUnscopedRead, source_id: string
  */
 export interface FactRowSqlShape {
   last_confirmed_at?: Date | string | null;
+  confirmed_days?: string[] | null;
   id: number | bigint;
   source_id: string;
   entity_slug: string | null;
