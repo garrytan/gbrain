@@ -44,6 +44,9 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
   opts: SyncOpts; previousCommit: string | null; headCommit: string }): Promise<FollowedRenames> {
   const { opts, gitContextRoot, holds, previousCommit, headCommit, pagePath, selected, pageRoot } = input;
   const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
+  // An unreadable index can't tell a sparse file from a deleted one, so nothing moves; the reconcile keeps those pages.
+  const nothing = { failedFiles: [], renamed: 0, unclear: [] };
+  if (listSkipWorktreePaths(pageRoot) === null) return nothing;
   const delta = previousCommit ? await computeLosslessSyncDelta(gitContextRoot, previousCommit, headCommit) : null;
   if (!previousCommit || delta?.status !== 'ok') return { failedFiles: [], ...await followUnchangedText(engine, sourceId, input) };
 
@@ -67,7 +70,7 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
   });
   if (holds?.active) await holdUnreadableRenames(engine, holds, pageRoot, toPages([...committed.heldRenames ?? [], ...uncommitted.heldRenames ?? []]));
   const renamed = await stillRenamed(engine, sourceId, pageRoot, await input.pages(), toPages(manifest.renamed));
-  if (!renamed.length) return { renamed: 0, failedFiles: [], unclear: [] };
+  if (!renamed.length) return nothing;
   const run = createSyncRun(engine, { ckptPaths: null, onProgress: opts.onProgress, completedPaths: [], checkpointEvery: Infinity, swept: 0 });
   const done = await runRenamesPhase(run, { opts, filtered: { added: [], modified: [], deleted: [], renamed }, manifest, lastCommit: previousCommit, pin: headCommit,
     gitContextRoot, modePath, syncImportRoot: pageRoot, syncActivePack: input.syncActivePack, holds }, createProgress(cliOptsToProgressOptions(getCliOptions())), true);

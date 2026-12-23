@@ -8,7 +8,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performSync, type SyncOpts } from '../src/commands/sync.ts';
@@ -268,6 +268,22 @@ for (const kind of testBackends()) describe(`full sync follows renames (${kind})
     await purge();
     expect(await page(id)).toMatchObject({ slug: 'people/note', live: true });
     expect(await live()).toContain('people/public-note');
+  }, 180_000);
+
+  for (const [what, rewritten, edited] of [['a rename', false, false], ['a rename with an edit', false, true], ['a rename and a rewritten history', true, false]] as const) test(`--full after ${what} of a private note: the page keeps its mark, and so does the file`, async () => {
+    await arrange();
+    const secret = (body: string) => person('Note Example', body).replace('type: person', 'type: person\nvisibility: private');
+    writeFileSync(file('people/note.md'), secret(LONG)); commit(); await sync();
+    const [{ id }] = await engine.executeRaw<{ id: number }>("SELECT id::int AS id FROM pages WHERE source_id=$1 AND slug='people/note'", [source]) as [{ id: number }];
+    if (rewritten) rewriteHistory();
+    mkdirSync(file('open'), { recursive: true }); mv('people/note.md', 'open/note.md');
+    if (edited) writeFileSync(file('open/note.md'), secret(`${LONG}\nAn added line.`));
+    commit();
+    for (let i = 0; i < 2; i++) {
+      await sync({ full: true });
+      expect(await engine.executeRaw("SELECT id::int AS id, slug, frontmatter->>'visibility' AS mark FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND title='Note Example'", [source])).toEqual([{ id, slug: 'open/note', mark: 'private' }]);
+      expect(readFileSync(file('open/note.md'), 'utf8')).toContain('visibility: private');
+    }
   }, 180_000);
 
   test('a rewritten history with an unclear page keeps what another held rename still owes', async () => {

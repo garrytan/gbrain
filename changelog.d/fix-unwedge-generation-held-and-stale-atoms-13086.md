@@ -1,7 +1,0 @@
-**Unwedge managed generation_held recovery and speed up stale-atoms preview behind Postgres transaction poolers.**
-
-### Fixed
-- Doctor `generation_held` now evaluates the same releasability rules as `gbrain repair generations --mode release-held` (retained proposal, managed key support, `generations.max_items`, live origin page, and chronicle privacy non-widening) and never prescribes `--mode release-held` when zero holds are releasable (#13086).
-- Page purge now deletes all page-origin held generation rows (`atom`, `chronicle_event`, `extracted_facts`, `dream_summary`, `think_synthesis`, `drift_report`, `fact_fence`, `take_fence`) and their attempt rows instead of leaving wedged `proposal = NULL` holds; already-wedged upgraded brains recover via preview-bound `gbrain repair generations --kind <kind> --mode cleanup --held` (#13086).
-- Managed and unmanaged `gbrain repair generations --kind chronicle_event --mode release-held` now publish held chronicle proposals safely with depth-liveness, privacy non-widening, and operator-edit guards while syncing `chronicle_page_state` event slugs and hashes (#13086).
-- `gbrain repair stale-atoms` and `doctor` `atom_provenance_drift` now run a set-based O(N) hash-join scan for full previews (and an index-usable `pages_atom_source_hash_idx` lookup for single-atom apply rechecks) wrapped in transaction-local `SET LOCAL statement_timeout` honoring `GBRAIN_STATEMENT_TIMEOUT` and `withStatementDeadline` behind transaction-mode poolers, returning structured `repair_preview_timeout` if a limit fires (#13086, #13092).

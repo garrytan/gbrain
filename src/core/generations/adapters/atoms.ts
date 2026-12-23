@@ -146,6 +146,7 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
   kind: ATOM_KIND,
   retiredBy: ATOM_RETIRED_BY_EXTRACT,
   modelProduced: true,
+  releaseKeepsEdited: true,
   lockKeys(key, itemKeys) {
     const origin = originOf(key);
     return [...(origin.field === 'source_slug' ? [origin.value!] : []), ...itemKeys].map(slug => ({ sourceId: key.sourceId, slug }));
