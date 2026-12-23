@@ -292,6 +292,22 @@ for (const backend of testBackends()) {
         } finally { await target.executeRaw('DELETE FROM write_gate_holds'); }
       }, 60_000);
 
+      test('a code page marked embed_skip keeps its held fact out of every chunk, also after reindex-code', async () => {
+        const slug = 'src-planner-py';
+        await isolated(() => importCodeFile(target, 'src/planner.py', `def tea_note():\n    notes = """\n${FACT}"""\n    return notes\n`, { noEmbed: true }));
+        await target.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"embed_skip":{"reason":"oversized"}}'::jsonb WHERE slug=$1`, [slug]);
+        await target.executeRaw(`INSERT INTO write_gate_holds (kind,source_id,slug,fingerprint,detector_version,tier,payload) VALUES ('fact','default',$1,$2,1,'external_untrusted','{}'::jsonb)`,
+          [slug, holdFingerprint('fact', ['alice-example likes synthetic tea', null, null])]);
+        try {
+          const ctx = { engine: target, config: { engine: target.kind, embedding_disabled: true }, sourceId: 'default', remote: true, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+          expect(await isolated(() => runReindexCode(target, { force: true, noEmbed: true, yes: true }))).toMatchObject({ reindexed: 1 });
+          expect((await structure(target, slug)).page_kind).toBe('code');
+          expect((await target.getChunks(slug)).filter(chunk => chunk.chunk_text.includes('synthetic tea'))).toEqual([]);
+          expect(JSON.stringify(await operationsByName.get_chunks!.handler(ctx, { slug }))).not.toContain('synthetic tea');
+          expect(JSON.stringify(await operationsByName.search!.handler(ctx, { query: 'synthetic tea' }))).not.toContain('likes synthetic tea');
+        } finally { await target.executeRaw('DELETE FROM write_gate_holds'); }
+      }, 60_000);
+
       test('call edges are replaced without raw SQL on an engine that has none', async () => {
         const dir = await exportedCode();
         await importDir(dir);
