@@ -109,8 +109,8 @@ hook is not healthy ([repair](../guides/repair.md#turn-hook-not-loaded)).
 
 **Your own hooks.** config.yaml has room for one `hooks:` key, and gbrain's block
 carries it, so put your own hooks (a `pre_tool_call` guard, say) inside the block
-or right under its end marker. Setup changes only the entries whose command it
-wrote itself. When it takes the last of them out, it removes its markers and
+or right under its end marker. Setup changes only the entries whose command is
+exactly one it writes; a rule you extended or a command you wrapped is yours. When it takes the last of them out, it removes its markers and
 leaves `hooks:` with your hooks; after that the section is yours, so a later
 setup prints its entry for you to add. If gbrain cannot change its own entry
 without changing something of yours, it leaves the file as it is and names the

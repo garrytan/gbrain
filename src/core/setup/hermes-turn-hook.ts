@@ -28,23 +28,35 @@
  * and the reverse; the block goes when its last entry does.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { probeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
 import { renderBrainFirstTurnRule, writeUnlessChanged, type BrainFirstAccess } from './brain-first.ts';
-import { hasUserHooks, ownCommands, ownEntries, removeBlockEntries, setBlockAside, setBlockEntry, type HookBlock } from './hermes-hook-block.ts';
-import { isSkillResolverCommand } from './skill-resolver-lane.ts';
+import { hasUserHooks, ownCommands, ownEntries, readHermesConfig, removeBlockEntries, setBlockAside, setBlockEntry, type HookBlock } from './hermes-hook-block.ts';
+import { HOOK_LAUNCHER_NAME, shellWords } from './hook-launcher.ts';
+import { isSkillResolverCommand, SKILL_RESOLVER_LANE_TOKEN } from './skill-resolver-lane.ts';
 
 const MARKERS: BlockMarkers = { begin: '# gbrain:turn-rule:begin', end: '# gbrain:turn-rule:end', label: 'turn-rule', rerun: 'gbrain setup hermes --instructions-only' };
 const EVENT = 'pre_llm_call';
 const ALLOWLIST = 'shell-hooks-allowlist.json';
 
+/**
+ * Every wording of the rule gbrain has written into Hermes (renderBrainFirstTurnRule), whole: a rule the user shortened,
+ * extended or reworded is the user's. When the wording changes, add the new one here and keep the old ones.
+ */
+const RULE_WORDINGS = new RegExp([
+  '^GBrain: before answering this turn, check GBrain first \\(',
+  '(?:`(.+) search "<names>"` or `\\1 query "<question>"`|(?:`recall` or `entity`|`search` or `query`) on the `[^`]+` MCP server)',
+  '\\) for the people, companies, projects, meetings and decisions it touches\\.',
+  '(?: Its tools are not listed directly: find them with `tool_search` \\(they register as `mcp_[^`]+_(?:recall|search)`(?:, `mcp_[^`]+_(?:entity|remember|search|query|get_page)`)+\\) and call the one it returns\\.)?',
+  ' (?:Results span every source it holds: use only what the current requester may see|This connection reads only what the person asking may read)\\.',
+  ' Then answer and finish the task\\.$',
+].join(''));
+
 function isValidTurnRuleText(text: unknown): text is string {
-  return typeof text === 'string'
-    && text.startsWith('GBrain: before answering this turn, check GBrain first (')
-    && text.includes(') for the people, companies, projects, meetings and decisions it touches.');
+  return typeof text === 'string' && RULE_WORDINGS.test(text);
 }
 
 function buildContinuityHookScript(base: string, explicitHome: string | null, srcFilter: string | null, ownFilter: string | null): string {
@@ -153,12 +165,29 @@ const LANES: Record<HermesHookLane, { timeout: number; what: string }> = {
   'turn-rule': { timeout: 10, what: 'per-turn rule hook' },
   'skill-resolver': { timeout: 15, what: 'skill-resolver lane hook' },
 };
-/** Only a command gbrain writes is gbrain's; every other hook in the block is the user's. */
-const BLOCK: HookBlock<HermesHookLane> = {
+/** Exactly the command hermesResolverCommand writes, for any gbrain path: a wrapper or an argument of the user's makes it theirs. */
+function isResolverEntryCommand(command: string): boolean {
+  const words = shellWords(command) ?? [];
+  const [launcher, bin, ...args] = words.slice(words[2]?.startsWith('GBRAIN_HOME=') ? 3 : 2);
+  return words[0] === '/usr/bin/env' && words[1] === SKILL_RESOLVER_LANE_TOKEN && basename(launcher ?? '') === HOOK_LAUNCHER_NAME
+    && basename(bin ?? '').startsWith('gbrain') && args.join(' ') === 'hook user-prompt --harness hermes';
+}
+
+/** Only a command gbrain writes is gbrain's; every other hook in the block is the user's. `written`: the one this run writes. */
+const block = (written?: { lane: HermesHookLane; command: string }): HookBlock<HermesHookLane> => ({
   markers: MARKERS, event: EVENT, lanes: LANES,
-  laneOf: (command) => (typeof command !== 'string' ? null : isSkillResolverCommand(command) ? 'skill-resolver' : isTurnRuleEcho(command) ? 'turn-rule' : null),
-};
-const KEPT = '; your own hooks there stay as they are';
+  laneOf: (command) => (typeof command !== 'string' ? null : command === written?.command ? written.lane
+    : isResolverEntryCommand(command) ? 'skill-resolver' : isTurnRuleEcho(command) ? 'turn-rule' : null),
+});
+const BLOCK = block();
+
+/** A command under the event that looks like this lane's but is not what gbrain writes (an edited rule, a wrapper): the user's, and still running. */
+const lookalike = (doc: Record<string, unknown> | null, lane: HermesHookLane): string | undefined => pastedCommands(doc)
+  .find((c) => !BLOCK.laneOf(c) && (isSkillResolverCommand(c) ? 'skill-resolver' : c.includes('GBrain: before answering this turn') ? 'turn-rule' : null) === lane);
+const lookalikeNote = (text: string, lane: HermesHookLane): string => (lookalike(readHermesConfig(text), lane)
+  ? `. A ${EVENT} hook there looks like gbrain's ${LANES[lane].what} but is not what gbrain writes, so it stays and keeps running; delete it if you do not want it` : '');
+/** What an outcome says about the hooks it left. */
+const keptNote = (text: string, lane: HermesHookLane): string => (hasUserHooks(BLOCK, text) ? '; your own hooks there stay as they are' : '') + lookalikeNote(text, lane);
 
 function hooksYaml(entries: Partial<Record<HermesHookLane, string>>): string {
   const items = (Object.keys(LANES) as HermesHookLane[]).flatMap((lane) => (entries[lane] ? [`    - command: ${JSON.stringify(entries[lane])}\n      timeout: ${LANES[lane].timeout}\n`] : []));
@@ -219,10 +248,10 @@ export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirs
   return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command, dryRun: opts.dryRun });
 }
 
-/** A `pre_llm_call` entry with exactly this command in config.yaml outside gbrain's block (pasted by hand from a printed snippet). */
-function pastedIn(doc: Record<string, unknown> | null | undefined, command: string): boolean {
+/** The `pre_llm_call` commands in config.yaml, whoever wrote them. */
+function pastedCommands(doc: Record<string, unknown> | null | undefined): string[] {
   const entries = (doc?.hooks as Record<string, unknown> | undefined)?.[EVENT];
-  return Array.isArray(entries) && entries.some((e) => (e as { command?: unknown } | null)?.command === command);
+  return Array.isArray(entries) ? entries.map((e) => (e as { command?: unknown } | null)?.command).filter((c): c is string => typeof c === 'string') : [];
 }
 
 /**
@@ -245,7 +274,7 @@ export function syncHermesHook(opts: { hermesHome: string; lane: HermesHookLane;
     if (probe.state === 'absent') {
       const doc = loadBoundedYaml(text) as Record<string, unknown> | null | undefined;
       if (doc !== null && doc !== undefined && typeof doc !== 'object') return print('config.yaml is not a YAML mapping');
-      if (doc && lane === 'skill-resolver' && pastedIn(doc as Record<string, unknown>, command)) {
+      if (doc && lane === 'skill-resolver' && pastedCommands(doc as Record<string, unknown>).includes(command)) {
         readAllowlist(join(opts.hermesHome, ALLOWLIST));
         if (!opts.dryRun) approve(opts.hermesHome, command);
         return { action: 'keep', path, detail: `${what} (${EVENT}) in ${path}, added by hand` };
@@ -253,10 +282,11 @@ export function syncHermesHook(opts: { hermesHome: string; lane: HermesHookLane;
       if (doc && 'hooks' in doc) return print('config.yaml already has a hooks: section, which gbrain does not edit');
     }
     readAllowlist(join(opts.hermesHome, ALLOWLIST));
-    const previous = ownEntries(BLOCK, text).filter((e) => e.lane === lane).map((e) => e.command);
-    const next = probe.state === 'absent' ? spliceBlock(MARKERS, text, hooksYaml({ [lane]: command })) : setBlockEntry(BLOCK, text, lane, command);
+    const own = block({ lane, command });
+    const previous = ownEntries(own, text).filter((e) => e.lane === lane).map((e) => e.command);
+    const next = probe.state === 'absent' ? spliceBlock(MARKERS, text, hooksYaml({ [lane]: command })) : setBlockEntry(own, text, lane, command);
     if (next === null) return print(`gbrain could not change its own entry in ${path} without changing something else there, so it left the file as it is${previous.length ? `; delete the ${EVENT} entry gbrain wrote before` : ''}`);
-    const kept = hasUserHooks(BLOCK, next) ? KEPT : '';
+    const kept = keptNote(next, lane);
     if (probe.state === 'absent' && !(loadBoundedYaml(next) as Record<string, unknown> | null)?.hooks) return print('config.yaml would not parse with the hook appended');
     if (next === text) {
       if (!opts.dryRun) approve(opts.hermesHome, command);
@@ -308,16 +338,16 @@ export function removeHermesHook(opts: { hermesHome: string; lane: HermesHookLan
     if (!existsSync(path)) return { action: 'skip', path, detail: `no ${what} in ${path}` };
     const text = readFileSync(path, 'utf8');
     const probe = probeBlock(MARKERS, text);
-    const entries = probe.state === 'present' ? ownEntries(BLOCK, text) : [];
+    const entries = ownEntries(BLOCK, text);
     const commands = entries.filter((e) => e.lane === opts.lane).map((e) => e.command);
-    const pasted = probe.state === 'absent' && opts.lane === 'skill-resolver' ? inspectHermesResolverHook(opts.hermesHome).command : undefined;
-    if (pasted) {
-      if (!opts.dryRun) revoke(opts.hermesHome, pasted);
+    const withdraw = () => { for (const command of commands) revoke(opts.hermesHome, command); };
+    if (probe.state !== 'present' && commands.length) {
+      if (!opts.dryRun) withdraw();
+      if (probe.state === 'damaged') return { action: 'skip', path, detail: `the gbrain turn-rule markers in ${path} are damaged, so gbrain left the file as it is; delete the ${what} and the markers there by hand; its approval in ${ALLOWLIST} is withdrawn` };
       return { action: 'skip', path, detail: `the ${what} you pasted under your own hooks: in ${path} is not gbrain's to edit, so delete it there; its approval in ${ALLOWLIST} is withdrawn` };
     }
-    if (probe.state !== 'present' || (commands.length === 0 && (opts.lane === 'skill-resolver' || entries.length > 0))) return { action: 'skip', path, detail: `no ${what} in ${path}` };
+    if (probe.state !== 'present' || (commands.length === 0 && (opts.lane === 'skill-resolver' || entries.length > 0))) return { action: 'skip', path, detail: `no ${what} in ${path}${lookalikeNote(text, opts.lane)}` };
     const next = removeBlockEntries(BLOCK, text, [opts.lane]);
-    const withdraw = () => { for (const command of commands) revoke(opts.hermesHome, command); };
     if (next === null) {
       if (!opts.dryRun) withdraw();
       return { action: 'skip', path, detail: `gbrain could not take its ${what} out of ${path} without changing something else there, so it left the file as it is; delete gbrain's ${EVENT} entry there by hand${commands.length ? ` (its approval in ${ALLOWLIST} is withdrawn)` : ''}` };
@@ -326,7 +356,7 @@ export function removeHermesHook(opts: { hermesHome: string; lane: HermesHookLan
       writeUnlessChanged(path, text, false, next);
       withdraw();
     }
-    return { action: 'remove', path, detail: `${what} removed from ${path}${hasUserHooks(BLOCK, next) ? KEPT : ''}` };
+    return { action: 'remove', path, detail: `${what} removed from ${path}${keptNote(next, opts.lane)}` };
   } catch (e) {
     return { action: 'skip', path, detail: `${what} in ${path} left as it is (${(e as Error).message})` };
   }
@@ -340,7 +370,7 @@ export function inspectHermesResolverHook(hermesHome: string): { state: 'absent'
     const probe = probeBlock(MARKERS, text);
     const doc = probe.state === 'absent' ? loadBoundedYaml(text) as Record<string, unknown> | null | undefined : null;
     const pasted = doc && typeof doc === 'object' ? ((doc.hooks as Record<string, unknown> | undefined)?.[EVENT] as Array<{ command?: unknown }> | undefined) : undefined;
-    const command = probe.state === 'present' ? ownCommands(BLOCK, text)['skill-resolver']
+    const command = probe.state === 'present' ? ownCommands(BLOCK, text)['skill-resolver'] ?? lookalike(readHermesConfig(text), 'skill-resolver')
       : Array.isArray(pasted) ? pasted.map((e) => e?.command).find((c): c is string => typeof c === 'string' && isSkillResolverCommand(c)) : undefined;
     if (!command) return { state: 'absent', path };
     return { state: readAllowlist(join(hermesHome, ALLOWLIST)).approvals.some((e) => approves(e, command)) ? 'approved' : 'unapproved', path, command };
@@ -360,7 +390,7 @@ export function inspectHermesTurnHook(hermesHome: string, access?: BrainFirstAcc
     const pasted = probe.state === 'absent' ? (loadBoundedYaml(text) as { hooks?: Record<string, unknown> } | null)?.hooks?.[EVENT] : undefined;
     // With no recorded access, a hand-added entry counts when it is exactly gbrain's rule echo or dynamic continuity hook.
     const ours = (c: unknown): c is string => typeof c === 'string' && (printed ? (c === printed || isContinuityHookCommand(c, expectedBase)) : isTurnRuleEcho(c));
-    const command = probe.state === 'present' ? ownCommands(BLOCK, text)['turn-rule']
+    const command = probe.state === 'present' ? ownCommands(BLOCK, text)['turn-rule'] ?? lookalike(readHermesConfig(text), 'turn-rule')
       : Array.isArray(pasted) ? pasted.map((e) => (e as { command?: unknown } | null)?.command).find(ours) ?? null : null;
     if (!command) return { state: 'absent', path };
     return { state: readAllowlist(join(hermesHome, ALLOWLIST)).approvals.some((e) => approves(e, command)) ? 'approved' : 'unapproved', path, command };

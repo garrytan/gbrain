@@ -272,3 +272,147 @@ describe('where gbrain cannot change its own entry alone, it changes nothing and
     expect(approvals(d)).toContain(newRule);
   });
 });
+
+describe('a hook of the user\'s that resembles gbrain\'s is theirs', () => {
+  const extended = rule.replace('Then answer and finish the task.', 'Check the release calendar and wait for the maintenance window.');
+  const longer = rule.replace('finish the task.', 'finish the task. Never delete a file without asking.');
+  const live = hermesContinuityHookCommand(access, '/home/alice-example/.gbrain').replace('Then answer and finish the task.', 'Check the release calendar.');
+  const wrapper = '/usr/bin/env GBRAIN_HOOK_LANE=skill-resolver /opt/example/personal-wrapper hook user-prompt --calendar';
+  const wrapped = resolver.replace('/opt/gbrain/bin/gbrain', '/opt/example/personal-wrapper');
+  const outer = `/opt/example/log ${resolver.slice('/usr/bin/env '.length)}`;
+  const entry = (command: string) => `    - command: ${JSON.stringify(command)}\n      timeout: 9\n`;
+  for (const [what, command] of Object.entries({ extended, longer, live, wrapper, wrapped, outer })) {
+    for (const [place, edit] of [['inside', (t: string) => t.replace(END, entry(command) + END)], ['under', (t: string) => t + entry(command)]] as const) {
+      test(`${what}, ${place} the block: kept with its approval by setup, both removals and a hermes command`, () => {
+        const d = hermes('model: x\n', edit, [guardApproval, { event: 'pre_llm_call', command }]);
+        const mine = { command, timeout: 9 };
+        expect(sync(d, newer).action).toBe('write');
+        syncResolver(d);
+        expect(config(d).hooks.pre_llm_call).toEqual([{ command: newRule, timeout: 10 }, { command: resolver, timeout: 15 }, mine]);
+        withHermesHookBlockSetAside(d, () => { expect(config(d).hooks.pre_llm_call).toEqual([mine]); writeFileSync(at(d), dump(config(d))); });
+        expect(config(d).hooks.pre_llm_call).toHaveLength(3);
+        const details = [removeResolver(d).detail, remove(d).detail].join();
+        expect(details).toContain('is not what gbrain writes, so it stays and keeps running');
+        expect(config(d)).toEqual({ model: 'x', hooks: { pre_llm_call: [mine] } });
+        expect(approvals(d)).toEqual([GUARD, command]);
+      });
+    }
+  }
+
+  test('every wording gbrain writes or wrote into Hermes is recognized as its own', () => {
+    const accesses: BrainFirstAccess[] = [access, { kind: 'cli', launcher: '/opt/it\'s here/gbrain' },
+      ...[undefined, 'verbs', 'starter', 'full'].flatMap((surface) => [undefined, 'several'].map((serves) => ({ kind: 'mcp', server: 'team-brain', surface, serves }) as BrainFirstAccess))];
+    const current = accesses.flatMap((a) => [hermesTurnHookCommand(a), hermesContinuityHookCommand(a), hermesContinuityHookCommand(a).replace('--no-env-file --config=/dev/null ', '')]);
+    const first = '/bin/echo \'{"context":"GBrain: before answering this turn, check GBrain first (`recall` or `entity` on the `gbrain` MCP server) for the people, companies, projects, meetings and decisions it touches. Results span every source it holds: use only what the current requester may see. Then answer and finish the task."}\'';
+    const second = first.replace(' Results', ' Its tools are not listed directly: find them with `tool_search` (they register as `mcp_gbrain_recall`, `mcp_gbrain_entity`, `mcp_gbrain_remember`) and call the one it returns. Results');
+    for (const command of [...current, first, second]) {
+      const d = hermes('model: x\n', (t) => t.replace(JSON.stringify(rule), JSON.stringify(command)), [{ event: 'pre_llm_call', command }]);
+      expect(inspectHermesTurnHook(d)).toMatchObject({ state: 'approved', command });
+      expect(remove(d).action).toBe('remove');
+      expect(text(d)).toBe('model: x\n');
+      expect(approvals(d)).not.toContain(command);
+    }
+  });
+});
+
+describe('notes on gbrain\'s own lines, and what a cut-short hermes command leaves', () => {
+  test('a note behind the command or the timeout outlives an update and stays as a comment after removal', () => {
+    const d = hermes('model: x\n', (t) => t.replace(/(command: .*)\n(.*timeout: 10)\n/, '$1 # gbrain asks first\n$2 # raise this on the slow machine\n      matcher: later\n'));
+    expect(sync(d, newer).action).toBe('write');
+    expect(text(d)).toContain(`- command: ${JSON.stringify(newRule)} # gbrain asks first\n      timeout: 10 # raise this on the slow machine\n`);
+    expect(remove(d).action).toBe('remove');
+    expect(text(d)).toBe('model: x\n    # gbrain asks first\n    # timeout: 10 # raise this on the slow machine\n    # matcher: later\n');
+  });
+
+  test('a comment in a block with nothing else of the user\'s stays on disk while hermes runs and comes back', () => {
+    const d = hermes('model: x\n', (t) => t.replace(END, `  # pre_tool_call: my guard, off for now\n${END}`));
+    const was = text(d);
+    withHermesHookBlockSetAside(d, () => {
+      expect(text(d)).toContain('# pre_tool_call: my guard, off for now');
+      writeFileSync(at(d), dump({ ...config(d), mcp_servers: {} }));
+    });
+    expect(text(d)).toContain(was.slice(was.indexOf(BEGIN)));
+  });
+});
+
+describe('whatever hermes makes of the file, the guard is in it afterwards and it parses', () => {
+  const rewrite = (d: string, change: (doc: Record<string, any>) => Record<string, any>, bom = '') => withHermesHookBlockSetAside(d, () => writeFileSync(at(d), bom + dump(change(config(d)))));
+  const both = { pre_llm_call: [{ command: rule, timeout: 10 }], pre_tool_call: [guardEntry] };
+  for (const [place, edit] of [['inside', inside], ['under', under]] as const) {
+    test(`hooks: {} written by hermes, the guard ${place} the block`, () => {
+      const d = hermes('model: x\n', edit);
+      rewrite(d, (doc) => ({ ...doc, hooks: {}, mcp_servers: { a: 1 } }));
+      expect(config(d)).toEqual({ model: 'x', mcp_servers: { a: 1 }, hooks: both });
+    });
+
+    test(`a byte-order mark and hooks: on the first line, the guard ${place} the block`, () => {
+      const d = hermes('', (t) => `\uFEFF${edit(t)}model: x\n`);
+      rewrite(d, (doc) => doc, '\uFEFF');
+      expect(config(d)).toEqual({ model: 'x', hooks: both });
+      expect(text(d).startsWith(`\uFEFF${BEGIN}`)).toBe(true);
+    });
+  }
+
+  const between = 'extra_setting: 42\n';
+  for (const [what, change] of [['keeps', (doc: Record<string, any>) => doc], ['drops', ({ hooks: _, ...doc }: Record<string, any>) => doc]] as const) {
+    test(`another section in the block and hermes ${what} the hooks`, () => {
+      const d = hermes('model: x\n', (t) => t.replace(END, GUARD_YAML + between + END));
+      rewrite(d, (doc) => ({ ...change(doc), mcp_servers: { a: 1 } }));
+      expect(config(d)).toEqual({ model: 'x', extra_setting: 42, mcp_servers: { a: 1 }, hooks: both });
+      expect(text(d)).toContain(BEGIN);
+      expect(sync(d).action).toBe('keep');
+    });
+  }
+
+  test('the hooks key above the marker, quoted or not', () => {
+    for (const key of ['hooks:', '"hooks":']) {
+      const d = hermes('', (t) => `${key}\n${GUARD_YAML}${t.replace('hooks:\n', '')}model: x\n`);
+      const was = text(d);
+      withHermesHookBlockSetAside(d, () => {});
+      expect(text(d)).toBe(was);
+      rewrite(d, (doc) => ({ ...doc, mcp_servers: { a: 1 } }));
+      expect(config(d)).toEqual({ model: 'x', mcp_servers: { a: 1 }, hooks: both });
+    }
+  });
+
+  test('a config that is empty but for gbrain comes back valid, and removal leaves it empty', () => {
+    const d = hermes('mcp_servers:\n  gbrain:\n    command: x\n');
+    rewrite(d, () => ({}));
+    expect(config(d)).toEqual({ hooks: { pre_llm_call: both.pre_llm_call } });
+    expect(remove(d).action).toBe('remove');
+    expect(config(d) ?? {}).toEqual({});
+  });
+
+  test('comments hermes keeps right after the hooks section stay', () => {
+    const d = hermes('', (t) => `${inside(t)}# about the model\nmodel: x\n`);
+    withHermesHookBlockSetAside(d, () => writeFileSync(at(d), text(d).replace('model: x', 'model: y')));
+    expect(text(d)).toContain(`${END}\n# about the model\nmodel: y\n`);
+  });
+});
+
+describe('declining never leaves gbrain\'s hook running unsaid', () => {
+  test('an entry pasted under the user\'s own hooks: its approval goes and the outcome says to delete it', () => {
+    const d = hermes('', () => `hooks:\n${GUARD_YAML}  pre_llm_call:\n    - command: ${JSON.stringify(rule)}\n      timeout: 10\n`);
+    const was = text(d);
+    const o = remove(d);
+    expect(o).toMatchObject({ action: 'skip', detail: expect.stringContaining('delete it there') });
+    expect(text(d)).toBe(was);
+    expect(approvals(d)).toEqual([GUARD]);
+  });
+
+  test('damaged markers: the same', () => {
+    const d = hermes('model: x\n', (t) => inside(t).replace(`${END}\n`, ''));
+    const was = text(d);
+    expect(remove(d)).toMatchObject({ action: 'skip', detail: expect.stringContaining('markers there by hand') });
+    expect(text(d)).toBe(was);
+    expect(approvals(d)).toEqual([GUARD]);
+  });
+
+  test('a note behind the command, then hermes removing its server, then the rule: gone', () => {
+    const d = hermes('model: x\nmcp_servers:\n  gbrain:\n    command: x\n', (t) => t.replace(/(command: "\/bin.*)\n/, '$1 # note\n'));
+    withHermesHookBlockSetAside(d, () => { const { mcp_servers: _, ...doc } = config(d); writeFileSync(at(d), dump(doc)); });
+    expect(remove(d).action).toBe('remove');
+    expect(config(d)).toEqual({ model: 'x' });
+    expect(inspectHermesTurnHook(d).state).toBe('absent');
+  });
+});

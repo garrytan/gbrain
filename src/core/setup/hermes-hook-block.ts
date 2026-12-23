@@ -6,7 +6,8 @@
  * hook of the user's own (a `pre_tool_call` guard, say) has to go inside the
  * block or right under its end marker. The block is therefore edited line by
  * line and never rebuilt. gbrain owns the entries under its event whose command
- * is one gbrain writes; every other line is the user's.
+ * is one gbrain writes; every other line is the user's. A note the user put on a
+ * line of gbrain's entry stays as a comment when the entry goes.
  *
  * Every edit is checked before it is returned: read as YAML, the file must hold
  * the same as before except for gbrain's own entries. When it does not, or when
@@ -14,7 +15,7 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
-import { probeBlock, removeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
+import { probeBlock, removeBlock, type BlockMarkers } from '../managed-block.ts';
 
 export interface HookBlock<L extends string> {
   markers: BlockMarkers;
@@ -89,6 +90,9 @@ function changesOnly<L extends string>(b: HookBlock<L>, text: string, next: stri
   return before !== null && after !== null && isDeepStrictEqual(without(b, before, lanes), without(b, after, lanes));
 }
 
+/** An entry's first line as gbrain writes it, with whatever note the user put behind it. */
+const ENTRY_LINE = /^( *)- command: ("(?:[^"\\]|\\.)*")\s*(#.*)?$/;
+
 /** The block of a text, as lines to edit in place. */
 class BlockLines<L extends string> {
   readonly lines: string[];
@@ -115,11 +119,24 @@ class BlockLines<L extends string> {
     return i < 0 ? -1 : this.begin + 1 + i;
   }
 
-  /** gbrain's entries: the command line and the deeper lines right after it. A comment or a blank line ends the entry, so neither is ever deleted. */
+  /**
+   * Takes an entry out. What gbrain did not write there stays as a comment: a note behind the command, a setting the
+   * user added, a changed or annotated timeout line.
+   */
+  drop(entry: OwnEntry<L>): void {
+    const kept = this.lines.slice(entry.at, entry.to).flatMap((line, i) => {
+      const note = i === 0 ? ENTRY_LINE.exec(line)![3] : /^\s*timeout: \d+\s*$/.test(line) ? undefined : `# ${line.trim()}`;
+      return note ? [`${' '.repeat(indentOf(this.lines[entry.at]!))}${note.trimEnd()}${this.cr}`] : [];
+    });
+    this.lines.splice(entry.at, entry.to - entry.at, ...kept);
+    this.end -= entry.to - entry.at - kept.length;
+  }
+
+  /** gbrain's entries: the command line and the deeper lines right after it, up to a comment or a blank line. */
   own(lanes: readonly L[]): Array<OwnEntry<L>> {
     const out: Array<OwnEntry<L>> = [];
     for (let at = this.begin + 1; at < this.end; at++) {
-      const m = /^( *)- command: (".*")\s*$/.exec(this.lines[at]!);
+      const m = ENTRY_LINE.exec(this.lines[at]!);
       if (!m) continue;
       let command: unknown;
       try { command = JSON.parse(m[2]!); } catch { continue; }
@@ -167,8 +184,8 @@ export function setBlockEntry<L extends string>(b: HookBlock<L>, text: string, l
   if (only(text)) return text;
   const block = new BlockLines(b, text);
   const [first, ...more] = block.own([lane]);
-  for (const e of more.reverse()) block.delete(e.at, e.to);
-  if (first) block.lines[first.at] = block.lines[first.at]!.replace(/".*"/, () => JSON.stringify(command));
+  for (const e of more.reverse()) block.drop(e);
+  if (first) block.lines[first.at] = block.lines[first.at]!.replace(/"(?:[^"\\]|\\.)*"/, () => JSON.stringify(command));
   else if (!insertEntry(b, block, lane, command)) return null;
   const next = block.text().endsWith('\n') ? block.text() : `${block.text()}\n`;
   return only(next) && changesOnly(b, text, next, [lane]) ? next : null;
@@ -182,7 +199,7 @@ export function setBlockEntry<L extends string>(b: HookBlock<L>, text: string, l
  */
 export function removeBlockEntries<L extends string>(b: HookBlock<L>, text: string, lanes: readonly L[]): string | null {
   const block = new BlockLines(b, text);
-  for (const e of block.own(lanes).reverse()) block.delete(e.at, e.to);
+  for (const e of block.own(lanes).reverse()) block.drop(e);
   const left = ownEntries(b, block.text());
   if (left.some((e) => lanes.includes(e.lane))) return null;
   if (left.length === 0) {
@@ -206,27 +223,57 @@ export function removeBlockEntries<L extends string>(b: HookBlock<L>, text: stri
   return changesOnly(b, text, block.text(), lanes) ? block.text() : null;
 }
 
-/** One past the last line of the section that starts before `from`: indented lines belong to it, comments and blank lines only when one follows. */
-function sectionEnd(lines: string[], from: number): number {
-  let end = from;
-  for (let i = from; i < lines.length; i++) {
-    if (/^[ \t]+\S/.test(lines[i]!)) end = i + 1;
+const HOOKS_KEY = /^(?:hooks|"hooks"|'hooks')\s*:/;
+
+/** One past the last line of the section whose key is on line `key`: the indented lines after it, up to the next key. */
+function sectionEnd(lines: string[], key: number, withNotes: boolean): number {
+  let end = key + 1;
+  for (let i = end; i < lines.length; i++) {
+    if (isComment(lines[i]!) ? withNotes && /^\s/.test(lines[i]!) : /^[ \t]+\S/.test(lines[i]!)) end = i + 1;
     else if (!isBlank(lines[i]!) && !isComment(lines[i]!)) break;
   }
   return end;
 }
 
-/** `now` with its hooks: section (the end of the file when it has none) replaced by the block of `text` and what is under it; null when that would change anything else. */
-function withSectionBack<L extends string>(b: HookBlock<L>, text: string, now: string): string | null {
-  const block = new BlockLines(b, text);
-  const lines = now.split('\n');
-  const found = lines.findIndex((l) => /^hooks\s*:/.test(l));
-  const hooks = found >= 0 ? found : lines.at(-1) === '' ? lines.length - 1 : lines.length;
-  const section = block.lines.slice(block.begin, sectionEnd(block.lines, block.end + 1)).map((l) => l.replace(/^\uFEFF/, ''));
-  lines.splice(hooks, found >= 0 ? sectionEnd(lines, hooks + 1) - hooks : 0, ...section);
-  const next = lines.join('\n');
-  const [before, during, after] = [text, now, next].map(readHermesConfig);
-  return before && during && isDeepStrictEqual(after, { ...during, hooks: before.hooks }) ? next : null;
+const isEmptyHooks = (hooks: unknown) => hooks === undefined || hooks === null || isMapping(hooks) && Object.keys(hooks).length === 0;
+
+/**
+ * `now`, which Hermes wrote from `aside`, with the hooks: section of `text` in place of its own (at the end when it
+ * has none). In order: the block and all it holds, only its hooks: section, only the user's own hooks. The first that
+ * reads as `now` with those hooks and nothing else changed is the answer; null when none does.
+ */
+function withHooksBack<L extends string>(b: HookBlock<L>, text: string, aside: string, now: string): string | null {
+  const bom = now.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const body = now.slice(bom.length);
+  const during = readHermesConfig(body);
+  if (!during) return null;
+  const cr = body.includes('\r\n') ? '\r' : '';
+  const section = (from: string, wrap: boolean): string[][] => {
+    const lines = from.replace(/^\uFEFF/, '').split('\n');
+    const key = lines.findIndex((l) => HOOKS_KEY.test(l));
+    if (key < 0) return [];
+    const end = sectionEnd(lines, key, true);
+    if (!wrap) return [lines.slice(key, end)];
+    const [begin, stop] = [b.markers.begin, b.markers.end].map((m) => lines.findIndex((l) => l.replace(/\r$/, '') === m)) as [number, number];
+    const inner = lines.slice(key, end).filter((_, i) => key + i !== begin && key + i !== stop);
+    return [lines.slice(Math.min(begin, key), Math.max(stop + 1, end)), [b.markers.begin, ...inner, b.markers.end]];
+  };
+  const keys = [...body.split('\n').entries()].filter(([, l]) => HOOKS_KEY.test(l)).map(([i]) => i);
+  for (const [from, candidates] of [[text, section(text, true)], [aside, section(aside, false)]] as const) {
+    const expected = { ...during, hooks: readHermesConfig(from)?.hooks };
+    for (const candidate of candidates) {
+      const added = candidate.map((l) => l.replace(/\r$/, '') + cr);
+      for (const key of 'hooks' in during ? keys : [-1]) {
+        // An empty config is written as `{}`, which nothing can be appended to.
+        const lines = Object.keys(during).length ? body.split('\n') : [''];
+        const at = key >= 0 ? key : lines.at(-1) === '' ? lines.length - 1 : lines.length;
+        lines.splice(at, key >= 0 ? sectionEnd(lines, key, false) - key : 0, ...added);
+        const next = bom + (lines.at(-1) === '' ? lines : [...lines, '']).join('\n');
+        if (isDeepStrictEqual(readHermesConfig(next), expected)) return next;
+      }
+    }
+  }
+  return null;
 }
 
 export interface SetAside {
@@ -237,24 +284,20 @@ export interface SetAside {
 }
 
 /**
- * How to take the block out while a Hermes command rewrites config.yaml, and how to put it back unchanged. Null:
- * leave it in, because gbrain's entries cannot be taken out without changing something of the user's. Hooks of the
- * user's own stay in the file meanwhile, so a run that is cut short leaves them in place. If Hermes changed the
- * hooks: section itself, its version stays; if the section is gone, the whole of it comes back.
+ * How to take gbrain's entries out while a Hermes command rewrites config.yaml, and how to put the block back
+ * unchanged. Null: leave them in, because they cannot be taken out without changing something of the user's. All the
+ * user has in the block stays in the file meanwhile, so a run that is cut short leaves it in place. If Hermes wrote
+ * hooks of its own, its version stays; if the hooks are gone, they come back.
  */
 export function setBlockAside<L extends string>(b: HookBlock<L>, text: string): SetAside | null {
   const aside = removeBlockEntries(b, text, Object.keys(b.lanes) as L[]);
   if (aside === null) return null;
-  const whole = removeBlock(b.markers, text).text;
-  if (isDeepStrictEqual(readHermesConfig(aside), readHermesConfig(whole))) {
-    return { during: whole, after: (now) => (/^hooks\s*:/m.test(now) ? null : spliceBlock(b.markers, now, probeBlock(b.markers, text).interior!)) };
-  }
   return {
     during: aside,
     after: (now) => {
-      const { hooks } = readHermesConfig(now) ?? {};
       if (now === aside) return text;
-      return hooks === undefined || isDeepStrictEqual(hooks, readHermesConfig(aside)?.hooks) ? withSectionBack(b, text, now) : null;
+      const hooks = readHermesConfig(now)?.hooks;
+      return isEmptyHooks(hooks) || isDeepStrictEqual(hooks, readHermesConfig(aside)?.hooks) ? withHooksBack(b, text, aside, now) : null;
     },
   };
 }
