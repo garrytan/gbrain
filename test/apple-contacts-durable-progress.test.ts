@@ -18,6 +18,7 @@ import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/sourc
 import { appleContactsHelper } from '../src/core/apple/contacts-client.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { decisionId } from '../src/core/entities/identity-decisions.ts';
+import { linkEntityIdentity, listEntityIdentities } from '../src/core/entity-identity.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
@@ -663,6 +664,28 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(await activeOn(`people/${name}-other-example`)).toEqual([]);
   }, 60_000);
 
+  for (const full of [false, true]) test(`a contact the owner linked by hand waits for nobody although two people match it, and the sync goes on (${full ? 'full' : 'changes'})`, async () => {
+    const name = full ? 'vera' : 'vito', next = `${name}-next`;
+    await person(name, `${name}@example.invalid`);
+    await person(`${name}-other`, `${name}@example.invalid`, 'people-b');
+    await person(next, `${next}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    expect((await readSyncStatus(engine, id)).identity_reviews?.length).toBe(1);
+    const [page] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND frontmatter->>'apple_contact_id'=$2", [id, `c-${name}`]);
+    const entityId = `person-${name}-by-hand`;
+    await linkEntityIdentity(engine, { entityId, slug: page!.slug, sourceId: id, establishedBy: 'manual', canonical: false });
+    stub.upsert(`c-${next}`, worker(next));
+    await run({ full });
+    expect((await readSyncStatus(engine, id)).identity_reviews ?? []).toEqual([]);
+    expect(await activeOn(`people/${next}-example`)).toEqual(FACTS);
+    stub.upsert(`c-${name}`, { ...worker(name), job_title: 'Buyer' });
+    await run({ full });
+    expect((await readSyncStatus(engine, id)).identity_reviews ?? []).toEqual([]);
+    expect((await listEntityIdentities(engine, { slug: page!.slug, slugSourceId: id })).find(m => m.slug === page!.slug)?.entity_id).toBe(entityId);
+  }, 60_000);
+
   /** Drop one path of the saved state that knows this contact; how many states had it. */
   const dropState = async (contact: string, ...path: string[]) => (await engine.executeRaw(
     "UPDATE op_checkpoints SET completed_keys=completed_keys #- $2::text[] WHERE op='connector-db-cursor' AND completed_keys->0->'state'->'fps' ? $1 AND completed_keys #> $2::text[] IS NOT NULL RETURNING op", [contact, ['0', 'state', ...path]])).length;
@@ -824,22 +847,22 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     await run();
     await person(quin, contact.emails[0]!.value);
     if (changed) stub.upsert('c-shared', { ...contact, nickname: 'Shared' });
-    let corrected = false, reading = false;
-    const correcting = new Proxy(engine, { get(target, key) {
-      const value = Reflect.get(target, key, target);
-      if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
-      return async (sql: string, params?: unknown[]) => {
-        reading ||= sql.includes('gbrain_fact_fingerprint(c)');
-        if (reading && !corrected && sql.includes(statement)) {
-          corrected = true;
-          await person(quin, `${quin}@example.invalid`);
-          await person(actual, contact.emails[0]!.value);
-        }
-        return target.executeRaw(sql, params);
-      };
-    } });
-    await run({}, correcting);
-    expect(corrected).toBe(true);
+    let onPage: string[] | null = null, reading = false;
+    // On the engine itself: a save can also run in the write loop an earlier test's engine started.
+    const executeRaw = engine.executeRaw;
+    engine.executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[], ...rest: unknown[]) {
+      if (this !== engine) return Reflect.apply(executeRaw, this, [sql, params, ...rest]);
+      reading ||= sql.includes('gbrain_fact_fingerprint(c)');
+      if (reading && !onPage && sql.includes(statement)) {
+        onPage = [];
+        onPage = await activeOn(slug);
+        await person(quin, `${quin}@example.invalid`);
+        await person(actual, contact.emails[0]!.value);
+      }
+      return Reflect.apply(executeRaw, engine, [sql, params, ...rest]);
+    } as typeof engine.executeRaw;
+    try { await run(); } finally { engine.executeRaw = executeRaw; }
+    expect(onPage).toEqual([]);
     expect(await activeOn(slug)).toEqual([]);
     await run();
     expect(await activeOn(`people/${actual}-example`)).toEqual(FACTS);

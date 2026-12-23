@@ -265,7 +265,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const decideIdentity = async (id: string, slug: string, emails: string[], phones: string[]) => {
     apart ??= decidedSets(await engine.listIdentityDecisions()).apart;
     const link = await linkContactPage(engine, sourceId, slug, emails, phones, countryCode, { apart });
-    if (link.outcome === 'many') reviews.set(id, { contact_id: id, slug, candidates: link.candidates! });
+    if (link.outcome === 'many' && !link.otherWriter) reviews.set(id, { contact_id: id, slug, candidates: link.candidates! });
     else reviews.delete(id);
   };
 
