@@ -26,7 +26,8 @@ const PIPELINE = 'conversation_facts';
 
 export function storedPageCheck(run: PageRun, page: Page): FactsSendCheck {
   return pageSendCheck(run.engine, run.sourceId, { slug: page.slug, type: page.type, title: page.title, frontmatter: page.frontmatter,
-    texts: [...(isSegmentedPage(page) ? [] : [page.compiled_truth ?? '', page.timeline ?? '']), run.parsedInput.get(page) ?? ''] });
+    texts: [...(isSegmentedPage(page) ? [] : [page.compiled_truth ?? '', page.timeline ?? '']), run.parsedInput.get(page) ?? ''],
+    ...(isSegmentedPage(page) ? { unchanged: isSegmentedPage, revision: page.knowledge_revision } : {}) }); // its text is only in the stored page
 }
 
 /** Throws PageHeldError when the page may not be sent; an earlier skip record goes when it may. */

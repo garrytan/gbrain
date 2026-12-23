@@ -16,13 +16,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
+import { runConfig } from '../src/commands/config.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import { __setChatTransportForTests, __setGenerateTextTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { CORPUS_EXCLUDED_SUFFIX, CORPUS_UNINGESTED_RETENTION_FACTOR, corpusBacklog, gcCorpusTurnFiles, noteFactsSwitch } from '../src/core/context/corpus-segments.ts';
 import { DISABLED_DEFAULT_EXCLUSIONS_KEY, EXCLUDE_PATTERNS_KEY } from '../src/core/cycle/conversation-exclusions.ts';
 import { readDerivedCoverageRowSql } from '../src/core/engine-sql/derived-coverage.ts';
 import { runFactsCatchUp } from '../src/core/facts/catch-up.ts';
-import { noteFactsSwitchedOff, sessionGate } from '../src/core/facts/exclusions.ts';
+import { sessionGate } from '../src/core/facts/exclusions.ts';
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { __resetFactsQueueForTests, getFactsQueue } from '../src/core/facts/queue.ts';
@@ -196,7 +197,10 @@ for (const backend of testBackends()) {
         seenOn(now, now + full);
         collect(now + full - 1000);
         expect(existsSync(old)).toBe(true);
-        await noteFactsSwitchedOff(w.engine); // as `gbrain config set` does, before any sweep
+        const blocked = ['facts-on', 'facts-switch'].map(name => join(w.corpus, 'sourced', `${name}.json.tmp-${process.pid}`));
+        for (const path of blocked) mkdirSync(path); // no new record can be written, as on a full disk
+        await runConfig(w.engine, ['set', 'facts.extraction_enabled', 'false']); // counts at once, before any sweep
+        for (const path of blocked) rmSync(path, { recursive: true });
         collect(now + full + 1000);
         expect(existsSync(old)).toBe(true);
         seenOn(now + full, now + 2 * full);
@@ -269,6 +273,7 @@ for (const backend of testBackends()) {
         deleted: w => w.engine.softDeletePage('meetings/a', { sourceId: 'default' }),
         gone: w => w.engine.deletePage('meetings/a', { sourceId: 'default' }),
         retyped: w => w.engine.executeRaw("UPDATE pages SET type='note' WHERE slug='meetings/a'"),
+        timeline: w => w.engine.executeRaw("UPDATE pages SET timeline='' WHERE slug='meetings/a'"),
         edited: w => w.engine.executeRaw("UPDATE pages SET timeline='', compiled_truth='Another text.' WHERE slug='meetings/a'"),
       };
       for (const [name, change] of Object.entries(changes)) {
@@ -285,6 +290,18 @@ for (const backend of testBackends()) {
           expect([name, w.sent.length]).toEqual([name, name === 'none' ? 2 : 1]);
         });
       }
+      await world(async w => { // changed after it was read, before the first call
+        const page = await put(w, 'meetings/a', 'meeting', `${body('weekly')}${timeline}`);
+        await factsOn(w);
+        await changes.timeline!(w);
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["canary"]');
+        const read = { slug: page.slug, type: page.type, compiled_truth: page.compiled_truth, frontmatter: page.frontmatter, revision: page.knowledge_revision };
+        const run = (revision = read.revision) => runFactsBackstop({ ...read, revision }, { engine: w.engine, sourceId: 'default', sessionId: null, source: 'sync:import', mode: 'inline' });
+        expect(await run()).toMatchObject({ skipped_reason: 'exclusions_unreadable' });
+        expect(w.sent).toEqual([]);
+        await run((await w.engine.getPage('meetings/a', { sourceId: 'default' }))!.knowledge_revision);
+        expect(w.sent).toEqual(['weekly']);
+      });
     }, 360_000);
 
     test('a page stored in segments is tested whole: a word far down, a pattern across the whole text, and the notes made from it', async () => {
@@ -307,6 +324,28 @@ for (const backend of testBackends()) {
         for (const slug of ['meetings/fine', 'notes/fine']) await backstop(w, slug);
         expect(new Set(w.sent)).toEqual(new Set(['third', 'allowed']));
       });
+    }, 360_000);
+
+    test('conversation pages stored in segments: an excluded one is left out, and one that is edited during the run is not sent on', async () => {
+      const talk = (word: string, last: string) => Array.from({ length: 9000 }, (_, i) => `**${i % 2 ? 'Bob Example' : 'Alice Example'}** (2026-11-${String(1 + Math.floor(i / 400)).padStart(2, '0')} ${String(8 + Math.floor((i % 400) / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}): Made-up ${word} talk, line ${i}, about planning a visit in the spring and what to bring along for it.`).join('\n\n') + `\n\n${last}`;
+      for (const change of ['none', 'edited'] as const) {
+        await world(async w => {
+          await w.engine.setConfig('pages.segmented_storage', 'on');
+          await put(w, 'conversations/x', 'conversation', talk('excluded', '**Bob Example** (2026-11-30 09:00): A medical visit.'));
+          await put(w, 'conversations/a', 'conversation', talk('long', '**Bob Example** (2026-11-30 09:00): A canary visit.'));
+          expect(isSegmentedPage((await w.engine.getPage('conversations/a', { sourceId: 'default' }))!)).toBe(true);
+          await factsOn(w);
+          if (change === 'edited') w.onCall.run = async () => {
+            w.onCall.run = undefined;
+            await put(w, 'conversations/a', 'conversation', talk('long', 'The end.'));
+            await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["canary"]');
+          };
+          const result = await conversations(w, { workers: 1 }).catch(() => undefined);
+          expect(w.sent).not.toContain('excluded');
+          if (change === 'none') expect(result?.pages_skipped_excluded).toBe(1);
+          expect([change, change === 'none' ? w.sent.length > 1 : w.sent.length]).toEqual([change, change === 'none' ? true : 1]);
+        });
+      }
     }, 360_000);
 
     test('meetings, email and Slack pages: excluded ones are recorded and not sent; a note with the same word is sent', async () => {

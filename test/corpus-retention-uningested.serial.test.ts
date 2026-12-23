@@ -87,12 +87,12 @@ describe('#13603: with a brain set up, an unread session file is deleted only af
     seenOn(60);
     await sessionEnd();
     expect(existsSync(waiting)).toBe(true);
-    rmSync(join(corpus(), 'sourced', 'facts-switch.json'));
+    noteFactsSwitch(corpus(), false);
     seenOn(92);
     noteFactsSwitch(corpus(), false);
     await sessionEnd();
     expect(existsSync(waiting)).toBe(true);
-    rmSync(join(corpus(), 'sourced', 'facts-switch.json'));
+    noteFactsSwitch(corpus(), false);
     seenOn(92);
     await sessionEnd();
     expect(existsSync(waiting)).toBe(false);

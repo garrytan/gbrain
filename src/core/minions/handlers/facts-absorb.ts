@@ -385,6 +385,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           type: page.type,
           compiled_truth: segmented ? await truthLead(engine, pageId, FACTS_ABSORB_LEAD_CHARS) : page.compiled_truth,
           frontmatter: (page.frontmatter ?? {}) as Record<string, unknown>,
+          revision: page.knowledge_revision,
           ...(segmented ? { segmentedPageId: pageId } : {}),
         },
         {

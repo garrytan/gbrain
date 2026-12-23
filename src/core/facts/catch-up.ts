@@ -132,7 +132,7 @@ async function extractPage(engine: BrainEngine, sourceId: string, { row, page }:
     queuedBodySha256Candidates: segmented ? null : computeExtractableWatermarkSha256Variants(text),
     matchesSnapshot: snap => segmented ? isSegmentedPage(snap.page) : !isSegmentedPage(snap.page) && computeExtractableContentHash(snap.page.compiled_truth) === hash,
     execute: async hooks => {
-      result = await runFactsBackstop({ slug: page.slug, type: page.type, compiled_truth: text, frontmatter: page.frontmatter ?? {}, ...(segmented ? { segmentedPageId: Number(page.id) } : {}) },
+      result = await runFactsBackstop({ slug: page.slug, type: page.type, compiled_truth: text, frontmatter: page.frontmatter ?? {}, revision: page.knowledge_revision, ...(segmented ? { segmentedPageId: Number(page.id) } : {}) },
         { engine, sourceId, sessionId, source, mode: 'inline', notabilityFilter, visibility, remote: false, policyHash, ...hooks });
       if (result.mode !== 'inline') throw new Error('the facts pipeline did not run inline');
       const { mode: _mode, ...rest } = result;

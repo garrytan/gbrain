@@ -859,40 +859,35 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
   return backlog;
 }
 
-/** gbrain#13603: in the spool, whether fact extraction was on when a sweep or `gbrain config set` last looked, and since when. */
-const FACTS_SWITCH_FILE = 'facts-switch.json';
+/** gbrain#13603: in the spool, since when sweeps have found fact extraction on, and when one last did. No file: not known, or off. */
+const FACTS_ON_FILE = 'facts-on.json';
 /** How long such a look stays good. After a longer gap nobody knows whether facts were off in between. */
-const FACTS_SWITCH_GOOD_FOR_MS = 3 * 24 * 60 * 60 * 1000;
+const FACTS_ON_GOOD_FOR_MS = 3 * 24 * 60 * 60 * 1000;
 
 /**
  * The facts switch, for the retention GC, which runs in a hook without a
  * database: an unread file is deleted only after facts were seen on for the
  * full retention without a gap, so one that waits because they are off stays.
+ * Off removes the record, which needs no free space, and throws when that fails.
  */
 export function noteFactsSwitch(dir: string, on: boolean, now = Date.now()): void {
-  const file = join(corpusSpoolDir(dir), FACTS_SWITCH_FILE);
+  const file = join(corpusSpoolDir(dir), FACTS_ON_FILE);
+  if (!on) { rmSync(file, { force: true }); return; }
   try {
     if (!existsSync(corpusSpoolDir(dir))) return;
-    const before = readFactsSwitch(dir);
-    const at = before?.on === on && now - before.seen <= FACTS_SWITCH_GOOD_FOR_MS ? before.at : now;
-    writeFileSync(`${file}.tmp-${process.pid}`, JSON.stringify({ on, at, seen: now }), { mode: 0o600 });
+    writeFileSync(`${file}.tmp-${process.pid}`, JSON.stringify({ since: factsOnSince(dir, now) ?? now, seen: now }), { mode: 0o600 });
     renameSync(`${file}.tmp-${process.pid}`, file);
   } catch { /* silent-read-ok: without a fresh record unread files stay, and the next sweep writes it */ }
 }
 
-function readFactsSwitch(dir: string): { on: boolean; at: number; seen: number } | null {
+/** Since when facts are known to be on; null when they are off, the record can't be read or nobody has looked lately. */
+function factsOnSince(dir: string, now: number): number | null {
   try {
-    const { on, at, seen } = JSON.parse(readFileSync(join(corpusSpoolDir(dir), FACTS_SWITCH_FILE), 'utf8')) as { on?: unknown; at?: unknown; seen?: unknown };
-    return typeof at === 'number' && typeof seen === 'number' ? { on: on === true, at, seen } : null;
+    const { since, seen } = JSON.parse(readFileSync(join(corpusSpoolDir(dir), FACTS_ON_FILE), 'utf8')) as { since?: unknown; seen?: unknown };
+    return typeof since === 'number' && typeof seen === 'number' && now - seen <= FACTS_ON_GOOD_FOR_MS ? since : null;
   } catch { // silent-read-ok: null means not known, and unread files then stay
     return null;
   }
-}
-
-/** Since when facts are known to be on; null when they are off or nobody has looked lately. */
-function factsOnSince(dir: string, now: number): number | null {
-  const facts = readFactsSwitch(dir);
-  return facts?.on && now - facts.seen <= FACTS_SWITCH_GOOD_FOR_MS ? facts.at : null;
 }
 
 /**

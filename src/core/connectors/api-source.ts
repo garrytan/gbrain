@@ -626,7 +626,7 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
       try {
         const page = await engine.getPage(slug, { sourceId });
         if (!page || isSegmentedPage(page)) continue;
-        await runFactsBackstop({ slug, type: page.type, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {} },
+        await runFactsBackstop({ slug, type: page.type, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {}, revision: page.knowledge_revision },
           { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', notabilityFilter: 'high-only', sourceSlug: slug });
       } catch (error) {
         failed++;

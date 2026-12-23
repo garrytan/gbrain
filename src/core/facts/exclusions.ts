@@ -127,10 +127,13 @@ export interface CapturedPage {
    * conversation is sent only then, because a word in its title, timeline or transcript can't be tested without it.
    */
   unchanged?: (live: Page) => boolean;
+  /** The revision that page had when it was read; without one, the revision at the first question counts for the later ones. */
+  revision?: string;
 }
 
 /** The check for a page: what was captured and the page as it is now are both tested, a deleted one by its last state. */
 export function pageSendCheck(engine: BrainEngine, sourceId: string, captured: CapturedPage): FactsSendCheck {
+  let revision = captured.revision;
   return () => decide(captured.slug, async () => {
     const patterns = await loadConversationExclusions(engine);
     const live = await engine.getPage(captured.slug, { sourceId, includeDeleted: true });
@@ -140,14 +143,15 @@ export function pageSendCheck(engine: BrainEngine, sourceId: string, captured: C
     if (live !== null && await isPageExcludedFromFacts(engine, live, patterns)) return true;
     if (!conversation) return false;
     if (live !== null && !isConversationPage(live) && await conversationExcluded(engine, live, patterns)) return true; // its type was changed meanwhile
-    if (captured.unchanged && (live === null || live.deleted_at || !captured.unchanged(live))) throw new Error('the page was changed or deleted after it was read');
+    if (!captured.unchanged) return false;
+    revision ??= live?.knowledge_revision;
+    if (live === null || live.deleted_at || live.knowledge_revision !== revision || !captured.unchanged(live)) throw new Error('the page was changed or deleted after it was read');
     return false;
   });
 }
 
-/** `gbrain config set` records facts being switched off at once; that they are on is left to the sweep of the brain the files belong to. */
-export async function noteFactsSwitchedOff(engine: BrainEngine): Promise<void> {
-  if (await (await import('./extract.ts')).isFactsExtractionEnabled(engine)) return;
+/** Called before the facts switch is changed: from then on no unread session file is deleted, until a sweep has seen facts on for the full retention again. */
+export async function forgetFactsSeenOn(engine: BrainEngine): Promise<void> {
   const dir = await engine.getConfig('dream.synthesize.session_corpus_dir');
   noteFactsSwitch(dir || join((await import('../config.ts')).configDir(), 'transcripts', 'corpus'), false);
 }

@@ -812,6 +812,7 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
             type: page.type,
             compiled_truth: page.compiled_truth ?? '',
             frontmatter: page.frontmatter ?? {},
+            revision: page.knowledge_revision,
           },
           {
             engine,

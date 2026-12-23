@@ -1511,11 +1511,11 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
     }
 
-    await setConfigWithDecideHooks(engine, key, value, forceFlag);
+    if (key === 'facts.extraction_enabled') await (await import('../core/facts/exclusions.ts')).forgetFactsSeenOn(engine); await setConfigWithDecideHooks(engine, key, value, forceFlag);
     // #892: keep credentials out of confirmation output and scrollback. #6795: a model pin says whether it took effect.
     if (isLegacyModelKey(key)) await reportLegacyModelWrite(engine, key, value, tail.includes('--json'));
     else console.log(`Set ${key} = ${redactConfigValue(key, value)}`);
-    if (key === 'facts.default_visibility') await restampVisibilityPosture(value); else if (key === 'facts.extraction_enabled') await (await import('../core/facts/exclusions.ts')).noteFactsSwitchedOff(engine);
+    if (key === 'facts.default_visibility') await restampVisibilityPosture(value);
 
     // v0.40.3.0 (D3 + Phase 2B): mode-switch UX. Fires only on
     // search.mode writes. Honors GBRAIN_NO_MODE_SWITCH_UX=1 + non-TTY.
