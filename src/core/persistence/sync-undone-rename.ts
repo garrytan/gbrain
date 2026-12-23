@@ -125,11 +125,12 @@ export function undoesRename(engine: BrainEngine, level: Level, deletedId: numbe
                 CASE WHEN EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = l.id) THEN
                   EXISTS (
                     SELECT 1 FROM (
-                      SELECT content_hash, compiled_truth, timeline, title, type, frontmatter, tags
+                      SELECT content_hash, body_storage, compiled_truth, timeline, title, type, frontmatter, tags
                         FROM page_versions WHERE page_id = l.id ORDER BY id ASC LIMIT 1
                     ) v0
                     WHERE v0.content_hash = d.content_hash
                        OR (v0.content_hash IS NULL
+                           AND v0.body_storage = 'inline' AND d.body_storage = 'inline'
                            AND v0.compiled_truth = d.compiled_truth
                            AND COALESCE(v0.timeline, '') = COALESCE(d.timeline, '')
                            AND COALESCE(v0.title, '') = COALESCE(d.title, '')

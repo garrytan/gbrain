@@ -87,6 +87,8 @@ const syncDeleteKeepWithTwin = (alias: string): string => `(EXISTS (SELECT 1 FRO
     OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = ${alias}.id
       AND (CASE WHEN pv.content_hash IS NOT NULL AND ${alias}.content_hash IS NOT NULL
         THEN pv.content_hash <> ${alias}.content_hash
+        WHEN pv.body_storage = 'segmented' OR ${alias}.body_storage = 'segmented'
+        THEN true
         ELSE pv.compiled_truth IS DISTINCT FROM ${alias}.compiled_truth
           OR COALESCE(pv.timeline, '') <> COALESCE(${alias}.timeline, '')
           OR COALESCE(pv.title, '') <> COALESCE(${alias}.title, '')
