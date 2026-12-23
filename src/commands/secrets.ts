@@ -50,6 +50,9 @@ async function passphrase(args: string[]): Promise<string> {
 
 const print = (json: boolean, value: unknown, text: string) => console.log(json ? JSON.stringify(value, null, 2) : text);
 
+const elsewhere = (checkout: string, id: string) => checkout !== 'elsewhere' ? []
+  : [`The files of this page's source are not on this machine, so none was checked. Run gbrain secrets restore ${id} on the machine that has them too.`];
+
 export async function runSecrets(engine: BrainEngine, args: string[]): Promise<void> {
   const [sub, ...rest] = args;
   const json = rest.includes('--json');
@@ -81,15 +84,22 @@ export async function runSecrets(engine: BrainEngine, args: string[]): Promise<v
     if (!id) throw opError('invalid_params', 'gbrain secrets restore needs an entry id.', 'gbrain secrets list shows the ids.');
     if (!rest.includes('--apply')) {
       const preview = await previewRestore(engine, id);
-      print(json, preview, [`Restore ${preview.id} (${preview.rule}) in ${preview.pages.length} page(s):`,
+      const files = preview.files.files.filter(f => f.keep === null), kept = preview.files.files.filter(f => f.keep !== null);
+      print(json, preview, [`Restore ${preview.id} (${preview.rule}) in ${preview.pages.length} page(s) and ${files.length} file(s):`,
         ...preview.pages.map(p => `  ${preview.source_id}:${p.slug}  ${p.fields.join(', ')}`),
+        ...files.map(f => `  ${f.path}`),
+        ...kept.map(f => `Left as it is: ${f.path} (${f.keep})`),
+        ...elsewhere(preview.files.checkout, id),
         `Apply: ${preview.command} --apply --expect ${preview.hash}`].join('\n'));
       return;
     }
     const expect = flag(rest, '--expect');
     if (!expect) throw opError('invalid_params', 'gbrain secrets restore --apply restores only the set a preview printed.', `Preview first: gbrain secrets restore ${id}`);
     const out = await applyRestore(engine, id, expect, 'local-cli');
-    print(json, out, `Restored ${out.id} in ${out.restored.length} page(s); later redactions leave this value alone.`);
+    print(json, out, [`Restored ${out.id} in ${out.restored.length} page(s) and ${out.files.restored.length} file(s); later redactions leave this value alone and a push may carry it.`,
+      ...(out.files.commit ? [`Commit the file(s): ${out.files.commit}`] : []),
+      ...out.files.left.map(f => `${f.path} still holds the marker: ${f.reason}. Importing it would bring the marker back. ${f.next}`),
+      ...elsewhere(out.files.checkout, id)].join('\n'));
     return;
   }
   if (sub === 'key') {

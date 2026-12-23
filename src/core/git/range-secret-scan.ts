@@ -4,7 +4,8 @@
  * commit it pushes, what each commit in `base..head` adds: its message, the lines it adds file by file (a value a later
  * commit removed is still in the pushed history), and for a merge commit the lines it adds that no parent has
  * (a conflict resolution). The workspace allowlist (`.gbrain-scan-allow` at the scanned root, below the repository's top
- * level for a managed root in a subfolder: path globs relative to that root, and fingerprints) applies.
+ * level for a managed root in a subfolder: path globs relative to that root, and fingerprints) applies. A value the owner
+ * put back with `gbrain secrets restore` is accepted too, exactly that value and nothing around it.
  * Findings carry the path, line, rule, fingerprint and commit, never the matched value.
  *
  * Only plumbing reads the commits (`rev-list`, `cat-file commit`, one `diff-tree --stdin --root --cc`), so no log, diff or
@@ -30,7 +31,8 @@ import { GIT_ENV } from '../git-transport.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { shellQuote } from '../agent-output.ts';
 import { allowlistProblems, loadWorkspaceAllowlist, pathAllowlisted, SCAN_ALLOW_FILENAME, withoutRuleAllowed, type AllowlistProblem } from '../secret-scan-allowlist.ts';
-import { NAMED_SECRET_RULES, scanText, SCAN_MAX_FILE_BYTES } from '../secret-scan.ts';
+import { NAMED_SECRET_RULES, scanTextSpans, SCAN_MAX_FILE_BYTES, type SecretFinding } from '../secret-scan.ts';
+import { localAllowedMatcher } from '../secret-store/spool.ts';
 import { spawnSync } from '../spawn.ts';
 
 export interface RangeSecretFinding { path: string; commit: string; line: number; pattern: string; fingerprint: string }
@@ -172,12 +174,15 @@ export function scanRange(root: string, base: string, head: string, timeoutMs = 
   const allowlist = opts.allowlist ?? loadWorkspaceAllowlist(root);
   const problems = scanAllowProblems(allowlist);
   if (problems.length) scan.allowlist_problems = problems;
+  const restored = localAllowedMatcher();
+  const hits = (text: string): SecretFinding[] => scanTextSpans(text, { allowlist })
+    .flatMap(({ start, end, finding }) => finding && !restored(text.slice(start, end)) ? [finding] : []);
   let allowFile = SCAN_ALLOW_FILENAME, prefix = '';
   const allowed = (path: string) => path.startsWith(prefix) && pathAllowlisted(path.slice(prefix.length), allowlist);
   const scanned = (path: string, commit: string, text: string, lineAt: (line: number) => number = line => line) => {
     if (Date.now() > deadline) throw new Unreadable('the scan ran past its time budget', true);
     if (Buffer.byteLength(text) > SCAN_MAX_FILE_BYTES) { scan.unscanned.push({ path, commit }); return; }
-    const found = scanText(text, { allowlist });
+    const found = hits(text);
     const kept = path !== MESSAGE_PATH && path.startsWith(prefix)
       ? withoutRuleAllowed(found, path.slice(prefix.length), allowlist, hit => (scan.allowed ??= []).push({ path, commit, line: lineAt(hit.line), pattern: hit.pattern, entry: hit.entry }))
       : found;
@@ -208,7 +213,7 @@ export function scanRange(root: string, base: string, head: string, timeoutMs = 
       scanned(MESSAGE_PATH, commit, message);
       if (/^utf-?8$/i.test(encoding)) return;
       const seen = new Set(scan.findings.slice(before).map(f => `${f.line}:${f.fingerprint}`));
-      for (const f of scanText(bytes.toString('latin1'), { allowlist })) {
+      for (const f of hits(bytes.toString('latin1'))) {
         if (!seen.has(`${f.line}:${f.fingerprint}`)) scan.findings.push({ path: MESSAGE_PATH, commit, line: f.line, pattern: f.pattern, fingerprint: f.fingerprint });
       }
     };

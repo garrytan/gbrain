@@ -44,9 +44,10 @@ import { loadConfigFileOnly } from '../config.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { NAMED_SECRET_RULES, SCAN_MAX_FILE_BYTES, scanTextSpans } from '../secret-scan.ts';
+import { copySpans, outsideMarkers } from '../secret-spans.ts';
 import { pathAllowlisted, ruleAllowEntry, SCAN_ALLOW_FILENAME } from '../secret-scan-allowlist.ts';
 import { markerOf } from '../secret-store/store.ts';
-import { addSpoolOccurrences, allowedLocally, spoolValue, type SpoolOccurrence } from '../secret-store/spool.ts';
+import { addSpoolOccurrences, allowedLocally, spoolOnce, type SpoolOccurrence } from '../secret-store/spool.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { heldCommits, ledgerLocation, recordCommit } from './commit-ledger.ts';
 import { acquireCommitLock, assertNoOperationInProgress, PUBLISH_LOCK_NAME } from './commit-push.ts';
@@ -84,12 +85,15 @@ const UNBOUNDED_COMMITS = 20_000;
 const MAX_ATTEMPTS = 3;
 const DOCS = 'docs/guides/shared-checkout-git.md';
 
+/** What a value's marker names. */
+interface Sealed { id: string; rule: string }
+
 /** Where originals go: this machine's encrypted spool (spoolSealer), which the database half (redact-finish.ts) drains into the store. */
 export interface Sealer {
   /** True when the owner restored this value (store status `allowed`): it is left as it is. */
   allowed(value: string): boolean;
-  /** The store id the marker names. */
-  seal(rule: string, value: string): string;
+  /** The store id the marker names, and the rule it names: the one the value was first sealed under. */
+  seal(rule: string, value: string): Sealed;
   /** Where each marker landed (rebuilt commit and path). */
   record(occurrences: Array<{ id: string; commit: string; path: string; line: number | null }>): void;
   spooled(): number;
@@ -100,7 +104,7 @@ export function spoolSealer(root: string, sourceId: string | null): Sealer {
   const ids = new Set<string>();
   return {
     allowed: allowedLocally,
-    seal: (rule, value) => { const id = spoolValue({ root, sourceId, rule, value }); ids.add(id); return id; },
+    seal: (rule, value) => { const sealed = spoolOnce({ root, sourceId, rule, value }); ids.add(sealed.id); return sealed; },
     record: occurrences => {
       const byId = new Map<string, SpoolOccurrence[]>();
       for (const o of occurrences) {
@@ -135,7 +139,7 @@ class Race extends Error {}
 
 interface Entry { mode: string; name: Buffer; id: string }
 interface Commit { sha: string; parents: string[]; tree: string; raw: Buffer; signed: boolean }
-interface Span { start: number; end: number; value: string; rule: string }
+interface Span { start: number; end: number; value: string; rule: string; part?: boolean }
 
 function run(root: string, args: string[], deadline: number, opts: { input?: string | Buffer; env?: NodeJS.ProcessEnv; allowFail?: boolean } = {}): { status: number; stdout: Buffer } {
   const timeout = deadline - Date.now();
@@ -185,52 +189,29 @@ function treeBody(entries: Entry[]): Buffer {
 }
 
 /** The splice of `spans` (sorted, disjoint) with each value's marker. */
-function splice(source: string, spans: Span[], ids: ReadonlyMap<string, string>): string {
+function splice(source: string, spans: Span[], sealed: ReadonlyMap<string, Sealed>): string {
   let out = '', at = 0;
-  for (const span of spans) { out += source.slice(at, span.start) + markerOf(span.rule, ids.get(span.value)!); at = span.end; }
+  for (const span of spans) { const { rule, id } = sealed.get(span.value)!; out += source.slice(at, span.start) + markerOf(rule, id); at = span.end; }
   return out + source.slice(at);
 }
 
 /** The scanner's named-rule claims in `source` that the allowlist leaves (`rel`: the path below the scanned root, null for a message). */
 function claims(source: string, allowlist: string[], rel: string | null): Span[] {
   const named = new Set(NAMED_SECRET_RULES);
-  return scanTextSpans(source, { allowlist }).flatMap(hit => !hit.finding || !named.has(hit.finding.pattern) || (rel !== null && ruleAllowEntry(rel, hit.finding.pattern, allowlist) !== null)
-    ? [] : [{ start: hit.start, end: hit.end, value: source.slice(hit.start, hit.end), rule: hit.finding.pattern }]);
+  const found = scanTextSpans(source, { allowlist }).flatMap(hit => !hit.finding || !named.has(hit.finding.pattern) || (rel !== null && ruleAllowEntry(rel, hit.finding.pattern, allowlist) !== null)
+    ? [] : [{ start: hit.start, end: hit.end, rule: hit.finding.pattern, part: hit.part }]);
+  return outsideMarkers(source, found).map(span => ({ ...span, value: source.slice(span.start, span.end) }));
 }
 
-/** Every claim plus, between them, each known value (longest first) wherever it appears bare. */
-function spansIn(source: string, own: Span[], values: ReadonlyMap<string, string>): Span[] {
-  const known = [...values].sort((a, b) => b[0].length - a[0].length);
-  const head = known.length ? Math.min(16, ...known.map(([value]) => value.length)) : 0;
-  const byHead = new Map<string, Array<[string, string]>>();
-  for (const entry of known) {
-    const list = byHead.get(entry[0].slice(0, head));
-    if (list) list.push(entry); else byHead.set(entry[0].slice(0, head), [entry]);
-  }
-  const firsts = new Set(known.map(([value]) => value.charCodeAt(0)));
-  const out: Span[] = [];
-  const gap = (from: number, to: number) => {
-    if (!head) return;
-    for (let at = from; at + head <= to;) {
-      const hit = firsts.has(source.charCodeAt(at))
-        ? byHead.get(source.slice(at, at + head))?.find(([value]) => at + value.length <= to && source.startsWith(value, at)) : undefined;
-      if (!hit) { at++; continue; }
-      out.push({ start: at, end: at + hit[0].length, value: hit[0], rule: hit[1] });
-      at += hit[0].length;
-    }
-  };
-  let cur = 0;
-  for (const span of [...own].sort((a, b) => a.start - b.start)) {
-    if (span.start < cur) continue;
-    gap(cur, span.start);
-    out.push(span);
-    cur = span.end;
-  }
-  gap(cur, source.length);
-  return out;
-}
+/** The claims of a value in `values`, each under that value's one rule, so its marker is the same everywhere. */
+const keepKnown = (spans: Span[], values: ReadonlyMap<string, string>): Span[] =>
+  spans.flatMap(span => { const rule = values.get(span.value); return rule ? [{ ...span, rule }] : []; });
 
-const utf8 = (data: Buffer): string | null => { try { return new TextDecoder('utf-8', { fatal: true }).decode(data); } catch { return null; } };
+/** Every claim plus, between them, each known value wherever it appears bare. */
+const spansIn = (source: string, own: Span[], known: ReadonlyMap<string, string>): Span[] =>
+  copySpans(source, own, known).map(span => ({ ...span, value: source.slice(span.start, span.end) }));
+
+const utf8 = (data: Buffer): string | null => { try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data); } catch { return null; } };
 
 interface Plan {
   root: string; top: string; prefix: string; branch: string; head: string; base: string; format: 'sha1' | 'sha256'; idBytes: number;
@@ -239,7 +220,9 @@ interface Plan {
   allowedFingerprints: string[];
   touched: Set<string>; held: Map<string, HeldReason>; dropped: Set<string>;
   blobs: Map<string, { path: string; blob: string; data: Buffer; text: string; spans: Span[]; first: string }>;
-  messages: Map<string, { split: number; text: string; spans: Span[] }>; values: Map<string, string>; hash: string;
+  messages: Map<string, { split: number; text: string; spans: Span[] }>; values: Map<string, string>;
+  /** The whole credentials, with their rules: only these are also looked for bare (in another blob, a message, a local edit). */
+  known: Map<string, string>; hash: string;
 }
 
 /** Reads the range, scans it with the remote's allowlist and plans every splice; writes nothing. */
@@ -349,12 +332,14 @@ function plan(root: string, base: string, deadline: number, allowed: (value: str
     values.delete(value);
     allowedFingerprints.push(`sha256:${createHash('sha256').update(value).digest('hex').slice(0, 16)}`);
   }
-  const keep = (spans: Span[]) => spans.filter(s => values.has(s.value));
-  for (const [key, b] of blobs) b.spans = spansIn(b.text, keep(own.get(key) ?? []), values);
-  for (const [sha, m] of messages) m.spans = spansIn(m.text, keep(ownMessage.get(sha) ?? []), values);
+  const keep = (spans: Span[]) => keepKnown(spans, values);
+  for (const [key, b] of blobs) b.spans = keep(own.get(key) ?? []);
+  for (const [sha, m] of messages) m.spans = keep(ownMessage.get(sha) ?? []);
+  const known = new Map([...blobs.values(), ...messages.values()].flatMap(({ spans }) => spans.filter(s => !s.part).map((s): [string, string] => [s.value, values.get(s.value)!])));
+  for (const target of [...blobs.values(), ...messages.values()]) target.spans = spansIn(target.text, target.spans, known);
   const hash = createHash('sha256').update(JSON.stringify(['redact-unpushed-v1', head, base, commits.length,
     scan.findings.map(f => [f.commit, f.path, f.line, f.pattern, f.fingerprint]).sort(), [...held].sort()])).digest('hex').slice(0, 16);
-  return { root, top, prefix, branch: text(branch), head, base, format, idBytes, commits, scan, allowlist, trees, baseTree, parentTrees, allowedFingerprints, touched, held, dropped, blobs, messages, values, hash };
+  return { root, top, prefix, branch: text(branch), head, base, format, idBytes, commits, scan, allowlist, trees, baseTree, parentTrees, allowedFingerprints, touched, held, dropped, blobs, messages, values, known, hash };
 }
 
 function entryAt(trees: Map<string, Entry[]>, tree: string | null, path: string): Entry | null {
@@ -478,8 +463,8 @@ function unboundedError(root: string, budget: number, noRemote: boolean, sourceI
 function rebuild(p: Plan, sealer: Sealer, deadline: number): RedactOutcome {
   if (text(run(p.root, ['rev-parse', 'HEAD'], deadline)) !== p.head) throw new Race();
   const objectId = (type: string, body: Buffer) => createHash(p.format).update(`${type} ${body.length}\0`).update(body).digest('hex');
-  const ids = new Map<string, string>();
-  for (const [value, rule] of p.values) ids.set(value, sealer.seal(rule, value));
+  const sealed = new Map<string, Sealed>();
+  for (const [value, rule] of p.values) sealed.set(value, sealer.seal(rule, value));
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const backupRef = `${BACKUP_REF_PREFIX}redact-${stamp}-${p.head.slice(0, 12)}`;
 
@@ -487,7 +472,7 @@ function rebuild(p: Plan, sealer: Sealer, deadline: number): RedactOutcome {
   const blobMap = new Map<string, string>();
   for (const [key, b] of p.blobs) {
     if (!b.spans.length) continue;
-    const body = Buffer.from(splice(b.text, b.spans, ids), 'utf8');
+    const body = Buffer.from(splice(b.text, b.spans, sealed), 'utf8');
     const id = objectId('blob', body);
     blobMap.set(key, id);
     written.blob.set(id, body);
@@ -557,7 +542,7 @@ function rebuild(p: Plan, sealer: Sealer, deadline: number): RedactOutcome {
     }
     if (c.signed) unsigned.push(c.sha);
     const body = Buffer.concat([Buffer.from(kept.join('\n'), 'latin1'), Buffer.from('\n\n'),
-      message?.spans.length ? Buffer.from(splice(message.text, message.spans, ids), 'utf8') : c.raw.subarray(split + 2)]);
+      message?.spans.length ? Buffer.from(splice(message.text, message.spans, sealed), 'utf8') : c.raw.subarray(split + 2)]);
     const id = objectId('commit', body);
     written.commit.set(id, body);
     map.set(c.sha, id);
@@ -613,7 +598,7 @@ function rebuild(p: Plan, sealer: Sealer, deadline: number): RedactOutcome {
   const stray = [...changed(p.head, tip), ...changed(p.head, newHead)].filter(path => !allowedDiff.has(path));
   if (stray.length) throw new GitFailed(`the rebuilt commits differ from the old ones outside the redacted files (${stray.slice(0, 3).join(', ')})`);
 
-  moveBranch(p, newHead, blobMap, ids, deadline);
+  moveBranch(p, newHead, blobMap, sealed, deadline);
   // The branch has moved: journal it before anything else can stop this run, so the database half always reconciles.
   const preview = previewOf(p);
   const entry = { t: new Date().toISOString(), root: p.root, top: p.top, branch: branchRef, backup_ref: backupRef, old_head: p.head, new_head: newHead, push_target: tip,
@@ -626,14 +611,14 @@ function rebuild(p: Plan, sealer: Sealer, deadline: number): RedactOutcome {
     for (const s of [...b.spans].sort((x, y) => x.start - y.start)) {
       for (let nl = b.text.indexOf('\n', at); nl !== -1 && nl < s.start; nl = b.text.indexOf('\n', nl + 1)) line++;
       at = s.start;
-      occurrences.push({ id: ids.get(s.value)!, commit: map.get(b.first)!, path: b.path, line });
+      occurrences.push({ id: sealed.get(s.value)!.id, commit: map.get(b.first)!, path: b.path, line });
     }
   }
-  for (const [sha, m] of p.messages) for (const s of m.spans) occurrences.push({ id: ids.get(s.value)!, commit: map.get(sha)!, path: MESSAGE_PATH, line: null });
+  for (const [sha, m] of p.messages) for (const s of m.spans) occurrences.push({ id: sealed.get(s.value)!.id, commit: map.get(sha)!, path: MESSAGE_PATH, line: null });
   sealer.record(occurrences);
   const sideRefs = sideRefsHolding(p, Math.max(deadline, Date.now() + AFTER_MOVE_MS));
   const outcome: RedactOutcome = { ...preview, redacted: true, old_head: p.head, new_head: newHead, push_target: tip, backup_ref: backupRef, held_commit: heldCommit,
-    rebuilt: Object.keys(changedMap).length, values: ids.size, spooled: sealer.spooled(), side_refs: sideRefs, unsigned, map: changedMap, notices: [] };
+    rebuilt: Object.keys(changedMap).length, values: sealed.size, spooled: sealer.spooled(), side_refs: sideRefs, unsigned, map: changedMap, notices: [] };
   outcome.notices = redactionNotices(outcome);
   return outcome;
 }
@@ -652,7 +637,7 @@ function writeObjects(p: Plan, written: Record<'blob' | 'tree' | 'commit', Map<s
 }
 
 /** Step 6: index under index.lock, the branch by update-ref expecting the old HEAD, then the working-tree files. */
-function moveBranch(p: Plan, newHead: string, blobMap: ReadonlyMap<string, string>, ids: ReadonlyMap<string, string>, deadline: number): void {
+function moveBranch(p: Plan, newHead: string, blobMap: ReadonlyMap<string, string>, sealed: ReadonlyMap<string, Sealed>, deadline: number): void {
   const headTree = p.commits.find(c => c.sha === p.head)!.tree;
   const changes: Array<{ path: string; oldId: string; newId: string; mode: string }> = [];
   for (const path of p.touched) {
@@ -684,9 +669,8 @@ function moveBranch(p: Plan, newHead: string, blobMap: ReadonlyMap<string, strin
     if (!moved) { try { closeSync(fd); } catch { /* closed */ } try { unlinkSync(lock); } catch { /* gone */ } }
     try { unlinkSync(scratch); } catch { /* none */ }
   }
-  const known = [...ids].sort((a, b) => b[0].length - a[0].length);
   const blobData = new Map([...p.blobs.values()].map(b => [b.blob, b.data]));
-  const written = new Map(changes.map(c => [c.path, Buffer.from(splice(p.blobs.get(`${c.path}\0${c.oldId}`)!.text, p.blobs.get(`${c.path}\0${c.oldId}`)!.spans, ids), 'utf8')]));
+  const written = new Map(changes.map(c => [c.path, Buffer.from(splice(p.blobs.get(`${c.path}\0${c.oldId}`)!.text, p.blobs.get(`${c.path}\0${c.oldId}`)!.spans, sealed), 'utf8')]));
   for (const c of changes) {
     const file = join(p.top, c.path);
     let mode: number;
@@ -697,7 +681,8 @@ function moveBranch(p: Plan, newHead: string, blobMap: ReadonlyMap<string, strin
     else {
       const local = utf8(bytes);
       if (local === null) continue;
-      const redacted = known.reduce((out, [value, id]) => out.split(value).join(markerOf(p.values.get(value)!, id)), local);
+      const rel = c.path.startsWith(p.prefix) ? c.path.slice(p.prefix.length) : null;
+      const redacted = splice(local, spansIn(local, keepKnown(claims(local, p.allowlist, rel), p.values), p.known), sealed);
       if (redacted !== local) next = Buffer.from(redacted, 'utf8');
     }
     if (!next) continue;

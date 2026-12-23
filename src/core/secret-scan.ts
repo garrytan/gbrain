@@ -798,6 +798,7 @@ interface RawHit extends LineSpan {
   abs: number;
   /** Absolute offset where the match that made this claim starts, its anchor included (<= abs). */
   from: number;
+  part?: boolean; // what another rule's claim left of a longer match, so not a credential of its own
   lineText: string;
   spans: LineSpans;
   /**
@@ -913,7 +914,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
     // line's FIRST hit only (most lines have none), then O(value) to test and
     // to mark. Same answer as scanning every prior span for an intersection.
     let taken: Uint8Array | null = null;
-    const claim = (pattern: string, value: string, start: number, from: number): void => {
+    const claim = (pattern: string, value: string, start: number, from: number, part = false): void => {
       if (work) work.claims++;
       taken!.fill(1, start, start + value.length);
       // A hit entirely inside a private-key claim (a vendor-shaped run in a
@@ -921,7 +922,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
       // characters for the first-wins dedupe but is not reported.
       if (pem.length > 0 && insideClaim(pem, lineStart + start, lineStart + start + value.length)) return;
       spans.all.push({ pattern, value, start });
-      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans });
+      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans, ...(part ? { part } : {}) });
     };
     for (const p of patterns) {
       if (p.continuation && p.continuation !== dangling) continue;
@@ -972,7 +973,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
           // the surrounding `db_url_credentials` span was dropped).
           for (let a = start, k = start; k <= end; k++) {
             if (k < end && !taken[k]) continue;
-            if (a < k) claim(p.name, line.slice(a, k), a, m.index);
+            if (a < k) claim(p.name, line.slice(a, k), a, m.index, true);
             a = k + 1;
           }
           continue;
@@ -987,7 +988,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
         taken ??= new Uint8Array(line.length);
         for (let a = c.start, k = c.start, end = c.start + c.value.length; k <= end; k++) {
           if (k < end && !taken[k]) continue;
-          if (a < k) claim('cookie_header', line.slice(a, k), a, c.from);
+          if (a < k) claim('cookie_header', line.slice(a, k), a, c.from, k - a < c.value.length);
           a = k + 1;
         }
       }
@@ -1137,11 +1138,11 @@ export function scanText(text: string, opts: ScanOpts = {}): SecretFinding[] {
  * its span with `finding: null`, so the windowed scan (secret-scan-stream.ts)
  * can still drop a seam's partial copy of it.
  */
-export function scanTextSpans(text: string, opts: ScanOpts = {}): Array<{ start: number; end: number; from: number; finding: SecretFinding | null }> {
+export function scanTextSpans(text: string, opts: ScanOpts = {}): Array<{ start: number; end: number; from: number; part: boolean; finding: SecretFinding | null }> {
   const allowlist = opts.allowlist ?? [];
   return scanInternal(text, opts).map((hit) => {
     const fullHex = sha256Hex(hit.value);
-    return { start: hit.abs, end: hit.abs + hit.value.length, from: hit.from, finding: valueAllowlisted(fullHex, allowlist) ? null : toFinding(hit, fullHex) };
+    return { start: hit.abs, end: hit.abs + hit.value.length, from: hit.from, part: hit.part === true, finding: valueAllowlisted(fullHex, allowlist) ? null : toFinding(hit, fullHex) };
   });
 }
 
@@ -1345,7 +1346,7 @@ export interface RedactionPlan {
   /** The original text (splice input). */
   text: string;
   /** Claimed spans, sorted by absolute offset. */
-  claimed: Array<{ abs: number; end: number; pattern: string }>;
+  claimed: Array<{ abs: number; end: number; pattern: string; part?: boolean }>;
   /** The caller's work counters, carried to `applyRedaction` (echo sweeps are counted there). */
   work?: ScanWork;
 }
@@ -1387,7 +1388,7 @@ export function planRedaction(text: string, opts: RedactOpts = {}): RedactionPla
     const fullHex = sha256Hex(hit.value);
     if (valueAllowlisted(fullHex, allowlist)) continue;
     redactions.push(toFinding(hit, fullHex));
-    claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern });
+    claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern, ...(hit.part ? { part: true } : {}) });
     addEchoValue(echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);

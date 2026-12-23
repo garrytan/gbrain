@@ -1126,6 +1126,7 @@ test/repair-purged-page-facts-8859.test.ts
 test/repair-quoted-markers-8059.test.ts
 test/repair-receipt-compaction.test.ts
 test/repair-rename-identity-6729.test.ts
+test/repair-secret-spans-restorable.test.ts
 test/repair-secret-spans.test.ts
 test/repair-slug-spelling-postgres.test.ts
 test/repair-unwithdrawn-facts-8819.test.ts
@@ -1168,6 +1169,7 @@ test/search/temporal-cutoff-isolation.test.ts
 test/secret-store-backup.test.ts
 test/secret-store-purge.test.ts
 test/secret-store.test.ts
+test/secrets-restore-files-13299.test.ts
 test/segmented-export-empty-timeline-sentinel.test.ts
 test/segmented-untiled-hold-gst1209.test.ts
 test/serve-head-watcher-managed.serial.test.ts

@@ -58,11 +58,16 @@ function writeEntry(entry: SpoolEntry): void {
  * when no file can be written (D9a: the caller holds the push).
  */
 export function spoolValue(input: { root: string; sourceId: string | null; rule: string; value: string }): string {
+  return spoolOnce(input).id;
+}
+
+/** `spoolValue` with the rule the entry was first sealed under, which every marker naming it carries. */
+export function spoolOnce(input: { root: string; sourceId: string | null; rule: string; value: string }): { id: string; rule: string } {
   try {
     const key = currentKey({ create: true })!;
     const mac = macOf(key.key, input.value);
     const found = readSpool().find(entry => entry.root === input.root && entry.key_id === key.id && entry.value_mac === mac);
-    if (found) return found.id;
+    if (found) return { id: found.id, rule: found.rule };
     const id = `ss_${randomBytes(6).toString('hex')}`;
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key.key, nonce, { authTagLength: 16 });
@@ -70,7 +75,7 @@ export function spoolValue(input: { root: string; sourceId: string | null; rule:
     const ciphertext = Buffer.concat([cipher.update(input.value, 'utf8'), cipher.final()]);
     writeEntry({ v: 1, id, root: input.root, source_id: input.sourceId, rule: input.rule, key_id: key.id, nonce: nonce.toString('base64'),
       tag: cipher.getAuthTag().toString('base64'), ciphertext: ciphertext.toString('base64'), value_mac: mac, occurrences: [], created_at: new Date().toISOString() });
-    return id;
+    return { id, rule: input.rule };
   } catch (error) {
     if ((error as { code?: string }).code === 'secret_store_key_missing') throw error;
     throw opError('secret_store_unwritable', `Neither the secret store nor its local spool (${spoolDir()}) could keep an original value, so nothing was redacted or pushed.`,
@@ -87,11 +92,25 @@ export async function refreshAllowedCache(engine: BrainEngine): Promise<void> {
   renameSync(tmp, allowedFile());
 }
 
+/** Whether the owner restored a value (the allowed.json mirror), for many values: the mirror and its keys are read once, at the first call. */
+export function localAllowedMatcher(): (value: string) => boolean {
+  let macs: Array<{ key: Buffer; mac: string }> | null = null;
+  const read = () => {
+    let rows: Array<{ key_id: string; value_mac: string }> = [];
+    try { rows = JSON.parse(readFileSync(allowedFile(), 'utf8')); } catch { return []; }
+    const keys = new Map<string, Buffer | null>();
+    return !Array.isArray(rows) ? [] : rows.flatMap(row => {
+      if (!keys.has(row.key_id)) keys.set(row.key_id, keyById(row.key_id));
+      const key = keys.get(row.key_id);
+      return key ? [{ key, mac: row.value_mac }] : [];
+    });
+  };
+  return value => (macs ??= read()).some(row => macOf(row.key, value) === row.mac);
+}
+
 /** True when the owner restored this value (the allowed.json mirror); false when there is no mirror. */
 export function allowedLocally(value: string): boolean {
-  let rows: Array<{ key_id: string; value_mac: string }> = [];
-  try { rows = JSON.parse(readFileSync(allowedFile(), 'utf8')); } catch { return false; }
-  return Array.isArray(rows) && rows.some(row => { const key = keyById(row.key_id); return key !== null && macOf(key, value) === row.value_mac; });
+  return localAllowedMatcher()(value);
 }
 
 /** Adds occurrences (the rebuilt commit and path a marker landed in) to a spooled entry. */

@@ -44,12 +44,24 @@ That file and the `secret-spans` audit log are mode 0600, and a looser existing 
 ## A false positive
 
 ```bash
-gbrain secrets restore <id>                         # preview: the pages that get the original back
+gbrain secrets restore <id>                         # preview: the pages and files that get the original back
 gbrain secrets restore <id> --apply --expect <hash>  # put it back
 ```
 
 The restore replaces the marker with the exact original on every page where the redactor recorded it, rebuilds those
 pages' search chunks, and marks the entry `allowed`, so later redactions leave that value alone.
+
+A publish redaction also puts its marker in the page's Markdown file, so the restore finishes that file too:
+
+- **Nothing else changed in the file:** the original goes back byte for byte. Where gbrain doesn't commit pages itself,
+  the restore prints the `gbrain git commit-push` command that commits the file.
+- **The file holds other edits:** it stays exactly as it is. The restore names the file, says why, and prints the step
+  that finishes it. Do that before the next sync, because importing the file would bring the marker back.
+- **The checkout is on another machine:** the restore says so. Run the same command there to finish the files.
+
+The next push may carry that exact value. Any other secret in the same push, a longer one that contains the value
+included, is still redacted. If a page was already stuck because an earlier version restored only the database, run
+`gbrain secrets restore <id>` again: the preview lists the file and `--apply` finishes it.
 
 ## Keys
 
