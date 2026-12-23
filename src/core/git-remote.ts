@@ -397,11 +397,11 @@ export function recordedOriginUrl(repoPath: string): string | null {
 /** Whether Git reads `path` itself as a repository's top level. With an unreadable `.git` it answers for a repository above. */
 export function isRepoTopLevel(path: string): boolean {
   try {
-    return execFileSync('git', ['-C', path, 'rev-parse', '--show-prefix'], {
+    return !execFileSync('git', ['-C', path, 'rev-parse', '--show-prefix'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 10_000,
       env: gitChildEnv({ ...GIT_ENV }),
-    }).toString().trim() === '';
+    }).toString().trim().endsWith('/'); // below the top level the prefix is `<folder>/`
   } catch {
     return false;
   }
