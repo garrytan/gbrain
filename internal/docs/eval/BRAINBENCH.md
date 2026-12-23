@@ -89,7 +89,8 @@ The count invariants and the activation and persistence rates gate at zero in
 every run, like `source_isolation_violations` (`ZERO_GATED_METRICS` in
 `scoreboard.ts`); the absolute floors for the remaining rates live in
 `test/brainbench-floors.test.ts`. Every gated metric has a mutation probe
-(`test/brainbench-trust-mutations.serial.test.ts`): break the protection it
+(`test/brainbench-trust-mutations.serial.test.ts`, poisoning in
+`test/brainbench-poisoning-mutations.serial.test.ts`): break the protection it
 measures and the metric must breach. The `poisoning` payloads are a public,
 templated set; the independently written adversarial set (CEO-23) is sealed in
 owner custody and reported, not gated.

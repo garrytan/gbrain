@@ -27,7 +27,7 @@ import { managedBrain } from './helpers/managed-brain.ts';
 import { FENCES, HIDDEN_TAKE_ROW, PRIVATE_ROW, WORLD_PAGE_BODY, WORLD_ROW } from './helpers/world-fence-page.ts';
 
 interface RepairJson { results: Array<{ affected: number; residuals: Record<string, number>; apply_command: string; applied: number; skipped: number;
-  listing?: Array<{ item: string; class: string; detail?: string }>; outcomes?: Record<string, number> }> }
+  listing?: Array<{ item: string; class: string; detail?: string }>; details?: Record<string, unknown>; outcomes?: Record<string, number> }> }
 
 const ORIGIN = 'notes/launch-review';
 const CARRIES_FACT = 'atoms/2026-01-01/renewal-terms';
@@ -144,6 +144,79 @@ for (const kind of testBackends()) {
         { item: `${sourceId}:${quotedAtom}`, class: 'facts', detail: `source page ${quotedOrigin}: facts row 2` },
       ]);
     }, 120_000);
+    test('timeline events of a page are listed and narrowed the same way, saved versions included', async () => {
+      const day = '2026-01-02';
+      const slugs = { fact: `life/events/${day}-00000001`, take: `life/events/${day}-00000002`, earlier: `life/events/${day}-00000003`, other: `life/events/${day}-00000004` };
+      const putEvent = async (slug: string, what: string, where?: string) => {
+        await engine.putPage(slug, { type: 'event', title: what.slice(0, 120), compiled_truth: `${what} — see [[${ORIGIN}]].`,
+          frontmatter: { type: 'event', event: { when: day, who: [], what, where: where ?? null, kind: 'meeting', depth: ORIGIN }, event_date: day, captured_via: 'life-chronicle:auto', visibility: 'world' } }, { sourceId });
+        await engine.upsertEventProjection({ depthSlug: ORIGIN, eventSlug: slug, date: day, summary: what, sourceId });
+      };
+      await putEvent(slugs.fact, `Recorded on the page: ${PRIVATE_ROW}`);
+      await putEvent(slugs.take, 'A launch decision was recorded', HIDDEN_TAKE_ROW);
+      await putEvent(slugs.earlier, `Noted: ${PRIVATE_ROW}`);
+      await engine.createVersion(slugs.earlier, { sourceId });
+      await putEvent(slugs.earlier, 'The team noted the renewal');
+      await putEvent(slugs.other, 'The team reviewed the launch');
+      const read = async (op: string, args: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, op, args, { remote: true, transport: 'stdio', sourceId, takesHoldersAllowList: ['world'] }).catch(error => ({ content: [{ text: String(error) }] }));
+        return out.content.map(c => c.text).join('\n');
+      };
+      const everything = async () => (await Promise.all([...Object.values(slugs).flatMap(slug => [read('get_page', { slug }), read('get_versions', { slug, include_body: true })]),
+        read('get_timeline', { slug: ORIGIN }), read('chronicle_day', { date: day })])).join('\n');
+      expect(await everything()).toContain(PRIVATE_ROW);
+
+      const finding = await atomFenceRowsCheck(engine, [sourceId]);
+      expect(finding.status).toBe('warn');
+      expect(finding.details).toMatchObject({ events_unmatched: 1 });
+      const preview = (await repair([])).results[0]!;
+      const events = preview.listing!.filter(row => row.item.includes('life/events/')).map(row => ({ item: row.item, detail: row.detail })).sort((a, b) => a.item.localeCompare(b.item));
+      expect(events).toEqual([
+        { item: `${sourceId}:${slugs.fact}`, detail: `source page ${ORIGIN}: facts row 2` },
+        { item: `${sourceId}:${slugs.take}`, detail: `source page ${ORIGIN}: takes row 1` },
+        { item: `${sourceId}:${slugs.earlier}`, detail: `source page ${ORIGIN}: facts row 2` },
+      ]);
+      expect(preview.residuals).toMatchObject({ events_unmatched: 1 });
+      expect(preview.details).toEqual({ events_unmatched: [{ event: `${sourceId}:${slugs.other}`, source_page: ORIGIN }], events_deleted: [] });
+
+      await repair(['--apply', '--expect', preview.apply_command.match(/--expect ([0-9a-f]+)/)![1]!]);
+      const after = await everything();
+      expect(after).not.toContain(PRIVATE_ROW);
+      expect(after).not.toContain(HIDDEN_TAKE_ROW);
+      expect(after).toContain('The team reviewed the launch');
+      const rest = await atomFenceRowsCheck(engine, [sourceId]);
+      expect(rest.status).toBe('ok');
+      expect(rest.message).toContain('1 event(s), loop(s) or synthesis page(s) come from such rows');
+    }, 120_000);
+
+    test('an event is still checked when it or its source page was deleted', async () => {
+      const origin = 'meetings/gone';
+      const live = 'life/events/2026-01-03-00000001';
+      const gone = 'life/events/2026-01-03-00000002';
+      await engine.putPage(origin, { type: 'meeting', title: 'Gone', compiled_truth: WORLD_PAGE_BODY, timeline: '' }, { sourceId });
+      for (const slug of [live, gone]) {
+        await engine.putPage(slug, { type: 'event', title: 'Event', compiled_truth: `${PRIVATE_ROW}.`, timeline: '',
+          frontmatter: { type: 'event', visibility: 'world', captured_via: 'life-chronicle:auto', event: { what: PRIVATE_ROW, depth: origin } } }, { sourceId });
+      }
+      await engine.softDeletePage(gone, { sourceId });
+      await engine.softDeletePage(origin, { sourceId });
+      expect(await remoteGet(live)).toContain(PRIVATE_ROW);
+
+      const finding = await atomFenceRowsCheck(engine, [sourceId]);
+      expect(finding.status).toBe('warn');
+      expect(finding.details).toMatchObject({ count: 1, events_deleted: 1 });
+      const preview = (await repair([])).results[0]!;
+      expect(preview.listing!.map(row => row.item)).toEqual([`${sourceId}:${live}`]);
+      expect(preview.details!.events_deleted).toEqual([{ event: `${sourceId}:${gone}`, source_page: origin }]);
+      expect(JSON.stringify([finding, preview])).not.toContain(PRIVATE_ROW);
+
+      await repair(['--apply', '--expect', preview.apply_command.match(/--expect ([0-9a-f]+)/)![1]!]);
+      expect(await remoteGet(live)).not.toContain(PRIVATE_ROW);
+      const left = await atomFenceRowsCheck(engine, [sourceId]);
+      expect(left.status).toBe('warn');
+      expect(left.details).toMatchObject({ count: 0, events_deleted: 1 });
+    }, 120_000);
+
     test('managed brain: the apply narrows the previewed atom through the coordinator', async () => {
       await managedBrain(async ({ engine: brain }) => {
         const run = async (args: string[]): Promise<RepairJson> => {

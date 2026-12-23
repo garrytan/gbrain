@@ -627,6 +627,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
   if (!dryRun && params.confirm !== token) throw opError('confirmation_required', 'Purge needs a confirmation bound to this fact.',
     `Run the dry run first (gbrain forget ${p.rawId} --purge --dry-run), review its receipt with the user, then confirm with the fact's token (the first 8 characters of its fingerprint).`,
     { fix: dryRunFix(p, 'Prints what the purge would remove and the confirmation token, without changing anything.') });
+  if (!dryRun) await (await import('../policy/saved-rules.ts')).guardRuleRemoval(ctx.engine, p.id);
   if (!dryRun && typeof params.expected_revision !== 'string') throw opError('confirmation_required', 'Purge needs the revision of the dry run the user saw.',
     `Show the user the dry run (gbrain forget ${p.rawId} --purge --dry-run) and, once they agree to exactly what it lists, pass its expected_revision.`,
     { fix: dryRunFix(p, 'Lists what the purge would delete and prints the revision to confirm, without changing anything.') });
@@ -661,6 +662,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     }
     const current = await loadTarget(tx, p.id, p.sourceId);
     if (!current) throw notFound(p.rawId);
+    await (await import('../policy/saved-rules.ts')).assertNoSavedRuleReached(tx, p.id);
     committedPlan = await planFactPurge(tx, current, p.allSubjects);
     if (typeof params.expected_revision === 'string' && params.expected_revision !== committedPlan.revision) {
       throw changedSinceDryRun(p);
