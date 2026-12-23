@@ -1176,8 +1176,11 @@ recovery whose file matches neither recorded version. For each file it prints th
 (hash, size, mode, or `absent: prior was a create`), the bytes on disk (or
 `deleted on disk`), what recovery sees, and a private diff written under
 `~/.gbrain/backups/stuck-recovery/<request>/` with the exact `diff -u`
-command that reproduces it. It prints only the choices available for every
-listed record. The hash binds each record's identity, each file's disk bytes
+command that reproduces it. The same directory keeps what the write was
+saving: `write.md` is the page text it was given, and `write.json` the whole
+request (for an `edit_page`, the text to replace and its replacement). The
+preview prints that path. A withdrawal mirror has no such text. It prints only
+the choices available for every listed record. The hash binds each record's identity, each file's disk bytes
 and the page's database revision, so an edit or a page write after the
 preview refuses the apply with `preview_changed`.
 
@@ -1204,6 +1207,11 @@ The choice is the user's: there is no default `--keep`, the kind never runs
 from `--all`, `gbrain doctor --remediate` or a remediation step, and a
 non-interactive apply without `--yes` exits 3 with the consent payload and
 changes nothing. The backups never authorize an apply by themselves.
+
+A write that ends here is not on the page, and gbrain keeps its text only in
+the backup directory once its receipt is compacted. The item's `next` and
+`write_text_path` name the file. Show it to the user; to put the text on the
+page after all, save it again. Backups are never removed automatically.
 
 What a choice does depends on the request's state:
 

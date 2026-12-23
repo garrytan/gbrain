@@ -49,7 +49,8 @@
  * hash): `backed_up` (the disk and recorded bytes are in the backup directory, always), then `written` (`--keep
  * prior`: the prior bytes are back on disk, an absent prior unlinked; `--keep withdrawn`: the withdrawn bytes are on
  * disk) or `abandoned` (`--keep disk`: the request is terminal), then `done` once the owner's recovery finished it by
- * its unchanged rule. Every step is idempotent, so a run killed at any boundary resumes, and an older resident consumer
+ * its unchanged rule. The write's own text goes into the same directory (`keepWriteText`), because a write that ends
+ * without publishing leaves it nowhere else once its receipt is compacted. Every step is idempotent, so a run killed at any boundary resumes, and an older resident consumer
  * can finish a resolution this command started. The finished journal row is the resolution's audit entry; a terminal
  * receipt is never rewritten.
  */
@@ -80,6 +81,7 @@ import { trueUpRequests } from './receipt-true-up.ts';
 import { bundleFileHash } from './bundle-files.ts';
 import { mayReprepare } from './semantic.ts';
 import { cleanupRecoveryStaging, restoreBeforeStage, upgradeRecoveryStaging } from './staging.ts';
+import { isStagingBodyRef, stagedUploadParts } from './page-upload.ts';
 import { FileBytes, hashDescriptor, hashFile, LARGE_FILE_MIN_BYTES, largeFileWork, validateBeforeStagePath } from './large-file.ts';
 import { SEGMENT_MAX_BYTES } from '../page-body/limits.ts';
 import { withFilesystemPublication } from './filesystem-guard.ts';
@@ -125,6 +127,8 @@ export interface StuckRecovery {
   recorded_error: string | null;
   /** Each file's recorded prior hash, so an apply can tell its own write from a later edit. */
   prior_hashes: Array<string | null>; files: RecoveryFileView[]; choices: Record<KeepChoice, boolean>;
+  /** Preview only: where the text this write was saving is kept (absent for a remote caller and for a withdrawal mirror). */
+  write_text_path?: string | null;
   /** Digest of the identity, each file's disk bytes and the page revision: what an apply re-verifies. */
   digest: string;
 }
@@ -141,11 +145,15 @@ interface Journal {
   phase: 'backed_up' | 'written' | 'abandoned' | 'done'; backup_dir: string; original: { state: string; blocked_reason: string | null; prior_hashes: Array<string | null>; disk_hashes: Array<string | null> };
   /** A withdrawal-mirror record rebased on a later page revision: the identity it now has (the preview bound the original). */
   identity?: RecoveryIdentity;
+  /** The kept text of the write (`keepWriteText`). */
+  write_text_path?: string | null;
   result?: ResolutionResult;
 }
 export interface ResolutionResult {
   outcome: 'resolved' | 'still_blocked'; keep: KeepChoice; request_state: string; blocked_reason: string | null;
   finished_by: 'this_run' | 'another_pass'; backup_dir: string; next: string;
+  /** The kept text of a write that ended without publishing. */
+  write_text_path?: string | null;
   /** #7715: a strict source's `--keep disk` page: commit the kept edit (the user decides: publish or discard), then sync. */
   fix?: Action;
 }
@@ -278,6 +286,33 @@ function copyPrivateFile(path: string, from: string, expected: string, changed: 
     if (!copied) try { unlinkSync(temporary); } catch { /* never created */ }
   }
   flushDirectory(dirname(path));
+}
+
+/**
+ * Keeps what the write was asked to save beside the file versions: `write.json`, the accepted request, and for a page
+ * text `write.md`, that text. Recovery records hold only its hash. Returns the file that holds the text, or null when an
+ * upload's parts no longer add up to it.
+ */
+async function keepWriteText(engine: BrainEngine, dir: string, row: WriteRequest): Promise<string | null> {
+  const intent = (row.intent ?? {}) as Record<string, unknown>;
+  const request = join(dir, 'write.json');
+  writePrivateFile(request, Buffer.from(JSON.stringify({ request_id: row.request_id, operation: row.operation, source_id: row.source_id, slug: row.slug, intent }, null, 2) + '\n'));
+  const text = join(dir, 'write.md');
+  if (typeof intent.content === 'string') { writePrivateFile(text, Buffer.from(intent.content)); return text; }
+  const ref = intent.body_ref;
+  if (!isStagingBodyRef(ref)) return request;
+  if (existsSync(text) && hashFile(text) === ref.sha256) return text;
+  const temporary = `${text}.${randomUUID()}.tmp`;
+  const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  let whole = false;
+  try {
+    for await (const part of stagedUploadParts(engine, ref)) { if (!part) break; writeFileSync(fd, part); }
+    fsyncSync(fd);
+    whole = hashFile(temporary) === ref.sha256;
+    if (whole) renameSync(temporary, text);
+  } finally { closeSync(fd); if (!whole) try { unlinkSync(temporary); } catch { /* already gone */ } }
+  flushDirectory(dir);
+  return whole ? text : null;
 }
 
 const SUMMARY_CONTEXT_BYTES = 256, SUMMARY_WINDOW_BYTES = 768;
@@ -519,7 +554,9 @@ export async function scanStuckRecoveries(engine: BrainEngine, sourceIds: string
       const { item, sources } = await readItem(engine, row, binding);
       if (row.blocked_reason !== 'unexpected_file_bytes' && item.files.every(file => file.matches !== 'neither')) { residual('recovers_on_its_own'); continue; }
       if (opts.artifacts) {
-        const paths = writeArtifacts(await privateBackupDir(engine, row.request_id, item.digest.slice(0, 16)), item, sources,
+        const dir = await privateBackupDir(engine, row.request_id, item.digest.slice(0, 16));
+        item.write_text_path = await keepWriteText(engine, dir, row);
+        const paths = writeArtifacts(dir, item, sources,
           () => opError('source_changed', `A file of request ${row.request_id} changed while the preview copied it.`, `Nothing was changed. Run the preview again: ${stuckRecoveryPreviewCommand(sourceIds)}`));
         item.files = item.files.map((file, index) => ({ ...file, ...paths[index] }));
       }
@@ -745,6 +782,10 @@ Promise<ResolutionResult & { replayed: boolean }> {
       await writeJournal(engine, key, journal);
     }
     if (journal.phase === 'backed_up' && sameIdentity(row, item)) {
+      if (journal.write_text_path === undefined && !isTerminal(row!)) {
+        journal = { ...journal, write_text_path: await keepWriteText(engine, journal.backup_dir, row!) };
+        await writeJournal(engine, key, journal);
+      }
       const records = recoveryFiles(row!.recovery!);
       const unexpected = records.map((record, index) => ({ record, index })).filter(({ index }) => item.files[index]!.matches === 'neither');
       for (const { record, index } of unexpected) {
@@ -793,6 +834,13 @@ Promise<ResolutionResult & { replayed: boolean }> {
       next: blocked ? `The recovery is still blocked (${recovered.blocked_reason ?? 'recovering'}); rerun the same apply, or inspect it with gbrain sources writer status --source ${item.source_id} --json.`
         : nextStep(item, opts.keep, recovered),
       ...(!blocked && opts.keep === 'disk' && item.target === 'page' && binding.canonical_git && binding.local_path ? strictKeptEdit(item, recovered, binding.local_path) : {}) };
+    if (!blocked && journal.write_text_path !== undefined && ['conflict', 'failed', 'cancelled'].includes(recovered.state)) {
+      result.write_text_path = journal.write_text_path;
+      const kept = journal.write_text_path === null ? 'The text this write was saving could not be read back from its upload, so it is not in the backup.'
+        : `The text this write was saving is not on the page; it is kept at ${journal.write_text_path}.`;
+      result.next = `${kept} ${result.next}`;
+      if (result.fix?.user_message) result.fix = { ...result.fix, user_message: `${result.fix.user_message} ${kept}` };
+    }
     if (!blocked) await writeJournal(engine, key, { ...journal, phase: 'done', result });
     return { ...result, replayed: false };
   } finally { await lock.release(); }
