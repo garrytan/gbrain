@@ -38,6 +38,8 @@ export type ReadLibrarySlugs = (opts: { access: boolean }) => Promise<ReadableLi
 
 /** A result read over a connection is checked for the first time before the next model call, so an older one missed its first check. */
 const FIRST_CHECK_MS = 5 * 60 * 1000;
+/** Stands for a stamp that didn't arrive whole. It never holds. */
+const DAMAGED_STAMP = 'damaged';
 
 export async function readLibrarySlugsForHost({ access }: { access: boolean } = { access: false }): Promise<ReadableLibraries | null> {
   const lookup = async (): Promise<ReadableLibraries | null> => {
@@ -96,12 +98,12 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
     }
   };
   /**
-   * `<slug>.access`: digests of who could read the library at each read over a connection that was checked, the stamps of
-   * those reads, and `!stamp` for a read that hasn't passed a check yet. It outlives the excerpt itself, which compaction
-   * can drop while keeping what it said. Only appended to; null before the first check.
+   * `<slug>.reads` has the stamp of every read over a connection this session was seen to make, and `<slug>.access` the
+   * stamps that passed a check with digests of who could read the library then. Both outlive the excerpt, which compaction
+   * can drop while keeping what it said, and are only appended to. Null when there is no such file.
    */
-  const accessRecord = (sessionId: string, slug: string) => {
-    const file = join(sessionDir(sessionId), `${slug}.access`);
+  const entriesOf = (sessionId: string, slug: string, kind: 'reads' | 'access') => {
+    const file = join(sessionDir(sessionId), `${slug}.${kind}`);
     return { file, saved: statSync(file, { throwIfNoEntry: false }) ? readFileSync(file, 'utf8').split(' ') : null };
   };
   const readAccess = <T>(work: () => T, unknown: T): T => {
@@ -112,11 +114,11 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
       return unknown;
     }
   };
-  /** Notes new reads before anything is known about them, so one that can't be checked now is still checked later. */
+  /** Notes new reads before anything is known about them, so one that fails or misses its check now is checked again later. */
   const noteReads = (sessionId: string, slug: string, stamps: readonly string[]): boolean => readAccess(() => {
-    const { file, saved } = accessRecord(sessionId, slug);
-    const fresh = saved ? stamps.filter((stamp) => !saved.includes(stamp) && !saved.includes(`!${stamp}`)) : [];
-    if (fresh.length > 0) appendFileSync(file, fresh.map((stamp) => ` !${stamp}`).join(''));
+    const { file, saved } = entriesOf(sessionId, slug, 'reads');
+    const fresh = stamps.filter((stamp) => !saved?.includes(stamp));
+    if (fresh.length > 0) appendFileSync(file, `${fresh.join(' ')} `, { mode: 0o600 });
     return true;
   }, false);
   /**
@@ -130,15 +132,16 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
     if (sessionId === null) return firstSeen() && stamps.every(holds);
     const live = accessDigestsFor(access, slug);
     return readAccess(() => {
-      const { file, saved } = accessRecord(sessionId, slug);
+      const { file, saved } = entriesOf(sessionId, slug, 'access');
+      const seen = [...entriesOf(sessionId, slug, 'reads').saved ?? [], ...stamps].filter((stamp) => stamp !== '');
+      const unchecked = [...new Set(seen)].filter((stamp) => !saved?.includes(stamp));
+      if (!unchecked.every(holds)) return false;
       if (!saved) {
-        if (!firstSeen() || !stamps.every(holds)) return false;
-        writeFileSync(file, [...live, ...stamps].join(' '), { mode: 0o600, flag: 'wx' });
+        if (!firstSeen()) return false;
+        writeFileSync(file, [...live, ...unchecked].join(' '), { mode: 0o600, flag: 'wx' });
         return true;
       }
-      const open = saved.filter((entry) => entry.startsWith('!')).map((entry) => entry.slice(1));
-      const unchecked = [...new Set([...open, ...stamps])].filter((stamp) => !saved.includes(stamp));
-      if (!unchecked.every(holds) || !saved.every((entry) => entry.startsWith('!') || isAccessStamp(entry) || live.includes(entry))) return false;
+      if (!saved.every((entry) => isAccessStamp(entry) || live.includes(entry))) return false;
       if (unchecked.length > 0) appendFileSync(file, ['', ...live.filter((digest) => !saved.includes(digest)), ...unchecked].join(' '));
       return true;
     }, false);
@@ -206,7 +209,7 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
     if (unreadable) cuts.push({ slug: '', from: 0, lostAt: now() });
     for (const [slug, { firstAt, lostAt, connectedAt }] of used) {
       const overConnection = connectedAt !== undefined;
-      const stamps = [...accessStamps?.get(slug) ?? []].map((stamp) => (isAccessStamp(stamp) ? stamp : ''));
+      const stamps = [...accessStamps?.get(slug) ?? []].map((stamp) => (isAccessStamp(stamp) ? stamp : DAMAGED_STAMP));
       const noted = !sessionId || !overConnection || noteReads(sessionId, slug, stamps);
       // A serve that doesn't answer who may read over a connection leaves that unknown.
       const known = readable !== null && (!overConnection || !readable.has(slug) || readable.access !== undefined);

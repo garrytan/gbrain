@@ -677,6 +677,19 @@ describe('the library prompt gate', () => {
     expect(await kept([summary], 'striped')).toBe(false);
   });
 
+  test('a read that failed its check in one process is not forgotten when another process makes the first record', async () => {
+    const access = { '': ['aaaaaaaaaaaa'] };
+    const answer = () => Object.assign(new Set(['camp-news']), { access });
+    const over = (word: string, digests: string[]) => consulted('camp-news', word)
+      .map((m) => (m.role === 'toolResult' ? { ...m, content: [{ type: 'text', text: readOverConnection(excerpt('camp-news', `Report of ${word}-tents.`), libraryAccessStamp({ '': digests }, 'camp-news')) }] } : m));
+    const gate = (during?: () => Promise<unknown>) => createLibraryPromptGate({ readSlugs: async () => { await during?.(); return answer(); }, dir: () => dir, now: () => T0 + 1000 });
+    const kept = async (g: ReturnType<typeof gate>, list: Msg[], word: string) => JSON.stringify(await g('two-processes', [list])).includes(`${word}-tents`);
+    // Both processes start without a record. The second reads for someone whose access has ended.
+    await gate(async () => { expect(await kept(gate(), over('striped', ['aaaaaaaaaaaa', 'bbbbbbbbbbbb']), 'striped')).toBe(false); })('two-processes', [over('canvas', ['aaaaaaaaaaaa'])]);
+    const summary: Msg = { role: 'compactionSummary', summary: 'They slept in striped-tents.', content: 'They slept in striped-tents.', timestamp: T0 + 900 };
+    expect(await kept(gate(), [summary], 'striped')).toBe(false);
+  });
+
   test('text read over a connection stays only while everything that allowed it then still does', async () => {
     let answer: Set<string> & { access?: Record<string, string[]> } = Object.assign(new Set(['camp-news']), { access: { '': ['aa', 'bb'], 'camp-news': ['cc'] } });
     let at = T0 + 1000;
