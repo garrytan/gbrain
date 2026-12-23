@@ -9,7 +9,7 @@ import { acquireBootstrapLock } from '../bootstrap/lock.ts';
 import { configDir, type GBrainConfig } from '../config.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { backupDumpFailed, sweepStaleRuntimeArtefacts } from './runtime-artefacts.ts';
-import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt } from '../agent-install/state.ts';
+import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt, sha256 } from '../agent-install/state.ts';
 import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, writeBackupArchive, type ArchiveManifest } from './archive.ts';
 import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, type RestoreQuarantine } from './quarantine.ts';
 import { withoutActingSettings } from './acting-settings.ts';
@@ -18,6 +18,7 @@ import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type Shar
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { protectNewBackupPath } from './private-path.ts';
 import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
+import { sealedForBackup } from '../creds/vault-seal.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
 
 interface SourceInventory { id: string; local_path: string | null; managed_relative_path: string | null }
@@ -33,6 +34,27 @@ interface BackupMetadata {
   credential_references: string[];
   managed_paths: string[];
   installation: AgentInstallReceipt | null;
+  /** The encrypted `.gbrain/credentials.json`, without the part that the machine key opens. Here and not among the files, because an older gbrain refuses an archive with a file outside the managed paths. */
+  saved_keys?: { file: string; sha256: string };
+}
+
+const MAX_SAVED_KEYS_CHARS = 4 * 1024 * 1024;
+/** What goes into the backup of the saved keys, and what the inventory says about it. */
+function savedKeysIn(root: string): { saved_keys?: BackupMetadata['saved_keys']; said: string[] } {
+  const name = 'The saved keys (.gbrain/credentials.json)', path = join(root, '.gbrain', 'credentials.json');
+  const raw = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  if (raw.trim() === '') return { said: [] };
+  let sealed: ReturnType<typeof sealedForBackup>;
+  try { JSON.parse(raw); sealed = sealedForBackup(raw); } catch { return { said: [`${name} are not included, because the file is damaged. Keep every older copy of it, and run gbrain creds encrypt for the reason.`] }; }
+  if (sealed === null) return { said: [`${name} are not included, because they are not encrypted here. Set up gbrain custody to include them.`] };
+  const { text: file, checked } = sealed;
+  if (file.length > MAX_SAVED_KEYS_CHARS) return { said: [`${name} are not included, because the encrypted file is larger than 4 MiB. Copy it yourself.`] };
+  return { saved_keys: { file, sha256: sha256(file) }, said: [`${name} are included encrypted. The key that opens them is not. Make a backup of it with gbrain custody backup, and keep the recovery key.${checked ? '' : ' GBrain could not check that they open, because this computer\'s machine key does not open them. Keep every older copy until a restore has worked.'}`] };
+}
+function validSavedKeys(value: unknown): boolean {
+  const { file, sha256: digest } = (value ?? {}) as { file?: unknown; sha256?: unknown };
+  if (typeof file !== 'string' || file.length > MAX_SAVED_KEYS_CHARS || digest !== sha256(file)) return false;
+  try { return sealedForBackup(file)?.text === file; } catch { return false; }
 }
 
 const EXCLUDED_DIRECTORIES = new Set([
@@ -187,13 +209,16 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     if (JSON.stringify(inventoryBefore) !== JSON.stringify(inventoryAfter) || JSON.stringify(readFileConfigState(join(root, '.gbrain', 'config.json'))) !== JSON.stringify(state)) {
       throw new AgentInstallError('writers_active', 'Managed files or configuration changed during backup. Pause writers and retry.');
     }
+    const savedKeys = savedKeysIn(root); // one read of a file that is only ever replaced whole
     const metadata: BackupMetadata = {
       kind: 'gbrain-pglite', created_at: new Date().toISOString(), gbrain_version: VERSION,
       schema_version: Number(await engine.getConfig('version')),
       original_root: root, classification: 'sensitive-full-database-state', sources,
       managed_paths: managedPaths, installation: receipt,
       credential_references: credentialReferences,
+      ...(savedKeys.saved_keys ? { saved_keys: savedKeys.saved_keys } : {}),
       omitted: [
+        ...savedKeys.said,
         'Runtime packages and Bun; reinstall with gbrain-setup.',
         'Known standalone credential/environment filenames and cache/browser/backup directories are excluded from managed trees; their paths are inventoried. Other memory files may contain secrets.',
         'Unmanaged files, including .gbrain/credential-deliveries, browser sessions, git metadata, caches and prior backups outside managed data paths, are not included.',
@@ -222,6 +247,7 @@ function metadataOf(manifest: ArchiveManifest): BackupMetadata {
   if (relativeBackupPath(value.original_root, value.original_root) !== '') throw new AgentInstallError('invalid_backup', 'Invalid archived root.');
   if (value.schema_version > LATEST_VERSION) throw new AgentInstallError('newer_backup_schema', 'Upgrade GBrain before restoring this newer database schema.');
   checkedManagedPaths(null, value.managed_paths);
+  if (value.saved_keys !== undefined && !validSavedKeys(value.saved_keys)) throw new AgentInstallError('invalid_backup', 'Invalid saved keys in the backup.');
   if ([...value.credential_references, ...value.omitted].some(v => typeof v !== 'string')) throw new AgentInstallError('invalid_backup', 'Invalid backup reconnect inventory.');
   for (const source of value.sources) {
     if (!source || typeof source.id !== 'string' || (source.local_path !== null && typeof source.local_path !== 'string')) throw new AgentInstallError('invalid_backup', 'Invalid source inventory.');
@@ -316,6 +342,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
       config.mcp = { ...config.mcp, publish_skills: false };
       detachedConfig.push(`${mode === 'recovery' ? 'Recovered the persistent brain identity under operator attestation; external exclusion of the old service remains operator-required and unverified' : 'Restored as a new independent brain'}: archived credentials and enrollments are revoked, publication is disabled, and canonical owners are detached. Review content and policies, claim restored paths through trusted source administration, revalidate writer quiescence, and issue new credentials before publishing. Stale backups cannot establish current revocations or withdrawals.`);
     }
+    if (metadata.saved_keys !== undefined) privateWrite(join(home, 'credentials.json'), metadata.saved_keys.file);
     delete config.database_url;
     privateWrite(join(home, 'config.json'), JSON.stringify(config, null, 2) + '\n');
     privateWrite(join(home, 'restore-detached.json'), JSON.stringify({ restore_id: restoreId, ...execution! }, null, 2) + '\n');
