@@ -45,7 +45,8 @@ function stripPort(entry: string): string {
 export function pgConnectHosts(url: string, opts: Record<string, unknown> = {}, env: Env = processEnv()): string[] {
   if (typeof opts.path === 'string' && opts.path) return [opts.path];
   const optHost = opts.hostname || opts.host;
-  if (Array.isArray(optHost)) return optHost.map(String).map(stripPort);
+  // The driver reads `::1` as an empty host name, and an empty one dials this machine.
+  if (Array.isArray(optHost)) return optHost.map(host => stripPort(String(host)) || 'localhost');
   let urlHost = '';
   const afterScheme = url.indexOf('://') >= 0 ? url.slice(url.indexOf('://') + 3) : '';
   const authority = afterScheme.split(/[?/#]/)[0] ?? '';

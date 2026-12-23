@@ -2,21 +2,25 @@ import { describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
 import { atKeptAddress, keepAddress } from '../src/core/pg-address.ts';
 import { withPgTls } from '../src/core/pg-tls.ts';
-import { assertSameAddress, rememberAddress } from '../src/core/postgres-engine/remembered-address.ts';
+import { assertSameAddress, rememberAddress, rememberedAddress } from '../src/core/postgres-engine/remembered-address.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const first = { PGHOST: 'first.example.com', PGPORT: '6001', PGDATABASE: 'first', PGUSER: 'first-user' };
 const later = { PGHOST: 'later.example.com,other.example.com', PGPORT: '6002', PGDATABASE: 'later', PGUSER: 'later-user', PGUSERNAME: 'later-user' };
 
 async function reconnected(url: string, before: Record<string, string> = first) {
-  await withEnv(before, async () => keepAddress(url, postgres(url)));
+  const config = await withEnv(before, async () => { keepAddress(url, postgres(url)); return rememberAddress({ database_url: url }, postgres(url)); });
   return withEnv(later, async () => {
-    const { host, port, database, path, user } = postgres(url, withPgTls(url, {}) as never).options as unknown as Record<string, unknown>;
-    return { host, port, database, path, user };
+    const [engine, anyone] = [rememberedAddress(config), withPgTls(url, {})].map(opts => {
+      const { host, port, database, path, user } = postgres(url, opts as never).options as unknown as Record<string, unknown>;
+      return { host, port, database, path, user };
+    });
+    expect(anyone).toEqual(engine!);
+    return engine!;
   });
 }
 
-describe('an address that connected once', () => {
+describe('rememberAddress', () => {
   test.each([
     ['postgresql:///', ['first.example.com'], [6001], 'first', 'first-user'],
     ['postgresql:///notes', ['first.example.com'], [6001], 'notes', 'first-user'],
@@ -41,9 +45,45 @@ describe('an address that connected once', () => {
     for (const [name, value] of Object.entries(later)) {
       await expect(withEnv({ ...first, [name]: value }, async () => assertSameAddress(config, postgres(url)))).rejects.toThrow('Database connection address mismatch');
     }
-    expect(atKeptAddress(url, {})).toEqual({});
+    expect(rememberedAddress({ database_url: url })).toEqual({});
   });
 
+  test('refuses a shared pool for a first connect that would lead elsewhere now', async () => {
+    const url = 'postgresql:///?application_name=unconnected';
+    const shared = await withEnv(first, async () => postgres(url));
+    expect(await withEnv(first, async () => assertSameAddress({ database_url: url }, shared))).toBe(shared);
+    await expect(withEnv(later, async () => assertSameAddress({ database_url: url }, shared))).rejects.toThrow('Database connection address mismatch');
+  });
+
+  test('a database or user in the query counts', () => {
+    const url = 'postgresql://example@db.example.com:5433/notes';
+    const config = rememberAddress({ database_url: url }, postgres(url));
+    for (const query of ['database=other', 'user=other', 'database=', 'user=']) {
+      expect(() => assertSameAddress(config, postgres(`${url}?${query}`))).toThrow('Database connection address mismatch');
+    }
+    expect(rememberedAddress(rememberAddress({ database_url: `${url}?database=other` }, postgres(`${url}?database=other`)))).toMatchObject({ database: 'other', user: 'example' });
+  });
+
+  test('startup options that pick a server, a schema or a role count', () => {
+    const url = 'postgresql://example@db.example.com:5433/notes';
+    const config = rememberAddress({ database_url: url }, postgres(url));
+    for (const query of ['options=endpoint%3Dother', 'search_path=other', 'SEARCH_PATH=other', 'role=other', 'Role=other']) {
+      expect(() => assertSameAddress(config, postgres(`${url}?${query}`))).toThrow('Database connection address mismatch');
+    }
+    const other = postgres(`${url}?application_name=other`);
+    expect(assertSameAddress(config, other)).toBe(other);
+  });
+
+  test('an engine that joined without an address is held to where it connected first', () => {
+    const [first, second] = ['one', 'two'].map(name => postgres(`postgresql://example@db.example.com:5433/${name}`));
+    const joined = rememberAddress({}, first!);
+    expect(assertSameAddress(joined, first!)).toBe(first!);
+    expect(() => assertSameAddress(joined, second!)).toThrow('Database connection address mismatch');
+    expect(assertSameAddress({}, second!)).toBe(second!);
+  });
+});
+
+describe('keepAddress', () => {
   test('an address that never connected keeps nothing', async () => {
     const url = 'postgresql:///?application_name=never-connected';
     await withEnv(first, async () => postgres(url, withPgTls(url, {}) as never));
@@ -80,40 +120,5 @@ describe('an address that connected once', () => {
     await withEnv(first, async () => keepAddress(url, postgres(url)));
     const named = { host: 'settings.example.com', port: 5432, user: 'example', database: 'settings' };
     expect(atKeptAddress(url, named)).toBe(named);
-  });
-
-  test('refuses a shared pool for a first connect that would lead elsewhere now', async () => {
-    const url = 'postgresql:///?application_name=unconnected';
-    const shared = await withEnv(first, async () => postgres(url));
-    expect(await withEnv(first, async () => assertSameAddress({ database_url: url }, shared))).toBe(shared);
-    await expect(withEnv(later, async () => assertSameAddress({ database_url: url }, shared))).rejects.toThrow('Database connection address mismatch');
-  });
-
-  test('a database or user in the query counts', () => {
-    const url = 'postgresql://example@db.example.com:5433/notes';
-    const config = rememberAddress({ database_url: url }, postgres(url));
-    for (const query of ['database=other', 'user=other', 'database=', 'user=']) {
-      expect(() => assertSameAddress(config, postgres(`${url}?${query}`))).toThrow('Database connection address mismatch');
-    }
-    keepAddress(`${url}?database=other`, postgres(`${url}?database=other`));
-    expect(atKeptAddress(`${url}?database=other`, {})).toMatchObject({ database: 'other', user: 'example' });
-  });
-
-  test('startup options that pick a server, a schema or a role count', () => {
-    const url = 'postgresql://example@db.example.com:5433/notes';
-    const config = rememberAddress({ database_url: url }, postgres(url));
-    for (const query of ['options=endpoint%3Dother', 'search_path=other', 'SEARCH_PATH=other', 'role=other', 'Role=other']) {
-      expect(() => assertSameAddress(config, postgres(`${url}?${query}`))).toThrow('Database connection address mismatch');
-    }
-    const other = postgres(`${url}?application_name=other`);
-    expect(assertSameAddress(config, other)).toBe(other);
-  });
-
-  test('an engine that joined without an address is held to where it connected first', () => {
-    const [first, second] = ['one', 'two'].map(name => postgres(`postgresql://example@db.example.com:5433/${name}`));
-    const joined = rememberAddress({}, first!);
-    expect(assertSameAddress(joined, first!)).toBe(first!);
-    expect(() => assertSameAddress(joined, second!)).toThrow('Database connection address mismatch');
-    expect(assertSameAddress({}, second!)).toBe(second!);
   });
 });

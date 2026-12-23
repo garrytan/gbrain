@@ -4,8 +4,8 @@ import { traceSqlOptions } from './sql-trace.ts';
 import { CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL, seedChunkFtsReadinessFromPool } from './postgres-engine/chunk-fts-readiness.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { beginReadWrite } from './postgres-engine/read-write-transactions.ts';
-import { keepAddress } from './pg-address.ts';
-import { assertSameAddress } from './postgres-engine/remembered-address.ts';
+import { keepAddress, type Place } from './pg-address.ts';
+import { assertSameAddress, rememberedAddress } from './postgres-engine/remembered-address.ts';
 import { warnPoolerPrepareOffOnce } from './pooler-notice.ts';
 import { GBrainError, type EngineConfig } from './types.ts';
 import { SCHEMA_SQL } from './schema-embedded.generated.ts';
@@ -575,8 +575,9 @@ function redactMismatchUrl(url: string): string {
  * while the singleton already exists) get `false` and must NOT disconnect it.
  *
  * Back-compat: callers that ignore the return value are unaffected.
+ * `directPlaces` is where the brain's direct addresses lead now; they stay there with the main one.
  */
-export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {}): Promise<boolean> {
+export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {}, directPlaces?: Map<string, Place>): Promise<boolean> {
   if (sql) {
     if (config.database_url && connectedUrl && config.database_url !== connectedUrl) {
       throw new GBrainError(
@@ -625,6 +626,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
       array_types: resolveArrayTypes(url),
       ...readPoolPipelineOptions(url),
       ...transactionPipelineOptions(url),
+      ...rememberedAddress(config),
     };
     opts.connection = { ...timeouts, application_name: gbrainApplicationName() };
     if (typeof prepare === 'boolean') {
@@ -646,7 +648,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     }
 
     await setSessionDefaults(created);
-    keepAddress(url, created);
+    if (sql === created) keepAddress(url, created, directPlaces);
     return true; // we created the singleton — caller is the owner
   } catch (e: unknown) {
     if (created && sql === created) {

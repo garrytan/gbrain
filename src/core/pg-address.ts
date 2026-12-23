@@ -3,14 +3,22 @@ import { GBrainError } from './types.ts';
 
 type Pool = ReturnType<typeof postgres>;
 
-/** Where each address led the first time a connection to it opened in this process. No password is kept. */
-const kept = new Map<string, Record<string, unknown>>();
+/** Driver options that name where a pool connects: host, port, socket path, database and user. */
+export type Place = Record<string, unknown>;
+
+/**
+ * Where each address led the first time a connection to it opened in this process, and where the direct addresses that
+ * belong to it led at that moment. No password is kept.
+ */
+const kept = new Map<string, { place: Place; beside: Map<string, Place> }>();
 
 const NAMES_A_PLACE = ['host', 'hostname', 'port', 'path', 'database', 'db', 'user', 'username'];
 
-/** The address without its password, so a new password still belongs to the same address. */
-function addressKey(url: string): string {
-  return url.replace(/^([^:/?#]+:\/\/[^:@/?#]*):[^@/?#]*@/, '$1@');
+/** The address without its scheme and password, so a new password still belongs to the same address. The driver ends the password at the last `@`. */
+export function addressKey(url: string): string {
+  const [, login = '', rest = url] = /^[^:/?#]+:\/\/(?:([^/?#]*)@)?(.*)$/s.exec(url) ?? [];
+  const user = login.split(':')[0];
+  return user ? `${user}@${rest}` : rest;
 }
 
 /** Driver options for where `pool` connects, as the driver resolved them. A `?database=` or `?user=` in the address wins, an empty one too. */
@@ -23,21 +31,32 @@ export function addressOf(pool: Pool): Record<string, unknown> {
 /**
  * Keep where `pool` connected, for every later pool with the same address (#13736). The driver fills the parts an
  * address leaves out from the PG variables each time a pool opens, and those can change while gbrain runs. Call it only
- * once `pool` has connected: an address that never connected keeps nothing. A pool that was already opening while
+ * once `pool` has connected: an address that never connected keeps nothing. `beside` holds where this brain's direct
+ * addresses led when `pool` was created; only its own direct pools use them. A pool that was already opening while
  * another one with this address connected somewhere else is refused.
  */
-export function keepAddress(url: string, pool: Pool): void {
+export function keepAddress(url: string, pool: Pool, beside: Map<string, Place> = new Map()): void {
   const key = addressKey(url);
-  const address = addressOf(pool);
+  const place = addressOf(pool);
   const first = kept.get(key);
-  if (!first) kept.set(key, address);
-  else if (JSON.stringify(first) !== JSON.stringify(address)) throw addressMismatchError();
+  if (!first) kept.set(key, { place, beside });
+  else if (JSON.stringify(first.place) !== JSON.stringify(place)) throw addressMismatchError();
 }
 
-/** `opts` with the place this address connected first. Options that name a place themselves stay as they are. */
-export function atKeptAddress<T extends Record<string, unknown>>(url: string, opts: T): T {
-  const address = kept.get(addressKey(url));
-  return !address || NAMES_A_PLACE.some(name => opts[name]) ? opts : { ...opts, ...address };
+/**
+ * `opts` with the place this address connected first. A direct address that never connected goes where it led when its
+ * `main` address did. Options that name a place themselves stay as they are.
+ */
+export function atKeptAddress<T extends Record<string, unknown>>(url: string, opts: T, main?: string): T {
+  if (NAMES_A_PLACE.some(name => opts[name])) return opts;
+  const key = addressKey(url);
+  const place = kept.get(key)?.place ?? (main === undefined ? undefined : kept.get(addressKey(main))?.beside.get(key));
+  return place ? { ...opts, ...place } : opts;
+}
+
+/** The direct address `url` led to another database than its `main` address: read the variables again next time. */
+export function dropBeside(main: string, url: string): void {
+  kept.get(addressKey(main))?.beside.delete(addressKey(url));
 }
 
 export function addressMismatchError(): GBrainError {

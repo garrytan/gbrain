@@ -15,12 +15,12 @@
  * automatic session-pooler fallback for this operation.
  */
 import postgres from '#postgres';
-import { keepAddress } from '../pg-address.ts';
+import { atKeptAddress, keepAddress } from '../pg-address.ts';
 import { withPgTls } from '../pg-tls.ts';
 import { createHash, randomInt } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { PostgresEngine } from '../postgres-engine.ts';
-import { normalizeDirectUrl, isNetworkUnreachableError } from '../connection-manager.ts';
+import { directPlaces, normalizeDirectUrl, isNetworkUnreachableError } from '../connection-manager.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
 import { MIN_VECTOR_HALFVEC_VERSION } from '../vector-index.ts';
 import type { EmbeddingColumn, GraduationBlocker, TargetIdentity, TargetProbe, TargetRoutes, TriggerBypass } from './engine-graduation.types.ts';
@@ -90,8 +90,8 @@ function classifyConnectError(error: unknown): { reachable: boolean; auth: boole
   return { reachable: true, auth: true, error: { code, message } };
 }
 
-function probeClient(url: string, timeoutSeconds: number) {
-  return postgres(url, withPgTls(url, { max: 1, prepare: false, connect_timeout: timeoutSeconds, idle_timeout: 1, onnotice: () => {} }));
+function probeClient(url: string, timeoutSeconds: number, main?: string) {
+  return postgres(url, withPgTls(url, atKeptAddress(url, { max: 1, prepare: false, connect_timeout: timeoutSeconds, idle_timeout: 1, onnotice: () => {} }, main)));
 }
 
 function versionAtLeast(version: string | null, min: string): boolean {
@@ -195,12 +195,13 @@ export async function probeTarget(routes: ResolvedTargetRoutes, opts: { timeoutS
     replicaRole: false, ownsTables: false, triggerBypass: null, gbrainSchema: false, empty: false, nonEmptyTables: [],
     embeddingColumns: [], otherSessions: 0,
   };
+  const direct = directPlaces(routes.mainUrl);
   const main = probeClient(routes.mainUrl, timeout);
   try {
     await main.begin('read only', async tx => {
       const query: Query = async <T>(sql: string, params: unknown[] = []) => await tx.unsafe(sql, params as never[]) as unknown as T[];
       probe.reachable = true; probe.auth = true;
-      keepAddress(routes.mainUrl, main);
+      keepAddress(routes.mainUrl, main, direct);
       const [server] = await query<{ version: string; num: string; db_create: boolean; schema_create: boolean; sessions: number }>(`SELECT
           current_setting('server_version') AS version, current_setting('server_version_num') AS num,
           has_database_privilege(current_user, current_database(), 'CREATE') AS db_create,
@@ -244,10 +245,9 @@ export async function probeTarget(routes: ResolvedTargetRoutes, opts: { timeoutS
     probe.ddl = { reachable: probe.reachable, auth: probe.auth, ...(probe.error ? { error: probe.error } : {}) };
     return probe;
   }
-  const ddl = probeClient(routes.ddlUrl, timeout);
+  const ddl = probeClient(routes.ddlUrl, timeout, routes.mainUrl);
   try {
     await ddl.begin('read only', async tx => { await tx.unsafe('SELECT 1'); });
-    keepAddress(routes.ddlUrl, ddl);
     probe.ddl = { reachable: true, auth: true };
   } catch (error) {
     probe.ddl = classifyConnectError(error);
