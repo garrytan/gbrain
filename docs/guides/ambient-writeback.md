@@ -207,7 +207,12 @@ the file's claim and before any provider call:
    A corpus file nothing has extracted is kept for three times
    `dream.synthesize.corpus_retention_days` (90 days by default), and
    `gbrain doctor` warns in `memory_writeback` once one is past plain
-   retention. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
+   retention. A file gbrain has started to read (a part was read, or an
+   attempt failed) is kept past that limit until all of it is read, and
+   `gbrain doctor` names it, says what it waits for, and gives the command
+   that reads it and the one that deletes it. If you turn fact extraction
+   off (`gbrain config set facts.extraction_enabled false`), started files
+   go at the same limit as the others. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
    The drain writes its skip reasons and failures to serve's stderr.
 
    **Extraction that keeps failing stops costing money.** When a window's
@@ -216,7 +221,14 @@ the file's claim and before any provider call:
    40 minutes, and then stops paying for it (`corpus_window_dead_lettered`).
    Changing the extraction model or provider retries it once more. Fix the
    cause, then run `gbrain sweep --retry-failed` to see the stopped files
-   and `gbrain sweep --retry-failed --apply` to retry them (paid). A source
+   and `gbrain sweep --retry-failed --apply` to retry them (paid). A
+   stopped file is not deleted while it waits. When a
+   page's `## Facts` table has a row that cannot be read, the first refusal
+   stops the window and the rest of that session waits: the sweep's log,
+   `gbrain sweep --retry-failed` and `gbrain doctor` name the page and the
+   row to repair. Nothing is paid while the table is broken, and the next
+   sweep after the repair and a `gbrain sync` reads on by itself. Repair the page rather than
+   deleting it: a deleted page's facts are not saved. A source
    whose canonical worktree is claimed but not activated is held before any
    model call; `gbrain sources writer status <source>` says what to do.
    With no usable extraction model, files stay pending instead of being

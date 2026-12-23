@@ -30,14 +30,18 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { isOwnMark, replaceFile } from './corpus-marks.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
+import type { EchoDictionary, RedactOpts, redactFindings } from '../secret-scan.ts';
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
 import { classifyNoiseTurn, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { LibraryMarkTracker, withheldText } from '../libraries/session-mark.ts';
+import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /** Length of the hex content-hash slice in segment filenames. */
 /**
@@ -228,6 +232,13 @@ export function splitByBoundaries(
   return { windows, remainder: turns.slice(prev) };
 }
 
+/** The turns as redacted corpus text. Withheld replies aren't in the file, so the scan reads them here, with the transcript rules. */
+export function redactCorpusText(scan: typeof import('../secret-scan.ts'), turns: WindowTurn[], opts: RedactOpts = {}): ReturnType<typeof redactFindings> {
+  const echoValues: EchoDictionary = new Map();
+  for (const text of turns.flatMap(withheldText)) scan.planRedaction(text, { ...scan.TRANSCRIPT_LANE_SCAN_OPTS, echoValues });
+  return scan.redactFindings(toCorpusText(turns), { ...opts, echoValues });
+}
+
 /**
  * Render a window to redacted corpus text. Returns null when the secret
  * scanner is unavailable — a SEGMENT is never written unscanned (unlike the
@@ -239,10 +250,9 @@ export async function renderSegmentText(
   turns: WindowTurn[],
 ): Promise<{ text: string; redactions: number } | null> {
   if (!turns.length) return { text: '', redactions: 0 };
-  const text = toCorpusText(turns);
   try {
     const scan = await import('../secret-scan.ts');
-    const redacted = scan.redactFindings(text);
+    const redacted = redactCorpusText(scan, turns);
     return { text: redacted.text, redactions: redacted.redactions.length };
   } catch {
     return null;
@@ -273,14 +283,13 @@ export function readSegmentLedger(dir: string, sessionId: string): SegmentLedger
  * Throws only on write failure — callers treat that as a degraded segment.
  */
 export function appendSegmentLedger(dir: string, sessionId: string, hash: string): number {
+  const p = join(dir, ledgerFileName(sessionId));
+  if (!isOwnMark(p)) throw new Error('the user has a file with this name'); // #13401
   const entries = readSegmentLedger(dir, sessionId);
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1) return existing + 1;
   entries.push({ hash, ts: new Date().toISOString() });
-  const p = join(dir, ledgerFileName(sessionId));
-  const tmp = `${p}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(entries) + '\n', { mode: 0o600 });
-  renameSync(tmp, p);
+  replaceFile(p, JSON.stringify(entries) + '\n');
   return entries.length;
 }
 
@@ -298,9 +307,7 @@ export function writeSegment(
   const hash = segmentHash(text);
   const file = join(dir, segmentFileName(sessionId, hash, stamp));
   if (existsSync(file)) return { file, hash, existed: true };
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, text, { mode: 0o600 });
-  renameSync(tmp, file);
+  replaceFile(file, text);
   return { file, hash, existed: false };
 }
 
@@ -347,6 +354,7 @@ export function readOpenclawBoundaryTail(
 ): OpenclawBoundaryTail | null {
   const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? 2 * 1024 * 1024));
   let raw: string;
+  let skippedBytes = 0;
   try {
     const size = statSync(path).size;
     if (size <= maxBytes) {
@@ -357,6 +365,7 @@ export function readOpenclawBoundaryTail(
         const buf = Buffer.alloc(maxBytes);
         const n = readSync(fd, buf, 0, maxBytes, size - maxBytes);
         raw = buf.subarray(0, n).toString('utf8');
+        skippedBytes = size - n;
       } finally {
         closeSync(fd);
       }
@@ -364,6 +373,8 @@ export function readOpenclawBoundaryTail(
   } catch {
     return null;
   }
+  const library = new LibraryMarkTracker();
+  if (skippedBytes > 0) observeSkippedRange(path, 0, skippedBytes, library);
   const entries: unknown[] = [];
   for (const line of raw.split('\n')) {
     const t = line.trim();
@@ -374,10 +385,10 @@ export function readOpenclawBoundaryTail(
       continue; // includes a tail read's partial first line
     }
   }
-  return mapOpenclawEntries(entries);
+  return mapOpenclawEntries(entries, library);
 }
 
-export type OpenclawBoundaryTail = { turns: WindowTurn[]; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[] };
+export type OpenclawBoundaryTail = { turns: WindowTurn[]; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[]; libraryMarked?: true };
 
 /**
  * #6316: OpenClaw 2026.9.x keeps transcripts in its SQLite store and passes
@@ -401,10 +412,12 @@ export function readOpenclawEventsTail(events: unknown[], opts: { maxBytes?: num
     bytes += size;
     start--;
   }
-  return mapOpenclawEntries(events.slice(start));
+  const library = new LibraryMarkTracker();
+  for (let i = 0; i < start && !library.marked; i++) library.observe(events[i]);
+  return mapOpenclawEntries(events.slice(start), library);
 }
 
-function mapOpenclawEntries(entries: unknown[]): OpenclawBoundaryTail | null {
+function mapOpenclawEntries(entries: unknown[], library: LibraryMarkTracker): OpenclawBoundaryTail | null {
   const turns: WindowTurn[] = [];
   const boundaryTurnIndexes: number[] = [];
   // Memorable integration: tool calls stamped with the turn slot they sit at
@@ -416,6 +429,7 @@ function mapOpenclawEntries(entries: unknown[]): OpenclawBoundaryTail | null {
   const toolCallTurnIndexes: number[] = [];
   let mappedAnything = false;
   for (const entry of entries) {
+    library.observe(entry);
     const mapped = mapOpenclawLine(entry);
     if (mapped.kind === 'message' || mapped.kind === 'skip') {
       for (const c of mapped.toolCalls ?? []) {
@@ -430,10 +444,10 @@ function mapOpenclawEntries(entries: unknown[]): OpenclawBoundaryTail | null {
       boundaryTurnIndexes.push(turns.length);
     } else if (mapped.kind === 'message') {
       mappedAnything = true;
-      turns.push({ role: mapped.message.role, text: mapped.message.text });
+      turns.push(library.keep({ role: mapped.message.role, text: mapped.message.text }));
     }
   }
-  return mappedAnything ? { turns, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes } : null;
+  return mappedAnything ? { turns, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...(library.marked ? { libraryMarked: true as const } : {}) } : null;
 }
 
 /**
@@ -548,9 +562,7 @@ export async function bankWritebackTurn(
       return { status: 'wb_scan_unavailable' };
     }
     if (!redacted.trim()) return { status: 'wb_empty' };
-    const tmp = `${file}.tmp-${process.pid}`;
-    writeFileSync(tmp, redacted + '\n', { mode: 0o600 });
-    renameSync(tmp, file);
+    replaceFile(file, redacted + '\n');
     return { status: 'wb_banked', flushCorpusFile: name };
   } catch (e) {
     const name = e instanceof Error ? e.name || 'Error' : 'Error';
@@ -641,11 +653,23 @@ export async function decideCorpusMode(
  * E-N1: a corpus `.txt` with no `.ingested` sidecar holds turns nothing has
  * extracted yet (an HTTP serve with no sweep, a refused harvest). Retention
  * removes it only at this multiple of the configured retention, and doctor
- * `memory_writeback` warns while it waits.
+ * `memory_writeback` warns while it waits. #13438: one whose extraction has
+ * started (corpusFileStarted) is not removed at all while a part is unread.
  */
 export const CORPUS_UNINGESTED_RETENTION_FACTOR = 3;
+/** Default corpus retention when `dream.synthesize.corpus_retention_days` is unset [G15]. */
+export const CORPUS_RETENTION_DAYS_DEFAULT = 30;
+
+/** The configured corpus retention. The key is not in the GBrainConfig type, so it is read tolerantly. */
+export function corpusRetentionDays(cfg: { dream?: { synthesize?: unknown } } | null): number {
+  const v = (cfg?.dream?.synthesize as Record<string, unknown> | undefined)?.corpus_retention_days;
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : CORPUS_RETENTION_DAYS_DEFAULT;
+}
+
 /** Completion sidecar suffix (sweep.ts CORPUS_INGESTED_SUFFIX; duplicated to stay engine-free). */
 const INGESTED_SUFFIX = '.ingested';
+/** A sweep's claim on a file it is reading (sweep.ts CORPUS_CLAIM_SUFFIX; duplicated for the same reason). */
+const CLAIM_SUFFIX = '.in-progress';
 
 /**
  * #6786: `.ingested` skip reasons that record a state of the extracting
@@ -751,15 +775,21 @@ export const CORPUS_FAILURE_SUFFIX = '.failures.json';
 export const CORPUS_WINDOW_FAILURE_CAP = 5;
 /**
  * #9279: failure codes no retry on the same build can change (the write refuses the same way every time). One such
- * failure stops the window at once; the first sweep on another gbrain build retries it once; retention keeps the file.
+ * failure stops the window at once; the first sweep on another gbrain build retries it once.
  */
 export const CORPUS_DETERMINISTIC_FAILURE_CODES: readonly string[] = ['page_body_segmented'];
+/**
+ * #13277: the extraction ran, but a page refused its facts because its stored `## Facts` table has a row that cannot be
+ * read. The window waits, unpaid, until that table can be read; the rest of the file waits with it.
+ */
+export const CORPUS_FACTS_REFUSED = 'facts_refused';
 
 export interface CorpusFailureRecord {
   version: 1;
   /** The failing window's start (`<turn sha256>@<offset>`), or `turn` for a writeback turn file. */
   key: string;
   source_incarnation: string | null;
+  /** Paid attempts that failed; 0 after the person's retry, or when only an unpaid attempt was refused. */
   count: number;
   first_at: number;
   last_at: number;
@@ -773,33 +803,80 @@ export interface CorpusFailureRecord {
   build?: string;
   /** #9279: true once the automatic retry on a newer build ran; only an operator retry runs the window after that. */
   upgrade_retried?: boolean;
-  /** #9279: true once a deterministic failure held the window; retention keeps its file until it commits or an operator retries it. */
-  held?: boolean;
+  /** #13277: the pages whose table refused the window's facts, and the row or line to repair. The window waits for them. */
+  pages?: Array<{ slug: string; where: string }>;
+}
+
+/**
+ * The record as it is stored (#13438). v0.60.882.0 and older may still run beside this build, or again after a rollback:
+ * they delete a file whose record isn't `held`, and pay for a `held` one on every sweep unless it is at the cap with both
+ * automatic retries used. So those fields say "stopped, keep it" to them, and this build's own values are in `attempts`.
+ */
+export function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...record }: CorpusFailureRecord): string {
+  return JSON.stringify({ ...record, count: CORPUS_WINDOW_FAILURE_CAP, held: true, rearmed: true, upgrade_retried: true, attempts: { count, rearmed, upgrade_retried } }) + '\n';
 }
 
 /** The failure record, or null when absent or unparseable. Never throws. */
 export function readCorpusFailure(full: string): CorpusFailureRecord | null {
   try {
-    const r = JSON.parse(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8')) as CorpusFailureRecord;
-    if (!r || r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 1
-      || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== 'string'
-      || !(r.source_incarnation === null || typeof r.source_incarnation === 'string')
-      || !(r.fingerprint === null || typeof r.fingerprint === 'string') || typeof r.rearmed !== 'boolean'
-      || !(r.build === undefined || typeof r.build === 'string')
-      || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === 'boolean')
-      || !(r.held === undefined || typeof r.held === 'boolean')) return null;
-    return r;
+    return parseCorpusFailure(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8'));
   } catch {
     return null;
   }
 }
 
-/** #9279: a window stopped by a deterministic failure: its file is never extracted until a retry, so retention keeps it. */
-export function corpusFailureHeld(record: CorpusFailureRecord | null): boolean {
-  return !!record && (record.held === true || (record.count >= CORPUS_WINDOW_FAILURE_CAP && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(record.last_code)));
+/** The record in `text`, or null when gbrain didn't write it. One an older build wrote has no `attempts`. */
+export function parseCorpusFailure(text: string): CorpusFailureRecord | null {
+  try {
+    const { attempts, held, ...r } = JSON.parse(text) as CorpusFailureRecord & { attempts?: Pick<CorpusFailureRecord, 'count' | 'rearmed' | 'upgrade_retried'>; held?: boolean };
+    if (!(held === undefined || typeof held === 'boolean')
+      || !(attempts === undefined || (Number.isSafeInteger(attempts?.count) && attempts.count >= 0 && typeof attempts.rearmed === 'boolean' && typeof attempts.upgrade_retried === 'boolean'))
+      || r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 0
+      || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== 'string'
+      || !(r.source_incarnation === null || typeof r.source_incarnation === 'string')
+      || !(r.fingerprint === null || typeof r.fingerprint === 'string') || typeof r.rearmed !== 'boolean'
+      || !(r.build === undefined || typeof r.build === 'string')
+      || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === 'boolean')
+      || !(r.pages === undefined || (Array.isArray(r.pages) && r.pages.every((p) => typeof p?.slug === 'string' && typeof p.where === 'string')))) return null;
+    return { ...r, ...attempts };
+  } catch {
+    return null;
+  }
 }
 
-/** Every corpus `.txt` in `dir` with a failure record. Missing dir = empty; never throws. */
+/** Whether nothing extracts the record's window until something changes: at the failure cap, or a page's table to repair. */
+export function corpusFailureStopped(record: CorpusFailureRecord): boolean {
+  return record.count >= CORPUS_WINDOW_FAILURE_CAP || !!record.pages?.length;
+}
+
+/** The file's `.progress`: null when it cannot be parsed, undefined when there is none. */
+export function readCorpusProgressFile(full: string): CorpusProgress | null | undefined {
+  try {
+    return parseCorpusProgress(readFileSync(full + CORPUS_PROGRESS_SUFFIX, 'utf8'));
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null;
+  }
+}
+
+/**
+ * #13438: whether extraction of an unfinished corpus file has started: a part of it was read, an attempt failed, or one is
+ * under way (or died: its claim or its lease is still there). Retention never removes such a file, whatever its failure count says; it goes once it is read to the end, the
+ * person deletes it, or fact extraction is turned off (released-transcripts.ts). A record or progress that cannot be parsed
+ * counts as started.
+ */
+export function corpusFileStarted(full: string): boolean {
+  if (existsSync(full + CORPUS_FAILURE_SUFFIX) || existsSync(full + CLAIM_SUFFIX) || corpusSidecarState(full) === 'final') return true;
+  const progress = readCorpusProgressFile(full);
+  return progress === null || (!!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null));
+}
+
+/** The pages to repair before a retry can save the window's facts, as one phrase; '' when no page refused them. */
+export function corpusRefusedPages(records: readonly CorpusFailureRecord[]): string {
+  const pages = [...new Set(records.flatMap((r) => r.pages ?? []).map((p) => `${p.slug} (${p.where})`))];
+  return pages.slice(0, 5).join('; ') + (pages.length > 5 ? `; and ${pages.length - 5} more` : '');
+}
+
+/** Every corpus `.txt` in `dir` with a failure record of gbrain's own (#13401). Missing dir = empty; never throws. */
 export function listCorpusFailures(dir: string): Array<{ name: string; full: string; record: CorpusFailureRecord }> {
   let names: string[];
   try {
@@ -810,7 +887,7 @@ export function listCorpusFailures(dir: string): Array<{ name: string; full: str
   const present = new Set(names);
   const out: Array<{ name: string; full: string; record: CorpusFailureRecord }> = [];
   for (const name of names.filter((n) => n.endsWith('.txt') && present.has(n + CORPUS_FAILURE_SUFFIX)).sort()) {
-    const record = readCorpusFailure(join(dir, name));
+    const record = isOwnMark(join(dir, name + CORPUS_FAILURE_SUFFIX)) ? readCorpusFailure(join(dir, name)) : null;
     if (record) out.push({ name, full: join(dir, name), record });
   }
   return out;
@@ -823,7 +900,7 @@ export interface CorpusBacklog {
   oldestPendingMtimeMs: number | null;
   /** Pending files older than retention: kept only by the un-ingested rule, deleted at the ceiling. */
   pastRetention: number;
-  /** #9279: pending files past retention held by a deterministic failure: kept past the ceiling (corpusFailureHeld). */
+  /** #13438: pending files past retention whose extraction has started: kept past the ceiling (corpusFileStarted). */
   held: number;
 }
 
@@ -850,7 +927,7 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
     if (backlog.oldestPendingMtimeMs === null || mtimeMs < backlog.oldestPendingMtimeMs) backlog.oldestPendingMtimeMs = mtimeMs;
     if (mtimeMs < now - retentionMs) {
       backlog.pastRetention++;
-      if (corpusFailureHeld(readCorpusFailure(join(dir, name)))) backlog.held++;
+      if (corpusFileStarted(join(dir, name))) backlog.held++;
     }
   }
   return backlog;
@@ -861,8 +938,8 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
  * 'done' or 'legacy') goes at `retentionMs`; one nothing has finished
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
- * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1); one held by a deterministic failure
- * (corpusFailureHeld, #9279) is never extracted until a retry, so it stays. Best-effort per file; never throws.
+ * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1), and past it once its extraction has started
+ * (corpusFileStarted, #13438). Best-effort per file; never throws.
  */
 export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
@@ -874,7 +951,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         if (age <= retentionMs) continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFailureHeld(readCorpusFailure(p)))) rmSync(p, { force: true });
+        if (age > ageLimit && (finished || !corpusFileStarted(p))) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }
