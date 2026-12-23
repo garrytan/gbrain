@@ -35,7 +35,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { classifyRulebook, folderRulesAllow, heldRuleId, matchingRuleIds, parsePolicyYaml, ruleIdForPrefix, serializePolicyYaml, type FolderRule } from '../src/core/access/folder-rules.ts';
-import { applyApproved, policySeams, policyStatus, previewApply, proposeRevision, resumePolicy } from '../src/core/access/policy.ts';
+import { appliedRules, applyApproved, policySeams, policyStatus, previewApply, proposeRevision, resumePolicy } from '../src/core/access/policy.ts';
 import { runAccessRules } from '../src/commands/access-rules.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -555,6 +555,31 @@ for (const kind of testBackends()) {
         await resumePolicy(engine, src);
         expect(await view()).toEqual({ plans: true, old: true, pay: false, desk: false });
       }
+    }, 240_000);
+
+    test('resume and the approval plan follow every recorded revision', async () => {
+      const src = 'fr-recorded';
+      const ok = await folders(src, ['plans', 'pay', 'desk']);
+      const plans = (readers: string[]) => rule('plans', 'plans/', readers), pay = rule('pay', 'pay/', ['alice-example']), desk = rule('desk', 'desk/', ['alice-example']);
+      const both = ['alice-example', 'bob-example'];
+      await proposeRevision(engine, src, [plans(['alice-example'])], { origin: 'cli', store: 'database' });
+      const widened = await proposeRevision(engine, src, [plans([...both, 'dan-example'])], { origin: 'cli' });
+      const before = await previewApply(engine, src, widened.revision!);
+      await proposeRevision(engine, src, [plans(both), pay, desk], { origin: 'cli' });
+      const after = await previewApply(engine, src, widened.revision!);
+      expect(after.plan_hash).not.toBe(before.plan_hash);
+      await expect(applyApproved(engine, src, { revision: widened.revision!, expect: before.plan_hash! })).rejects.toMatchObject({ code: 'preview_changed' });
+      await proposeRevision(engine, src, [plans(both), pay], { origin: 'cli' });
+      // What a host without this rule leaves when it stops halfway: the approved revision installed as written.
+      await engine.executeRaw("UPDATE access_policy_revisions SET approved_at = now(), approved_by = 'local:older' WHERE source_id = $1 AND revision = $2", [src, widened.revision]);
+      await engine.executeRaw("DELETE FROM access_rules WHERE source_id = $1 AND rule_id <> 'plans'", [src]);
+      await engine.executeRaw('UPDATE access_rules SET readable_by = $2::text[] WHERE source_id = $1', [src, plans([...both, 'dan-example']).readable_by]);
+      await engine.executeRaw('UPDATE pages SET folder_rule_ids = gbrain_access_folder_rules(source_id, slug) WHERE source_id = $1', [src]);
+      await resumePolicy(engine, src);
+      expect({ plans: await ok('bob', 'plans'), pay: await ok('bob', 'pay'), desk: await ok('bob', 'desk') }).toEqual({ plans: true, pay: false, desk: false });
+      expect(await appliedRules(engine, src)).toEqual([desk, pay, plans(both)]);
+      await resumePolicy(engine, src);
+      expect(await appliedRules(engine, src)).toEqual([desk, pay, plans(both)]);
     }, 240_000);
 
     test('property: the SQL predicate and the row helper agree on generated slugs, rules and identities', async () => {

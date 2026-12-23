@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { runAccessRules } from '../src/commands/access-rules.ts';
-import { policySeams, policyStatus } from '../src/core/access/policy.ts';
+import { policySeams, policyStatus, proposeRevision } from '../src/core/access/policy.ts';
 import { readCommittedPolicy, syncAccessPolicyAt, commitPolicyFile, POLICY_FILE } from '../src/core/access/policy-git.ts';
 import { acquireCommitLock } from '../src/core/git/commit-push.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -378,7 +378,7 @@ describe('a rebuild keeps a deletion or a pre-approval narrowing held (GBRA-218 
   };
 
   beforeAll(async () => {
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 12; i++) {
       const e = new PGLiteEngine();
       await e.connect({ engine: 'pglite' } as never);
       await e.initSchema();
@@ -407,6 +407,49 @@ describe('a rebuild keeps a deletion or a pre-approval narrowing held (GBRA-218 
     expect(await view(live)).toEqual({ rules: ['alice', 'team'], held: ['alice:removed'] });
     return root;
   };
+
+  test('a rebuilt database reaches the same rules after an approval of any revision', async () => {
+    const root = repo();
+    const steps: Array<Array<[string, string, string]>> = [
+      [['plans', 'plans/', 'alice-example']],
+      [['plans', 'plans/', 'alice-example, bob-example']],
+      [['plans', 'plans/', 'alice-example, bob-example'], ['pay', 'pay/', 'alice-example'], ['desk', 'desk/', 'alice-example']],
+      [['plans', 'plans/', 'alice-example, bob-example'], ['pay', 'pay/', 'alice-example']]];
+    const live = await seedBrain(engines[8]!, root);
+    for (const [i, rules] of steps.entries()) {
+      writePolicy(root, POLICY(rules));
+      git(root, 'add', '-A');
+      git(root, 'commit', '-q', '-m', `policy ${i + 1}`);
+      await sync(live, root, i === 0);
+    }
+    const preview = await cli(live, ['apply', '--source', SRC, '--revision', '2']);
+    await cli(live, ['apply', '--source', SRC, '--revision', '2', '--yes', '--expect', preview.plan_hash]);
+    expect(await view(live)).toEqual({ rules: ['desk', 'pay', 'plans'], held: ['desk:removed'] });
+    expect((await syncAccessPolicyAt(live, SRC, root))?.approved_file).toBe('matches');
+    const fresh = await seedBrain(engines[9]!, root);
+    await sync(fresh, root, true);
+    expect((await policyStatus(fresh, SRC)).rules).toEqual((await policyStatus(live, SRC)).rules);
+    expect(await view(fresh)).toEqual(await view(live));
+  }, 180_000);
+
+  test('a rebuilt database reaches the same rules after a move of the rules to git', async () => {
+    const root = repo();
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'pages');
+    const live = await seedBrain(engines[10]!, root);
+    const both = ['member:alice-example', 'member:bob-example'], alice = ['member:alice-example'];
+    for (const [prefix, readers] of [['one/', both], ['two/', both], ['one/', alice], ['two/', alice]] as const) {
+      await proposeRevision(live, SRC, [{ id: 'mv', prefix, readable_by: [...readers] }], { origin: 'cli', store: 'database' });
+    }
+    const rules = (await policyStatus(live, SRC)).rules;
+    expect(rules.map(r => r.prefix).sort()).toEqual(['one/', 'one/', 'two/', 'two/']);
+    expect((await cli(live, ['rule', 'migrate', '--source', SRC, '--yes'])).receipts.sync).toBe('recorded');
+    expect((await policyStatus(live, SRC)).rules).toEqual(rules);
+    const fresh = await seedBrain(engines[11]!, root);
+    await sync(fresh, root, true);
+    expect((await policyStatus(fresh, SRC)).rules).toEqual(rules);
+    expect(await view(fresh)).toEqual(await view(live));
+  }, 180_000);
 
   test('an interrupted rebuild reads as nobody and the next sync finishes the replay', async () => {
     const root = await narrowThenRemove(engines[4]!);

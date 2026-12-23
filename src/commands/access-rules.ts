@@ -353,7 +353,7 @@ export async function writeApprovedRules(engine: BrainEngine, sourceId: string, 
   if ((await readAccessStore(engine, sourceId)) === 'git') {
     const root = await sourcePolicyRoot(engine, sourceId);
     if (root && isGitWorkTree(root)) {
-      const git = await writeApprovedFile(root, (await getRevision(engine, sourceId, r.revision ?? undefined))?.rules ?? [], message + ' (approved)');
+      const git = await writeApprovedFile(root, (await getRevision(engine, sourceId, r.baseline_revision))?.rules ?? [], message + ' (approved)');
       if (git.commit) commits.push(git.commit);
       await syncGitPolicy(engine, sourceId, root);
     }
@@ -515,7 +515,7 @@ async function applyCmd(engine: BrainEngine, args: string[], json: boolean): Pro
   let git: GitPolicyReceipt | undefined;
   if ((await readAccessStore(engine, sourceId)) === 'git') {
     const root = await sourcePolicyRoot(engine, sourceId);
-    const approved = (await getRevision(engine, sourceId, r.revision ?? undefined))?.rules ?? [];
+    const approved = (await getRevision(engine, sourceId, r.baseline_revision))?.rules ?? [];
     if (!root || !isGitWorkTree(root)) {
       throw opError('access_policy_store_mismatch', `The widening is applied in the database, but ${APPROVED_FILE} could not be committed: this host sees no git work tree for source ${sourceId}.`,
         `Run gbrain access apply --source ${sourceId} on the host that holds the checkout, or gbrain access rule migrate --source ${sourceId} to keep the rules in the database.`);

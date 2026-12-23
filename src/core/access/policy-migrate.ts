@@ -21,7 +21,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { git } from '../git/git-run.ts';
 import type { FolderRule } from './folder-rules.ts';
-import { appliedRules, ensurePolicyState, getRevision, listRevisions, lockSource, readAccessStore, writeAccessStore, type AccessStore } from './policy.ts';
+import { appliedRules, ensurePolicyState, getRevision, listRevisions, lockSource, readAccessStore, recordMigrationBaseline, writeAccessStore, type AccessStore } from './policy.ts';
 import { APPROVED_FILE, commitPolicyFile, isGitWorkTree, POLICY_FILE, sourcePolicyRoot, syncGitPolicy } from './policy-git.ts';
 import { serializePolicyYaml } from './folder-rules.ts';
 
@@ -90,13 +90,17 @@ export async function previewMigrate(engine: BrainEngine, sourceId: string, requ
 }
 
 export async function migrateAccessStore(engine: BrainEngine, sourceId: string, requested?: AccessStore): Promise<{ id: string; from: AccessStore | null; to: AccessStore; phase: string; receipts: Record<string, unknown> }> {
-  const p = await previewMigrate(engine, sourceId, requested);
+  let p = await previewMigrate(engine, sourceId, requested);
   await ensurePolicyState(engine, sourceId);
   let job = await unfinished(engine, sourceId);
   if (!job) {
     const id = `mig_${randomUUID()}`;
     await engine.executeRaw(`INSERT INTO access_policy_migrations (id, source_id, direction, phase) VALUES ($1, $2, $3, 'started')`, [id, sourceId, p.to === 'git' ? 'to_git' : 'to_database']);
     job = { id, phase: 'started', direction: p.to === 'git' ? 'to_git' : 'to_database', receipts: {} };
+  }
+  if (p.to === 'git' && job.phase === 'started') {
+    await recordMigrationBaseline(engine, sourceId);
+    p = await previewMigrate(engine, sourceId, requested);
   }
   const receipts = { ...job.receipts };
   const record = async (phase: string) => {

@@ -301,9 +301,17 @@ export async function proposeRevision(engine: BrainEngine, sourceId: string, des
     change_kind: cls.kind, changes: cls.changes, held: cls.held, pages_restamped: restamp.pages_restamped };
 }
 
-/** The narrowing changes of the latest revision that are not in force; none unless a run stopped before installing them. */
-export async function unappliedNarrowing(engine: Exec, sourceId: string, latest: Pick<RevisionRow, 'rules'>): Promise<RuleChange[]> {
-  return classifyRulebook(await appliedRules(engine, sourceId), latest.rules).changes.filter(c => c.narrowing);
+/** The rulebook the recorded revisions leave in force: the last approved one, narrowed by every revision after it. */
+async function recordedRules(engine: Exec, sourceId: string): Promise<FolderRule[]> {
+  const [row] = await engine.executeRaw<Record<string, unknown>>(
+    'SELECT * FROM access_policy_revisions WHERE source_id = $1 AND approved_at IS NOT NULL ORDER BY approved_at DESC, revision DESC LIMIT 1', [sourceId]);
+  return (await narrowedByLater(engine, sourceId, row ? toRevision(row) : { revision: 0, rules: [] })).target;
+}
+
+/** What the recorded revisions narrow that is not in force; nothing unless a run stopped before installing it. `target` is never wider than what is applied. */
+export async function unappliedNarrowing(engine: Exec, sourceId: string): Promise<{ target: FolderRule[]; missing: RuleChange[] }> {
+  const cls = classifyRulebook(await appliedRules(engine, sourceId), await recordedRules(engine, sourceId));
+  return { target: cls.target, missing: cls.changes.filter(c => c.narrowing) };
 }
 
 /** Finishes an interrupted narrowing (one the applied rulebook lacks, pending coverage, or stamps that drifted from it). Idempotent. */
@@ -315,9 +323,8 @@ export async function resumePolicy(engine: BrainEngine, sourceId: string, onProg
   await engine.transaction(async tx => {
     await lockSource(tx, sourceId);
     const latest = await getRevision(tx, sourceId);
-    if (latest && (await unappliedNarrowing(tx, sourceId, latest)).length) {
-      await installRulebook(tx, sourceId, classifyRulebook(await appliedRules(tx, sourceId), latest.rules).target, latest.revision, localActor());
-    }
+    const { target, missing } = await unappliedNarrowing(tx, sourceId);
+    if (latest && missing.length) await installRulebook(tx, sourceId, target, latest.revision, localActor());
   });
   const pending = (await coverageRows(engine, sourceId)).filter(c => c.reason === 'pending').map(c => c.prefix);
   const progress = await restampSource(engine, sourceId, { onProgress });
@@ -347,15 +354,16 @@ export interface ApplyPreview {
   plan_hash: string | null;
 }
 
-function planHash(sourceId: string, revision: number, desiredDigest: string, appliedDigest: string): string {
-  return createHash('sha256').update(JSON.stringify({ sourceId, revision, desiredDigest, appliedDigest })).digest('hex').slice(0, 16);
+/** Binds what an approval installs (`target`), not only the revision it names, so a revision recorded after the preview refuses it. */
+function planHash(sourceId: string, revision: number, target: readonly FolderRule[], appliedDigest: string): string {
+  return createHash('sha256').update(JSON.stringify({ sourceId, revision, desiredDigest: rulebookDigest(target), appliedDigest })).digest('hex').slice(0, 16);
 }
 
 /**
  * The rulebook that approving `desired` installs: its rules, narrowed by every revision proposed after it. A folder a newer
  * rule closed stays closed, and what the newer revisions widen waits for its own approval.
  */
-async function approvedTarget(engine: Exec, sourceId: string, desired: RevisionRow): Promise<{ target: FolderRule[]; held: RuleChange[] }> {
+async function narrowedByLater(engine: Exec, sourceId: string, desired: Pick<RevisionRow, 'revision' | 'rules'>): Promise<{ target: FolderRule[]; held: RuleChange[] }> {
   const later = await engine.executeRaw<{ rules: unknown }>('SELECT rules FROM access_policy_revisions WHERE source_id = $1 AND revision > $2 ORDER BY revision', [sourceId, desired.revision]);
   return later.reduce<{ target: FolderRule[]; held: RuleChange[] }>((step, row) => classifyRulebook(step.target, rulesFromJson(row.rules)), { target: desired.rules, held: [] });
 }
@@ -371,7 +379,7 @@ export async function previewApply(engine: BrainEngine, sourceId: string, revisi
     .map(r => ({ revision: r.revision, change_kind: r.change_kind, proposed_by: r.proposed_by, created_at: r.created_at }));
   const base = { source_id: sourceId, store, applied_digest: appliedDigest, proposals };
   if (!desired) return { ...base, desired: null, widening: [], plan_hash: null };
-  const { target } = await approvedTarget(engine, sourceId, desired);
+  const { target } = await narrowedByLater(engine, sourceId, desired);
   const cls = classifyRulebook(current, target);
   const desiredView = { revision: desired.revision, digest: desired.digest, proposed_by: desired.proposed_by, created_at: desired.created_at, origin: desired.origin };
   if (!cls.held.length && rulebookDigest(cls.target) === appliedDigest) return { ...base, desired: desiredView, widening: [], plan_hash: null };
@@ -400,11 +408,39 @@ export async function previewApply(engine: BrainEngine, sourceId: string, revisi
     }
     widening.push({ change, pages: pages.size, sample: [...pages].sort().slice(0, 20), gains: unbound.length ? 'every_source_reader' : gainers });
   }
-  return { ...base, desired: desiredView, widening, plan_hash: planHash(sourceId, desired.revision, desired.digest, appliedDigest) };
+  return { ...base, desired: desiredView, widening, plan_hash: planHash(sourceId, desired.revision, target, appliedDigest) };
 }
 
-/** Installs a previewed revision (its widening included, narrowed by any later revision: approvedTarget) when `expect` still matches its plan hash. */
-export async function applyApproved(engine: BrainEngine, sourceId: string, opts: { revision?: number; expect: string; approvedBy?: string; onProgress?: (p: RestampProgress) => void }): Promise<ProposalResult & { plan_hash: string }> {
+/**
+ * Records `rules` as an approved revision of its own and `latest` after it again, so the history alone (and a git source's
+ * access.approved) leads to the rules in force where no single revision holds them. Returns the approved revision.
+ */
+async function recordBaseline(tx: Exec, sourceId: string, rules: readonly FolderRule[], latest: RevisionRow, actor: string): Promise<number> {
+  const insert = async (revision: number, body: readonly FolderRule[], kind: string, origin: string, proposedBy: string | null, approvedBy: string | null) => tx.executeRaw(
+    `INSERT INTO access_policy_revisions (source_id, revision, rules, digest, change_kind, origin, proposed_by, approved_by, approved_at)
+      VALUES ($1, $2, $3::text::jsonb, $4, $5, $6, $7, $8, CASE WHEN $8::text IS NOT NULL THEN now() END)`,
+    [sourceId, revision, JSON.stringify(sortRules(body)), rulebookDigest(body), kind, origin, proposedBy, approvedBy]);
+  const revision = latest.revision + 1;
+  await insert(revision, rules, classifyRulebook(latest.rules, rules).kind, 'cli', actor, actor);
+  const next = classifyRulebook(rules, latest.rules);
+  if (next.kind !== 'unchanged') await insert(revision + 1, latest.rules, next.kind, latest.origin, latest.proposed_by, null);
+  return revision;
+}
+
+/** Before a source's rules move to git, whose two files hold one approved and one desired rulebook: records what those two would lose. */
+export async function recordMigrationBaseline(engine: BrainEngine, sourceId: string): Promise<void> {
+  await engine.transaction(async tx => {
+    await lockSource(tx, sourceId);
+    const latest = await getRevision(tx, sourceId);
+    if (!latest) return;
+    const { target } = await unappliedNarrowing(tx, sourceId);
+    const approved = (await listRevisions(tx, sourceId, 500)).find(r => r.approved_at)?.rules ?? [];
+    if (rulebookDigest(classifyRulebook(approved, latest.rules).target) !== rulebookDigest(target)) await recordBaseline(tx, sourceId, target, latest, localActor());
+  });
+}
+
+/** Installs a previewed revision (its widening included, narrowed by any later revision: narrowedByLater) when `expect` still matches its plan hash. */
+export async function applyApproved(engine: BrainEngine, sourceId: string, opts: { revision?: number; expect: string; approvedBy?: string; onProgress?: (p: RestampProgress) => void }): Promise<ProposalResult & { plan_hash: string; baseline_revision: number }> {
   await readAccessStore(engine, sourceId);
   await ensurePolicyState(engine, sourceId);
   const actor = opts.approvedBy ?? localActor();
@@ -412,21 +448,23 @@ export async function applyApproved(engine: BrainEngine, sourceId: string, opts:
     await lockSource(tx, sourceId);
     const current = await appliedRules(tx, sourceId);
     const desired = await getRevision(tx as BrainEngine, sourceId, opts.revision);
-    const hash = desired ? planHash(sourceId, desired.revision, desired.digest, rulebookDigest(current)) : null;
-    if (!desired || hash !== opts.expect) {
+    const approved = desired && await narrowedByLater(tx, sourceId, desired);
+    const hash = desired && approved ? planHash(sourceId, desired.revision, approved.target, rulebookDigest(current)) : null;
+    if (!desired || !approved || hash !== opts.expect) {
       throw opError('preview_changed', `Source ${sourceId}'s folder rules changed since the preview (approved plan ${opts.expect}, current plan ${hash ?? 'none'}); nothing was applied.`,
         `Preview again with gbrain access apply --source ${sourceId}${opts.revision ? ` --revision ${opts.revision}` : ''} and approve the new plan_hash.`);
     }
-    const { target, held } = await approvedTarget(tx, sourceId, desired);
+    const { target, held } = approved;
     const cls = classifyRulebook(current, target);
-    const needs = await installRulebook(tx, sourceId, target, desired.revision, actor);
+    const baseline = rulebookDigest(target) === desired.digest ? desired.revision : await recordBaseline(tx, sourceId, target, (await getRevision(tx, sourceId))!, actor);
+    const needs = await installRulebook(tx, sourceId, target, baseline, actor);
     await tx.executeRaw('UPDATE access_policy_revisions SET approved_by = $3, approved_at = now() WHERE source_id = $1 AND revision = $2', [sourceId, desired.revision, actor]);
-    if (!needs) await tx.executeRaw('UPDATE access_policy_revisions SET applied_at = now() WHERE source_id = $1 AND applied_at IS NULL AND revision <= $2', [sourceId, desired.revision]);
-    return { desired, cls, held, needs, hash: hash! };
+    if (!needs) await tx.executeRaw('UPDATE access_policy_revisions SET applied_at = now() WHERE source_id = $1 AND applied_at IS NULL AND revision <= $2', [sourceId, baseline]);
+    return { desired, baseline, cls, held, needs, hash: hash! };
   });
   const restamp = installed.needs ? await restampSource(engine, sourceId, { onProgress: opts.onProgress }) : { pages_restamped: 0 };
   return { source_id: sourceId, operation_id: installed.desired.operation_id, revision: installed.desired.revision, state: installed.held.length ? 'recorded' : 'applied',
-    change_kind: installed.cls.kind, changes: installed.cls.changes, held: installed.held, pages_restamped: restamp.pages_restamped, plan_hash: installed.hash };
+    change_kind: installed.cls.kind, changes: installed.cls.changes, held: installed.held, pages_restamped: restamp.pages_restamped, plan_hash: installed.hash, baseline_revision: installed.baseline };
 }
 
 export interface PolicyStatus {

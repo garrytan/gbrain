@@ -152,7 +152,7 @@ export function normalizeRule(raw: unknown): { rule: FolderRule } | { problem: s
 }
 
 /** Rules sorted by id with duplicate ids or prefixes reported. */
-function checkUnique(rules: Array<{ rule: FolderRule; line: number | null }>): PolicyProblem[] {
+function checkUnique(rules: Array<{ rule: FolderRule; line: number | null }>, samePrefix: boolean): PolicyProblem[] {
   const problems: PolicyProblem[] = [];
   const ids = new Map<string, number | null>();
   const prefixes = new Map<string, string>();
@@ -160,7 +160,7 @@ function checkUnique(rules: Array<{ rule: FolderRule; line: number | null }>): P
     if (ids.has(rule.id)) problems.push({ line, message: `rule id "${rule.id}" appears twice; ids are unique within a source` });
     else ids.set(rule.id, line);
     const other = prefixes.get(rule.prefix);
-    if (other !== undefined) problems.push({ line, message: `prefix ${rule.prefix} appears in rules "${other}" and "${rule.id}"; merge their readers into one rule` });
+    if (other !== undefined && !samePrefix) problems.push({ line, message: `prefix ${rule.prefix} appears in rules "${other}" and "${rule.id}"; merge their readers into one rule` });
     else prefixes.set(rule.prefix, rule.id);
   }
   return problems;
@@ -184,8 +184,11 @@ function ruleLines(text: string): Array<number> {
   return out;
 }
 
-/** Parses a policy file's text (YAML, JSON schema only: no tags, anchors resolve to plain data). */
-export function parsePolicyYaml(text: string): ParsedPolicy {
+/**
+ * Parses a policy file's text (YAML, JSON schema only: no tags, anchors resolve to plain data). `samePrefix` admits several
+ * rules on one prefix, which gbrain itself writes to access.approved when a moved rule is still held where another applies.
+ */
+export function parsePolicyYaml(text: string, opts: { samePrefix?: boolean } = {}): ParsedPolicy {
   let doc: unknown;
   try {
     doc = loadBoundedYaml(text, { schema: JSON_SCHEMA });
@@ -213,7 +216,7 @@ export function parsePolicyYaml(text: string): ParsedPolicy {
     if (r.prefix) prefixes.add(r.prefix); else allPrefixesKnown = false;
     problems.push({ line, message: `rule ${i + 1}: ${r.problem}` });
   });
-  problems.push(...checkUnique(parsed));
+  problems.push(...checkUnique(parsed, opts.samePrefix === true));
   if (problems.length) return { ok: false, problems, prefixes: allPrefixesKnown ? [...prefixes].sort() : null };
   return { ok: true, rules: sortRules(parsed.map(p => p.rule)) };
 }

@@ -124,7 +124,7 @@ export async function syncGitPolicy(engine: BrainEngine, sourceId: string, root:
     await markPolicyInvalid(engine, sourceId, null, { problems, commit: files.commit, file: rebuild ? REBUILD_MARK : POLICY_FILE });
     return { source_id: sourceId, state: 'invalid', problems, commit: files.commit };
   }
-  const approved = files.approved === null ? null : parsePolicyYaml(files.approved);
+  const approved = files.approved === null ? null : parsePolicyYaml(files.approved, { samePrefix: true });
   let approvedFile: GitPolicySyncResult['approved_file'] = approved === null ? 'absent' : approved.ok ? undefined : 'invalid';
   if (rebuild) {
     const history = await policyHistory(root, rev, !!approved?.ok);
@@ -205,7 +205,7 @@ async function policyHistory(root: string, rev: string, fromApproved: boolean): 
 export async function rebuildPreflight(engine: BrainEngine, sourceId: string, root: string): Promise<OperationError | null> {
   if (!await rebuildPending(engine, sourceId)) return null;
   const approved = (await readCommittedPolicy(root)).approved;
-  const history = await policyHistory(root, 'HEAD', approved !== null && parsePolicyYaml(approved).ok);
+  const history = await policyHistory(root, 'HEAD', approved !== null && parsePolicyYaml(approved, { samePrefix: true }).ok);
   if (!('refusal' in history)) return null;
   const shallow = history.refusal === 'shallow';
   const argv = shallow ? ['git', '-C', root, 'fetch', '--unshallow'] : ['git', '-C', root, 'log', '--first-parent', '-p', 'HEAD', '--', POLICY_FILE];
