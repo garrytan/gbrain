@@ -161,9 +161,14 @@ export function cliRenderContext(overrides: Partial<RenderContext> = {}): Render
 
 // ── text safety ────────────────────────────────────────────────────────────
 
-const MARKER_RE = /\[(\/?)(AGENT|SHOW USER|gbrain notice)/gi;
+const MARKER_RE = /\[(\/?)(AGENT|SHOW USER|gbrain notice|gbrain person)/gi;
 const MAX_INLINE = 2_000;
 export const MAX_USER_MESSAGE = 4_000;
+
+/** Text quoted over several lines in a notice: its marker tokens lose their opening bracket and its lines stay. */
+export function disarmMarkers(value: string): string {
+  return value.replace(MARKER_RE, '($1$2');
+}
 
 /**
  * Neutralise interpolated text for any agent-visible channel: newlines become
@@ -171,7 +176,7 @@ export const MAX_USER_MESSAGE = 4_000;
  * page title renders as `(/SHOW USER]` and cannot close or open a block.
  */
 export function inertText(value: string, max: number = MAX_INLINE): string {
-  const flat = value.replace(/\r\n|\r|\n|\u2028|\u2029/g, ' ').replace(MARKER_RE, '($1$2');
+  const flat = disarmMarkers(value.replace(/\r\n|\r|\n|\u2028|\u2029/g, ' '));
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 

@@ -1,4 +1,5 @@
 /** The saved-facts notice search and query print after their rows, on MCP and on the CLI (GST-2714). */
+import { disarmMarkers, inertText } from '../core/agent-output.ts';
 
 /**
  * Whole items after `head` while the block stays within `max` characters;
@@ -20,7 +21,7 @@ export type SavedFactNotice = { fact: string; entity_slug: string | null; valid_
 export function savedFactsNoticeBlock(savedFacts: SavedFactNotice[] | undefined): string | null {
   if (!savedFacts?.length) return null;
   const { text, more } = wholeItemsWithin('Saved facts (remember): about the entity this query names (newest first), then facts those point to, then matches for its words; recall returns more:\n',
-    savedFacts.map(f => `- ${f.fact}${f.quoted ? '\n' : ''} [entity: ${f.entity_slug ?? 'none'}; ${f.valid_from == null ? 'date unknown' : `saved ${String(f.valid_from).slice(0, 10)}`}; provenance: ${f.source}${f.linked_from ? `; named in a saved fact about ${f.linked_from}` : ''}${f.corrected_by ? '; corrected by a newer saved fact above' : ''}${f.room_access ? `; room: ${f.room_access.readable === true ? 'readable' : f.room_access.readable === false ? `not readable (${f.room_access.reason})` : `unknown (${f.room_access.reason})`}` : ''}]`),
+    savedFacts.map(f => `- ${disarmMarkers(f.fact)}${f.quoted ? '\n' : ''} [entity: ${inertText(f.entity_slug ?? 'none')}; ${f.valid_from == null ? 'date unknown' : `saved ${String(f.valid_from).slice(0, 10)}`}; provenance: ${inertText(f.source)}${f.linked_from ? `; named in a saved fact about ${inertText(f.linked_from)}` : ''}${f.corrected_by ? '; corrected by a newer saved fact above' : ''}${f.room_access ? `; room: ${f.room_access.readable === true ? 'readable' : f.room_access.readable === false ? `not readable (${f.room_access.reason})` : `unknown (${f.room_access.reason})`}` : ''}]`),
     '\n', SAVED_FACTS_NOTICE_MAX_CHARS);
   return more ? `${text}\n(+${more} more; recall returns them)` : text;
 }

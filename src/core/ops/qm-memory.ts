@@ -40,7 +40,7 @@ export const QM_PERSONAL_OPS: ReadonlySet<string> = new Set([
   'get_write_request', 'forget_fact',
 ]);
 /** Results whose `text` is the model's text: it alone fills `content` and leaves `structuredContent`. */
-const TEXT_RESULT_OPS: ReadonlySet<string> = new Set(['memory_recall', 'memory_write', 'context_pack']);
+export const TEXT_RESULT_OPS: ReadonlySet<string> = new Set(['memory_recall', 'memory_write', 'context_pack']);
 export const MEMORY_RECALL_MAX_CHARS = { min: 200, max: 12_000, default: 6_000 } as const;
 /** Own facts written within this window lead the answer. */
 export const OWN_RECENT_WINDOW_HOURS = 24;

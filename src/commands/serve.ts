@@ -16,7 +16,7 @@ import { PROCESS_LAUNCH_PPID } from '../core/serve-invocation.ts';
 // The parent-liveness readers moved to the engine-free stdio lifecycle the thin-client bridge shares.
 export { isPidAlive, probeWatchdogAvailable, readLiveParentPid } from '../mcp/stdio-lifecycle.ts';
 import { VERB_NAMES } from '../core/verbs.ts';
-import { parseStdioMemberFlag } from '../core/stdio-member-flag.ts';
+import { parseStdioAboutFlag, parseStdioMemberFlag } from '../core/stdio-member-flag.ts';
 import { RESIDENT_POOL_FLOOR } from '../core/pg-access-classify.ts';
 import { redirectStdoutLoggingToStderr } from '../core/console-prefix.ts';
 import { startFactsDrainScheduler, type FactsDrainScheduler, type FactsDrainSchedulerOpts } from '../core/facts/drain-scheduler.ts';
@@ -384,7 +384,7 @@ async function serveBrain(
       'gbrain auth rescope-token <name> --operations <op,...> (see docs/mcp/ADMIN.md#read-only-stdio-serve)');
   }
   // GST-363: --stdio-member binds this one stdio server (the harness entry that starts it) to one member.
-  const stdioMember = parseStdioMemberFlag(args);
+  const stdioMember = parseStdioMemberFlag(args), stdioAbout = parseStdioAboutFlag(args, isHttp);
   if (stdioMember !== undefined && isHttp) {
     throw new Error('--stdio-member binds a stdio serve only; over HTTP bind each key to its person with ' +
       'gbrain auth create <name> --member <id> (or gbrain auth rescope --token <name> --member <id>)');
@@ -595,7 +595,7 @@ async function serveBrain(
   }
 
   try {
-    await start(engine, { surface, surfaceSource: resolved.source, ...(resolved.invalidEnv !== undefined ? { invalidSurfaceEnv: resolved.invalidEnv } : {}), ...(sourceGuard ? { sourceGuard } : {}), onBootPhase: phase => { bootPhase = phase; bootProgressAt = clock.now(); }, ...(access === 'read-only' ? { access } : {}), ...(advertise ? { advertise } : {}), ...(stdioMember !== undefined ? { stdioMember } : {}), lifecycle: stdioLifecycle.lifecycle });
+    await start(engine, { surface, surfaceSource: resolved.source, ...(resolved.invalidEnv !== undefined ? { invalidSurfaceEnv: resolved.invalidEnv } : {}), ...(sourceGuard ? { sourceGuard } : {}), onBootPhase: phase => { bootPhase = phase; bootProgressAt = clock.now(); }, ...(access === 'read-only' ? { access } : {}), ...(advertise ? { advertise } : {}), ...(stdioMember !== undefined ? { stdioMember } : {}), ...(stdioAbout !== undefined ? { stdioAbout } : {}), lifecycle: stdioLifecycle.lifecycle });
     // `--stdio-idle-timeout` arms its timer during lifecycle installation,
     // but its stdin activity listener must wait until startMcpServer has
     // attached the MCP SDK transport listener. Attaching any `data` listener

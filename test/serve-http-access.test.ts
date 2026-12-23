@@ -113,6 +113,20 @@ for (const kind of testBackends()) {
         .toEqual([{ actor: 'admin-api', action: 'member_link', system: 'qm', external_id: 'ext-bob', member: 'bob-example' }, { actor: 'admin-api', action: 'member_unlink', system: 'qm', external_id: 'ext-bob', member: 'bob-example' }]);
     });
 
+    test('the line about a member is written and cleared by the owner session only, alone or with an email, and its text stays out of the audit row', async () => {
+      const members = '/admin/api/access/members';
+      expect((await call('POST', members, { action: 'set', id: 'bob-example', about: 'Anything.' }, false)).status).toBe(401);
+      expect((await call('POST', members, { action: 'add', id: 'line-example', about: 'Our outside accountant.' })).json).toMatchObject({ applied: true, member: { about: 'Our outside accountant.' } });
+      expect((await call('POST', members, { action: 'set', id: 'line-example', about: 'Left in spring.', email: 'line@example.com' })).json).toMatchObject({ applied: true, member: { about: 'Left in spring.', email: 'line@example.com' } });
+      expect((await call('POST', members, { action: 'set', id: 'line-example', about: null })).json).toMatchObject({ applied: true, member: { about: null, email: 'line@example.com' } });
+      expect((await call('POST', members, { action: 'set', id: 'line-example', about: 'x'.repeat(201) })).json).toMatchObject({ code: 'access_member_invalid', reason: 'invalid_about' });
+      for (const body of [{ action: 'set', id: 'line-example' }, { action: 'set', id: 'line-example', about: 7 }, { action: 'add', id: 'line-two', about: null }]) expect((await call('POST', members, body)).json).toMatchObject({ code: 'invalid_params' });
+      const rows = await engine.executeRaw<{ params: unknown }>(`SELECT params FROM mcp_request_log WHERE operation = 'access_admin'`);
+      expect(JSON.stringify(rows)).toContain('"about":"written"');
+      expect(JSON.stringify(rows)).not.toContain('Left in spring.');
+      await engine.executeRaw(`DELETE FROM access_members WHERE id = 'line-example'`);
+    });
+
     test('GST-1158: email on member add and set, and link by email, apply with audit rows; refusals hold; nothing changes without the owner session', async () => {
       const qm = await register('qm-email', ['client_credentials']);
       await bindCredential(engine, { kind: 'client', id: qm.clientId }, { attestActor: 'qm' });

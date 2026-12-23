@@ -29,11 +29,15 @@ import type { Action } from '../agent-output.ts';
 import { ACCESS_ID_RE, identityFor, normalizePrincipal } from './principals.ts';
 import { ACTOR_DEFERRED_OPS, DEFAULT_ATTEST_OPS } from './actor-model.ts';
 import { applyAttestSources, SCOPE_ATTEST_OPS } from './attest-sources.ts';
+import { assertAbout } from './person-line-text.ts';
+import { writeConnectionAbout, writeMemberAbout } from '../engine-sql/person-line.ts';
 
 export interface MemberRecord {
   id: string;
   display_name: string | null;
   email: string | null;
+  /** What the owner wrote on who this member is; reads made for them carry it (access/person-line.ts). */
+  about: string | null;
   status: 'enabled' | 'disabled' | 'removed';
   /** GBRA-108 design 2: person (the default) or audience (a group chat, a shared assistant; the owner reads its member page). */
   kind: MemberKind;
@@ -108,6 +112,7 @@ function toRecord(row: Record<string, unknown>): MemberRecord {
     id: String(row.id),
     display_name: (row.display_name as string | null) ?? null,
     email: (row.email as string | null) ?? null,
+    about: (row.about as string | null) ?? null,
     status: row.tombstoned_at != null ? 'removed' : row.disabled_at != null ? 'disabled' : 'enabled',
     kind: row.kind === 'audience' ? 'audience' : 'person',
     labelled_only: row.labelled_only === true,
@@ -116,7 +121,7 @@ function toRecord(row: Record<string, unknown>): MemberRecord {
   };
 }
 
-const MEMBER_SELECT = `SELECT m.id, m.display_name, m.email, m.kind, m.labelled_only, m.disabled_at, m.tombstoned_at, m.created_at,
+const MEMBER_SELECT = `SELECT m.id, m.display_name, m.email, to_jsonb(m)->>'about' AS about, m.kind, m.labelled_only, m.disabled_at, m.tombstoned_at, m.created_at,
   COALESCE(array_agg(g.group_id ORDER BY g.group_id) FILTER (WHERE g.group_id IS NOT NULL), '{}') AS groups
   FROM access_members m LEFT JOIN access_group_members g ON g.member_id = m.id`;
 
@@ -207,12 +212,13 @@ export async function legacyTokenByName(engine: BrainEngine, name: string): Prom
 export interface AddMemberResult { member: MemberRecord; groups_created: string[]; bound: CredentialRef | null }
 
 /** beforeWrite runs once every input check has passed and before anything is written; a throw from it changes nothing. */
-export async function addMember(engine: BrainEngine, rawId: unknown, opts: { name?: string; email?: unknown; groups?: readonly string[]; bindToken?: string; kind?: unknown; remote?: boolean; beforeWrite?: () => Promise<void> } = {}): Promise<AddMemberResult> {
+export async function addMember(engine: BrainEngine, rawId: unknown, opts: { name?: string; email?: unknown; about?: unknown; groups?: readonly string[]; bindToken?: string; kind?: unknown; remote?: boolean; beforeWrite?: () => Promise<void> } = {}): Promise<AddMemberResult> {
   const id = assertAccessId(rawId);
   const kind = opts.kind === undefined ? 'person' : assertMemberKind(opts.kind);
   if (kind !== 'person') assertLocalKindChange(opts, id, kind);
   const groups = (opts.groups ?? []).map(g => assertAccessId(g, 'group'));
   const email = opts.email === undefined ? null : assertMemberEmail(opts.email);
+  const about = opts.about === undefined ? null : assertAbout(opts.about);
   const existing = await getMember(engine, id);
   if (existing?.status === 'removed') {
     throw retired(id, 'Choose a new member id (for example with a numeric suffix).',
@@ -229,9 +235,10 @@ export async function addMember(engine: BrainEngine, rawId: unknown, opts: { nam
   let created: string[] = [];
   await engine.transaction(async tx => {
     await tx.executeRaw('INSERT INTO access_members (id, display_name, email, kind) VALUES ($1, $2, $3, $4)', [id, opts.name ?? null, email, kind]);
+    if (about !== null) await writeMemberAbout(tx, id, about);
     created = await ensureGroups(tx, groups);
     for (const g of groups) await tx.executeRaw('INSERT INTO access_group_members (group_id, member_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [g, id]);
-    if (bindTarget) await tx.executeRaw('UPDATE access_tokens SET member_id = $2 WHERE id::text = $1', [bindTarget.id, id]);
+    if (bindTarget) await tx.executeRaw('UPDATE access_tokens SET member_id = $2, about = NULL WHERE id::text = $1', [bindTarget.id, id]);
   }).catch(error => refuseEmailRace(engine, error, email, id));
   return { member: (await getMember(engine, id))!, groups_created: created, bound: bindTarget };
 }
@@ -245,6 +252,26 @@ async function setDisabled(engine: BrainEngine, rawId: unknown, disabled: boolea
 
 export const disableMember = (engine: BrainEngine, id: unknown) => setDisabled(engine, id, true);
 export const enableMember = (engine: BrainEngine, id: unknown) => setDisabled(engine, id, false);
+
+/** Sets (or, with null, clears) the owner's line on who a member is. */
+export async function setMemberAbout(engine: BrainEngine, rawId: unknown, rawAbout: unknown): Promise<{ member: MemberRecord; changed: boolean }> {
+  const member = await existingMember(engine, rawId, 'changed');
+  if (member.status === 'removed') throw retired(member.id, 'Add a new member id instead.', 'A removed member stays removed; its line was cleared when it was removed.');
+  const about = rawAbout === null ? null : assertAbout(rawAbout);
+  if (about === member.about) return { member, changed: false };
+  await writeMemberAbout(engine, member.id, about);
+  return { member: (await getMember(engine, member.id))!, changed: true };
+}
+
+/** `access member set`: the email, the line about the member, or both; both values are checked before either is written. */
+export async function setMember(engine: BrainEngine, rawId: unknown, patch: { email?: unknown; about?: unknown }): Promise<{ member: MemberRecord; changed: boolean }> {
+  if (patch.about !== undefined && patch.about !== null) assertAbout(patch.about);
+  const email = patch.email === undefined ? null : await setMemberEmail(engine, rawId, patch.email);
+  const about = patch.about === undefined ? null : await setMemberAbout(engine, rawId, patch.about);
+  const last = about ?? email;
+  if (!last) throw opError('invalid_params', 'Nothing to change: pass an email or a line about the member.', 'Name what to set: --email with an address, or --about with a sentence on who this is.');
+  return { member: last.member, changed: !!email?.changed || !!about?.changed };
+}
 
 /** GST-1158: declares (or, with null, clears) a member's email; refuses an invalid address or one another member declares. */
 export async function setMemberEmail(engine: BrainEngine, rawId: unknown, rawEmail: unknown): Promise<{ member: MemberRecord; changed: boolean }> {
@@ -285,7 +312,8 @@ export async function setMemberKind(engine: BrainEngine, rawId: unknown, rawKind
   const member = await existingMember(engine, id, 'changed');
   if (member.status === 'removed') throw retired(member.id, 'Add a new member id instead.', 'A removed member stays removed.');
   if (member.kind === kind) return { member, changed: false };
-  await engine.executeRaw('UPDATE access_members SET kind = $2, updated_at = now() WHERE id = $1 AND tombstoned_at IS NULL', [member.id, kind]);
+  // The line goes too: words about a person are not words about a group.
+  await engine.executeRaw('UPDATE access_members SET kind = $2, about = NULL, updated_at = now() WHERE id = $1 AND tombstoned_at IS NULL', [member.id, kind]);
   return { member: (await getMember(engine, member.id))!, changed: true };
 }
 
@@ -333,7 +361,7 @@ export async function removeMember(engine: BrainEngine, rawId: unknown): Promise
     return preview;
   }
   await engine.transaction(async tx => {
-    await tx.executeRaw('UPDATE access_members SET tombstoned_at = now(), disabled_at = COALESCE(disabled_at, now()), email = NULL, updated_at = now() WHERE id = $1', [preview.member.id]);
+    await tx.executeRaw('UPDATE access_members SET tombstoned_at = now(), disabled_at = COALESCE(disabled_at, now()), email = NULL, about = NULL, updated_at = now() WHERE id = $1', [preview.member.id]);
     await tx.executeRaw('DELETE FROM access_group_members WHERE member_id = $1', [preview.member.id]);
   });
   await forgetWakePrincipal(sqlQueryForEngine(engine), { member: preview.member.id });
@@ -418,12 +446,19 @@ export function parseMemberFlag(raw: string): string | null {
 
 /** GST-359 C1: attestActor names the system whose actor header this credential may send (null clears it, attestOps and attestRead). */
 /** GST-1113: attestSources lists the scope sources an attested memory_write may name (null clears it; access/attest-sources.ts). */
+/** about: the owner's line for a connection that belongs to nobody (access/person-line.ts); null clears it, and so does binding the key. */
 /** GST-363: readsUnscoped true sets reads_unscoped (kept when already set), false clears it; undefined leaves it. */
-export interface BindingPatch { member?: string | null; mayActFor?: string[] | null; attestActor?: string | null; attestOps?: string[] | null; attestSources?: string[] | null; attestRead?: 'person' | 'scope' | null; readsUnscoped?: boolean }
-export interface BindingResult { member: string | null; may_act_for: string[] | null; attest_actor?: string; attest_ops?: string[] | null; attest_sources?: string[] | null; attest_read?: 'person' | 'scope' | null; reads_unscoped?: boolean; changed: boolean }
+export interface BindingPatch { member?: string | null; mayActFor?: string[] | null; attestActor?: string | null; attestOps?: string[] | null; attestSources?: string[] | null; attestRead?: 'person' | 'scope' | null; readsUnscoped?: boolean; about?: string | null }
+export interface BindingResult { member: string | null; may_act_for: string[] | null; attest_actor?: string; attest_ops?: string[] | null; attest_sources?: string[] | null; attest_read?: 'person' | 'scope' | null; reads_unscoped?: boolean; about?: string | null; changed: boolean }
 
 function attestRefused(message: string, suggestion: string): OperationError {
   return opError('invalid_params', message, suggestion, { why: 'Only a credential bound to no member that authenticates as itself (a client-credentials client with a secret, or a legacy token) may name the people a trusted system serves.' });
+}
+
+export function aboutOnBoundKey(member: string): OperationError {
+  return opError('invalid_params', `This key belongs to "${member}", so the line goes on that member.`,
+    `Write it there: gbrain access member set ${member} --about, followed by the line. Only a key that belongs to nobody carries its own.`,
+    { reason: 'about_on_bound_key', why: 'A line kept on the key would stay with it when the key goes to someone else.' });
 }
 
 /**
@@ -439,8 +474,8 @@ export async function bindCredential(engine: BrainEngine, target: { kind: 'token
   // concurrent rescope commits before or after this change, never between its checks and its write.
   return engine.transaction(async tx => {
     const unscopedPatch = patch.readsUnscoped !== undefined;
-    const [before] = await tx.executeRaw<{ member_id: string | null; may_act_for: string[] | null; attest_actor: string | null; attest_ops: string[] | null; attest_sources: string[] | null; attest_read: 'person' | 'scope' | null; grant_types?: string[] | null; confidential?: boolean; reads_unscoped?: unknown }>(
-      `SELECT member_id, may_act_for, attest_actor, attest_ops, attest_sources, attest_read${target.kind === 'client' ? ', grant_types, client_secret_hash IS NOT NULL AS confidential' : ''}${unscopedPatch ? ', reads_unscoped' : ''} FROM ${table} WHERE ${key} = $1 FOR UPDATE`, [target.id]);
+    const [before] = await tx.executeRaw<{ member_id: string | null; may_act_for: string[] | null; attest_actor: string | null; attest_ops: string[] | null; attest_sources: string[] | null; attest_read: 'person' | 'scope' | null; grant_types?: string[] | null; confidential?: boolean; reads_unscoped?: unknown; about?: string | null }>(
+      `SELECT member_id, may_act_for, attest_actor, attest_ops, attest_sources, attest_read${target.kind === 'client' ? ', grant_types, client_secret_hash IS NOT NULL AS confidential' : ''}${unscopedPatch ? ', reads_unscoped' : ''}, to_jsonb(${table})->>'about' AS about FROM ${table} WHERE ${key} = $1 FOR UPDATE`, [target.id]);
     if (!before) {
       throw opError('invalid_params', `No ${target.kind === 'token' ? 'token' : 'OAuth client'} "${target.id}" exists.`,
         target.kind === 'token' ? 'List tokens with gbrain auth list.' : 'List clients with gbrain auth clients --json.');
@@ -487,8 +522,15 @@ export async function bindCredential(engine: BrainEngine, target: { kind: 'token
       changed = true;
       if (!opts.dryRun) await tx.executeRaw(`UPDATE ${table} SET reads_unscoped = CASE WHEN $2::boolean THEN now() ELSE NULL END WHERE ${key} = $1`, [target.id, readsUnscoped]);
     }
+    // A key's line is about whoever it answered until now, so it goes when the key moves.
+    const about = patch.about !== undefined ? patch.about : member !== before.member_id && before.about != null ? null : undefined;
+    if (about != null && member !== null) throw aboutOnBoundKey(member);
+    if (about !== undefined && about !== (before.about ?? null)) {
+      changed = true;
+      if (!opts.dryRun) await writeConnectionAbout(tx, target, about);
+    }
     return { member, may_act_for: mayActFor ?? null, ...(attestActor ? { attest_actor: attestActor, attest_ops: attestOps ?? null, attest_sources: attestSources ?? null, attest_read: attestRead ?? null } : {}),
-      ...(readsUnscoped !== undefined ? { reads_unscoped: readsUnscoped } : {}), changed };
+      ...(readsUnscoped !== undefined ? { reads_unscoped: readsUnscoped } : {}), ...(about !== undefined ? { about } : {}), changed };
   });
 }
 

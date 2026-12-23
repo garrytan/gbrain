@@ -1,8 +1,8 @@
 /**
  * GBRA-218: `gbrain access`, the operator surface for per-member read access.
  *
- *   gbrain access member add|disable|enable|rm|list <id> [--name N] [--email <addr>] [--groups a,b] [--bind-token <name>]
- *   gbrain access member set <id> --email <addr>|none
+ *   gbrain access member add|disable|enable|rm|list <id> [--name N] [--email <addr>] [--about <text>] [--groups a,b] [--bind-token <name>]
+ *   gbrain access member set <id> [--email <addr>|none] [--about <text>|none]
  *   gbrain access member link <id>|--email <addr> --qm <canonical id> | unlink --qm <canonical id> | links [--member <id>]
  *   gbrain access member source add|remove|list <member> [<source>]
  *   gbrain access member handover <member> [--set <group>=<choice>]... [--yes --expect <hash>] [--undo <id>] [--status <id>]
@@ -44,22 +44,26 @@ import { clearOwner, ownerMemberId, ownerReadsRestrictedOn, ownerView, setOwner,
 import { stdioBindRoute } from '../core/access/stdio-bind-route.ts';
 import {
   addGroup, addMember, assertAccessId, disableMember, enableMember, existingMember, getMember, legacyTokenByName, listGroups, listMembers,
-  parseIdList, previewRemoveGroup, previewRemoveMember, removeGroup, removeGroupMembers, removeMember, setMemberEmail, setMemberKind, type MemberRecord,
+  parseIdList, previewRemoveGroup, previewRemoveMember, removeGroup, removeGroupMembers, removeMember, setMember, setMemberKind, type MemberRecord,
 } from '../core/access/members.ts';
 
 export const ACCESS_USAGE = `gbrain access: per-member read access inside one brain
 
 Members and groups:
-  gbrain access member add <id> [--name <display name>] [--email <addr>] [--groups a,b] [--bind-token <token name>] [--kind person|audience]
+  gbrain access member add <id> [--name <display name>] [--email <addr>] [--about <text>] [--groups a,b] [--bind-token <token name>] [--kind person|audience]
   gbrain access member kind <id> person|audience
                                              audience: a group chat or shared assistant; the owner reads its own
                                              member page, older versions, derived pages and facts (person: default)
   gbrain access member labelled-only <id> [on|off]
                                              On: every credential bound to the member reads only pages that name it
                                              (readable_by or a rule listing it or its groups); never the owner
-  gbrain access member set <id> --email <addr>|none
-                                             Declare or clear the email an operator finds the member by
-                                             (case-folded, unique per brain)
+  gbrain access member set <id> [--email <addr>|none] [--about <text>|none]
+                                             --about: who this member is to you, at most 200 characters ("Our outside
+                                             accountant. Works on budget and invoices."). Every read made for them
+                                             carries it, with who first saved each page, so the model judges what to
+                                             share. It never opens or closes a page
+                                             --email: the address an operator finds the member by (case-folded,
+                                             unique per brain)
   gbrain access member disable <id>          Reversible: the member and its credentials stop reading
   gbrain access member enable <id>
   gbrain access member rm <id> [--yes]       Preview first; --yes removes for good (the id is never reused)
@@ -168,7 +172,7 @@ function flagValue(args: string[], name: string): string | undefined {
   return v;
 }
 
-const VALUE_FLAGS = new Set(['--name', '--groups', '--bind-token', '--members', '--members-file', '--source', '--token', '--client', '--as', '--qm', '--member', '--email', '--kind', '--owner', '--since', '--limit']);
+const VALUE_FLAGS = new Set(['--name', '--groups', '--bind-token', '--members', '--members-file', '--source', '--token', '--client', '--as', '--qm', '--member', '--email', '--about', '--kind', '--owner', '--since', '--limit']);
 
 function positionals(args: string[]): string[] {
   const out: string[] = [];
@@ -180,7 +184,7 @@ function positionals(args: string[]): string[] {
 }
 
 function memberLine(m: MemberRecord): string {
-  return `  ${m.id}${m.display_name ? ` (${m.display_name})` : ''}  ${m.status}${m.kind === 'audience' ? '  audience' : ''}${m.labelled_only ? '  labelled-only' : ''}${m.email ? `  email: ${m.email}` : ''}${m.groups.length ? `  groups: ${m.groups.join(', ')}` : ''}`;
+  return `  ${m.id}${m.display_name ? ` (${m.display_name})` : ''}  ${m.status}${m.kind === 'audience' ? '  audience' : ''}${m.labelled_only ? '  labelled-only' : ''}${m.email ? `  email: ${m.email}` : ''}${m.groups.length ? `  groups: ${m.groups.join(', ')}` : ''}${m.about ? `\n    about: ${m.about}` : ''}`;
 }
 
 export interface WhoCanReadEntry {
@@ -282,6 +286,8 @@ export interface AccessCheckResult {
   member: { id: string; status: MemberRecord['status'] | 'missing'; groups: string[]; kind?: MemberRecord['kind'] } | null;
   identity: string[];
   may_act_for: string[] | null;
+  /** What the owner wrote on who a group read or an unbound read through this credential is for (auth rescope --about). */
+  about: string | null;
   verdict: 'reads_as_member' | 'unbound' | 'refused';
   /** GST-363: marked with auth rescope --reads-unscoped --yes, so it reads unscoped on purpose on a brain that serves several people. */
   reads_unscoped: boolean;
@@ -315,7 +321,7 @@ export async function accessCheck(engine: BrainEngine, target: { token?: string;
   } else {
     const client = await readClientGrant(engine, target.client!);
     if (client.revoked) throw opError('client_not_found', `OAuth client "${target.client}" is revoked.`, 'List the clients with gbrain auth clients --json.');
-    [row] = await engine.executeRaw<Record<string, unknown>>('SELECT member_id, may_act_for, reads_unscoped FROM oauth_clients WHERE client_id = $1', [client.clientId]) as [Record<string, unknown>];
+    [row] = await engine.executeRaw<Record<string, unknown>>('SELECT member_id, may_act_for, reads_unscoped, about FROM oauth_clients WHERE client_id = $1', [client.clientId]) as [Record<string, unknown>];
     grant = grantFromClient(client);
     credential = { kind: 'client', id: client.clientId, name: client.clientName };
   }
@@ -348,7 +354,7 @@ export async function accessCheck(engine: BrainEngine, target: { token?: string;
     credential,
     grant: { scopes: grant.scopes, sources: grant.sources, takes_holders: grant.takesHolders, private_pages: grant.privatePages,
       operations: grant.allowedOperations ?? 'unrestricted', revision: grant.revision },
-    member, identity, may_act_for: mayActFor, verdict, reads_unscoped: readsUnscoped, owner, owner_reads_restricted: ownerReadsRestricted, members_read_lineage: memberLineage, labelled_only: labelledOnly, explanation,
+    member, identity, may_act_for: mayActFor, about: typeof row.about === 'string' ? row.about : null, verdict, reads_unscoped: readsUnscoped, owner, owner_reads_restricted: ownerReadsRestricted, members_read_lineage: memberLineage, labelled_only: labelledOnly, explanation,
     read_shared: grant.readShared === true, reads_now: await credentialReadSources(engine, grant, boundId),
   };
  
@@ -384,11 +390,12 @@ async function memberCmd(engine: BrainEngine, sub: string | undefined, args: str
   const id = positionals(args)[0];
   switch (sub) {
     case 'add': {
-      const r = await addMember(engine, id, { name: flagValue(args, '--name'), email: flagValue(args, '--email'), groups: parseIdList(flagValue(args, '--groups'), 'group'), bindToken: flagValue(args, '--bind-token'), kind: flagValue(args, '--kind'), remote: false, beforeWrite: () => rescopeArchiveBefore(engine, id, 'add') });
+      const r = await addMember(engine, id, { name: flagValue(args, '--name'), email: flagValue(args, '--email'), about: flagValue(args, '--about'), groups: parseIdList(flagValue(args, '--groups'), 'group'), bindToken: flagValue(args, '--bind-token'), kind: flagValue(args, '--kind'), remote: false, beforeWrite: () => rescopeArchiveBefore(engine, id, 'add') });
       await rescopeArchiveAfter(engine);
       return print(json, r, () => [`Member added: ${r.member.id}`, memberLine(r.member),
         ...(r.groups_created.length ? [`  Groups created: ${r.groups_created.join(', ')}`] : []),
         ...(r.bound ? [`  Bound token: ${r.bound.name} (${r.bound.id})`] : ['  Bind a credential: gbrain auth rescope --token <name> --member ' + r.member.id]),
+        ...(r.member.about || r.member.kind === 'audience' ? [] : [`Say who this is, so the model knows what to share: gbrain access member set ${r.member.id} --about "<one or two short sentences>"`]),
         `Preview what it reads: gbrain search "<query>" --as ${r.member.id}`]);
     }
     case 'kind': {
@@ -420,8 +427,9 @@ async function memberCmd(engine: BrainEngine, sub: string | undefined, args: str
     }
     case 'set': {
       const email = flagValue(args, '--email');
-      if (email === undefined) throw usageError('access member set needs --email <addr>|none.', 'gbrain access member set <id> --email <addr>|none');
-      const r = await setMemberEmail(engine, id, email === 'none' ? null : email);
+      const about = flagValue(args, '--about');
+      if (email === undefined && about === undefined) throw usageError('access member set needs --email <addr>|none or --about <text>|none.', 'gbrain access member set <id> --about "<who this is>"|none');
+      const r = await setMember(engine, id, { ...(email === undefined ? {} : { email: email === 'none' ? null : email }), ...(about === undefined ? {} : { about: about === 'none' ? null : about }) });
       return print(json, r, () => [`${r.changed ? 'Member updated' : 'Unchanged'}: ${r.member.id}`, memberLine(r.member)]);
     }
     case 'rm': {

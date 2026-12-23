@@ -9,6 +9,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import type { CallerAccess } from '../core/search/private-visibility.ts';
+import { printPersonLine } from '../core/access/person-line-text.ts';
 import { ACCESS_ID_RE } from '../core/access/principals.ts';
 import { normalizeSlug } from '../core/utils.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -329,6 +330,7 @@ export async function enforcedRead(engine: BrainEngine, command: string, opName:
     ...(scope.sourceId ? { sourceId: scope.sourceId } : {}),
     ...(federated ? { localFederatedSourceIds: federated } : {}),
   });
+  printPersonLine(out.content);
   const text = out.content?.[0]?.text ?? '';
   if (out._meta?.retrieval !== undefined) scope.retrieval?.(out._meta.retrieval);
   let parsed: unknown;

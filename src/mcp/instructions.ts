@@ -67,6 +67,8 @@ export interface InstructionContent {
   governingRule?: GoverningRule;
   /** Reporting back through Wakeshift is published (`mcp.publish_wakeshift`); absent or false adds nothing. */
   reportBack?: boolean;
+  /** Who this connection answers, or how to read the `[gbrain person]` block (access/person-line.ts); absent on a brain without a line. */
+  person?: string;
 }
 
 /** Brain config behind InstructionContent. Fail-closed: a read error yields the defaults. */
@@ -195,6 +197,8 @@ export function buildMcpInstructions(opts?: { writeback?: AmbientWritebackOpts |
   if (opts?.writeback) text += `\n\n${buildAmbientWritebackSection({ ...opts.writeback, recallAvailable: opts.writeback.recallAvailable ?? (tools ? tools.callable('recall') : true) })}`;
   const tail = tools?.readiness ? readinessTail(tools.readiness, tools.callable) : null;
   if (tail) text += `\n\n${tail}`;
+  // Last, so it moves nothing past the 2,048 characters capped harnesses read; those show the model the block itself.
+  if (opts?.person) text += `\n\n${opts.person}`;
   return text;
 }
 

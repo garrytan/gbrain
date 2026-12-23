@@ -33,6 +33,7 @@ import { GBRAIN_CLIENT_HEADER, GBRAIN_THIN_CLIENT_NAME } from '../mcp/result-row
 import { VERSION } from '../version.ts';
 import { RemoteMcpError, extractResponseMeta, type RemoteMcpErrorDetail } from './remote-mcp-error.ts';
 import { FRAME_RESERVE_BYTES } from './egress-budget.ts';
+import { printPersonLine } from './access/person-line-text.ts';
 import { OperationError, opError } from './ops/contract.ts';
 
 // The error class and the envelope-meta readers live in remote-mcp-error.ts so
@@ -486,6 +487,7 @@ export async function callRemoteTool(
           throw new RemoteMcpError('tool_error', `Remote tool ${toolName}: request ${pending.request_id} was accepted and publishes after the worktree refresh.`,
             { mcp_url: remote.mcp_url, code: 'write_pending', write_error: 'write_pending', write_request: pending, request_id: pending.request_id });
         }
+        printPersonLine(res.content);
         return res;
       } finally {
         try { await client.close(); } catch { /* best-effort */ }

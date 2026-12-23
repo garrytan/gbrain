@@ -19,6 +19,7 @@ import { requestConfigRows, withRequestConfigSnapshot } from '../core/config-sna
 import { gcSessionContextState } from '../core/context/session-state.ts';
 import { createSessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from './instructions.ts';
+import { readPersonInstruction } from './person-line.ts';
 import { instructionReadiness, stdioCapabilityReadiness } from './initialize-context.ts';
 import { STATUS_TOOL_DEF, STATUS_TOOL_NAME, attemptStatusRecovery, statusHeadline, statusInstructionLine, statusModeErrorResult, statusModeOf, statusPayload, statusToolResult } from './status-mode.ts';
 import { installCapabilitiesResource, mcpAdministrationGuidance } from './capabilities.ts';
@@ -409,7 +410,7 @@ function installStandaloneStdioShutdown(
   process.on('SIGHUP', () => shutdown('SIGHUP'));
 }
 
-export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpSurface; surfaceSource?: SurfaceSource; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: McpAccess; advertise?: McpSurface; stdioMember?: string; lifecycle?: StdioMcpLifecycle } = {}) {
+export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpSurface; surfaceSource?: SurfaceSource; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: McpAccess; advertise?: McpSurface; stdioMember?: string; stdioAbout?: string; lifecycle?: StdioMcpLifecycle } = {}) {
   const config = tryLoadConfig();
   const bootPhase = (phase: string) => { try { opts.onBootPhase?.(phase); } catch { /* diagnostic only */ } };
   // Refuse to serve a well-formed GBRAIN_SOURCE that no active source row
@@ -467,7 +468,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     }
     const visibleOps = await stdioVisibleTools(engine, session.surfacedOps), listedOps = await listing.listed(visibleOps), listed = new Set(listedOps.map(op => op.name));
     return resolveMcpInstructions(config, process.env, {
-      writeback: writebackOpts, ...await readInstructionContent(engine),
+      writeback: writebackOpts, ...await readInstructionContent(engine), ...await readPersonInstruction(engine, { transport: 'stdio', stdioMember: opts.stdioMember, stdioAbout: opts.stdioAbout }),
       tools: { callable: n => listed.has(n), readiness: await instructionReadiness(engine, config, 'stdio'), hiddenCallable: visibleOps.length - listedOps.length },
     });
   }, gate.initializeAnswered);
@@ -587,6 +588,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       // dispatch can fail-close ambient-tier writes. Off (undefined) unless
       // the serve was started with the flag.
       ...(opts.sourceGuard ? { sourceGuardTier: sourceScope.tier } : {}), ...(opts.stdioMember !== undefined ? { stdioMember: opts.stdioMember } : {}),
+      ...(opts.stdioAbout !== undefined ? { stdioAbout: opts.stdioAbout } : {}),
       // v0.31 (eD3): _meta.brain_hot_memory injection so Claude Desktop /
       // Code see the brain's relevant hot memory automatically alongside
       // every tool-call response. Best-effort; absorbs errors.

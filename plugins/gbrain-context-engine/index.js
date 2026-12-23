@@ -12386,6 +12386,14 @@ var init_attest_sources = __esm(() => {
   init_actor_model();
 });
 
+// src/core/access/person-line-text.ts
+var init_person_line_text = __esm(() => {
+  init_contract();
+});
+
+// src/core/engine-sql/person-line.ts
+var init_person_line = () => {};
+
 // src/core/access/members.ts
 var init_members = __esm(() => {
   init_contract();
@@ -12393,6 +12401,8 @@ var init_members = __esm(() => {
   init_principals();
   init_actor_model();
   init_attest_sources();
+  init_person_line_text();
+  init_person_line();
 });
 
 // src/core/access/owner.ts

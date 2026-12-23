@@ -139,6 +139,8 @@ On a brain with two or more enabled members, Model C is required, not optional: 
 
 A key made with `gbrain auth create <name> --member <id>` and no `--scopes` can read and write, nothing more: admin tools such as `get_stats` answer `insufficient_scope`, so a key you hand one person can't see brain-wide counts. Pass `--scopes read,write,admin` when a key really needs admin. An explicit `--scopes` always wins, and keys that already exist keep the scopes they have.
 
+**Tell the agents who each person is.** Write one line per member: `gbrain access member set bob-example --about "Our outside accountant. Works on budget and invoices."`. Every read made for Bob then carries it, with who first saved each page, so his agent can judge what to share with him. The line opens and closes nothing; to really close something, put it in a source Bob isn't added to. See [Say who someone is](../guides/person-line.md).
+
 **Let setup do the labelling in one run.** On the brain host, `gbrain setup` can set up Model C for a list of people and wire your own Claude Code (or Codex) at the same time. Decide one thing first. If the brain served only you until now, it may hold your own pages that no rule or `readable_by` restricts (your journal, DMs, chat, mail, the conversation archive), and every member key would read them. So setup asks you to choose, with one of two flags:
 
 - `--labelled-only` keeps that history private: each member reads only pages labelled for them (by `readable_by` or a rule), never yours.

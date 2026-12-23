@@ -48,7 +48,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/drivers/registry.ts", "5ca1051a82470aa32efb86e0487ec4a57ef2f8e397f2388ed123054dffe5198c"],
   ["src/relay-session/drivers/stream-helpers.ts", "58b708a702c3df3e16319e93438d9a554979ffd4571aab8226b60f8340677296"],
   ["src/relay-session/drivers/types.ts", "cd9d916f33dfd244a6897fc1a7eebf328b1060e8b6e29107ae4dbe81d14a6a5e"],
-  ["src/relay-session/errors.ts", "30caa148496d970a4d7c981a60f59d89566292985d4aa06dd81876796109c8e6"],
+  ["src/relay-session/errors.ts", "810be38d8013e4652f8c77a43733ef3512fc7903cced49fd8e691169b373f7b3"],
   ["src/relay-session/grants.ts", "3f187cd5c85ada9ab9ba8dd1b9cb2df6ad81833ec90cfbe9afaef8be4b81ec17"],
   ["src/relay-session/handoff-git.ts", "2f95c1810626a7fe5dca8cd2b77fa043f36e6a0981b0c5010394e8d0e770190e"],
   ["src/relay-session/handoff-stage.ts", "892b44d0a2665bfe5dac1da521b4c716accdd336cee40ef607b8c0705bc1f488"],

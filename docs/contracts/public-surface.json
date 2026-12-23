@@ -812,6 +812,7 @@
     "gbrain search-exact --slug-prefix",
     "gbrain search-exact --source-id",
     "gbrain search-exact --types",
+    "gbrain serve --about",
     "gbrain serve --access",
     "gbrain serve --advertise",
     "gbrain serve --bind",
