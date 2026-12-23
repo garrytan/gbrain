@@ -45,7 +45,7 @@ export async function maybeHostSourceSync(args: string[], config: GBrainConfig, 
 
 /** An owner that predates hosted runs keeps today's `writer_sync` answer; any other failure to reach it is that path's to report. */
 async function hosts(owner: ResidentOwner): Promise<boolean> {
-  if (!owner.socketPath) return false;
+  if (!owner.hostsRuns || !owner.socketPath) return false;
   for (const deadline = Date.now() + OWNER_STARTUP_WAIT_MS; ;) {
     try { return ownerAdministers(await requestPersistenceCapabilities(owner.socketPath), 'writer_source_sync'); } catch (error) {
       if (!(error instanceof PersistenceIpcTransportError) || Date.now() > deadline || !(await owner.inspect()).held) return false;
