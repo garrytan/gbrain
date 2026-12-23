@@ -10,6 +10,7 @@ import * as db from '../../src/core/db.ts';
 import { loadGbrainEnvFile } from '../../src/core/gbrain-env-file.ts';
 import { probeTarget, resolveTargetRoutes } from '../../src/core/persistence/graduation-target.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { withRetry } from '../../src/core/retry.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
@@ -397,16 +398,16 @@ describeDb('the first connection to an address decides where it leads', () => {
   }, 60_000);
 
   test('an engine whose first connect failed never uses the main connection instead', async () => {
-    const [main, engine] = [new PostgresEngine(), new PostgresEngine()];
+    const main = new PostgresEngine();
     const here = named(a);
     await main.connect({ database_url: here });
     await main.executeRaw('CREATE TABLE IF NOT EXISTS strays (slug text)');
     for (const poolSize of [1, undefined]) {
+      const engine = new PostgresEngine();
       await expect(engine.connect({ database_url: named(`${b}_gone`), poolSize })).rejects.toThrow();
       await expect(engine.executeRaw("INSERT INTO strays VALUES ('stray')")).rejects.toThrow('No database connection');
     }
-    await engine.connect({ database_url: here });
-    expect(await engine.executeRaw('SELECT slug FROM strays')).toEqual([]);
+    expect(await main.executeRaw('SELECT slug FROM strays')).toEqual([]);
     await main.disconnect();
   }, 60_000);
 
@@ -444,16 +445,23 @@ describeDb('the first connection to an address decides where it leads', () => {
     await main.disconnect();
   }, 60_000);
 
-  test('a worker does nothing before it has proved that it reached the database of its brain', async () => {
-    const main = new PostgresEngine();
+  for (const again of [false, true]) test(`a worker does nothing before it has proved that it reached the database of its brain: ${again ? 'used again for another brain' : 'new'}`, async () => {
+    const [main, other] = [new PostgresEngine(), new PostgresEngine()];
     await main.connect({ database_url: named(a), poolSize: 1 });
+    await other.connect({ database_url: named(b), poolSize: 1 });
     const holder = postgres(named(b), { max: 1, onnotice: () => {} });
     const url = address();
     const worker = new PostgresEngine();
+    const connect = (workerOf: PostgresEngine) => inDatabase(b, () => worker.connect({ database_url: url, poolSize: 3, workerOf }));
     try {
+      if (again) {
+        await connect(other);
+        expect(await databaseOf(worker)).toBe(b);
+        await worker.disconnect();
+      }
       await holder.unsafe('CREATE TABLE IF NOT EXISTS config (key text PRIMARY KEY, value text)');
       await holder.unsafe('BEGIN; LOCK TABLE config IN ACCESS EXCLUSIVE MODE');
-      const connecting = inDatabase(b, () => worker.connect({ database_url: url, poolSize: 3, workerOf: main })).then(() => null, (error: unknown) => error);
+      const connecting = connect(main).then(() => null, (error: unknown) => error);
       for (let i = 0; i < 20; i++) {
         await expect(worker.executeRaw('SELECT 1')).rejects.toThrow('No database connection');
         await Bun.sleep(10);
@@ -461,9 +469,12 @@ describeDb('the first connection to an address decides where it leads', () => {
       await holder.unsafe('COMMIT');
       expect(await connecting).toMatchObject(refused);
       await expect(worker.executeRaw('SELECT 1')).rejects.toThrow('No database connection');
+      await connect(other);
+      expect(await databaseOf(worker)).toBe(b);
+      await worker.disconnect();
     } finally {
       await holder.end({ timeout: 1 });
-      await main.disconnect();
+      for (const engine of [main, other]) await engine.disconnect();
     }
   }, 60_000);
 
@@ -477,17 +488,27 @@ describeDb('the first connection to an address decides where it leads', () => {
     await next.disconnect();
   }, 60_000);
 
-  for (const poolSize of [1, undefined]) {
-    test(`an engine closed while it connects takes no other database, because its work can still run: ${poolSize ? 'a named brain' : 'the main connection'}`, async () => {
+  for (const poolSize of [1, undefined]) for (const how of ['fails', 'is closed'] as const) {
+    test(`a save that waits for a connect that ${how} never lands in the next database: ${poolSize ? 'a named brain' : 'the main connection'}`, async () => {
+      const other = new PostgresEngine();
+      const there = named(b);
+      await other.connect({ database_url: there, poolSize: 1 });
+      await other.executeRaw('CREATE TABLE IF NOT EXISTS strays (slug text)');
       const engine = new PostgresEngine();
-      const connecting = engine.connect({ database_url: named(a), poolSize }).then(() => null, (error: unknown) => error as { code?: string });
-      await engine.disconnect();
-      expect((await connecting)?.code).toBe('CONNECTION_ENDED');
-      await expect(engine.connect({ database_url: named(b), poolSize })).rejects.toMatchObject(refused);
-      await expect(engine.executeRaw('SELECT 1')).rejects.toThrow('No database connection');
-      await engine.connect({ database_url: named(a), poolSize });
-      expect(await databaseOf(engine)).toBe(a);
-      await engine.disconnect();
+      const first = named(how === 'fails' ? `${b}_gone` : a);
+      const connecting = engine.connect({ database_url: first, poolSize }).then(() => null, (error: unknown) => error);
+      const saving = withRetry(() => engine.executeRaw("INSERT INTO strays VALUES ('stray')"), { delayMs: 100, maxRetries: 3 }).then(() => null, (error: unknown) => error);
+      if (how === 'is closed') await engine.disconnect();
+      expect(await connecting).toBeInstanceOf(Error);
+      await expect(engine.connect({ database_url: there, poolSize })).rejects.toMatchObject(refused);
+      expect(await saving).toBeInstanceOf(Error);
+      expect(await other.executeRaw('SELECT slug FROM strays')).toEqual([]);
+      const free = new PostgresEngine();
+      await expect(free.connect({ database_url: named(`${b}_gone`), poolSize })).rejects.toThrow();
+      await free.connect({ database_url: there, poolSize });
+      expect(await databaseOf(free)).toBe(b);
+      await free.disconnect();
+      await other.disconnect();
     }, 60_000);
   }
 
