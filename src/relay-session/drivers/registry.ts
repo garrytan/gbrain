@@ -8,10 +8,9 @@
  *
  * Strictly engine-free; zero imports from src/relay/** or external npm deps.
  */
-import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { buildEnvSecretNeedles, type RelayV2SanitizeOpts } from '../sanitize.ts';
+import type { RelayV2SanitizeOpts } from '../sanitize.ts';
 import {
   ACP_HARNESS_SPECS,
   isRelayV2AcpHarnessId,
@@ -368,13 +367,16 @@ export class RelayV2DriverRegistry {
     return { ok: false, error_code: 'unsupported_harness' };
   }
 
-  /** Logins GBrain itself uses on this machine: the worker's gateway passwords and tokens, and the keys and logins in GBrain's own files. Every session on the worker blocks them. */
-  private hostSecrets(): string[] {
-    const out: string[] = [];
+  /**
+   * What every session on this worker blocks besides the relay's own rules: the worker's gateway passwords and tokens,
+   * which may come from options or from a file anywhere, and the logins in GBrain's files under this worker's home.
+   */
+  hostSanitizeOpts(): Pick<RelayV2SanitizeOpts, 'gbrainHome' | 'extraNeedles'> {
+    const extraNeedles: string[] = [];
     const collect = (read: () => readonly (string | null)[]): void => {
       try {
-        for (const value of read()) if (value) out.push(value);
-      } catch { // silent-read-ok: a gateway's own start reports its unreadable secret file; a missing GBrain file holds no logins
+        for (const value of read()) if (value) extraNeedles.push(value);
+      } catch { // silent-read-ok: a gateway's own start reports its unreadable secret file
       }
     };
     const openCode = this.getOpenCodeV2Options();
@@ -384,32 +386,21 @@ export class RelayV2DriverRegistry {
     if (hermes) collect(() => [resolveHermesGatewayToken(hermes)]);
     if (openClaw) collect(() => [resolveOpenClawToken(openClaw)]);
     const env = this.opts.env ?? process.env;
-    const gbrainFile = (name: string): string => readFileSync(join(env.GBRAIN_HOME?.trim() || env.HOME || homedir(), '.gbrain', name), 'utf8');
-    for (const name of ['config.json', 'credentials.json', 'mounts.json']) {
-      collect(() => {
-        const fields: Record<string, string> = {};
-        let n = 0;
-        JSON.parse(gbrainFile(name), (key, value) => {
-          if (typeof value === 'string') fields[value.includes('://') ? `${n++}_URL` : `${n++}_${key}`] = value;
-          return value;
-        });
-        return buildEnvSecretNeedles(fields);
-      });
-    }
-    collect(() => buildEnvSecretNeedles(Object.fromEntries([...gbrainFile('env').matchAll(/^\s*(?:export\s+)?(\w+)=(["']?)(.*?)\2\s*$/gm)].map(m => [m[1]!, m[3]!]))));
-    return out;
+    return { gbrainHome: env.GBRAIN_HOME || join(env.HOME || homedir(), '.gbrain'), extraNeedles };
   }
 
   async startManagedSession(
     request: StartManagedSessionRequest,
     probed: readonly RelayV2DriverDescriptor[] = [],
   ): Promise<RelayV2ManagedSession> {
+    const host = this.hostSanitizeOpts();
     const req: StartManagedSessionRequest = {
       ...request,
       sanitizeOpts: {
+        gbrainHome: host.gbrainHome,
         ...request.sanitizeOpts,
         allowedWorkspaceRoots: request.sanitizeOpts?.allowedWorkspaceRoots ?? [request.cwd],
-        extraNeedles: [...(request.sanitizeOpts?.extraNeedles ?? []), ...this.hostSecrets()],
+        extraNeedles: [...(request.sanitizeOpts?.extraNeedles ?? []), ...(host.extraNeedles ?? [])],
       },
     };
     const resolved = this.resolveDriverId(req.harnessId, req.driverId, probed);

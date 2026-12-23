@@ -3,16 +3,17 @@
  * hold-back buffer for GBrain Agent Relay v2.
  *
  * It blocks what belongs to the relay's host: GBrain's own tokens and webhook
- * secrets, the values of its secret environment variables, and its credential
- * paths. Text that only looks like somebody's key passes, unless the caller
+ * secrets, the keys and logins in GBrain's own files, the values of its secret
+ * environment variables, and its credential paths. Text that only looks like somebody's key passes, unless the caller
  * sets `blockLikelyKeys` (the text goes to another agent or a git remote).
  *
  * Uses ONLY allowlisted engine-free helpers (src/core/secret-scan.ts and
  * src/core/url-redact.ts). Zero imports from src/relay/.
  */
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { normalize, posix, resolve, sep } from 'node:path';
-import { scanText } from '../core/secret-scan.ts';
+import { join, normalize, posix, resolve, sep } from 'node:path';
+import { scanText, scanTextSpans } from '../core/secret-scan.ts';
 import { stripUrlSecrets } from '../core/url-redact.ts';
 import { resolveGbrainHomeForRelayV2 } from './paths.ts';
 
@@ -63,7 +64,7 @@ const WEBHOOK_SECRET_RE = /whsec_[A-Za-z0-9+/=_-]{20,}/;
  */
 export function computeRelayV2ScanOverlapBytes(opts: RelayV2SanitizeOpts = {}): number {
   const env = opts.env ?? process.env;
-  const needles = buildEnvSecretNeedles(env, opts.extraNeedles ?? []);
+  const needles = [...buildEnvSecretNeedles(env, opts.extraNeedles ?? []), ...hostFileNeedles(env, opts.gbrainHome)];
   const forbiddenDirs = buildForbiddenDirNeedles(env, opts.gbrainHome, opts.homeDir);
   let maxNeedleBytes = 0;
   for (const n of needles) {
@@ -140,7 +141,7 @@ function extractUrlSecretComponents(rawUrl: string): string[] {
       extracted.push(parsed.username);
     }
     for (const [k, v] of parsed.searchParams.entries()) {
-      if (v.length >= NEEDLE_MIN_CHARS && (SENSITIVE_QUERY_KEY_RE.test(k) || v.length >= 16)) {
+      if (v.length >= NEEDLE_MIN_CHARS && (SENSITIVE_QUERY_KEY_RE.test(k) || (v.length >= 16 && /\d/.test(v) && !v.includes('/')))) {
         extracted.push(v);
       }
     }
@@ -200,6 +201,88 @@ export function buildEnvSecretNeedles(
   for (const value of extra) {
     addNeedleValue(needles, value);
   }
+  return [...needles];
+}
+
+/** Where GBrain keeps its own settings, logins and keys, under its home directory. */
+const HOST_FILE_DIRS = ['', 'connectors', 'persistence', 'relay', 'remote-tokens', 'run', 'secret-store/keys', 'serve'] as const;
+const HOST_SETTINGS_FILE_RE = /(?:^\.?env|\.json)$/;
+const HOST_KEY_FILE_RE = /(?:^|[._-])(?:key|pem|secret|token)$/;
+const HOST_FILE_MAX_BYTES = 1024 * 1024;
+const HOST_VALUE_MAX_CHARS = 4096;
+const HOST_FILE_RECHECK_MS = 2_000;
+const hostFileCache = new Map<string, { checkedAt: number; stamp: string; needles: string[] }>();
+
+/** The keys and logins in one of GBrain's own files: a value counts when its name says so, or when it is shaped like a key. */
+function hostFileSecrets(name: string, text: string): string[] {
+  if (HOST_KEY_FILE_RE.test(name)) return [text.trim()];
+  const out: string[] = [];
+  const add = (key: string, value: string): void => {
+    const envName = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+    const named = SECRET_ENV_NAME_RE.test(envName) && !FILE_POINTER_ENV_RE.test(envName);
+    if (named || looksLikeKey(value) || looksLikeKey(`${JSON.stringify(key)}: ${JSON.stringify(value)}`)) out.push(value);
+    if (value.includes('://')) out.push(...extractUrlSecretComponents(value));
+    for (const span of scanTextSpans(value, { labeledCredentials: true, transcriptRules: true })) out.push(value.slice(span.start, span.end));
+  };
+  if (name.endsWith('.json')) {
+    JSON.parse(text, (key, value) => {
+      if (typeof value === 'string') add(key, value);
+      return value;
+    });
+  } else {
+    for (const line of text.split(/\r\n?|\n/)) {
+      const m = /^\s*(?:export\s+)?(\w+)\s*=\s*(.*)$/.exec(line);
+      if (!m) continue;
+      const raw = m[2]!.trim();
+      add(m[1]!, /^(["'])(.*?)\1(?:\s|$)/.exec(raw)?.[2]?.replaceAll(`'\\''`, "'") ?? raw.replace(/\s+#.*$/, ''));
+    }
+  }
+  // A short plain word ("postgres" as a local password) would block ordinary text.
+  return out.filter((value) => !/^[a-z]{1,15}$/i.test(value));
+}
+
+/** The keys and logins in GBrain's own files on this machine, as needles; a changed file is read again within two seconds. */
+function hostFileNeedles(env: Record<string, string | undefined>, gbrainHome?: string): readonly string[] {
+  const base = gbrainHome ?? env.GBRAIN_HOME;
+  const homes = base ? [base, join(base, '.gbrain')] : [join(env.HOME || homedir(), '.gbrain')];
+  const cacheKey = JSON.stringify([homes, env.GBRAIN_MOUNTS_PATH]);
+  const cached = hostFileCache.get(cacheKey);
+  const now = Date.now();
+  if (cached && now >= cached.checkedAt && now - cached.checkedAt < HOST_FILE_RECHECK_MS) return cached.needles;
+  const files: string[] = env.GBRAIN_MOUNTS_PATH ? [env.GBRAIN_MOUNTS_PATH] : [];
+  for (const dir of homes.flatMap((home) => HOST_FILE_DIRS.map((sub) => join(home, sub)))) {
+    try {
+      for (const name of readdirSync(dir)) {
+        if (HOST_SETTINGS_FILE_RE.test(name) || HOST_KEY_FILE_RE.test(name)) files.push(join(dir, name));
+      }
+    } catch { // silent-read-ok: this installation has no such folder
+    }
+  }
+  const readable: string[] = [];
+  let stamp = '';
+  for (const file of files) {
+    try {
+      const st = statSync(file);
+      if (!st.isFile() || st.size > HOST_FILE_MAX_BYTES) continue;
+      readable.push(file);
+      stamp += `${file}:${st.mtimeMs}:${st.size}:${st.ino}\n`;
+    } catch { // silent-read-ok: the file went away between the listing and this look
+    }
+  }
+  if (cached?.stamp === stamp) {
+    cached.checkedAt = now;
+    return cached.needles;
+  }
+  const needles = new Set<string>();
+  for (const file of readable) {
+    try {
+      for (const value of hostFileSecrets(posix.basename(file.replace(/\\/g, '/')), readFileSync(file, 'utf8'))) {
+        addNeedleValue(needles, value.slice(0, HOST_VALUE_MAX_CHARS));
+      }
+    } catch { // silent-read-ok: an unreadable or broken settings file holds no login GBrain can use
+    }
+  }
+  hostFileCache.set(cacheKey, { checkedAt: now, stamp, needles: [...needles] });
   return [...needles];
 }
 
@@ -415,7 +498,7 @@ function sanitizeLeafString(
 export function relayV2Sanitize<T>(value: T, opts: RelayV2SanitizeOpts = {}): RelayV2SanitizeResult<T> {
   try {
     const env = opts.env ?? process.env;
-    const needles = buildEnvSecretNeedles(env, opts.extraNeedles ?? []);
+    const needles = [...buildEnvSecretNeedles(env, opts.extraNeedles ?? []), ...hostFileNeedles(env, opts.gbrainHome)];
     const forbiddenDirs = buildForbiddenDirNeedles(env, opts.gbrainHome, opts.homeDir);
     const workspaceRoots = normalizeWorkspaceRoots(opts.allowedWorkspaceRoots);
     let rawHome = opts.homeDir;
@@ -608,7 +691,8 @@ export class RelayV2StreamSanitizer {
   private readonly holdBackBytes: number;
   private readonly idleStallMs: number;
   private readonly maxPendingBytes: number;
-  private readonly needles: readonly string[];
+  private readonly fixedNeedles: readonly string[];
+  private readonly hostNeedles: () => readonly string[];
   private readonly forbiddenDirs: readonly string[];
   private readonly workspaceRoots: readonly string[];
   private readonly normHome: string | undefined;
@@ -621,7 +705,8 @@ export class RelayV2StreamSanitizer {
 
   constructor(opts: RelayV2StreamSanitizerOpts = {}) {
     const env = opts.env ?? process.env;
-    this.needles = buildEnvSecretNeedles(env, opts.extraNeedles ?? []);
+    this.fixedNeedles = buildEnvSecretNeedles(env, opts.extraNeedles ?? []);
+    this.hostNeedles = () => hostFileNeedles(env, opts.gbrainHome);
     this.forbiddenDirs = buildForbiddenDirNeedles(env, opts.gbrainHome, opts.homeDir);
     let maxNeedleBytes = 0;
     for (const n of this.needles) {
@@ -652,6 +737,10 @@ export class RelayV2StreamSanitizer {
     this.normHome = rawHome && rawHome.length >= 2
       ? normalize(rawHome).replace(/\\/g, '/').replace(/\/+$/, '')
       : undefined;
+  }
+
+  private get needles(): readonly string[] {
+    return [...this.fixedNeedles, ...this.hostNeedles()];
   }
 
   get isRedacted(): boolean {
