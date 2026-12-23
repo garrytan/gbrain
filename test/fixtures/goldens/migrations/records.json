@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 354,
+    "count": 356,
     "gaps": [
       17,
       18,
@@ -129,7 +129,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 359,
+    "latest": 361,
     "records": [
       {
         "handler": {
@@ -4646,8 +4646,8 @@
         "idempotent": true,
         "name": "folder_access_rules",
         "sql": {
-          "length": 10034,
-          "sha256": "8994df295d61b39e1de8954100e42b85347c25abf9ed1152b6ad005e0596718c"
+          "length": 11321,
+          "sha256": "d821f2c6831341281ef8233818c594e6752d2e4f0fc8168f7528464ef759c236"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -5971,6 +5971,32 @@
         "transaction": false,
         "verify": "absent",
         "version": 359
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "libraries",
+        "sql": {
+          "length": 2259,
+          "sha256": "8f62f6f463ea43c421d680e80a74c4a0a961f2cde346cbe0a32005f56741df1b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 360
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "keep_closing_marks",
+        "sql": {
+          "length": 2182,
+          "sha256": "d836695f03cee96e1eaa6e8585695d82c0f95a78913f07ab8051933cbc1a9ed4"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 361
       }
     ],
     "versions": [
@@ -6327,7 +6353,9 @@
       356,
       357,
       358,
-      359
+      359,
+      360,
+      361
     ]
   },
   "normalizer": "migrations-record-v1"

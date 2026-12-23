@@ -251,6 +251,7 @@ test/jobs-thin-client-date-rehydration.test.ts	thin-client unpack sites route th
 test/jobs-worker-startup-recovery.test.ts	work-handler recovery placement (structural)	1	source-surface-helper
 test/large-pages-skill-guidance.test.ts	large-page guidance in shipped skills	3	readFileSync
 test/large-pages/segmented-writer-floor.test.ts	(file-level)	1	readFileSync
+test/libraries/pass4-review-regressions.test.ts	Pass 4 review regressions (B1-B8 + zero-library safeguard + companions)	5	readFileSync
 test/link-source-check-repair.test.ts	regex literal drift guard (#4613)	1	readFileSync
 test/lint-data-loss-13005.test.ts	#13005 classic-brain and managed-brain sync scope parity	4	readFileSync
 test/locked-skills-astra-audit-6161.test.ts	Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation (preserving <4 KB lock)	2	readFileSync
@@ -345,6 +346,7 @@ test/release-workflow.test.ts	release.yml publish-template skip is visible (D-10
 test/release-workflow.test.ts	release.yml ↔ ML-DSA-65 offline release signing (GST-5003)	4	readFileSync
 test/release-workflow.test.ts	release.yml ↔ binary-self-update asset contract	14	readFileSync
 test/release-workflow.test.ts	release.yml ↔ gbrain engine install rust	3	readFileSync
+test/release-workflow.test.ts	what a release runs never comes from the shared Actions cache	0	readFileSync
 test/release-workflow.test.ts	which release GitHub calls Latest	3	readFileSync
 test/remediation-command-resolution.test.ts	#3697 — remediation text resolves against the live CLI surface	5	readFileSync
 test/reranker-default-seam.test.ts	DEFAULT_RERANKER_MODEL seam (#3657, flipped v0.48.2)	3	readFileSync
@@ -387,7 +389,7 @@ test/scripts/ci-manifest-diff.test.ts	test.yml dependency-audit scope	2	readFile
 test/scripts/ci-pr-scope.test.ts	pull-request CI scope	15	readFileSync
 test/scripts/ci-readme-quickstart.test.ts	.github/workflows/readme-quickstart.yml contract	1	readFileSync
 test/scripts/ci-readme-quickstart.test.ts	extractReadmeQuickstart	5	readFileSync
-test/scripts/ci-runner-routing.test.ts	CI runner routing	8	readFileSync
+test/scripts/ci-runner-routing.test.ts	CI runner routing	9	readFileSync
 test/scripts/ci-shard-weights.test.ts	workflow shard-weight caching and required check preservation	4	readFileSync
 test/scripts/ci-ubicloud-list.test.ts	ci-ubicloud.ts --list	5	readFileSync
 test/scripts/classify-tests.test.ts	classify-tests detectors	23	bun-file,doctor-source-helper,exec-scan,readFileSync,source-surface-helper
@@ -449,7 +451,7 @@ test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml narrowed Cargo tri
 test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml/addon run_profile and rust-engine-tree artifact	3	readFileSync
 test/scripts/rust-next-workflow.test.ts	rust-next.yml path scoping and durability jobs	3	readFileSync
 test/scripts/scale-trend.test.ts	(file-level)	6	readFileSync
-test/scripts/semgrep-workflow.test.ts	.github/workflows/semgrep.yml contract	3	readFileSync
+test/scripts/semgrep-workflow.test.ts	.github/workflows/semgrep.yml contract	4	readFileSync
 test/scripts/serial-files.test.ts	scripts/serial-files.tsv (serial lane manifest)	5	readFileSync
 test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
 test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3	readFileSync

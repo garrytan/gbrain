@@ -20,6 +20,9 @@ import { join } from 'node:path';
 import { configPath, isEnvDisabled, type GBrainConfig } from '../config.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../gbrain-home.ts';
 import { estimateMessageTokens } from './openclaw-core.ts';
+import { mentionsLibrary } from '../libraries/envelope-markers.ts';
+import { LIBRARY_TEXT_REMOVED } from '../libraries/prompt-scrub.ts';
+import { LibraryMarkTracker, partId } from '../libraries/session-mark.ts';
 import {
   canonicalSessionDirKey,
   clampInt,
@@ -91,6 +94,7 @@ const MAX_FOLD_ID = 99_999_999;
 const SESSION_MARKER_FILE = '.gbrain-fold-session';
 const PENDING_FOLD_FILE = 'pending-fold.json';
 const FELL_SHORT_FILE = 'fell-short.json';
+const LIBRARY_USED_FILE = 'library-used.json';
 const SESSION_LOCK_DIR = '.lock';
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_TOTAL_MS = 200;
@@ -102,8 +106,10 @@ interface SessionFoldState {
   dirKey: string; next: number; entries: FoldedEntryMeta[];
   byId: Map<string, FoldedEntryMeta>; byContentKey: Map<string, FoldedEntryMeta>; evictedDigests: Map<string, EvictedDigestRecord>;
   totalBytes: number; fellShort: boolean; fellShortPersisted: boolean; loadedFromDisk: boolean; indexStatSig: string | null;
-  lastTouchedAt: number; lastDiskTouchAt: number; lastObserved: ObservedFoldables | null;
+  lastTouchedAt: number; lastDiskTouchAt: number; lastObserved: ObservedFoldables | null; libraryUsed: boolean;
 }
+/** From the first library excerpt on, any tool result can repeat it, so none goes into a fold file. */
+interface LibraryFoldLimit { from: number; filteredResults: ReadonlySet<string>; }
 interface KeyAliasEntry { dirKey: string; generation: number; }
 interface FrozenToolBinding { kind: 'fixed' | 'key'; dirKey: string | null; sessionKeyDir: string | null; lockedDirKey: string | null; generation: number; }
 
@@ -337,6 +343,10 @@ export interface ContextFoldStoreOptions {
   sessionTtlMs?: number;
 }
 
+const holdsRemovalNote = (content: unknown): boolean => typeof content === 'string'
+  ? content.includes(LIBRARY_TEXT_REMOVED)
+  : Array.isArray(content) && content.some((part) => [part?.text, part?.content].some((t) => typeof t === 'string' && t.includes(LIBRARY_TEXT_REMOVED)));
+
 export class ContextFoldStore {
   readonly storeDir: string;
   private readonly maxEntriesPerSession: number;
@@ -529,6 +539,7 @@ export class ContextFoldStore {
       lastTouchedAt: Date.now(),
       lastDiskTouchAt: 0,
       lastObserved: null,
+      libraryUsed: false,
     };
     this.reloadIndexFromDisk(state);
     this.sessions.set(dirKey, state);
@@ -907,6 +918,25 @@ export class ContextFoldStore {
     };
   }
 
+  /** The mark stays on disk, because compaction can drop the excerpt and keep what repeats it. */
+  private libraryFoldLimit(state: SessionFoldState, messages: ReadonlyArray<FoldableMessage>): LibraryFoldLimit {
+    const tracker = new LibraryMarkTracker();
+    // An excerpt the reader lost access to was already replaced by the note.
+    const first = messages.findIndex((m) => (tracker.observe(m), tracker.marked || holdsRemovalNote(m.content) || holdsRemovalNote(m.summary)));
+    const sessionDir = this.sessionPath(state.dirKey);
+    const onDisk = isOwnedSessionDir(sessionDir) && isRegularFileSafe(join(sessionDir, LIBRARY_USED_FILE));
+    if (first >= 0 && !onDisk) {
+      try {
+        this.ensureStoreRootAndPrune(state.dirKey);
+        claimOwnedSessionDir(sessionDir);
+        atomicWriteOwnerFile(join(sessionDir, LIBRARY_USED_FILE), JSON.stringify({ version: INDEX_VERSION, createdAt: Date.now() }));
+      } catch { /* the mark in memory still holds; nothing is folded without a writable folder */ }
+    }
+    if (first >= 0 || onDisk) state.libraryUsed = true;
+    if (state.libraryUsed) this.touchSessionOnDisk(state);
+    return { from: first >= 0 ? first : state.libraryUsed ? 0 : Number.POSITIVE_INFINITY, filteredResults: tracker.filteredResults };
+  }
+
   private eligibleCandidate(
     m: FoldableMessage,
     index: number,
@@ -914,10 +944,13 @@ export class ContextFoldStore {
     config: ResolvedContextFoldingConfig,
     keepIds: Set<string>,
     protectedFromIndex: number,
+    library: LibraryFoldLimit,
   ): { body: string; callKey: string; bodyHash: string; cKey: string; bytes: number } | null {
-    if (!isToolResultMessage(m)) return null;
+    if (index >= library.from || !isToolResultMessage(m)) return null;
     const body = extractTextOnlyBody(m);
     if (body === null || body.length < config.minChars) return null;
+    // Library excerpts, notices and citations stay out of the fold files, so losing access never leaves a copy to unfold.
+    if (mentionsLibrary(body) || library.filteredResults.has(partId(m as unknown as Record<string, unknown>) ?? '')) return null;
     const callKey = toolResultCallKey(m, body);
     const bodyHash = shortHash(body, 24);
     const cKey = contentKey(callKey, bodyHash);
@@ -939,11 +972,12 @@ export class ContextFoldStore {
     if (!dirKey) return;
     const state = this.getOrLoadSession(dirKey);
     const { keepIds, protectedFromIndex } = extractRecentToolCallIds(appliedMessages, config.keepRecentSteps);
+    const library = this.libraryFoldLimit(state, appliedMessages);
     let foldableCount = 0;
     let foldableSavingsTokens = 0;
     for (let i = 0; i < appliedMessages.length; i++) {
       const m = appliedMessages[i]!;
-      const cand = this.eligibleCandidate(m, i, state, config, keepIds, protectedFromIndex);
+      const cand = this.eligibleCandidate(m, i, state, config, keepIds, protectedFromIndex, library);
       if (!cand) continue;
       const digest = formatFoldDigest(`f${Math.min(MAX_FOLD_ID, state.next + foldableCount)}`, m.toolName ?? m.name, Boolean(m.isError), cand.body);
       const delta = estimateSingleMessageTokens(m) - estimateSingleMessageTokens(replaceMessageWithDigest(m, digest));
@@ -1041,7 +1075,8 @@ export class ContextFoldStore {
 
     // Quick pre-check before touching the filesystem: skip disk work if nothing can be folded.
     const { keepIds, protectedFromIndex } = extractRecentToolCallIds(messages, config.keepRecentSteps);
-    const hasCandidate = messages.some((m, i) => this.eligibleCandidate(m, i, state, config, keepIds, protectedFromIndex) !== null);
+    const library = this.libraryFoldLimit(state, messages);
+    const hasCandidate = messages.some((m, i) => this.eligibleCandidate(m, i, state, config, keepIds, protectedFromIndex, library) !== null);
     if (!hasCandidate) {
       const r = failResult(appliedBefore, state.entries.length);
       if (opts.fromCompact) this.setFellShort(state, r.fellShort, Boolean(opts.clearPendingOnFinish));
@@ -1097,7 +1132,7 @@ export class ContextFoldStore {
       for (let i = 0; i < messages.length; i++) {
         if (savedTokens >= need || state.next > MAX_FOLD_ID) break;
         const m = messages[i]!;
-        const cand = this.eligibleCandidate(m, i, state, config, keepIds, protectedFromIndex);
+        const cand = this.eligibleCandidate(m, i, state, config, keepIds, protectedFromIndex, library);
         if (!cand) continue;
         const { body, callKey, bodyHash, cKey, bytes } = cand;
         const id = `f${state.next}`;

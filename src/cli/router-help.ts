@@ -13,6 +13,7 @@ export interface RouterModule {
 /** The router modules, one per ROUTERS entry (the help gate checks they match). */
 export const ROUTER_MODULES: Readonly<Record<string, () => Promise<RouterModule>>> = {
   episodes: () => import('../commands/episodes.ts'),
+  library: () => import('../commands/library.ts'),
   pages: () => import('../commands/pages.ts'),
   cache: () => import('../commands/cache.ts'),
   integrity: () => import('../commands/integrity.ts'),
