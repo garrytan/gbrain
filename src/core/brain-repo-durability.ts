@@ -43,7 +43,8 @@ import { redactSecretsInText } from './minions/handlers/shell-redact.ts';
 import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
 import { binaryOnPath } from './execution-env.ts';
 import { crontabLines, readUserCrontab } from './user-crontab.ts';
-import { openUserFile, type UserFile } from './user-file.ts';
+import { openUserFile } from './user-file.ts';
+import { blockPresent, spliceBlock } from './managed-block.ts';
 import { loadFilingRules, type FilingRulesDoc } from './filing-audit.ts';
 import { classifyGitCheckout } from './git-checkout.ts';
 import { OperationError, opError } from './ops/contract.ts';
@@ -107,6 +108,7 @@ const HOOK_BANNER = '# gbrain brain-durability post-commit hook (v0.42.44+)';
 const HELPER_BANNER = '# gbrain brain-commit-push helper (v0.42.44+)';
 const AGENTS_BEGIN = '<!-- BEGIN gbrain-brain-durability (managed; do not edit between markers) -->';
 const AGENTS_END = '<!-- END gbrain-brain-durability -->';
+const AGENTS_BLOCK = { begin: AGENTS_BEGIN, end: AGENTS_END, label: 'durability', rerun: 'gbrain sources harden' };
 const HELPER_REL = 'scripts/brain-commit-push.sh';
 const CRED_MANAGED_KEY = 'gbrain.durability.managedcredential';
 
@@ -510,29 +512,16 @@ function patchResolverFile(repoPath: string, dryRun: boolean, managed?: { source
   const block = renderManagedBlock(repoPath, managed);
   const name = relative(repoPath, target) || target;
 
-  let file: UserFile;
-  try { file = openUserFile(target); } catch (e) { return { status: 'needs_attention', detail: (e as Error).message }; }
-  const current = file.text;
-
-  let next: string;
-  const b = current.indexOf(AGENTS_BEGIN);
-  const e = current.indexOf(AGENTS_END);
-  if ((b !== -1 || e !== -1) && (e < b || b === -1 || b !== current.lastIndexOf(AGENTS_BEGIN) || e !== current.lastIndexOf(AGENTS_END))) {
-    return { status: 'needs_attention', detail: `${name}: the gbrain durability markers are damaged (one is missing, repeated or out of order), so the file was left unchanged. Restore one "${AGENTS_BEGIN}" and one "${AGENTS_END}" around gbrain's rules, or delete the whole block, then run this again.` };
-  }
-  if (b !== -1) {
-    const before = current.slice(0, b);
-    const after = current.slice(e + AGENTS_END.length);
-    next = before + block + after;
+  try {
+    const file = openUserFile(target), current = file.text;
+    let next: string;
+    if (current.trim().length === 0) next = block + '\n';
+    else if (!blockPresent(AGENTS_BLOCK, current)) next = current.replace(/\s*$/, '') + '\n\n' + block + '\n';
+    else next = spliceBlock(AGENTS_BLOCK, current, block.slice(AGENTS_BEGIN.length + 1, -AGENTS_END.length - 1));
     if (next === current) return { status: 'ok', detail: `${name}: durability rules already current` };
-  } else if (current.trim().length === 0) {
-    next = block + '\n';
-  } else {
-    next = current.replace(/\s*$/, '') + '\n\n' + block + '\n';
-  }
-
-  if (dryRun) return { status: 'fixed', detail: `${name}: would write durability rules (dry-run)` };
-  try { file.write(next); } catch (err) { return { status: 'needs_attention', detail: (err as Error).message }; }
+    if (dryRun) return { status: 'fixed', detail: `${name}: would write durability rules (dry-run)` };
+    file.write(next);
+  } catch (e) { return { status: 'needs_attention', detail: `${name} left unchanged: ${(e as Error).message}` }; }
   return { status: 'fixed', detail: `${name}: durability rules written` };
 }
 
@@ -1207,8 +1196,7 @@ export function removeDurabilityCron(sourceId: string, dryRun = false, expectedR
     const marker = `# ${cronLabel(sourceId)}`;
     let cur = '';
     try { cur = readUserCrontab(); } catch (err) {
-      // Without a wrapper no job was installed, so only a table that may hold gbrain's line is worth stopping for.
-      if (existsSync(wrapper) || (err as { code?: string }).code === 'crontab_not_utf8') { if (!dryRun) defangWrapper(); throw err; }
+      if (existsSync(wrapper)) { if (!dryRun) defangWrapper(); throw err; } // without a wrapper gbrain has no job here
     }
     const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(shq(wrapper).replace(/%/g, '\\%')) || l.includes(wrapper));
     const lines = crontabLines(cur);

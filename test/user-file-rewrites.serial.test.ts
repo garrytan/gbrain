@@ -17,6 +17,7 @@ import { applyScaffoldLocked, planScaffold } from '../src/core/skillify/generato
 import { runMigrateFence } from '../src/core/skillpack/migrate-fence.ts';
 import { runScrubLegacy } from '../src/core/skillpack/scrub-legacy.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { syncHermesTurnHook } from '../src/core/setup/hermes-turn-hook.ts';
 import { openUserFile } from '../src/core/user-file.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { codexToml, createSetupFixture, settings, setup } from './helpers/setup-fixture.ts';
@@ -225,7 +226,7 @@ describe('the skill resolver and AGENTS.md', () => {
       const r = patchManagedDurabilityBlock(w, 'default', false);
       same(path, text);
       expect(r.status).toBe('needs_attention');
-      expect(r.detail).toContain('markers are damaged');
+      expect(r.detail).toContain('markers in this file are damaged');
     });
   }
 
@@ -292,11 +293,13 @@ describe('harness settings in Latin-1 are left as they are', () => {
     expect(r.exitCode).not.toBe(0);
     expect(r.stderr + r.stdout).toContain('is not UTF-8 text');
   }, 120_000);
-  test('gbrain setup hermes: config.yaml', async () => {
-    const b = box(), dir = join(b.root, 'hermes'), path = join(dir, 'config.yaml'), bytes = latin1('# préférences\nmodel: example\n');
+  test('the Hermes hook: config.yaml, and the lines to add are printed instead', () => {
+    const dir = tempDir('gbrain-user-hermes-'), path = join(dir, 'config.yaml'), bytes = latin1('# préférences\nmodel: example\n');
     put(path, bytes);
-    const r = await setup(b, ['hermes'], { HERMES_HOME: dir });
+    const r = syncHermesTurnHook({ hermesHome: dir, access: { kind: 'mcp', server: 'gbrain' }, dryRun: false });
     same(path, bytes);
-    expect(r.exitCode).not.toBe(0);
-  }, 120_000);
+    expect(r.action).toBe('print');
+    expect(r.detail).toContain('is not UTF-8 text');
+    expect(readdirSync(dir)).toEqual(['config.yaml']);
+  });
 });

@@ -5,7 +5,7 @@
 import { isUtf8 } from 'node:buffer';
 import { spawnSync } from './spawn.ts';
 
-const NO_CRONTAB = /no crontab|no such file/i;
+const NO_CRONTAB = /no f?crontab|no such file/i;
 const UNCHANGED = 'so the crontab was left unchanged';
 
 /** The table a finished `crontab -l` printed, as text that writes back unchanged. */
