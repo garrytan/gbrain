@@ -1,0 +1,35 @@
+name: Windows export privacy check (throwaway)
+
+# Not for merging. Shows whether a second Windows user can read an export made by scripts/recover-rust-brain.ts, with
+# the code before the fix as the comparison. Runs only on its own branch.
+on:
+  push:
+    branches: [tmp/gbra-1976-windows-export-check]
+
+permissions:
+  contents: read
+
+jobs:
+  other-user:
+    name: Another Windows user cannot read an export
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Check out the script as it was before the fix
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 9094c80042356fbbc40250a2a5e4857f54397806
+          path: before
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Read the exports as another user
+        shell: pwsh
+        run: ./scratch/other-user.ps1
+      - name: Run the recovery tests on Windows (information only)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: bun --no-env-file test --timeout=180000 test/recover-rust-brain.test.ts
