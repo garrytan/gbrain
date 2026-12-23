@@ -118,7 +118,7 @@ describe('showing a saved key', () => {
 
   test('does not show Google or chat sign-ins, or a name that is not saved', async () => {
     await new FileVaultBackend(join(home, '.gbrain', 'credentials.json')).put({
-      id: 'google:default', provider: 'google', kind: 'oauth2', account: 'default', secret: { access_token: 'fake-google-access', refresh_token: 'fake-google-refresh' }, meta: { connected_at: '2026-01-01T00:00:00.000Z' },
+      id: 'google:default', provider: 'google', kind: 'oauth2', client_ref: 'byo', secret: { access_token: 'fake-google-access', refresh_token: 'fake-google-refresh' }, meta: { connected_at: '2026-01-01T00:00:00.000Z' },
     });
     for (const id of ['google:default', 'connector:slack', 'nothing:default']) {
       const res = await post(`${encodeURIComponent(id)}/show`);
@@ -181,6 +181,6 @@ test('which addresses count as private', () => {
   for (const host of ['', 'evil.example@localhost', '127.0.0.1\\@evil.example', '.ts.net', 'localhost, evil.example', '127.0.0.1.example.com', '1.2.3']) expect([host, may('http://127.0.0.1:3131', { host })]).toEqual([host, false]);
   for (const from of ['127.0.0.1', '::1', '192.168.1.7', '::ffff:10.0.0.3', '100.101.2.3', 'fe80::1', 'fd7a:115c:a1e0::9']) expect([from, may('http://127.0.0.1:3131', {}, from)]).toEqual([from, true]);
   for (const from of ['8.8.8.8', '::ffff:8.8.8.8', '::ffff:808:808', '2606:4700::1111', '']) expect([from, may('http://127.0.0.1:3131', {}, from)]).toEqual([from, false]);
-  for (const headers of [{ 'x-forwarded-for': '127.0.0.1, 8.8.8.8' }, { 'x-forwarded-host': 'brain.example.com' }, { 'x-real-ip': '8.8.8.8' }, { 'cf-connecting-ip': '8.8.8.8' }, { forwarded: 'for=127.0.0.1' }]) expect([headers, may('http://127.0.0.1:3131', headers)]).toEqual([headers, false]);
+  for (const headers of <Record<string, string>[]>[{ 'x-forwarded-for': '127.0.0.1, 8.8.8.8' }, { 'x-forwarded-host': 'brain.example.com' }, { 'x-real-ip': '8.8.8.8' }, { 'cf-connecting-ip': '8.8.8.8' }, { forwarded: 'for=127.0.0.1' }]) expect([headers, may('http://127.0.0.1:3131', headers)]).toEqual([headers, false]);
   expect(may('https://brain.tail1234.ts.net', { 'x-forwarded-for': '100.101.2.3', 'x-forwarded-host': 'brain.tail1234.ts.net' })).toBe(true);
 });
