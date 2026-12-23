@@ -4,11 +4,12 @@
  * its rows are still struck by a replacement or a withdrawal. A page the user wrote in the same folder keeps its table.
  * Real Google importer against made-up contacts, unmanaged and with the managed writer.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { retireAllPersonFacts } from '../src/core/apple-contacts/person-facts.ts';
 import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
@@ -30,6 +31,7 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { applyOwnerAction, previewOwnerAction } from '../src/core/trust/owner-actions.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { asUserFolder, contact, githubConfig, githubFetch, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { enableTrustProtections } from './helpers/trust-protections.ts';
@@ -43,12 +45,12 @@ interface Stored { id: number; row_num: number | null; entity_slug: string | nul
 interface Brain { engine: BrainEngine; managed: boolean; path: string; file(): string; body(slug?: string): Promise<string>; change(): void; sync(): Promise<void>;
   call(name: string, params: Record<string, unknown>, remote?: boolean): Promise<any>; stored(fact: string): Promise<Stored[]>; tableRow(): Promise<number>; unguarded(write: () => Promise<unknown>): Promise<void>; ownPage(): Promise<string> }
 
-async function withBrain(databaseUrl: string | undefined, managed: boolean, run: (b: Brain) => Promise<void>): Promise<void> {
+async function withBrain(open: () => Promise<{ engine: BrainEngine; close(): Promise<void> }>, managed: boolean, run: (b: Brain) => Promise<void>): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-connector-facts-'));
   try {
     await withEnv({ GBRAIN_HOME: root, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, CONNECTOR_TEST_TOKEN: 'synthetic-local-fixture' }, async () => {
       _resetWriteThroughCacheForTest();
-      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      const { engine, close } = await open();
       try {
         const setManaged = (on: boolean) => engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [on]);
         await setManaged(false);
@@ -108,8 +110,11 @@ async function onlyInDatabase(b: Brain, before: { file: string; body: string }, 
 const textOf = async (b: Brain) => ({ file: b.file(), body: await b.body() });
 
 for (const backend of testBackends()) for (const managed of [false, true]) describe(`[${backend}, ${managed ? 'managed writer' : 'no managed writer'}] facts about a page a connector writes`, () => {
-  const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
-  const brain = (run: (b: Brain) => Promise<void>) => () => withBrain(databaseUrl, managed, run);
+  // Each case gets a database of its own; on Postgres it is a copy of one migrated database.
+  let template: Awaited<ReturnType<typeof persistencePostgresTemplate>> | undefined;
+  beforeAll(async () => { if (backend === 'postgres') template = await persistencePostgresTemplate(requirePostgresTestDatabase()); }, 60_000);
+  afterAll(() => template?.dispose());
+  const brain = (run: (b: Brain) => Promise<void>) => () => withBrain(() => template ? template.clone() : isolatedSharedSkillsEngine(), managed, run);
 
   for (const remote of [false, true]) test(`remember (${remote ? 'remote' : 'local'}) saves it in the database only, and says so`, brain(async b => {
     const before = await textOf(b);
@@ -210,6 +215,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const { id } = await b.call('remember', { fact: CLAIM, provenance: 'apple-contacts:contacts-example', entity: SLUG });
     expect(await retireConnectorFacts(b.engine, SOURCE, SLUG, { factSource: 'apple-contacts:contacts-example', factIds: [Number(id)], note: 'removed in Apple Contacts' })).toMatchObject({ facts_retired: 1 });
     expect(await b.stored(CLAIM)).toMatchObject([{ active: false }]);
+    await b.call('remember', { fact: OLD, provenance: 'apple-contacts:contacts-example', entity: SLUG });
+    expect(await retireAllPersonFacts(b.engine, 'contacts-example')).toBe(1);
+    expect(await b.stored(OLD)).toMatchObject([{ active: false }]);
     expect(await textOf(b)).toEqual(before);
   }), 180_000);
 
