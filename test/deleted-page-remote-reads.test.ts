@@ -86,7 +86,8 @@ for (const backend of testBackends()) {
     await managedBrain(async brain => {
       const { engine } = brain, ask = await member(engine, ['read']);
       await call(brain, 'put_page', { slug: PLAN, content: note('Plan', 'The plan.') });
-      await raw(engine, `INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, detector, page_slug) VALUES ('default', 'k1', 'commitment_owed_by_me', 'canaryloop', 'manual', $1), ('default', 'k2', 'commitment_owed_by_me', 'canaryother', 'manual', 'notes/none')`, [PLAN]);
+      await call(brain, 'put_page', { slug: 'notes/other', content: note('Other', 'Another note.') });
+      await raw(engine, `INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, detector, page_slug) VALUES ('default', 'k1', 'commitment_owed_by_me', 'canaryloop', 'manual', $1), ('default', 'k2', 'commitment_owed_by_me', 'canaryother', 'manual', 'notes/other')`, [PLAN]);
       const loops = async () => { const text = await ask('open_loops', {}); return [text.includes('canaryloop'), text.includes('canaryother')]; };
       expect(await loops()).toEqual([true, true]);
       await call(brain, 'delete_page', { slug: PLAN });
