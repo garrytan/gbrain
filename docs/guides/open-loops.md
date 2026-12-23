@@ -280,8 +280,9 @@ own; the agent reaches for the command directly).
 
 **Who else sees a loop.** Other people and agents with access to a source get its
 loops with `open_loops`, except loops from a page they can't open and loops you
-hid with `gbrain loops hide <id>`. A hidden loop comes back when its thread changes
-and gbrain reads it again, because it is then written anew.
+hid with `gbrain loops hide <id>`. A hidden loop stays hidden when gbrain reads its
+thread again, as long as gbrain recognizes it as the same loop. If the quoted
+sentence changes, it can come back as a new loop.
 
 `gbrain waiting` and `gbrain loops list` read across **every source in the
 brain** by default (loops live in google sources, not `default` — a
