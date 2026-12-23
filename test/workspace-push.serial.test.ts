@@ -817,6 +817,13 @@ describe('an unfinished Git operation is left to the user (#13741)', () => {
     }, T);
   }
 
+  test('an index git cannot read is reported as a failed push', async () => {
+    writeFileSync(join(work, '.git', 'index'), 'garbage');
+    const r = await push();
+    expect(r).toMatchObject({ ok: false, status: 'error', code: 'git_unavailable' });
+    expect(readPushStatusForRoot(work)).toMatchObject({ ok: false, code: 'git_unavailable' });
+  }, T);
+
   test('the next push after the merge is finished goes through', async () => {
     diverge();
     stops('merge', 'origin/main');

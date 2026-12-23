@@ -962,13 +962,13 @@ async function unfinishedGitOperation(root: string): Promise<Required<Pick<Works
   const [{ assertNoOperationInProgress }, { unmergedPaths }] = await Promise.all([import('./git/commit-push.ts'), import('./git/skipped-paths.ts')]);
   try {
     assertNoOperationInProgress(root);
+    return unmergedPaths(root, []).length // no paths named: the whole index
+      ? { code: 'commit_paths_unmerged', reason: `commit_paths_unmerged: A git merge or stash pop has unresolved conflicts in ${root}. Nothing was committed or pushed.` }
+      : null;
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
     return { code: e.code, reason: `${e.code}: ${e.message} Nothing was committed or pushed.` };
   }
-  return unmergedPaths(root, []).length // no paths named: the whole index
-    ? { code: 'commit_paths_unmerged', reason: `commit_paths_unmerged: A git merge or stash pop has unresolved conflicts in ${root}. Nothing was committed or pushed.` }
-    : null;
 }
 
 export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspacePushResult> {
