@@ -248,6 +248,8 @@ export interface GradeTakesOpts extends BasePhaseOpts {
   minAgeMonths?: number;
   /** Clock override in epoch ms (tests). Default: Date.now(). */
   nowMs?: number;
+  /** Waits before a refused parse-backoff save is tried again (tests). */
+  saveRetryDelaysMs?: readonly number[];
   /** Limit takes processed in this cycle. Default 50. */
   takeLimit?: number;
   /** Inject the judge model call (tests). */
@@ -929,8 +931,8 @@ class GradeTakesPhase extends BaseCyclePhase {
             break;
           }
           if (isJudgeParseError(err)) {
-            backoff.recordFailure(backoffKey, err, nowMs);
-            await backoff.save(engine, nowMs);
+            const unsaved = await backoff.saveFailure(engine, backoffKey, err, nowMs, opts.saveRetryDelaysMs);
+            if (unsaved !== null) { stopLoop = true; result.warnings.push(detail, `stopped at take ${result.takes_scanned}/${takes.length}: parse backoff state (grade_takes.parse_backoff) could not be saved: ${unsaved}`); break; }
           }
           result.warnings.push(detail);
           continue;

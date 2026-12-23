@@ -239,3 +239,17 @@ describe('(b) readers confine on (slug, counterparty source)', () => {
     }
   });
 });
+
+test('a link the database refused is counted in the result; the loop stays saved and the model is not paid again', async () => {
+  for (const { engine } of engines) {
+    const original = engine.addLink;
+    engine.addLink = async () => { throw Object.assign(new Error('cannot execute INSERT in a read-only transaction'), { code: '25006' }); };
+    try {
+      await emailPage(engine, 'emails/refused-link', 'thread-refused-link', 'alice@example.invalid', 'I will send you the deck by Friday.');
+      chatReturns([{ direction: 'owed_by_me', text: 'Send the refused deck', due_iso: null, quote: 'I will send you the deck by Friday.', counterparty_name: 'Alice Example', counterparty_email: 'alice@example.invalid' }]);
+      const result = await runLoopsExtract(engine, { slug: 'emails/refused-link', sourceId: G1 });
+      expect(result).toMatchObject({ status: 'extracted', commitments: 1, links_failed: 1 });
+      expect(result.loop_ids).toHaveLength(1);
+    } finally { engine.addLink = original; }
+  }
+});

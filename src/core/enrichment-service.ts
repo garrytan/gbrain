@@ -34,6 +34,8 @@ import { isJunkEntityName } from './entity-name-quality.ts';
 import { followRetirement } from './entities/resolve.ts';
 import { confirmedCoMembers } from './entity-identity.ts';
 import type { SearchResult } from './types.ts';
+import { PageMissingError } from './engine-errors.ts';
+import { classifyItemFailure } from './item-failure.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { remoteTargetHidden } from './persistence/page-visibility.ts';
@@ -392,8 +394,8 @@ async function planEntity(
       return true;
     };
     timelineAdded = timelineRowAllowed(assessment) && await maintenanceTransaction(engine, write, derivation.trust);
-  } catch {
-    // Timeline add failed (page might not support it)
+  } catch (e) {
+    keepGoingUnlessRunFailed(e, `timeline entry of ${slug}`);
   }
 
   // 5. Add backlink from entity to source
@@ -401,8 +403,8 @@ async function planEntity(
   if (!opts?.sourceHidden) try {
     await engine.addLink(slug, request.sourceSlug, `Entity mention from ${request.sourceSlug}`, undefined, undefined, undefined, undefined, opts?.sourceId ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId } : undefined); // gbrain-allow-direct-insert: auto-link reconciliation triggered by entity reference in source markdown
     backlinkCreated = true;
-  } catch {
-    // Link might already exist
+  } catch (e) {
+    keepGoingUnlessRunFailed(e, `link from ${slug} to ${request.sourceSlug}`);
   }
 
   return {
@@ -472,6 +474,12 @@ export async function enrichEntities(
 
 /** Entities a managed batch submits at once: put_pages' page cap (page-batch.ts PAGE_BATCH_MAX_PAGES). */
 const MANAGED_ENTITY_BATCH = 50;
+
+/** The entity stands without this row, so one row's failure is reported; a failure that stops every write stops the run. */
+function keepGoingUnlessRunFailed(error: unknown, what: string): void {
+  if (classifyItemFailure(error).scope === 'run') throw error;
+  if (!(error instanceof PageMissingError)) console.warn(`[enrich] could not save the ${what}: ${error instanceof Error ? error.message : String(error)}`);
+}
 
 const timelineEntryFor = (sourceSlug: string, context: string) =>
   ({ date: new Date().toISOString().split('T')[0] ?? '', summary: `Referenced in [${sourceSlug}](${sourceSlug}) — ${context}`, source: sourceSlug });
