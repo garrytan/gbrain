@@ -1766,4 +1766,200 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       durableGitRepo(root, ['notes/reading-log.md']);
     },
   }), 180_000);
+
+  test('managed put_page with caller-supplied ingested_via preserves exact contentHash and never bypasses page purge tombstones', () => managedBrain(async ({ engine, ctx }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const slug = 'notes/purge-hash-check';
+    const baseContent = '---\ntype: note\ntitle: Purge Hash Check\n---\n\nOwner purged secret body.\n';
+    expect(await call(ctx, 'put_page', { slug, content: baseContent })).toMatchObject({ state: 'committed' });
+    const created = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+    expect(created).not.toBeNull();
+    const originalHash = created!.page.content_hash;
+
+    // Owner purges the page, recording its exact content_hash tombstone.
+    expect(await call(ctx, 'delete_page', { slug, purge: true, expected_revision: created!.revision })).toMatchObject({ state: 'committed', status: 'purged' });
+    const tombstones = await engine.executeRaw<{ content_hash: string }>('SELECT content_hash FROM page_purges WHERE source_id=$1 AND content_hash=$2', ['default', originalHash]);
+    expect(tombstones.length).toBe(1);
+
+    // Retrying put_page with identical content + caller-supplied ingested_via must compute the exact same hash and refuse as purged_content.
+    const withIngestedVia = '---\ntype: note\ntitle: Purge Hash Check\ningested_via: put_page\n---\n\nOwner purged secret body.\n';
+    const refused = await call(ctx, 'put_page', { slug, content: withIngestedVia }).catch(e => e as { code?: string; message?: string });
+    expect(refused.code).toBe('purged_content');
+    expect(await engine.getPage(slug, { sourceId: 'default' })).toBeNull();
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'notes/seed.md'), '---\ntype: note\ntitle: Seed\n---\n\nSeed.\n');
+      durableGitRepo(root, ['notes/seed.md']);
+    },
+  }), 180_000);
+
+  test('legacy pre-v155 source_scan withdrawal Git sibling upgrades cleanly to version 4 with uncommitted raw frontmatter in durable and non-durable repos', async () => {
+    const runScenario = (durable: boolean) => managedBrain(async ({ engine, ctx, root }) => {
+      expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+      expect(await call(ctx, 'remember', { entity: 'notes/legacy-w', fact: 'Legacy withdrawal claim stays removable', provenance: 'test', visibility: 'world' })).toMatchObject({ state: 'committed', status: 'inserted' });
+      await settleManagedGitEffects(engine);
+      if (durable) {
+        expect(git(root, 'status', '--porcelain')).toBe('');
+      }
+      const notePath = join(root, 'notes/legacy-w.md');
+      // Add an uncommitted YAML comment so mirrorPage marks the withdrawal mirror unverified.
+      const before = readFileSync(notePath, 'utf8');
+      writeFileSync(notePath, before.replace('title: Legacy W\n', 'title: Legacy W\n# uncommitted-legacy-comment\n'));
+
+      const [fact] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE source_id='default' AND fact='Legacy withdrawal claim stays removable' AND expired_at IS NULL ORDER BY id LIMIT 1");
+      expect(fact).toBeDefined();
+      const binding = (await getWorktreeBinding(engine, 'default'))!;
+      const reqId = randomUUID();
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests(id,request_id,operation,source_id,source_incarnation,slug,worktree_id,state,principal_kind,principal_id,digest,intent,authority,intent_bytes,terminal_reservation)
+           SELECT $1::uuid,$1::uuid,'forget',s.id,s.incarnation,'notes/legacy-w',$2::uuid,'committed','local_cli','test','legacy-w-digest','{}'::jsonb,'{"remote":false}'::jsonb,2,0
+           FROM sources s WHERE s.id='default'`,
+          [reqId, binding.worktree_id],
+        );
+        await withCoordinatedWrite(tx, ['default'], async () => {
+          await recordFactWithdrawal(tx, Number(fact!.id), 'default', false, { requestId: reqId });
+        }, { requestId: reqId, principal: { kind: 'local_cli', id: 'test' } });
+        // Rewrite both withdrawal effects to pre-v155 legacy { source_scan: true } shape.
+        await tx.executeRaw(`UPDATE persistence_effects SET data='{"source_scan":true}'::jsonb WHERE request_id=$1::uuid AND kind IN ('withdrawal-mirror','git')`, [reqId]);
+      });
+
+      await settleManagedGitEffects(engine);
+      const effects = await engine.executeRaw<{ kind: string; state: string; error_code: string | null; data: any }>(
+        `SELECT kind, state, error_code, data FROM persistence_effects WHERE request_id=$1::uuid AND kind IN ('withdrawal-mirror','git') ORDER BY kind`,
+        [reqId],
+      );
+      expect(effects.map(e => ({ kind: e.kind, state: e.state, error_code: e.error_code }))).toEqual([
+        { kind: 'git', state: 'committed', error_code: null },
+        { kind: 'withdrawal-mirror', state: 'committed', error_code: null },
+      ]);
+      const gitData = typeof effects[0]!.data === 'string' ? JSON.parse(effects[0]!.data) : effects[0]!.data;
+      expect(gitData.version).toBe(4);
+      expect(gitData.unverified_slugs).toContain('notes/legacy-w');
+
+      const afterDisk = readFileSync(notePath, 'utf8');
+      expect(afterDisk).toContain('# uncommitted-legacy-comment\n');
+      expect(afterDisk).toContain('~~Legacy withdrawal claim stays removable~~');
+      if (durable) {
+        expect(git(root, 'status', '--porcelain')).toBe('');
+        const headText = git(root, 'show', 'HEAD:notes/legacy-w.md');
+        expect(headText).toContain('~~Legacy withdrawal claim stays removable~~');
+        expect(headText).toContain('# uncommitted-legacy-comment\n');
+        resetLedgerCacheForTests();
+        const isCommit = (r: LedgerRecord): r is Extract<LedgerRecord, { e: 'commit' }> => r.e === 'commit';
+        const headSha = git(root, 'rev-parse', 'HEAD').trim();
+        const entry = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === headSha);
+        expect(entry).toBeDefined();
+        expect(entry?.verified).toBeUndefined();
+      }
+    }, {
+      ...brainOpts(),
+      setup: ({ root }) => {
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        writeFileSync(join(root, 'notes/legacy-w.md'), '---\ntype: note\ntitle: Legacy W\nzip: 02134\n---\n\n# Legacy W\n\nBody.\n');
+        if (durable) {
+          durableGitRepo(root, ['notes/legacy-w.md']);
+        } else {
+          git(root, 'init', '-b', 'main');
+          git(root, 'config', 'user.email', 'test@example.com');
+          git(root, 'config', 'user.name', 'Test');
+          git(root, 'add', 'notes/legacy-w.md');
+          git(root, 'commit', '-m', 'seed');
+        }
+      },
+    });
+    await runScenario(true);
+    await runScenario(false);
+  }, 180_000);
+
+  test('expired dead-worker Git claim does not deadlock unverified withdrawal mirror while live Git claim still refuses', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    expect(await call(ctx, 'remember', { entity: 'notes/stale-claim', fact: 'Claim deadlock test fact', provenance: 'test', visibility: 'world' })).toMatchObject({ state: 'committed', status: 'inserted' });
+    await settleManagedGitEffects(engine);
+
+    const notePath = join(root, 'notes/stale-claim.md');
+    const beforeWithComment = readFileSync(notePath, 'utf8').replace('title: Stale Claim\n', 'title: Stale Claim\n# uncommitted-stale-claim-comment\n');
+    writeFileSync(notePath, beforeWithComment);
+
+    const [fact] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE source_id='default' AND fact='Claim deadlock test fact' AND expired_at IS NULL ORDER BY id LIMIT 1");
+    expect(fact).toBeDefined();
+    const dry = await call(ctx, 'purge_fact', { id: Number(fact!.id), dry_run: true }) as { confirm_token: string; expected_revision: string };
+    const purgeReqId = randomUUID();
+    expect(await call(ctx, 'purge_fact', { id: Number(fact!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: purgeReqId })).toMatchObject({ state: 'committed' });
+    const [purgeRow] = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM persistence_requests WHERE request_id=$1', [purgeReqId]);
+    expect(purgeRow).toBeDefined();
+
+    // Part 1: LIVE sibling Git claim must still refuse with writer_not_quiesced and leave disk untouched.
+    const liveToken = randomUUID();
+    await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      await tx.executeRaw(
+        `UPDATE persistence_effects SET state='running', execution_token=$2::uuid, claim_owner='{"host_id":"other-live-worker"}'::jsonb, claim_expires_at=now() + interval '10 minutes'
+         WHERE request_id=$1::uuid AND kind='git'`,
+        [purgeRow!.id, liveToken],
+      );
+      await tx.executeRaw(
+        `UPDATE persistence_effects SET next_attempt_at=now() - interval '1 second' WHERE request_id=$1::uuid AND kind='withdrawal-mirror'`,
+        [purgeRow!.id],
+      );
+    });
+    let liveMirror: { state: string; error_code: string | null } | undefined;
+    for (let i = 0; i < 40; i++) {
+      await runPersistenceEffects(engine, ctx.config, { hostId: localHostId(), limit: 20 });
+      [liveMirror] = await engine.executeRaw<{ state: string; error_code: string | null }>(
+        `SELECT state, error_code FROM persistence_effects WHERE request_id=$1::uuid AND kind='withdrawal-mirror'`,
+        [purgeRow!.id],
+      );
+      if (liveMirror?.state === 'queued' && liveMirror.error_code === 'writer_not_quiesced') break;
+      await Bun.sleep(50);
+    }
+    expect(liveMirror).toEqual({ state: 'queued', error_code: 'writer_not_quiesced' });
+    expect(readFileSync(notePath, 'utf8')).toBe(beforeWithComment);
+
+    // Part 2: EXPIRED dead-worker Git claim must be atomically cleared, upgraded to version 4, and both effects commit cleanly.
+    await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      await tx.executeRaw(
+        `UPDATE persistence_effects SET claim_expires_at=now() - interval '10 minutes'
+         WHERE request_id=$1::uuid AND kind='git'`,
+        [purgeRow!.id],
+      );
+      await tx.executeRaw(
+        `UPDATE persistence_effects SET next_attempt_at=now() - interval '1 second' WHERE request_id=$1::uuid AND kind='withdrawal-mirror'`,
+        [purgeRow!.id],
+      );
+    });
+    await settleManagedGitEffects(engine);
+    const settled = await engine.executeRaw<{ kind: string; state: string; error_code: string | null; data: any }>(
+      `SELECT kind, state, error_code, data FROM persistence_effects
+       WHERE request_id=$1::uuid AND kind IN ('withdrawal-mirror','git') ORDER BY kind`,
+      [purgeRow!.id],
+    );
+    expect(settled.map(e => ({ kind: e.kind, state: e.state, error_code: e.error_code }))).toEqual([
+      { kind: 'git', state: 'committed', error_code: null },
+      { kind: 'withdrawal-mirror', state: 'committed', error_code: null },
+    ]);
+    const gitData = typeof settled[0]!.data === 'string' ? JSON.parse(settled[0]!.data) : settled[0]!.data;
+    expect(gitData.version).toBe(4);
+    expect(gitData.unverified_slugs).toContain('notes/stale-claim');
+    expect(readFileSync(notePath, 'utf8')).not.toContain('Claim deadlock test fact');
+    expect(readFileSync(notePath, 'utf8')).toContain('# uncommitted-stale-claim-comment\n');
+    expect(git(root, 'status', '--porcelain')).toBe('');
+    resetLedgerCacheForTests();
+    const isCommit = (r: LedgerRecord): r is Extract<LedgerRecord, { e: 'commit' }> => r.e === 'commit';
+    const headSha = git(root, 'rev-parse', 'HEAD').trim();
+    const entry = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === headSha);
+    expect(entry).toBeDefined();
+    expect(entry?.verified).toBeUndefined();
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'notes/stale-claim.md'), '---\ntype: note\ntitle: Stale Claim\nzip: 02134\n---\n\n# Stale Claim\n\nBody.\n');
+      durableGitRepo(root, ['notes/stale-claim.md']);
+    },
+  }), 180_000);
 });

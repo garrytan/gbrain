@@ -1162,11 +1162,11 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
     let effect = claimed;
     const attempt: EffectAttempt = {};
     let lock: Awaited<ReturnType<typeof acquireWorktree>> = null;
-    // A single-file git effect in a repository without the durability hook
-    // runs no git command and only records its outcome: acquiring the lock
-    // still proves the owned root, but it is not held while recording.
-    const recordOnly = effect.kind === 'git' && hardened === false && !targetedWithdrawalEffect(effect) && !effect.data.source_scan;
     try {
+      // A single-file git effect in a repository without the durability hook
+      // runs no git command and only records its outcome: acquiring the lock
+      // still proves the owned root, but it is not held while recording.
+      const recordOnly = effect.kind === 'git' && hardened === false && !targetedWithdrawalEffect(effect) && !effect.data.source_scan;
       if (effect.worktree_id && !['embedding', 'facts-backstop', 'links'].includes(effect.kind)) {
         if (!binding) throw ownerUnavailable(effect);
         lock = await takeLock(binding);

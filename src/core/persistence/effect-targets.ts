@@ -8,7 +8,11 @@ import { declarePersistenceProtocol } from './protocol.ts';
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
 
 export function targetedWithdrawalEffect(effect: PersistenceEffect): boolean {
-  if (effect.data.version === undefined || (effect.data.version === 3 && effect.kind === 'git' && typeof effect.data.relative_path === 'string' && effect.data.targets === undefined && !effect.data.source_scan)) return false;
+  if (
+    effect.data.version === undefined ||
+    (effect.data.version === 3 && effect.kind === 'git' && effect.data.targets === undefined
+      && ((typeof effect.data.relative_path === 'string' && !effect.data.source_scan) || effect.data.source_scan === true))
+  ) return false;
   const targets = effect.data.targets;
   if ((effect.data.version !== 2 && effect.data.version !== 4) || !Array.isArray(targets) || targets.length > WITHDRAWAL_LIMITS.targets || Buffer.byteLength(JSON.stringify(targets)) > WITHDRAWAL_LIMITS.targetBytes ||
     targets.some((target, index) => !target || typeof target.slug !== 'string' || !target.slug || !Number.isSafeInteger(target.page_id) || target.page_id <= 0 ||
@@ -51,7 +55,8 @@ export async function upgradeWithdrawalEffect(engine: BrainEngine, effect: Persi
     const ids = new Set(remaining.map(row => row.id));
     const targets = discovered.filter(target => ids.has(target.page_id));
     const { source_scan, after_slug, ...retained } = effect.data;
-    const data = { ...retained, version: 2 as const, targets, legacy_after_slug: after_slug ?? null };
+    const nextVersion = retained.version === 3 || retained.unverified_raw_frontmatter === true || Array.isArray(retained.unverified_slugs) ? 4 as const : 2 as const;
+    const data = { ...retained, version: nextVersion, targets, legacy_after_slug: after_slug ?? null };
     if (!persist) return { ...effect, data };
     const [current] = await tx.executeRaw<PersistenceEffect>(`UPDATE persistence_effects SET data=(data-'source_scan'-'after_slug')||$3::text::jsonb,updated_at=now()
       WHERE id=$1 AND execution_token IS NOT DISTINCT FROM $2::uuid AND recovery IS NULL RETURNING *`,

@@ -248,12 +248,17 @@ export function keepStoredProvenance(frontmatter: Record<string, unknown>, store
     if (stored?.[key] !== undefined) frontmatter[key] = stored[key];
   }
 }
+const SERVER_PROVENANCE_KEYS = new Set<string>(['ingested_at', 'source_kind', 'ingested_via']);
 const SERVER_STAMP_JSONB_ORDER = ['embed_skip', 'quarantine', 'trust_tier', 'ingested_at', 'source_kind', 'content_flag', 'ingested_via'] as const;
-function alignServerStampedKeyOrder(frontmatter: Record<string, unknown>, incoming: Record<string, unknown> | null): void {
+function alignServerStampedKeyOrder(frontmatter: Record<string, unknown>, incoming: Record<string, unknown> | null, provenanceOwned: boolean): void {
   const stamped: Array<[string, unknown]> = [];
   for (const key of SERVER_STAMP_JSONB_ORDER) {
     if (!Object.prototype.hasOwnProperty.call(frontmatter, key)) continue;
-    if (incoming && Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+    if (SERVER_PROVENANCE_KEYS.has(key)) {
+      if (!provenanceOwned) continue;
+    } else if (incoming && Object.prototype.hasOwnProperty.call(incoming, key)) {
+      continue;
+    }
     stamped.push([key, sortJsonbKeys(frontmatter[key])]);
     delete frontmatter[key];
   }
@@ -1284,7 +1289,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       suppliedTrustMarker = page.frontmatter.trust_tier;
       if (labelGuard) heldLabels = holdPrivacyLabels(page.frontmatter, snapshot?.page.frontmatter, labelGuard);
       stampPageTrustMarker(row, page.frontmatter, trust, storedTier, snapshot?.page.frontmatter);
-      alignServerStampedKeyOrder(page.frontmatter, incoming);
+      alignServerStampedKeyOrder(page.frontmatter, incoming, serverOwnsProvenance(row));
       defaultSourceWriterReaders(isTeamRuleSlug(row.slug) ? null : defaultSourceWriter, page.frontmatter, snapshot?.page, defaultSourceOwner, ownerRewrite);
       admitPolicyFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type); admitRuleFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type);
       admitActionFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type);

@@ -7,7 +7,9 @@
 import { describe, expect, test } from 'bun:test';
 import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { Page } from '../src/core/types.ts';
-import { isCanonicalJsonbFileHead, preserveMatchedFileFrontmatter, preserveMatchedFileFrontmatterResult, preserveStreamedFileFrontmatter } from '../src/core/persistence/frontmatter-splice.ts';
+import { FRONTMATTER_HEAD_MAX_BYTES } from '../src/core/page-body/limits.ts';
+import { scanMarkdownString } from '../src/core/page-body/body-scan.ts';
+import { isCanonicalJsonbFileHead, preserveMatchedFileFrontmatter, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys } from '../src/core/persistence/frontmatter-splice.ts';
 import { StreamedFileContent } from '../src/core/persistence/large-file.ts';
 
 const render = (slug: string, overrides: Partial<Page>, tags: string[] = []) =>
@@ -674,6 +676,63 @@ describe('preserveMatchedFileFrontmatter', () => {
     if (fencedRes.kind === 'preserved') {
       expect(fencedRes.preservedHead).toBe('---\n# keep reading log comment\n---\n');
     }
+
+    // Long H1 (>8192 spaces before text AND >4096-char heading text) must still splice explicit title on both stream & prefix paths.
+    const longSpacedBody = 'Initial body.\n\n#' + ' '.repeat(8200) + 'Changed\n' + 'x'.repeat(2048) + '\n';
+    const longSpacedStream = await StreamedFileContent.measure(null as never, async function* () {
+      yield canonicalHead;
+      yield Buffer.from(longSpacedBody.slice(0, 4000), 'utf8');
+      yield Buffer.from(longSpacedBody.slice(4000), 'utf8');
+    });
+    const longSpacedRes = await preserveStreamedFileFrontmatter(null as never, before, longSpacedStream, 'notes/reading-log');
+    expect(longSpacedRes.kind).toBe('preserved');
+    if (longSpacedRes.kind === 'preserved') {
+      const parts: Buffer[] = [];
+      for await (const chunk of longSpacedRes.content.pieces(null as never)) parts.push(Buffer.from(chunk));
+      const out = Buffer.concat(parts).toString('utf8');
+      expect(out).toContain('# keep reading log comment\n');
+      expect(out).toContain('title: Reading Log\n');
+      const scanned = scanMarkdownString(out, 'notes/reading-log');
+      expect(scanned.kind).toBe('ok');
+      if (scanned.kind === 'ok') expect(scanned.parsed.title).toBe('Reading Log');
+    }
+    const longSpacedPrefix = preservePrefixFileFrontmatterResult(before, canonicalHead + '\n' + longSpacedBody, 'notes/reading-log');
+    expect(longSpacedPrefix.kind).toBe('preserved');
+    if (longSpacedPrefix.kind === 'preserved') {
+      expect(longSpacedPrefix.content).toContain('title: Reading Log\n');
+      expect(parseMarkdown(longSpacedPrefix.content, 'notes/reading-log').title).toBe('Reading Log');
+    }
+    const hugeH1Body = 'Initial body.\n\n# ' + 'H'.repeat(5000) + '\n';
+    const hugeH1Stream = await StreamedFileContent.measure(null as never, async function* () {
+      yield canonicalHead;
+      yield Buffer.from(hugeH1Body, 'utf8');
+    });
+    const hugeH1Res = await preserveStreamedFileFrontmatter(null as never, before, hugeH1Stream, 'notes/reading-log');
+    expect(hugeH1Res.kind).toBe('preserved');
+    if (hugeH1Res.kind === 'preserved') {
+      expect(hugeH1Res.preservedHead).toContain('title: Reading Log\n');
+    }
+  });
+
+  test('preserveStreamedFileFrontmatter and preservePrefixFileFrontmatterResult enforce FRONTMATTER_HEAD_MAX_BYTES and detect truncated heads', async () => {
+    const fixed = '---\ntype: note\ntitle: Big Head\n# \n---\n';
+    const nearCapHead = '---\ntype: note\ntitle: Big Head\n# ' + 'a'.repeat(262_132 - Buffer.byteLength(fixed, 'utf8')) + '\n---\n';
+    expect(Buffer.byteLength(nearCapHead, 'utf8')).toBe(262_132);
+    const canonicalWithTag = render('notes/big-head', { type: 'note', title: 'Big Head', compiled_truth: '', frontmatter: {} }, ['added-tag']).slice(0, -1);
+    const streamWithTag = await StreamedFileContent.measure(null as never, async function* () {
+      yield canonicalWithTag;
+      yield Buffer.from('Body text.\n', 'utf8');
+    });
+    // Splicing tags onto a 262,132-byte head would exceed 262,144 bytes -> refuse as unspliceable instead of emitting unreadable head.
+    const growRes = await preserveStreamedFileFrontmatter(null as never, Buffer.from(nearCapHead + '\nBody text.\n', 'utf8'), streamWithTag, 'notes/big-head');
+    expect(growRes).toEqual({ kind: 'unspliceable' });
+    const growPrefix = preservePrefixFileFrontmatterResult(Buffer.from(nearCapHead + '\nBody text.\n', 'utf8'), canonicalWithTag + '\nBody text.\n', 'notes/big-head');
+    expect(growPrefix).toEqual({ kind: 'unspliceable' });
+
+    // A prior head that does not close within FRONTMATTER_HEAD_MAX_BYTES returns unspliceable (never unchanged/no_frontmatter).
+    const unboundedPrefix = Buffer.from('---\ntype: note\ntitle: Big Head\n# ' + 'b'.repeat(FRONTMATTER_HEAD_MAX_BYTES), 'utf8').subarray(0, FRONTMATTER_HEAD_MAX_BYTES);
+    expect(await preserveStreamedFileFrontmatter(null as never, unboundedPrefix, streamWithTag, 'notes/big-head')).toEqual({ kind: 'unspliceable' });
+    expect(preservePrefixFileFrontmatterResult(unboundedPrefix, canonicalWithTag + '\nBody text.\n', 'notes/big-head')).toEqual({ kind: 'unspliceable' });
   });
 
   test('isCanonicalJsonbFileHead returns true only for exact LF JSONB-ordered canonical frontmatter', () => {
@@ -695,9 +754,18 @@ describe('preserveMatchedFileFrontmatter', () => {
       '\uFEFF---\ntype: person\ntitle: Twin Example\n---\n\n# Twin Example\n',
       '---\ntype: person\ntitle: A: B\n---\n\n# Twin Example\n',
       '---\n---\n\n# Twin Example\n',
+      '---\ntype: person\ntitle: Twin Example\nratio: .nan\n---\n\n# Twin Example\n',
+      '---\ntype: person\ntitle: Twin Example\nwhen: 2026-01-01T00:00:00.000Z\n---\n\n# Twin Example\n',
+      '---\ntype: person\ntitle: Twin Example\nzero: -0\n---\n\n# Twin Example\n',
     ];
     for (const sample of nonCanonical) {
       expect(isCanonicalJsonbFileHead(Buffer.from(sample, 'utf8'), 'people/twin-example')).toBe(false);
     }
+
+    // sortJsonbKeys breaks equal-byte-length ties by UTF-8 byte order (ee808061 < f0908080), not UTF-16 order.
+    const kUcs = Buffer.from('ee808061', 'hex').toString('utf8');
+    const kSupp = Buffer.from('f0908080', 'hex').toString('utf8');
+    const ordered = Object.keys(sortJsonbKeys({ [kSupp]: 2, [kUcs]: 1 }));
+    expect(ordered).toEqual([kUcs, kSupp]);
   });
 });

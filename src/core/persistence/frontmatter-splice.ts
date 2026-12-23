@@ -632,10 +632,12 @@ export function preserveMatchedFileFrontmatterResult(
       : { kind: 'unspliceable' };
   }
 
+  const beforeHeadBytes = Buffer.byteLength(beforeEnv.head, 'utf8');
   const attempt = (keyEdit: FrontmatterKeyEdit): PreserveFrontmatterResult | null => {
     if (!strictBefore && (Object.hasOwn(keyEdit.set, 'slug') || keyEdit.remove.includes('slug'))) return null;
     const nextBlock = spliceYamlBlock(beforeEnv.block, keyEdit, beforeEnv.eol);
     if (nextBlock === null) return null;
+    if (beforeHeadBytes <= FRONTMATTER_HEAD_MAX_BYTES && Buffer.byteLength(beforeEnv.bom + beforeEnv.leading + beforeEnv.openLine + nextBlock + beforeEnv.closeLine, 'utf8') > FRONTMATTER_HEAD_MAX_BYTES) return null;
     const spliced = joinEnvelope(beforeEnv, nextBlock, contentEnv.body);
     if (Buffer.byteLength(spliced, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
     return verifyPreservedRoundTrip(spliced, strictBefore ? nextBlock : null, filePath, parseOpts, parsedTarget, keyEdit, stored, inferred, !strictBefore)
@@ -653,25 +655,33 @@ export function preserveMatchedFileFrontmatterResult(
   return { kind: 'unspliceable' };
 }
 
-/** Convenience wrapper returning the preserved string or null when not preserved. */
-/** Recursively sorts plain-object keys into PostgreSQL JSONB key order (UTF-8 byte length ascending, then code-unit/byte lex). */
+/** Recursively sorts plain-object keys into PostgreSQL JSONB key order (UTF-8 byte length ascending, then UTF-8 byte order). */
 export function sortJsonbKeys<T>(value: T): T {
   if (Array.isArray(value)) return value.map(sortJsonbKeys) as unknown as T;
   if (!value || typeof value !== 'object' || value instanceof Date || Object.getPrototypeOf(value) !== Object.prototype) return value;
   const out: Record<string, unknown> = {};
   const keys = Object.keys(value as Record<string, unknown>).sort((a, b) => {
-    const diff = Buffer.byteLength(a, 'utf8') - Buffer.byteLength(b, 'utf8');
-    return diff !== 0 ? diff : (a < b ? -1 : a > b ? 1 : 0);
+    const ba = Buffer.from(a, 'utf8');
+    const bb = Buffer.from(b, 'utf8');
+    return ba.length !== bb.length ? ba.length - bb.length : Buffer.compare(ba, bb);
   });
   for (const key of keys) out[key] = sortJsonbKeys((value as Record<string, unknown>)[key]);
   return out as T;
 }
 
+function isJsonbRoundTripSafe(value: unknown): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0);
+  if (Array.isArray(value)) return value.every(isJsonbRoundTripSafe);
+  if (typeof value !== 'object' || value instanceof Date || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  return Object.values(value as Record<string, unknown>).every(isJsonbRoundTripSafe);
+}
+
 /**
  * True iff `headPrefix` starts with a canonical LF `serializeMarkdown` frontmatter block in PostgreSQL JSONB key order
- * (no comments, no custom quoting or leading-zero formatting, no custom key order, no CRLF, no BOM/leading blanks,
- * no omitted type/title, no non-strict YAML). When true, a streamed withdrawal mirror has no raw YAML formatting to
- * preserve and can emit its canonical streamed export directly.
+ * with only JSONB-round-trip-safe values (no comments, no custom quoting or leading-zero formatting, no Date/NaN/Inf/-0,
+ * no custom key order, no CRLF, no BOM/leading blanks, no omitted type/title, no non-strict YAML). When true, a streamed
+ * withdrawal mirror has no raw YAML formatting to preserve and can emit its canonical streamed export directly.
  */
 export function isCanonicalJsonbFileHead(
   headPrefix: { length: number; subarray(start?: number, end?: number): Uint8Array },
@@ -683,6 +693,7 @@ export function isCanonicalJsonbFileHead(
   if (!env || env.bom !== '' || env.leading !== '' || env.language !== '' || env.openLine !== '---\n' || env.closeLine !== '---\n' || env.eol !== '\n' || !env.body.startsWith('\n')) return false;
   const parsed = parseMarkdown(env.head + '\n', filePath, parseOpts);
   if (parsed.errors?.length || parsed.recovery) return false;
+  if (!isJsonbRoundTripSafe(parsed.frontmatter)) return false;
   const orderedFm = sortJsonbKeys(slugStampedFrontmatter(filePath, parsed.frontmatter));
   const fullFrontmatter: Record<string, unknown> = { type: parsed.type, title: parsed.title, ...orderedFm };
   if (parsed.tags.length > 0) fullFrontmatter.tags = parsed.tags;
@@ -716,10 +727,22 @@ export async function segmentedFileFrontmatterUnverified(
 ): Promise<boolean> {
   const headBytes = readFileHeadPrefix(filePath);
   if (!headBytes) return false;
-  const env = parseFrontmatterEnvelope(headBytes.toString('utf8'));
-  if (!env) return false;
+  const headText = headBytes.toString('utf8');
+  const env = parseFrontmatterEnvelope(headText);
+  if (!env) return isTruncatedFrontmatterHead(headText, headBytes.length);
   if (env.head === canonicalHead) return false;
   return !await addsOnlyPageWrite(root, filePath, env.head, canonicalHead, signal);
+}
+
+function isTruncatedFrontmatterHead(prefix: string, totalLength: number): boolean {
+  if (totalLength < FRONTMATTER_HEAD_MAX_BYTES) return false;
+  const raw = prefix.startsWith('\uFEFF') ? prefix.slice(1) : prefix;
+  const afterLead = raw.replace(/^(?:[\t ]*\r?\n)*/, '');
+  if (!afterLead.length) return true;
+  const openMatch = /^---([^\r\n]*)(?:\r?\n|$)/.exec(afterLead);
+  if (!openMatch || openMatch[1]!.startsWith('-') || openMatch[1]!.trimEnd().endsWith('---')) return false;
+  const lang = openMatch[1]!.trim().toLowerCase();
+  return lang === '' || lang === 'yaml' || lang === 'yml' || lang === 'json';
 }
 
 export async function preserveStreamedFileFrontmatter(
@@ -737,7 +760,7 @@ export async function preserveStreamedFileFrontmatter(
 > {
   const prefix = Buffer.from(before.subarray(0, Math.min(before.length, FRONTMATTER_HEAD_MAX_BYTES))).toString('utf8');
   const beforeEnv = parseFrontmatterEnvelope(prefix);
-  if (!beforeEnv) return { kind: 'unchanged' };
+  if (!beforeEnv) return isTruncatedFrontmatterHead(prefix, before.length) ? { kind: 'unspliceable' } : { kind: 'unchanged' };
   let firstChunk: string | null = null;
   for await (const chunk of content.pieces(engine)) {
     firstChunk = Buffer.from(chunk).toString('utf8');
@@ -749,8 +772,9 @@ export async function preserveStreamedFileFrontmatter(
   if (beforeEnv.head === contentEnv.head && beforeEnv.eol === '\n') return { kind: 'unchanged' };
 
   const needsBodyTitle = !headHasExplicitTitle(beforeEnv.head, parseOpts);
-  const beforeSampleBody = needsBodyTitle ? inferBodySampleFromString(beforeEnv.body) : '\nbody\n';
-  const afterSampleBody = needsBodyTitle ? await inferBodySampleFromStream(engine, content) : '\nbody\n';
+  const targetTitle = needsBodyTitle ? headExplicitTitle(contentEnv.head, parseOpts) : '';
+  const beforeSampleBody = needsBodyTitle ? inferBodySampleFromString(beforeEnv.body, targetTitle) : '\nbody\n';
+  const afterSampleBody = needsBodyTitle ? await inferBodySampleFromStream(engine, content, targetTitle) : '\nbody\n';
   const spliced = preserveMatchedFileFrontmatterResult(
     `${beforeEnv.head}${applyEol(beforeSampleBody, beforeEnv.eol)}`,
     `${contentEnv.head}${afterSampleBody}`,
@@ -763,6 +787,7 @@ export async function preserveStreamedFileFrontmatter(
   if (spliced.kind !== 'preserved') return { kind: 'unchanged' };
   const splicedEnv = parseFrontmatterEnvelope(spliced.content);
   if (!splicedEnv) return { kind: 'unchanged' };
+  if (Buffer.byteLength(splicedEnv.head, 'utf8') > FRONTMATTER_HEAD_MAX_BYTES) return { kind: 'unspliceable' };
   const preservedHead = splicedEnv.head + applyEol(contentEnv.body, beforeEnv.eol);
   const eol = beforeEnv.eol;
   const wrapped = await StreamedFileContent.measure(engine, async function* (exec) {
@@ -813,98 +838,315 @@ export async function preserveStreamedFileFrontmatter(
 const FRONTMATTER_SPLICE_REFUSED_SUGGESTION = 'Edit the frontmatter in the canonical file directly and sync, or keep this write body-only so the raw frontmatter stays untouched.';
 const FRONTMATTER_OVER_CAP_SUGGESTION = `Trim the page or convert its line endings directly so the preserved file stays at or under ${PUSH_SCAN_MAX_FILE_BYTES} bytes, then retry.`;
 
-const BODY_TITLE_LINE_MAX_CHARS = 8192;
+const BODY_TITLE_TEXT_MAX_CHARS = 4096;
 
-function headHasExplicitTitle(head: string, parseOpts?: ParseOpts): boolean {
+function headExplicitTitle(head: string, parseOpts?: ParseOpts): string {
   try {
-    return coerceFrontmatterString(parseMarkdownHead(head, parseOpts).frontmatter.title).trim().length > 0;
+    return coerceFrontmatterString(parseMarkdownHead(head, parseOpts).frontmatter.title).trim();
   } catch { // silent-read-ok: unparseable frontmatter head has no explicit title, so scan body conservatively
-    return false;
+    return '';
   }
 }
 
-function createBodyTitleScanner() {
+function headHasExplicitTitle(head: string, parseOpts?: ParseOpts): boolean {
+  return headExplicitTitle(head, parseOpts).length > 0;
+}
+
+const isH1Space = (ch: string): boolean => ch !== '\n' && /\s/.test(ch);
+
+function createBodyTitleScanner(targetTitle = '') {
   let openFence: string | null = null;
   let embedState: 'init' | 'in' | 'done' = 'init';
-  let embeddedTitleLine: string | null = null;
-  let h1Line: string | null = null;
-  const feedLine = (raw: string): boolean => {
-    const clean = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+  let embeddedTitle: { text: string; truncated: boolean } | null = null;
+  let h1Result: { text: string; truncated: boolean } | null = null;
+  let pendingCr = false;
+
+  // Per-line streaming state (O(1) memory for lines of any length, including arbitrarily long leading spaces).
+  type LineMode = 'start' | 'ws_only' | 'dash_fence' | 'code_fence_marker' | 'code_fence_rest' | 'h1_ws' | 'h1_text' | 'embed_ws' | 'embed_text' | 'other';
+  let mode: LineMode = 'start';
+  let startBuf = '';
+  let leadSpaces = 0;
+  let leadHasTab = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let fenceOnlyWs = true;
+  let fenceHasBacktick = false;
+  let fenceHasBadSep = false;
+  let textBuf = '';
+  let textTruncated = false;
+
+  const resetLine = () => {
+    mode = 'start';
+    startBuf = '';
+    leadSpaces = 0;
+    leadHasTab = false;
+    fenceChar = '';
+    fenceLen = 0;
+    fenceOnlyWs = true;
+    fenceHasBacktick = false;
+    fenceHasBadSep = false;
+    textBuf = '';
+    textTruncated = false;
+  };
+
+  const endLine = (): boolean => {
+    // Reclassify short unfinished 'start' prefixes before closing the line.
+    if (mode === 'start') {
+      if (startBuf === '' || /^[ \t]*$/.test(startBuf)) {
+        mode = 'ws_only';
+      } else if (startBuf === '---') {
+        mode = 'dash_fence';
+      } else if (/^ {0,3}(`{3,}|~{3,})$/.test(startBuf)) {
+        const m = /^ {0,3}(`{3,}|~{3,})$/.exec(startBuf)!;
+        fenceChar = m[1]![0]!;
+        fenceLen = m[1]!.length;
+        mode = 'code_fence_rest';
+      } else {
+        mode = 'other';
+      }
+    } else if (mode === 'code_fence_marker') {
+      mode = fenceLen >= 3 ? 'code_fence_rest' : 'other';
+    }
+
     if (embedState === 'init') {
-      if (/^[ \t]*$/.test(clean)) {
-        // Leading whitespace before optional embedded frontmatter fence.
-      } else if (/^---[ \t]*$/.test(clean)) {
+      if (mode === 'ws_only') {
+        // Leading blank line before optional embedded frontmatter fence.
+      } else if (mode === 'dash_fence') {
         embedState = 'in';
       } else {
         embedState = 'done';
       }
     } else if (embedState === 'in') {
-      if (/^---[ \t]*$/.test(clean)) {
+      if (mode === 'dash_fence') {
         embedState = 'done';
-      } else if (embeddedTitleLine === null && embeddedTitleLineValue(clean) !== null) {
-        embeddedTitleLine = clean.slice(0, BODY_TITLE_LINE_MAX_CHARS);
+      } else if (mode === 'embed_text' && embeddedTitle === null) {
+        if (textTruncated) {
+          embeddedTitle = { text: '', truncated: true };
+        } else {
+          const val = embeddedTitleLineValue(`title: ${textBuf}`);
+          if (val !== null) embeddedTitle = { text: val, truncated: false };
+        }
       }
     }
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(clean);
-    if (openFence !== null) {
-      if (fenceMatch && fenceMatch[1]![0] === openFence[0] && fenceMatch[1]!.length >= openFence.length && /^[ \t]*$/.test(fenceMatch[2]!)) {
-        openFence = null;
+
+    if (mode === 'code_fence_rest' && fenceLen >= 3) {
+      if (openFence !== null) {
+        if (fenceChar === openFence[0] && fenceLen >= openFence.length && fenceOnlyWs) openFence = null;
+      } else if ((fenceChar !== '`' || !fenceHasBacktick) && !fenceHasBadSep) {
+        openFence = fenceChar.repeat(fenceLen);
       }
+      resetLine();
       return false;
     }
-    if (fenceMatch && (fenceMatch[1]![0] !== '`' || !fenceMatch[2]!.includes('`')) && !/[\r\u2028\u2029]/.test(fenceMatch[2]!)) {
-      openFence = fenceMatch[1]!;
-      return false;
+
+    if (openFence === null && mode === 'h1_text') {
+      if (textTruncated) {
+        h1Result = { text: '', truncated: true };
+        resetLine();
+        return true;
+      }
+      const val = h1TitleLineValue(`# ${textBuf}`);
+      if (val !== null) {
+        h1Result = { text: val, truncated: false };
+        resetLine();
+        return true;
+      }
     }
-    if (h1TitleLineValue(raw) !== null) {
-      h1Line = clean.slice(0, BODY_TITLE_LINE_MAX_CHARS);
-      return true;
+
+    resetLine();
+    return false;
+  };
+
+  const feedChar = (ch: string) => {
+    switch (mode) {
+      case 'other':
+        return;
+      case 'ws_only':
+        if (ch === ' ' || ch === '\t') {
+          if (ch === '\t') leadHasTab = true;
+          else leadSpaces++;
+          return;
+        }
+        if (!leadHasTab && leadSpaces <= 3 && (ch === '`' || ch === '~')) {
+          fenceChar = ch;
+          fenceLen = 1;
+          mode = 'code_fence_marker';
+          return;
+        }
+        mode = 'other';
+        return;
+      case 'dash_fence':
+        if (ch !== ' ' && ch !== '\t') mode = 'other';
+        return;
+      case 'code_fence_marker':
+        if (ch === fenceChar) {
+          fenceLen++;
+          return;
+        }
+        if (fenceLen < 3) {
+          mode = 'other';
+          return;
+        }
+        mode = 'code_fence_rest';
+        // fall through to inspect current char as fence info/trailing text
+      case 'code_fence_rest':
+        if (ch !== ' ' && ch !== '\t') fenceOnlyWs = false;
+        if (ch === '`') fenceHasBacktick = true;
+        if (ch === '\r' || ch === '\u2028' || ch === '\u2029') fenceHasBadSep = true;
+        return;
+      case 'h1_ws':
+        if (isH1Space(ch)) return;
+        mode = 'h1_text';
+        textBuf = ch;
+        return;
+      case 'h1_text':
+        if (textBuf.length < BODY_TITLE_TEXT_MAX_CHARS) {
+          textBuf += ch;
+        } else if (!isH1Space(ch)) {
+          textTruncated = true;
+        }
+        return;
+      case 'embed_ws':
+        if (ch === ' ' || ch === '\t') return;
+        mode = 'embed_text';
+        textBuf = ch;
+        return;
+      case 'embed_text':
+        if (textBuf.length < BODY_TITLE_TEXT_MAX_CHARS) {
+          textBuf += ch;
+        } else if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
+          textTruncated = true;
+        }
+        return;
+      case 'start': {
+        if (startBuf === '') {
+          if (ch === ' ' || ch === '\t') {
+            mode = 'ws_only';
+            if (ch === '\t') leadHasTab = true;
+            else leadSpaces = 1;
+            return;
+          }
+          if (ch === '`' || ch === '~') {
+            fenceChar = ch;
+            fenceLen = 1;
+            mode = 'code_fence_marker';
+            return;
+          }
+          if (ch === '#' || ch === '-' || ch === 't') {
+            startBuf = ch;
+            return;
+          }
+          mode = 'other';
+          return;
+        }
+        if (startBuf === '#') {
+          if (isH1Space(ch)) {
+            mode = openFence === null ? 'h1_ws' : 'other';
+            return;
+          }
+          mode = 'other';
+          return;
+        }
+        if (startBuf[0] === '-') {
+          if (startBuf.length < 3) {
+            if (ch === '-') {
+              startBuf += ch;
+              if (startBuf === '---') mode = 'dash_fence';
+              return;
+            }
+            mode = 'other';
+            return;
+          }
+          mode = 'other';
+          return;
+        }
+        // Matching 'title:' followed by [ \t]+ when inside embedded frontmatter fence
+        const next = startBuf + ch;
+        if ('title:'.startsWith(next)) {
+          startBuf = next;
+          return;
+        }
+        if (startBuf === 'title:' && (ch === ' ' || ch === '\t')) {
+          mode = embedState === 'in' && embeddedTitle === null ? 'embed_ws' : 'other';
+          return;
+        }
+        mode = 'other';
+      }
+    }
+  };
+
+  const feedChunk = (text: string): boolean => {
+    let i = 0;
+    const n = text.length;
+    while (i < n) {
+      if (mode === 'other') {
+        const nl = text.indexOf('\n', i);
+        if (nl === -1) {
+          pendingCr = text.charCodeAt(n - 1) === 13;
+          return false;
+        }
+        pendingCr = false;
+        if (endLine()) return true;
+        i = nl + 1;
+        continue;
+      }
+      const ch = text[i]!;
+      if (ch === '\n') {
+        pendingCr = false;
+        if (endLine()) return true;
+        i++;
+        continue;
+      }
+      if (pendingCr) {
+        pendingCr = false;
+        feedChar('\r');
+      }
+      if (ch === '\r') {
+        pendingCr = true;
+        i++;
+        continue;
+      }
+      feedChar(ch);
+      i++;
     }
     return false;
   };
+
   const finish = (): string => {
-    if (h1Line !== null) return `\n${h1Line}\n`;
-    if (embedState === 'done' && embeddedTitleLine !== null) return `\n---\n${embeddedTitleLine}\n---\n`;
+    if (h1Result === null && (mode !== 'start' || startBuf !== '' || pendingCr)) {
+      pendingCr = false;
+      endLine();
+    }
+    const mismatch = targetTitle === '__gbrain_truncated_title__' ? '__gbrain_truncated_title_alt__' : '__gbrain_truncated_title__';
+    if (h1Result !== null) return h1Result.truncated ? `\n# ${mismatch}\n` : `\n# ${h1Result.text}\n`;
+    if (embedState === 'done' && embeddedTitle !== null) {
+      return embeddedTitle.truncated ? `\n---\ntitle: ${mismatch}\n---\n` : `\n---\ntitle: ${JSON.stringify(embeddedTitle.text)}\n---\n`;
+    }
     return '\nbody\n';
   };
-  return { feedLine, finish };
+  return { feedChunk, finish };
 }
 
-function inferBodySampleFromString(body: string): string {
-  const scanner = createBodyTitleScanner();
-  for (const line of body.split('\n')) {
-    if (scanner.feedLine(line)) break;
-  }
+function inferBodySampleFromString(body: string, targetTitle = ''): string {
+  const scanner = createBodyTitleScanner(targetTitle);
+  scanner.feedChunk(body);
   return scanner.finish();
 }
 
-async function inferBodySampleFromStream(engine: BrainEngine, content: StreamedFileContent): Promise<string> {
-  const scanner = createBodyTitleScanner();
+async function inferBodySampleFromStream(engine: BrainEngine, content: StreamedFileContent, targetTitle = ''): Promise<string> {
+  const scanner = createBodyTitleScanner(targetTitle);
   const decoder = new TextDecoder('utf-8');
   let first = true;
-  let carry = '';
   for await (const chunk of content.pieces(engine)) {
     if (first) {
       first = false;
       continue;
     }
     const text = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
-    let start = 0;
-    for (;;) {
-      const nl = text.indexOf('\n', start);
-      if (nl === -1) {
-        carry += text.slice(start);
-        if (carry.length > BODY_TITLE_LINE_MAX_CHARS) carry = carry.slice(0, BODY_TITLE_LINE_MAX_CHARS);
-        break;
-      }
-      const line = carry + text.slice(start, nl);
-      carry = '';
-      if (scanner.feedLine(line)) return scanner.finish();
-      start = nl + 1;
-    }
+    if (scanner.feedChunk(text)) return scanner.finish();
   }
-  const tail = carry + decoder.decode();
-  if (tail.length > 0) scanner.feedLine(tail);
+  const tail = decoder.decode();
+  if (tail.length > 0) scanner.feedChunk(tail);
   return scanner.finish();
 }
 
@@ -918,12 +1160,13 @@ export function preservePrefixFileFrontmatterResult(
 ): PreserveFrontmatterResult {
   const prefix = Buffer.from(before.subarray(0, Math.min(before.length, FRONTMATTER_HEAD_MAX_BYTES))).toString('utf8');
   const beforeEnv = parseFrontmatterEnvelope(prefix);
-  if (!beforeEnv) return { kind: 'no_frontmatter' };
+  if (!beforeEnv) return isTruncatedFrontmatterHead(prefix, before.length) ? { kind: 'unspliceable' } : { kind: 'no_frontmatter' };
   const contentEnv = parseFrontmatterEnvelope(content);
   if (!contentEnv) return { kind: 'no_frontmatter' };
   const needsBodyTitle = !headHasExplicitTitle(beforeEnv.head, parseOpts);
-  const beforeSampleBody = needsBodyTitle ? inferBodySampleFromString(beforeEnv.body) : '\nbody\n';
-  const afterSampleBody = needsBodyTitle ? inferBodySampleFromString(contentEnv.body) : '\nbody\n';
+  const targetTitle = needsBodyTitle ? headExplicitTitle(contentEnv.head, parseOpts) : '';
+  const beforeSampleBody = needsBodyTitle ? inferBodySampleFromString(beforeEnv.body, targetTitle) : '\nbody\n';
+  const afterSampleBody = needsBodyTitle ? inferBodySampleFromString(contentEnv.body, targetTitle) : '\nbody\n';
   const spliced = preserveMatchedFileFrontmatterResult(
     `${beforeEnv.head}${applyEol(beforeSampleBody, beforeEnv.eol)}`,
     `${contentEnv.head}${afterSampleBody}`,
@@ -934,6 +1177,7 @@ export function preservePrefixFileFrontmatterResult(
   if (spliced.kind !== 'preserved') return spliced;
   const splicedEnv = parseFrontmatterEnvelope(spliced.content);
   if (!splicedEnv) return { kind: 'no_frontmatter' };
+  if (Buffer.byteLength(splicedEnv.head, 'utf8') > FRONTMATTER_HEAD_MAX_BYTES) return { kind: 'unspliceable' };
   const finalContent = splicedEnv.head + applyEol(contentEnv.body, beforeEnv.eol);
   if (Buffer.byteLength(finalContent, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
   return { kind: 'preserved', content: finalContent };

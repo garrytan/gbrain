@@ -85,19 +85,29 @@ export async function reserveEffectRecovery(engine: BrainEngine, effect: Persist
     const current = await lockedEffect(tx, effect);
     if (opts?.unverifiedRawFrontmatter) {
       await assertRawFrontmatterUnverifiedConsumers(tx, effect.worktree_id!, effect.source_id);
-      const siblings = await tx.executeRaw<{ id: string; state: string; execution_token: string | null; data: PersistenceEffect['data'] }>(
-        `SELECT id::text AS id, state, execution_token::text AS execution_token, data FROM persistence_effects WHERE request_id=$1::uuid AND kind='git' FOR UPDATE`,
+      const siblings = await tx.executeRaw<{ id: string; state: string; execution_token: string | null; claim_expired: boolean; data: PersistenceEffect['data'] }>(
+        `SELECT id::text AS id, state, execution_token::text AS execution_token, (claim_expires_at IS NOT NULL AND claim_expires_at <= now()) AS claim_expired, data
+         FROM persistence_effects WHERE request_id=$1::uuid AND kind='git' FOR UPDATE`,
         [effect.request_id],
       );
       for (const sib of siblings) {
-        if (sib.state === 'running' && sib.execution_token !== null) {
+        if (sib.state === 'committed') continue;
+        const expiredClaim = sib.state === 'running' && sib.execution_token !== null && sib.claim_expired === true;
+        if (sib.state === 'running' && sib.execution_token !== null && !expiredClaim) {
           throw opError('writer_not_quiesced', 'A sibling Git effect is claimed by another worker while upgrading it for unverified raw frontmatter.',
             'Wait for the active Git effect attempt to finish or stop older workers, then retry.', { detail: 'sibling_git_effect_running' });
         }
         const nextVersion = sib.data.targets !== undefined || sib.data.version === 2 || sib.data.version === 4 ? 4 : 3;
         const unverifiedSlugs = [...new Set([...(Array.isArray(sib.data.unverified_slugs) ? sib.data.unverified_slugs : []), record.slug])];
         const nextData = { ...sib.data, version: nextVersion, unverified_raw_frontmatter: true, unverified_slugs: unverifiedSlugs };
-        await tx.executeRaw('UPDATE persistence_effects SET data=$2::text::jsonb,updated_at=now() WHERE id=$1', [sib.id, JSON.stringify(nextData)]);
+        if (expiredClaim) {
+          await tx.executeRaw(
+            `UPDATE persistence_effects SET state='queued',claim_owner=NULL,execution_token=NULL,claim_expires_at=NULL,next_attempt_at=now(),data=$2::text::jsonb,updated_at=now() WHERE id=$1`,
+            [sib.id, JSON.stringify(nextData)],
+          );
+        } else {
+          await tx.executeRaw('UPDATE persistence_effects SET data=$2::text::jsonb,updated_at=now() WHERE id=$1', [sib.id, JSON.stringify(nextData)]);
+        }
       }
     }
     if (current.recovery) {
