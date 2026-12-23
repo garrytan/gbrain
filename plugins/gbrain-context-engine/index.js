@@ -22705,7 +22705,7 @@ async function connectPostgresEngine(cfg) {
         engine: "postgres",
         database_url: url,
         database_path: cfg?.database_path,
-        poolSize: Math.max(0, parseInt(process.env.GBRAIN_POOL_SIZE ?? "", 10)) || 4
+        poolSize: 4
       };
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
