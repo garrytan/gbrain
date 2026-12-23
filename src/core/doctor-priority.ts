@@ -43,6 +43,8 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
   'legacy_job_authority', 'managed_guard_schema_drift', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration', 'pages_upsert_arbiter',
   'runtime_build_skew', 'schema_missing_tables', 'schema_version', 'wedged_queue', 'worker_oom_loop',
+  // Child safety: an alert or request from a child's device never reached the parent.
+  'relay_parent_cards',
   // Money: a paid loop that keeps spending until it is stopped.
   'dream_paid_loop',
 ]);
@@ -86,7 +88,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'graph_signals_coverage', 'guest_source', 'harness_wiring', 'hidden_by_search_policy', 'home_dir_in_worktree',
   'host_identity_mismatch', 'image_assets', 'image_embedding_coverage', 'index_audit', 'integrity',
   'ipc_socket_path', 'junk_entity_hubs', 'keyword_plan', 'learning_note', 'legacy_facts_read_guard', 'legacy_slug_spellings',
-  'legacy_token_grant_drift', 'legacy_token_grant_shape', 'link_resolution_opportunity', 'links_extraction_lag',
+  'legacy_token_grant_drift', 'legacy_token_grant_shape', 'libraries', 'link_resolution_opportunity', 'links_extraction_lag',
   'links_link_source_check', 'local_edit_adoptions', 'loop_facts_drift', 'maintenance_write_drift',
   'malformed_path_pages', 'managed_sync_backlog', 'managed_sync_convergence',
   'managed_sync_latency', 'markdown_body_completeness', 'mcp_request_log_retention', 'memorable_relay_health',

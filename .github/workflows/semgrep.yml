@@ -39,7 +39,8 @@ jobs:
     # Named exception (docs/TESTING.md#event-parity): pull requests gate on findings
     # new since the merge base; the weekly full-tree scan below covers the rest.
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain' && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - name: Set up uv
@@ -69,20 +70,21 @@ jobs:
           echo "${VENV}/bin" >> "${GITHUB_PATH}"
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        timeout-minutes: 6
+        timeout-minutes: 3
         continue-on-error: true
-        with:
-          # Full history so --baseline-commit can diff against the PR base;
-          # a shallow clone would not contain the base commit.
-          fetch-depth: 0
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        timeout-minutes: 6
-        with:
-          # Full history so --baseline-commit can diff against the PR base;
-          # a shallow clone would not contain the base commit.
-          fetch-depth: 0
+        timeout-minutes: 3
+      # --baseline-commit needs the merge base, so fetch every commit of this
+      # branch, but no old file contents and no other branch: git downloads the
+      # few files the scan compares. fetch-depth: 0 fetched all branches and
+      # took about two minutes on every push.
+      - name: Fetch this branch's history without old file contents
+        timeout-minutes: 5
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git fetch --no-tags --depth=2147483647 --filter=blob:none origin "$GITHUB_SHA" "$BASE_SHA"
       # Graduated from advisory: on a PR, fail only on findings NEW since the PR
       # base (semgrep --baseline-commit), so legacy findings never block an
       # unrelated PR and no full-tree triage is required.

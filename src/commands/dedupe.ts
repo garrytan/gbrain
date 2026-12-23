@@ -278,11 +278,12 @@ async function identitiesOf(engine: BrainEngine, groups: DuplicateGroup[]): Prom
   return new Map([...ids].filter(([, id]) => !id.startsWith('dedupe-auto/')));
 }
 
+/** Like identitiesOf, without the links a contacts source made by itself: those stay in the preview so the owner can reject a wrong one. */
 async function settledIdentitiesOf(engine: BrainEngine, groups: DuplicateGroup[]): Promise<Map<string, string>> {
   const ids = await identityIdsForPages(
     engine,
     groups.flatMap(g => g.members.map(m => ({ sourceId: m.source_id, slug: m.slug }))),
-    { excludeEstablishedBy: [GOOGLE_CONTACTS_LINK_ORIGIN] },
+    { excludeEstablishedBy: CONTACT_LINK_ORIGINS },
   );
   return new Map([...ids].filter(([, id]) => !id.startsWith('dedupe-auto/')));
 }

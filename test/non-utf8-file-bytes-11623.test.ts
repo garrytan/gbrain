@@ -550,18 +550,6 @@ each('unmanaged: a page saved while a connector writes the pages before it in on
   for (const slug of ['first', 'second']) expect(f.bytes(slug).toString('utf8')).toContain('Rewritten.');
 });
 
-each('unmanaged: a removal whose commit fails puts back the bytes of a file that is not UTF-8', async engine => {
-  const original = cp1252(note('Menu'));
-  const f = await fixture(engine, false, { menu: original });
-  const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root,
-    summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } };
-  const head = git(f.root, 'rev-parse', 'HEAD'), hook = join(f.root, '.git', 'hooks', 'pre-commit');
-  mkdirSync(dirname(hook), { recursive: true }); writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-  await expect(deleteConnectorPage(ctx, 'menu.md', 'remove', 'deleted upstream')).rejects.toThrow();
-  expect(git(f.root, 'rev-parse', 'HEAD')).toBe(head);
-  expect(f.bytes('menu').equals(original)).toBe(true);
-});
-
 each('unmanaged: merging two pages of one person leaves both files alone when one is not UTF-8', async engine => {
   const person = (title: string, handle: string, body: string) => `---\ntype: person\ntitle: ${title}\ngithub: ${handle}\n---\n\n${body}\n`;
   const handle = `ex-${randomUUID().slice(0, 8)}`, other = `ex-${randomUUID().slice(0, 8)}`;

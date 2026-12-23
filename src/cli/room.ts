@@ -72,7 +72,7 @@ export function roomSummaryLine(meta: RoomMeta): string {
     ? `no item could be judged (${meta.unavailable}); treat all ${c.items} as above the room's level`
     : `${c.readable} of ${c.items} items readable by the room, ${c.above} above its level, ${c.unknown} unknown`}`];
   for (const a of meta.above.slice(0, SHOWN)) {
-    const ref = typeof a.slug === 'string' ? `${a.source_id}:${a.slug}` : a.page_id !== undefined ? `page ${a.page_id}` : `fact ${a.fact_id}`;
+    const ref = typeof a.slug === 'string' ? `${a.source_id}:${a.slug}` : typeof a.library_slug === 'string' ? `library ${a.library_slug}` : a.page_id !== undefined ? `page ${a.page_id}` : `fact ${a.fact_id}`;
     lines.push(`  ${ref} (${a.reason ?? `unknown: ${a.unknown}`})`);
   }
   if (meta.above.length > SHOWN) lines.push(`  and ${meta.above.length - SHOWN} more (--json lists every one in _meta.room.above)`);

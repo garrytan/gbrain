@@ -2337,7 +2337,28 @@ once to an instant the preview and apply carry), `--key <owner>`
   `--mode release-held` supports both `atom` (`source_slug:`) and
   `chronicle_event` (`depth:`) keys (enforcing depth liveness, privacy
   non-widening, and operator-edit protection, and syncing
-  `chronicle_page_state`). Explicit page purge (`gbrain delete --purge`) and
+  `chronicle_page_state`). On a brain without a managed writer it also releases
+  a transcript's held dream synthesis (`--kind synthesis`, `transcript:` keys),
+  whose new pages are already live: it retires the pages they cover and moves
+  their files into `gbrain-released` inside the checkout's Git directory
+  (`files_moved_to`). gbrain never empties that folder; delete it yourself once
+  you don't need the files. It refuses the whole key (`changed_since_preview`) and retires
+  nothing when a page of the held result was edited or deleted since, in the
+  database or in a file that is not synced yet.
+  A release never retires or overwrites an atom or synthesis page that no longer
+  says what gbrain recorded, or that gbrain has no record of. The page stays
+  live and the outcome lists it under `kept_edited`; retire it yourself with
+  `gbrain delete <slug>` if you don't want it. The release is refused when an
+  edited page sits where the only new atom would go, and when the atoms' origin
+  page changed after the hold (the next extraction reads it again).
+  A retired page's file stays (`file_holds`) when it holds an unsynced, staged
+  or uncommitted edit, and the next sync brings that page back; it stays too when
+  the source is not a Git checkout.
+  On a brain older than the generation ledger the first release leaves every
+  earlier atom of that origin live with its old text and lists it under
+  `kept_edited`. Read each one next to the new atoms and delete the ones you
+  don't want. `--mode restore` undoes a release and
+  leaves the kept pages as they are. Explicit page purge (`gbrain delete --purge`) and
   managed expired-tombstone purges drop all page-origin holds owned by that
   page (fence, atom, chronicle_event, extracted_facts, and single-page holds)
   and their attempt counters.
@@ -3323,8 +3344,7 @@ table is struck in that page as `superseded by #N` through a revision-bound
 page write when the kept row is in the same table; otherwise it is reported as
 `fence_kept_elsewhere` and kept. A copy in the Facts table of a segmented page
 is reported as `segmented_page` and kept, in the preview and in an apply that
-finds the page segmented since; a copy whose page has an unreadable or lossy
-facts fence is reported as `fence_unreadable` and kept. Near duplicates (different wording) are never
+finds the page segmented since. Near duplicates (different wording) are never
 touched. A row that changed since the preview reports `changed_since_preview`
 and is kept. To keep the backfill from extracting one source at all, set
 `gbrain config set cycle.conversation_facts_backfill.exclude_sources '["source-a"]'`.
