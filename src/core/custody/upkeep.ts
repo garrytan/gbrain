@@ -9,15 +9,15 @@ import { changedFiles, sealChanged, type Reserved, type SealReport } from './sea
 import { custodyDirs, keptOut, openStore, readState, storeStatus, versionIdsOf, whyUnprotected } from './state.ts';
 import type { CustodyState, IndexEntry, VersionRecord } from './types.ts';
 
-export interface Upkeep { dirs: CustodyDirs; target: StoreTarget | null; reserved: Reserved; signIns: number; /** Uploads only while the owner leaves automatic backup on. */ automatic: boolean }
+export interface Upkeep { dirs: CustodyDirs; target: StoreTarget | null; reserved: Reserved; signIns: number; /** Uploads only while the owner leaves automatic backup on. */ automatic: boolean; /** Transfers that this request may still start. */ tries?: { left: number } }
 const sealing = ({ dirs, target, reserved }: Upkeep): Promise<SealReport> => {
   const checked = new Map<string, boolean>();
   return sealChanged(dirs, { reserved, storage: countedPlace(target), heldElsewhere: (state, records) => heldInStorage(target, state, records, checked) });
 };
-const upload = ({ dirs, target, reserved, signIns, automatic }: Upkeep): Promise<BackupResult> => backupStore(dirs, { target: target!, automatic }, signIns, reserved);
+const upload = ({ dirs, target, reserved, signIns, automatic, tries }: Upkeep, keep = 0): Promise<BackupResult> => backupStore(dirs, { target: target!, automatic, tries, keep }, signIns, reserved);
 /** Null when the owner turned automatic backup off meanwhile. */
-export async function uploadIfOn(how: Upkeep): Promise<BackupResult | null> {
-  try { return await upload(how); } catch (error) { if (error instanceof AutoBackupOff) return null; throw error; }
+export async function uploadIfOn(how: Upkeep, keep = 0): Promise<BackupResult | null> {
+  try { return await upload(how, keep); } catch (error) { if (error instanceof AutoBackupOff) return null; throw error; }
 }
 
 /** The credentials whose older version an upload can free, because a backup is all it lacks. */
@@ -27,14 +27,15 @@ const helpedByUpload = (state: CustodyState, ids: readonly string[], storage: st
 export async function sealAll(how: Upkeep, mayUpload: (helped: IndexEntry[]) => boolean | Promise<boolean>): Promise<SealReport & { uploaded: BackupResult | null }> {
   const first = await sealing(how), held = first.blocked.filter(item => item.reason === 'older_version_unprotected').map(item => item.id);
   const helped = helpedByUpload(readState(how.dirs), held, countedPlace(how.target));
-  const uploaded = helped.length > 0 && await mayUpload(helped) ? await uploadIfOn(how) : null;
+  const uploaded = helped.length > 0 && await mayUpload(helped) ? await uploadIfOn(how, 1) : null;
   if (!uploaded) return { ...first, uploaded };
   const again = await sealing(how);
   return { ...again, sealed: [...first.sealed, ...again.sealed], uploaded };
 }
 
 /** Seals, then uploads one backup that holds everything. */
-export async function sealAndUpload(how: Upkeep): Promise<{ sealed: SealReport; done: BackupResult }> {
+export async function sealAndUpload(request: Upkeep): Promise<{ sealed: SealReport; done: BackupResult }> {
+  const how = { ...request, tries: { left: 3 } };
   const sealed = await sealAll(how, () => true);
   return { sealed, done: await upload(how) };
 }
@@ -58,9 +59,11 @@ export async function custodyUpkeep(engine: BrainEngine, targetNow: () => Promis
     if (storeStatus(dirs) !== 'present' || versionIdsOf(readState(dirs)).length === 0) return {};
     const sources = await (await import('../sources-load.ts')).loadSourcePaths(engine), state = readState(dirs);
     const target = state.auto_backup ? await targetNow() : null;
-    const how: Upkeep = { dirs, target, reserved: now => reservedIfKnown(dirs, now, sources), signIns: await countSignIns(), automatic: true };
+    const how: Upkeep = { dirs, target, reserved: now => reservedIfKnown(dirs, now, sources), signIns: await countSignIns(), automatic: true, tries: { left: 3 } };
     const { sealed, blocked, unusable, uploaded: before } = await sealAll(how, helped => helped.some(entry => entry.current.type !== 'rclone_config') || needsUpload(how));
-    const uploaded = (target?.remote && await needsUpload(how) ? await uploadIfOn(how) : null) ?? before;
+    // A file that was renewed during the first upload waits for the next pass.
+    const waits = before?.omitted.some(item => item.reason === 'changed_during_backup') ?? false;
+    const uploaded = (!waits && target?.remote && await needsUpload(how) ? await uploadIfOn(how) : null) ?? before;
     return {
       ...(sealed.length ? { custody_sealed_count: sealed.length } : {}), ...(blocked.length ? { custody_blocked_count: blocked.length } : {}), ...(unusable.length ? { custody_unusable_count: unusable.length } : {}),
       ...(uploaded ? { custody_uploaded_count: uploaded.entries } : {}), ...(uploaded?.omitted.length ? { custody_omitted_count: uploaded.omitted.length } : {}),

@@ -196,6 +196,13 @@ describe('gbrain custody reload', () => {
     expect([never.exit, never.json.code, never.json.all_protected]).toEqual([1, 'custody_backup_incomplete', false]);
     expect(never.json.omitted).toEqual([{ id: 'demo', version_id: null, reason: 'changed_during_backup' }]);
     store.before = undefined;
+    // Three transfers for one request, also when the first of them only frees an older version.
+    const sent = (): number => store.calls.filter(call => call.startsWith('upload')).length;
+    renew(m, 'demo', 'first of two'); expect((await m.run(['reload'], on)).exit).toBe(0);
+    renew(m, 'demo', 'second of two');
+    const before = sent(); store.before = change(true);
+    expect([(await m.run(['backup', '--to-storage'], on)).json.code, sent() - before]).toEqual(['custody_backup_incomplete', 3]);
+    store.before = undefined;
     expect((await strict(m, on)).json.unprotected).toEqual([{ id: 'demo', reason: 'custody_native_changed' }]);
     expect((await m.run(['reload'], on)).exit).toBe(0);
     expect((await m.run(['backup', '--to-storage'], on)).json.all_protected).toBe(true);
@@ -303,6 +310,18 @@ describe('the maintenance pass', () => {
     await add(m, 'other', 'value A', [], on); renew(m, 'other', 'value B'); await upkeep(m, store);
     const soon = uploads(store); renew(m, 'other', 'value C');
     expect([await upkeep(m, store), uploads(store) - soon]).toEqual([{ custody_sealed_count: 1, custody_uploaded_count: expect.any(Number) }, 1]);
+  });
+
+  test('a file that is renewed during an automatic upload waits for the next pass, and the count says so', async () => {
+    const { m, store, on } = await proven('demo', 'value A');
+    store.fault.upload = true;
+    for (const value of ['value B', 'value C']) { renew(m, 'demo', value); await upkeep(m, store); }
+    store.fault.upload = false; renew(m, 'demo', 'value D');
+    const before = uploads(store); store.before = async () => { renew(m, 'demo', 'value E'); };
+    expect(await upkeep(m, store)).toMatchObject({ custody_uploaded_count: 3, custody_omitted_count: 1 });
+    expect(uploads(store) - before).toBe(1);
+    await upkeep(m, store);
+    expect((await strict(m, on)).exit).toBe(0);
   });
 
   test('starts no upload once automatic backup is off, however late that was', async () => {
