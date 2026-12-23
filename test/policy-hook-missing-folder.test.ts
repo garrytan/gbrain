@@ -642,6 +642,14 @@ describe('setup, enforce and doctor (PGLite)', () => {
     expect(await doctor(paths)).toMatchObject({ status: 'warn', message: expect.stringContaining('only some tools') });
   });
 
+  test('setup that could not refresh the hooks never calls the harness protected, although older hooks are there', async () => {
+    const { paths, home } = install(root(), 'claude-code', false);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    const setup = await policySetup(engine, { harness: 'claude-code', gbrainBin: null, paths, home, probe: owner });
+    expect(setup).toMatchObject({ enforcement: 'enforced', protection: 'not_active', next: ['gbrain', 'policy', 'setup', '--harness', 'claude-code'] });
+    expect(inspectPolicyHook('claude-code', paths)).toMatchObject({ state: 'active', mark: 'enforced' });
+  });
+
   test('gbrain serve gives no answer to a hook that is enforced for another brain', async () => {
     const { brain } = await policyHookEnforcement(engine);
     const ask = (for_?: string) => policyHookOnServe(engine, null, { kind: 'policy_hook', protocol: 2, secret: 's', phase: 'pre', harness: 'claude-code', tool: 'mcp__shop__buy_now', input: {}, ...(for_ ? { brain: for_ } : {}) });
