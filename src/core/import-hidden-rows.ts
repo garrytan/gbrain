@@ -1,10 +1,57 @@
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
-import { parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, factsGapWarning, replaceOrInsertFactsFence } from './facts-fence.ts';
+import { parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, replaceOrInsertFactsFence, type FactsFenceParseResult } from './facts-fence.ts';
 import { loadFenceChunkOverlay } from './eligibility/fence-overlay.ts';
 import { fenceBody } from './page-body/page-shape.ts';
-import { fenceOperationError, targetFenceRefusal } from './fence-repair/refusal.ts';
+import { extractRawRows, primaryFence } from './fence-repair/raw-rows.ts';
+import { fenceMessage } from './fence-repair/reasons.ts';
+import { fenceOperationError, scanCanonicalFences, targetFenceRefusal } from './fence-repair/refusal.ts';
+import type { FenceSection } from './fence-repair/types.ts';
+import { protectedRegions } from './fence-scan.ts';
+import { stripStrikethrough } from './fence-shared.ts';
+import { opError, type OperationError } from './ops/contract.ts';
+import { PROTECTED_PAIRS } from './remote-body.ts';
 import { isInt4RowRef } from './facts/supersede-resolve.ts';
+
+const factsDefect = (body: string, section: FenceSection) =>
+  scanCanonicalFences(section === 'body' ? { compiled_truth: body } : { compiled_truth: '', timeline: body }).defects.find(defect => defect.fence === 'facts');
+
+/**
+ * Whether `sent` still holds what remote reads left out of a stored section whose facts fence does not parse: that text
+ * unchanged, or a table that parses with every claim and every other line of the stored one (its repair).
+ */
+function keepsUnreadableFacts(stored: string, section: FenceSection, sent: string, incoming: FactsFenceParseResult): boolean {
+  const { regions, truncatedAt } = protectedRegions(stored, PROTECTED_PAIRS);
+  const hidden = regions.filter(region => region.pair === 0 && region.read).map(region => stored.slice(region.start, region.end));
+  if (truncatedAt !== -1) hidden.push(stored.slice(truncatedAt).trimEnd());
+  if (hidden.every(text => sent.includes(text))) return true;
+  const table = primaryFence(extractRawRows(stored, section), 'facts');
+  if (truncatedAt !== -1 || !table?.end || incoming.warnings.length > 0) return false;
+  const claims = incoming.facts.map(fact => fact.claim);
+  const layout = new Set([table.header, ...table.separators].map(row => row?.line));
+  const rows = new Map(table.rows.map(row => [row.line, row]));
+  const sentLines = new Set(sent.split('\n').map(line => line.trim()));
+  return stored.split('\n').slice(table.begin.line, table.end.line - 1).every((line, i) => {
+    const number = table.begin.line + 1 + i;
+    const row = rows.get(number);
+    if (!row) return layout.has(number) || !line.trim() || sentLines.has(line.trim());
+    const claim = row.shape === 'ok' && !row.beforeHeader ? row.byColumn.get('claim') : undefined;
+    const at = claim ? claims.indexOf(stripStrikethrough(claim.text).text) : -1;
+    if (at !== -1) claims.splice(at, 1);
+    return at !== -1;
+  });
+}
+
+/** The refusal of a save that would delete a stored facts fence gbrain cannot read. Only the server's log names its rows and line. */
+function unreadableFactsRefusal(stored: string, section: FenceSection, slug: string, sourceId: string): OperationError {
+  const defect = factsDefect(stored, section);
+  console.warn(`[gbrain] Refused a save of ${slug} (source ${sourceId}): it leaves out the page's Facts table, which gbrain cannot read. Nothing was changed. `
+    + `${defect ? `${fenceMessage(defect)} ` : ''}Preview the repair with: gbrain repair fences --source ${sourceId} --slug ${slug}`);
+  return opError('invalid_params', `gbrain cannot read the Facts table stored on ${slug}, so reads leave the whole table out and saving this content would delete it. Nothing was written. `
+    + 'Ask the owner to repair the table on the brain host, where the server log and `gbrain repair fences` name the row and line. Then read the page again and save it.',
+    'Ask the owner to repair the Facts table on the brain host, then read the page again and save it with a new request_id.',
+    { docs: 'docs/guides/write-refusals.md#unreadable_facts_table' });
+}
 
 /**
  * #2044 / #4548: row-level, visibility-aware fence merge for one page
@@ -16,16 +63,17 @@ import { isInt4RowRef } from './facts/supersede-resolve.ts';
  * See restoreHiddenFactRows() in facts-fence.ts for the merge rules
  * (stable rowNums, collision renumbering, idempotence, warnings gate).
  *
- * Returns the (possibly merged) body. Emits console.warn for the two
- * surfaced conditions: a caller-authored row renumbered off a hidden
- * rowNum, and the residual malformed-fence case where the merge could not
- * run and hidden rows are genuinely dropped (factsGapWarning).
+ * Returns the (possibly merged) body. Emits console.warn for a
+ * caller-authored row renumbered off a hidden rowNum. A fence that does not
+ * parse cannot be merged: the write is refused when it would drop a stored
+ * fence gbrain cannot read, or a hidden row beside an incoming one.
  */
 function mergeHiddenFactRowsIntoBody(
   slug: string,
   sourceId: string,
   section: 'body' | 'timeline',
   incomingBody: string,
+  sentBody: string,
   existingBody: string | null | undefined,
   repeated: boolean,
   held?: ReadonlySet<number>,
@@ -85,18 +133,23 @@ function mergeHiddenFactRowsIntoBody(
     // sentinel here, so this is dedup, not a behaviour change for the importer).
     return replaceOrInsertFactsFence(incomingBody, renderFactsTable(merge.merged));
   }
-  const gapWarning = factsGapWarning(slug, incomingFacts, existingFacts, false);
-  if (gapWarning) console.warn(gapWarning);
+  if (existingFacts.warnings.length > 0) {
+    if (!keepsUnreadableFacts(existingBody, section, sentBody, incomingFacts)) throw unreadableFactsRefusal(existingBody, section, slug, sourceId);
+  } else if (incomingFacts.warnings.length > 0 && existingFacts.facts.some(f => (f.visibility !== 'world' || held?.has(f.rowNum))
+    && !incomingFacts.facts.some(c => c.rowNum === f.rowNum && c.claim === f.claim))) {
+    throw fenceOperationError(factsDefect(incomingBody, section) ?? { ...location, reason: 'unparseable' }, slug, sourceId);
+  }
   return incomingBody;
 }
 
 /**
  * The remote write-back merge of both page columns against the stored page (mergeHiddenFactRowsIntoBody), in place. With
  * `restoreHeld` (GST-2891: the writer's fact reads were world-only) the world rows held from it are restored too.
+ * `sent` is the content before the import normalized its fences, so a stored fence sent back unchanged is recognized.
  * Returns the private rows kept as stored (left out or reworded) and the reworded rows renumbered beside them (GST-3064).
  */
 export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, parsed: { compiled_truth: string; timeline: string }, existing: Page,
-  restoreHeld?: boolean): Promise<{ count: number; renumbered: number }> {
+  restoreHeld?: boolean, sent: { compiled_truth: string; timeline: string } = { ...parsed }): Promise<{ count: number; renumbered: number }> {
   const kept = { count: 0, renumbered: 0 };
   const stored = fenceBody(existing);
   const held = restoreHeld ? (await loadFenceChunkOverlay(engine, { sourceId: existing.source_id, slug, ...stored }, { hideHeld: true }))?.held : undefined;
@@ -120,7 +173,7 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i]!;
     parsed[column] = mergeHiddenFactRowsIntoBody(slug, existing.source_id, column === 'timeline' ? 'timeline' : 'body',
-      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced);
+      parsed[column], sent[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced);
   }
   if (legacy) {
     const seenRowNums = new Set<number>();
