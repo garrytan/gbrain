@@ -21,7 +21,7 @@ ClawHub is an unofficial upload of an old 0.10.1 build whose manifest has no
 
 GBrain ships a slim standalone context-engine plugin at
 [`plugins/gbrain-context-engine/`](../../plugins/gbrain-context-engine/openclaw.plugin.json)
-(3 files, under 1 MB, zero `node_modules` or parent-directory imports) alongside
+(3 files, under 2 MB, zero `node_modules` or parent-directory imports) alongside
 the repo-root bundle manifest [`openclaw.plugin.json`](../../openclaw.plugin.json).
 
 **Recommended path for OpenClaw `>= 2026.12.4` (`plugins.load.paths`):** point
