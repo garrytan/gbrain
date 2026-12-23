@@ -13,7 +13,8 @@ import { loadCompletedMigrations } from '../core/preferences.ts';
 import { MIGRATIONS_RUNNING_EXIT_CODE, readMigrationLockHolder } from '../core/migration-orchestration-lock.ts';
 import { isThinClient, loadConfig, gbrainPath } from '../core/config.ts';
 import { clearSnooze, clearUpdateCache, currentReleaseChannel, writeJustUpgraded, writeSwapReceipt, type ReleaseChannel } from '../core/self-upgrade.ts';
-import { handleRestartOnly, preflightHostRestart } from './upgrade-restart.ts';
+import { handleRestartOnly, preflightHostRestart, stopMcpForMigrations } from './upgrade-restart.ts';
+import { finishCloneUpgrade, upgradeClone, type CloneUpgrade } from './upgrade-clone.ts';
 import { resolveStableRelease } from '../core/stable-channel.ts';
 import { channelTarget, resolveAlphaChannelPin, runUpgradeDryRun, upstreamChannelPin } from './upgrade-channel.ts';
 export { parseChannelArg, resolveStableRelease } from '../core/stable-channel.ts';
@@ -79,7 +80,11 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
   console.log(`Detected install method: ${method}`);
 
   const stableTarget = await channelTarget(args, oldVersion, json);
-  if (stableTarget === 'stop') return;
+  if (stableTarget === 'stop') {
+    const clone = method === 'bun-link' ? detectBunLink() : null;
+    if (clone) finishCloneUpgrade(clone.repoRoot, installedGbrain(method), { env: upgradeEnv, record: recordCloneFailure(oldVersion) });
+    return;
+  }
   if (stableTarget) opts = { ...opts, targetVersion: stableTarget.version };
   if (!swapOnly && !noRestart && !await preflightHostRestart(restartOpts)) return;
   const preMacVolumeRisk = !swapOnly ? await checkUpgradeMacOsRemovableVolumeRisk(method).catch(() => null) : null;
@@ -105,17 +110,8 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
       const sha = checked?.sha;
       try { recovery.previousSha = execFileSync('git', ['-C', linkInfo.repoRoot, 'rev-parse', 'HEAD'], { encoding: 'utf-8', timeout: 10_000 }).trim(); } catch { /* recovery text falls back */ }
       recovery.repoRoot = linkInfo.repoRoot;
-      try {
-        execFileSync('git', ['-C', linkInfo.repoRoot, ...(sha ? ['merge', '--ff-only', sha] : ['pull', '--ff-only'])], { stdio: 'inherit', timeout: 120_000 });
-        execFileSync('bun', ['install'], { cwd: linkInfo.repoRoot, env: upgradeEnv, stdio: 'inherit', timeout: 120_000 });
-        upgraded = true;
-      } catch {
-        if (installedDespiteFailure(oldVersion, method)) upgraded = true;
-        else {
-          console.error('Auto-upgrade failed. Try manually:');
-          console.error(`  cd ${linkInfo.repoRoot} && git pull && bun install`);
-        }
-      }
+      upgraded = upgradeClone({ repoRoot: linkInfo.repoRoot, move: sha ? ['merge', '--ff-only', sha] : ['pull', '--ff-only'], env: upgradeEnv,
+        byHand: `cd ${linkInfo.repoRoot} && git pull && bun install`, record: recordCloneFailure(oldVersion) });
       break;
     }
 
@@ -280,16 +276,14 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
   );
   let migrationsLine = 'Migrations: complete';
   const [gbrain, ...entry] = installedGbrain(method);
+  if (stopMcp && !noRestart) await stopMcpForMigrations();
   try {
     execFileSync(gbrain, [...entry, 'post-upgrade', ...(noAutopilotInstall ? ['--no-autopilot-install'] : [])], { env: upgradeEnv, stdio: 'inherit', timeout: postUpgradeTimeoutMs });
   } catch (e) {
     migrationsLine = await describeMigrationFailure(e, newVersion);
-    // post-upgrade is best-effort, don't fail the upgrade. BUT leave a
-    // trail so `gbrain doctor` can surface it and give the user a clear
-    // paste-ready recovery command. Silent failure here is how users end
-    // up with half-upgraded brains and no signal. A competing runner is
-    // not a failure: its own run finishes the migrations.
-    if ((e as { status?: number }).status !== MIGRATIONS_RUNNING_EXIT_CODE) recordUpgradeError({
+    // The new build stays installed, but the run exits non-zero (#13642) and leaves a trail so `gbrain doctor` can give
+    // the user a paste-ready recovery command. A competing runner is not a failure: its own run finishes the migrations.
+    if ((e as { status?: number }).status !== MIGRATIONS_RUNNING_EXIT_CODE) setCliExitVerdict(1), recordUpgradeError({
       phase: 'post-upgrade',
       fromVersion: oldVersion,
       toVersion: newVersion,
@@ -390,15 +384,8 @@ async function installStableRelease(method: string, target: { version: string; c
       setCliExitVerdict(1);
       return 'refused';
     }
-    try {
-      execFileSync('git', ['-C', link.repoRoot, 'merge', '--ff-only', target.commit], { stdio: cliChildStdio(), timeout: 120_000 });
-      execFileSync('bun', ['install'], { cwd: link.repoRoot, env: ctx.upgradeEnv, stdio: cliChildStdio(), timeout: 120_000 });
-      return 'installed';
-    } catch {
-      if (installedDespiteFailure(ctx.oldVersion, method)) return 'installed';
-      console.error(`Upgrade to v${target.version} failed. Try manually: cd ${link.repoRoot} && git merge --ff-only ${target.commit} && bun install`);
-      return 'failed';
-    }
+    return upgradeClone({ repoRoot: link.repoRoot, move: ['merge', '--ff-only', target.commit], env: ctx.upgradeEnv,
+      byHand: `cd ${link.repoRoot} && git merge --ff-only ${target.commit} && bun install`, record: recordCloneFailure(ctx.oldVersion) }) ? 'installed' : 'failed';
   }
   if (probeReleaseTag(target.version) === 'not_published') {
     console.error(`v${target.version} has no release tag on GitHub. Nothing was removed.`);
@@ -543,6 +530,9 @@ function installedVersion(method: string): string | null {
   }
 }
 
+const recordCloneFailure = (fromVersion: string): CloneUpgrade['record'] => ({ version, error, recover }) => recordUpgradeError({ phase: 'clone-install', fromVersion, toVersion: version, error, recover });
+
+/** Proof for a package install only: a clone reports the new version as soon as Git has moved it (upgrade-clone.ts). */
 function installedDespiteFailure(oldVersion: string, method: string): boolean {
   const observed = installedVersion(method);
   const o = observed ? parseSemver(observed) : null, prior = parseSemver(oldVersion);
@@ -981,6 +971,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
       ? 'Re-run `gbrain post-upgrade` after fixing local permissions (database migrations run on the brain host).'
       : 'Run `gbrain apply-migrations --yes` manually to retry.');
     report.warnings.push(`apply-migrations failed: ${msg}`);
+    report.status = 'failed';
   }
 
   // v0.28.5 (X1) + GST-7031: ensure pending schema migrations are applied
@@ -1155,7 +1146,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     console.warn(`\nSchema auto-apply skipped: ${msg}`);
     report.schema = 'skipped';
     report.warnings.push(`schema auto-apply skipped: ${msg}`);
-    if ((e as { code?: unknown }).code !== 'client_behind') console.warn('Run `gbrain init --migrate-only` manually if your brain is wedged.');
+    if ((e as { code?: unknown }).code !== 'client_behind') { report.status = 'failed'; console.warn('Run `gbrain init --migrate-only` manually if your brain is wedged.'); }
   }
 
   // v0.25.1: agent-readable advisory listing recommended skills the
@@ -1196,7 +1187,8 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   }
   // #6317 (I2): the supervisor's step; bare, so the check inherits its default window.
   (json ? console.error : console.log)(`Next: ${MOVEMENT_SUPERVISOR_STEP}`);
-  if (json) await writeJsonDocument(JSON.stringify(report));
+  if (report.status === 'failed') setCliExitVerdict(finishPostUpgrade(json, report, 1, opError('migration_failed', `The database migrations did not finish: ${report.warnings.at(-1)}`, 'Fix the cause, then run `gbrain post-upgrade` again.')));
+  else if (json) await writeJsonDocument(JSON.stringify(report));
 }
 
 /** The one-shot search-mode banner post-upgrade prints for a brain with no search.mode (stdout; stderr under --json). */

@@ -25,6 +25,8 @@ import {
   type ConfiguredLocalPath,
   type MacOsVolumeProbeOpts,
 } from '../../../core/macos-removable-volume.ts';
+import { runtimeInstallRoot } from '../../../core/runtime-build.ts';
+import { outdatedClonePackages } from '../../upgrade-clone.ts';
 import { assessHostMacOsLaunchAgentUpgradeRisk } from '../../macos-removable-volume-host.ts';
 
 /**
@@ -298,7 +300,9 @@ export async function checkUpgradeErrors(
         schemaCurrent = v >= LATEST_VERSION;
       } catch { /* unverifiable → keep warning */ }
     }
-    if (upgradeErrorResolved(latest.to_version, GBRAIN_BINARY_VERSION, schemaCurrent, latest.from_version)) {
+    // #13327: a clone runs the new version before its packages are installed, so the version alone resolves nothing.
+    const root = latest.phase === 'clone-install' ? runtimeInstallRoot() : null;
+    if (!(root && outdatedClonePackages(root).length) && upgradeErrorResolved(latest.to_version, GBRAIN_BINARY_VERSION, schemaCurrent, latest.from_version)) {
       return {
         name: 'upgrade_errors',
         status: 'ok',
