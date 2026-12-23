@@ -13,6 +13,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
+import { parseSourceConfig } from '../sources-load.ts';
 
 export const PRIVATE_TO_KEY = 'private_to';
 /** The `private_to` value for the brain's owner; any other value is a member id. */
@@ -32,6 +33,6 @@ export function assertNotPrivateSource(sourceId: string, config: unknown): void 
 }
 
 /** Is `sourceId` someone's private source? */
-export async function isPrivateSource(engine: Pick<BrainEngine, 'readSourceState'>, sourceId: string): Promise<boolean> {
-  return privateSourceOwner((await engine.readSourceState(sourceId))?.config) !== null;
+export async function isPrivateSource(engine: Pick<BrainEngine, 'readScopeSourceConfigs'>, sourceId: string): Promise<boolean> {
+  return privateSourceOwner(parseSourceConfig((await engine.readScopeSourceConfigs([sourceId]))[0]?.config)) !== null;
 }
