@@ -15,7 +15,7 @@ important: data-loss
 
 Your own text counts when you or your agent saved the page at any time, even if the source changed it later. On pages from before GBrain recorded who wrote what, and on some pages over 1 MiB, it can't always tell your edits from the source's. It then keeps the page, so pages you never changed may show up in the list.
 
-One exception: before 0.60.273.0, `gbrain migrate --to` could copy pages without their history or who wrote them. If you edited such a page before the move, GBrain may not recognize your edit. When the item is deleted at its source, the page can then still be erased after 72 hours, unless you also added something else to it, such as a take.
+One exception: before 0.60.273.0, `gbrain migrate --to` could copy pages without their history or who wrote them. If you edited such a page before the move, and its item changed at the source before you installed this version, GBrain may not recognize your edit. When the item is deleted at its source, the page can then still be erased after 72 hours, unless you also added something else to it, such as a take.
 
 Google mail, calendar and contacts and Apple Contacts work as before. A page you delete yourself is still erased after 72 hours.
 

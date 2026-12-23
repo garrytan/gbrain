@@ -922,7 +922,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       if (preparedPurge) { const purged = await purgePageInTransaction(tx, row, snapshot, preparedPurge); await clearOrphanedHolds(tx); return purged; }
       // GST-2518: a soft delete authors no content, so the tombstone keeps its tier (and a write over it the page's label guard).
       // #13632: an importer's own deletion is recorded, so the retention purge keeps what the owner added to the page.
-      if (!noop) { await tx.createVersion(row.slug, source);
+      if (!noop) { await tx.createVersion(row.slug, { ...source, bySource: typeof p.source_deleted === 'string' });
         await (typeof p.source_deleted === 'string' ? softDeleteSourcePagesInTransaction(tx, row.source_id, [row.slug], { deletedBy: p.source_deleted })
           : withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, source))); }
       else await releaseHiddenMoment(tx, Number(snapshot.page.id));

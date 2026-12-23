@@ -393,6 +393,20 @@ describe('the owner\'s additions count however they were saved', () => {
     } finally { await managed(engine, true); }
   }), 240_000);
 
+  // As `gbrain migrate --to` before 0.60.273.0 left it: neither versions, writers nor write requests.
+  for (const way of ['changed', 'deleted'] as const) test(`an edit from before a move that kept no history, when the source first ${way} the item`, () => each(async (engine, isManaged) => {
+    const f = await github(engine, isManaged);
+    await managed(engine, false);
+    await engine.putPage(slug, { type: 'note', title: 'Example issue', compiled_truth: 'My own note about this item.', timeline: '', frontmatter: {} }, { sourceId: f.id });
+    await engine.executeRaw('DELETE FROM page_versions WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)', [f.id, slug]);
+    await unrecorded(engine, f.id, isManaged, false);
+    if (way === 'changed') await f.change();
+    await f.deleteItem();
+    expect(await keptAfterPurge(engine, f.id, isManaged)).toEqual([{ ...NONE, edited_text: true }]);
+    expect((await engine.executeRaw(`SELECT 1 FROM pages p LEFT JOIN page_versions v ON v.page_id=p.id WHERE p.source_id=$1 AND p.slug=$2
+      AND (p.compiled_truth LIKE '%My own note%' OR v.compiled_truth LIKE '%My own note%') LIMIT 1`, [f.id, slug])).length).toBe(1);
+  }), 240_000);
+
   test('an edit of a page over 1 MiB that keeps the connector\'s mark', () => each(async (engine, isManaged) => {
     await engine.setConfig('pages.segmented_storage', 'on');
     try {

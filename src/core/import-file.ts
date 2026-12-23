@@ -736,10 +736,10 @@ export async function importFromContent(
         updatedAt: existing?.updated_at ?? nowDate,
         createdAt: fallbackCreatedAt({ existing, fileTimes: opts.fileTimes, now: nowDate }),
       });
-
       const demote = !segmented && bodyStorageOf(existing) === 'segmented';
       // Before the page write: an unpinned version reads the page itself, a demoted one references the generation it retires, a segmented one (#8729) sweeps segment rows so never beside the flip.
-      if (existing && (!preimage || demote || segmented)) await tx.createVersion(slug, preimage ? { ...txOpts, ...opts.history, preimage } : { ...txOpts, ...opts.history });
+      const history = { ...txOpts, ...opts.history, preimage: preimage ?? undefined, bySource: opts.content_author?.startsWith('connector:') };
+      if (existing && (!preimage || demote || segmented)) await tx.createVersion(slug, history);
       if (demote) await demoteSegmentedPage(tx, Number(existing!.id));
       // Every import keeps each stored row that is identical to its new chunk and
       // writes only the rest, so an edit rewrites only the chunks it changed. The
@@ -759,7 +759,7 @@ export async function importFromContent(
         content_author: opts.content_author !== undefined ? opts.content_author : opts.ingested_via ?? null };
       await pipelined(tx, [
         () => assertPreparedFactWithdrawals(tx, txOpts.sourceId, parsed.compiled_truth, parsed.timeline || '', slug),
-        async () => { if (existing && preimage && !demote && !segmented) await tx.createVersion(slug, { ...txOpts, ...opts.history, preimage }); },
+        async () => { if (existing && preimage && !demote && !segmented) await tx.createVersion(slug, history); },
         async () => {
           if (segmented) return segmented.apply(tx, { type: parsed.type, title: parsed.title, frontmatter: parsed.frontmatter, page_kind: 'markdown',
             effective_date: effectiveDate, effective_date_source: effectiveDateSource, import_filename: filenameForChain, source_path: opts.sourcePath ?? null,
