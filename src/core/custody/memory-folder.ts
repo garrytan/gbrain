@@ -64,10 +64,14 @@ let inMemory = isInMemory;
 /** Test seam: which of these places are in memory. */
 export function __setInMemoryForTest(test: ((place: string) => boolean) | null): void { inMemory = test ?? isInMemory; }
 
-const run = (command: string, ...args: string[]): { ok: boolean; out: string } => {
+type Tool = (command: string, ...args: string[]) => { ok: boolean; out: string };
+const runTool: Tool = (command, ...args) => {
   const done = spawnSync(command, args, { encoding: 'utf8', env: { PATH: SYSTEM_TOOLS }, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 });
   return { ok: done.status === 0, out: done.stdout ?? '' };
 };
+let run = runTool;
+/** Test seam: what the system's own tools answer. */
+export function __setSystemToolForTest(tool: ((real: Tool) => Tool) | null): void { run = tool ? tool(runTool) : runTool; }
 
 function onLinux(place: string): MemoryFolder | null {
   if (!inMemory(place)) return null;
@@ -99,7 +103,10 @@ function onMac(place: string): MemoryFolder | null {
   const remove = (text?: Text): Removed => {
     let kept: string[] = [];
     try {
-      if (isMounted(path)) {
+      const { ok, out } = run('mount');
+      // Nobody knows then whether files are on it, so it isn't taken away.
+      if (!ok) return { gone: false, kept };
+      if (mountedFrom(path, out) !== null) {
         kept = clear(path, path, text);
         // A program that gbrain did not start and that works in there keeps its disk. The text is off it by now.
         if (kept.length > 0 || usersOf(path).length > 0) return { gone: false, kept };
@@ -120,7 +127,7 @@ function onMac(place: string): MemoryFolder | null {
   remove();
   return null;
 }
-const mountedFrom = (path: string): string | null => run('mount').out.split('\n').find(line => line.includes(` on ${path} (`) || line.includes(` on /private${path} (`))?.split(' on ')[0] ?? null;
+const mountedFrom = (path: string, mounts: string = run('mount').out): string | null => mounts.split('\n').find(line => line.includes(` on ${path} (`) || line.includes(` on /private${path} (`))?.split(' on ')[0] ?? null;
 const isMounted = (path: string): boolean => mountedFrom(path) !== null;
 
 /** Null when this computer has no place in memory that only its owner can use. */

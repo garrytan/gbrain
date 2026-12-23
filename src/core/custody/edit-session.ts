@@ -37,7 +37,8 @@ const kill = (id: number): void => { try { process.kill(id, 'SIGKILL'); } catch 
 interface Seen { id: number; parent: number; since: string }
 /** Every process, without those that only wait to be taken off the list. */
 function processes(): Seen[] {
-  if (MAC) return spawnSync('/bin/ps', ['-axo', 'pid=,ppid=,stat=,lstart='], { encoding: 'utf8' }).stdout.split('\n').flatMap(line => { const [, id, parent, state, since] = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line) ?? []; return id && !state!.startsWith('Z') ? [{ id: Number(id), parent: Number(parent), since: since! }] : []; });
+  const list = MAC ? spawnSync('/bin/ps', ['-axo', 'pid=,ppid=,stat=,lstart='], { encoding: 'utf8' }) : null;
+  if (list) return list.stdout.split('\n').flatMap(line => { const [, id, parent, state, since] = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line) ?? []; return id && Number(id) !== list.pid && !state!.startsWith('Z') ? [{ id: Number(id), parent: Number(parent), since: since! }] : []; });
   return readdirSync('/proc').filter(name => /^\d+$/.test(name)).flatMap(name => {
     try {
       const stat = readFileSync(`/proc/${name}/stat`, 'latin1'), rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');

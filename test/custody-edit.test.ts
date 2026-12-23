@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import type { CustodyDeps } from '../src/commands/custody.ts';
 import type { Edited } from '../src/core/custody/edit-session.ts';
 import { pickEditor } from '../src/core/custody/editor.ts';
-import { __setInMemoryForTest, foldersLeft, makeMemoryFolder, swapIsReadable } from '../src/core/custody/memory-folder.ts';
+import { __setInMemoryForTest, __setSystemToolForTest, foldersLeft, makeMemoryFolder, swapIsReadable } from '../src/core/custody/memory-folder.ts';
 import { __trustFoldersAboveForTest } from '../src/core/custody/native.ts';
 import { bundleOf, cleanMachines, findLeaks, hasSshKeygen, machine, memoryStorage, owner, piped, sshKey, tree, type Answer, type Machine } from './helpers/custody-home.ts';
 import { launchTty, ptySupported, type TtySession } from './helpers/tty-harness.ts';
@@ -212,6 +212,18 @@ test.skipIf(process.platform !== 'linux')('no place that is really in memory: no
   __setInMemoryForTest(() => false);
   expect([makeMemoryFolder(), editFolders()]).toEqual([null, []]);
 });
+
+test.skipIf(process.platform !== 'darwin')('a memory disk stays when the list of disks can not be read, because a file may be on it', () => {
+  const made = makeMemoryFolder()!, draft = join(made.path, 'draft'), text = { name: 'demo.yaml', rescue: false };
+  try {
+    writeFileSync(draft, 'my own notes');
+    __setSystemToolForTest(real => (command, ...args) => command === 'mount' ? { ok: false, out: '' } : real(command, ...args));
+    expect(made.remove(text)).toEqual({ gone: false, kept: [] });
+    __setSystemToolForTest(null);
+    expect([readFileSync(draft, 'utf8'), made.remove(text)]).toEqual(['my own notes', { gone: false, kept: [draft] }]);
+    rmSync(draft);
+  } finally { __setSystemToolForTest(null); expect(made.remove(text)).toEqual({ gone: true, kept: [] }); }
+}, 120_000);
 
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
 /** An editor for these tests. It passes for vim, shows the text, does what its commands say and then waits. */
