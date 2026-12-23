@@ -16623,7 +16623,7 @@ function assertHardenedGitArgs(args) {
 }
 function hardenedGitSync(root, args, limits) {
   assertHardenedGitArgs(args);
-  const run = spawnSync2("git", [...HARDENED_GIT_ARGS, "-C", root, ...args], { env: hardenedGitEnvironment(), stdio: ["ignore", "pipe", limits.stderr ? "pipe" : "ignore"], timeout: limits.timeoutMs, maxBuffer: limits.maxBytes, killSignal: "SIGKILL" });
+  const run = spawnSync2("git", [...HARDENED_GIT_ARGS, ...limits.matchCase ? ["-c", "core.ignoreCase=false"] : [], "-C", root, ...args], { env: hardenedGitEnvironment(), stdio: ["ignore", "pipe", limits.stderr ? "pipe" : "ignore"], timeout: limits.timeoutMs, maxBuffer: limits.maxBytes, killSignal: "SIGKILL" });
   const code = run.error?.code;
   if (code === "ETIMEDOUT")
     return { ok: false, reason: "timeout" };
@@ -16703,9 +16703,10 @@ var init_hardened_git = __esm(() => {
     ["hash-object", new Set(["--no-filters", "--stdin-paths"])],
     ["check-attr", new Set(["-z", "--stdin"])],
     ["check-ignore", new Set(["-z", "--stdin"])],
-    ["diff-index", new Set(["--cached", "--quiet"])],
+    ["diff-index", new Set(["--cached", "--quiet", "-z"])],
     ["diff-tree", new Set(["-r", "-z", "--no-renames"])],
-    ["rev-list", new Set(["-1", "--stdin"])],
+    ["rev-list", new Set(["-1", "--stdin", "--not"])],
+    ["for-each-ref", new Set(["--format"])],
     ["config", new Set(["--no-includes", "--bool", "--get"])],
     ["log", new Set(LOG_SHAPES.flat())]
   ]);
