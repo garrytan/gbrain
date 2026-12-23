@@ -111,10 +111,12 @@ async function parseScope(ctx: OperationContext, raw: unknown, op: string): Prom
   return { source, ...(slugPrefix ? { slug_prefix: slugPrefix } : {}), ...(entity ? { entity } : {}) };
 }
 
-/** The pin's date bounds from the call: undefined when not passed, null when cleared with an empty string. */
+/** The pin's date bounds from the call: undefined when not passed, null when cleared with `none`. */
 function parsePeriod(p: Record<string, unknown>): { since?: string | null; until?: string | null } {
-  resolveOpDateBounds(p);
-  return Object.fromEntries((['since', 'until'] as const).filter(k => typeof p[k] === 'string').map(k => [k, (p[k] as string).trim() || null]));
+  const given = (['since', 'until'] as const).filter(k => p[k] !== undefined && p[k] !== null && p[k] !== '');
+  const period = Object.fromEntries(given.map(k => [k, p[k] === 'none' ? null : p[k]]));
+  resolveOpDateBounds(period);
+  return period as { since?: string | null; until?: string | null };
 }
 
 async function resolvePin(ctx: OperationContext, access: CallerAccess, rawId: unknown, op: string): Promise<PinRow> {

@@ -33,7 +33,7 @@ const HELP = [
   '      --wait-ms N        max wait for the first answer (default 30000)',
   '  pin --id <id>      activate an inactive pin (made over MCP, or imported from dream.auto_think)',
   '      --publish          publish a draft-only pin',
-  '      --since, --until   set the period on it; "" clears one (refreshes the answer)',
+  '      --since, --until   set the period on it; none clears one (refreshes the answer)',
   '  list               pins with freshness and blocked reason (--include-archived, --source <id>)',
   '  status <id>        the answer with per-sentence stale flags and the next action',
   '  refresh <id>       refresh now (--full recomputes; --wait-ms N)',

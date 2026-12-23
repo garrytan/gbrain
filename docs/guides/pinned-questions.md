@@ -57,6 +57,27 @@ The scope says where evidence comes from. Over MCP it is an object:
 
 The same question in two sources is two pins with two ids.
 
+### Questions about a period
+
+gbrain doesn't read dates out of the question. Say the period when you pin it:
+
+```bash
+gbrain questions pin "What did we ship?" --since 30d
+gbrain questions pin "What did we ship in March?" --since 2026-03-01 --until 2026-03-31
+```
+
+Only pages dated inside the period are evidence. `30d`, `2w` or `1y` is kept
+as written and counted back from each refresh, so "the last month" keeps
+moving. Over MCP, `questions_pin` takes the same `since` and `until`.
+
+To set or change the period of an existing pin, pass it with the id. `none`
+clears it. This refreshes the answer, which is a paid model call; `--defer`
+leaves it to the next cycle.
+
+```bash
+gbrain questions pin --id <id> --since 30d
+```
+
 ## What a receipt says
 
 Every pin, list, status and refresh returns the same fields:
