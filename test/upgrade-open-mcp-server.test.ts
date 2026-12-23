@@ -10,6 +10,7 @@
  *    restart of the (already current) build are stand-ins.
  */
 import { afterAll, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -80,7 +81,8 @@ else if (args[0] === '--no-bun-floor-check') {
   const git = (...args: string[]) => Bun.spawnSync(['git', '-c', 'user.name=Alice Example', '-c', 'user.email=alice@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: clone, env: { PATH: '/usr/bin:/bin', HOME: fx.home, GIT_CONFIG_NOSYSTEM: '1' } });
   git('init', '-q'); git('remote', 'add', 'origin', 'https://github.com/garrytan/gbrain.git'); git('add', '-A'); expect(git('commit', '-qm', 'new').exitCode).toBe(0);
   writeFileSync(join(fx.home, 'bin', 'git'), `#!/bin/sh\n[ "$1" = ls-remote ] && { printf '${commit}\\trefs/tags/stable\\n${commit}\\trefs/tags/v${VERSION}\\n'; exit 0; }\nexec '${Bun.which('git')}' "$@"\n`, { mode: 0o755 });
-  writeFileSync(join(fx.home, '.gbrain', 'clone-upgrade.json'), JSON.stringify({ repo_root: realpathSync(clone), from_version: VERSION, from_sha: 'b'.repeat(40) }));
+  mkdirSync(join(fx.home, '.gbrain', 'clone-upgrades'));
+  writeFileSync(join(fx.home, '.gbrain', 'clone-upgrades', `${createHash('sha256').update(realpathSync(clone)).digest('hex').slice(0, 16)}.json`), JSON.stringify({ repo_root: realpathSync(clone), from_version: VERSION, from_sha: 'b'.repeat(40) }));
   return (...args: string[]) => fx.run([cli, '--no-bun-floor-check', '--channel', 'stable', ...args]);
 }
 

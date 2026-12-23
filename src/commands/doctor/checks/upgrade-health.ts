@@ -26,7 +26,7 @@ import {
   type MacOsVolumeProbeOpts,
 } from '../../../core/macos-removable-volume.ts';
 import { runtimeInstallRoot } from '../../../core/runtime-build.ts';
-import { unfinishedCloneUpgrade } from '../../upgrade-clone.ts';
+import { cloneRecovery, unfinishedCloneUpgrade } from '../../upgrade-clone.ts';
 import { assessHostMacOsLaunchAgentUpgradeRisk } from '../../macos-removable-volume-host.ts';
 
 /**
@@ -285,6 +285,10 @@ export async function checkUpgradeErrors(
   engine: Pick<BrainEngine, 'getConfig'> | null,
 ): Promise<Check | null> {
   try {
+    // #13327: a clone runs the new version before its packages are installed, so neither the version nor the schema resolves this.
+    const root = runtimeInstallRoot();
+    const unfinished = root ? unfinishedCloneUpgrade(root) : null;
+    if (unfinished) return { name: 'upgrade_errors', status: 'warn', message: `The upgrade of the clone at ${root} from gbrain ${unfinished.from_version} did not get to its end. Recovery: ${cloneRecovery(root!)}` };
     const errPath = gbrainPath('upgrade-errors.jsonl');
     if (!existsSync(errPath)) return null;
     const lines = readFileSync(errPath, 'utf-8').split('\n').filter(l => l.trim());
@@ -300,9 +304,7 @@ export async function checkUpgradeErrors(
         schemaCurrent = v >= LATEST_VERSION;
       } catch { /* unverifiable → keep warning */ }
     }
-    // #13327: a clone runs the new version before its packages are installed, so the version alone resolves nothing.
-    const root = latest.phase === 'clone-install' ? runtimeInstallRoot() : null;
-    if (!(root && unfinishedCloneUpgrade(root)) && upgradeErrorResolved(latest.to_version, GBRAIN_BINARY_VERSION, schemaCurrent, latest.from_version)) {
+    if (upgradeErrorResolved(latest.to_version, GBRAIN_BINARY_VERSION, schemaCurrent, latest.from_version)) {
       return {
         name: 'upgrade_errors',
         status: 'ok',

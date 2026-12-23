@@ -46,14 +46,18 @@ if (args[0] === 'post-upgrade') process.exit(Number(readFileSync(${JSON.stringif
   release('99.0.0');
   git(seed, 'commit', '-qam', 'new'); git(seed, 'tag', 'v99.0.0'); git(seed, 'push', '-q', origin, 'HEAD', 'v99.0.0');
   const commit = git(seed, 'rev-parse', 'HEAD').trim();
-  mkdirSync(join(clone, 'node_modules', 'example-dep'), { recursive: true });
-  writeFileSync(join(clone, 'src', 'driver.ts'), `const stable = await Bun.file(${JSON.stringify(join(root, 'stable.json'))}).text();
+  const second = join(root, 'second');
+  git(root, 'clone', '-q', origin, second); git(second, 'reset', '-q', '--hard', 'HEAD~1');
+  for (const dir of [clone, second]) {
+    mkdirSync(join(dir, 'node_modules', 'example-dep'), { recursive: true });
+    writeFileSync(join(dir, 'src', 'driver.ts'), `const stable = await Bun.file(${JSON.stringify(join(root, 'stable.json'))}).text();
 globalThis.fetch = (async (url: unknown) => String(url).endsWith('/stable-record/stable.json') ? new Response(stable) : new Response('', { status: 404 })) as typeof fetch;
 const { runUpgrade } = await import(${JSON.stringify(join(REPO, 'src/commands/upgrade.ts'))});
 const { currentExitCode } = await import(${JSON.stringify(join(REPO, 'src/core/cli-force-exit.ts'))});
 await runUpgrade(process.argv.slice(2));
 process.exit(currentExitCode());
 `);
+  }
   /** Every install leaves the new release's manifest behind, also one that fails before the package's files are there. */
   writeFileSync(join(bin, 'bun'), `#!/bin/sh\n[ "$1" = --version ] && { echo 1.4.9; exit 0; }\necho "bun $*" >> '${calls}'\necho '{"version":"2.0.0"}' > node_modules/example-dep/package.json\nexit "$(cat '${root}/install-exit')"\n`, { mode: 0o755 });
   writeFileSync(join(bin, 'git'), `#!/bin/sh\n[ "$1" = ls-remote ] && { cat '${root}/tags'; exit 0; }\nexec '${Bun.which('git')}' "$@"\n`, { mode: 0o755 });
@@ -65,9 +69,9 @@ process.exit(currentExitCode());
     writeFileSync(join(root, 'tags'), version ? `${commit}\trefs/tags/stable\n${commit}\trefs/tags/v${version}\n` : '');
   };
   exits(1); stable('99.0.0');
-  const upgrade = (...args: string[]) => {
+  const upgradeIn = (dir: string, ...args: string[]) => {
     writeFileSync(calls, '');
-    const r = Bun.spawnSync([process.execPath, '--no-env-file', join(clone, 'src', 'driver.ts'), '--no-bun-floor-check', '--no-restart', ...args], { cwd: root, env, stdin: 'ignore' });
+    const r = Bun.spawnSync([process.execPath, '--no-env-file', join(dir, 'src', 'driver.ts'), '--no-bun-floor-check', '--no-restart', ...args], { cwd: root, env, stdin: 'ignore' });
     return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString(), calls: readFileSync(calls, 'utf8').split('\n').filter(l => /^bun|post-upgrade/.test(l)) };
   };
   const errors = () => existsSync(join(root, '.gbrain', 'upgrade-errors.jsonl')) ? readFileSync(join(root, '.gbrain', 'upgrade-errors.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
@@ -82,7 +86,7 @@ process.exit(0);`;
     const r = Bun.spawnSync([process.execPath, '--no-env-file', '-e', code], { cwd: root, env, stdin: 'ignore' });
     return JSON.parse(r.stdout.toString() || JSON.stringify({ error: r.stderr.toString() }));
   };
-  return { clone, exits, stable, upgrade, errors, doctor, at: () => JSON.parse(readFileSync(join(clone, 'package.json'), 'utf8')).version };
+  return { clone, exits, stable, upgrade: (...args: string[]) => upgradeIn(clone, ...args), upgradeSecond: () => upgradeIn(second), errors, doctor, at: () => JSON.parse(readFileSync(join(clone, 'package.json'), 'utf8')).version };
 }
 
 const ALL = ['bun install', 'gbrain post-upgrade'];
@@ -203,13 +207,33 @@ test('a clone put back on its old commit has no unfinished upgrade', () => {
   expect(fx.upgrade().calls).toEqual([]);
 }, 60_000);
 
-test('doctor names the failed install, also with the new version and complete-looking packages, until an upgrade got to its end', () => {
+test('a second clone on the same gbrain home that finishes its upgrade leaves the first one unfinished', () => {
+  const fx = fixture();
+  fx.upgrade();
+  fx.exits(0);
+  const second = fx.upgradeSecond();
+  expect(second.calls).toEqual(ALL);
+  expect(second.code, second.out).toBe(0);
+  fx.stable(VERSION);
+  expect(fx.doctor()).toMatchObject({ status: 'warn' });
+  expect(fx.upgradeSecond().calls).toEqual([]);
+  expect(fx.upgrade().calls).toEqual(ALL);
+}, 60_000);
+
+test('doctor names the unfinished upgrade, also with a current schema and version and complete-looking packages, until one got to its end', () => {
   const fx = fixture();
   fx.upgrade();
   // The version the ledger names is not newer than the running one: by version and schema alone it reads as resolved.
   const ledger = join(fx.clone, '..', '.gbrain', 'upgrade-errors.jsonl');
-  writeFileSync(ledger, readFileSync(ledger, 'utf8').replace('"to_version":"99.0.0"', `"to_version":"${VERSION}"`).replace(`"from_version":"${VERSION}"`, `"from_version":"${OLDER}"`));
-  expect(fx.doctor()).toMatchObject({ status: 'warn', message: expect.stringContaining(cloneRecovery(fx.clone)) });
+  const resolved = () => writeFileSync(ledger, readFileSync(ledger, 'utf8').replaceAll(`"from_version":"${VERSION}"`, `"from_version":"${OLDER}"`).replaceAll('"to_version":"99.0.0"', `"to_version":"${VERSION}"`));
+  resolved();
+  const warning = { status: 'warn', message: expect.stringContaining(cloneRecovery(fx.clone)) };
+  expect(fx.doctor()).toMatchObject(warning);
+  fx.exits(0, 1);
+  fx.upgrade();
+  resolved();
+  expect(fx.errors().at(-1)).toMatchObject({ phase: 'post-upgrade' });
+  expect(fx.doctor()).toMatchObject(warning);
   fx.exits(0);
   fx.upgrade();
   expect(fx.doctor()).toMatchObject({ status: 'ok' });

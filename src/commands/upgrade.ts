@@ -266,7 +266,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
   // next launch so the autopilot silent channel can swap + relaunch without
   // freezing its tick. connectEngine's pending-migration probe + runPostUpgrade run on boot.
   if (swapOnly) {
-    if (clone) finishedCloneUpgrade();
+    if (clone) finishedCloneUpgrade(clone.repoRoot);
     return;
   }
   // Run post-upgrade feature discovery (reads migration files from the NEW binary).
@@ -298,7 +298,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
         : 'Run: gbrain apply-migrations --yes',
     });
   }
-  if (clone && migrated) finishedCloneUpgrade();
+  if (clone && migrated) finishedCloneUpgrade(clone.repoRoot);
   // Run features scan to show what's new and what to fix
   try {
     execFileSync(gbrain, [...entry, 'features'], { stdio: 'inherit', timeout: 30_000 });

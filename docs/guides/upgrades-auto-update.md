@@ -116,7 +116,7 @@ the migrations, and prints the command that finishes it:
 `cd <clone> && bun install && gbrain upgrade`. Until an upgrade of that clone gets
 to its end, every `gbrain upgrade` takes the whole way again with its own options
 (`--stop-mcp`, `--swap-only`), also when the clone already is at the stable
-release, and `gbrain doctor` keeps naming the failed install. An invalid or
+release, and `gbrain doctor` keeps naming the unfinished upgrade. An invalid or
 unusable channel still changes nothing.
 
 If the migrations fail, the summary says `Migrations: failed` with the command to
