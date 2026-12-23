@@ -432,6 +432,7 @@ export function mountAdminConnections(
           idempotency_key: true,
           cas_expected_generation: true,
           rfc9457_errors: true,
+          oauth_client_file: true,
         },
         supported_providers: {
           vault: ['google', 'openai', 'anthropic', 'gemini', 'voyage', 'exa', 'github'],
@@ -469,10 +470,12 @@ export function mountAdminConnections(
         }));
         return;
       }
-      const connections = await service.listConnections({
+      const filter = {
         ...(providerRaw ? { provider: providerRaw } : {}),
         ...(storeRaw ? { store: storeRaw as ConnectionStore } : {}),
-      });
+      };
+      const connections = await service.listConnections(filter);
+      const providers = await service.listProviders(filter);
       sendJsonSafe(
         res,
         200,
@@ -480,6 +483,7 @@ export function mountAdminConnections(
           api_version: CONNECTIONS_API_VERSION,
           csrf_token: csrfForSession(sessionFromReq(req)),
           connections,
+          providers,
         },
         correlationId,
         [],
@@ -551,6 +555,14 @@ export function mountAdminConnections(
   app.post('/admin/api/v1/connections/:id/secret', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'secret', pathSuffix: 'secret', allowEmpty: false, requireIdempotencyKey: false },
       ({ id, body, correlationId, secrets }) => service.saveSecret(id, body, correlationId, secrets)));
+
+  app.post('/admin/api/v1/connections/:id/use', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
+    runIdempotentMutation(req, res, { action: 'use', pathSuffix: 'use', allowEmpty: false, requireIdempotencyKey: false },
+      ({ id, body, correlationId }) => service.setKeyUse(id, body, correlationId)));
+
+  app.post('/admin/api/v1/connections/:id/client', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
+    runIdempotentMutation(req, res, { action: 'client', pathSuffix: 'client', allowEmpty: false, requireIdempotencyKey: false },
+      async ({ id, body, correlationId, secrets }) => service.clientFiles.save(id, body, correlationId, secrets)));
 
   app.post('/admin/api/v1/connections/:id/oauth/start', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'oauth_start', pathSuffix: 'oauth/start', allowEmpty: true, requireIdempotencyKey: false },

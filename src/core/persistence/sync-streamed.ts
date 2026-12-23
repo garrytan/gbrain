@@ -22,7 +22,9 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { RegistryCode } from '../error-registry.ts';
+import { holdsHiddenFactRows } from '../import-hidden-rows.ts';
 import type { ContentRefusal } from '../import-screen.ts';
+import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
@@ -100,6 +102,8 @@ export async function prepareManagedSyncStreamed(engine: BrainEngine, row: Write
   const policy = await readPageBodyPolicy(engine);
   if (!policy.segmented || ref.bytes > policy.maxBytes) throw ctx.contentRefusal({ code: 'file_too_large',
     message: `File too large (${ref.bytes} bytes): segmented page storage (pages.segmented_storage) is off or the file is over pages.max_bytes (${policy.maxBytes}).` });
+  if (row.authority.remote && base && await holdsHiddenFactRows(engine, base.page)) throw ctx.contentRefusal({ code: 'file_too_large',
+    message: `${p.sourcePath} is over ${PAGE_MAX_BYTES} bytes, and page ${base.page.slug} has private or unreadable Facts rows that a sync started by a connected client cannot carry over to a file this large, so nothing was written. To replace the page with the file as it is, run gbrain sources retry-held ${row.source_id}, then gbrain sync, on the brain host.` });
   const filePath = syncFilePath(ctx.root, p.path, policy.maxBytes);
   const stat = filePath === null ? null : await lstat(filePath);
   if (!filePath || !stat || stat.size !== ref.bytes) throw changed();

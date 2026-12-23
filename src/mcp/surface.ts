@@ -129,6 +129,7 @@ export const STARTER_OPS: ReadonlySet<string> = new Set([
   'correct',
   // GST-4628: deterministic zero-LLM entity conflict and timeline views join starter (direct literals, so subagents gain nothing).
   'find_conflicts', 'entity_timeline',
+  'library_list', 'library_cite',
 ]);
 
 /**
@@ -145,6 +146,7 @@ export const ALWAYS_INCLUDED_STARTER_OPS: ReadonlySet<string> = new Set([
   'request_tools',
   'submit_agent',
   'get_agent_job',
+  'library_list', 'library_cite',
   // [EV8] capture is contract-bearing on the starter lanes (the retired FAQ
   // points agents at it) — usage-driven re-derivation must never propose
   // evicting it as a zero-usage newcomer.
@@ -399,13 +401,17 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     valid_from: 'Already accepted per item in items; it only dates the fact being written, to the same source under the same grant, and reads nothing.',
     facet: 'The brain-ops skill and docs/guides/profile.md name it; it only labels a fact for the caller\'s own profile, and the profile checks refuse any other page.',
     replaces: 'correct\'s refusal for a fact fix with no rule names remember {fact, replaces}; per call and per items[] entry, the target must be a world fact (or one on the caller\'s own member page) on the same entity and page, and a lower-tier write is held contested, so it changes only what forget plus remember could.',
-    content_origin: 'gbrain profile import labels each imported fact inferred; a starter caller may pass only inferred or tool_output (STARTER_PARAM_VALUES), which only lower a write\'s trust tier, and an inferred write never supersedes a user_said fact.',
+    content_origin: 'The verbs listing gbrain setup gives Claude Code and Codex shows it with "Set it"; user_said changes only a fact\'s label, never its trust tier, and inferred and tool_output only lower a write.',
+    promote_from_library: 'Explicit opt-in boolean confirming the user asked to save a reference-library excerpt into personal memory with provenance.',
   },
   recall: {
     grep: 'A substring filter that only narrows the facts returned; gbrain\'s connection check passes it.',
     limit: 'Caps rows per arm at 100; gbrain\'s connection check passes it.',
     source_ids: NARROW,
     max_chars: 'Only cuts the reply to whole facts and results within the cap, so a client with a response size limit can bound it; it reads nothing more.',
+    libraries: 'Narrows recall reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on recall without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
   },
   list_pages: {
     source_ids: NARROW, slug_prefix: LIST_FILTER, where: LIST_FILTER,
@@ -415,8 +421,19 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     fields: FULL_ROWS,
     since: 'Only narrows search results to pages dated on or after the bound, matching query\'s starter since filter.',
     until: 'Only narrows search results and ranking metadata to pages dated on or before the cutoff, matching query\'s starter until filter.',
+    libraries: 'Narrows search reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on search without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
   },
-  query: { fields: FULL_ROWS },
+  query: {
+    fields: FULL_ROWS,
+    libraries: 'Narrows query reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on query without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
+  },
+  library_cite: {
+    session_id: 'Optional session identifier for reference-library taint tracking on stdio/local sessions.',
+  },
   submit_agent: {
     max_turns: 'May only lower the job\'s turns below the default a call without it gets (STARTER_PARAM_CEILINGS); gbrain\'s connection check passes max_turns: 1.',
     queue: 'Only routes the job to the worker that claims that queue (a delegating client runs its own); the grant\'s concurrency and budget still apply.',
@@ -532,33 +549,6 @@ export function itemParamKeys(op: OperationMeta, params: Record<string, unknown>
 export const STARTER_PARAM_CEILINGS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
   submit_agent: { max_turns: SUBMIT_AGENT_DEFAULT_MAX_TURNS },
 };
-
-/** The only values a narrower surface accepts for a reviewed hidden parameter: starter callers may label a remember lower, never user_said. */
-export const STARTER_PARAM_VALUES: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
-  remember: { content_origin: ['inferred', 'tool_output'] },
-};
-
-/**
- * The first parameter value in `params` (top level, then remember's items) outside the values `surface` accepts for a
- * parameter it hides (STARTER_PARAM_VALUES), or undefined. Only a value the parameter's own enum accepts counts: anything
- * else is left to parameter validation, which never echoes it, and a refusal here can quote the value it names.
- */
-export function paramValueOffSurface(op: OperationMeta, params: Record<string, unknown>, surface: McpSurface): { param: string; value: unknown; allowed: readonly string[]; inItem: boolean } | undefined {
-  const values = STARTER_PARAM_VALUES[op.name];
-  if (surface === 'full' || !values) return undefined;
-  const listed = filterOpsForSurface([op], surface)[0];
-  const field = ITEM_PARAMS[op.name];
-  const items = field && Array.isArray(params[field]) ? (params[field] as unknown[]).filter((i): i is Record<string, unknown> => !!i && typeof i === 'object') : [];
-  for (const [param, allowed] of Object.entries(values)) {
-    if (listed?.params[param] !== undefined) continue;
-    const declared = (op.params[param] as { enum?: unknown[] } | undefined)?.enum ?? [];
-    for (const [where, inItem] of [[params, false], ...items.map(i => [i, true] as const)] as const) {
-      const value = where[param];
-      if (typeof value === 'string' && declared.includes(value) && !allowed.includes(value)) return { param, value, allowed, inItem };
-    }
-  }
-  return undefined;
-}
 
 /** The ceiling a surface puts on a parameter it hides, or undefined when it puts none. */
 export function paramCeiling(op: OperationMeta, param: string, surface: McpSurface): number | undefined {

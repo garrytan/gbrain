@@ -47,6 +47,7 @@ import {
 } from '../markdown-sections.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { WriteRequest } from './model.ts';
+import { assertToolCallsKept, storedBodyChunks } from './read-quote-guard.ts';
 import type { PreparedMutation } from './coordinator.ts';
 
 export const EDIT_PAGE_MAX_EDITS = 50;
@@ -91,7 +92,7 @@ const SEGMENTED_REMOTE_VIEW = { keepMaterializedMarkers: true } as const;
 
 const EDIT_REFUSAL_CODES = new Set(['edit_no_match', 'edit_ambiguous_match', 'edit_protected_span', 'edit_invalid', 'protected_fence_in_section']);
 
-function editError(code: string, message: string, suggestion: string, detail?: string): OperationError {
+export function editError(code: string, message: string, suggestion: string, detail?: string): OperationError {
   const error = new OperationError(code, message, suggestion, EDIT_PAGE_DOCS);
   if (detail !== undefined) error.detail = detail;
   return error;
@@ -1284,6 +1285,9 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
     const located = target.kind === 'edits'
       ? await locateSegmentedEdits(engine, { sourceId: row.source_id, slug: row.slug, page, edits: target.edits, within: target.within, remote: row.authority.remote, head, ledger, omitRows })
       : await locateSegmentedSectionEdit(engine, { sourceId: row.source_id, slug: row.slug, page, section: target.section, remote: row.authority.remote, head, ledger, omitRows });
+    if (located && row.authority.remote && located.replacements.some(r => Buffer.from(r.bytes).includes(', arguments omitted]'))) {
+      await assertToolCallsKept(engine, row, stored.page, 'edit_page', () => storedBodyChunks(engine, stored.page, located.replacements));
+    }
     return located && { replacements: located.replacements, outcome: located.diff };
   } });
 }

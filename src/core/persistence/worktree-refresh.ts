@@ -79,7 +79,7 @@ export interface WorktreeRefreshResult extends RefreshRunReport {
   status: 'already_current' | 'completed' | 'sync_blocked' | 'sync_deferred' | 'dry_run' | 'syncing' | 'abandoned' | 'nothing_to_resume';
   refresh_id: string | null; worktree_id: string; source_ids: string[]; old_head: string | null; target_head: string | null;
   upstream_ref: string | null; preserved_uncommitted: string[]; incoming_files?: number;
-  synced: RefreshMemberSync[]; sync_blocked?: RefreshSyncBlocked[]; next?: string;
+  synced: RefreshMemberSync[]; sync_blocked?: RefreshSyncBlocked[]; next?: string; /** How the refresh itself ended, when the sync it still owed gave `status` another value. */ refresh_status?: WorktreeRefreshResult['status'];
   /** #7679: an orphaned refresh this run finished (or rolled back) through the `--resume` path before its own refresh. */
   recovered?: { refresh_id: string; state: WorktreeRefreshState; status: WorktreeRefreshResult['status']; previous_holder: RefreshHolder | null };
   /** #7686: the diverged checkout's local commits this run published, merged with the upstream, before fast-forwarding (`sources.refresh_publish_diverged`). */
@@ -612,10 +612,10 @@ async function divergedRefusal(git: Git, root: string, sourceId: string, upstrea
   const argv = ['gbrain', 'git', 'commit-push', '--push-only', '--keep-checkout', '--scan-secrets', '--path', root, '--json'];
   const error = refusal('refresh_diverged',
     `The checkout HEAD ${oldHead} is not an ancestor of ${upstreamRef} (${targetHead}); a fast-forward is impossible and nothing changed.${rewrite ? ` ${rewrite} ${REFRESH_PUBLISH_DIVERGED_KEY} does not publish it on its own.` : ''}`,
-    `Publish ${local} merged with ${upstreamRef}: ${argv.map(q).join(' ')} (it merges in memory, refuses on a conflict and never moves the checkout), then retry gbrain sources refresh ${sourceId}. Ask the user first, because it pushes those commits (git -C ${q(root)} log --stat ${upstreamRef}..HEAD lists them). gbrain sources reclone ${sourceId} replaces the checkout instead and drops them.${hint ?? (rewrite ? '' : ` To let every refresh publish a diverged checkout this way on its own, the user can run gbrain config set ${REFRESH_PUBLISH_DIVERGED_KEY} true.`)}`);
+    `Publish ${local} merged with ${upstreamRef}: ${argv.map(q).join(' ')} (it merges in memory, refuses on a conflict and never moves the checkout), then retry gbrain sources refresh ${sourceId}. Ask the user first, because it pushes those commits (git -C ${q(root)} log --stat ${upstreamRef}..HEAD lists them). gbrain sources reclone ${sourceId} replaces the checkout instead, but only when its files match the remote's and no other work exists only there; it drops the local commits and deletes the files Git ignores, such as .env.${hint ?? (rewrite ? '' : ` To let every refresh publish a diverged checkout this way on its own, the user can run gbrain config set ${REFRESH_PUBLISH_DIVERGED_KEY} true.`)}`);
   error.fix = { argv, consent: [], actor: 'user', ask_user: true, requires_exclusive: false,
     why: `HEAD has ${local} that ${upstreamRef} lacks while ${upstreamRef} moved on; pushing HEAD merged with it makes HEAD an ancestor of the upstream, so the refresh can fast-forward.`,
-    user_message: rewrite ? `The checkout of source ${sourceId} cannot be published on its own: ${rewrite} Push this checkout's history merged with the remote anyway, or replace the checkout with gbrain sources reclone ${sourceId}?`
+    user_message: rewrite ? `The checkout of source ${sourceId} cannot be published on its own: ${rewrite} Push this checkout's history merged with the remote anyway, or replace the checkout with gbrain sources reclone ${sourceId}? Replacing it works only when its files match the remote's and no other work exists only there. It drops the local commits and deletes files Git ignores, such as .env.`
       : `The checkout of source ${sourceId} has ${local} that were never pushed while its remote moved on. Push them, merged with the remote, so gbrain can bring the checkout up to date? Conflicting files stop the push and change nothing.`,
     docs: 'docs/guides/write-refusals.md#refresh_diverged' };
   return error;
@@ -733,7 +733,7 @@ async function syncMembers(engine: BrainEngine, git: Git, row: WorktreeRefreshRo
       catch (error) {
         const failure = error instanceof OperationError ? error : opError('storage_error', error instanceof Error ? error.message : String(error),
           `The managed sync of source ${sourceId} failed during refresh ${row.id}. Check its writer status, fix the cause, then resume with gbrain sync --source ${sourceId} --no-pull.`);
-        blocked.push({ source_id: sourceId, code: failure.code, message: failure.message, resume: `gbrain sync --source ${sourceId} --no-pull` });
+        blocked.push({ source_id: sourceId, code: failure.code, message: redact(failure.message), resume: `gbrain sync --source ${sourceId} --no-pull` });
         status = 'blocked';
         break;
       }
@@ -841,7 +841,8 @@ export async function refreshWorktree(engine: BrainEngine, sourceId: string, opt
   if (!owed.synced.length) return result;
   const blocked = [...(result.sync_blocked ?? []), ...owed.blocked];
   const next = [result.next, ...owed.resume].filter(Boolean).join(' ; ');
-  return { ...result, status: blocked.length ? 'sync_blocked' : owed.resume.length ? 'sync_deferred' : result.status,
+  const status = blocked.length ? 'sync_blocked' : owed.resume.length ? 'sync_deferred' : result.status;
+  return { ...result, status, ...(status !== result.status ? { refresh_status: result.status } : {}),
     synced: [...result.synced, ...owed.synced], ...(blocked.length ? { sync_blocked: blocked } : {}), ...(next ? { next } : {}) };
 }
 
@@ -897,8 +898,7 @@ const owedSyncNote = (owed: OwedSync) => `The worktree's last refresh ended with
 
 const redact = (text: string) => {
   const home = homedir();
-  const escaped = home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const ownHome = new RegExp(`${escaped}(?![\\w.-])`, 'g');
+  const ownHome = new RegExp(`${home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`, 'g');
   return redactConnectionInfo(redactUrlsInText(home.length > 1 ? text.replace(ownHome, '~') : text));
 };
 const LOOKUP_MS = 3_000;
@@ -958,7 +958,7 @@ async function runRefresh(engine: BrainEngine, sourceId: string, opts: RefreshOp
   const tick = () => once().catch(error => {
     if (!(RETRY_IN_TICK in error)) throw error;
     return once().catch(again => {
-      error.message += ` A retry in the same run was refused too (${again instanceof OperationError ? again.code : 'internal_error'}): ${again instanceof Error ? again.message : String(again)}`;
+      error.message += ` A retry in the same run was refused too (${again instanceof OperationError ? again.code : 'internal_error'}): ${redact(again instanceof Error ? again.message : String(again))}`;
       throw error;
     });
   });
@@ -997,7 +997,7 @@ async function refreshOnce(engine: BrainEngine, sourceId: string, opts: RefreshO
           if (result.blocked) blocked.push(result.blocked);
           synced.push({ source_id: member, status: result.status, last_commit: await lastCommit(engine, member) });
         } catch (error) {
-          blocked.push({ source_id: member, code: error instanceof OperationError ? error.code : 'storage_error', message: error instanceof Error ? error.message : String(error),
+          blocked.push({ source_id: member, code: error instanceof OperationError ? error.code : 'storage_error', message: redact(error instanceof Error ? error.message : String(error)),
             resume: `gbrain sync --source ${member} --no-pull` });
         }
       }

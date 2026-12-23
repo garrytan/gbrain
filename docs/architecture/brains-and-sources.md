@@ -30,6 +30,9 @@ Brains are enumerated by:
 Routing: `--brain <id>`, `GBRAIN_BRAIN_ID`, `.gbrain-mount` dotfile, or
 longest-path match against registered mount paths. Falls back to `host`.
 
+File storage (`storage` in `~/.gbrain/config.json`) belongs to the host brain. A mount has none of its own, so
+`gbrain files` commands and the file tools that need storage stop when you name one.
+
 ### Sources (the repo axis)
 
 A **source** is a named content repo *inside* one brain. Every `pages` row

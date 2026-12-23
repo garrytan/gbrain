@@ -268,6 +268,8 @@ gbrain loops unmute thread <id>      the loops it closed are re-checked on the
                                      next sync (--dry-run lists them)
 gbrain loops drop sender <email>     close every open reply-owed loop from one
                                      sender (--dry-run first; cannot be undone)
+gbrain loops hide <id>               keep a loop from other readers of this brain
+gbrain loops share <id>              undo hide
 ```
 
 **Say to your agent:** *"Who is waiting on me?"* / *"open loops"* — routes to
@@ -275,6 +277,12 @@ the google-loops skill, whose daily-operation runbook covers muting: your
 agent runs `gbrain loops mute sender <email>` to stop tracking a sender and
 `gbrain loops unmute sender <email>` to undo it (unmute has no trigger of its
 own; the agent reaches for the command directly).
+
+**Who else sees a loop.** Other people and agents with access to a source get its
+loops with `open_loops`, except loops from a page they can't open and loops you
+hid with `gbrain loops hide <id>`. A hidden loop stays hidden when gbrain reads its
+thread again, as long as gbrain recognizes it as the same loop. If the quoted
+sentence changes, it can come back as a new loop.
 
 `gbrain waiting` and `gbrain loops list` read across **every source in the
 brain** by default (loops live in google sources, not `default` — a
