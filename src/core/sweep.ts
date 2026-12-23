@@ -346,6 +346,15 @@ export function _resetDeferredSegmentedPagesForTests(): void {
   deferredSegmentedPages.clear();
 }
 
+/** How these pages' links follow renames (#12528), and every slug the links then name. */
+async function followRenames(engine: BrainEngine, sourceId: string,
+  pages: ReadonlyArray<{ slug: string; candidates: ReadonlyArray<{ targetSlug: string; targetSourceId?: string; fromSlug?: string }> }>) {
+  const { liveSlugAliases } = await import('./persistence/links-preparation.ts');
+  const follow = followSlugAliases(await liveSlugAliases(engine, sourceId, pages.flatMap(p => p.candidates.map(c => c.targetSlug))), sourceId);
+  const needed = new Set(pages.flatMap(({ slug, candidates }) => [slug, ...candidates.flatMap(c => [follow(c).targetSlug, ...(c.fromSlug ? [c.fromSlug] : [])])]));
+  return { follow, needed };
+}
+
 /**
  * Pass 2 body. Calls the SAME per-page cores as `gbrain extract
  * links|timeline --source db` (extract.ts:extractLinksFromDB /
@@ -514,16 +523,7 @@ async function runLinksTimelinePass(
     const grammar = await readLineGrammarSettings(engine);
     const lineGrammar = { enabled: grammar.enabled, allowUndeclaredTypes: grammar.allowUndeclaredTypes };
     if (pageCandidates.length > 0) {
-      const { liveSlugAliases } = await import('./persistence/links-preparation.ts');
-      const follow = followSlugAliases(await liveSlugAliases(engine, sourceId, pageCandidates.flatMap(p => p.candidates.map(c => c.targetSlug))), sourceId);
-      const needed = new Set<string>();
-      for (const { slug, candidates } of pageCandidates) {
-        needed.add(slug);
-        for (const c of candidates) {
-          needed.add(follow(c).targetSlug);
-          if (c.fromSlug) needed.add(c.fromSlug);
-        }
-      }
+      const { follow, needed } = await followRenames(engine, sourceId, pageCandidates);
       const { allSlugs, slugToSources, metadata } = await lookupRefsForSlugs(engine, [...needed]);
       for (const row of metadata) endpointMetadata.set(`${row.source_id}\0${row.slug}`, row);
       // #3478: the 'default' fallback is a federation feature — a sweep over an

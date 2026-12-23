@@ -13,6 +13,7 @@ import { metafilePagePredicate, type MetafileHeadReader } from '../core/sync-met
 import { classifyPreservedSourcePath } from '../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
 import { readGitSourceHolds } from '../core/persistence/sync-holds.ts';
+import { readSlugRootMode } from '../core/sync-anchor.ts';
 import { discoverGitRoot } from '../core/sync-git.ts';
 import { relativeEscapesRoot } from '../core/path-confine.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
@@ -339,7 +340,7 @@ export async function withPreservedLinkTargets(
   opts: PreservedLinkTargetsOpts = {},
 ): Promise<MarkdownTree> {
   if (tree.preservedTargets !== undefined) return tree;
-  const rows = await loadFilePages(engine, opts.sourceId), named = nameFilesByPage(tree, rows);
+  const rows = await loadFilePages(engine, opts.sourceId), named = await nameFilesByPage(engine, dir, tree, rows, opts);
   const preservedTargets = await loadPreservedLinkTargets(engine, dir, rows, new Set(named.slugToPath.keys()), opts);
   return { ...named, preservedTargets };
 }
@@ -361,12 +362,23 @@ async function loadFilePages(engine: Partial<Pick<BrainEngine, 'executeRaw'>>, s
   }
 }
 
+/** Whether the source's `source_path` values start at `dir`. A source inside a Git checkout records them from the Git root, unless it is pinned `source-root`. */
+async function recordsPathsFrom(engine: Partial<Pick<BrainEngine, 'executeRaw' | 'getConfig'>>, dir: string, opts: PreservedLinkTargetsOpts): Promise<boolean> {
+  if (opts.rowRoot !== undefined) return resolve(opts.rowRoot) === resolve(dir);
+  if (!sourceGitScope(dir)?.length) return true;
+  const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
+  const mode = await readSlugRootMode(engine as BrainEngine, sourceId) ?? (sourceId === DEFAULT_SOURCE_ID ? await readSlugRootMode(engine as BrainEngine, undefined) : null);
+  return mode === 'source-root';
+}
+
 /**
  * #12517: a page can keep a slug its file's path does not give (`notes/café`, `notes/a--b`), through the `slug:` line import
  * reads. Named by its path, such a file is a page that does not exist, and extraction dropped the links to and from the page
- * and its timeline. So it gets its page's slug here, unless two pages share the file or another file already has that slug.
+ * and its timeline. So it gets its page's slug here, unless two pages share the file, another file already has that slug, or
+ * the source records its paths from another folder than `dir`.
  */
-function nameFilesByPage(tree: MarkdownTree, rows: readonly FilePage[]): MarkdownTree {
+async function nameFilesByPage(engine: Partial<Pick<BrainEngine, 'executeRaw' | 'getConfig'>>, dir: string, tree: MarkdownTree,
+  rows: readonly FilePage[], opts: PreservedLinkTargetsOpts = {}): Promise<MarkdownTree> {
   const key = (path: string) => path.split(sep).join('/').normalize('NFC');
   const owners = new Map<string, string | null>();
   for (const row of rows) {
@@ -380,7 +392,7 @@ function nameFilesByPage(tree: MarkdownTree, rows: readonly FilePage[]): Markdow
     renamed = true;
     return { ...file, slug };
   });
-  if (!renamed) return tree;
+  if (!renamed || !await recordsPathsFrom(engine, dir, opts)) return tree;
   const slugToPath = new Map<string, string>();
   for (const file of files) indexSlugPath(slugToPath, file.slug, file.relPath);
   return { ...tree, files, slugToPath };
@@ -428,7 +440,7 @@ export async function indexEngineMarkdownTree(
   if (opts?.includePreserved !== false && opts?.sourceId !== undefined && typeof engine.executeRaw === 'function') {
     return withPreservedLinkTargets(engine as Pick<BrainEngine, 'executeRaw'>, dir, tree, opts);
   }
-  return nameFilesByPage(tree, await loadFilePages(engine, opts?.sourceId));
+  return nameFilesByPage(engine, dir, tree, await loadFilePages(engine, opts?.sourceId), opts);
 }
 
 export function indexSlugPath(index: Map<string, string>, slug: string, relPath: string): void {
