@@ -969,6 +969,25 @@ async function migrateConsent(engine: BrainEngine, args: string[], flags: Return
   return auth !== null;
 }
 
+/** The config file's embedding settings and which brain `--status` read; informational, so an unreadable config reads as unknown. */
+async function configuredBrain() {
+  let filePlane: { model?: string | null; dims?: number | null } | null = null;
+  let identity = { engine: 'unknown', target: 'unknown' };
+  try {
+    const { loadConfigFileOnly, loadConfig } = await import('../core/config.ts');
+    const fileCfg = loadConfigFileOnly();
+    filePlane = fileCfg
+      ? { model: fileCfg.embedding_model ?? null, dims: fileCfg.embedding_dimensions ?? null }
+      : null;
+    const cfg = loadConfig();
+    if (cfg?.database_url) identity = { engine: 'postgres', target: redactPgUrl(cfg.database_url) };
+    else if (cfg?.database_path) identity = { engine: 'pglite', target: cfg.database_path };
+    else identity = { engine: cfg?.engine ?? 'pglite', target: 'default path' };
+  } catch { // silent-read-ok: informational; an unreadable config is reported as unknown
+  }
+  return { filePlane, identity };
+}
+
 export async function runMigrateEmbeddings(
   engine: BrainEngine,
   args: string[],
@@ -996,19 +1015,7 @@ export async function runMigrateEmbeddings(
     for (const k of ['VOYAGE_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY']) {
       keyPresence[k] = Boolean(process.env[k]);
     }
-    let filePlane: { model?: string | null; dims?: number | null } | null = null;
-    let identity = { engine: 'unknown', target: 'unknown' };
-    try {
-      const { loadConfigFileOnly, loadConfig } = await import('../core/config.ts');
-      const fileCfg = loadConfigFileOnly();
-      filePlane = fileCfg
-        ? { model: fileCfg.embedding_model ?? null, dims: fileCfg.embedding_dimensions ?? null }
-        : null;
-      const cfg = loadConfig();
-      if (cfg?.database_url) identity = { engine: 'postgres', target: redactPgUrl(cfg.database_url) };
-      else if (cfg?.database_path) identity = { engine: 'pglite', target: cfg.database_path };
-      else identity = { engine: cfg?.engine ?? 'pglite', target: 'default path' };
-    } catch { /* informational */ }
+    const { filePlane, identity } = await configuredBrain();
 
     const target = report.marker.kind === 'live' ? report.marker.state
       : { to_model: report.db_plane.model ?? '', to_dims: Number(report.db_plane.dims) };

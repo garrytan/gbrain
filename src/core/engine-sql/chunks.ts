@@ -844,6 +844,26 @@ export function chunklessPagesWhere(opts?: { sourceId?: string }): SqlFragment {
   return joinFragments(conds, ' AND ');
 }
 
+/**
+ * The text an embed run would send, per page, for its price: the queue's own selection (`staleChunkWhere`), or with
+ * `all` every piece of the pages it may embed; and the text of pages it chunks first, which only a stale run does.
+ */
+export function embedTextWorkSql(column: string, scope: { sourceId?: string; all?: boolean }) {
+  const bySource = scope.sourceId ? { sourceId: scope.sourceId } : undefined;
+  const chunkWhere = scope.all
+    ? sqlFragment`p.deleted_at IS NULL AND ${trustedSql(chunkGenerationFilter('p', 'cc'))} AND ${trustedSql(embeddablePageFilter('p'))}${bySource ? sqlFragment` AND p.source_id = ${bySource.sourceId}` : sqlFragment``}`
+    : staleChunkWhere(column, bySource);
+  return {
+    chunks: renderFragment(sqlFragment`SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(cc.chunk_text)), 0)::bigint AS chars,
+        COALESCE(SUM(CASE WHEN cc.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
+      FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+      WHERE ${chunkWhere}
+      GROUP BY p.id, p.title, p.contextual_retrieval_mode`),
+    chunkless: scope.all ? null : renderFragment(sqlFragment`SELECT COUNT(*) AS n, COALESCE(SUM(length(p.compiled_truth) + length(p.timeline)), 0)::bigint AS chars FROM pages p
+      WHERE ${chunklessPagesWhere(bySource)} AND ${trustedSql(embeddablePageFilter('p'))}`),
+  };
+}
+
 export async function countChunklessPagesWithContent(exec: ScopedRead, opts?: { sourceId?: string }): Promise<number> {
     const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS count FROM pages p WHERE ${chunklessPagesWhere(opts)}`);
     const { rows } = await exec.unsafe<{ count?: number }>(text, params);

@@ -1999,8 +1999,7 @@ export interface BrainHealth {
    * semantics after Bug 11 doc-drift fix.
    */
   orphan_pages: number;
-  /** Chunks without a vector that an embed run would send; `embed_coverage` counts the same chunks. Pages marked embed_skip, held for approval or at their spend cap count in neither (`embeddablePageFilter`; doctor `partial_embedding` lists the held ones). */
-  missing_embeddings: number;
+  missing_embeddings: number; // of the pages an embed run may send (embeddablePageFilter), as embed_coverage
   /**
    * Composite quality score, 0-100. Weighted sum of five components: embed
    * coverage, link density, timeline coverage, orphan avoidance, dead-link
