@@ -455,6 +455,7 @@ describe('#7619 split rules', () => {
       'src/eval/longmemeval/via-operation.ts': 'git child argv',
       'src/core/backup/repository.ts': 'git child argv',
       'src/core/git/commit-guard.ts': 'git child argv',
+      'src/core/git/remote-copies.ts': 'git child argv',
       'src/commands/doctor/checks/foreign-writers.ts': 'git child argv',
       'src/commands/doctor/checks/secret-store.ts': 'git child argv (log --grep= for held-back publish commits)',
       'src/core/persistence/pending-import.ts': 'git child argv',

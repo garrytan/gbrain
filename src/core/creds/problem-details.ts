@@ -47,6 +47,8 @@ export type ConnectionErrorCode =
   | 'OAUTH_REQUIRED'
   | 'OAUTH_NOT_SUPPORTED'
   | 'OAUTH_CLIENT_NOT_CONFIGURED'
+  | 'OAUTH_CLIENT_FILE_INVALID'
+  | 'OAUTH_REDIRECT_NOT_REGISTERED'
   | 'INVALID_OAUTH_STATE'
   | 'INVALID_COMPLETION_TICKET'
   | 'COMPLETION_TICKET_EXPIRED'
@@ -211,7 +213,27 @@ const PROBLEM_CATALOG: Readonly<Record<ConnectionErrorCode, ProblemTemplate>> = 
     defaultSideEffects: 'none',
     defaultRetryAfter: null,
     defaultReconcileHint: null,
-    defaultNextAction: 'Configure the provider OAuth client record in the credential vault before starting OAuth.',
+    defaultNextAction: 'Send the account\'s Google client file to POST /admin/api/v1/connections/:id/client, then start OAuth again.',
+    anchor: 'oauth-client-setup',
+  },
+  OAUTH_CLIENT_FILE_INVALID: {
+    status: 422,
+    title: 'Not a usable OAuth client file',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: 'Nothing was saved, and an existing connection keeps working.',
+    defaultNextAction: 'In the Google Cloud console, create an OAuth client of type "Web application", download its JSON file and send that.',
+    anchor: 'oauth-client-setup',
+  },
+  OAUTH_REDIRECT_NOT_REGISTERED: {
+    status: 422,
+    title: 'The OAuth client does not allow this return address',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: 'Nothing was saved, and an existing connection keeps working.',
+    defaultNextAction: 'In the Google Cloud console, add the address to the client\'s "Authorized redirect URIs", download the JSON file again and send that.',
     anchor: 'oauth-client-setup',
   },
   INVALID_OAUTH_STATE: {

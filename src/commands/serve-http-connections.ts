@@ -492,6 +492,7 @@ export function mountAdminConnections(
           cas_expected_generation: true,
           rfc9457_errors: true,
           message_connections_v1: true,
+          oauth_client_file: true,
         },
         supported_providers: {
           vault: ['google', 'openai', 'anthropic', 'gemini', 'voyage', 'exa', 'github'],
@@ -560,6 +561,10 @@ export function mountAdminConnections(
   app.post('/admin/api/v1/connections/:id/use', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'use', pathSuffix: 'use', allowEmpty: false, requireIdempotencyKey: false },
       ({ id, body, correlationId }) => service.setKeyUse(id, body, correlationId)));
+
+  app.post('/admin/api/v1/connections/:id/client', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
+    runIdempotentMutation(req, res, { action: 'client', pathSuffix: 'client', allowEmpty: false, requireIdempotencyKey: false },
+      async ({ id, body, correlationId, secrets }) => service.clientFiles.save(id, body, correlationId, secrets)));
 
   app.post('/admin/api/v1/connections/:id/oauth/start', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'oauth_start', pathSuffix: 'oauth/start', allowEmpty: true, requireIdempotencyKey: false },
