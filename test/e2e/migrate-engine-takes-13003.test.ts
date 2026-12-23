@@ -1,4 +1,4 @@
-/** #13003: `gbrain migrate` keeps takes to and from a real Postgres. The PGLite-only cases are in test/migrate-engine-takes-13003.serial.test.ts. */
+/** #13003: `gbrain migrate` keeps takes to and from a real Postgres. The PGLite-only cases are in test/migrate-engine-takes{,-retry,-recopy}-13003.serial.test.ts. */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';

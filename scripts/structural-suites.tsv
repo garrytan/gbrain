@@ -36,6 +36,7 @@ test/autopilot-tick-health-7236.test.ts	#7236 autopilot tick health read (${kind
 test/backup-cli.serial.test.ts	runBackupCli — PGLite lock fallback	3	readFileSync,source-surface-helper
 test/backup-invalidation.serial.test.ts	bootstrap repo — recordRepoInReceipt contract (source-text pin)	2	readFileSync
 test/backup-private-path-text-5312.test.ts	(file-level)	3	readFileSync
+test/backup-restore-acting-settings.test.ts	(file-level)	8	readFileSync
 test/backup-restore-sql-steps.test.ts	every SQL write of the PGLite restore has a Rust disposition	3	readFileSync
 test/behavior-change-notice-6712-block.test.ts	#6712 PR 4b BEHAVIOR_CHANGES block	4	readFileSync
 test/book-mirror.test.ts	gbrain book-mirror — source file invariants	3	readFileSync
@@ -366,7 +367,7 @@ test/scripts/check-core-world-reads.test.ts	check-core-world-reads.ts: the ratch
 test/scripts/check-dynamic-ci.test.ts	check-dynamic-ci.ts	4	exec-scan,readFileSync
 test/scripts/check-function-size.test.ts	check-function-size.ts rules	11	readFileSync
 test/scripts/check-item-allowlist-catches.test.ts	CLI	2	readFileSync
-test/scripts/check-master-preserved.test.ts	(file-level)	82	readFileSync
+test/scripts/check-master-preserved.test.ts	(file-level)	86	readFileSync
 test/scripts/check-public-surface.test.ts	dropped manifest entries	7	bun-file
 test/scripts/check-public-surface.test.ts	the base it compares with	10	bun-file
 test/scripts/check-public-surface.test.ts	the committed manifest	3	bun-file
@@ -375,6 +376,7 @@ test/scripts/check-test-expiry-clocks.test.ts	(file-level)	18	exec-scan
 test/scripts/chunk-visibility-ratchet.test.ts	check-chunk-visibility.ts	6	readFileSync
 test/scripts/ci-bounded-run.test.ts	(file-level)	7	readFileSync
 test/scripts/ci-dispatch-dedup.test.ts	PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml graph)	5	readFileSync
+test/scripts/ci-doc-deletion-guard.test.ts	workflow contract (.github/workflows/fix-wave-gate.yml)	3	readFileSync
 test/scripts/ci-executed-counts.test.ts	CLI	2	readFileSync
 test/scripts/ci-gates.test.ts	CI execution evidence	11	readFileSync
 test/scripts/ci-gates.test.ts	test:full exit status	0	readFileSync
@@ -387,14 +389,15 @@ test/scripts/ci-manifest-diff.test.ts	test.yml dependency-audit scope	2	readFile
 test/scripts/ci-pr-scope.test.ts	pull-request CI scope	15	readFileSync
 test/scripts/ci-readme-quickstart.test.ts	.github/workflows/readme-quickstart.yml contract	1	readFileSync
 test/scripts/ci-readme-quickstart.test.ts	extractReadmeQuickstart	5	readFileSync
-test/scripts/ci-runner-routing.test.ts	CI runner routing	8	readFileSync
+test/scripts/ci-runner-routing.test.ts	CI runner routing	10	readFileSync
 test/scripts/ci-shard-weights.test.ts	workflow shard-weight caching and required check preservation	4	readFileSync
 test/scripts/ci-ubicloud-list.test.ts	ci-ubicloud.ts --list	5	readFileSync
 test/scripts/classify-tests.test.ts	classify-tests detectors	23	bun-file,doctor-source-helper,exec-scan,readFileSync,source-surface-helper
 test/scripts/classify-tests.test.ts	structural-suites manifest	1	readFileSync
+test/scripts/contributor-gate-job.test.ts	contributor-gate	7	readFileSync
 test/scripts/convergence-split.test.ts	managed-sync convergence cells (GST-4289)	3	readFileSync
 test/scripts/coverage-diff-gate.test.ts	exemptions	3	readFileSync
-test/scripts/data-safety-native-workflow.test.ts	data-safety native CI coverage	23	readFileSync
+test/scripts/data-safety-native-workflow.test.ts	data-safety native CI coverage	24	readFileSync
 test/scripts/e2e-backend-matrix.test.ts	scripts/e2e-backend-matrix.txt	3	readFileSync
 test/scripts/e2e-live-key-only.test.ts	shared live-key E2E exclusion list	4	readFileSync
 test/scripts/e2e-matrix.test.ts	frozen E2E matrix	9	readFileSync
@@ -414,7 +417,7 @@ test/scripts/gh-issue-agent-filed.test.ts	agent-filed label	2	readFileSync
 test/scripts/harness-check-workflow.test.ts	harness-check workflow public base-image cache safety invariants	4	readFileSync
 test/scripts/heavy-door-workflow.test.ts	heavy door supply chain and coverage gates	8	readFileSync
 test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	6	readFileSync
-test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	6	readFileSync
+test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	7	readFileSync
 test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: the dispatch gate step	4	exec-scan
 test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: which events start the macOS jobs	4	exec-scan,readFileSync
 test/scripts/native-lock-prebuilds.test.ts	native lock distribution integrity	2	readFileSync
@@ -449,7 +452,7 @@ test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml narrowed Cargo tri
 test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml/addon run_profile and rust-engine-tree artifact	3	readFileSync
 test/scripts/rust-next-workflow.test.ts	rust-next.yml path scoping and durability jobs	3	readFileSync
 test/scripts/scale-trend.test.ts	(file-level)	6	readFileSync
-test/scripts/semgrep-workflow.test.ts	.github/workflows/semgrep.yml contract	3	readFileSync
+test/scripts/semgrep-workflow.test.ts	.github/workflows/semgrep.yml contract	4	readFileSync
 test/scripts/serial-files.test.ts	scripts/serial-files.tsv (serial lane manifest)	5	readFileSync
 test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
 test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3	readFileSync
@@ -607,7 +610,6 @@ test/v0_37_gap_fill.serial.test.ts	Lane E.4 — loadRecommendationContext is pro
 test/v0_37_gap_fill.serial.test.ts	reinit-pglite — backup + reinit	8	source-surface-helper
 test/valid-time-gbra217.test.ts	valid-time normaliser and verdict (pure)	24	readFileSync
 test/vorflux-notify-workflow.test.ts	vorflux-notify.yml triggers and safety	2	readFileSync
-test/w13-small-hardening.test.ts	P1.14 paid-consent lint wording	1	exec-scan
 test/worker-supervised-db-probe.test.ts	issue #1801 fix #2 — supervised DB self-defense	5	readFileSync
 test/write-attribution-legacy.test.ts	write attribution inventory	1	readFileSync
 test/write-cap-wedge-8368.test.ts	#8368 write-cap wedge (${kind})	4	readFileSync

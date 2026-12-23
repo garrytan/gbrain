@@ -5,7 +5,7 @@
 - `voice-note-ingest`, `meeting-ingestion`, `conversation-archive`, `cold-start` and `bulk-ingestion` save your text as it was said. They used to mask passwords, ID numbers, phone numbers and addresses first. To hide credentials while saving, run `gbrain config set secrets.on_write redact`.
 - `academic-verify`, `fact-check` and `perplexity-research` no longer strip private names or ask again before your text goes to your embedding model or to Perplexity. They still ask before a paid call.
 - A keyword search that can't apply an exclusion now tells the agent to rerun it as a normal search right away. It used to ask you first, because the query goes to your embedding provider.
-- `gbrain doctor --probe` needs one approval, for its cost. If you already approved spending (`spend.posture` or a per-run limit), it runs without asking. The same goes for the fixes `gbrain doctor` suggests that call your own model, such as embedding large pages.
+- The fixes `gbrain doctor` suggests that call your own model, such as embedding large pages, need one approval, for their cost. If you already approved spending (`spend.posture` or a per-run limit), they run without asking.
 
 ### Fixed
 - `voice-note-ingest` uses the transcriber you set up. It asks before raw audio goes to one you haven't.

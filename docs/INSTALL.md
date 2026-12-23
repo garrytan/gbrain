@@ -160,5 +160,5 @@ This crash (often after a macOS upgrade) is **not** a macOS/WASM incompatibility
 
 1. **Auto-repair (default):** run any gbrain command — gbrain resets the WAL in place (preserving data and backup), then run `gbrain doctor`.
 2. **Manual repair:** `gbrain pglite-repair --dry-run`, then `gbrain pglite-repair --yes`.
-3. **Rebuild:** `gbrain reinit-pglite`.
+3. **Restore or start over:** restore an archive from `gbrain backup create` if you have one. Otherwise `gbrain reinit-pglite` moves the damaged brain aside, starts an empty one and prints how to add your note folders again.
 4. **Switch engines:** Supabase or native Homebrew Postgres + pgvector.

@@ -252,6 +252,7 @@ export async function runLibrary(engine: BrainEngine | null, args: string[]): Pr
     });
     emit(res, [
       `Library "${res.library_slug}" [${res.status}]: snapshot=${res.snapshot_id}, docs=${res.documents_indexed}, objects=${res.objects_indexed}/${res.objects_total}, bytes_read=${res.bytes_read}`,
+      ...(res.files_without_records ? [`No records found in ${res.files_without_records.length} file(s), so they can't be searched: ${res.files_without_records.slice(0, 10).join(', ')}${res.files_without_records.length > 10 ? ', ...' : ''}`] : []),
     ]);
     return;
   }
