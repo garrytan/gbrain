@@ -548,7 +548,8 @@ for (const backend of testBackends()) {
         ...(old ? { expected_revision: old.knowledge_revision } : {}), content: `---\ntype: ${type}\ntitle: ${title}\ndate: 2026-12-01\n---\n${body}${events ? `\n\n<!-- timeline -->\n\n- **2026-12-01** | ${events}\n` : ''}` }));
       const gone = (w: World, n: string) => w.engine.softDeletePage(`conversations/${n}`, { sourceId: 'default' });
       const cases: Array<[string, string, string, (w: World, n: string) => Promise<unknown>]> = [['Acmeword consult', text('one'), '', gone], ['A talk', text('one'), 'Discussed acmeword', gone],
-        ['A talk', text('acmeword'), '', (w, n) => put(w, n, 'note', 'A talk', text('clean'), '')]];
+        ['A talk', text('acmeword'), '', (w, n) => put(w, n, 'note', 'A talk', text('clean'), '')],
+        ['A talk', text('acmeword'), '', (w, n) => w.engine.executeRaw("UPDATE pages SET type='note' WHERE slug=$1", [`conversations/${n}`])]]; // a retype leaves the content hash as it was
       for (const [title, body, events, change] of cases) await plainWorld(async w => {
         for (const n of ['a', 'b']) await put(w, n, 'conversation', title, `${body}\nPart ${n}.`, events);
         let calls = 0;
