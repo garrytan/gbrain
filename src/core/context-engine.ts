@@ -1300,7 +1300,7 @@ export function createGBrainContextEngine(ctx: {
       const sourceId = fileSource.sourceId;
       if (await rung3WriterHeld(pg, sourceId)) return { status: 'banked', reason: 'writer_coordinator_required' };
       if (deadlineHit()) return { status: 'banked', reason: 'deadline' };
-      const { runFactsPipeline } = await import('./facts/backstop.ts');
+      const [{ runFactsPipeline }, { keepCorpusText }] = await Promise.all([import('./facts/backstop.ts'), import('./context/corpus-marks.ts')]);
       const speaker = (await import('./context/session-speaker.ts')).speakerOf(fullPath); // #8080: the session's agent speaker, as the sweep and harvest pass it
       const abort = new AbortController();
       // Inner backstop timer PLUS a poll of the outer compact() deadline —
@@ -1315,7 +1315,7 @@ export function createGBrainContextEngine(ctx: {
           sourceId,
           sessionId,
           source: 'hook:compact',
-          ...speaker,
+          ...speaker, onPurgedClaim: () => keepCorpusText(fullPath),
           mode: 'inline',
           remote: false,
           abortSignal: abort.signal,

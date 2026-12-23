@@ -38,7 +38,7 @@ import { configDir, loadConfig } from '../config.ts';
 import { captureGateDecision, fileCaptureIsOff, resolveWritebackConfig, type CaptureGateDecision, type CaptureGateLane, type WritebackMode } from '../facts/writeback-config.ts';
 import { parseCorpusTurns } from './corpus-turns.ts';
 import { CAPTURE_OFF_INFIX, CAPTURE_OFF_SUFFIX, CORPUS_PROGRESS_SUFFIX, parseSegmentFileName, parseWbFileName, writebackOffSidecarJson } from './corpus-segments.ts';
-import { replaceFile } from './corpus-marks.ts';
+import { releaseCorpusText, replaceFile } from './corpus-marks.ts';
 
 export { CAPTURE_OFF_INFIX, CAPTURE_OFF_SUFFIX };
 
@@ -143,6 +143,7 @@ export async function applyCaptureGate(full: string, decision: CaptureGateDecisi
   const { retireCorpusFile, retireCorpusTurns } = await import('./corpus-windows.ts');
   if (decision.action === 'retire') {
     if (parseWbFileName(name)) {
+      releaseCorpusText(full);
       await writeFile(full + '.ingested', writebackOffSidecarJson());
       return decision;
     }

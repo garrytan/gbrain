@@ -24198,6 +24198,15 @@ var init_contract2 = __esm(() => {
 });
 
 // src/core/context/corpus-marks.ts
+var exports_corpus_marks = {};
+__export(exports_corpus_marks, {
+  breakStaleLock: () => breakStaleLock,
+  corpusLockText: () => corpusLockText,
+  isOwnMark: () => isOwnMark,
+  keepCorpusText: () => keepCorpusText,
+  releaseCorpusText: () => releaseCorpusText,
+  replaceFile: () => replaceFile
+});
 import { createHash as createHash15, randomInt } from "node:crypto";
 import { constants as constants3, copyFileSync, lstatSync as lstatSync6, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
 function isOwnMark(path) {
@@ -24209,6 +24218,19 @@ function isOwnMark(path) {
   } catch (e) {
     return e.code === "ENOENT";
   }
+}
+function keepCorpusText(full) {
+  try {
+    writeFileSync7(full + CORPUS_KEPT_SUFFIX, KEPT_TEXT + `
+`, { mode: 384, flag: "wx" });
+  } catch (e) {
+    if (e.code !== "EEXIST")
+      throw e;
+  }
+}
+function releaseCorpusText(full) {
+  if (isOwnMark(full + CORPUS_KEPT_SUFFIX))
+    rmSync4(full + CORPUS_KEPT_SUFFIX, { force: true });
 }
 function replaceFile(path, text, lastLook) {
   const staged = `${path}.tmp-${process.pid}${randomInt(1e9, 10000000000)}`;
@@ -24250,7 +24272,7 @@ function keepCopy(file, label) {
       return;
   }
 }
-var isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stringify(mark) === "{}", isLock = (text) => /^(?:gbrain )?\d+$/.test(text), json2 = (own) => (text) => {
+var KEPT_TEXT, isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stringify(mark) === "{}", isLock = (text) => /^(?:gbrain )?\d+$/.test(text), json2 = (own) => (text) => {
   const mark = JSON.parse(text);
   return mark !== null && typeof mark === "object" && own(mark);
 }, versioned = (own) => json2((mark) => mark.version === 1 && own(mark)), marks = () => [
@@ -24260,7 +24282,7 @@ var isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stri
   [".in-progress", json2((mark) => isText(mark.claimed_at) || isEmpty(mark))],
   [CORPUS_PROGRESS_SUFFIX, versioned((mark) => Array.isArray(mark.turns))],
   [CORPUS_FAILURE_SUFFIX, (text) => parseCorpusFailure(text) !== null],
-  [CORPUS_KEPT_SUFFIX, (text) => parseCorpusKept(text) !== null],
+  [CORPUS_KEPT_SUFFIX, (text) => text === KEPT_TEXT],
   [HARVEST_RECEIPT_SUFFIX, json2((mark) => isText(mark.session_id) && Array.isArray(mark.links))],
   [SESSION_SOURCE_SUFFIX, versioned((mark) => isText(mark.session_id))],
   [SEAT_SIDECAR_SUFFIX, versioned((mark) => isText(mark.seat))],
@@ -24270,6 +24292,7 @@ var isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stri
 `;
 var init_corpus_marks = __esm(() => {
   init_corpus_segments();
+  KEPT_TEXT = JSON.stringify({ version: 1, reason: "purged_claim_left_out" });
 });
 
 // src/core/wsl-paths.ts
@@ -25382,7 +25405,6 @@ __export(exports_corpus_segments, {
   ledgerFileName: () => ledgerFileName,
   listCorpusFailures: () => listCorpusFailures,
   parseCorpusFailure: () => parseCorpusFailure,
-  parseCorpusKept: () => parseCorpusKept,
   parseCorpusProgress: () => parseCorpusProgress,
   parseSegmentFileName: () => parseSegmentFileName,
   parseSessionCorpusFileName: () => parseSessionCorpusFileName,
@@ -25452,14 +25474,6 @@ function speakerFileName(sessionId) {
 }
 function sessionSourceFileName(sessionId) {
   return `${safeIdComponent(sessionId)}${SESSION_SOURCE_SUFFIX}`;
-}
-function parseCorpusKept(text) {
-  try {
-    const mark = JSON.parse(text);
-    return mark?.version === 1 && (mark.reason === "reading" || mark.reason === "purged_claim") ? mark.reason : null;
-  } catch {
-    return null;
-  }
 }
 function parseSegmentFileName(name) {
   const m = /^(.+)\.seg-([0-9a-f]{12,64})(?:\.src-([a-z0-9_-]{1,40}))?\.txt$/.exec(name);
@@ -27427,6 +27441,7 @@ async function applyCaptureGate(full, decision) {
   await Promise.resolve().then(() => init_unused_dynamic_stub());
   if (decision.action === "retire") {
     if (parseWbFileName(name)) {
+      releaseCorpusText(full);
       await writeFile(full + ".ingested", writebackOffSidecarJson());
       return decision;
     }
@@ -34011,7 +34026,7 @@ function createGBrainContextEngine(ctx) {
         return { status: "banked", reason: "writer_coordinator_required" };
       if (deadlineHit())
         return { status: "banked", reason: "deadline" };
-      await Promise.resolve().then(() => init_unused_dynamic_stub());
+      const [{ runFactsPipeline }, { keepCorpusText }] = await Promise.all([Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub)), Promise.resolve().then(() => (init_corpus_marks(), exports_corpus_marks))]);
       const speaker = (await Promise.resolve().then(() => (init_session_speaker(), exports_session_speaker))).speakerOf(fullPath);
       const abort = new AbortController;
       const timer = setTimeout(() => abort.abort(), CHECKPOINT_COMPACT_BUDGET_MS);
@@ -34027,6 +34042,7 @@ function createGBrainContextEngine(ctx) {
           sessionId,
           source: "hook:compact",
           ...speaker,
+          onPurgedClaim: () => keepCorpusText(fullPath),
           mode: "inline",
           remote: false,
           abortSignal: abort.signal

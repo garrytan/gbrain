@@ -172,6 +172,8 @@ export interface ManagedFactsSession {
   reportRefusals?: boolean;
   /** #13259: the claims the retention purge took, left out of this batch and its follow-ups by name; one list for the whole run. */
   leftOut?: SkippedClaim[];
+  /** #13259: FactsBackstopCtx.onPurgedClaim. */
+  onPurgedClaim?: () => void;
   derivation?: DerivationDeclaration;
   /**
    * #6778: the publish wait, one budget per session: 30 s bounded by the job's deadline
@@ -403,7 +405,7 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
     fileRefusalRetry: !ctx.requestId && (!!ctx.persistenceRequestId || ctx.reAdmitFileRefusals === true && seed === inputDigest),
     inputKeyed: seed === inputDigest,
     wait: new MaintenanceWriteWait(ctx.deadlineAtMs ?? null), ...(ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
-    ...(captureGateLaneForSource(ctx.source) ? { captureSource: ctx.source } : {}),
+    ...(captureGateLaneForSource(ctx.source) ? { captureSource: ctx.source } : {}), ...(ctx.onPurgedClaim ? { onPurgedClaim: ctx.onPurgedClaim } : {}),
     ...(derivation ? { derivation: declareDerivation(derivation.trust, derivation.inputs) } : {}) };
   const prior = await getWriteRequest(engine, authority.principal, session.completionRequestId);
   // A sweep's part is read again once its retained facts expired (resumeSweepPart), so its batch is checked there.
@@ -538,6 +540,7 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
     await authorizeStoredRequest(engine, row);
     const finished = session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row);
     result.write_requests.push(receiptFor(finished));
+    if ((finished.intent as ManagedFactIntent | null)?.left_out) session.onPurgedClaim?.();
     if (finished.state !== 'committed') {
       if (!isTerminal(finished)) pending ??= finished;
       else if (ownPageRefusal(finished)) refused.push(finished);
@@ -975,6 +978,7 @@ async function leaveOutPurged(engine: BrainEngine, session: ManagedFactsSession,
     if (purged && !owned) (session.leftOut ??= []).push({ entity_slug: fact.entity_slug ?? null, claim: fact.fact, reason: 'purged_content' });
     else kept.push(owned ? { ...fact, visibility: owned as FrozenExtractedFact['visibility'] } : narrowed(fact));
   }
+  if (group.left_out || kept.length < group.facts!.length) session.onPurgedClaim?.();
   return { facts: kept, owner };
 }
 

@@ -197,8 +197,8 @@ export interface FactsBackstopCtx {
    * their pages pass it again (persistence/facts-maintenance.ts).
    */
   reAdmitFileRefusals?: boolean;
-  /** Invoked immediately before calling the external LLM extractor (Cut C dispatch stamp). */
-  onBeforeLlmDispatch?: (managed: boolean) => Promise<void>;
+  /** Invoked immediately before calling the external LLM extractor (Cut C dispatch stamp). */ onBeforeLlmDispatch?: (managed: boolean) => Promise<void>;
+  /** #13259: a managed extraction left out a claim a purge took; called before the batch without it is stored. */ onPurgedClaim?: () => void;
   /** Snapshot revision read by the caller (used for CAS-fenced empty-tail no-op advancement). */
   readRevision?: string;
   /** Durable coverage attempt lease id held by the caller, if any. */

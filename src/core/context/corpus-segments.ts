@@ -172,21 +172,11 @@ export const CAPTURE_OFF_INFIX = '.capture-off.';
 export const CORPUS_PROGRESS_SUFFIX = '.progress';
 export const CORPUS_PROGRESS_LOCK_SUFFIX = '.progress.lock';
 /**
- * #13259: a read of this transcript left out a claim a purge took (`purged_claim`), or one began and didn't come back
- * (`reading`, written before each read, so a stop or an older version finishing that read changes nothing). A purged claim
- * used to refuse the whole part, and a part nothing had finished was never deleted. Now the rest is saved and the part is
- * finished, but whether this read found every fact an earlier one failed to save cannot be known, so the text stays.
+ * #13259: beside a transcript that a read left a purged claim out of (keepCorpusText in corpus-marks.ts). The rest is
+ * saved and the part is finished, but whether this read found every fact an earlier one failed to save cannot be known,
+ * so retention doesn't delete the text. Written before the read's batch is stored, and never taken back by another read.
  */
 export const CORPUS_KEPT_SUFFIX = '.kept';
-export type CorpusKept = 'reading' | 'purged_claim';
-export function parseCorpusKept(text: string): CorpusKept | null {
-  try {
-    const mark = JSON.parse(text) as { version?: unknown; reason?: unknown } | null;
-    return mark?.version === 1 && (mark.reason === 'reading' || mark.reason === 'purged_claim') ? mark.reason : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Inverse of `segmentFileName`: `{sessionId, hash}` when `name` is a corpus
