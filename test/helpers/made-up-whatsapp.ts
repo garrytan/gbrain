@@ -126,6 +126,8 @@ export class MadeUpWhatsApp {
   readonly groups = new Map<string, { subject: string; people: Array<{ lid: string; pn: string }> }>();
   /** Answers a request to create a group; null leaves it without an answer. */
   createGroup: (name: string, people: string[]) => Node[] | null = (name, people) => this.newGroup(name, people);
+  /** Numbers it answers for with another one. */
+  readonly knownAs = new Map<string, string>();
   linkedJid: string | null = null;
   connections = 0;
   /** Called for each stanza before it is answered. */
@@ -402,7 +404,7 @@ export class MadeUpWhatsApp {
           const phone = child(user, 'contact')?.content;
           const jid = user.attrs.jid ?? `${Buffer.from(phone as Uint8Array ?? '').toString().replace(/\D/g, '')}@s.whatsapp.net`;
           const who = this.person(jid);
-          return [{ tag: 'user', attrs: { jid }, content: asked.flatMap((tag): Node[] => tag === 'contact' ? [{ tag, attrs: { type: who ? 'in' : 'out' } }] : !who ? []
+          return [{ tag: 'user', attrs: { jid: this.knownAs.get(jid) ?? jid }, content: asked.flatMap((tag): Node[] => tag === 'contact' ? [{ tag, attrs: { type: who ? 'in' : 'out' } }] : !who ? []
             : tag === 'lid' ? [{ tag, attrs: { val: who.lid } }]
             : tag === 'devices' ? [{ tag, attrs: {}, content: [{ tag: 'device-list', attrs: {}, content: [{ tag: 'device', attrs: { id: '0' } }] }] }] : []) }];
         });

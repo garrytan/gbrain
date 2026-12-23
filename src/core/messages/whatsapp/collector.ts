@@ -230,20 +230,19 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
   /** Sends one message of the owner's. Only WhatsApp's answer counts as sent; without one nobody knows, so it isn't tried again. */
   async function send(current: Socket, message: Outgoing): Promise<void> {
     const { id, chat, text, wireId } = message;
-    let to = chat;
     let failure = '';
     try {
       if (chat.endsWith('@s.whatsapp.net')) {
         const account = (await current.onWhatsApp(chat))?.find(found => found.exists);
         if (!account) { outbox.settle(id, 'failed', 'This phone number has no WhatsApp account, so nothing was sent.'); return; }
-        to = account.jid;
+        // WhatsApp may know somebody by another number, but only the owner can say that it is the same person.
+        if (account.jid !== chat) { outbox.settle(id, 'failed', `WhatsApp names +${accountOf(account.jid)} for this number, so nothing was sent. If that is the same person, send it there.`); return; }
       }
-      outbox.goesTo(id, to);
-      await current.relayMessage(to, { extendedTextMessage: { text } }, { messageId: wireId, awaitServerAck: true });
+      await current.relayMessage(chat, { extendedTextMessage: { text } }, { messageId: wireId, awaitServerAck: true });
     } catch (error) { failure = error instanceof Error ? error.message : String(error); }
     const answer = answers.get(wireId);
     if (answer === null || outbox.get(id)?.state === 'sent') {
-      const messages = await ownMessage(message, to);
+      const messages = await ownMessage(message, chat);
       queue.tx(() => { outbox.settle(id, 'sent', null); queue.receive(messages); });
     } else if (answer !== undefined) outbox.settle(id, 'failed', `WhatsApp refused the message (${answer}).`);
     else if (!left.has(wireId)) outbox.settle(id, 'failed', `Nothing was sent: ${failure || 'the message did not go out.'}`);
@@ -254,13 +253,17 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
   /** Creates one group the owner asked for. Without WhatsApp's answer nobody knows whether it exists, so it isn't tried again. */
   async function createGroup(current: Socket, { id, text: name, members }: Outgoing): Promise<void> {
     let failure = '';
-    const wanted: NewGroup & { request?: string; answer?: Stanza } = { name, members: [] };
+    const wanted: NewGroup & { request?: string; answer?: Stanza } = { name, members: members! };
     try {
       const found = (await current.onWhatsApp(...members!) ?? []).filter(person => person.exists).map(person => person.jid);
-      if (new Set(found).size !== members!.length) { outbox.settle(id, 'failed', 'Not every phone number has a WhatsApp account, so no group was created.'); return; }
-      wanted.members = found;
+      const unknown = members!.filter(person => !found.includes(person)).map(person => `+${accountOf(person)}`);
+      const others = found.filter(person => !members!.includes(person)).map(person => `+${accountOf(person)}`);
+      if (unknown.length || others.length) {
+        outbox.settle(id, 'failed', `WhatsApp has no account for ${unknown.join(', ')}${others.length ? ` and names ${others.join(', ')} instead` : ''}, so no group was created.`);
+        return;
+      }
       creating = wanted;
-      await current.groupCreate(name, found);
+      await current.groupCreate(name, wanted.members);
     } catch (error) { failure = error instanceof Error ? error.message : String(error); } finally { creating = null; }
     const parts = Array.isArray(wanted.answer?.content) ? wanted.answer.content as Stanza[] : [];
     const group = parts.find(part => part.tag === 'group');
@@ -268,17 +271,22 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
     if (group?.attrs.id) {
       const chat = `${group.attrs.id.split('@')[0]}@g.us`;
       const inside = new Set<string>();
+      const others: string[] = [];
       for (const { tag, attrs } of Array.isArray(group.content) ? group.content as Stanza[] : []) {
         if (tag !== 'participant' || attrs.error) continue;
-        for (const person of [attrs.jid, attrs.phone_number]) if (person) inside.add(await directory.known(baileys.jidNormalizedUser(person)));
+        const ids = await Promise.all([attrs.jid, attrs.phone_number].filter(person => !!person).map(person => directory.known(baileys.jidNormalizedUser(person))));
+        for (const person of ids) inside.add(person);
+        if (!ids.some(person => isOwn(person) || wanted.members.includes(person))) others.push(ids.at(-1)!);
       }
       const missing = wanted.members.filter(person => !inside.has(person)).map(person => `+${accountOf(person)}`);
+      const notes = [missing.length ? `WhatsApp did not add ${missing.join(', ')}. Invite them from your phone.` : '',
+        others.length ? `Somebody you did not name is in it: ${others.map(person => (person.endsWith('@lid') ? person : `+${accountOf(person)}`)).join(', ')}. Look in WhatsApp before you write there.` : ''].filter(Boolean);
       queue.tx(() => {
         outbox.goesTo(id, chat);
-        outbox.settle(id, 'sent', missing.length ? `The group exists, but WhatsApp did not add ${missing.join(', ')}. Invite them from your phone.` : null);
+        outbox.settle(id, 'sent', notes.length ? `The group exists. ${notes.join(' ')}` : null);
         directory.rename(chat, name, true);
       });
-    } else if (refused && Number(refused.attrs.code) < 500) outbox.settle(id, 'failed', `WhatsApp refused to create the group (${refused.attrs.code}).`);
+    } else if (refused && /^4\d\d$/.test(refused.attrs.code ?? '')) outbox.settle(id, 'failed', `WhatsApp refused to create the group (${refused.attrs.code}).`);
     else if (!wanted.request) outbox.settle(id, 'failed', `No group was created: ${failure || 'the request did not go out.'}`);
     else outbox.settle(id, 'unknown', 'WhatsApp has not confirmed the group. Look in WhatsApp before you try again.');
   }

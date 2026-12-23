@@ -32,7 +32,8 @@ gbrain messages show whatsapp --id approval-17 --json
 
 - The text goes out exactly as it is in the file.
 - The same `--id` never sends twice; it returns what became of the first message.
-- Only the person or group you name gets it, also when a phone asks for a message again.
+- Only the person or group you name gets it, also when a phone asks for a message again. If WhatsApp knows the number under
+  another one, nothing is sent and the result names it.
 - Exit code 0: sent. 1: not sent. 3: it may have been sent, so look at the chat before you send it again.
 - `show` also says when the message was delivered and read.
 - The command works only on the server itself. No MCP tool and no web address can send.
@@ -46,7 +47,7 @@ gbrain messages group whatsapp --name "Bike trip" --member +15550001111 --member
 - `chat` in the result is the group's chat ID, for `send --to`.
 - The same `--id` never creates a second group. If WhatsApp doesn't confirm it, the result stays `unknown` (exit code 3):
   look in WhatsApp before you try again under a new ID.
-- If one of the numbers has no WhatsApp account, no group is created. If WhatsApp doesn't let somebody be added, the group
+- If one of the numbers has no WhatsApp account, or WhatsApp answers with another number, no group is created. If WhatsApp doesn't let somebody be added, the group
   exists without them and `message` names them.
 
 ## When something stops

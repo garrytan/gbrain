@@ -512,6 +512,21 @@ run('WhatsApp collector', () => {
     expect(t.server.groups.size).toBe(1);
   }, 60_000);
 
+  test('nobody the owner did not name gets a message or is asked into the group, and one WhatsApp puts there anyway is named', async () => {
+    const t = await setUp();
+    await t.linked();
+    // WhatsApp answers the question for Dana's number with Eve's.
+    t.server.knownAs.set(t.dana.pn, t.eve.pn);
+    expect(await group(t, 'Trip', ['+15550001111'], 'g1')).toMatchObject({ exit: 1, state: 'failed', message: 'WhatsApp has no account for +15550001111 and names +15550002222 instead, so no group was created.' });
+    expect(await group(t, 'Trip', ['+15550001111', '+15550002222'], 'g2')).toMatchObject({ exit: 1, state: 'failed' });
+    expect(created(t)).toEqual([]);
+    expect(await send(t, '+15550001111', 'For Dana', 'a1')).toMatchObject({ exit: 1, state: 'failed', message: expect.stringContaining('+15550002222') });
+    expect([t.dana.inbox, t.eve.inbox]).toEqual([[], []]);
+    t.server.knownAs.clear();
+    t.server.createGroup = (name, people) => t.server.newGroup(name, [...people, t.eve.pn]);
+    expect(await group(t, 'Trip', ['+15550001111'], 'g3')).toMatchObject({ exit: 0, state: 'sent', message: expect.stringContaining('Somebody you did not name is in it: +15550002222') });
+  }, 60_000);
+
   test('a group WhatsApp does not confirm stays unknown and is never tried again, also after a restart', async () => {
     const t = await setUp();
     await t.linked();
