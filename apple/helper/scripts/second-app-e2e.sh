@@ -21,7 +21,7 @@ before="438397529ebfcbaf5b725490a7f5c462e3c425c6"
 helper_app="$HOME/Applications/GBrain Helper.app"
 helper="$helper_app/Contents/MacOS/gbrain-apple-helper"
 support="$HOME/Library/Application Support/GBrain Helper"
-second="$work/Second App.app"
+second="$HOME/Applications/Second App.app"
 port=18792
 
 step() { printf '\n== %s\n' "$*"; }
@@ -48,7 +48,7 @@ files() {
 password=made-up
 keychain="$HOME/Library/Keychains/second-app-e2e.keychain-db"
 old_default="$(security default-keychain -d user | sed -e 's/^ *"//' -e 's/"$//')"
-trap 'security default-keychain -d user -s "$old_default"; security list-keychains -d user -s "$old_default"; security delete-keychain "$keychain"' EXIT
+trap 'security default-keychain -d user -s "$old_default"; security list-keychains -d user -s "$old_default"; security delete-keychain "$keychain"; rm -rf "$second"' EXIT
 security create-keychain -p "$password" "$keychain"
 security set-keychain-settings "$keychain"
 security unlock-keychain -p "$password" "$keychain"
