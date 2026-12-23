@@ -164,20 +164,21 @@ export function planReconcileDeletes(
  * Forward-slash-normalized to match `normalizeReconcilePath` membership tests.
  */
 export function listEverCommittedPaths(repoPath: string): Set<string> | null {
-  const history = committedPathHistory(repoPath);
+  const history = committedPathHistory(repoPath, ['--all']);
   return history && new Set(history.keys());
 }
 
 /**
- * The same paths with the time (ms) of the newest commit that deleted each, or null for one no commit deleted. `-c` adds
+ * The paths the history of `from` (commits or `--all`) added, with the time (ms) of the newest commit that deleted each, or
+ * null for one no commit deleted. `-c` adds
  * what a merge commit itself added or deleted, which `git log` leaves out (#13778).
  */
-export function committedPathHistory(repoPath: string): Map<string, number | null> | null {
+export function committedPathHistory(repoPath: string, from: readonly string[]): Map<string, number | null> | null {
   let stdout: string;
   try {
     stdout = execFileSync(
       'git',
-      ['-C', repoPath, 'log', '--all', '--no-renames', '-c', '--diff-filter=AD', '--format=%x01%ct', '--name-status', '-z'],
+      ['-C', repoPath, 'log', '--no-renames', '-c', '--diff-filter=AD', '--format=%x01%ct', '--name-status', '-z', ...from, '--'],
       { env: gitChildEnv(), encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
     );
   } catch {

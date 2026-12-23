@@ -589,14 +589,15 @@ async function reconcileFullSyncDeletes(
     // #5988 (E13): the old page of a held rename keeps its origin until the
     // renamed file imports; its file being gone does not make it stale.
     const heldOrigins = await heldRenameOrigins(engine, sid);
-    const rows = (await engine.executeRaw<{ slug: string; source_path: string | null; created_at: Date | string }>(
+    const filePages = await engine.executeRaw<{ slug: string; source_path: string | null; created_at: Date | string }>(
       `SELECT slug, source_path, created_at FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`,
       [sid],
-    )).filter(row => !heldOrigins.has(row.source_path!));
+    );
+    const rows = filePages.filter(row => !heldOrigins.has(row.source_path!));
     // #13778: before the bookmark moves on, fetch the history the synced commit is in, or remember that it is lost.
     let mayFetch = !opts.noPull;
     if (!company && previousCommit && !hasCommit(gitContextRoot, previousCommit)) {
-      if (!mayFetch || !(await hasSyncedCommit(gitContextRoot, previousCommit, sid, opts.signal))) await recordLostHistory(engine, sid, previousCommit, rows);
+      if (!mayFetch || !(await hasSyncedCommit(gitContextRoot, previousCommit, sid, opts.signal))) await recordLostHistory(engine, sid, previousCommit, filePages);
       mayFetch = false;
     }
     // #774: a scoped full sync is authoritative ONLY for its scope — pages

@@ -8,6 +8,7 @@ import type { BrainEngine } from './engine.ts';
 import { serr } from './console-prefix.ts';
 import { deepenShallowRepo } from './git-remote.ts';
 import { gitRead, hasCommit, readSourceConfig } from './sync-upstream-rewrite.ts';
+export { hasCommit };
 
 /** `sources.config`: a commit the source was synced at that its repository no longer has, and the newest page at that time. */
 const LOST_HISTORY_KEY = 'lost_history';
@@ -39,7 +40,8 @@ export const createdMs = (page: PageAge): number => new Date(page.created_at).ge
  * that time. A later full sync must not read those pages as never committed either.
  */
 export async function recordLostHistory(engine: BrainEngine, sourceId: string, commit: string, pages: readonly PageAge[]): Promise<void> {
-  await engine.updateSourceConfig(sourceId, { [LOST_HISTORY_KEY]: { commit, newest_page_ms: pages.reduce((newest, page) => Math.max(newest, createdMs(page)), 0) } });
+  const before = Number(((await readSourceConfig(engine, sourceId))[LOST_HISTORY_KEY] as { newest_page_ms?: unknown } | undefined)?.newest_page_ms) || 0;
+  await engine.updateSourceConfig(sourceId, { [LOST_HISTORY_KEY]: { commit, newest_page_ms: pages.reduce((newest, page) => Math.max(newest, createdMs(page)), before) } });
 }
 
 /** The pages that may have had a file in history the repository lost; null when none was lost, or it is there again. */

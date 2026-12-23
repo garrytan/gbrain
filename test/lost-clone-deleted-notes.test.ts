@@ -57,8 +57,8 @@ async function cloneByHand(...how: string[]): Promise<void> {
   git(work, 'clone', '-q', ...how, `file://${bare}`, clone);
   await engine.executeRaw("UPDATE sources SET config = '{}'::jsonb, local_path = $1 WHERE id = 'notes'", [clone]);
 }
-/** One note is deleted and one renamed upstream. */
-function deleteAndRename(): void { git(seed, 'rm', '-q', 'gone.md'); git(seed, 'mv', 'old.md', 'new.md'); upstream('delete and rename'); }
+/** One note is deleted and one renamed upstream, not in the second it was imported: Git keeps whole seconds. */
+function deleteAndRename(): void { Bun.sleepSync(1100); git(seed, 'rm', '-q', 'gone.md'); git(seed, 'mv', 'old.md', 'new.md'); upstream('delete and rename'); }
 
 const engines: Array<{ name: string; open: () => Promise<{ engine: BrainEngine; close: () => Promise<void> }> }> = testBackends().map(name => ({
   name,
@@ -248,5 +248,50 @@ exec '${realGit}' "$@"
     await sync({ full: true });
     expect(await slugs()).toEqual(['keep', 'mine', 'more', 'new']);
     expect(untracked()).toBe('?? mine.md');
+  }, 90_000);
+
+  test('a file of the same name on a branch this checkout never had: the note that only the brain has stays', async () => {
+    writeFileSync(join(seed, 'second.md'), note('second')); upstream('second');
+    await cloneByHand('--depth=1');
+    git(clone, 'checkout', '-q', '--detach', 'HEAD');
+    await sync();
+    await brainOnly('launch');
+    await engine.executeRaw("UPDATE pages SET source_path = 'launch.md' WHERE source_id = 'notes' AND slug = 'launch'", []);
+    writeFileSync(join(seed, 'launch.md'), note('another launch')); upstream('launch');
+    git(clone, 'fetch', '-q', 'origin', '+main:refs/remotes/origin/main');
+    expect(await sync({ full: true })).toContain('only on another branch');
+    expect(await slugs()).toContain('launch');
+    expect(untracked()).toBe('');
+  }, 90_000);
+
+  test('upstream took a note out of its last commit and the user reset the clone to that: the note goes', async () => {
+    await cloneByHand();
+    await sync();
+    git(seed, 'rm', '-q', 'gone.md'); git(seed, 'commit', '-q', '--amend', '-m', 'rewritten');
+    git(seed, 'push', '-q', '--force', bare, 'main');
+    git(clone, 'fetch', '-q'); git(clone, 'reset', '-q', '--hard', 'origin/main');
+    const said = await sync({ full: true });
+    expect(await slugs()).toEqual(['keep', 'more', 'old']);
+    expect(untracked()).toBe('');
+    expect(said).not.toContain('Commit + push');
+  }, 90_000);
+
+  test('upstream rewrote the synced commit while a rename was held: the renamed page is not written back later', async () => {
+    await cloneByHand();
+    await sync();
+    await Bun.sleep(20);
+    writeFileSync(join(seed, 'secret.md'), note('secret')); upstream('secret');
+    await sync();
+    git(seed, 'mv', 'secret.md', 'secret-bad.md'); writeFileSync(join(seed, 'secret-bad.md'), note('secret').replace('type: note', 'type: note\nslug: keep')); upstream('a rename onto a taken slug');
+    await sync();
+    expect(await slugs()).toContain('secret');
+    git(seed, 'checkout', '-q', '--orphan', 'again'); git(seed, 'commit', '-qm', 'rewritten'); git(seed, 'branch', '-qM', 'main'); git(seed, 'push', '-q', '--force', bare, 'main');
+    git(bare, 'reflog', 'expire', '--expire=now', '--all'); git(bare, 'gc', '-q', '--prune=now');
+    await cloneByHand();
+    await sync();
+    git(seed, 'rm', '-q', 'secret-bad.md'); upstream('no secret');
+    const said = [await sync({ full: true }), await sync({ full: true })].join('\n');
+    expect(untracked()).toBe('');
+    expect(said).not.toContain('Commit + push');
   }, 90_000);
 });
