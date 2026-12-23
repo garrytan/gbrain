@@ -109,7 +109,7 @@ export async function runSyncTail(engine: BrainEngine, sourceId: string, opts: {
   const deferred = opts.deferBacklog === true && !cut && rest && stale > 0;
   const left: TailObligation[] = !extract ? owedLinks : deferred || cut && (own > 0 || rest && stale > 0) && !(stalled && (capped || owedLinks.some(item => item.stalled)))
     ? [{ run_id: SYNC_TAIL_REST, changed: 0, extract: true, at: last.at, resumed: true, ...(stalled && cut ? { stalled: true as const } : {}) }] : [];
-  if (ran) await settleTail(engine, sourceId, owed, left);
+  if (ran) await settleTail(engine, sourceId, owed, left).catch(() => undefined);
   const status: SyncTailReport['status'] = failure !== null ? 'failed' : !ran ? 'deferred' : truncated ? 'truncated' : statistics === 'failed' ? 'degraded' : 'done';
   const backlog = opts.deferBacklog && links ? { maxPages: SYNC_TAIL_MAX_PAGES - reached, deadlineAtMs: deadlineAt, ...(deferred ? { owed: left } : {}) } : null;
   return { status, runs: owed.length, statistics, ...(links ? { links, underived, ...(whole ? { whole_source: true as const } : {}) } : {}), ...(backlog && backlog.maxPages > 0 && backlog.deadlineAtMs > Date.now() ? { backlog } : {}),
@@ -121,7 +121,7 @@ async function settleTail(engine: BrainEngine, sourceId: string, owed: TailOblig
   await engine.executeRaw(left.length
     ? 'UPDATE op_checkpoints SET completed_keys=$4::text::jsonb,updated_at=now() WHERE op=$1 AND fingerprint=$2 AND completed_keys=$3::text::jsonb'
     : 'DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND completed_keys=$3::text::jsonb',
-  [SYNC_TAIL_OP, sourceId, JSON.stringify(owed), ...(left.length ? [JSON.stringify(left)] : [])]).catch(() => undefined);
+  [SYNC_TAIL_OP, sourceId, JSON.stringify(owed), ...(left.length ? [JSON.stringify(left)] : [])]);
 }
 
 /** The stale-link backlog share a deferred tail left (`runSyncTail` with `deferBacklog`): the tail's unspent page cap, until its deadline. */
