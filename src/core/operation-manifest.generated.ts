@@ -1712,7 +1712,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "query",
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call, needs a chat key (adds synonyms). Still top-K; return_unit: sections or chats. Lists: list_pages. Exact tokens: `search` is cheaper. Personal: get_recent_salience, find_anomalies; transcripts: `gbrain transcripts recent`. Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). No embedding key: keyword-only. fields: \"full\" adds diagnostics.",
+    "description": "Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call, needs a chat key (synonym expansion). Still top-K; return_unit: sections or chats. Lists: list_pages. Exact tokens: `search` is cheaper. Personal: get_recent_salience, find_anomalies; transcripts: `gbrain transcripts recent`. Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). No embedding key: keyword-only. fields: \"full\" adds diagnostics.",
     "params": {
       "query": {
         "type": "string",
@@ -7893,11 +7893,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "query": {
         "type": "string",
-        "description": "Search pages and rank facts."
+        "description": "Rank facts and pages."
       },
       "budget_tokens": {
         "type": "number",
-        "description": "Token budget (facts first)."
+        "description": "Token budget, facts first."
       },
       "budget_policy": {
         "type": "string",
@@ -7922,7 +7922,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "since": {
         "type": "string",
-        "description": "ISO 8601 or \"8 hours ago\"."
+        "description": "ISO 8601 or 8 hours ago."
       },
       "include_undated": {
         "type": "boolean",
