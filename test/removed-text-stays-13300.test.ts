@@ -313,10 +313,22 @@ for (const backend of testBackends()) {
       await workingTree();
       writeFileSync(s.file('tag'), note(['house']).replace('title: Garden', REMINDER));
       await workingTree();
-      for (const slug of ['facts', 'tag']) {
-        const file = s.read(slug);
-        expect(await addEntry(s, slug), slug).toBe('source_changed');
-        expect(s.read(slug), slug).toBe(file);
+      const file = s.read('facts');
+      expect(await addEntry(s, 'facts')).toBe('source_changed');
+      expect(s.read('facts')).toBe(file);
+      const [before, after] = [s.read('tag'), (await addEntry(s, 'tag'), s.read('tag'))];
+      expect(after.startsWith(before.trimEnd())).toBe(true);
+      expect(after).toContain('Another call');
+      expect(await s.tags('tag')).toEqual(['house']);
+    }), 120_000);
+
+    test('a write keeps a comment in the frontmatter of a note, committed or not', () => env(async () => {
+      const text = note(['house']).replace('title: Garden', REMINDER), s = await source({ committed: text, uncommitted: note(['house']) });
+      writeFileSync(s.file('uncommitted'), text);
+      for (const slug of ['committed', 'uncommitted']) {
+        expect(s.written(await s.call('append_page', { slug, text: 'Ask the builder.', request_id: randomUUID() })), slug).toBe('written');
+        expect(s.read(slug).startsWith(text.trimEnd()), slug).toBe(true);
+        expect(s.read(slug), slug).toContain('Ask the builder.');
       }
     }), 120_000);
 

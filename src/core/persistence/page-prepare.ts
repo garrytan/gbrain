@@ -106,7 +106,7 @@ import { parseFenceRepairReceipt } from '../fence-repair/receipt.ts';
 import { fenceRepairCommit } from './effect-model.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
-import { readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
+import { headHasComment, readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
@@ -678,7 +678,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (matches && options.labelEdit && typeof content === 'string') {
       return { path, root, content: labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack), expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
     }
-    return { path, root, content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
+    const kept = matches && before instanceof Buffer && typeof content === 'string' && headHasComment(before.toString('utf8')) ? labelEditFit(row.slug, before, content, { set: {}, remove: [] }, snapshot, options.activePack) : content;
+    return { path, root, content: typeof kept === 'string' ? kept : content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
     const held = await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true);

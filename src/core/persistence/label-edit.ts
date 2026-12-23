@@ -123,3 +123,5 @@ export function spliceLabelLines(text: string, edit: LabelEdit): { text: string;
   const head = bom + lines[0] + kept.join('') + lines[close];
   return { text: head + lines.slice(close + 1).join(''), head };
 }
+/** #13300: whether the file's frontmatter block has a `#` comment: text the page doesn't hold, which rendering the file from the page drops. */
+export const headHasComment = (text: string) => /(?:^|\s)#/m.test(spliceLabelLines(text, { set: {}, remove: [] })?.head ?? '');
