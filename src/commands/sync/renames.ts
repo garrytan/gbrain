@@ -283,11 +283,16 @@ async function applyRename(
   // source (gate 14).
   let originProtected = false;
   if (oldSlug !== undefined && !plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)) {
-    const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, oldSlug);
+    const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, oldSlug, { recordedPath: from });
     if (verdict !== false) {
       originProtected = true;
       emitClassicDbOnlyNotices(verdict === true ? [oldSlug] : [], verdict === 'unknown' ? [oldSlug] : []);
       if (verdict === 'unknown') run.storageInvalidKeptPaths.add(from);
+      if (newSlug === oldSlug) {
+        serr(`\n  WARNING: skipped importing ${to} because it resolves to the same protected storage.db_only slug (${oldSlug}) as ${from}; keeping the canonical database page intact.`);
+        progress.tick(1, newSlug);
+        return undefined;
+      }
     }
   }
   let renameApplied = false;
@@ -524,7 +529,7 @@ async function reconcileRenameFallback(
             continue;
           }
           if (!plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)) {
-            const dbOnlyVerdict = classicDbOnlyVerdict(plan.dbOnlyScope, s);
+            const dbOnlyVerdict = classicDbOnlyVerdict(plan.dbOnlyScope, s, { recordedPath: from });
             if (dbOnlyVerdict !== false) {
               if (s !== alreadyProtectedOriginSlug) {
                 emitClassicDbOnlyNotices(dbOnlyVerdict === true ? [s] : [], dbOnlyVerdict === 'unknown' ? [s] : []);

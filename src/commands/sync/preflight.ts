@@ -38,7 +38,7 @@ import {
   unique,
 } from '../../core/sync-git.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
-import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTrip, syncDeleteTripText } from '../../core/sync-reconcile.ts';
+import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTrip, syncDeleteTripText } from '../../core/sync-reconcile.ts';
 import {
   DEFAULT_SOURCE_ID,
   resolveSlugForPath,
@@ -1280,7 +1280,7 @@ async function computeFilteredDelta(
   // is protected so Git rename detection cannot move or soft-delete a db_only row.
   const dbOnlyScope: ClassicDbOnlyScope = { gitContextRoot, syncScopeRoot, slugRootMode };
   const storageInvalidKeptCount = !company
-    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope)
+    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope, syncImportRoot)
     : 0;
 
   // Working-tree mass-delete valve: merged working-tree deletes bypass the
@@ -1298,23 +1298,27 @@ async function computeFilteredDelta(
     // shrinking filtered.deleted never dilutes the working-tree delete ratio valve.
     const filterDbOnlyDenominator = !company && hasClassicDbOnlyConfig(dbOnlyScope);
     const pageCountQuery = filterDbOnlyDenominator
-      ? `SELECT slug FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`
+      ? `SELECT slug, source_path FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`
       : `SELECT count(*)::int AS count FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`;
     const read = await Promise.all([
-      engine.executeRaw<{ count?: number; slug?: string }>(pageCountQuery, [sid]).then(rows =>
+      engine.executeRaw<{ count?: number; slug?: string; source_path?: string | null }>(pageCountQuery, [sid]).then(rows =>
         filterDbOnlyDenominator
-          ? rows.filter(r => typeof r.slug === 'string' && classicDbOnlyVerdict(dbOnlyScope, r.slug) === false).length
-          : Number(rows[0]?.count ?? 0),
+          ? {
+            rawPageCount: rows.length,
+            pageCount: rows.filter(r => typeof r.slug === 'string' && classicDbOnlyVerdict(dbOnlyScope, r.slug, { recordedPath: r.source_path }) === false).length,
+          }
+          : { rawPageCount: Number(rows[0]?.count ?? 0), pageCount: Number(rows[0]?.count ?? 0) },
       ),
       readSyncDeleteCaps(engine, sid),
-    ]).then(([pageCount, caps]) => ({ pageCount, caps }), (error: unknown) => ({ error }));
+    ]).then(([counts, caps]) => ({ ...counts, caps }), (error: unknown) => ({ error }));
     if ('error' in read) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync: the delete limits could not be read (${read.error instanceof Error ? read.error.message : String(read.error)}). Adds/modifies still import; sync again once the database answers.\n`);
       filtered.deleted = [];
     }
-    const { pageCount, caps } = 'error' in read ? { pageCount: 0, caps: null } : read;
-    // The absolute caps apply on a detached HEAD too.
-    const trip = caps ? syncDeleteTrip(filtered.deleted.length, pageCount, caps) : null;
+    const { rawPageCount, pageCount, caps } = 'error' in read ? { rawPageCount: 0, pageCount: 0, caps: null } : read;
+    const rawFloorMassRatio = rawPageCount > MASS_RECONCILE_MIN_PAGES && pageCount > 0 && filtered.deleted.length >= Math.ceil(MASS_RECONCILE_MIN_PAGES * MASS_RECONCILE_RATIO) && filtered.deleted.length > pageCount * MASS_RECONCILE_RATIO;
+    // The absolute caps and raw-floor mass ratio apply on a detached HEAD too.
+    const trip = caps ? (syncDeleteTrip(filtered.deleted.length, pageCount, caps) ?? (rawFloorMassRatio ? 'mass_ratio' : null)) : null;
     if (trip && caps) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync (${syncDeleteTripText(trip, caps)}). ` +
         `Commit the deletions and sync again, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>), or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1. Adds/modifies still import.\n`);

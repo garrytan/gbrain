@@ -84,7 +84,7 @@ export async function sweepUnsyncableModified(
       const existing = await engine.getPage(slug, pageOpts);
       if (existing) {
         if (!plan.company) {
-          const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, slug);
+          const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, slug, { recordedPath: existing.source_path ?? modePath(path) });
           if (verdict === true) { dbOnlyKept.push(slug); continue; }
           if (verdict === 'unknown') { storageInvalidKept.push(slug); continue; }
         }
@@ -195,7 +195,7 @@ export async function runDeletesPhase(
         // softDeleteSyncPages so frontmatter-overridden slugs under storage.db_only
         // (or invalid gbrain.yml) are never deleted even if preflight missed them.
         if (!plan.company && resolvedPaths.length > 0) {
-          const part = partitionClassicDbOnlyItems(resolvedPaths, plan.dbOnlyScope, p => resolution.slugs.get(p) as string);
+          const part = partitionClassicDbOnlyItems(resolvedPaths, plan.dbOnlyScope, p => resolution.slugs.get(p) as string, p => p);
           for (const p of part.dbOnlyKept) {
             dbOnlyKept.push(p);
             run.dbOnlyKeptPaths.add(p);
@@ -274,7 +274,7 @@ export async function runDeletesPhase(
           continue;
         }
         if (!plan.company) {
-          const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, slug);
+          const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, slug, { recordedPath: path });
           if (verdict !== false) {
             if (verdict === true) dbOnlyKept.push(path);
             else { storageInvalidKept.push(path); run.storageInvalidKeptPaths.add(path); }

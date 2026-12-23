@@ -124,7 +124,7 @@ export async function performFullSync(
   const _fullImportT0 = Date.now();
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
-  await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
+  await moveHeldRenames(engine, holds, holdRoot, gitContextRoot, !company ? { gitContextRoot, syncScopeRoot, slugRootMode } : undefined);
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
   const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);
@@ -650,14 +650,14 @@ async function reconcileFullSyncDeletes(
         // #13034 (#7324/#8007 parity): keep declared storage.db_only slugs (and fail
         // closed on invalid gbrain.yml) before the mass-delete valve, write-through
         // re-export, and #7130 caps.
-        const part = partitionClassicDbOnlyItems(staleSlugs, dbOnlyScope, slug => slug);
+        const part = partitionClassicDbOnlyItems(staleSlugs, dbOnlyScope, slug => slug, slug => pathBySlugAll.get(slug));
         emitClassicDbOnlyNotices(part.dbOnlyKept, part.storageInvalidKept);
         staleSlugs = part.remaining;
         storageInvalidKept = part.storageInvalidKept.length;
       }
       for (const r of rows) {
         if (r.source_path == null || !isReconcilePath(r.source_path.replace(/\\/g, '/'))) continue;
-        if (classicDbOnlyVerdict(dbOnlyScope, r.slug) !== false) dbOnlyProtectedPopulation++;
+        if (classicDbOnlyVerdict(dbOnlyScope, r.slug, { recordedPath: r.source_path }) !== false) dbOnlyProtectedPopulation++;
       }
     }
     const reconcilableCount = Math.max(0, rawPlan.reconcilableCount - dbOnlyProtectedPopulation);

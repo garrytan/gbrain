@@ -37,6 +37,7 @@ import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { bindOrigin } from '../../core/persistence/origin-guard.ts';
 import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isUnchangedSinceHead, type ClassicFileHold } from '../../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
+import { classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, type ClassicDbOnlyScope } from './db-only.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 
 /** The file at a repo-relative path from git or a hold row, or null when it is missing or resolves outside the source root. */
@@ -502,7 +503,13 @@ async function holdChangedRename(engine: BrainEngine, holds: LegacyHolds, to: st
  * (same id) before the walk imports it. One whose old page changed since is
  * held as `rename_held` (the walk skips it), never imported as a second page.
  */
-export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | null, root: string, gitRoot: string = root): Promise<void> {
+export async function moveHeldRenames(
+  engine: BrainEngine,
+  holds: LegacyHolds | null,
+  root: string,
+  gitRoot: string = root,
+  dbOnlyScope?: ClassicDbOnlyScope,
+): Promise<void> {
   if (!holds?.active) return;
   await markUndoneRenames(engine, holds, root);
   for (const record of holds.existing.values()) {
@@ -514,6 +521,27 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
     if (screen.refusal) continue;
     const current = await currentPage(engine, holds.sourceId, { id: origin.pageId });
     if (!current) continue;
+    if (dbOnlyScope && hasClassicDbOnlyConfig(dbOnlyScope)) {
+      const verdict = classicDbOnlyVerdict(dbOnlyScope, origin.slug, { recordedPath: origin.sourcePath });
+      if (verdict !== false) {
+        emitClassicDbOnlyNotices(verdict === true ? [origin.slug] : [], verdict === 'unknown' ? [origin.slug] : []);
+        if (verdict === 'unknown') {
+          await recordLegacyHold(engine, holds, {
+            path: record.path,
+            upstreamVersion: screen.upstreamVersion,
+            renameFrom: origin,
+            refusal: {
+              code: 'rename_held',
+              reason: 'storage_invalid',
+              message: `${record.path} is a held rename of ${origin.slug}, and gbrain.yml's storage config is invalid or ambiguous about db_only; fix gbrain.yml and run gbrain sync --full again.`,
+            },
+          });
+        } else if (destinationSlugOf(root, record.path) === origin.slug) {
+          await holdChangedRename(engine, holds, record.path, origin, screen.upstreamVersion);
+        }
+        continue;
+      }
+    }
     if (current.slug !== origin.slug || current.revision !== origin.revision) {
       await holdChangedRename(engine, holds, record.path, origin, screen.upstreamVersion);
       continue;

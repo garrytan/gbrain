@@ -1,8 +1,9 @@
-import { statSync } from 'node:fs';
+import { lstatSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { dbOnlyVerdict, hasUnresolvedDbOnlyDeclaration, isDeclaredDbOnlySlug, loadStorageConfig, type StorageConfig } from '../storage-config.ts';
+import { resolveSlugForPath, slugifyPath } from '../sync.ts';
 
 type Loaded = { version: string; config: StorageConfig | null } | { version: string; cause: unknown };
 // One parse per gbrain.yml version per source root: bulk scans and migrations
@@ -18,7 +19,11 @@ function load(root: string): StorageConfig | null {
     // On 1s-granularity filesystems a same-size rewrite within one second keeps this key.
     version = `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') { loaded.delete(root); return null; }
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      let danglingLink = false;
+      try { lstatSync(path); danglingLink = true; } catch { /* absent */ }
+      if (!danglingLink) { loaded.delete(root); return null; }
+    }
     version = 'unreadable'; statError = error;
   }
   let entry = loaded.get(root);
@@ -74,20 +79,28 @@ export function sourceDbOnlyVerdictInScope(
   root: string,
   localSlug: string,
   prefixes: readonly string[],
-  options: { readonly allowExactScope: boolean; readonly expandSubDir?: (dir: string) => readonly string[] },
+  options: {
+    readonly allowExactScope: boolean;
+    readonly allowAncestorScope?: boolean;
+    readonly expandSubDir?: (dir: string) => readonly string[];
+  },
 ): boolean | 'unknown' {
-  const scopePrefixes = [...new Set(prefixes.filter(Boolean).map(p => `${p.normalize('NFC').toLowerCase()}/`) )];
+  const scopePrefixes = [...new Set(prefixes.filter(Boolean).map(p => `${p.normalize('NFC').replace(/^(?:\.\/|\/)+/, '').toLowerCase()}/`) )];
   if (scopePrefixes.length === 0) return false;
   const expand = options.expandSubDir ?? ((dir: string) => [dir]);
   const matchDirs = (dirs: readonly string[]): { exact: boolean; subDirs: string[] } => {
     let exact = false;
     const subDirs: string[] = [];
     for (const dir of dirs) {
-      const nfc = dir.normalize('NFC');
-      const lower = nfc.toLowerCase();
+      const cleaned = dir.normalize('NFC').replace(/^(?:\.\/|\/)+/, '');
+      const lower = cleaned.toLowerCase();
       for (const sp of scopePrefixes) {
         if (lower === sp) {
           if (options.allowExactScope) exact = true;
+          break;
+        }
+        if (options.allowAncestorScope && lower.length > 0 && sp.startsWith(lower)) {
+          exact = true;
           break;
         }
         if (lower.startsWith(sp)) {
@@ -146,17 +159,36 @@ export function isSourceDbOnlySlug(root: string, slug: string, onInvalid: 'refus
  * external import directory's `gbrain.yml` is consulted only when the
  * destination source has no configured root.
  */
+function matchesImportDbOnlyAtRoot(root: string, slug: string, sourcePath?: string): boolean {
+  const nfcDir = (dir: string): string[] => [dir.normalize('NFC').replace(/^(?:\.\/|\/)+/, '')];
+  const normSlug = slug.normalize('NFC').toLowerCase();
+  if (sourceDbOnlyVerdict(root, normSlug, nfcDir) === true) return true;
+  const rawPath = sourcePath?.trim().replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '') || '';
+  if (rawPath) {
+    if (sourceDbOnlyVerdict(root, rawPath.normalize('NFC').toLowerCase(), nfcDir) === true) return true;
+    const isNonOverride = slug === resolveSlugForPath(rawPath) || !rawPath.toLowerCase().endsWith('.md');
+    if (isNonOverride) return false;
+  }
+  const slugDirExpand = (dir: string): string[] => {
+    const cleaned = dir.normalize('NFC').replace(/^(?:\.\/|\/)+/, '');
+    const slugDir = slugifyPath(cleaned);
+    return slugDir ? [cleaned, `${slugDir}/`] : [cleaned];
+  };
+  return sourceDbOnlyVerdict(root, normSlug, slugDirExpand) === true;
+}
+
 export async function isImportDbOnlySlug(
   engine: Pick<BrainEngine, 'getSource' | 'getConfig'>,
   sourceId: string,
   slug: string,
   sourceRoot?: string,
+  sourcePath?: string,
 ): Promise<boolean> {
   const source = typeof engine.getSource === 'function' ? await engine.getSource(sourceId) : null;
   let configuredRoot = source?.local_path || null;
   if (!configuredRoot && sourceId === 'default' && typeof engine.getConfig === 'function') {
     configuredRoot = (await engine.getConfig('sync.repo_path')) || null;
   }
-  if (configuredRoot) return isSourceDbOnlySlug(configuredRoot, slug, 'not_db_only');
-  return !!sourceRoot && isSourceDbOnlySlug(sourceRoot, slug, 'not_db_only');
+  if (configuredRoot) return matchesImportDbOnlyAtRoot(configuredRoot, slug, sourcePath);
+  return !!sourceRoot && matchesImportDbOnlyAtRoot(sourceRoot, slug, sourcePath);
 }

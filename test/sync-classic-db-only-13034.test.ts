@@ -36,7 +36,7 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -51,7 +51,7 @@ import { classicDbOnlyVerdict } from '../src/commands/sync/db-only.ts';
 import { missingRecordedFilesEntry } from '../src/commands/doctor/checks/missing-recorded-files.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import type { Check } from '../src/commands/doctor.ts';
-import { absentRecordedFile } from '../src/core/persistence/detached-pages.ts';
+import { absentRecordedFile, assertRestoreOrigin } from '../src/core/persistence/detached-pages.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { createProgress } from '../src/core/progress.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -1238,10 +1238,23 @@ for (const backend of testBackends()) {
       expect(cleanCheck.fix).toBeUndefined();
       expect(cleanCheck.message).not.toContain('soft-deletes them');
 
-      // absentRecordedFile also agrees that kept db_only pages are not absent for restore.
-      expect(await absentRecordedFile(engine, sourceId, { slug: 'meetings/m1', source_path: 'meetings/m1.md' })).toBeNull();
-      expect(await absentRecordedFile(engine, sourceId, { slug: 'meeting-notes/kickoff', source_path: 'Meeting Notes/kickoff.md' })).toBeNull();
-      expect(await absentRecordedFile(engine, sourceId, { slug: 'reunions/r1', source_path: 'Réunions/r1.md' })).toBeNull();
+      // absentRecordedFile STILL reports physical absence from the syncable tree so explicit detach:true and repair work.
+      expect(await absentRecordedFile(engine, sourceId, { slug: 'meetings/m1', source_path: 'meetings/m1.md' })).toBe('meetings/m1.md');
+      expect(await absentRecordedFile(engine, sourceId, { slug: 'meeting-notes/kickoff', source_path: 'Meeting Notes/kickoff.md' })).toBe('Meeting Notes/kickoff.md');
+      expect(await absentRecordedFile(engine, sourceId, { slug: 'reunions/r1', source_path: 'Réunions/r1.md' })).toBe('Réunions/r1.md');
+
+      // assertRestoreOrigin allows BOTH plain restore (detach:false) AND explicit detach:true on a soft-deleted declared db_only page.
+      await engine.executeRaw(`UPDATE pages SET deleted_at = NOW() WHERE source_id = $1 AND slug = 'meeting-notes/kickoff'`, [sourceId]);
+      const snapDbOnly = await engine.readPageSnapshot('meeting-notes/kickoff', { sourceId, includeDeleted: true });
+      await expect(assertRestoreOrigin(engine, { sourceId, slug: 'meeting-notes/kickoff', snapshot: snapDbOnly, publishesFile: false, detach: false, remote: false })).resolves.toBeUndefined();
+      await expect(assertRestoreOrigin(engine, { sourceId, slug: 'meeting-notes/kickoff', snapshot: snapDbOnly, publishesFile: false, detach: true, remote: false })).resolves.toBeUndefined();
+
+      // Temporary invalid gbrain.yml ('unknown') MUST NOT exempt plain restore from canonical_file_absent refusal.
+      const savedYml = readFileSync(join(repo, 'gbrain.yml'), 'utf8');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_tracked:\n    - "Meeting Notes/"\n  db_only:\n    - "Meeting Notes/"\n');
+      await expect(assertRestoreOrigin(engine, { sourceId, slug: 'meeting-notes/kickoff', snapshot: snapDbOnly, publishesFile: false, detach: false, remote: false })).rejects.toThrow(/no longer in the checkout/i);
+      writeFileSync(join(repo, 'gbrain.yml'), savedYml);
+      await engine.executeRaw(`UPDATE pages SET deleted_at = NULL WHERE source_id = $1 AND slug = 'meeting-notes/kickoff'`, [sourceId]);
 
       // Control: a genuinely removed non-db_only page whose DB row is live is still warned about, alone.
       git(repo, 'rm', '-q', 'people/bob-example.md');
@@ -1257,6 +1270,263 @@ for (const backend of testBackends()) {
       expect(warnCheck.message).not.toContain('meeting-notes/');
       expect(warnCheck.message).not.toContain('reunions/');
       expect(await absentRecordedFile(engine, sourceId, { slug: 'people/bob-example', source_path: 'people/bob-example.md' })).toBe('people/bob-example.md');
+
+      // Finding 8: repo-root registered source with sibling Notes Archive/meetings/ vs notes-archive/meetings/
+      // doctor and plain restore MUST STILL warn/refuse on missing notes-archive/meetings/a.md.
+      writeMd(repo, 'Notes Archive/meetings/b.md', 'Notes Archive B');
+      writeMd(repo, 'notes-archive/meetings/a.md', 'Sibling A');
+      writeFileSync(
+        join(repo, 'gbrain.yml'),
+        'storage:\n  db_only:\n    - meetings/\n    - "Meeting Notes/"\n    - "Réunions/"\n    - "Notes Archive/meetings/"\n',
+      );
+      commitAll(repo, 'add sibling folders');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      git(repo, 'rm', '-q', 'Notes Archive/meetings/b.md', 'notes-archive/meetings/a.md');
+      commitAll(repo, 'remove both sibling files');
+      await engine.executeRaw(`UPDATE pages SET deleted_at = NULL WHERE source_id = $1 AND slug IN ('people/bob-example', 'notes-archive/meetings/a')`, [sourceId]);
+      const siblingCheck = await runDoctorCheck();
+      expect(siblingCheck.status).toBe('warn');
+      expect(siblingCheck.message).toContain('notes-archive/meetings/a.md');
+      expect(siblingCheck.message).not.toContain('Notes Archive/meetings/b.md');
+      await engine.executeRaw(`UPDATE pages SET deleted_at = NOW() WHERE source_id = $1 AND slug = 'notes-archive/meetings/a'`, [sourceId]);
+      const snapSibling = await engine.readPageSnapshot('notes-archive/meetings/a', { sourceId, includeDeleted: true });
+      await expect(assertRestoreOrigin(engine, { sourceId, slug: 'notes-archive/meetings/a', snapshot: snapSibling, publishesFile: false, detach: false, remote: false })).rejects.toThrow(/no longer in the checkout/i);
+    }, 120_000);
+    test('repo-root ancestor db_only and ignored_db_only rules protect nested subfolder sources without sibling leakage', async () => {
+      const repo = join(workDir, `ancestor-repo-${++seq}`);
+      const home = join(workDir, `ancestor-home-${seq}`);
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(home, { recursive: true });
+      git(repo, 'init', '-q');
+
+      const nestedDir = join(repo, 'Team Notes', 'work');
+      const siblingNestedDir = join(repo, 'team-notes', 'work');
+      const gitRootNestedDir = join(repo, 'notes', 'work');
+      writeMd(nestedDir, 'meetings/m1.md', 'Team Work M1');
+      writeMd(nestedDir, 'people/alice-example.md', 'Alice Example');
+      writeMd(siblingNestedDir, 'meetings/s1.md', 'Sibling Work S1');
+      writeMd(siblingNestedDir, 'people/bob-example.md', 'Bob Example');
+      writeMd(gitRootNestedDir, 'meetings/g1.md', 'GitRoot Work G1');
+      writeMd(gitRootNestedDir, 'people/carol-example.md', 'Carol Example');
+      commitAll(repo, 'seed nested ancestor sources');
+
+      const nestedSid = `anc-nested-${++seq}`;
+      const siblingSid = `anc-sibling-${++seq}`;
+      const gitRootSid = `anc-gitroot-${++seq}`;
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [nestedSid, nestedDir]);
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [siblingSid, siblingNestedDir]);
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [gitRootSid, repo]);
+
+      await runClassicSync(home, { repoPath: nestedDir, sourceId: nestedSid });
+      await runClassicSync(home, { repoPath: siblingNestedDir, sourceId: siblingSid });
+      await runClassicSync(home, { repoPath: repo, sourceId: gitRootSid, srcSubpath: 'notes/work' });
+
+      // Repo-root declares parent "Team Notes/" as db_only AND deprecated "supabase_only: [notes/]" alongside canonical key.
+      writeFileSync(
+        join(repo, 'gbrain.yml'),
+        'storage:\n  db_only:\n    - "Team Notes/"\n  supabase_only:\n    - notes/\n',
+      );
+      git(repo, 'rm', '-q', 'Team Notes/work/meetings/m1.md', 'team-notes/work/meetings/s1.md', 'notes/work/meetings/g1.md');
+      commitAll(repo, 'remove nested files under ancestor rules');
+
+      const nestedInc = await runClassicSync(home, { repoPath: nestedDir, sourceId: nestedSid });
+      expect(nestedInc.deleted).toBe(0);
+      expect(await liveSlugs(engine, nestedSid)).toEqual(['meetings/m1', 'people/alice-example']);
+      const nestedFull = await runClassicSync(home, { repoPath: nestedDir, sourceId: nestedSid, full: true });
+      expect(nestedFull.deleted).toBe(0);
+      expect(await liveSlugs(engine, nestedSid)).toEqual(['meetings/m1', 'people/alice-example']);
+
+      // Sibling team-notes/work MUST NOT inherit ancestor "Team Notes/": s1 IS deleted.
+      const sibInc = await runClassicSync(home, { repoPath: siblingNestedDir, sourceId: siblingSid });
+      expect(sibInc.deleted).toBe(1);
+      expect(await liveSlugs(engine, siblingSid)).toEqual(['people/bob-example']);
+
+      // notes/work (--src-subpath git-root) under ignored supabase_only ancestor "notes/" fails closed ('unknown').
+      const grInc = await runClassicSync(home, { repoPath: repo, sourceId: gitRootSid, srcSubpath: 'notes/work' });
+      expect(grInc.deleted).toBe(0);
+      expect(grInc.storage_invalid_kept).toBe(1);
+      expect(await liveSlugs(engine, gitRootSid)).toEqual(['notes/work/meetings/g1', 'notes/work/people/carol-example']);
+      const grFull = await runClassicSync(home, { repoPath: repo, sourceId: gitRootSid, srcSubpath: 'notes/work', full: true });
+      expect(grFull.deleted).toBe(0);
+      expect(await liveSlugs(engine, gitRootSid)).toEqual(['notes/work/meetings/g1', 'notes/work/people/carol-example']);
+    }, 150_000);
+
+    test('detached HEAD working-tree sync preserves raw 20-page mass-delete floor when db_only lowers denominator', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('detached-floor');
+      for (let i = 1; i <= 12; i++) writeMd(repo, `meetings/m${i}.md`, `Meeting ${i}`);
+      for (let i = 1; i <= 18; i++) writeMd(repo, `people/p${i}.md`, `Person ${i}`);
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      commitAll(repo, 'seed 12 db_only + 18 ordinary pages');
+
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      const headSha = git(repo, 'rev-parse', 'HEAD');
+      git(repo, 'checkout', '-q', '--detach', headSha);
+      for (let i = 1; i <= 18; i++) unlinkSync(join(repo, `people/p${i}.md`));
+
+      const detachedSync = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(detachedSync.deleted).toBe(0);
+      expect((await liveSlugs(engine, sourceId)).length).toBe(30);
+    }, 120_000);
+
+    test('held rename replay on full sync respects storage.db_only and invalid gbrain.yml', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('held-rename-replay');
+      const body = 'Shared long content for stale-frontmatter held rename replay test.\n'.repeat(6);
+      writeMd(repo, 'meetings/old.md', 'Old Meeting', 'slug: meetings/old', body);
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      commitAll(repo, 'seed held rename replay');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      mkdirSync(join(repo, 'archive'), { recursive: true });
+      git(repo, 'mv', 'meetings/old.md', 'archive/new.md');
+      commitAll(repo, 'R100 move onto stale slug line');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      const holds = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+      expect(holds.some(h => h.path === 'archive/new.md' && h.meta.rename_from?.slug === 'meetings/old')).toBe(true);
+
+      // First, invalid gbrain.yml (tier overlap) must fail closed on held-rename replay:
+      // keep meetings/old untouched and preserve the hold on archive/new.md.
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_tracked:\n    - meetings/\n  db_only:\n    - meetings/\n');
+      writeMd(repo, 'archive/new.md', 'Old Meeting', '', body);
+      commitAll(repo, 'invalid overlapping gbrain.yml and fix destination frontmatter');
+
+      await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+      expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/old', 'people/alice-example']);
+      const invalidHolds = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+      expect(invalidHolds.some(h => h.path === 'archive/new.md' && h.meta.reason === 'storage_invalid')).toBe(true);
+
+      // Once gbrain.yml cleanly declares meetings/ db_only, full sync keeps meetings/old
+      // intact as DB-only and imports archive/new.md as its own file-backed page.
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      commitAll(repo, 'fix gbrain.yml to declare meetings db_only');
+
+      await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+      expect(await liveSlugs(engine, sourceId)).toEqual(['archive/new', 'meetings/old', 'people/alice-example']);
+
+      git(repo, 'rm', '-q', 'archive/new.md');
+      commitAll(repo, 'remove archive copy');
+      await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+      expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/old', 'people/alice-example']);
+    }, 120_000);
+
+    test('git-root --src-subpath entering rename protects db_only origin outside subpath', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('gitroot-entering-rename');
+      const body = 'Identical body for git-root entering rename protection test across subpaths.\n'.repeat(6);
+      writeMd(repo, 'private/a.md', 'Private A', '', body);
+      writeMd(repo, 'notes/keep.md', 'Keep');
+      commitAll(repo, 'seed repo-root source');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - private/\n');
+      manageGitignoreAtGitRoot(repo, engine.kind);
+      git(repo, 'rm', '-q', '--cached', 'private/a.md');
+      writeMd(repo, 'notes/a.md', 'Private A', '', body);
+      commitAll(repo, 'untrack private/a and add identical notes/a');
+      expect(git(repo, 'diff', '--name-status', '-M', 'HEAD~1', 'HEAD')).toContain('R100\tprivate/a.md\tnotes/a.md');
+
+      const res = await runClassicSync(home, { repoPath: repo, sourceId, srcSubpath: 'notes' });
+      expect(res.deleted).toBe(0);
+      expect(await liveSlugs(engine, sourceId)).toEqual(['notes/a', 'notes/keep', 'private/a']);
+    }, 120_000);
+
+    test('NFD gbrain.yml vs NFC frontmatter slug, code-strategy flattened slugs, and dangling gbrain.yml symlink stay protected', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('nfd-and-symlink');
+      writeMd(repo, 'reunions/m.md', 'NFC Frontmatter', 'slug: réunions/m');
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      writeMd(repo, 'people/bob-example.md', 'Bob Example');
+      commitAll(repo, 'seed nfc frontmatter');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - "Re\u0301unions/"\n');
+      git(repo, 'rm', '-q', 'reunions/m.md', 'people/bob-example.md');
+      commitAll(repo, 'remove nfc frontmatter file and bob');
+
+      const inc = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(inc.deleted).toBe(1);
+      expect(await liveSlugs(engine, sourceId)).toEqual(['people/alice-example', 'réunions/m']);
+      const full = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+      expect(full.deleted).toBe(0);
+      expect(await liveSlugs(engine, sourceId)).toEqual(['people/alice-example', 'réunions/m']);
+
+      unlinkSync(join(repo, 'gbrain.yml'));
+      symlinkSync('/nonexistent/missing-target-gbrain.yml', join(repo, 'gbrain.yml'));
+      git(repo, 'rm', '-q', 'people/alice-example.md');
+      commitAll(repo, 'remove alice while gbrain.yml is dangling symlink');
+      const symInc = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(symInc.deleted).toBe(0);
+      expect(symInc.storage_invalid_kept).toBeGreaterThanOrEqual(1);
+      expect(await liveSlugs(engine, sourceId)).toEqual(['people/alice-example', 'réunions/m']);
+      const symFull = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+      expect(symFull.deleted).toBe(0);
+      expect(await liveSlugs(engine, sourceId)).toEqual(['people/alice-example', 'réunions/m']);
+
+      const codeSrc = await makeClassicSource('code-strategy');
+      mkdirSync(join(codeSrc.repo, 'private'), { recursive: true });
+      mkdirSync(join(codeSrc.repo, 'public'), { recursive: true });
+      writeFileSync(join(codeSrc.repo, 'private/a.ts'), 'export const secretExample = 1;\n');
+      writeFileSync(join(codeSrc.repo, 'public/b.ts'), 'export const publicExample = 2;\n');
+      writeFileSync(join(codeSrc.repo, 'public/keep.ts'), 'export const keepExample = 3;\n');
+      commitAll(codeSrc.repo, 'seed code strategy source');
+      await runClassicSync(codeSrc.home, { repoPath: codeSrc.repo, sourceId: codeSrc.sourceId, strategy: 'code' });
+      expect(await liveSlugs(engine, codeSrc.sourceId)).toEqual(['private-a-ts', 'public-b-ts', 'public-keep-ts']);
+
+      writeFileSync(join(codeSrc.repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - private/\n');
+      git(codeSrc.repo, 'rm', '-q', 'private/a.ts', 'public/b.ts');
+      commitAll(codeSrc.repo, 'remove private/a.ts and public/b.ts');
+
+      const codeInc = await runClassicSync(codeSrc.home, { repoPath: codeSrc.repo, sourceId: codeSrc.sourceId, strategy: 'code' });
+      expect(codeInc.deleted).toBe(1);
+      expect(await liveSlugs(engine, codeSrc.sourceId)).toEqual(['gbrain-yml', 'private-a-ts', 'public-keep-ts']);
+      const codeFull = await runClassicSync(codeSrc.home, { repoPath: codeSrc.repo, sourceId: codeSrc.sourceId, strategy: 'code', full: true });
+      expect(codeFull.deleted).toBe(0);
+      expect(await liveSlugs(engine, codeSrc.sourceId)).toEqual(['gbrain-yml', 'private-a-ts', 'public-keep-ts']);
+    }, 150_000);
+
+    test('protected rename onto same canonical slug never overwrites DB body or strips private visibility label', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('same-slug-private-rename');
+      const oldBody = 'Original older file body that matches exact git rename bytes across paths.\n'.repeat(6);
+      writeMd(repo, 'Meeting Notes/a.md', 'Meeting A', '', oldBody);
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      commitAll(repo, 'seed spaced meeting note');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      await engine.executeRaw(
+        `UPDATE pages SET compiled_truth = 'NEWER CANONICAL DB BODY', frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meeting-notes/a'`,
+        [sourceId],
+      );
+
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - "Meeting Notes/"\n');
+      manageGitignoreAtGitRoot(repo, engine.kind);
+      git(repo, 'rm', '-q', '--cached', 'Meeting Notes/a.md');
+      writeMd(repo, 'meeting-notes/a.md', 'Meeting A', '', oldBody);
+      commitAll(repo, 'untrack Meeting Notes/a.md while adding identical meeting-notes/a.md');
+
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      const rows = await engine.executeRaw<{ slug: string; compiled_truth: string; vis: string | null }>(
+        `SELECT slug, compiled_truth, frontmatter->>'visibility' AS vis FROM pages WHERE source_id = $1 AND slug = 'meeting-notes/a' AND deleted_at IS NULL`,
+        [sourceId],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.compiled_truth).toBe('NEWER CANONICAL DB BODY');
+      expect(rows[0]!.vis).toBe('private');
+
+      // Direct tracked edit under spaced db_only folder also preserves omitted visibility: private label.
+      writeMd(repo, 'Meeting Notes/b.md', 'Meeting B', '', 'Initial spaced note body.');
+      git(repo, 'add', '-f', 'Meeting Notes/b.md');
+      commitAll(repo, 'force-track spaced meeting note b');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      await engine.executeRaw(
+        `UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meeting-notes/b'`,
+        [sourceId],
+      );
+      writeMd(repo, 'Meeting Notes/b.md', 'Meeting B', '', 'Updated spaced note body without visibility key.');
+      git(repo, 'add', '-f', 'Meeting Notes/b.md');
+      commitAll(repo, 'update tracked spaced meeting note b');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      const bRows = await engine.executeRaw<{ vis: string | null }>(
+        `SELECT frontmatter->>'visibility' AS vis FROM pages WHERE source_id = $1 AND slug = 'meeting-notes/b' AND deleted_at IS NULL`,
+        [sourceId],
+      );
+      expect(bRows[0]?.vis).toBe('private');
     }, 120_000);
   });
 }

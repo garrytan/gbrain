@@ -63,17 +63,6 @@ export async function absentRecordedFile(engine: BrainEngine, sourceId: string, 
   if (!sourcePath || !isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile })) return null;
   const target = await resolvePageWriteTarget(engine, page.slug, sourceId, { includeDeleted: true });
   if (!target.ok || inSyncableTree(target.filePath)) return null;
-  if (existsSync(target.writeRoot)) {
-    const { classicDbOnlyVerdict, hasClassicDbOnlyConfig } = await import('../../commands/sync/db-only.ts');
-    const mode = await scannerSlugRootMode(engine, sourceId, target.writeRoot);
-    const gitRoot = gitTopLevel(target.writeRoot);
-    const dbOnlyScope = {
-      gitContextRoot: realpathSync(gitRoot ?? target.writeRoot),
-      syncScopeRoot: realpathSync(target.writeRoot),
-      slugRootMode: mode,
-    };
-    if (hasClassicDbOnlyConfig(dbOnlyScope) && classicDbOnlyVerdict(dbOnlyScope, page.slug) !== false) return null;
-  }
   const heldOrigins = await heldRenameOriginPaths(engine, sourceId);
   if (heldOrigins.has(sourcePath)) return null;
   const rel = relative(target.writeRoot, target.filePath);
@@ -113,6 +102,23 @@ export async function assertRestoreOrigin(engine: BrainEngine, input: { sourceId
         + `Page ${slug} ${!snapshot?.page.deleted_at ? 'is not soft-deleted' : input.publishesFile ? 'gets its file re-created by this restore' : 'has its file in place, or records none'}, so restore it without detach.`);
   }
   if (!absent) return;
+  // #13034: on classic sources, a plain restore (detach: false) of a durably
+  // declared storage.db_only page (verdict === true, never temporary 'unknown')
+  // survives gbrain sync --full; explicit detach: true above stays allowed.
+  if (!await managedPersistenceEnabled(engine)) {
+    const target = await resolvePageWriteTarget(engine, slug, sourceId, { includeDeleted: true });
+    if (target.ok && existsSync(target.writeRoot)) {
+      const { classicDbOnlyVerdict, hasClassicDbOnlyConfig } = await import('../../commands/sync/db-only.ts');
+      const mode = await scannerSlugRootMode(engine, sourceId, target.writeRoot);
+      const gitRoot = gitTopLevel(target.writeRoot);
+      const dbOnlyScope = {
+        gitContextRoot: realpathSync(gitRoot ?? target.writeRoot),
+        syncScopeRoot: realpathSync(target.writeRoot),
+        slugRootMode: mode,
+      };
+      if (hasClassicDbOnlyConfig(dbOnlyScope) && classicDbOnlyVerdict(dbOnlyScope, slug, { recordedPath: absent }) === true) return;
+    }
+  }
   const command = ['gbrain', 'restore', slug, '--source-id', sourceId, '--detach'];
   throw opError('source_changed', `The page's canonical file ${absent} is no longer in the checkout of source '${sourceId}'.`,
     `Nothing was restored: a restored page whose recorded file is gone is soft-deleted again by the next gbrain sync --full. Choose one: put ${absent} back in the checkout, `
@@ -218,7 +224,7 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
     syncScopeRoot: realpathSync(root),
     slugRootMode: mode,
   };
-  const { remaining: candidates } = partitionClassicDbOnlyItems(absent, dbOnlyScope, row => row.slug);
+  const { remaining: candidates } = partitionClassicDbOnlyItems(absent, dbOnlyScope, row => row.slug, row => row.source_path);
   result.inspected -= absent.length - candidates.length;
   if (!candidates.length) return result;
   const heldOrigins = await heldRenameOriginPaths(engine, sourceId);
