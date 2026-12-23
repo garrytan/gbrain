@@ -356,12 +356,12 @@ runs with `DATABASE_URL` and names the file, a `test/e2e/` wrapper that
 imports it (`registerPostgresTests`), a `tests/heavy/` script that names it,
 or a row in `scripts/e2e-backend-matrix.txt`. Unit-lane files with no other
 Postgres owner are listed in `test/postgres-unit-arms.txt`, read by
-`persistence-validation.yml`'s `unit-postgres-arms` job (one Bun process per
-file), the [race hunt](#race-hunt) and the lane guard.
-`bun run check:postgres-lanes` (in `verify`) fails on every arm with no lane
-and on a bad list row. An arm deliberately left out is an `ALLOWLIST` row in
-`scripts/check-postgres-lane-coverage.ts` naming its reason and TODO; a row
-for a file that is laned, has no arm or is gone fails.
+`persistence-validation.yml`'s `unit-postgres-arms` job, the
+[race hunt](#race-hunt) and the lane guard. That job repeats a file's PGLite
+side only if a test could compare engines (`scripts/postgres-side-files.ts`).
+`bun run check:postgres-lanes` (in `verify`) fails on an arm with no lane or a
+bad row; its `ALLOWLIST` names each arm left out on purpose, with a reason
+and TODO.
 ### Stress gate
 
 `stress-changed-tests` (in `test-status`) runs each touched test file 10x on fresh databases; local twin `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
