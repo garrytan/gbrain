@@ -31,6 +31,7 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { FACTS_PAGES_PER_RUN, openOwedFacts, settleOwedFacts, type OwedFacts } from '../facts/owed.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
@@ -619,11 +620,9 @@ export async function restoreConnectorPage(engine: BrainEngine, sourceId: string
 /** A connector run queues fact extraction for at most this many pages; the cycle's backfill covers the rest. */
 export const CONNECTOR_FACTS_PAGE_LIMIT = FACTS_PAGES_PER_RUN;
 
-const factsOwingRun = (sourceId: string, opts: SyncOpts) => ({ sourceId, sessionId: (slug: string) => connectorFactsSession(sourceId, slug), noExtract: opts.noExtract, remote: opts.remote });
-
 /** The `owed` of a run's publish context. A managed brain needs none: each import's publication queues its own extraction. */
 export const connectorOwedFacts = async (engine: BrainEngine, sourceId: string, managed: unknown, opts: SyncOpts): Promise<OwedFacts | null> =>
-  managed ? null : openOwedFacts(engine, factsOwingRun(sourceId, opts));
+  managed ? null : openOwedFacts(engine, { sourceId, noExtract: opts.noExtract, remote: opts.remote });
 
 /**
  * The facts step of a run that ends early (the provider's limit, a refused credential, `--timeout`), so its pages do not
@@ -642,12 +641,14 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
     const { runFactsBackstop } = await import('../facts/backstop.ts');
     let failed = 0;
     let firstError = '';
+    const offered: string[] = [];
     for (const slug of summary.pagesAffected) {
       try {
         const page = await engine.getPage(slug, { sourceId });
-        if (!page || isSegmentedPage(page)) continue;
+        if (!page || isSegmentedPage(page)) { offered.push(slug); continue; }
         await runFactsBackstop({ slug, type: page.type, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {} },
           { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', durable: true, ...(opts.remote === true ? { remote: true } : {}), notabilityFilter: 'high-only', sourceSlug: slug });
+        offered.push(slug);
       } catch (error) {
         failed++;
         firstError ||= error instanceof Error ? error.message : String(error);
@@ -656,11 +657,12 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
       }
     }
     if (failed) process.stderr.write(`[${ctx.tag}] ${sourceId}: fact extraction was not queued for ${failed} page(s): ${firstError}\n`);
+    await ctx.owed?.settled(offered).catch(rethrowCapabilityRefusal);
   } else if (!opts.noExtract && overLimit) {
     process.stderr.write(`[${ctx.tag}] ${summary.pagesAffected.length} pages changed; ${managed ? `facts were queued for the first ${CONNECTOR_FACTS_PAGE_LIMIT}, the rest` : 'facts'} are extracted by the cycle's backfill\n`);
   }
   if (!managed) {
-    await (overLimit ? ctx.owed?.withdraw() : settleOwedFacts(engine, { ...factsOwingRun(sourceId, opts), offered: summary.pagesAffected }))?.catch(error => {
+    await (overLimit ? ctx.owed?.withdraw() : settleOwedFacts(engine, { sourceId, noExtract: opts.noExtract, offered: summary.pagesAffected, session: slug => ({ sessionId: connectorFactsSession(sourceId, slug), sourceSlug: slug }) }))?.catch(error => {
       process.stderr.write(`[${ctx.tag}] ${sourceId}: pages an earlier, stopped sync saved were not queued for fact extraction: ${error instanceof Error ? error.message : String(error)}\n`);
     });
   }

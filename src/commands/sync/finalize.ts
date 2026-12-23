@@ -9,6 +9,7 @@ import { serr, slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { clearOpCheckpoint } from '../../core/op-checkpoint.ts';
 import { FACTS_PAGES_PER_RUN } from '../../core/facts/owed.ts';
+import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 import { commitTimeMsAsync } from '../../core/source-health.ts';
 import { writeSyncAnchor, writeChunkerVersion } from '../../core/sync-anchor.ts';
 import { recordMetafilePagesApplied } from '../../core/sync-metafile-pages.ts';
@@ -798,9 +799,11 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
   // ('conversation'/'transcript'/'therapy'/'call' aren't real
   // PageTypes), (b) a divergent eligibility shape from put_page,
   // and (c) raw extract→insert without dedup/supersede.
+  if (pagesAffected.length > FACTS_PAGES_PER_RUN) await run.owed?.withdraw().catch(rethrowCapabilityRefusal);
   if (!opts.noExtract && pagesAffected.length > 0 && pagesAffected.length <= FACTS_PAGES_PER_RUN) {
     const { runFactsBackstop } = await import('../../core/facts/backstop.ts');
     const factsSourceId = opts.sourceId ?? 'default';
+    const offered: string[] = [];
     for (const slug of pagesAffected) {
       try {
         // v0.40 D21: source-scoped getPage. Pre-v0.40 this called
@@ -829,8 +832,10 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
             notabilityFilter: 'high-only',
           },
         );
-      } catch { /* per-page enqueue is best-effort */ }
+        offered.push(slug);
+      } catch { /* per-page enqueue is best-effort; the next sync offers an owed page again */ }
     }
+    await run.owed?.settled(offered).catch(rethrowCapabilityRefusal);
   }
 }
 

@@ -18,6 +18,7 @@ import { performSync } from '../src/commands/sync.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import { LockStolenError } from '../src/core/db-lock.ts';
 import { __resetShortLivedCliForTests, markShortLivedCliProcess } from '../src/core/facts/cli-process-mode.ts';
+import { reconcileDueFactsPages } from '../src/core/facts/durable-coverage.ts';
 import { getFactsQueue, __resetFactsQueueForTests } from '../src/core/facts/queue.ts';
 import { setFactsDrainOff } from '../src/core/facts/drain-signal.ts';
 import { firefliesProvider } from '../src/core/meetings/providers/fireflies.ts';
@@ -99,17 +100,32 @@ for (const backend of testBackends()) {
     });
 
     /** Runs every queued fact job with the real handler, the way the job worker does. */
-    async function work(): Promise<void> {
-      const queue = new MinionQueue(engine), live = new AbortController().signal;
+    async function work(db: BrainEngine = engine): Promise<void> {
+      const queue = new MinionQueue(db), live = new AbortController().signal;
       for (let job = await queue.claim(randomUUID(), 60_000, 'default', ['facts-absorb']); job; job = await queue.claim(randomUUID(), 60_000, 'default', ['facts-absorb'])) {
         const claimed = job;
-        const result = await withEnv({ GBRAIN_HOME: home }, () => makeFactsAbsorbHandler(engine)(buildJobContext(engine, queue, claimed, claimed.lock_token!, live, live)));
+        const result = await withEnv({ GBRAIN_HOME: home }, () => makeFactsAbsorbHandler(db)(buildJobContext(db, queue, claimed, claimed.lock_token!, live, live)));
         await queue.completeJob(claimed.id, claimed.lock_token!, result as Record<string, unknown>);
       }
     }
     const orders = async (sourceId: string) => (await engine.executeRaw<{ fact: string }>('SELECT DISTINCT fact FROM facts WHERE source_id = $1 AND expired_at IS NULL', [sourceId]))
       .map(row => Number(/order (\d+)/.exec(row.fact)![1])).sort((a, b) => a - b);
     const pageCount = async (sourceId: string) => (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL', [sourceId]))[0]!.n;
+    /** Pages a later run or worker would still read. */
+    const waiting = () => engine.executeRaw(`SELECT 1 FROM page_extraction_state WHERE outcome = 'pending' UNION ALL SELECT 1 FROM op_checkpoints WHERE op = 'facts-owed'`);
+    /** The engine with `act` run once, next to the first statement that holds `sql`. */
+    const beside = (sql: string, when: 'before' | 'after', act: (db: BrainEngine) => Promise<unknown>): BrainEngine => {
+      let done = false;
+      const db = new Proxy(engine, { get: (target, key, receiver) => key !== 'executeRaw' ? Reflect.get(target, key, receiver) : async (text: string, params?: unknown[]) => {
+        const hit = !done && text.includes(sql);
+        done ||= hit;
+        if (hit && when === 'before') await act(db);
+        const rows = await (Reflect.get(target, key, receiver) as BrainEngine['executeRaw']).call(receiver, text, params); // a transaction's engine inherits from this one
+        if (hit && when === 'after') await act(db);
+        return rows;
+      } }) as BrainEngine;
+      return db;
+    };
     const paid = () => calls.flat().sort((a, b) => a - b);
 
     async function connectorSource(config: Record<string, unknown>): Promise<string> {
@@ -136,12 +152,16 @@ for (const backend of testBackends()) {
       };
 
       /** One Slack sync; `stop` answers every reply request after the first `days`. */
-      const slackRun = (id: string, fake: FakeSlack, opts: Record<string, unknown> = {}, stop?: { days: number; how: Stop }) => {
+      const slackRun = (id: string, fake: FakeSlack, opts: Record<string, unknown> = {}, stop?: { days: number; how: Stop } | null, during: { db?: BrainEngine; reply?: (nth: number) => Promise<void> } = {}) => {
         const serve = slackFetch(fake), abort = new AbortController();
         let replies = 0;
-        const fetchImpl = async (url: string, init: RequestInit) =>
-          stop && url.includes('conversations.replies') && ++replies > stop.days ? stop.how(abort) : serve(url, init);
-        return withEnv({ GBRAIN_HOME: home }, () => runSlackSync(engine, id, parseSlackSourceConfig(SLACK, ''), { noEmbed: true, noSchemaPack: true, signal: abort.signal, ...opts } as never,
+        const fetchImpl = async (url: string, init: RequestInit) => {
+          if (!url.includes('conversations.replies')) return serve(url, init);
+          replies++;
+          await during.reply?.(replies);
+          return stop && replies > stop.days ? stop.how(abort) : serve(url, init);
+        };
+        return withEnv({ GBRAIN_HOME: home }, () => runSlackSync(during.db ?? engine, id, parseSlackSourceConfig(SLACK, ''), { noEmbed: true, noSchemaPack: true, signal: abort.signal, ...opts } as never,
           { now: () => NOW, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', fetchImpl: fetchImpl as never, sleep: async () => {}, minDelayMs: 0, now: () => NOW }) }));
       };
 
@@ -249,13 +269,152 @@ for (const backend of testBackends()) {
         }, 60_000);
       }
 
+      test('fifty days whose text --no-extract replaced do not keep a later owed day waiting for good', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(52);
+        await expect(slackRun(id, fake, {}, { days: 50, how: killed })).rejects.toThrow();
+        for (let i = 0; i < 50; i++) fake.channels[0]!.messages.push({ ts: slackTs(instant(52 - i), 3), user: 'UALICE0001', text: decision(200 + i) });
+        await expect(slackRun(id, fake, { noExtract: true }, { days: 50, how: killed })).rejects.toThrow();
+        await expect(slackRun(id, fake, {}, { days: 51, how: killed })).rejects.toThrow();
+        expect(await pageCount(id)).toBe(51);
+        residentWithoutWorker();
+        try {
+          for (let run = 0; run < 2; run++) {
+            await slackRun(id, fake);
+            await getFactsQueue().drainPending({ timeout: 30_000 });
+          }
+          expect([await orders(id), paid()]).toEqual([[150, 151], [150, 151]]);
+        } finally {
+          setFactsDrainOff(engine, false);
+        }
+      }, 120_000);
+
+      const killed = STOPS['the loss of its lock']!;
+      /** What the background pass and the job worker do while a sync runs. */
+      const backgroundPass = async (db: BrainEngine = engine) => { await reconcileDueFactsPages(db); await work(db); };
+
+      test('a worker busy between storing a changed day and withdrawing its old facts does not cost the new ones', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(1);
+        await slackRun(id, fake);
+        await work();
+        fake.channels[0]!.messages[0]!.text = decision(200);
+        await slackRun(id, fake, {}, null, { db: beside('source_session=$2 OR context=$3', 'before', backgroundPass) });
+        await work();
+        await slackRun(id, fake);
+        await work();
+        expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
+      }, 60_000);
+
+      test('a run over the page limit starts no paid call while it runs, nor after it was killed', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(53);
+        await expect(slackRun(id, fake, {}, { days: 52, how: killed }, { reply: async nth => { if (nth === 52) await backgroundPass(); } })).rejects.toThrow();
+        await backgroundPass();
+        expect(calls).toEqual([]);
+        await slackRun(id, fake);
+        await work();
+        expect([await pageCount(id), await orders(id), paid()]).toEqual([53, [152], [152]]);
+      }, 120_000);
+
+      test('a run over the page limit leaves alone what another run owes for the same day', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(52), other = workspace(52);
+        other.channels[0]!.messages[0]!.text = decision(200);
+        await slackRun(id, fake, {}, null, { reply: async nth => {
+          if (nth === 52) await expect(slackRun(id, other, {}, { days: 1, how: killed })).rejects.toThrow();
+        } });
+        await slackRun(id, other);
+        await work();
+        expect(paid()).toEqual([200]);
+      }, 120_000);
+
+      test('one sync command queues at most fifty owed days', async () => {
+        const id = await connectorSource({ ...SLACK, s_token_env: 'EARLY_STOP_SLACK_TOKEN' }), fake = workspace(56), real = globalThis.fetch;
+        await expect(slackRun(id, fake, {}, { days: 30, how: killed })).rejects.toThrow();
+        await expect(slackRun(id, fake, {}, { days: 55, how: killed })).rejects.toThrow();
+        const recent = { ...fake, channels: [{ ...fake.channels[0]!, messages: fake.channels[0]!.messages.slice(0, 55) }] };
+        globalThis.fetch = slackFetch(recent) as never;
+        try {
+          await withEnv({ GBRAIN_HOME: home, EARLY_STOP_SLACK_TOKEN: slackTestToken() }, () => performSync(engine, { sourceId: id, noEmbed: true, noSchemaPack: true } as never));
+        } finally {
+          globalThis.fetch = real;
+        }
+        expect((await engine.executeRaw(`SELECT 1 FROM minion_jobs WHERE name = 'facts-absorb'`)).length).toBe(50);
+      }, 120_000);
+
+      describe('with nothing to run a job', () => {
+        /** One owed day, and the next sync's read of it held behind other work of the same page until `release`. */
+        const heldRead = async () => {
+          const id = await connectorSource(SLACK), fake = workspace(2);
+          await expect(slackRun(id, fake, {}, { days: 1, how: killed })).rejects.toThrow();
+          const [{ slug }] = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1', [id]) as [{ slug: string }];
+          fake.channels[0]!.messages.pop();
+          residentWithoutWorker();
+          let release = () => {};
+          const gate = new Promise<void>(resolve => { release = resolve; });
+          getFactsQueue().enqueue(() => gate, `connector:${id}:${slug}`);
+          await slackRun(id, fake);
+          return { id, fake, finish: async () => { release(); await getFactsQueue().drainPending({ timeout: 30_000 }); } };
+        };
+        afterEach(async () => { setFactsDrainOff(engine, false); await engine.setConfig('facts.extraction_enabled', 'true'); await engine.setConfig('facts.default_visibility', 'private'); });
+
+        test('switching extraction off stops a read that still waits', async () => {
+          const { finish } = await heldRead();
+          await engine.setConfig('facts.extraction_enabled', 'false');
+          await finish();
+          expect(calls).toEqual([]);
+        }, 60_000);
+
+        test('a day made private while its read waits gives private facts', async () => {
+          await engine.setConfig('facts.default_visibility', 'world');
+          const { id, fake, finish } = await heldRead();
+          fake.channels[0]!.isPrivate = true;
+          await slackRun(id, fake, { noExtract: true });
+          await finish();
+          expect(await engine.executeRaw('SELECT DISTINCT visibility FROM facts WHERE source_id = $1 AND expired_at IS NULL', [id])).toEqual([{ visibility: 'private' }]);
+        }, 60_000);
+
+        test('text a --no-extract sync stores while the day is being offered is not sent', async () => {
+          const id = await connectorSource(SLACK), fake = workspace(2);
+          await expect(slackRun(id, fake, {}, { days: 1, how: killed })).rejects.toThrow();
+          fake.channels[0]!.messages.pop();
+          const edited = structuredClone(fake);
+          edited.channels[0]!.messages[0]!.text = decision(200);
+          residentWithoutWorker();
+          await slackRun(id, fake, {}, null, { db: beside('SELECT compiled_truth, timeline FROM pages', 'after', on => slackRun(id, edited, { noExtract: true }, null, { db: on })) });
+          for (let run = 0; run < 2; run++) {
+            await getFactsQueue().drainPending({ timeout: 30_000 });
+            await slackRun(id, edited);
+          }
+          await getFactsQueue().drainPending({ timeout: 30_000 });
+          expect(calls).toEqual([]);
+        }, 60_000);
+
+        test('a page that cannot be read once is offered by the next sync, and paid for once', async () => {
+          const id = await connectorSource(SLACK), fake = workspace(2);
+          await expect(slackRun(id, fake, {}, { days: 1, how: killed })).rejects.toThrow();
+          fake.channels[0]!.messages.pop();
+          residentWithoutWorker();
+          let armed = false, failed = false;
+          const base = beside('SELECT compiled_truth, timeline FROM pages', 'after', async () => { armed = true; });
+          const db = new Proxy(base, { get: (target, key, receiver) => key !== 'readPageSnapshot' ? Reflect.get(target, key, receiver) : async (...args: Parameters<BrainEngine['readPageSnapshot']>) => {
+            if (armed && !failed) { failed = true; throw new Error('synthetic read failure'); }
+            return (Reflect.get(target, key, receiver) as BrainEngine['readPageSnapshot']).call(receiver, ...args);
+          } }) as BrainEngine;
+          await slackRun(id, fake, {}, null, { db });
+          for (let run = 0; run < 2; run++) {
+            await getFactsQueue().drainPending({ timeout: 30_000 });
+            await slackRun(id, fake);
+          }
+          await getFactsQueue().drainPending({ timeout: 30_000 });
+          expect([failed, await orders(id), paid()]).toEqual([true, [100], [100]]);
+        }, 60_000);
+      });
+
       test('a run over the page limit owes nothing', async () => {
         const id = await connectorSource(SLACK), fake = workspace(55);
         await slackRun(id, fake);
         await slackRun(id, fake);
         await work();
         expect([await pageCount(id), calls.length]).toEqual([55, 0]);
-        expect(await engine.executeRaw(`SELECT 1 FROM page_extraction_state WHERE outcome = 'pending'`)).toEqual([]);
+        expect(await waiting()).toEqual([]);
       }, 120_000);
 
       test('a stopped sync that a remote caller asked for: the day is queued under that caller, once', async () => {
@@ -282,8 +441,8 @@ for (const backend of testBackends()) {
     });
 
     describe('git sync', () => {
-      const sync = (repo: string, sourceId: string, extra: Record<string, unknown> = {}) => withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_CHECKPOINT_EVERY: '1' }, () =>
-        performSync(engine, { repoPath: repo, sourceId, noPull: true, noEmbed: true, concurrency: 1, ...extra } as never));
+      const sync = (repo: string, sourceId: string, extra: Record<string, unknown> = {}, db: BrainEngine = engine) => withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_CHECKPOINT_EVERY: '1' }, () =>
+        performSync(db, { repoPath: repo, sourceId, noPull: true, noEmbed: true, concurrency: 1, ...extra } as never));
       const write = (repo: string, order: number, text = note(order)) => writeFileSync(join(repo, 'notes', `order-${order}.md`), text);
 
       async function repoSource(): Promise<{ repo: string; id: string }> {
@@ -323,7 +482,7 @@ for (const backend of testBackends()) {
         for (const order of ORDERS) write(repo, order);
         commit(repo);
         await stoppedSync(repo, id, 2);
-        await engine.executeRaw('DELETE FROM op_checkpoints');
+        await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op <> 'facts-owed'`);
         expect((await sync(repo, id)).status).toBe('synced');
         await work();
         expect([await orders(id), paid()]).toEqual([ORDERS, ORDERS]);
@@ -352,9 +511,12 @@ for (const backend of testBackends()) {
         const { repo, id } = await repoSource();
         write(repo, 1);
         commit(repo);
-        await sync(repo, id);
-        // As a kill between the bookmark and the facts step leaves it.
-        await engine.executeRaw(`DELETE FROM minion_jobs WHERE name = 'facts-absorb'`);
+        // The facts step reads each page again: this sync gets past its bookmark and not past that read, as when it is killed there.
+let bookmarked = false;
+        const seen = beside('last_commit = $', 'after', async () => { bookmarked = true; });
+        const db = new Proxy(seen, { get: (target, key, receiver) => key === 'getPage' && bookmarked ? async () => { throw new Error('synthetic stop'); } : Reflect.get(target, key, receiver) }) as BrainEngine;
+        expect((await sync(repo, id, {}, db)).status).toBe('synced');
+        expect(await engine.executeRaw(`SELECT 1 FROM minion_jobs WHERE name = 'facts-absorb'`)).toEqual([]);
         expect((await sync(repo, id)).status).toBe('up_to_date');
         await work();
         expect([await orders(id), paid()]).toEqual([[1], [1]]);
@@ -397,7 +559,7 @@ for (const backend of testBackends()) {
         commit(repo);
         await stoppedSync(repo, id, 55);
         await work();
-        expect(await engine.executeRaw(`SELECT 1 FROM page_extraction_state WHERE outcome = 'pending'`)).toEqual([]);
+        expect(await waiting()).toEqual([]);
         expect(calls.length).toBe(0);
       }, 120_000);
     });

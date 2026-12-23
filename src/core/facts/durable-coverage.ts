@@ -314,12 +314,15 @@ export async function markUnmanagedInProcessFactsPending(
     remote: boolean;
     sessionId: string | null;
     policyHash: string;
+    /** #13122: the caller read this text from the stored page and tries again later, so an unreadable page throws and a changed one is skipped. */
+    storedText?: string | null;
   },
-): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | null }> {
+): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | 'superseded' | null }> {
   // silent-read-ok: unmanaged pending stamp is best-effort when page snapshot is not yet readable
-  const snap = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
+  const snap = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); if (params.storedText) throw err; return null; });
   if (!snap || snap.page.deleted_at) return { unmanaged: null, skipReason: null };
   const segmented = isSegmentedPage(snap.page);
+  if (params.storedText && !segmented && computeExtractableContentHash(snap.page.compiled_truth) !== params.storedText) return { unmanaged: null, skipReason: 'superseded' };
   const pageId = Number(snap.page.id);
   const marked = await markFactsPending(engine, {
     pageId,
@@ -649,7 +652,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
       attemptId?: string | null;
       strictCoverage?: boolean;
       onBeforeLlmDispatch?: () => Promise<void>;
-    }) => Promise<Omit<Extract<FactsBackstopResult, { mode: 'inline' }>, 'mode'>>;
+    }, live?: PageSnapshot['page']) => Promise<Omit<Extract<FactsBackstopResult, { mode: 'inline' }>, 'mode'>>;
   },
 ): Promise<void> {
   if (!params.unmanaged) {
@@ -707,7 +710,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
         }
         llmDispatched = true;
       },
-    });
+    }, live.page);
     if (params.signal?.aborted) {
       await recordFactsCoverageOutcome(engine, {
         pageId: params.unmanaged.pageId,
@@ -943,7 +946,7 @@ async function handleTerminalSkipInReconcile(
 
 export async function reconcileDueFactsPages(
   engine: BrainEngine,
-  opts: { limit?: number; dryRun?: boolean; includeRevisionDrift?: boolean; owedInSource?: string; shouldStop?: () => boolean } = {},
+  opts: { limit?: number; dryRun?: boolean; includeRevisionDrift?: boolean; shouldStop?: () => boolean } = {},
 ): Promise<ReconcileFactsResult> {
   const res: ReconcileFactsResult = { scanned: 0, enqueued: 0, skippedPolicy: 0, alreadyQueued: 0, errors: 0 };
   if (opts.shouldStop?.()) return res;
@@ -955,7 +958,6 @@ export async function reconcileDueFactsPages(
       pipeline: 'facts_backstop',
       limit: opts.limit ?? 50,
       includeRevisionDrift: opts.includeRevisionDrift,
-      owedInSource: opts.owedInSource,
     });
   } catch (err) {
     if (isMissingDerivedCoverageSchemaError(err)) return res;
