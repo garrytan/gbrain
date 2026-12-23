@@ -147,7 +147,7 @@ export function collectOutsideFiles(options: {
     const inside = visited.get(real);
     if (inside !== undefined) {
       result.sources[id] = inside;
-      result.omitted.push(`--skip-source ${id} changed nothing: ${path} is also the folder of another source or part of the local attachment storage, so its files are in this backup.`);
+      result.omitted.push(`--skip-source ${id} changed nothing: ${path} is also the folder of another source or part of the local attachment storage, so it is not left out.`);
     } else result.omitted.push(`External source ${id}: ${path} (its files are not in this backup, because it was made with --skip-source ${id}).`);
   }
   report();
@@ -155,8 +155,8 @@ export function collectOutsideFiles(options: {
   const namesFolder = freePath(RESTORED_NAMES);
   copy(found, [...options.used, { path: 'config.json', size: configSize }], work, namesFolder, result);
   const filled = new Set<string>();
-  for (const { path } of result.files) {
-    for (let at = dirname(result.names[path] ?? path.slice(6)); at !== '.' && !filled.has(at); at = dirname(at)) filled.add(at);
+  for (const path of result.files.map(f => f.path.slice(6))) {
+    for (let at = dirname(result.names[path] ?? path); at !== '.' && !filled.has(at); at = dirname(at)) filled.add(at);
   }
   // A folder of which nothing fits is not in the archive.
   for (const [id, to] of Object.entries(result.sources)) if (result.managed.some(p => under(to, p)) && !filled.has(to)) delete result.sources[id];

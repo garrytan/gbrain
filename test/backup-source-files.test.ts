@@ -391,6 +391,12 @@ describe('backup after backup on PGLite', () => {
   }, 180_000);
 });
 
+test.skipIf(process.platform === 'win32')('a source with only odd names still has its place in the backup', () => {
+  const root = mkdtempSync(join(temporary, 'odd-'));
+  put(root, { 'v/What now?.md': 'odd' });
+  expect(collect(root, [{ id: 'v', local_path: join(root, 'v') }]).sources).toEqual({ v: 'restored-sources/v' });
+});
+
 test.skipIf(process.platform === 'win32')('a source file with a very long path does not stop the restore, and its bytes come back', async () => {
   const root = join(temporary, 'long'), folder = join(temporary, 'long-folder'), part = 'n'.repeat(200);
   put(folder, { 'a.md': 'a' });
