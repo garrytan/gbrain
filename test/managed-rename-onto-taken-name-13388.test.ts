@@ -401,8 +401,8 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     ['a note rewritten into another note and then renamed', () => { write('people/old.md', bobId); commit(); rename('people/new.md'); }],
     ['a rename on a branch whose changes the merge dropped', () => {
       git('checkout', '-qb', 'side');
-      process.env.GIT_COMMITTER_DATE = '2099-01-01T00:00:00Z';
-      try { rename('people/new.md'); } finally { delete process.env.GIT_COMMITTER_DATE; }
+      git('mv', 'people/old.md', 'people/new.md');
+      execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=writer@example.invalid', 'commit', '-qm', 'later'], { env: { ...process.env, GIT_COMMITTER_DATE: '2099-01-01T00:00:00Z' } });
       git('checkout', '-q', '-');
       write('people/new.md', bobId); commit(); git('merge', '-q', '-s', 'ours', '--no-edit', 'side'); git('rm', '-q', 'people/old.md'); commit();
     }],
