@@ -341,20 +341,29 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
 
     test(`a promise worded differently when its thread is read again replaces only its own older wording, ${where}`, async () => {
       await onBrain(managed, async brain => {
+        // A fact the user saved stays, also when an email promises the same.
+        const own = 'Return the ladder to Acme Example.', reworded = 'Return the ladder to Acme Example soon.', ladder = 'The ladder comes back soon.';
+        await operationsByName.remember!.handler(local(brain.engine, brain.sourceId), { fact: own, entity: 'Acme Example', kind: 'commitment', visibility: 'private', provenance: 'user' });
+        await readEmail(brain, 9, own, ladder);
+        await readEmail(brain, 9, reworded, ladder, `${ladder}\n\nThanks!`);
+        expect(await promises(brain.engine)).toEqual([own, reworded]);
         await readEmail(brain, 0, PROMISES[0]!);
         const quote = 'I will pay it next week.', words = ['Pay Acme Example the invoice for May 2026.', 'Pay the May 2026 invoice of Acme Example.'];
         const first = await readEmail(brain, 1, words[0]!, quote);
         const again = await readEmail(brain, 1, words[1]!, quote, `${quote}\n\nThanks!`);
         expect(again).toBe(first);
-        expect(await promises(brain.engine)).toEqual([PROMISES[0]!, words[1]!]);
+        expect((await promises(brain.engine)).slice(2)).toEqual([PROMISES[0]!, words[1]!]);
         // One sentence can hold two promises, and a later read can pick the other one.
-        const both = 'I will pay both invoices on Friday.';
-        await readEmail(brain, 2, 'Pay Acme Example the invoice for June 2026.', both);
-        await readEmail(brain, 2, 'Pay Acme Example the invoice for July 2026.', both, `${both}\n\nThanks!`);
-        expect((await promises(brain.engine)).slice(2)).toEqual(['Pay Acme Example the invoice for June 2026.', 'Pay Acme Example the invoice for July 2026.']);
+        const pairs = [['Pay Acme Example the invoice for June 2026.', 'Pay Acme Example the invoice for July 2026.'], ['Alice will send the report.', 'Bob will send the report.'], ['Pay Acme Example the deposit.', 'Pay Acme Example the balance.']];
+        for (const [i, pair] of pairs.entries()) {
+          const both = `We will do both on day ${i + 1}.`;
+          await readEmail(brain, i + 2, pair[0]!, both);
+          await readEmail(brain, i + 2, pair[1]!, both, `${both}\n\nThanks!`);
+        }
+        expect((await promises(brain.engine)).slice(4)).toEqual(pairs.flat());
         // A finished promise leaves no wording behind.
         expect(await operationsByName.loops_close!.handler(local(brain.engine, brain.sourceId), { id: again, status: 'done' })).toMatchObject({ closed: true, fact_expired: true });
-        expect((await promises(brain.engine)).slice(0, 2)).toEqual([PROMISES[0]!, 'Pay Acme Example the invoice for June 2026.']);
+        expect((await promises(brain.engine)).slice(2)).toEqual([PROMISES[0]!, ...pairs.flat()]);
       });
     }, 180_000);
   }

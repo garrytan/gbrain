@@ -349,7 +349,7 @@ interface ExistingThreadLoop {
   dedup_key: string;
   quote: string | null;
   last_activity_at: string | Date | null;
-  /** Its commitment fact, unless another open loop uses it too. */
+  /** The commitment fact a read of this thread saved for it, unless another open loop uses it too. */
   own_fact_id: number | null;
 }
 
@@ -358,14 +358,15 @@ function toEpochMs(value: string | Date | null | undefined): number {
   return typeof value === 'string' ? Date.parse(value) : Number.NaN;
 }
 
-async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string, forUpdate = false): Promise<ExistingThreadLoop[]> {
+async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string, slug: string, forUpdate = false): Promise<ExistingThreadLoop[]> {
   const rows = await engine.executeRaw<ExistingThreadLoop>(
     `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at,
-        CASE WHEN NOT EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id = open_loops.fact_id AND o.id <> open_loops.id AND o.status = 'open') THEN fact_id END AS own_fact_id FROM open_loops
+        CASE WHEN EXISTS (SELECT 1 FROM facts f WHERE f.id = open_loops.fact_id AND f.source LIKE 'email thread "%' AND right(f.source, length($3::text) + 2) = '(' || $3 || ')')
+          AND NOT EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id = open_loops.fact_id AND o.id <> open_loops.id AND o.status = 'open') THEN fact_id END AS own_fact_id FROM open_loops
       WHERE source_id = $1 AND thread_id = $2 AND detector = 'llm_extract'
         AND loop_type IN ('commitment_owed_by_me', 'commitment_owed_to_me', 'decision_pending')
       ORDER BY (status = 'open') DESC, id${forUpdate ? ' FOR UPDATE' : ''}`,
-    [sourceId, threadId],
+    [sourceId, threadId, slug],
   );
   return rows.map((row) => ({ ...row, id: Number(row.id), own_fact_id: row.own_fact_id === null ? null : Number(row.own_fact_id) }));
 }
@@ -515,7 +516,7 @@ async function commitThreadLoopRevision(
       staleRevision = true;
       return;
     }
-    const liveLoops = await loadThreadLlmLoops(tx, opts.sourceId, opts.threadId, true);
+    const liveLoops = await loadThreadLlmLoops(tx, opts.sourceId, opts.threadId, opts.slug, true);
     const liveById = new Map(liveLoops.map((row) => [row.id, row]));
     const freshLoopIds = new Set<number>();
 
@@ -636,7 +637,7 @@ export async function runLoopsExtract(
   const bodyTruncated = fullBody.length > 12_000;
   const incompleteThread = bodyTruncated || isIncompleteGmailThreadPage(fm, fullBody);
   const snapshotRevision = page.knowledge_revision ?? null;
-  const priorLoops = await loadThreadLlmLoops(engine, payload.sourceId, threadId);
+  const priorLoops = await loadThreadLlmLoops(engine, payload.sourceId, threadId, payload.slug);
   const rawContent = fullBody.slice(-12_000);
   let content = rawContent;
   for (const p of INJECTION_PATTERNS) content = content.replace(p.rx, p.replacement);

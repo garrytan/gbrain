@@ -163,8 +163,12 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
 
 const EXACT_MATCH_LIMIT = 50;
 
-/** The names, months and numbers in a claim, in any order: a rewording keeps them, another promise in the same sentence doesn't (#13216). */
-const namedParts = (claim: string) => [...new Set(tokenizeForVeto(claim).slice(1).filter(token => /[\p{Lu}\p{N}]/u.test(token.raw)).map(token => token.lower))].sort().join(' ');
+const FILLER = new Set(['a', 'an', 'the', 'of', 'for', 'to']);
+/** #13216: a rewording may replace the older wording only when it keeps every word of it, since one sentence can hold two promises ("the deposit", "the balance"). */
+const keepsEveryWord = (older: string, newer: string) => {
+  const words = new Set(tokenizeForVeto(newer).map(token => token.lower));
+  return tokenizeForVeto(older).every(token => FILLER.has(token.lower) || words.has(token.lower));
+};
 
 /** #13216: how a fact gbrain read by itself is decided: only identical text is a duplicate, and `updates` is the one fact it may replace. */
 export const extractedDecision = (extracted: { updates: number | null }) => ({ dropOnly: true, dedupVetoMode: 'on' as const, updates: extracted.updates });
@@ -215,7 +219,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       const threshold = (await readSupersessionThreshold(engine, embeddingModel, embedding.length)).threshold;
       const top = scored[0]!;
       const own = opts.updates == null ? undefined : scored.find(entry => entry.candidate.id === opts.updates && entry.candidate.kind === input.kind);
-      if (own && threshold !== null && own.score >= threshold && namedParts(input.fact) === namedParts(own.candidate.fact)) return { status: 'superseded', candidate: own.candidate };
+      if (own && threshold !== null && own.score >= threshold && keepsEveryWord(own.candidate.fact, input.fact)) return { status: 'superseded', candidate: own.candidate };
       // Preserve manual same-kind supersession on the highest-cosine candidate only (B1).
       if (opts.dropOnly !== true && top.candidate.kind === input.kind) {
         if (cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
