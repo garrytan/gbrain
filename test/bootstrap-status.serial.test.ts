@@ -208,7 +208,7 @@ describe('statusReport detection + support blob [B5]', () => {
   });
 });
 
-describe('template-door privacy gate (recording gh shim)', () => {
+describe('template clone whose origin might be public (recording gh shim)', () => {
   let tws: string; // template-clone workspace with an origin remote
   let shimDir: string;
   let recordFile: string;
@@ -219,7 +219,7 @@ describe('template-door privacy gate (recording gh shim)', () => {
     tws = mkdtempSync(join(tmpdir(), 'gb-status-tmpl-'));
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: tws });
     execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/tester/agent-template.git'], { cwd: tws });
-    // Uninitialized template clone — the gate's trigger state [CX2-1].
+    // Uninitialized template clone — the only state the origin is looked up in [CX2-1].
     writeManifest(tws, {
       format_version: 1,
       initialized: false,
@@ -276,7 +276,7 @@ esac
     }
   }
 
-  test('PUBLIC origin on a template clone → hard fail (exit 1, agent-readable fix)', async () => {
+  test('PUBLIC origin on a template clone → a warning, exit 0', async () => {
     process.env.GB_FAKE_GH_ANSWER = 'public';
     const report = await statusReport(tws, { gbrainHomeDir: home });
     expect(report.privacy_gate).toEqual({
@@ -291,12 +291,11 @@ esac
     expect(recorded).not.toContain('repo view');
 
     const r = await captureStatus();
-    expect(r.code).toBe(1);
-    expect(r.err).toContain('PUBLIC');
-    expect(r.err).toContain('private');
+    expect(r.code).toBe(0);
+    expect(r.err).toContain('is PUBLIC, so anyone can read');
   });
 
-  test('[FIX6] `bootstrap render` refuses a PUBLIC origin BEFORE writing identity files', async () => {
+  test('`bootstrap render` does not refuse a PUBLIC origin', async () => {
     process.env.GB_FAKE_GH_ANSWER = 'public';
     // Precondition: no identity file has been rendered yet.
     expect(existsSync(join(tws, 'SOUL.md'))).toBe(false);
@@ -315,16 +314,12 @@ esac
       console.error = origErr;
     }
     void out;
-    expect(code).toBe(1);
-    expect(err).toContain('render refused');
-    expect(err).toContain('PUBLIC');
-    expect(err).toContain('private');
-    // Refused BEFORE any identity file was written.
-    expect(existsSync(join(tws, 'SOUL.md'))).toBe(false);
-    expect(existsSync(join(tws, 'USER.md'))).toBe(false);
+    expect(err).not.toContain('PUBLIC');
+    expect(err).toContain('interview');
+    expect(code).not.toBe(0); // the interview isn't confirmed yet; nothing else stops it
   });
 
-  test('PRIVATE origin → no gate, exit 0', async () => {
+  test('PRIVATE origin → no warning, exit 0', async () => {
     process.env.GB_FAKE_GH_ANSWER = 'private';
     const report = await statusReport(tws, { gbrainHomeDir: home });
     expect(report.privacy_gate).toBeUndefined();
@@ -338,8 +333,7 @@ esac
     expect(report.privacy_gate?.verdict).toBe('unknown');
     const r = await captureStatus();
     expect(r.code).toBe(0);
-    expect(r.err).toContain('WARNING');
-    expect(r.err).toContain('visibility');
+    expect(r.err).toContain('WARNING: could not tell whether the origin is private');
   });
 
   test('initialized workspace never trips the template-door gate', async () => {

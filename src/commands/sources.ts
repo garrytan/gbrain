@@ -586,8 +586,8 @@ function deriveBrainId(created: OpsSourceRow, localPath: string): string {
 //
 // `gbrain sources push [<id>|--path <dir>]` — scan-gated add→commit→pull→push
 // of a workspace repo. The heavy lifting (single-flight lock, deny-glob
-// backstop, secret scan, commit-first-then-pull ordering, remote-privacy
-// refusal, push-status.json) lives in src/core/workspace-push.ts; this
+// backstop, secret scan, commit-first-then-pull ordering, the public-remote
+// warning, push-status.json) lives in src/core/workspace-push.ts; this
 // wrapper only parses args, resolves <id> → local_path, and maps statuses
 // to exit codes:
 //   0  pushed / skipped (push already in flight — clean single-flight skip)
@@ -645,6 +645,7 @@ async function runPush(engine: BrainEngine, args: string[]): Promise<void> {
     pullStrategy,
     commitMessage: message,
     allowUnverifiedRemote: allowUnverified,
+    seen: process.env.GBRAIN_PUSH_UNSEEN !== '1',
     ...(scanTimeout ? { scanTimeoutMs: Number(scanTimeout) * 1000 } : {}),
     logger: (l) => console.error(`[gbrain] ${l}`),
   });
@@ -2132,16 +2133,12 @@ Subcommands:
                                     300 s). Blocks on secret-scan findings (override
                                     per finding via .gbrain-scan-allow) and on
                                     tracked deny-list files (*.pglite, .env*,
-                                    *.pem, *.key, .gbrain/**). Refuses remotes not
-                                    verifiably private — verified via REST, falling
-                                    back to pure git protocol where gh is blocked
-                                    (cloud proxies); private verdicts cached 1h.
-                                    Unverified-remote overrides (self-hosted git
-                                    you trust; every use warns loudly): the flag
-                                    above, GBRAIN_ALLOW_UNVERIFIED_REMOTE=1, or
+                                    *.pem, *.key, .gbrain/**). Warns once when the
+                                    remote is, or might be, public, and pushes
+                                    anyway. To skip that check: the flag above,
+                                    GBRAIN_ALLOW_UNVERIFIED_REMOTE=1, or
                                     "gbrain config set push.allow_unverified_remote
-                                    true" (file-plane — reaches detached hook
-                                    children). Single-flight (a concurrent push
+                                    true". Single-flight (a concurrent push
                                     exits 0 as "skipped"); pushes even on a clean
                                     tree. Writes per-root status under
                                     ~/.gbrain/bootstrap/.

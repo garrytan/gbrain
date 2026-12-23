@@ -104,7 +104,7 @@ import {
 } from '../core/context/session-start-output.ts';
 import { claudeCodePressure } from '../core/context/pressure.ts';
 import { readManifest, readReceipt, type InstallReceipt } from '../core/bootstrap/format.ts';
-import { githubOwnerRepoString } from '../core/repo-visibility.ts';
+import { duePublicRemoteNotices, githubOwnerRepoString } from '../core/repo-visibility.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import {
   livePushStatuses,
@@ -811,17 +811,16 @@ function githubOwnerName(url: string): string | null {
 }
 
 /**
- * The no-daemon workspace push must NOT fire until the repo phase has verified
- * the origin's privacy and recorded `repo_url`. In a create-repo-first install
- * the origin exists (the clone) BEFORE the repo phase, and hooks are wired one
- * phase earlier — so an ungated session-end/recovery push could publish
- * workspace content to an as-yet-unverified (possibly public) remote. A recorded
- * `repo_url` means the repo phase completed against a verified-private remote.
+ * The no-daemon workspace push must NOT fire until the repo phase has recorded
+ * `repo_url`. In a create-repo-first install the origin exists (the clone)
+ * BEFORE the repo phase, and hooks are wired one phase earlier — so an ungated
+ * session-end/recovery push could publish workspace content to a repo the user
+ * has not chosen yet. A recorded `repo_url` means the repo phase completed.
  *
  * Bound to the recorded repo: the current origin — BOTH the fetch URL and the
  * push URL (`git push` uses the push URL when set) — must still resolve to the
  * same owner/name as `repo_url`, so a later `git remote set-url` can't redirect
- * the push to another (possibly public) repo. No receipt / no repo_url / a
+ * the push to another repo. No receipt / no repo_url / a
  * changed origin → defer (fail-closed).
  */
 async function repoPhaseComplete(root: string): Promise<boolean> {
@@ -866,7 +865,8 @@ function spawnDetachedPush(root: string): void {
   const argv = /[/\\]gbrain(\.exe)?$/.test(exec) ? pushArgs : [process.argv[1], ...pushArgs];
   // Explicit env: a child spawned without one does not see the parent's
   // cwd-.env quarantine deletions (core/env-trust.ts).
-  const child = spawn(exec, argv, { detached: true, stdio: 'ignore', env: process.env });
+  // GBRAIN_PUSH_UNSEEN: nobody reads this child's output, so its public-remote warning stays due for the next prompt.
+  const child = spawn(exec, argv, { detached: true, stdio: 'ignore', env: { ...process.env, GBRAIN_PUSH_UNSEEN: '1' } });
   child.unref();
 }
 
@@ -885,8 +885,7 @@ async function dirtyTreePush(
     if (!root) return null;
     if (!(await treeNeedsPush(root))) return null; // clean + up to date → nothing to recover
     if (isManagedFilesystemPath(root)) return { reason: 'push_managed_coordinator' };
-    // There IS unpushed work. Defer until the repo phase verified privacy +
-    // recorded repo_url — never recover-push to an unverified origin
+    // There IS unpushed work. Defer until the repo phase recorded repo_url
     // (create-repo-first race). Only fires when work actually exists (P2-1).
     if (!(await repoPhaseComplete(root))) {
       return {
@@ -1089,6 +1088,12 @@ function pendingPushFailureBanner(): { text: string; record: () => void } | null
   }
 }
 
+/** The one warning that a background backup goes to a remote that is, or might be, public. */
+function pendingPublicRemoteBanner(): { text: string; record: () => void } | null {
+  const { texts, record } = duePublicRemoteNotices();
+  return texts.length === 0 ? null : { text: `NOTICE: ${texts.join(' ')}`, record };
+}
+
 // ── monthly backup-coverage notices (cache readers; engine-free) ────────────
 
 /**
@@ -1188,7 +1193,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     if (typeof j?.prompt === 'string' && /^\s*<(task-notification|teammate-message)[\s>]/.test(j.prompt)) { turnRule = null; return { outcome: 'ok', reason: 'harness_prompt' }; }
     // The turn-rule lane's connection may reach another brain, so it never reads this machine's context or banners.
     if (process.env.GBRAIN_HOOK_LANE === TURN_RULE_LANE) return { outcome: 'ok', reason: 'rule_only' };
-    banner = io.disablePushBanner ? null : (pendingPushFailureBanner() ?? pendingBackupBanner());
+    banner = io.disablePushBanner ? null : (pendingPushFailureBanner() ?? pendingPublicRemoteBanner() ?? pendingBackupBanner());
     if (!j) return { outcome: 'degraded', reason: 'no_stdin' };
 
     // S3#8: transcript_path is untrusted input. A present-but-unconfined

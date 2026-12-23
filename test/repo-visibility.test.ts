@@ -14,6 +14,7 @@ import {
   githubOwnerRepoString,
   parseGithubOwnerRepo,
   readCachedPrivateVerdict,
+  UNVERIFIED_REMOTE_HINT,
   verifyRepoVisibility,
   writeVisibilityCache,
   type ExecRunner,
@@ -241,7 +242,7 @@ describe('verifyRepoVisibility — verdict matrix', () => {
       env: { GH_TOKEN: 'proxy-injected' },
     });
     expect(v.verdict).toBe('unverifiable');
-    expect(v.detail).toContain('GBRAIN_ALLOW_UNVERIFIED_REMOTE');
+    expect(v.detail).toContain(UNVERIFIED_REMOTE_HINT);
   });
 
   test('ls-remote failure → unverifiable ("a push would fail anyway")', async () => {
@@ -273,7 +274,7 @@ describe('verifyRepoVisibility — verdict matrix', () => {
     });
     expect(v.verdict).toBe('unverifiable');
     expect(v.detail).toContain('HTTP 500');
-    expect(v.detail).toContain('GBRAIN_ALLOW_UNVERIFIED_REMOTE');
+    expect(v.detail).toContain(UNVERIFIED_REMOTE_HINT);
   });
 
   test('rung timeout is recorded and degrades to unverifiable, never hangs', async () => {

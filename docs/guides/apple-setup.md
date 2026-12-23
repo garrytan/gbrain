@@ -53,11 +53,11 @@ On a personal brain (one owner, not shared) whose default source is a Git checko
   `imessage(messages): 3 chat-days updated, 1 removed`; a quiet sync commits nothing. The commit lands before the
   database rows, so Git stays the record.
 - **Who reads them.** gbrain still shows them only to you. Anyone who can read the repository can read the files, so
-  gbrain writes them only when it can prove the checkout pushes to a private repository (or to a path on this
-  machine), and the first commit's README names where it pushes. A public repository, or one gbrain cannot check
-  (offline, an unknown host), keeps the pages in the database only (`not_private`). If the destination changes
+  gbrain keeps the pages in the database only when it knows the checkout pushes to a public repository
+  (`not_private`). If it cannot check (offline, an unknown host), it writes the files and warns once. The first
+  commit's README names where the checkout pushes. If the destination changes
   later, the pages stay in the database only until you confirm it: `gbrain sources rebind <id>` previews, then
-  `--yes` records the new one; it refuses a destination that is not proven private.
+  `--yes` records the new one; it refuses a public one.
 - **Nothing else touches the folder.** The default source's sync, import, repairs, `frontmatter --fix`,
   `file_upload` and `gbrain git commit-push` all leave `.gbrain-owned/` alone. A file there that gbrain did not
   write, or one you edited, is never overwritten or deleted: that day stays in the database only. To change a
@@ -83,8 +83,8 @@ it changed to the folder.
 
 A push carries the day files like any other page. Push-time redaction (the default `secrets.on_push redact`) catches
 known key and token shapes only, such as API keys and access tokens. A one-time code or password written in a message
-is not redacted and is pushed as written, which is why the folder is written only when the checkout pushes to a
-repository proven private. With `secrets.on_push refuse`, a day whose text matches one of those key or token shapes
+is not redacted and is pushed as written, which is why the folder is not written when the checkout pushes to a
+repository known to be public. With `secrets.on_push refuse`, a day whose text matches one of those key or token shapes
 is not committed (`owned_day_secret_held`); it stays searchable in the database and the file committed earlier stays.
 
 ### How to stop it

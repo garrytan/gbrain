@@ -9,8 +9,9 @@
  * ignores the folder nor filters it. The push destination's collaborators cannot be seen from the checkout, so the
  * branch's push URLs are recorded at the first write; a later run whose URLs differ (compared normalized: no
  * credentials, no `.git` suffix, case-folded host) writes nothing more until the owner re-binds it
- * (`gbrain sources rebind <id>`), which records the new destination and changes no file. A push destination that is
- * not proven private (public, or not checkable) is database-only too (`not_private`), and rebind refuses it.
+ * (`gbrain sources rebind <id>`), which records the new destination and changes no file. A push destination known to
+ * be public is database-only too (`not_private`), because the pages hold what other people wrote, and rebind refuses it;
+ * one that cannot be checked gets the files and a single warning (repo-visibility.ts publicRemoteNotice).
  */
 import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -19,7 +20,7 @@ import { git } from '../git/git-run.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
 import { brainServes } from '../access/serves.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
-import { readCachedPrivateVerdict, verifyRepoVisibility, writeVisibilityCache } from '../repo-visibility.ts';
+import { isLocalRemote, noteRemoteVerdict, readCachedPrivateVerdict, verifyRepoVisibility } from '../repo-visibility.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { ownedFolderRel } from './paths.ts';
 
@@ -61,17 +62,16 @@ export function branchPushUrls(root: string): string[] {
 }
 
 /**
- * Why the push destination is not proven private, or null when it is. A path on this machine is as private as the
- * checkout; any other URL needs a private verdict from the repo-visibility ladder (repo-visibility.ts, cached for an
- * hour), so a public remote and one that cannot be checked (offline, an unknown host) both keep the pages out of Git.
+ * The push destination known to be public, or null. A path on this machine is as private as the checkout. A destination
+ * that cannot be checked (offline, an unknown host) is no reason to keep the pages out of Git; gbrain warns about it once.
  */
-async function notPrivate(root: string): Promise<string | null> {
+async function knownPublic(root: string): Promise<string | null> {
   for (const url of rawPushUrls(root)) {
-    if (/^file:\/\//i.test(url) || isAbsolute(url) || url.startsWith('./') || url.startsWith('../')) continue;
-    if (readCachedPrivateVerdict(url)) continue;
+    if (isLocalRemote(url) || readCachedPrivateVerdict(url)) continue;
     const verdict = await verifyRepoVisibility({ originUrl: url, repoDir: root, timeoutMs: 10_000 }).catch((e: Error) => ({ verdict: 'unverifiable' as const, detail: e.message, rungs: [] }));
-    writeVisibilityCache(url, verdict);
-    if (verdict.verdict !== 'private') return `the checkout pushes to ${normalizePushUrl(url)}, which is ${verdict.verdict === 'public' ? 'public' : 'not proven private'} (${verdict.detail})`;
+    if (verdict.verdict === 'public') return `the checkout pushes to ${normalizePushUrl(url)}, which is public (${verdict.detail})`;
+    const notice = noteRemoteVerdict(url, verdict, { seen: process.stderr.isTTY === true });
+    if (notice) process.stderr.write(`[gbrain] WARN: ${notice}\n`);
   }
   return null;
 }
@@ -130,7 +130,7 @@ export async function resolveOwnedDestination(engine: BrainEngine, sourceId: str
   if (recordedPushUrls && !samePushUrls(recordedPushUrls, pushUrls)) {
     return db('remote_changed', `the checkout now pushes to ${pushUrls.join(', ') || 'no remote'}, not ${recordedPushUrls.join(', ') || 'no remote'}`, root, pushUrls);
   }
-  const why = await notPrivate(root);
+  const why = await knownPublic(root);
   if (why) return db('not_private', why, root, pushUrls);
   return { record: 'folder', root, rel, folder: join(root, rel), pushUrls };
 }

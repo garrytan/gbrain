@@ -52,10 +52,9 @@ export type BootstrapErrorCode =
   /** The pre-push secret scan found an unallowlisted secret in the workspace —
    * nothing is committed or pushed until it is removed/allowlisted [G8/D6]. */
   | 'SECRET_SCAN_BLOCKED'
-  /** Privacy verify returned an affirmative non-private answer — hard stop. */
+  /** The workspace holds imported chats and the repo is public, so nothing was pushed. */
   | 'REPO_NOT_PRIVATE'
-  /** Privacy verify could not complete (rate limit / 5xx) — refuse and name
-   * the reason, never fail-open; the fix is re-running, not panic [G8]. */
+  /** The authenticated GitHub user could not be read, so the repo's owner is unknown; the fix is re-running. */
   | 'VERIFY_UNAVAILABLE'
   /** Cloud sandbox: a repo created mid-session is never attached to the
    * session's GitHub proxy scope (REST 403, push denied) — creation must
