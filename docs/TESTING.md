@@ -44,7 +44,8 @@ and prints it. In CI, each red job's step summary lists the failing tests with a
 
 High-concurrency validation suites use ephemeral Ubicloud runners pinned to
 Ubuntu 24.04, while low-concurrency workflows and planning/helper jobs run on
-GitHub-hosted `ubuntu-latest`. The Ubicloud Managed Runners GitHub App must
+GitHub-hosted `ubuntu-latest`, except four small pull request checks
+(`LINUX_JOBS_ON_GITHUB=true`, a repository variable, returns them). The Ubicloud Managed Runners GitHub App must
 have access to this repository and active billing in its connected project;
 runner labels alone do not grant access. No Ubicloud API token is passed to
 workflow jobs.
@@ -56,8 +57,8 @@ workflow jobs.
 | E2E Tier 1 (its CLI `init` spawns exceed their timeouts on 4 vCPUs), production soak cells (the 601k-page Postgres search speed gate needs 16 vCPUs to stay under 3 s p95), label-gated and nightly heavy-tests jobs | `ubicloud-standard-16-ubuntu-2404` | 16 vCPU, 64 GB RAM |
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
-| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks and security regressions | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
-| Low-concurrency workflows (Semgrep, actionlint, TLA+, short Rust engine jobs + fork fallbacks, upgrade matrix, convergence nightly, watchers, harness check, skill benches, full-ci dispatch, planners) | `ubuntu-latest` | GitHub-hosted |
+| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, actionlint, README and Scale plan | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
+| Other low-concurrency workflows, short Rust jobs, fork fallbacks | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
 publishing also stay unchanged. The pinned upstream OSV reusable workflow does
@@ -762,8 +763,8 @@ filter as `test.yml`'s darwin cells) or when it sets the `macos` input
 (`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
 pure-TypeScript change leaves GitHub's five shared macOS runners to master. It
 uses no secrets; the validation job has a 90-minute cap and the typecheck job a
-15-minute one (`scripts/ci-typecheck.sh` bounds each `tsc` attempt to
-750 seconds inside a 13-minute step timeout, since the runner has no
+30-minute one (`scripts/ci-typecheck.sh` bounds each `tsc` attempt to
+1500 seconds inside a 27-minute step timeout, since the runner has no
 `timeout` binary, and retries once cold on a warm abort or exit-124 timeout). It checks
 the device-identity re-stamp (#5604) on real APFS (the step first asserts an
 APFS volume with a non-zero birth time and inode; the device-number change
