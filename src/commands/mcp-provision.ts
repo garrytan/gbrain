@@ -1,9 +1,10 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { GBrainOAuthProvider } from '../core/oauth-provider.ts';
+import { hasAnyWorkScope } from '../core/scope.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { resolveGrantProfile, readClientGrant, rescopeClientGrantInTransaction, validateClientGrant, grantValidationContext,
   type GrantPatch, type GrantProfileId, type ClientGrant } from '../core/grants/service.ts';
-import { GRANT_PROFILES, GrantError } from '../core/grants/model.ts';
+import { GRANT_PROFILES, GrantError, storedClientGrant } from '../core/grants/model.ts';
 import { harnessAdapter } from '../core/harness/registry.ts';
 import { assertSecureEndpoint, type HarnessCredentials } from '../core/harness/credentials.ts';
 import { isValidName, normalizeMcpUrl } from '../core/mcp-registration.ts';
@@ -105,7 +106,8 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
     if (duplicate.length) throw new GrantError('grant_conflict', `client_already_exists: resume delivery with --resume --client ${String(duplicate[0].client_id)} --credentials-out <private-file>; no secret was rotated`);
     const prospective = { clientId: '', clientName: input.name, revision: 0, revoked: false, ...resolved } as ClientGrant;
     validateClientGrant(prospective, await grantValidationContext(tx));
-    if (input.dryRun) return { grant: prospective, before: null, dry_run: true, credentials: null as HarnessCredentials | null, credential_action: 'none' };
+    const stored = storedClientGrant(prospective);
+    if (input.dryRun) return { grant: stored, before: null, dry_run: true, credentials: null as HarnessCredentials | null, credential_action: 'none' };
     const provider = new GBrainOAuthProvider({ sql, transaction: fn => fn(sql) });
     const registered = await registerScopedClient(sql, input.name, {
         grantTypes: ['client_credentials'], scopes: prospective.scopes.join(' '), redirectUris: [], sourceId,
@@ -121,8 +123,8 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
     const credentials: HarnessCredentials = { version: 1, mcp_url: normalized.url, issuer_url: normalized.url.replace(/\/mcp$/, ''),
       client_id: registered.clientId, client_secret: registered.clientSecret, access_token: tokens.access_token,
       expires_at: Math.floor(Date.now() / 1000) + (tokens.expires_in ?? prospective.tokenTtlSeconds ?? 3600),
-      profile, harness: adapter.id, source_id: sourceId,
-      shared_skills: { follow: prospective.scopes.includes('skills_member_self'), source_ids: [...prospective.federatedRead] } };
+      profile, harness: adapter.id, source_id: hasAnyWorkScope(stored.scopes) ? undefined : sourceId,
+      shared_skills: { follow: stored.scopes.includes('skills_member_self'), source_ids: [...stored.federatedRead] } };
     // Failure here rolls back client + token + audit. A commit failure can leave
     // an orphaned private journal, but resume first requires the live client.
     retainCredentialDelivery(credentials);

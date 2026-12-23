@@ -6,10 +6,15 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { provisionHarnessGrant, type ProvisionGrantInput } from '../src/commands/mcp-provision.ts';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
-import { rescopeClientGrant } from '../src/core/grants/service.ts';
+import { readClientGrant, rescopeClientGrant } from '../src/core/grants/service.ts';
+import { deliveryPath } from '../src/core/harness/delivery.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -21,7 +26,7 @@ import { startHttpTransport } from '../src/mcp/http-transport.ts';
 import { authorizeAsOwner, TEST_PKCE_CHALLENGE, TEST_PKCE_VERIFIER } from './helpers/oauth.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
-import { envForFile } from './helpers/with-env.ts';
+import { envForFile, withEnv } from './helpers/with-env.ts';
 
 const MARK = 'zanzibar-lighthouse-7731';
 const IDENTITY = 'Example Works deployment 4417';
@@ -212,6 +217,54 @@ for (const kind of testBackends()) {
         expect(await reach(plain.token)).toEqual(NOTHING);
       }
       expect(await stored((await register('read write admin')).clientId)).toMatchObject({ scope: 'read write admin', source_id: 'default', federated_read: ['default'], source_grant: null });
+    });
+
+    describe('mcp grant shows what is stored', () => {
+      const home = mkdtempSync(join(tmpdir(), 'work-provision-'));
+      afterAll(() => rmSync(home, { recursive: true, force: true }));
+      const provision = (input: Partial<ProvisionGrantInput>) => withEnv({ GBRAIN_HOME: home }, () =>
+        provisionHarnessGrant(engine, { name: `granted-${n}`, harness: 'muse', url: 'https://brain.example.com/mcp', ...input }, 'test'));
+      const handoff = (clientId: string) => withEnv({ GBRAIN_HOME: home }, async () => JSON.parse(readFileSync(deliveryPath(clientId), 'utf8')) as Record<string, unknown>);
+      const asked = { sourceId: 'board-example', sharedSkills: 'follow' } as const;
+      const facts = (grant: Awaited<ReturnType<typeof readClientGrant>>) => [grant.scopes.toSorted(), grant.sourceId, grant.federatedRead, grant.allowedOperations, grant.profile];
+      const places = (credentials: unknown) => { const { source_id, shared_skills } = credentials as Record<string, unknown>; return { source_id, shared_skills }; };
+
+      for (const [what, scopes, sources, follow] of [
+        ['a work client, which has no source and no shared skills', ['work_claim', 'work_read'], [], false],
+        ['a memory client, which has what was asked for', ['read', 'write'], ['board-example'], true],
+      ] as const) {
+        const stored = [follow ? ['read', 'skills_member_self', 'write'] : [...scopes], sources[0] ?? null, [...sources]];
+        const told = { source_id: sources[0], shared_skills: { follow, source_ids: [...sources] } };
+
+        test(`new: ${what}`, async () => {
+          n++;
+          const input = { ...asked, patch: { scopes: [...scopes] } };
+          const preview = await provision({ ...input, dryRun: true });
+          expect(facts(preview.grant).slice(0, 3)).toEqual(stored);
+          const made = await provision(input);
+          expect(facts(made.grant)).toEqual(facts(preview.grant));
+          expect(facts(await readClientGrant(engine, made.grant.clientId))).toEqual(facts(preview.grant));
+          expect(places(made.credentials)).toEqual(told);
+          expect(places(await handoff(made.grant.clientId))).toEqual(told);
+        });
+
+        test(`existing: ${what}`, async () => {
+          n++;
+          const { grant } = await provision({});
+          const input = { ...asked, clientId: grant.clientId, patch: { scopes: [...scopes], federatedRead: ['board-example'] } };
+          const preview = await provision({ ...input, dryRun: true });
+          expect(facts(preview.grant).slice(0, 3)).toEqual(stored);
+          expect(facts((await provision(input)).grant)).toEqual(facts(preview.grant));
+          expect(facts(await readClientGrant(engine, grant.clientId))).toEqual(facts(preview.grant));
+        });
+
+        test(`recovered: ${what}`, async () => {
+          n++;
+          const { grant } = await provision({ ...asked, patch: { scopes: [...scopes] } });
+          const recovered = await provision({ clientId: grant.clientId, resume: true });
+          expect([facts(recovered.grant).slice(0, 3), places(recovered.credentials)]).toEqual([stored, told]);
+        });
+      }
     });
 
     test('work logins, and tokens a work-limited client emptied, learn nothing from resources or the handshake', async () => {
