@@ -61,7 +61,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/operations.ts", "6ed4cf052626342542c71c83c607e682d1afcf01e7237b7862cb1cce622ea424"],
   ["src/relay-session/paths.ts", "259bc6bea38bead844188d9d5d005730990fdac8ea7c33971af2ac90374fa39f"],
   ["src/relay-session/quarantine.ts", "e1d55636489352ab5e7578d1258b5a95fd64593c46fdb48d50d06f9429f25367"],
-  ["src/relay-session/sanitize.ts", "bfe68d5b8d89e7bead60af7d627d1ba94bfdabdd11f8c1b0b180e40618797dc8"],
+  ["src/relay-session/sanitize.ts", "3f42151163e67c01fc834316cfd4f56810a4b256c96084a7b679e70b3a6df6f7"],
   ["src/relay-session/sse.ts", "5ac0c9e54a1588a4bfceec75e5468919eab4371bbfcf4fc676a4102570e91eb4"],
   ["src/relay-session/store-open.ts", "030ee9e14d3b715c0e17d01f5a1b4097f0240adf548808fab5afd9b8eeff6164"],
   ["src/relay-session/store-ops.ts", "64ffe46d9f5c797b8bfdbf0408af732894accd78437b6cf4423b5ea7512d2108"],
