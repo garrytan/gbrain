@@ -171,8 +171,13 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
     expect(atHead(other, 'notes/secret.md')).toContain('The marigold plan.');
     await sync(engine);
     expect(await where(engine, 'notes/secret')).toMatchObject([{ source_id: 'private', source_path: 'notes/secret.md' }]);
-    // The shared source is git-canonical and nobody's: a private page would have no file there, so it is not offered.
-    expect((await cli(engine, 'notes/secret', '--from', 'private', '--to', 'default')).doc.blocked).toMatchObject([{ code: 'target_not_private' }]);
+    // The shared source is git-canonical and nobody's, so there the page is in the database only again, as it was.
+    const back = await move(engine, ['notes/secret'], 'private', 'default');
+    expect(back.preview.pages).toMatchObject([{ old_file: { path: 'notes/secret.md' }, new_path: null, private: true }]);
+    await sync(engine);
+    expect([atHead(root, 'notes/secret.md'), atHead(other, 'notes/secret.md'), git(root, 'log', '-p', '--format=%s').includes('marigold')]).toEqual([null, null, false]);
+    expect(await engine.executeRaw("SELECT source_id, source_path, database_only_reason AS reason, compiled_truth AS body FROM pages WHERE slug='notes/secret' AND deleted_at IS NULL"))
+      .toEqual([{ source_id: 'default', source_path: null, reason: 'private', body: 'The marigold plan.' }]);
     await put('private', 'notes/open', page('Open', 'Nothing secret.'));
     await settleManagedGitEffects(engine, 'private');
     await move(engine, ['notes/open'], 'private', 'default', '--open');

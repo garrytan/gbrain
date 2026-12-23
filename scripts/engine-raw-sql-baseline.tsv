@@ -885,6 +885,8 @@ src/core/persistence/ownership.ts	execute_raw	1
 src/core/persistence/page-advisories.ts	execute_raw	1
 src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
+src/core/persistence/page-move-rows.ts	execute_raw	5	#295631: one UPDATE per table that names a source and a slug, kept as one list a test compares with the live schema; moves with the persistence engine-sql conversion
+src/core/persistence/page-move.ts	execute_raw	8	#295631: the read-only plan of a page move and the source-row lock of its publication; moves with the persistence engine-sql conversion
 src/core/persistence/page-mutations.ts	execute_raw	4
 src/core/persistence/page-prepare.ts	execute_raw	11
 src/core/persistence/page-purge.ts	execute_raw	31	+1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges

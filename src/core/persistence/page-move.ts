@@ -158,16 +158,16 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
     return block(slug, 'file_uncommitted', 'The page\'s file isn\'t committed yet.', `Commit it in ${from.root}, then try again.`);
   }
   const markedPrivate = await withoutCallerAccess(() => privacyClassOf(engine, from.id, { id: pageId, slug, type: page.type, frontmatter: page.frontmatter }));
-  const filed = old !== null || !isNeverFiledDerivedPage(slug, page);
-  const newPath = filed ? targetPath(slug, old) : null;
+  const leaving = privateSourceOwner(from.config) !== null && privateSourceOwner(from.config) !== privateSourceOwner(to.config);
+  const willBePrivate = markedPrivate !== null || (leaving && !open);
+  // A strict source that is nobody's private source keeps a private page in the database only, so the page has no file there.
+  const withheld = willBePrivate && to.binding!.canonical_git === true && privateSourceOwner(to.config) === null;
+  const newPath = !withheld && (old !== null || !isNeverFiledDerivedPage(slug, page)) ? targetPath(slug, old) : null;
   if (newPath) {
     if (existsSync(join(to.root!, newPath))) return block(slug, 'file_exists', `${to.id} already has a file ${newPath}.`, `Import it (gbrain sync --source ${to.id}) or remove it, then try again.`);
     if (await ignoredTarget(to.root!, join(to.root!, newPath))) return block(slug, 'git_ignored', `The .gitignore of ${to.id} leaves ${newPath} out, so it would never be committed.`, 'Change that .gitignore, then try again.');
-    if (to.binding!.canonical_git === true && markedPrivate && privateSourceOwner(to.config) === null) return block(slug, 'target_not_private',
-      `${to.id} takes its text from Git and is nobody's private source, so a private page has no file there.`, `gbrain sources set-private ${to.id} --to owner`);
   }
-  const leaving = privateSourceOwner(from.config) !== null && privateSourceOwner(from.config) !== privateSourceOwner(to.config);
-  return { slug, page_id: pageId, revision: snapshot.revision, old_file: old, new_path: newPath, made_from: madeFrom, private: markedPrivate !== null || (leaving && !open),
+  return { slug, page_id: pageId, revision: snapshot.revision, old_file: old, new_path: newPath, made_from: madeFrom, private: willBePrivate,
     marks_private: leaving && !open && markedPrivate !== 'private' ? 'leaves_private_source' : null, counts: await moveCounts(engine, keys) };
 }
 
@@ -205,7 +205,7 @@ interface MoveIntent extends Record<string, unknown> {
 
 /** Moves the planned pages one after the other. A page that fails leaves the others alone. */
 export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promise<MoveOutcome[]> {
-  const from = await readSource(engine, plan.from);
+  const [from, to] = [await readSource(engine, plan.from), await readSource(engine, plan.to)];
   const outcomes: MoveOutcome[] = [];
   const failed = (page: MovePlanPage, error: unknown, requestId: string | null = null): MoveOutcome => ({ slug: page.slug, status: 'failed', request_id: requestId, new_path: null, git_state: null,
     code: typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'error', why: error instanceof Error ? error.message : String(error) });
@@ -220,13 +220,15 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promis
       if (held) throw opError('visibility_not_applied', `${held.slug ?? 'A page made from it'} is private only through this page and couldn't be marked private: ${held.reason}`, 'Mark that page private yourself, then try again.');
       if (page.marks_private) await markPagePrivate(engine, { id: page.page_id, source_id: plan.from, slug: page.slug }, batch);
       const now = await currentPin(engine, plan.from, page);
-      const target = await maintenancePreflight(engine, plan.to, undefined, { requireOwner: page.new_path !== null });
+      // A strict source declares why a page has no file there, and only a write bound to its checkout does that.
+      const bound = page.new_path !== null || to.binding?.canonical_git === true;
+      const target = await maintenancePreflight(engine, plan.to, undefined, { requireOwner: bound });
       const source = await maintenancePreflight(engine, plan.from, undefined, { requireOwner: now.file !== null });
       if (!target || !source || (now.file && !source.binding)) throw opError('owner_unavailable', 'One of the two sources has no writer on this host.', `gbrain sources writer status --source ${plan.from} --json`);
       const intent: MoveIntent = { kind: PAGE_MOVE_INTENT, expected_revision: null, path: page.new_path,
         from: { source_id: plan.from, incarnation: from.incarnation, page_id: page.page_id, revision: now.revision, file: now.file },
         cleanup: now.file ? { request_id: randomUUID(), authority: source.writer, worktree_id: source.binding!.worktree_id, topology_generation: String(source.binding!.topology_generation) } : null };
-      const receipt = await ifSettled(page.new_path ? submitMaintenanceIntent(engine, target, page.slug, intent, requestId) : submitDatabaseMaintenanceIntent(engine, target, page.slug, intent, requestId));
+      const receipt = await ifSettled(bound ? submitMaintenanceIntent(engine, target, page.slug, intent, requestId) : submitDatabaseMaintenanceIntent(engine, target, page.slug, intent, requestId));
       if (receipt?.state !== 'committed') { lost.add(page.slug); outcomes.push({ slug: page.slug, status: 'pending', request_id: requestId, new_path: page.new_path, git_state: null }); continue; }
       outcomes.push(await settleCleanup(engine, source, intent, { slug: page.slug, status: 'moved', request_id: requestId, new_path: page.new_path,
         git_state: ((receipt.persistence as { git_state?: string } | undefined)?.git_state) ?? null }));
