@@ -1097,6 +1097,8 @@ export async function runThink(
     quotes_hidden: opts.remote === false && await quotesHiddenRows(engine, gather.pages.flatMap(pg => pg.page_id ? [Number(pg.page_id)] : []), pagesBlock),
     room_extra: [...(graphBlock ? (gather.graphRefs ?? gather.graphSlugs.map(slug => ({ slug, sourceId: opts.sourceId ?? 'default' })))
       .filter(r => gather.graphSlugs.slice(0, 30).includes(r.slug)).map(r => ({ table: 'pages' as const, sourceId: r.sourceId, slug: r.slug })) : []),
+      // The graph evidence of a page names the pages its links join.
+      ...gather.pages.flatMap(pg => (pg.relational?.edges ?? []).flatMap(e => [e.stored_from, e.stored_to]).map(slug => ({ table: 'pages' as const, sourceId: pg.source_id ?? 'default', slug }))),
       ...(calibrationBlockOpts ? [{ table: 'calibration' as const, id: 0 }] : [])],
     ...(extractive ? { extractive } : {}),
     usage, ...(evidenceDelivery ? { evidence_delivery: evidenceDelivery } : {}),

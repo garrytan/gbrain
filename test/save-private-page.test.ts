@@ -51,6 +51,7 @@ for (const kind of testBackends()) {
     let engine: BrainEngine;
     let close: (() => Promise<void>) | undefined;
     let calls = 0;
+    const prompts: string[] = [];
     let judging = true;
     const home = mkdtempSync(join(tmpdir(), 'gbrain-save-private-'));
 
@@ -60,6 +61,7 @@ for (const kind of testBackends()) {
       __setChatTransportForTests(async (opts: any) => {
         calls++;
         const seen = (opts.messages as Array<{ content: unknown }>).map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n');
+        prompts.push(seen);
         const text = /\(close=.* × far=.*\)/.test(seen)
           ? !judging ? 'nothing usable' : JSON.stringify({ ideas: [...seen.matchAll(/## Idea (\S+)/g)].map(m => ({ id: m[1], scores: { originality: 4, resistance: 4, thesis_density: 4, concrete_grounding: 4, cognitive_load: 4 }, note: 'ok' })) })
           : seen.includes('## Idea 1') ? `1. ${SAID} one\n2. ${SAID} two` : JSON.stringify({ answer: `${SAID}.`, citations: [], gaps: [] });
@@ -164,6 +166,28 @@ for (const kind of testBackends()) {
         expect(await ownerSees(slug!)).toContain(SAID);
       }
     }, 120_000);
+
+    test('an answer whose graph evidence names a private page is private', async () => {
+      const link = (from: string, to: string, type: string) => engine.addLink(from, to, '', type, 'test', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' });
+      const ask = async () => {
+        await engine.executeRaw("DELETE FROM pages WHERE slug LIKE 'synthesis/%'");
+        prompts.length = 0;
+        await cli(() => runThinkCli(engine, ['Who founded the companies Alice Example invested in?', '--save']));
+        expect(prompts.join('\n')).toMatch(/Graph evidence[^\n]*companies\/quiet-example/);
+        return (await saved('synthesis/%'))[0]!;
+      };
+      const company = (frontmatter: Record<string, unknown>) => engine.putPage('companies/quiet-example', { type: 'company', title: 'Quiet Example', compiled_truth: '', timeline: '', frontmatter }, { sourceId: 'default' });
+      for (const [slug, title] of [['people/alice-example', 'Alice Example'], ['people/bob-example', 'Bob Example']] as const) {
+        await engine.putPage(slug, { type: 'person', title, compiled_truth: `# ${title}`, timeline: '' }, { sourceId: 'default' });
+        await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_text: `# ${title}`, chunk_source: 'compiled_truth', token_count: 3 }]);
+      }
+      await company({});
+      await link('people/alice-example', 'companies/quiet-example', 'invested_in');
+      await link('people/bob-example', 'companies/quiet-example', 'founded');
+      expect(await othersSee(await ask())).toContain(SAID);
+      await company({ visibility: 'private' });
+      expect(await othersSee(await ask())).not.toContain(SAID);
+    }, 60_000);
 
     test('new text from a private page closes a page somebody had opened', async () => {
       await engine.setConfig('dream.drift.enabled', 'true');
