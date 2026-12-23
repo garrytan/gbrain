@@ -42,6 +42,7 @@ import { recordContestedFact } from './supersede-handlers.ts';
 import { compareTrust, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from './tier.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { MEETING_SOURCE_PREFIX } from '../search/meeting-timeline-access.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyForm, ownerOnlySourceSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 
@@ -223,8 +224,9 @@ export async function heldRows(tx: BrainEngine, table: HeldTable, ids: readonly 
  * Of a page's timeline rows `ids`, those a write leaves out of the page's text: rows `get_timeline` filters for a reader who
  * reads the page: by their inputs (access/owner-only.ts), a diary page or source label, or a `needs_rederive` mark. A page in
  * an owner-only source is filtered with its text, so its rows aren't withheld by their inputs. Every row is withheld on a
- * schema without the read mode (v328) and for a login that can't read every mark. `own`: filtered by more than a diary page or
- * label, which a person can also write in the page. `lock` holds the rows, so a mark that lands meanwhile is read or waits.
+ * schema without the read mode (v328) and for a login that can't read every mark. An entry copied from a meeting is always left
+ * out, because it follows that meeting's settings and the page's text would not. `own`: filtered by more than a diary page or
+ * label or a copied entry, which a person can also write in the page. `lock` holds the rows, so a mark that lands meanwhile is read or waits.
  */
 export async function withheldTimelineRows(engine: BrainEngine, ids: readonly number[], lock = false): Promise<Array<{ id: number; own: boolean }>> {
   if (!ids.length) return [];
@@ -236,8 +238,8 @@ export async function withheldTimelineRows(engine: BrainEngine, ids: readonly nu
       (${ownerOnlyTimelineSql('x', form)} AND NOT ${ownerOnlySourceSql('p.source_id')}
         OR NOT ${rederiveHiddenSql('timeline_entries', 'x')}
         OR NOT (SELECT gbrain_owner_only_reads_complete('public.needs_rederive', 'r')) OR (SELECT ${OWNER_ONLY_READ_MODE_FN}()) = 'source') AS own,
-      (COALESCE(x.source, '') ILIKE '%life/diary/%' OR p.slug ILIKE 'life/diary/%') AS diary
-      FROM timeline_entries x JOIN pages p ON p.id = x.page_id WHERE x.id = ANY($1::bigint[])) w WHERE w.own OR w.diary`, [[...ids]]);
+      (COALESCE(x.source, '') ILIKE '%life/diary/%' OR p.slug ILIKE 'life/diary/%' OR starts_with(COALESCE(x.source, ''), '${MEETING_SOURCE_PREFIX}')) AS listable
+      FROM timeline_entries x JOIN pages p ON p.id = x.page_id WHERE x.id = ANY($1::bigint[])) w WHERE w.own OR w.listable`, [[...ids]]);
 }
 
 /**

@@ -481,8 +481,8 @@ export async function unrecordedCanonicalTimeline(engine: BrainEngine, pageId: n
 }
 
 /**
- * A row `get_timeline` filters although its page is readable stays as it is, out of the page's text. Only a diary entry is
- * deleted or changed, when a person's bullet in the prior body was exactly this row (`listed`): another entry can share its
+ * A row `get_timeline` filters although its page is readable, or may filter once its meeting changes, stays as it is, out of
+ * the page's text. Only a diary entry or one copied from a meeting is deleted or changed, when a person's bullet in the prior body was exactly this row (`listed`): another entry can share its
  * normalized key. A respaced bullet replaces it only when no other stored row has that key.
  */
 async function withholdTimelineRows<T extends StoredTimelineRow & { action: TimelineRowAction; listed: boolean }>(engine: BrainEngine, rows: T[],

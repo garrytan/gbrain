@@ -9,6 +9,8 @@
  *    DATABASE_URL is set.
  */
 import { describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
@@ -79,6 +81,26 @@ const raw = <T = Record<string, unknown>>(b: BeliefBrain, sql: string, params: u
 const local = async (b: BeliefBrain) => JSON.stringify(await operationsByName.get_timeline!.handler({ ...b.ctx, sourceId: b.sourceId }, { slug: ALICE }));
 const copied = (b: BeliefBrain) => b.engine.executeRaw<{ id: number }>(`SELECT id FROM timeline_entries WHERE summary = $1`, [ENTRY]);
 
+function markdown(dir: string): string[] {
+  return readdirSync(dir).flatMap(name => {
+    if (name === '.git') return [];
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? markdown(path) : name.endsWith('.md') ? [path] : [];
+  });
+}
+
+/** The stored texts of Alice's page that hold `words`. */
+async function stored(b: BeliefBrain, words: string): Promise<string[]> {
+  const at = [b.sourceId, ALICE, `%${words}%`];
+  const has = async (name: string, sql: string) => (await b.engine.executeRaw(sql, at)).length ? [name] : [];
+  return [
+    ...await has('page', `SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND (compiled_truth LIKE $3 OR timeline LIKE $3)`),
+    ...await has('chunks', `SELECT 1 FROM content_chunks c JOIN pages p ON p.id=c.page_id WHERE p.source_id=$1 AND p.slug=$2 AND c.chunk_text LIKE $3`),
+    ...await has('versions', `SELECT 1 FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.source_id=$1 AND p.slug=$2 AND (v.compiled_truth LIKE $3 OR v.timeline LIKE $3)`),
+    ...markdown(b.root).filter(path => path.includes('alice-example') && readFileSync(path, 'utf8').includes(words)).map(() => 'file'),
+  ];
+}
+
 /** Alice's page with one entry copied from each of two open meetings. */
 async function seeded(b: BeliefBrain) {
   await b.put(ALICE, page('Alice Example', 'person', 'Works at Acme Example.'));
@@ -116,6 +138,38 @@ for (const engineCase of testBackends().map(beliefEngineCase)) for (const manage
         await check(READS);
         expect(await copied(b)).toEqual([row!]);
       }), 240_000);
+
+    test("saving the page leaves a copied entry out of the page's text, so it still follows its meeting", () => brain(async b => {
+      await seeded(b);
+      await b.op('add_timeline_entry', { slug: ALICE, date: DAY, source: 'manual', summary: 'Medlar pact signed' });
+      const [row] = await copied(b);
+      const r = await readers(b);
+      const save = async (where: string) => {
+        await b.put(ALICE, `${page('Alice Example', 'person', `Works at ${where}.`)}\n## Timeline\n\n- **${DAY}** | manual — Medlar pact signed\n`);
+        expect(await stored(b, `Works at ${where}`)).toEqual(expect.arrayContaining(['page', 'chunks']));
+        for (const words of ['Quincefruit', 'Loquat review']) expect({ where, words, stored: await stored(b, words) }).toEqual({ where, words, stored: [] });
+        expect(await copied(b)).toEqual([row!]);
+      };
+      await save('Beta Example');
+      expect(await r.shows('bob', ENTRY)).toEqual(READS);
+      expect(await stored(b, 'Medlar pact')).toEqual(expect.arrayContaining(['page', 'chunks']));
+      await b.put(PLAN, meeting('Quincefruit planning', 'visibility: private\n'));
+      await save('Gamma Example');
+      expect(await r.shows('bob', ENTRY)).toEqual([]);
+      for (const op of ['search', 'query', 'recall']) expect({ op, found: (await r.call('bob', op, { query: 'Quincefruit', source_id: b.sourceId })).text.includes('Quincefruit planning') }).toEqual({ op, found: false });
+      expect((await r.call('bob', 'search', { query: 'Gamma Example', source_id: b.sourceId })).text).toContain(ALICE);
+      expect(await r.shows('owner', ENTRY)).toEqual(READS);
+    }), 240_000);
+
+    test("a copied entry that an earlier release wrote into the page's text can still be deleted there", () => brain(async b => {
+      await seeded(b);
+      const line = `- **${DAY}** | extract-timeline-from-meetings:${PLAN} — ${ENTRY}\n`;
+      const body = page('Alice Example', 'person', 'Works at Acme Example.');
+      await b.put(ALICE, `${body}\n## Timeline\n\n${line}- **${DAY}** | manual — Medlar pact signed\n`);
+      expect(await copied(b)).toHaveLength(1);
+      await b.put(ALICE, `${body}\n## Timeline\n\n- **${DAY}** | manual — Medlar pact signed\n`);
+      expect(await copied(b)).toEqual([]);
+    }), 240_000);
 
     test('an entry follows its meeting under a new slug, and stays with the owner once the meeting is gone', () => brain(async b => {
       await seeded(b);
