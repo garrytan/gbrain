@@ -11,6 +11,9 @@ const HALF_FINISHED = "(recovery IS NOT NULL OR publication_started OR state='re
 const TOO_LARGE = "intent->'body_ref'->>'kind'='staging' AND (intent->'body_ref'->>'bytes')::bigint>$2";
 const OPEN_EFFECTS = "e.worktree_id=ANY($1::uuid[]) AND (e.state IN ('queued','running') OR e.recovery IS NOT NULL)";
 
+/** Tells the v360 triggers that this gbrain knows about retired owners; an older one never says so and stays shut out. */
+export const declareRetiredOwnerAware = (db: { query(sql: string): Promise<unknown> }): Promise<unknown> => db.query("SELECT set_config('gbrain.retired_owner_aware','1',false)");
+
 /** Read through the row's json: a preview of a brain older than v360 has no such column and lists nobody. */
 export async function readRetiredHosts(engine: RawSql): Promise<string[]> {
   const [row] = await engine.executeRaw<{ hosts: string[] | null }>("SELECT to_jsonb(b)->'retired_hosts' AS hosts FROM persistence_brain b WHERE singleton=1");

@@ -5,7 +5,6 @@
  * its follow-up work ends settled. `gbrain repair failed-writes` lists those writes and resubmits the safe ones, never one
  * the old host had started publishing (`half_finished`). A shared Postgres brain is refused before anything is written.
  */
-import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { hasCapability } from '../engine-capabilities.ts';
@@ -16,7 +15,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { promptTypedConfirmation } from '../trust/confirm.ts';
 import { currentVerifiedLocalWriter, existingHostIdFor, persistenceHome, replaceCopiedHostIdentity } from './identity.ts';
 import { completeWrite, lockCounters } from './journal.ts';
-import { atomicWriteFileSync } from '../atomic-write.ts';
+import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { OWNER_RETIRED, ownerRetired } from './owner-retired-refusal.ts';
 import { isTerminal, recoveryFiles, type FileRecoveryRecord } from './model.ts';
 import { ownerActivity } from './owner-activity.ts';
@@ -140,7 +139,7 @@ export async function describeOwnerRetirement(engine: BrainEngine, plan: Retirem
 function earlierFile(file: FileRecoveryRecord, name: string): { before_copy?: string } {
   if (file.before === null) return file.staging?.before ? { before_copy: file.staging.before.path } : {};
   const copy = join(persistenceHome(), 'retired', name);
-  mkdirSync(dirname(copy), { recursive: true, mode: 0o700 });
+  mkdirPrivate(dirname(copy), persistenceHome());
   atomicWriteFileSync(copy, Buffer.from(file.before, 'base64'), { mode: 0o600, durable: true });
   return { before_copy: copy };
 }
