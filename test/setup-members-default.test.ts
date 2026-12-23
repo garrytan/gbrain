@@ -112,7 +112,7 @@ describe('per-member access by default when setup names the people (HARN-1)', ()
     const b = box();
     const r = await setup(b, ['claude-code']);
     expect(r.exitCode).toBe(0);
-    expect(r.doc.serves ?? null).toBeNull();
+    expect(r.doc.serves).toMatchObject({ mode: 'one', brain_serves: 'one', stdio: { member: loginOwnerId(), action: 'write' } });
     const serves = JSON.parse((await gbrain(b, ['access', 'serves', '--json', '--no-open-pages'])).stdout);
     expect(serves).toMatchObject({ serves: 'one', enabled_members: [loginOwnerId()], owner: loginOwnerId() });
     expect(JSON.parse((await gbrain(b, ['access', 'rule', 'list', '--json'])).stdout).rules ?? []).toEqual([]);

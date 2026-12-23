@@ -216,10 +216,10 @@ describe('gbrain setup codex: the core surface by default (<5K tokens)', () => {
     rmSync(receiptPath(b));
     const adopted = await setup(b, ['--no-hooks']);
     expect(adopted.exitCode, adopted.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs', ...TIED]);
     expect(receipt(b)).toMatchObject({ mcp_adopted: true, surface_origin: 'explicit' });
     expect((await setup(b, ['--no-hooks'])).exitCode).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs', ...TIED]);
   }, 240_000);
 
   test('--advertise needs --surface and a listing no wider than it; nothing is written on a refusal', async () => {

@@ -18,6 +18,7 @@ import { refreshHookLaunchers } from '../src/core/setup/hook-launcher-refresh.ts
 import { renderBrainFirstBlock, SERVES_SEVERAL_LINE } from '../src/core/setup/brain-first.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { brainWithPages, box, claudeMd, CLEAN, entry, entryArgs, gbrain, normalized, removeTempDirs, ROSTER, setup, setupReceipts, staleEntry, stdioKey, type Box } from './helpers/setup-serves-box.ts';
+import { loginOwnerId } from '../src/commands/setup-serves.ts';
 
 afterAll(removeTempDirs);
 
@@ -52,7 +53,7 @@ describe('gbrain setup --serves (spawned, PGLite)', () => {
     expect(await stdioKey(b)).toBe('');
   }, 480_000);
 
-  test('--serves one on a one-person brain is the default install: the same document, no serves key, the one-person block', async () => {
+  test('--serves one on a one-person brain is the default install: the same document, the entry tied to the owner, no key, the one-person block', async () => {
     const plain = box();
     const explicit = box();
     for (const b of [plain, explicit]) expect((await gbrain(b, ['init', '--pglite', '--no-embedding', '--json'])).exitCode).toBe(0);
@@ -60,8 +61,8 @@ describe('gbrain setup --serves (spawned, PGLite)', () => {
     const c = await setup(explicit, ['claude-code', '--serves', 'one', '--json']);
     expect(a.exitCode).toBe(0);
     expect(c.exitCode).toBe(0);
-    expect(a.doc.serves).toBeUndefined();
-    expect(normalized(c.doc).serves).toBeUndefined();
+    for (const d of [a.doc, normalized(c.doc)]) expect(d.serves).toMatchObject({ mode: 'one', brain_serves: 'one', stdio: { member: loginOwnerId(), action: 'write' } });
+    for (const b of [plain, explicit]) expect(await stdioKey(b)).toBe('');
     const strip = (doc: any, b: Box) => JSON.parse(JSON.stringify(normalized(doc)).replaceAll(b.root, '<root>'));
     expect(strip(c.doc, explicit)).toEqual(strip(a.doc, plain));
     expect(claudeMd(plain)).toContain(renderBrainFirstBlock('claude-code', { kind: 'mcp', server: 'gbrain', surface: 'verbs' }).split('\n').slice(1).join('\n'));
