@@ -132,14 +132,31 @@ describe('a Gemini CLI chat that compressed itself', () => {
         expect((await parse(live(chat))).messages.slice(left).map(archiveMessageId).filter(id => !lost.includes(id))).toEqual([]);
       }
     }
-    // Two messages in a row reach the model as one, which matches neither: it stays, and hides no rewind.
+    // Two messages in a row reach the model as one, which matches neither. What the user took back is then not certain, so
+    // the turns stay and the run says so.
     const both = [say('m1', 1, 'user', 'Summarize the roadmap.'), say('m2', 2, 'user', 'In one line.'), ...early.slice(3)];
     const joined = say('c1', 20, 'user', 'Summarize the roadmap.\nIn one line.');
     const log = [...live(both), ...swap(both.map(m => m.id), [summary('s1', 20), ack('a1', 20), joined, ...early.slice(3).map(copy)], 20)];
-    expect(await turns([...log, { $rewindTo: 'c5' }, ...live(next)])).toEqual(said([...both.slice(0, 3), joined, ...next]));
-    const toJoined = [...log, { $rewindTo: 'c1' }, ...live(next)];
-    expect(await turns(toJoined)).toEqual(said([...both.slice(0, 2), ...next]));
-    expect(await unclear(toJoined)).toBe(1);
+    for (const [to, left] of [['c5', [...both, joined]], ['c1', both]] as const) {
+      const rewound = [...log, { $rewindTo: to }, ...live(next)];
+      expect(await turns(rewound)).toEqual(said([...left, ...next]));
+      expect(await unclear(rewound)).toBe(1);
+    }
+  });
+
+  test('two messages sent as one are not taken for an older message that says the same, so a rewind to them keeps what came before', async () => {
+    const old = [say('m1', 1, 'user', 'Summarize the roadmap. In one line.'), say('m2', 2, 'gemini', 'The original deadline was May.')];
+    const pair = [say('m7', 7, 'user', 'Summarize the roadmap.'), say('m8', 8, 'user', 'In one line.'), say('m9', 9, 'gemini', 'Ship in June.')];
+    const copies = [summary('s1', 20), ack('a1', 20), say('c7', 20, 'user', 'Summarize the roadmap.\nIn one line.'), say('c9', 20, 'gemini', 'Ship in June.')];
+    const middle = [say('m3', 3, 'user', 'Check for updates.'), say('m4', 4, 'user', 'Use notes.'), say('m5', 5, 'gemini', 'The latest deadline is June.'), say('m6', 6, 'gemini', 'Details in notes.')];
+    const more = [say('c3', 20, 'user', 'Check for updates.\nUse notes.'), say('c5', 20, 'gemini', 'The latest deadline is June.\nDetails in notes.')];
+    for (const [chat, history] of [[[...old, ...pair], copies], [[...old, ...middle, ...pair], [...copies.slice(0, 2), ...more, ...copies.slice(2)]]] as const)
+      for (const compress of [swap(chat.map(m => m.id), [...history], 20), [{ $set: { messages: history } }]]) {
+        const rewound = [...live([...chat]), ...compress, { $rewindTo: 'c7' }, ...live(next)];
+        const kept = (await turns(rewound)).map(([, , text]) => text);
+        for (const m of old) expect(kept).toContain((m.content as Array<{ text: string }>)[0]!.text);
+        expect(await unclear(rewound)).toBe(1);
+      }
   });
 
   test('the copies of a long history are not turns, though each is written a moment after the one before', async () => {
