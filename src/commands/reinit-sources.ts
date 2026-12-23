@@ -4,9 +4,10 @@
  * one had (purges, exclude rules, access rules, private marks), and those are lost with the brain that cannot be read.
  */
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { configPath, gbrainPath } from '../core/config.ts';
+import { relativeEscapesRoot } from '../core/path-confine.ts';
 import { PGLiteEngine } from '../core/pglite-engine.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-kinds.ts';
 import type { HeldUnmanagedPglite } from '../core/persistence/maintenance.ts';
@@ -37,7 +38,7 @@ async function readWhole(engine: BrainEngine, table: string, key: string | null)
 
 const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
 /** Is `path`, or the file it links to, inside the folder? */
-const holds = (folder: string, path: string) => [path, real(path)].some(p => { const at = relative(real(folder), p); return at !== '..' && !at.startsWith(`..${sep}`) && !isAbsolute(at); });
+const holds = (folder: string, path: string) => [path, real(path)].some(p => !relativeEscapesRoot(relative(real(folder), p)));
 
 async function foldersOf(engine: BrainEngine, dbPath: string): Promise<OldFolder[]> {
   const sources = await engine.executeRaw<{ id: string; local_path: string | null; last_commit: string | null; archived: boolean | null; config: unknown }>('SELECT id, local_path, last_commit, archived, config FROM sources ORDER BY id');
