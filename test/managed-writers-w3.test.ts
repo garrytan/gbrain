@@ -380,6 +380,28 @@ for (const at of ['in the page', 'below the timeline marker']) test(`#13031: gra
   });
 });
 
+test('grade_takes buys the verdict of a take once when the page already holds a grade without a date', async () => {
+  const claim = 'Cogs ship by hand';
+  const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
+  await managedFixture(async (engine, sourceId) => {
+    await putPage(engine, sourceId, 'notes/graded-by-hand', ['---', 'title: Graded by hand', 'type: note', '---', 'Draft.', '', '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source | resolved | quality | evidence | value | unit | by |',
+      '|---|-------|------|-----|--------|-------|--------|----------|---------|----------|-------|------|----|', `| 1 | ${claim} | take | brain | 0.6 | 2025-01 | notes |  | incorrect |  |  |  |  |`, '<!--- gbrain:takes:end -->', ''].join('\n'));
+  }, async (engine, sourceId) => {
+    let bought = 0;
+    const judge = async ({ take }: { take: { claim: string } }) => {
+      if (take.claim !== claim) return { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };
+      bought++;
+      return { verdict: 'correct' as const, confidence: 0.99, reasoning: 'shipped' };
+    };
+    const opts = { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion: 'w3-graded-by-hand' };
+    for (let run = 0; run < 2; run++) {
+      const { details } = await runPhaseGradeTakes({ engine, sourceId, remote: false, config: {} as never, dryRun: false, logger } as never, opts);
+      expect([details.auto_applied, bought]).toEqual([0, 1]);
+    }
+    expect((await engine.readPageSnapshot('notes/graded-by-hand', { sourceId }))!.page.compiled_truth).toContain('| incorrect |');
+  });
+});
+
 test('#5280: incremental extract on a managed brain handles only the requested slugs, leaving the backlog to the bounded drain (Codex review)', async () => {
   const { runExtractCore } = await import('../src/commands/extract.ts');
   const { LINK_EXTRACTOR_VERSION_TS } = await import('../src/core/link-extraction.ts');

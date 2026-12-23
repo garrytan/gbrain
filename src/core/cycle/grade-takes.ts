@@ -1056,7 +1056,7 @@ class GradeTakesPhase extends BaseCyclePhase {
 
       // Apply to canonical takes if eligible.
       if (shouldApply && resolution) {
-        // A takes table with a note or a row gbrain can't read refuses every write until someone changes it.
+        // A note, a row gbrain can't read or a grade already on the page refuses every write until someone changes it.
         let refuses = false;
         try {
           if (managed) {
@@ -1074,7 +1074,7 @@ class GradeTakesPhase extends BaseCyclePhase {
             if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim) {
               throw new Error('the judged page changed during grading; it is graded again next run');
             }
-            refuses = table!.warnings.length > 0 || (table!.rewriteWarnings?.length ?? 0) > 0;
+            refuses = table!.warnings.length > 0 || (table!.rewriteWarnings?.length ?? 0) > 0 || !!(fenced.resolvedAt || fenced.resolvedQuality);
             await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
               dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
               slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
