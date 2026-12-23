@@ -24,6 +24,8 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `test.yml` | `dependency-audit` blocking scope | Named exception with a rule ([below](#dependency-audit-rule)) | Every push to master and the nightly Test schedule (always blocking) |
 | `test.yml` | `export-scale` pages, 10,001 vs 100,001 | Named exception | Every push to master and the nightly Test schedule |
 | `test.yml`, `stress.yml` | `stress-changed-tests` file set | Named exception: PR-only gate; succeeds with "not a PR event" elsewhere | Push and nightly runs run every file; the nightly race hunt repeats the Postgres arms |
+| `test.yml`, `stress.yml` | `stress-changed-tests` iterations: 1 on a pull request, 10 on a merge group and a stress dispatch | Named exception | `ready-check.yml` runs the 10 once, when the change is ready to land |
+| `ready-check.yml` | READY check: changed test files 10 times and the 60 test minutes most related to the change once, on the head merged into current master ([docs](../scripts/stress/README.md#ready-check)); dispatch only, not a required check | Named exception | Itself; the full-ci dispatch, every push to master and the nightly Test schedule run every file |
 | `test.yml` | `race-hunt` | Named exception: schedule and dispatch only, outside `test-status` | Itself (nightly Test schedule) |
 | `e2e.yml` | `order-hunt` | Named exception: schedule and `order_hunt` dispatch only, outside `e2e-status` | Itself (nightly E2E schedule) |
 | `test.yml` | `native_only`, `race_hunt`, `stress_*` dispatch inputs; concurrency suffixes | Parity: manual modes and run grouping, never applied to PR, push or schedule events | — |

@@ -13,8 +13,7 @@ import { basename, dirname, join, normalize } from 'node:path';
 import { Glob } from 'bun';
 import { allTestFiles } from './plan.ts';
 
-export type Signal = 'imports' | 'helper' | 'fixture' | 'words' | 'name';
-export interface Affected { file: string; score: number; why: Signal }
+export interface Affected { file: string; score: number }
 
 const IMPORT_WEIGHT = 6;
 const FIXTURE_WEIGHT = 12;
@@ -89,12 +88,8 @@ export function rankAffected(root: string, base: string, head: string): Affected
   const tests = allTestFiles(root);
   const text = new Map(tests.map(t => [t, readFileSync(join(root, t), 'utf8')]));
   const importers = importersOf(root);
-  const parts = new Map<string, Partial<Record<Signal, number>>>();
-  const add = (test: string, signal: Signal, value: number) => {
-    const p = parts.get(test) ?? {};
-    p[signal] = (p[signal] ?? 0) + value;
-    parts.set(test, p);
-  };
+  const scores = new Map<string, number>();
+  const add = (test: string, value: number) => { scores.set(test, (scores.get(test) ?? 0) + value); };
 
   const sources = changed.filter(f => f.startsWith('src/') && importers.has(f));
   for (const source of sources) {
@@ -102,12 +97,12 @@ export function rankAffected(root: string, base: string, head: string): Affected
     for (let d = 1, reached = 0; d <= MAX_DISTANCE; d++) {
       const at = near.filter(([, k]) => k === d);
       reached += at.length;
-      for (const [test] of at) add(test, 'imports', IMPORT_WEIGHT / (d * d) / Math.log2(2 + reached));
+      for (const [test] of at) add(test, IMPORT_WEIGHT / (d * d) / Math.log2(2 + reached));
     }
   }
   for (const helper of changed.filter(f => f.startsWith('test/') && importers.has(f) && !text.has(f))) {
     const direct = (importers.get(helper) ?? []).filter(f => text.has(f));
-    for (const test of direct) add(test, 'helper', IMPORT_WEIGHT / Math.log2(2 + direct.length));
+    for (const test of direct) add(test, IMPORT_WEIGHT / Math.log2(2 + direct.length));
   }
 
   for (const file of changed) {
@@ -116,7 +111,7 @@ export function rankAffected(root: string, base: string, head: string): Affected
     const stem = name.split('.')[0]!;
     let named = tests.filter(t => text.get(t)!.includes(name));
     if (!named.length && stem.length > 7) named = tests.filter(t => text.get(t)!.includes(stem));
-    for (const test of named) add(test, 'fixture', FIXTURE_WEIGHT / Math.log2(2 + named.length));
+    for (const test of named) add(test, FIXTURE_WEIGHT / Math.log2(2 + named.length));
   }
 
   const query = changedWords(diff.stdout);
@@ -141,7 +136,7 @@ export function rankAffected(root: string, base: string, head: string): Affected
       shared.set(test, (shared.get(test) ?? 0) + rarity * rarity * saturated * Math.sqrt(Math.min(query.get(word)!, 3)));
     }
   }
-  addScaled(shared, 'words', WORD_WEIGHT);
+  addScaled(shared, WORD_WEIGHT);
 
   const byName = new Map<string, string[]>();
   for (const test of tests) for (const part of new Set(test.slice(5).toLowerCase().replace('.test.ts', '').split(/[^a-z0-9]+/))) {
@@ -153,16 +148,13 @@ export function rankAffected(root: string, base: string, head: string): Affected
     if (!same || same.length >= tests.length * COMMON_NAME_SHARE) continue;
     for (const test of same) alike.set(test, (alike.get(test) ?? 0) + Math.log(tests.length / same.length) / Math.sqrt(sources.length));
   }
-  addScaled(alike, 'name', NAME_WEIGHT);
+  addScaled(alike, NAME_WEIGHT);
 
-  function addScaled(values: Map<string, number>, signal: Signal, weight: number) {
+  function addScaled(values: Map<string, number>, weight: number) {
     let max = 0;
     for (const v of values.values()) if (v > max) max = v;
-    if (max > 0) for (const [test, v] of values) add(test, signal, (weight * v) / max);
+    if (max > 0) for (const [test, v] of values) add(test, (weight * v) / max);
   }
 
-  return [...parts].map(([file, p]) => {
-    const entries = Object.entries(p) as Array<[Signal, number]>;
-    return { file, score: entries.reduce((s, [, v]) => s + v, 0), why: entries.reduce((a, b) => (b[1] > a[1] ? b : a))[0] };
-  }).sort((a, b) => b.score - a.score || (a.file < b.file ? -1 : 1));
+  return [...scores].map(([file, score]) => ({ file, score })).sort((a, b) => b.score - a.score || (a.file < b.file ? -1 : 1));
 }
