@@ -1278,7 +1278,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // The apply diet: the publisher's locked read of row.slug is the import base, and one read after the
   // last page write serves the read-back check, the seal, the core notice and the receipt (as sync does).
   const lean = options.coordinated === true && !targetDeleted && row.operation !== 'restore_page' && !versionTags;
-  const savedFacts = projected && snapshot && !targetDeleted && !replacesTombstone ? savedPageFacts(engine, row, snapshot.page) : null;
+  const savedFacts = projected && snapshot && !targetDeleted && !replacesTombstone ? savedPageFacts(engine, row, snapshot.page, trust?.tier ?? 'unknown') : null;
   enterClaimStep(clock, 'import_content', undefined, 'db');
   const result = await importFromContent(engine, row.slug, content, {
     ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, restoreHeldRows: p.keep_hidden_rows === true || !await storedWriterReadsHeld(engine, row.authority), householdOwner: () => storedWriterReadsHeld(engine, row.authority), activePack, ...(savedFacts ? { settleFacts: savedFacts.settle } : {}), fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,

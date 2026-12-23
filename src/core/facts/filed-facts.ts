@@ -3,12 +3,14 @@ import type { BrainEngine } from '../engine.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { stripManagedFencesForExtraction } from './durable-coverage.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST } from './gone-page-facts.ts';
+import { compareTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 
 export type Body = { compiled_truth?: string | null; timeline?: string | null; body_storage?: 'inline' | 'segmented' | null };
 export interface FiledFact { id: number; row_num: number; fact: string; visibility: string; source: string; /** Extracted by gbrain and touched by nobody since. */ automatic: boolean;
   /** Extracted from this page's own text. */ own_text: boolean; /** Written by a whole-page save, so its program knows it without reading the page. */ by_save: boolean;
   /** Not known to come from a whole-page save (remember, a file edit, a row edit), or confirmed by the owner. */ added: boolean;
-  /** Confirmed by the owner now, so no page save expires it. */ trusted: boolean }
+  /** Confirmed by the owner now, so no page save expires it. */ trusted: boolean;
+  /** Its trust before the open write, which may have lowered it with its page (trust/propagation.ts stamps the transaction's `now()`). */ tier: string }
 
 /**
  * The page's live, numbered facts and where each came from. `write_origin` names the channel that first wrote a row and
@@ -30,6 +32,7 @@ export async function filedFacts(engine: BrainEngine, sourceId: string, slug: st
         AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND (a.operation NOT IN ('put_page', 'capture')
           OR starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_') OR a.outcome->>'imported_file' = 'true')) AS by_save,
       COALESCE(f.write_origin ? 'owner_decision', false) AS confirmed, f.trust_tier IS NOT DISTINCT FROM 'user_confirmed' AS trusted,
+      CASE WHEN f.write_origin->'input_lowered'->>'at' = now()::text THEN f.write_origin->'input_lowered'->>'from' ELSE f.trust_tier END AS tier,
       COALESCE(f.source, '') LIKE 'cli:extract-conversation-facts%' AND COALESCE(f.write_origin->>'channel', '') !~ ':remember$'
         AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND a.operation = 'remember') AS extractor
     FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND f.dimension IS NULL) filed
@@ -101,12 +104,15 @@ export function factTextGone(fact: string, before: string, after: string): boole
 
 const prose = (page: Body) => stripManagedFencesForExtraction(page.compiled_truth ?? '');
 
-/** The automatic facts extracted from this page whose text the new body no longer has; none when a body was not read whole. */
-export async function goneAutomaticFacts(engine: BrainEngine, input: { sourceId: string; slug: string; before: Body | null; after: Body }): Promise<Array<{ id: number; row_num: number }>> {
+/**
+ * The automatic facts extracted from this page whose text the new body no longer has; none when a body was not read
+ * whole. #5575: a writer never expires a fact more trusted than itself, so those stay.
+ */
+export async function goneAutomaticFacts(engine: BrainEngine, input: { sourceId: string; slug: string; before: Body | null; after: Body; writer: TrustTier }): Promise<Array<{ id: number; row_num: number }>> {
   if (!input.before || bodyUnread(input.before) || bodyUnread(input.after)) return [];
   const before = prose(input.before), after = prose(input.after);
   if (before === after) return [];
-  const gone = (await filedFacts(engine, input.sourceId, input.slug)).filter(row => row.automatic && row.own_text && factTextGone(row.fact, before, after));
+  const gone = (await filedFacts(engine, input.sourceId, input.slug)).filter(row => row.automatic && row.own_text && compareTrust(storedTrustTier(row.tier), input.writer) <= 0 && factTextGone(row.fact, before, after));
   const remembered = await rememberedIds(engine, input.sourceId, gone.map(row => row.id));
   return gone.filter(row => !remembered.has(row.id)).map(({ id, row_num }) => ({ id, row_num }));
 }

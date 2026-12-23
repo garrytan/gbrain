@@ -22,6 +22,7 @@ import { fenceBody } from '../page-body/page-shape.ts';
 import { filedFacts, goneAutomaticFacts, rememberedIds, type Body, type FiledFact } from './filed-facts.ts';
 import { heldFenceFactRows } from './unfenced-facts.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
+import type { TrustTier } from '../trust/tier.ts';
 
 const label = (row: ParsedFact) => row.source ?? FENCE_SOURCE_DEFAULT;
 const SECTIONS = ['compiled_truth', 'timeline'] as const;
@@ -63,7 +64,7 @@ function omittedAddedFacts(filed: readonly FiledFact[], table: readonly ParsedFa
  * restates stays in the table with every cell as it was: a changed cell restamps that fact with the writer's own trust, and the next save could drop it.
  * `keep` receives the facts the reply reports.
  */
-export async function settlePageFacts(engine: BrainEngine, input: { sourceId: string; slug: string; page: PageText; prior: Body; hidden: boolean; reads: boolean; forced: boolean;
+export async function settlePageFacts(engine: BrainEngine, input: { sourceId: string; slug: string; page: PageText; prior: Body; hidden: boolean; reads: boolean; forced: boolean; writer: TrustTier;
   keep(facts: FiledFact[]): void }): Promise<SettledPageFacts | null> {
   const { sourceId, slug, page, prior, hidden } = input;
   const state = readFenceBlocks(page, 'facts').state;
@@ -72,7 +73,7 @@ export async function settlePageFacts(engine: BrainEngine, input: { sourceId: st
   if (!filed.length) return null;
   const before = await pageFenceRowKeys(engine, prior, slug, sourceId);
   const held = (row: FiledFact) => row.visibility !== 'world' && before.has(fenceRefKey({ ...row, visibility: 'world' }));
-  const gone = new Set(hidden ? (await goneAutomaticFacts(engine, { sourceId, slug, before: prior, after: page })).map(row => row.row_num) : []);
+  const gone = new Set(hidden ? (await goneAutomaticFacts(engine, { sourceId, slug, before: prior, after: page, writer: input.writer })).map(row => row.row_num) : []);
   const sent = tables(page, slug), rows = sent.flatMap(part => part.parsed.facts);
   const visible = (row: FiledFact) => !hidden || row.visibility === 'world';
   const readable = (row: FiledFact) => input.reads || visible(row);

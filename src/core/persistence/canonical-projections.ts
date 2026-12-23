@@ -31,7 +31,7 @@ import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks, TAKE_F
 import { projectFactFenceGeneration, type FactPreimage } from '../generations/adapters/fact-rows.ts';
 import { goneAutomaticFacts } from '../facts/filed-facts.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST } from '../facts/gone-page-facts.ts';
-import { openedFactRowSql } from './context.ts';
+import { currentWriteTrust, openedFactRowSql } from './context.ts';
 import { factsFenceHeld, fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
@@ -830,9 +830,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       // A body without a facts fence retires nothing by itself, but an automatic fact goes with the text it came from.
       const retireGone = prior && fenceReads.facts.state === 'absent' ? async (rows: readonly FactPreimage[]) => {
         if (!rows.some(row => PAGE_EXTRACTION_SOURCE_LIST.some(source => source === row.source))) return new Set<number>();
-        const lost = await goneAutomaticFacts(tx, { sourceId, slug, before: prior.page, after: page });
-        // #5575: a writer never expires a fact more trusted than itself.
-        const above = new Set(lost.length ? (await factsAboveWriter(tx, sourceId, slug)).map(row => row.id) : []), gone = lost.filter(row => !above.has(row.id));
+        const gone = await goneAutomaticFacts(tx, { sourceId, slug, before: prior.page, after: page, writer: (await currentWriteTrust(tx))?.tier ?? 'unknown' });
         if (!gone.length) return new Set<number>();
         await tx.executeRaw('UPDATE facts SET expired_at=COALESCE(expired_at,now()),row_num=NULL WHERE source_id=$1 AND id=ANY($2::bigint[])', [sourceId, gone.map(row => row.id)]);
         if (!(await tx.executeRaw('SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL LIMIT 1', [sourceId, slug])).length) {

@@ -492,13 +492,34 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
       await add('notes/only-prose');
       await expect(save('notes/only-prose', PAGE('Text.', 'A line of prose.'))).rejects.toThrow();
       expect(await live('notes/only-prose')).toEqual([OWNER]);
-      // An untrusted writer replaces the text but does not expire the more trusted fact taken from it.
-      await b.save(PAGE('Steps today were 1000.'));
-      await b.extract(['Steps were 1000 today']);
-      await save(SLUG, PAGE('Steps today were 2000.'), { content_origin: 'tool_output' }, true);
-      expect(await b.active()).toEqual(['Steps were 1000 today']);
     });
   }, 300_000);
+
+  // The save lowers the page and, with it, the fact taken from it; what counts is the trust the fact had before. A private
+  // fact on the page makes the hidden-row merge give this save a table, and the fact belongs in it.
+  for (const secret of [false, true]) {
+    test(`a less trusted writer expires no more trusted fact taken from the text it replaces${secret ? ', beside a private fact' : ''}`, async () => {
+      await brain(databaseUrl, async b => {
+        const report = async (body: string) => b.op('put_page', { slug: SLUG, content: PAGE(body), content_origin: 'tool_output', request_id: randomUUID(),
+          expected_revision: (await b.engine.readPageSnapshot(SLUG, { sourceId: b.sourceId }))!.revision }, true);
+        const facts = async () => await b.engine.executeRaw<{ fact: string; source_session: string; trust_tier: string }>(
+          `SELECT fact, source_session, trust_tier FROM facts WHERE source_markdown_slug=$1 AND visibility='world' AND expired_at IS NULL`, [SLUG]);
+        await b.save(PAGE('Steps today were 1000.'));
+        await b.extract(['Steps were 1000 today']);
+        if (secret) await b.op('remember', { fact: OWNER, entity: SLUG, provenance: 'test', content_origin: 'user_said', visibility: 'private', request_id: randomUUID() });
+        expect(await facts()).toEqual([{ fact: 'Steps were 1000 today', source_session: `put_page:${SLUG}`, trust_tier: 'agent_written' }]);
+        expect((await report('Steps today were 2000.')).state).toBe('committed');
+        expect(await facts()).toEqual([{ fact: 'Steps were 1000 today', source_session: `put_page:${SLUG}`, trust_tier: 'external_untrusted' }]);
+        expect(await b.active()).toEqual(['Steps were 1000 today', ...(secret ? [OWNER] : [])]);
+        expect((await b.onPage()).includes('Steps were 1000 today')).toBe(secret);
+        // A fact as little trusted as the writer still goes with its text.
+        await b.extract(['Steps were 2000 today']);
+        expect((await b.active()).includes('Steps were 2000 today')).toBe(true);
+        await report('Steps today were 3000.');
+        expect((await b.active()).includes('Steps were 2000 today')).toBe(false);
+      });
+    }, 300_000);
+  }
 
   test('a program row someone stands behind is no proof that the program read the page', async () => {
     await brain(databaseUrl, async b => {
