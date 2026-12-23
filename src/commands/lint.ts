@@ -565,7 +565,13 @@ async function resolveLintContentSanity(
         const engine = await createEngine(at);
         const releaseGuard = guardMissingBrainAtLock('host');
         try {
-          await engine.connect(at);
+          const held = engine as unknown as { connectWithHeldLock?(config: typeof at, lock: unknown): Promise<void> };
+          if (at.database_path && held.connectWithHeldLock) {
+            // One gbrain at a time holds a PGLite brain; lint does not wait out a running one.
+            const { acquireLock, releaseLock } = await import('../core/pglite-lock.ts');
+            const lock = await acquireLock(at.database_path, { timeoutMs: 1000 });
+            try { await held.connectWithHeldLock(at, lock); } catch (e) { await releaseLock(lock); throw e; }
+          } else await engine.connect(at);
           const lifted = await loadConfigWithEngine(engine, base);
           cs = lifted?.content_sanity ?? cs;
           await packFromEngine(engine);

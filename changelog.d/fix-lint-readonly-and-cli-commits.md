@@ -6,9 +6,10 @@ important: data-loss
 <!-- behavior-change: cli_writes_reach_git_13794 -->
 
 ### Fixed
-- `gbrain lint --fix` and the dream cycle changed files in checkouts gbrain only pulls into: clones added with `gbrain sources add --url` on an unmanaged brain, and read-only mirrors. The next upstream change to such a file then blocked every pull. Lint now only reports there and says why. (#13794, reported by @DaCal90)
+- `gbrain lint --fix` and the dream cycle changed files in checkouts gbrain only pulls into: clones added with `gbrain sources add --url` on an unmanaged brain, and read-only mirrors. The next upstream change to such a file then blocked every pull. Lint now only reports there and says why. If another gbrain holds the brain, `gbrain lint --fix` can't look this up: it leaves gbrain's own `clones` folder alone, and says elsewhere that it couldn't check. (#13794, reported by @DaCal90)
 - On a managed brain with Git durability on, only a running `gbrain serve`, `jobs` or `autopilot` committed and pushed saved pages. Used from the command line alone, the last pages stayed uncommitted and unpushed, with no word about it. Now each command that saves pages commits and pushes them before it exits, also those earlier commands left behind. It waits at most 10 seconds and says when something hasn't reached Git yet. It never starts embedding or other work that calls a provider for this. (#13794)
 - A commit or push that a stopping gbrain process interrupts is tried again at once by the next one, instead of after 30 seconds.
+- `gbrain lint` on a PGLite brain now reads the settings and schema pack stored in the brain. It opened an empty database instead.
 
 ### If a clone is already blocked
 - `gbrain sync --source <id>` names the changed files. `gbrain repair url-clone-fences --source <id>` restores the ones that differ only by fact rows gbrain added. For any other file, look at `git diff` in the clone first: the change can come from an older `gbrain lint --fix` or from you. gbrain never restores such a file on its own.
