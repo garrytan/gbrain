@@ -61,10 +61,10 @@ function withoutReformattedQuotes(text: string): string {
 /** Marks an excerpt served to a token, or for another person, whose access is not the host's own, with who could read it then (access-stamp.ts). */
 export const readOverConnection = (excerpt: string, accessStamp?: string): string =>
   excerpt.replace(/^(\[gbrain-library-quote [^\]\n]*)\]/, (_, header: string) => `${header}${accessStamp ? ` access=${accessStamp}` : ''} reader=connection]`);
-const CONNECTION_QUOTE_SLUG_RE = /\[gbrain-library-quote\s+library=([a-z0-9][a-z0-9_-]{0,63})\b[^\]\n]*?(?:\saccess=([0-9a-f]{20}))?\sreader=connection\]/g;
-/** The library of each such excerpt, with its access stamp. */
+const CONNECTION_QUOTE_SLUG_RE = /\[gbrain-library-quote\s+library=([a-z0-9][a-z0-9_-]{0,63})\b[^\]\n]*?(?:\saccess=([^\s\]]*))?\sreader=connection\]/g;
+/** The library of each such excerpt, with its access stamp as it arrived; a damaged one never holds. */
 export const connectionQuotesInText = (text: string): Array<{ slug: string; stamp?: string }> =>
-  [...text.matchAll(CONNECTION_QUOTE_SLUG_RE)].map((m) => ({ slug: m[1]!, ...(m[2] ? { stamp: m[2] } : {}) }));
+  [...text.matchAll(CONNECTION_QUOTE_SLUG_RE)].map((m) => ({ slug: m[1]!, ...(m[2] !== undefined ? { stamp: m[2] } : {}) }));
 
 /** The same text with the quote marker of these libraries written so that it no longer counts as an excerpt. */
 export const withoutQuoteMarker = (text: string, slugs: readonly string[]): string =>

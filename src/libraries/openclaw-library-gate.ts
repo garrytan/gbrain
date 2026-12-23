@@ -11,7 +11,7 @@ import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
 import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestContextPack } from '../core/context/resolve-ipc.ts';
 import { readLibraryAccessDigests } from '../core/engine-sql/libraries.ts';
-import { accessStampHolds, isAccessStamp } from '../core/libraries/access-stamp.ts';
+import { accessDigestsFor, accessStampHolds, isAccessStamp } from '../core/libraries/access-stamp.ts';
 import { readHostLibrarySlugsWithoutServe } from '../core/libraries/host-access.ts';
 import { isSummaryRole, libraryUseInMessages, removeRevokedLibraryText, type ScrubMessage, withoutNamedArguments, writtenAt } from '../core/libraries/prompt-scrub.ts';
 
@@ -104,7 +104,7 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
   const accessKept = (sessionId: string | null, slug: string, access: Readonly<Record<string, readonly string[]>>, stamps: readonly string[], firstSeen: () => boolean): boolean => {
     const holds = (stamp: string) => accessStampHolds(stamp, access, slug);
     if (sessionId === null) return firstSeen() && stamps.every(holds);
-    const live = [...new Set([...access[''] ?? [], ...access[slug] ?? []])];
+    const live = accessDigestsFor(access, slug);
     try {
       const file = join(sessionDir(sessionId), `${slug}.access`);
       const saved = statSync(file, { throwIfNoEntry: false }) ? readFileSync(file, 'utf8').split(' ') : null;

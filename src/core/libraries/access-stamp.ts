@@ -13,9 +13,12 @@ export type AccessDigests = Readonly<Record<string, readonly string[]>>;
 const NONCE_CHARS = 8;
 const HASH_CHARS = 12;
 
+/** The digests that count for one library. */
+export const accessDigestsFor = (access: AccessDigests, slug: string): string[] =>
+  [...new Set(['', slug].flatMap((scope) => (Object.hasOwn(access, scope) ? access[scope]! : [])))];
+
 export function libraryAccessStamp(access: AccessDigests, slug: string, nonce = randomBytes(NONCE_CHARS / 2).toString('hex')): string {
-  const facts = [...new Set([...access[''] ?? [], ...access[slug] ?? []])].sort().join(' ');
-  return nonce + createHash('sha256').update(`${nonce} ${facts}`).digest('hex').slice(0, HASH_CHARS);
+  return nonce + createHash('sha256').update(`${nonce} ${accessDigestsFor(access, slug).sort().join(' ')}`).digest('hex').slice(0, HASH_CHARS);
 }
 
 /** Tells a stamp from one of the shorter digests it is made of. */

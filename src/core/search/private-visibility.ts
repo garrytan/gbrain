@@ -1395,6 +1395,18 @@ export interface ServesPolicy { several: boolean; from: 'config' | 'members'; si
 /** `schemaVersion`: config `version` as the request read it; below v311, or absent, the concept-input test runs inline (derivedOriginPrivateSql). A local read has no policy and uses its engine's recorded version instead. */
 export interface RemotePolicy { privacyRelaxed: boolean; restricted: boolean; ownerMember?: string | null; ownerReadsRestricted?: boolean; membersReadLineage?: boolean; serves?: ServesPolicy; servesUnknown?: boolean; schemaVersion?: number }
 
+/** How long a credential bound to nobody keeps reading after the brain starts serving several people (requesterScopeGate). */
+export const REQUESTER_SCOPE_GRACE_DAYS = 14;
+
+/** What lets credentials bound to nobody read now, by requesterScopeGate's rules: any that existed before the brain served several people, and newer ones. */
+export function unboundReadFacts(serves: ServesPolicy, nowMs = Date.now()): string[] {
+  const graceEnds = serves.since === null ? null : serves.since + REQUESTER_SCOPE_GRACE_DAYS * 24 * 3600;
+  return [
+    ...(!serves.several || !serves.enforce || (graceEnds !== null && nowMs / 1000 < graceEnds) ? ['unbound:reads'] : []),
+    ...(serves.enforce ? [] : ['unbound:not-enforced']),
+  ];
+}
+
 /** GST-363: an explicit access.serves wins over the trigger-kept member count; enforcement is on unless set to false. */
 export function servesPolicyFrom(config: Record<string, string | undefined>): ServesPolicy {
   const explicit = config[SERVES_KEY]?.trim().toLowerCase();

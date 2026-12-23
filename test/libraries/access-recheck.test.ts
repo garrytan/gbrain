@@ -123,6 +123,38 @@ for (const backend of testBackends()) {
       }, 120_000);
     }
 
+    test('the digests lose one whenever a connection stops reading for a reason other than its own row', async () => {
+      const lost = async (change: () => Promise<unknown>) => {
+        const before = await readLibraryAccessDigests(engine);
+        await change();
+        const after = await readLibraryAccessDigests(engine);
+        return Object.keys(before).some((scope) => before[scope]!.some((digest) => !after[scope]?.includes(digest)));
+      };
+      const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+      const set = (key: string, value: string) => () => engine.setConfig(key, value);
+      const addSource = (id: string) => () => engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [id]);
+      try {
+        await engine.executeRaw("INSERT INTO access_member_links (system, external_id, member_id) VALUES ('qm', 'U0BOB', 'bob-example')");
+        expect(await lost(() => engine.executeRaw("DELETE FROM access_member_links WHERE external_id = 'U0BOB'"))).toBe(true);
+
+        await engine.setConfig('access.serves', 'one');
+        expect(await lost(async () => { await engine.setConfig('access.serves_since', daysAgo(1)); await engine.setConfig('access.serves', 'several'); })).toBe(false);
+        expect(await lost(set('access.serves_since', daysAgo(15)))).toBe(true);
+        expect(await lost(set('access.requester_scope_enforce', 'false'))).toBe(false);
+        expect(await lost(set('access.requester_scope_enforce', 'true'))).toBe(true);
+
+        await engine.setConfig('access.owner_member', 'owner-example');
+        expect(await lost(addSource('digest-one'))).toBe(false);
+        await engine.executeRaw("INSERT INTO access_tokens (name, token_hash, member_id, source_grant, source_id, federated_read) VALUES ('digest-key', 'digest-hash', 'owner-example', 'federated', 'default', ARRAY['default', 'digest-one'])");
+        expect(await lost(addSource('digest-two'))).toBe(true);
+      } finally {
+        for (const key of ['access.serves', 'access.serves_since', 'access.requester_scope_enforce', 'access.owner_member']) await engine.unsetConfig(key);
+        await engine.executeRaw("DELETE FROM access_tokens WHERE name = 'digest-key'");
+        await engine.executeRaw("DELETE FROM sources WHERE id LIKE 'digest-%'");
+        await engine.executeRaw("DELETE FROM access_member_links WHERE external_id = 'U0BOB'");
+      }
+    }, 120_000);
+
     test('an excerpt says when it was read over a connection, and digests of who may read it hold no name or secret', async () => {
       const marked = (out: { all: string }) => out.all.includes('reader=connection]');
       const id = await mint('plain-secret', 'plain-key', 'bob-example');

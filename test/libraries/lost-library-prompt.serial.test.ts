@@ -253,6 +253,7 @@ for (const backend of testBackends()) {
       const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
       const ends: Array<[string, () => Promise<unknown>]> = [
         ['nothing changes', async () => {}],
+        ['nothing changes, but the stamp arrives damaged', async () => {}],
         ['the reader leaves the group', () => engine.executeRaw("DELETE FROM access_group_members WHERE member_id = 'alice-example'")],
         ['the reader is disabled', () => engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'")],
         ['the token is revoked', () => engine.executeRaw("UPDATE access_tokens SET revoked_at = now() WHERE name = 'alice-key'")],
@@ -277,6 +278,9 @@ for (const backend of testBackends()) {
           };
           let content = await call('search', { query: 'relief committees', libraries: ['gap-news'] });
           if (op === 'library_cite') content = await call(op, { citation_id: /cit:v1:gap-news:[^"\\\s\]]+/.exec(JSON.stringify(content))![0] });
+          const quotes = connectionQuotesInText(content.map((part) => part.text).join(''));
+          expect([quotes.length > 0, quotes.every((quote) => quote.stamp?.length === 20)]).toEqual([true, true]);
+          if (what.endsWith('damaged')) content = content.map((part) => ({ ...part, text: part.text.replace(/ access=[0-9a-f]{20} /g, (stamp) => `${stamp.slice(0, 12)} `) }));
           await end();
           const at = Date.now();
           const out = JSON.stringify(await assemble(nextSession(), [

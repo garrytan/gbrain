@@ -332,7 +332,7 @@ export class LibraryMarkTracker {
     for (const s of extractLibrarySlugsFromText(body)) this.slugSet.add(s);
     for (const text of [...strings(payload), body]) for (const { slug, stamp } of connectionQuotesInText(text)) {
       const stamps = this.connectedStamps.get(slug) ?? new Set<string>();
-      this.connectedStamps.set(slug, stamp ? stamps.add(stamp) : stamps);
+      this.connectedStamps.set(slug, stamp === undefined ? stamps : stamps.add(stamp));
     }
   }
 

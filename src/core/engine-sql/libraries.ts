@@ -9,6 +9,7 @@ import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { isReadOnlyEngine, ReadOnlyEngineViolationError } from '../read-only-state.ts';
+import { readServesPolicy, unboundReadFacts } from '../search/private-visibility.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 
 export type LibrarySqlExec = Pick<BrainEngine, 'executeRaw'>;
@@ -515,12 +516,13 @@ export async function readLibraryCredentialLive(
   return rows.length > 0;
 }
 
+const wholeBrainSources = (member: string) => `FROM sources s WHERE NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)
+       AND (NOT EXISTS (SELECT 1 FROM access_member_sources m WHERE m.source_id = s.id)
+         OR EXISTS (SELECT 1 FROM access_member_sources m WHERE m.source_id = s.id AND m.member_id = ${member}))`;
+
 /** The sources a connection of `member` would have to read to see the whole brain: every live source except other members' personal ones. */
 export async function readWholeBrainSourceIds(exec: Pick<BrainEngine, 'executeRaw'>, member: string): Promise<string[]> {
-  const rows = await exec.executeRaw<{ id: string }>(
-    `SELECT s.id FROM sources s WHERE NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)
-       AND (NOT EXISTS (SELECT 1 FROM access_member_sources m WHERE m.source_id = s.id)
-         OR EXISTS (SELECT 1 FROM access_member_sources m WHERE m.source_id = s.id AND m.member_id = $1))`, [member]);
+  const rows = await exec.executeRaw<{ id: string }>(`SELECT s.id ${wholeBrainSources('$1')}`, [member]);
   return rows.map((r) => r.id);
 }
 
@@ -551,7 +553,9 @@ export async function mayHaveLibrary(engine: BrainEngine): Promise<boolean> {
 
 /**
  * Everything that lets someone read an attached library over a connection now, as short digests: its grants and
- * visibility (under its slug), and every live token, client, person, group membership and access setting (under '').
+ * visibility (under its slug), and every live token, client, person, group membership, linked id and access setting
+ * (under ''), whether a credential bound to nobody may read, and, when the owner has a connection limited to a list of
+ * sources, what the whole brain is (a new source narrows such a connection).
  * A digest that was there before and is missing now means someone may have lost access. Revoked rows can be
  * deleted, and leaving a group has no date, so only comparing the two finds every loss. The fields left out
  * change without changing what a token or client may read.
@@ -566,9 +570,16 @@ export async function readLibraryAccessDigests(exec: LibrarySqlExec): Promise<Re
        UNION ALL SELECT '', 'client:' || (to_jsonb(c) - ARRAY['last_used_at', 'client_name', 'surface', 'surface_set_by'])::text FROM oauth_clients c WHERE c.deleted_at IS NULL
        UNION ALL SELECT '', 'member:' || m.id || ':' || m.labelled_only FROM access_members m WHERE m.disabled_at IS NULL AND m.tombstoned_at IS NULL
        UNION ALL SELECT '', 'group:' || group_id || ':' || member_id FROM access_group_members
+       UNION ALL SELECT '', 'link:' || system || ':' || external_id || ':' || member_id FROM access_member_links
+       UNION ALL SELECT '', 'sources:' || (SELECT string_agg(s.id, ' ' ORDER BY s.id) ${wholeBrainSources('o.value')}) FROM config o
+                  WHERE o.key = 'access.owner_member' AND EXISTS (SELECT 1 FROM (
+                    SELECT member_id, source_grant, source_id, federated_read FROM access_tokens WHERE revoked_at IS NULL
+                    UNION ALL SELECT member_id, source_grant, source_id, federated_read FROM oauth_clients WHERE deleted_at IS NULL) c
+                    WHERE c.member_id = o.value AND (c.source_grant <> 'default' OR c.source_id IS NOT NULL OR cardinality(c.federated_read) > 0))
+       UNION ALL SELECT '', fact FROM unnest($1::text[]) AS fact
        UNION ALL SELECT '', 'setting:' || k || ':' || COALESCE((SELECT value FROM config WHERE key = k), '')
                   FROM unnest(ARRAY['access.owner_member', 'mcp.stdio_member', 'mcp.stdio_may_act_for', 'trust.read_policy']) AS k
      )
-     SELECT scope, array_agg(left(md5(fact), 12)) AS digests FROM facts GROUP BY scope`, []);
+     SELECT scope, array_agg(left(md5(fact), 12)) AS digests FROM facts WHERE fact IS NOT NULL GROUP BY scope`, [unboundReadFacts(await readServesPolicy(exec))]);
   return Object.fromEntries(rows.map((r) => [r.scope, r.digests]));
 }
