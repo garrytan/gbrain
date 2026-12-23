@@ -374,13 +374,14 @@ export async function importRendered(
     };
     // One transaction with the history step: the text a write takes off the page is never readable as a version in between.
     const result = await maintenanceTransaction(deps.engine, async (tx) => {
+      const [now] = await tx.executeRaw<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 FOR UPDATE', [deps.sourceId, slug]);
+      if ((now?.revision ?? null) !== (snapshot?.revision ?? null)) throw new Error(`${slug} changed while a sync was writing it. Nothing was replaced; the next sync writes it.`);
       const done = databaseOnly
         ? await importFromContent(tx, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
         : await importFile(tx, tmpPath, relPath, opts);
       if (done.status === 'error' || done.error) {
         throw new Error(done.error ?? `Import failed for ${relPath}`);
       }
-      if (edited()) throw drift();
       await markRendered(tx, deps.sourceId, done.slug);
       await settleGmailHistory(tx, deps.sourceId, done.slug);
       if (out?.hide) await hideInTransaction(tx, deps.sourceId, [{ slug: done.slug, keep: true }]);
