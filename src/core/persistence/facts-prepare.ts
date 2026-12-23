@@ -248,7 +248,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     if (!holding) return false;
     const home = await holdingHome(engine, row.source_id, fact.entity_slug === row.slug ? null : fact.entity_slug);
     // GST-2635: a fallback fact whose home became refused after admission refuses here too, never stored outside Git.
-    if (home && 'refused' in home && fallback(fact)) await refuseUnheldFact(engine, row.source_id, fact.entity_slug!, home.refused, false);
+    if (home && 'refused' in home && fallback(fact)) await refuseUnheldFact(engine, row.source_id, fact.entity_slug!, home, false);
     return home !== null && 'slug' in home && home.slug === row.slug;
   };
   if (!facts.length || facts.some(({ fact }) => !fallback(fact) && (fact.entity_slug !== null && fact.entity_slug !== row.slug || fact.entity_slug !== null && !stored))) {

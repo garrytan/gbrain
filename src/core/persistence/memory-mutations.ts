@@ -145,7 +145,7 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
   const { holdingHome, refuseUnheldFact } = await import('../facts/held-fact-move.ts');
   const home = !inferred && memberPage === null && entitySlug !== null && !snapshot && writeThrough ? await holdingHome(ctx.engine, sourceId, entitySlug) : null;
   // An exact page rule on the entity, or an access state this role cannot read: no holding page carries those readers.
-  if (home && 'refused' in home) await refuseUnheldFact(ctx.engine, sourceId, entitySlug!, home.refused, ctx.remote !== false);
+  if (home && 'refused' in home) await refuseUnheldFact(ctx.engine, sourceId, entitySlug!, home, ctx.remote !== false);
   const holdingSlug = home && 'slug' in home ? home.slug : null;
   const holding = holdingSlug ? await ctx.engine.readPageSnapshot(holdingSlug, { sourceId, includeDeleted: true }) ?? 'absent' : null;
   const held = holding !== null && (holding === 'absent' || !holding.page.deleted_at && (Boolean(holding.page.source_path) || holdingSlug !== UNATTRIBUTED_MEMORY_SLUG));
@@ -521,9 +521,9 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
  * key (entities/name-key.ts), as a fact about an entity with no page yet always has.
  */
 async function resolveRememberEntity(ctx: OperationContext, sourceId: string, given: string): Promise<{ slug: string }> {
-  const entity = given.trim().replace(/^(?:\.?\/)+(?=[^\s/]+\.mdx?$)/i, '');
   const { entityReferenceCandidates, resolveStrictEntityReference } = await import('../entities/resolve.ts');
-  const { nameKey, pageSharingKey, resolveEntityForSave } = await import('../entities/name-key.ts');
+  const { fileNameWithoutDotSlash, nameKey, pageSharingKey, resolveEntityForSave } = await import('../entities/name-key.ts');
+  const entity = fileNameWithoutDotSlash(given);
   if (entity.includes('/')) return (await resolveEntityForSave(ctx.engine, sourceId, entity))!;
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   const read = { excludePrivate, forCaller: true, forSave: true };

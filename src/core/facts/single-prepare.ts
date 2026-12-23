@@ -81,6 +81,12 @@ function withdrawnRefusal(row: WithdrawalRow | undefined): OperationError {
   return error;
 }
 
+/** GST-7207: a claim withdrawn under the key its name had before counts too, so `read` runs for that key when the entity's own finds nothing. */
+async function underEitherKey(entity: string | null, read: (key: string | null) => Promise<WithdrawalRow | null>): Promise<WithdrawalRow | null> {
+  const before = oldKey(entity);
+  return await read(entity) ?? (before === null ? null : await read(before));
+}
+
 /**
  * GST-2346: the withdrawal a remote save onto member page `page` meets, or null. What the member gets back never depends
  * on a claim it could not read, so the save meets the page's own withdrawals and a withdrawal of another subject only
@@ -95,8 +101,8 @@ async function memberPageWithdrawal(engine: BrainEngine, sourceId: string, input
   const identity = (await memberIdentity(engine, memberId).catch(() => null))?.identity ?? [];
   const satisfied = identity.length ? (await folderAccessForAll(engine, [identity])).satisfiedRuleIds : [];
   const owner = identity.length > 0 && await ownerMemberId(engine) === memberId;
-  const row = await withEngineScope(engine, () => engine.readMemberPageWithdrawal({ sourceId, visibility: input.visibility, fact: input.fact, entitySlug: input.entity_slug, page, owner, identity, satisfied }));
-  return row ?? null;
+  return underEitherKey(input.entity_slug, async entitySlug =>
+    await withEngineScope(engine, () => engine.readMemberPageWithdrawal({ sourceId, visibility: input.visibility, fact: input.fact, entitySlug, page, owner, identity, satisfied })) ?? null);
 }
 
 /**
@@ -110,11 +116,11 @@ export async function factWithdrawnRefusal(engine: BrainEngine, sourceId: string
   // A caller that cannot read private pages gets the same plain refusal for every withdrawal (see assertFactNotWithdrawn).
   // A remote caller gets no detail, even where an operator relaxed remote page privacy (excludePrivate off).
   if (opts.excludePrivate === true || opts.remote === true) return withdrawnRefusal(undefined);
-  const met = await engine.readClaimWithdrawal({
-    sourceId, visibility: input.visibility, fact: input.fact, entitySlug: input.entity_slug,
+  const row = await underEitherKey(input.entity_slug, async entitySlug => (await engine.readClaimWithdrawal({
+    sourceId, visibility: input.visibility, fact: input.fact, entitySlug,
     ownPage: ownedPageWithdrawalSubject(input.page_slug), excludePrivate: false,
-  });
-  return withdrawnRefusal(met.row ?? undefined);
+  })).row);
+  return withdrawnRefusal(row ?? undefined);
 }
 export const CANDIDATE_FUSION_KEY = 'facts.candidate_fusion';
 export type CandidateFusion = 'rrf_free' | 'interleave';

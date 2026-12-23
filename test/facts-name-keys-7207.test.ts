@@ -9,10 +9,11 @@
  * 3. Existing coverage: test/entity-markdown-file-names-13278.test.ts (pages that are there first).
  * 4. Real seams: the operation handlers, the extract_facts phase on a managed Git checkout, PGLite and Postgres.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { runAccessRules } from '../src/commands/access-rules.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
@@ -21,11 +22,12 @@ import { operationsByName } from '../src/core/operations.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { nameKey, oldKey, resolveEntityForSave } from '../src/core/entities/name-key.ts';
 import { fallbackSlugify, sameEntityName } from '../src/core/entities/resolve.ts';
-import { withCallerAccess, type CallerAccess } from '../src/core/search/private-visibility.ts';
+import { OWNER_MEMBER_KEY, withCallerAccess, type CallerAccess } from '../src/core/search/private-visibility.ts';
+import { STDIO_MEMBER_KEY } from '../src/core/access/caller.ts';
 import { resolveExtractedEntitiesForSave } from '../src/core/entities/resolve-on-save.ts';
 import { matchUnbackedKey } from '../src/core/search/fact-relevance.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
-import { heldFactTarget } from '../src/core/facts/held-fact-move.ts';
+import { heldFactTarget, moveRuledSharedHeld } from '../src/core/facts/held-fact-move.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
@@ -375,5 +377,89 @@ for (const backend of testBackends()) for (const strict of [true, false]) descri
       expect({ entity, saved }).toEqual({ entity, saved: !strict || entity.startsWith('projects/') });
       if (strict) expect({ entity, remote: JSON.stringify(await call(remote, 'recall', { limit: 100 })).includes(fact) }).toEqual({ entity, remote: false });
     }
+  }), 300_000);
+
+  test('a page rule that comes later takes a held fact along, and a refusal names the page that can keep it', () => brain(async ({ engine, ctx, remote, root }) => {
+    if (!strict) return;
+    const held: Array<[name: string, page: string]> = [['D++', 'd'], ['guide.md', 'guide-md'], ['plain-e', 'plain-e']];
+    const text = (name: string) => `${name} payroll is 777K.`;
+    for (const [name] of held) expect(await remember(ctx, text(name), name)).toMatchObject({ status: 'inserted' });
+    await settleManagedGitEffects(engine);
+    expect(await moveRuledSharedHeld(engine, 'default')).toBeNull();
+    await engine.executeRaw(`INSERT INTO access_policy_state(source_id) VALUES('default') ON CONFLICT DO NOTHING`);
+    await engine.executeRaw(`INSERT INTO access_members (id) VALUES ('alice-example') ON CONFLICT DO NOTHING`);
+    const preview = async (page: string) => {
+      const lines: string[] = [];
+      const spy = spyOn(console, 'log').mockImplementation((...a: unknown[]) => { lines.push(a.map(String).join(' ')); });
+      try { await runAccessRules(engine, 'rule', ['add', '--slug', page, '--readers', 'alice-example', '--allow-without-owner', '--json'], true); } finally { spy.mockRestore(); }
+      return lines.join('\n');
+    };
+    for (const [name, page] of held) {
+      expect({ name, preview: await preview(page) }).toMatchObject({ name, preview: expect.stringMatching(new RegExp(`"to": ?"${page}"`)) });
+      await engine.executeRaw(`INSERT INTO access_rules(source_id,rule_id,prefix,readable_by,revision) VALUES ('default',$1,$2,ARRAY['member:alice-example'],1)`, [`r-${page}`, page]);
+      const again = await refusal(ctx, `${text(name)} Again.`, name);
+      expect({ name, refused: again.message, asks: JSON.stringify(again.fix).includes(`"${page}"`) }).toMatchObject({ name, refused: expect.stringContaining('git-canonical'), asks: true });
+      expect({ name, moved: await moveRuledSharedHeld(engine, 'default') }).toMatchObject({ name, moved: { moved: 1, unmovable: [] } });
+      await settleManagedGitEffects(engine);
+      expect(await rows(engine, text(name))).toEqual([{ entity_slug: page, source_markdown_slug: page }]);
+      expect({ name, shared: inHead(root, 'memory/unattributed', text(name)), own: inHead(root, page, text(name)) }).toEqual({ name, shared: false, own: true });
+      for (const [op, params] of [['search', { query: '777K' }], ['query', { query: '777K' }], ['get_page', { slug: 'memory/unattributed' }], ['recall', { limit: 100 }]] as const) {
+        expect({ name, op, remote: JSON.stringify(await call(remote, op, params)).includes(text(name)) }).toEqual({ name, op, remote: false });
+      }
+      expect({ name, owner: await recalls(ctx, name, text(name)) }).toEqual({ name, owner: true });
+      const existing = await refusal(ctx, `${text(name)} Once more.`, name).catch(() => null);
+      expect({ name, says: existing === null || existing.message.includes(page) && `${existing.suggestion}`.includes(`"/${page}"`) && !existing.message.includes('has no page') }).toEqual({ name, says: true });
+    }
+    await remember(ctx, text('team-notes.md'), 'team-notes.md');
+    await engine.executeRaw(`INSERT INTO access_rules(source_id,rule_id,prefix,readable_by,revision) VALUES ('default','r-file','team-notes.md',ARRAY['member:alice-example'],1)`);
+    expect(await moveRuledSharedHeld(engine, 'default')).toMatchObject({ moved: 0, unmovable: [{ slug: 'team-notes.md', reason: expect.stringContaining('put the rule on team-notes-md') }] });
+    expect((await refusal(ctx, `${text('team-notes.md')} Again.`, 'team-notes.md')).suggestion).toContain('put it on team-notes-md');
+    expect((await refusal(remote, `${text('team-notes.md')} Again.`, 'team-notes.md')).suggestion).not.toContain('rule');
+    await engine.executeRaw(`UPDATE access_rules SET prefix='team-notes-md' WHERE rule_id='r-file'`);
+    expect(await moveRuledSharedHeld(engine, 'default')).toMatchObject({ moved: 1, unmovable: [] });
+  }), 300_000);
+
+  test('a claim forgotten under an old key stays forgotten on a member\'s own page', () => brain(async ({ engine, ctx, remote }) => {
+    await engine.executeRaw(`INSERT INTO access_members (id, display_name) VALUES ('owner-example', 'Owner Example') ON CONFLICT DO NOTHING`);
+    await engine.setConfig(OWNER_MEMBER_KEY, 'owner-example');
+    await engine.setConfig(STDIO_MEMBER_KEY, 'owner-example');
+    const owner = { actor: null, identity: ['member:owner-example'], audience: null, audienceIdentities: [], satisfiedRuleIds: [], folderCoverage: [], privateReadableSources: ['default'], privateFactSources: [],
+      hidePrivate: true, owner: true, lineage: true, ownerReadsRestricted: true, audienceKindMembers: [], labelledOnly: false, restricted: true, remotePolicy: null } as unknown as CallerAccess;
+    for (const [name, page] of [['C++', 'c'], ['F#', 'f']] as const) {
+      await put(ctx, page, page.toUpperCase(), 'project');
+      const forgotten = `${name} rotates its key monthly.`;
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () =>
+        tx.insertFact({ fact: forgotten, entity_slug: page, kind: 'fact', visibility: 'private', source: 'chat 2026-10-21' }, { source_id: 'default' }), TEST_WRITE_ATTRIBUTION));
+      const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [forgotten]);
+      await call(ctx, 'forget', { id: String(id), reason: 'wrong' });
+      const save = (fact: string, entity: string) => withCallerAccess(owner, () => call(remote, 'remember', { fact, entity, visibility: 'private', provenance: 'chat 2026-12-01', infer_entity: false }));
+      for (const entity of [`/${page}`, name]) await expect(save(forgotten, entity)).rejects.toThrow('fact_withdrawn');
+      expect(await rows(engine, forgotten)).toEqual([]);
+      expect(await save(`${name} rotates its key weekly.`, name)).toMatchObject({ status: 'inserted' });
+    }
+  }), 300_000);
+
+  test('a file name written with ./ in front is saved like the file name', () => brain(async ({ engine, ctx, upkeep }) => {
+    await put(ctx, 'people/alex-example', 'Alex Example', 'person');
+    await put(ctx, 'teams/alex-example', 'Alex Example', 'team');
+    await put(ctx, 'guide-md', 'Planning call', 'meeting');
+    for (const [name, key] of [['./alex-example.md', 'alex-example.md'], ['./CLAUDE.md', 'claude.md'], ['/dana-example.mdx', 'dana-example.mdx']] as const) {
+      const fact = `${name} lists the shifts.`;
+      const extracted = [{ fact, entity_slug: name }] as unknown as Parameters<typeof resolveExtractedEntitiesForSave>[2];
+      await resolveExtractedEntitiesForSave(engine, 'default', extracted, undefined, new Map());
+      expect({ name, extracted: extracted[0]!.entity_slug }).toEqual({ name, extracted: key });
+      expect(await writeSingleFact(engine, 'default', { fact, entity: name, provenance: 'connector 2026-12-01', visibility: 'world', remote: false })).toMatchObject({ entity_slug: key });
+    }
+    await put(ctx, 'people/alex-example-md', 'Alex Example, MD', 'person');
+    await upkeep();
+    expect(await rows(engine, './alex-example.md lists the shifts.')).toMatchObject([{ entity_slug: 'alex-example.md' }]);
+    for (const by of ['./alex-example.md', 'alex-example.md']) expect({ by, found: await recalls(ctx, by, './alex-example.md lists') }).toEqual({ by, found: true });
+    expect(await recalls(ctx, 'people/alex-example-md', './alex-example.md lists')).toBe(false);
+    for (const name of ['./guide.md', './my_notes.md']) {
+      if (name === './my_notes.md') await put(ctx, 'my-notes-md', 'Weekly call', 'meeting');
+      expect({ name, on: (await resolveEntityForSave(engine, 'default', name))?.slug ?? null }).toEqual({ name, on: (await resolveEntityForSave(engine, 'default', name.slice(2)))?.slug ?? null });
+    }
+    expect(await resolveEntityForSave(engine, 'default', './my_notes.md')).toBeNull();
+    expect(await remember(ctx, 'The call is on Monday.', '/guide-md')).toMatchObject({ entity_slug: 'guide-md' });
   }), 300_000);
 });

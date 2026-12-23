@@ -44,6 +44,9 @@ export interface HeldFactMoveOutcome {
   pending: Array<{ slug: string; from: string; request_id: string }>;
 }
 
+/** Why no holding page may keep a fact: an exact page rule covers it (`page`: the page the rule is on), or the access state cannot be read. */
+export type HomeRefusal = { refused: 'page_rule'; page: string } | { refused: 'access_unreadable' };
+
 /**
  * Where a fact for `entity` (null: no entity) that has no page of its own is held on this source. Null when it is not
  * held: the source is not strict, write-through is off, or the entity's page is soft-deleted (it may be private, and its
@@ -52,7 +55,7 @@ export interface HeldFactMoveOutcome {
  * this database role cannot read, are refused: no holding page carries their readers.
  */
 export async function holdingHome(engine: BrainEngine, sourceId: string, entity: string | null):
-  Promise<{ slug: string } | { refused: 'page_rule' | 'access_unreadable' } | null> {
+  Promise<{ slug: string } | HomeRefusal | null> {
   if ((await getWorktreeBinding(engine, sourceId))?.canonical_git !== true) return null;
   if (/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true')) return null;
   if (entity !== null && entity !== UNATTRIBUTED_MEMORY_SLUG
@@ -62,7 +65,7 @@ export async function holdingHome(engine: BrainEngine, sourceId: string, entity:
 
 /** The holding page holdingHome classifies `entity` to by its access rules alone, whether or not a writer holds rows now. */
 export async function holdingPageFor(engine: BrainEngine, sourceId: string, entity: string | null):
-  Promise<{ slug: string } | { refused: 'page_rule' | 'access_unreadable' }> {
+  Promise<{ slug: string } | HomeRefusal> {
   if (entity === null || entity === UNATTRIBUTED_MEMORY_SLUG) return { slug: UNATTRIBUTED_MEMORY_SLUG };
   // GST-7207: a rule on the key the name had before covers it too.
   const before = oldKey(entity);
@@ -79,7 +82,7 @@ export async function holdingPageFor(engine: BrainEngine, sourceId: string, enti
   });
   const row = access?.[0];
   if (!row || row.unreadable) return { refused: 'access_unreadable' };
-  if (row.page_rule) return { refused: 'page_rule' };
+  if (row.page_rule) return { refused: 'page_rule', page: entity };
   return { slug: row.restricted ? folderHoldingSlug(entity) : UNATTRIBUTED_MEMORY_SLUG };
 }
 
@@ -101,10 +104,23 @@ export async function heldFactTarget(engine: BrainEngine, sourceId: string, key:
 /**
  * The refusal of every fact writer for an entity holdingHome refused to hold (remember, and GST-2635 the managed facts
  * writer's attribute fallback), before anything is written: an exact page rule on a strict source refuses
- * `git_home_required` naming the entity's page to create; otherwise the access state cannot be read, so retry.
+ * `git_home_required` naming the page to create, or, when the caller can read that page, how to save on it (GST-7207: a
+ * rule on `d` also covers `D++`, which is not that page's name); otherwise the access state cannot be read, so retry.
  */
-export async function refuseUnheldFact(engine: BrainEngine, sourceId: string, entity: string, refused: 'page_rule' | 'access_unreadable', remote: boolean): Promise<never> {
-  if (refused === 'page_rule') await assertStrictGitHome(engine, { source_id: sourceId, slug: oldKey(entity) ?? entity }, remote);
+export async function refuseUnheldFact(engine: BrainEngine, sourceId: string, entity: string, home: HomeRefusal, remote: boolean): Promise<never> {
+  if (home.refused === 'page_rule') {
+    const docs = 'docs/guides/write-refusals.md#git_home_required', address = oldKey(home.page);
+    if (address) {
+      throw opError('git_home_required', `Source ${sourceId} is git-canonical and ${home.page} cannot be a page's address, so no file in Git can hold its fact; nothing was written.`,
+        `Remember the fact again with entity set to the page it belongs on, with its folder, and a new request_id.${remote ? '' : ` A page rule names ${home.page}; put it on ${address} to keep that page to its readers.`}`, { docs });
+    }
+    const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
+    if (await engine.readPageSnapshot(home.page, { sourceId, excludePrivate: await resolveExcludePrivatePages(engine, remote) })) {
+      throw opError('git_home_required', `Source ${sourceId} is git-canonical and only the page ${home.page} can hold a fact saved for ${entity}; nothing was written.`,
+        `If the fact belongs on ${home.page}, remember it again with entity: "/${home.page}" and a new request_id. If not, pass the page it belongs on, with its folder.`, { docs });
+    }
+    await assertStrictGitHome(engine, { source_id: sourceId, slug: home.page }, remote);
+  }
   throw accessStateUnreadable(sourceId, entity);
 }
 
@@ -152,7 +168,10 @@ export async function heldRowDestination(engine: BrainEngine, sourceId: string, 
   if (target) return { slug: target.slug, kind: 'page' };
   const h = await home(key);
   if (h && 'refused' in h && h.refused === 'access_unreadable') return { unmovable: 'access_unreadable' };
-  if (h && 'refused' in h) return oldKey(key) ? null : { slug: key, kind: 'create' };
+  if (h && 'refused' in h) {
+    const address = oldKey(h.page);
+    return address ? { unmovable: `page_rule: ${h.page} cannot be a page's address; put the rule on ${address} and the fact moves there` } : { slug: h.page, kind: 'create' };
+  }
   return h && h.slug !== from && from === UNATTRIBUTED_MEMORY_SLUG ? { slug: h.slug, kind: 'rehome' } : null;
 }
 
@@ -315,8 +334,8 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
       } else {
         if (kind === 'create') {
           // An exact page rule on the entity: only its own page carries those readers, so the page is created for its rows.
-          try { await ensurePageForHeldRows(engine, sourceId, key); } catch (error) {
-            unmovable(key, group.map(r => r.id), (error instanceof Error ? error.message : String(error)).slice(0, 300));
+          try { await ensurePageForHeldRows(engine, sourceId, slug); } catch (error) {
+            unmovable(slug, group.map(r => r.id), (error instanceof Error ? error.message : String(error)).slice(0, 300));
             continue;
           }
         }

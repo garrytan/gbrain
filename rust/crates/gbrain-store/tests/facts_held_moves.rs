@@ -3,6 +3,7 @@
 
 mod memory_env;
 
+use gbrain_store::access_rules::AccessRuleRecord;
 use gbrain_store::facts::held_moves::{HeldAgeArgs, HeldPageArgs, HeldVisibilityArgs};
 use gbrain_store::facts::{ExpireFactArgs, InsertFactsArgs};
 use gbrain_store::journal::{FinishWrite, WriteAdmission};
@@ -200,6 +201,38 @@ fn row_visibility_follows_the_world_page_policy_and_a_deleted_page_has_none() {
     assert_eq!(ask("people/readers"), Some(json!({ "visible": false })));
     assert_eq!(ask("people/gone"), None);
     assert_eq!(ask("people/none"), None);
+}
+
+/// GST-7207: a rule on the key a name had before covers its facts, as heldMoveDue reads both keys.
+#[test]
+fn a_rule_on_the_key_a_name_had_before_makes_its_move_due() {
+    for (key, prefix, due) in [
+        ("d--plus--plus", "d", true),
+        ("guide.md", "guide-md", true),
+        ("guide.md", "guide.md", true),
+        ("plain", "plain", true),
+        ("plain", "d", false),
+    ] {
+        let b = brain("held-old-key");
+        page(&b, HOLDING, json!({}));
+        fact(&b, "held", Some(key), HOLDING, 1, json!({}));
+        assert!(!b.held_move_due("default").unwrap());
+        b.put_access_rule(AccessRuleRecord {
+            source_id: "default".into(),
+            rule_id: "r1".into(),
+            prefix: prefix.into(),
+            readable_by: vec!["member:alice-example".into()],
+            revision: 1,
+            covers_derived: true,
+            created_by: None,
+        })
+        .unwrap();
+        assert_eq!(
+            b.held_move_due("default").unwrap(),
+            due,
+            "{key} under {prefix}"
+        );
+    }
 }
 
 #[test]

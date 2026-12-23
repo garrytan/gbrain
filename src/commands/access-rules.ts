@@ -166,11 +166,13 @@ async function previewRules(engine: BrainEngine, sourceId: string, store: Access
   // A narrowing applies at once, so the held facts it covers leave their holding page in the same apply. The preview runs
   // the apply's own planner (planHeldMoves, every holding page), with the desired rules deciding a page-less entity's home.
   const { planHeldMoves, holdingHome } = await import('../core/facts/held-fact-move.ts');
+  const { oldKey } = await import('../core/entities/name-key.ts');
   const covers = (slug: string) => cls.target.some(rule => ruleCovers(slug, rule.prefix));
   const desiredHome = async (key: string) => {
     const now = await holdingHome(engine, sourceId, key);
     if (!now || ('refused' in now && now.refused === 'access_unreadable')) return now;
-    if (cls.target.some(rule => rule.prefix === key)) return { refused: 'page_rule' as const };
+    const ruled = [oldKey(key), key].find(k => cls.target.some(rule => rule.prefix === k));
+    if (ruled) return { refused: 'page_rule' as const, page: ruled };
     return { slug: covers(key) ? folderHoldingSlug(key) : UNATTRIBUTED_MEMORY_SLUG };
   };
   const plan = await planHeldMoves(engine, sourceId, { home: desiredHome, hidden: covers });

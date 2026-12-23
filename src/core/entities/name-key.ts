@@ -24,6 +24,9 @@ const withoutPathExtension = (name: string): string => /\S\/\S*\.mdx?$/i.test(na
 /** The key a name had before, from the key it has now. The page-privacy conditions do the same in SQL (oldKeySql, basename-dirs.ts). */
 const markersRemoved = (key: string): string => withoutSigns(key).replace(/\.(mdx?)$/, '-$1');
 
+/** `./notes.md` and `/notes.md` name the file `notes.md`. Any other text stays as given: `/notes` is the page at that address. */
+export const fileNameWithoutDotSlash = (raw: string): string => raw.trim().replace(/^(?:\.?\/)+(?=[^\s/]+\.mdx?$)/i, '');
+
 /**
  * The key of an entity with no page. Null when the name holds no letter or number. A key is its own key.
  * A name takes a new key only when removing its markers gives exactly the key it had before, so whoever holds the key can
@@ -74,14 +77,16 @@ const isNamed = (names: string[], raw: string): boolean =>
 
 /** The page at the bare slug `key` when a name without a folder only happens to share it ("guide md" and a meeting at `guide-md`), else null. */
 export async function pageSharingKey(engine: BrainEngine, sourceId: string, raw: string, key: string): Promise<string | null> {
-  if (key.includes('/') || raw.includes('/') || raw.trim() === key) return null;
+  const name = fileNameWithoutDotSlash(raw);
+  if (key.includes('/') || name.includes('/') || name === key) return null;
   const names = await pageNames(engine, sourceId, key);
-  return names && !isNamed(names, raw) ? key : null;
+  return names && !isNamed(names, name) ? key : null;
 }
 
 /** resolveEntitySlugWithSource for a writer: the page the name means, else the key its fact is saved under (`fallback_slugify`). */
-export async function resolveNameForSave(engine: BrainEngine, sourceId: string, raw: string, opts?: EntityResolveOpts): Promise<ResolveResult | null> {
-  const name = keyToName(raw.trim());
+export async function resolveNameForSave(engine: BrainEngine, sourceId: string, given: string, opts?: EntityResolveOpts): Promise<ResolveResult | null> {
+  const raw = fileNameWithoutDotSlash(given);
+  const name = keyToName(raw);
   const signed = !name.includes('/') && isSignedName(name);
   const forSave = { ...opts, forSave: true };
   const found = signed || isMarkdownFileName(name) ? await resolveEntitySlugWithSource(engine, sourceId, raw, forSave)

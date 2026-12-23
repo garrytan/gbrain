@@ -1123,7 +1123,7 @@ export async function publishManagedFacts(engine: BrainEngine, session: ManagedF
     // GST-2492: on a strict source a kept fallback entity is held on its holding page (its folder's under a folder rule).
     const home = !entitySlug && attributed ? await holdingHome(engine, sourceId, attributed) : null;
     // GST-2635: one no holding page can carry (an exact page rule, an unreadable access state) refuses as remember does, before admission.
-    if (home && 'refused' in home) await refuseUnheldFact(engine, sourceId, attributed!, home.refused, ctx.remote !== false);
+    if (home && 'refused' in home) await refuseUnheldFact(engine, sourceId, attributed!, home, ctx.remote !== false);
     const slug = entitySlug ?? (home && 'slug' in home ? home.slug : 'memory/unattributed');
     await authorizeWrite(engine, session.authority, 'extract_facts', slug);
     await authorizePageVisibility(engine, session.authority, slug);
