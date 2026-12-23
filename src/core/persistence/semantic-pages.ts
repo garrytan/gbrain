@@ -7,6 +7,7 @@ import type { GBrainConfig } from '../config.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { indexedFromSourceFile } from './page-write-base.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { renderTimelineEntry, spliceTimelineBlock } from '../timeline-write-through.ts';
@@ -56,9 +57,10 @@ export async function prepareSemanticPageMutation(engine: BrainEngine, row: Writ
     }
     const tag = p.tag.trim();
     const tags = row.operation === 'add_tag' ? [...new Set([...stored.tags, tag])].sort() : stored.tags.filter(value => value !== tag);
-    // Wave B (spec 6.4): a tag change on a segmented page is a metadata flip over the live manifest, at any size;
-    // only a write whose gate scans the whole body (an external_untrusted writer) takes the put path, up to 24 MiB.
-    const flipped = isSegmentedPage(stored.page) ? await prepareSegmentedTagMutation(engine, row, stored, tags) : null;
+    const sourceFile = await indexedFromSourceFile(engine, stored.page.id);
+    const flipped = sourceFile || isSegmentedPage(stored.page) ? await prepareSegmentedTagMutation(engine, row, stored, tags, sourceFile) : null;
+    if (sourceFile && !flipped) throw opError('write_gate_rejected', 'The tag requires a full Markdown write-gate check on a page indexed from a source file.',
+      'This tag cannot be published through the Markdown importer. Keep the annotation on a linked note.');
     const snapshot = flipped ? stored : (await wholeBodySnapshot(engine, stored, `${row.operation} (the write gate scans the whole body of an external_untrusted write)`))!;
     const prepared = flipped ?? await preparePageMutation(engine, row, config, {
       expectedRevision: snapshot.revision, tags, content: serializePageToMarkdown(snapshot.page, tags),
