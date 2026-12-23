@@ -32,6 +32,7 @@ import {
   startFixture,
 } from '../fixtures/connectors/fixture-server.ts';
 import type { ConnectorFetch } from '../../src/core/connectors/client.ts';
+import { withOnWrite } from '../helpers/on-write.ts';
 
 let engine: PGLiteEngine;
 let tmp: string;
@@ -306,7 +307,7 @@ describe('D. adapter edge cases', () => {
 
 // ── E. Security / redaction ─────────────────────────────────────────────────
 describe('E. redaction', () => {
-  test('E18 a planted sk- key is redacted in the page body', async () => {
+  test('E18 a planted sk- key is redacted in the page body', () => withOnWrite('redact', async () => {
     saveChatgptCookie();
     const key = ['sk-', 'A'.repeat(28)].join(''); // matches sk-[A-Za-z0-9]{20,}, built at runtime
     const state = newFixtureState([
@@ -322,7 +323,7 @@ describe('E. redaction', () => {
     const page = await engine.getPage(slug, { sourceId: 'default' });
     expect(page!.compiled_truth).not.toContain(key);
     expect(page!.compiled_truth).toContain('<REDACTED:');
-  });
+  }));
 });
 
 // ── G. HTTP client behavior against the real fixture (scripted) ─────────────

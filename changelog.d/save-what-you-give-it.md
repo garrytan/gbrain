@@ -8,7 +8,7 @@
 - By default, nothing is scanned or redacted while saving either. Chats, the conversation archive, chat connectors, call imports, captured sessions, profile imports, storage cards and reasons for a change are saved as they were given. Until now most of these hid what looked like a credential, and the original was gone from the brain. Email addresses in chats and calls are no longer hidden either.
 - Core memory and `gbrain compile-context` leave a page out only when it matches your own patterns or word list, unless the setting is on.
 - Your own patterns in `~/.gbrain/harvest-private-patterns.txt` still apply, whatever the setting is.
-- Nothing already saved changes. A page that hides a value keeps hiding it, also when the chat grows; only the messages added since are saved as they are. Upgrading rewrites no archived day.
+- Nothing already saved changes. A page that hides a value keeps hiding it, also when the chat grows; only the messages added since are saved as they are. A message whose text was edited at its source is saved as it reads now, and a value from the secret store keeps its marker there. Upgrading rewrites no archived day.
 - What was hidden while saving can't be restored from the brain: gbrain never kept those originals. Values that `gbrain repair secret-spans` or a publish replaced are in the secret store, and `gbrain secrets restore` still puts them back.
 - The check before a Git push and the hiding of GBrain's own credentials in errors and logs work as before. Private keys stay out of the search index; a page read shows them.
 

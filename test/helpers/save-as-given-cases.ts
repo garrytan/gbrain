@@ -306,13 +306,15 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
       expect(twice).toContain(`please use ${marker} or ${marker}\n`);
       expect(twice.split(marker).length).toBe(3);
       const edited = (await say(`please deploy with ${KEY}, then restart ${NEW_KEY}`)).body;
-      expect(edited).toContain(`please deploy with ${marker}, then restart <REDACTED:aws_access_key>`);
+      expect(edited).toContain(`please deploy with ${marker}, then restart ${NEW_KEY}`);
       expect(edited).toContain(`saved ${PASSWORD} for you`);
       const other = { GBRAIN_SECRET_STORE_KEY: Buffer.alloc(32, 8).toString('base64') };
-      session(path, chat.map(([role, at, old]): Message => [role, at, old.replace('deploy with', 'go with')]));
-      const refused = await withEnv(other, () => withOnWrite(undefined, () => runTranscriptsIngest(engine, { paths: [path], sourceId: 'default' })));
-      expect(refused.sessionsErrored).toBe(1);
-      expect((await read()).body).toBe(edited);
+      for (const text of [`go with ${KEY}`, `please deploy with ${NEW_KEY}, then restart ${NEW_KEY}`]) {
+        session(path, chat.map(([role, at, old]): Message => [role, at, old.replace(`deploy with ${KEY}`, text)]));
+        const refused = await withEnv(other, () => withOnWrite(undefined, () => runTranscriptsIngest(engine, { paths: [path], sourceId: 'default' })));
+        expect(refused.sessionsErrored, text).toBe(1);
+        expect((await read()).body).toBe(edited);
+      }
       await applyRestore(engine, id, (await previewRestore(engine, id)).hash, 'test');
       expect((await read()).body).toContain(`please deploy with ${KEY}, then restart`);
     });
@@ -339,13 +341,15 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
     } finally { await engine.unsetConfig('content_sanity.bytes_block'); }
   });
 
-  run('chat import: a redacted message that changed at its source isn\'t brought back', async engine => {
+  run('chat import: a message that changed at its source is saved as it reads now, and so is a new one beside it or later', async engine => {
     const path = join(dir(), 'chat.jsonl');
     await withOnWrite('redact', () => ingest(engine, session(path, chat)));
     const edited = chat.map(([role, at, text]): Message => [role, at, text.replace('deploy with', 'please deploy with')]);
-    const { body } = await withOnWrite(undefined, () => ingest(engine, session(path, edited)));
-    expect(body).toContain('please deploy with <REDACTED:');
-    expect(body).not.toContain(KEY);
+    const more: Message[] = [['user', '2026-10-01T10:00:30.000Z', `mail bob@example.com about ${NEW_KEY}`], ...edited.slice(1), ['user', '2026-10-01T11:00:00.000Z', 'ask carol@example.com too']];
+    const { body } = await withOnWrite(undefined, () => ingest(engine, session(path, [edited[0]!, ...more])));
+    for (const text of [`please deploy with ${KEY}`, more[0]![2], more.at(-1)![2]]) expect(body).toContain(text);
+    expect(body).toContain('the staging password: <REDACTED:');
+    expect(body).not.toContain(EMAIL);
   });
 
   // ── Call imports ──────────────────────────────────────────────────────────

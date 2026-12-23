@@ -381,7 +381,7 @@ export async function runTranscriptsIngest(
             // path would import.
             newWorkSessions++;
           } else if (saved) await recordMovedMarkers(engine, opts.sourceId ?? 'default', stored.existingSlug!, rendered.parts);
-          if (!opts.dryRun && await importSession(engine, opts, { coordinator, items, path, session, redacted, hides: stored.existingSlug ? () => save.hidden(session).session.meta.raw : null, rendered, outcome, result })) {
+          if (!opts.dryRun && await importSession(engine, opts, { coordinator, items, path, session, redacted, hides: stored.existingSlug ? () => save.hidden(session) : null, rendered, outcome, result })) {
             newWorkSessions++;
           }
           if (outcome.pending) {
@@ -434,7 +434,7 @@ export async function runTranscriptsIngest(
  * Returns whether the session was new work (a part that was not skipped).
  */
 async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, run: {
-  coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession; hides: (() => Record<string, unknown> | undefined) | null;
+  coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession; hides: (() => RedactedSession) | null;
   rendered: RenderSessionResult; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
 }): Promise<boolean> {
   const { coordinator, items, path, session, redacted, hides, rendered, outcome, result } = run;
@@ -506,7 +506,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
     // includeDeleted), and a resurrected page takes a fresh row.
     const existing = hides || allSkipped
       ? await engine.getRawData(resolvedBaseSlug, sourceKind, { sourceId: opts.sourceId }) : [];
-    const raw = hides ? keepHiddenRaw(redacted.session.meta.raw, hides, existing[0]?.data, await originals(engine, [JSON.stringify(existing[0]?.data ?? '')])) : redacted.session.meta.raw;
+    const raw = hides ? keepHiddenRaw(session, redacted.session.meta.raw, hides, existing[0]?.data, await originals(engine, [JSON.stringify(existing[0]?.data ?? '')])) : redacted.session.meta.raw;
     // Key-order-insensitive compare: JSONB hands keys back in
     // its own canonical order, so a plain JSON.stringify never
     // matched the freshly built object and every healthy re-run

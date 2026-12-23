@@ -499,7 +499,7 @@ export function renderSessionParts(
     const suffix = single ? '' : ` (part ${part})`;
     const cps = [...title];
     const room = TRANSCRIPT_TITLE_MAX_CHARS - suffix.length;
-    return (cps.length > room && !opts.existing ? cps.slice(0, room - 1).join('').trimEnd() + '…' : title) + suffix;
+    return (cps.length > room && !opts.existing && title.search(STORE_MARKER) < 0 ? cps.slice(0, room - 1).join('').trimEnd() + '…' : title) + suffix;
   };
 
   const parts: RenderedPart[] = groups.map((group, idx) => {
