@@ -1,15 +1,74 @@
 /**
  * The settings a source keeps when a backup restore detaches it. A restore replaces the config of a source whose
  * connector or checkout it detaches (quarantine.ts), so nothing of the old machine can run. Besides the display settings
- * these two survive: `owner_only` (written out, because the source kind that can imply it is dropped with the connector)
- * and an `extract_atoms` opt-out. Both only narrow what gbrain does with the source, and neither starts anything.
+ * these survive: `owner_only` (written out, because the source kind that can imply it is dropped with the connector), an
+ * `extract_atoms` opt-out, and the kind of a skills source, which keeps it out of automatic routing (#13025). They only
+ * narrow what gbrain does with the source, and none starts anything.
  */
 import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../access/owner-only.ts';
 import { extractAtomsOffConfig } from '../cycle/source-atom-policy.ts';
+import type { BrainEngine } from '../engine.ts';
+import { parseSourceConfig } from '../sources-load.ts';
+
+/** The kinds of a source that holds skill bundles, not pages. */
+export const SKILL_SOURCE_KINDS: ReadonlySet<unknown> = new Set(['personal_skills', 'shared_skills']);
 
 export function settingsKeptOnRestore(config: Record<string, unknown>): Record<string, unknown> {
   return {
     ...(isOwnerOnlySourceConfig(config) ? { [OWNER_ONLY_FLAG]: true } : {}),
     ...(extractAtomsOffConfig(config) ? { extract_atoms: false } : {}),
+    ...(SKILL_SOURCE_KINDS.has(config.kind) ? { kind: config.kind } : {}),
   };
+}
+
+/** The settings of a skills source: its kind, and `owner_only` when it held the owner's skills. */
+export interface SkillsSettings { kind: string; owner_only?: true }
+
+type Records = Map<string, Array<{ id?: unknown; config?: unknown } | null>>;
+
+/**
+ * The skills settings that a restore by v0.60.882.0 or older took from this source, read from the restore's own record of
+ * what it detached (#13602). Null when the source has a kind or never was a skills source, so a memory source is never
+ * turned into one. A brain restored more than once leads from one record to the one before. An `owner_only` set since
+ * then stays as it is.
+ */
+export async function skillsSettingsLostOnRestore(engine: Pick<BrainEngine, 'getConfig'>, sourceId: string, config: unknown, records: Records = new Map()): Promise<SkillsSettings | null> {
+  const now = parseSourceConfig(config);
+  let then = now;
+  for (const seen = new Set<string>(); then.kind === undefined;) {
+    const restore = then.restore_detached;
+    if (typeof restore !== 'string' || seen.has(restore)) return null;
+    seen.add(restore);
+    if (!records.has(restore)) records.set(restore, recordedSources(await engine.getConfig(`restore.${restore}.detached_execution`)));
+    const source = records.get(restore)!.find(row => row?.id === sourceId);
+    if (!source) return null;
+    then = parseSourceConfig(source.config);
+  }
+  if (now.kind !== undefined || !SKILL_SOURCE_KINDS.has(then.kind)) return null;
+  return { kind: String(then.kind), ...(isOwnerOnlySourceConfig(then) && now[OWNER_ONLY_FLAG] === undefined ? { [OWNER_ONLY_FLAG]: true } : {}) };
+}
+
+/** Every source that lost them, by id. */
+export async function sourcesMissingSkillsSettings(engine: Pick<BrainEngine, 'getConfig' | 'listAllSources'>): Promise<Map<string, SkillsSettings>> {
+  const missing = new Map<string, SkillsSettings>(), records: Records = new Map();
+  for (const { id, config } of await engine.listAllSources()) {
+    const lost = await skillsSettingsLostOnRestore(engine, id, config, records);
+    if (lost) missing.set(id, lost);
+  }
+  return missing;
+}
+
+/** Puts them back (gbrain post-upgrade, gbrain doctor --fix). Returns the ids of the sources it changed. */
+export async function putBackSkillsSettings(engine: Pick<BrainEngine, 'getConfig' | 'listAllSources' | 'updateSourceConfig'>): Promise<string[]> {
+  const changed: string[] = [];
+  for (const [id, lost] of await sourcesMissingSkillsSettings(engine)) if (await engine.updateSourceConfig(id, { ...lost })) changed.push(id);
+  return changed;
+}
+
+/** The sources a restore record lists; none when the record is missing or damaged. */
+function recordedSources(text: string | null): Array<{ id?: unknown; config?: unknown } | null> {
+  try {
+    const sources = text === null ? null : (JSON.parse(text) as { sources?: unknown } | null)?.sources;
+    return Array.isArray(sources) ? sources : [];
+  } catch { return []; }
 }
