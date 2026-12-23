@@ -66,10 +66,10 @@ describe('the gate in front of every deletion', () => {
     const allowed: Record<string, number> = {
       'core/custody/change.ts': 7, // the moves of a change that passed the gate, and one file of the store after a look under a new random name, when nobody can write into it
       'core/custody/cover.ts': 3, // `discard`, behind the gate, after a look under a new name, when nobody can write into it
-      'core/custody/edit-session.ts': 1, // the text of an edit, written into a new folder in memory
+      'core/custody/edit-session.ts': 2, // the text of an edit and the empty home of its editor, new files in a new folder in memory
       'core/custody/libc.ts': 1, // moves that never replace, and the swap of two names
       'core/custody/made.ts': 2, // the one system call that deletes what the running command made and still holds open, and the move to a new random name before it
-      'core/custody/memory-folder.ts': 6, // a folder that is only in memory, made and deleted by the process beside the editor, with whatever the editor left in it
+      'core/custody/memory-folder.ts': 9, // a folder that is only in memory, made and emptied by the process beside the editor: the text, its rescue copies, empty files and folders, sockets, and what macOS puts on every disk
       'core/custody/output.ts': 5, // records of finished commands, and a finished output that gets its name
       'core/custody/state.ts': 4, // folder moves of `--start-over`, and its record
     };
@@ -86,7 +86,7 @@ describe('the gate in front of every deletion', () => {
     const allowed: Record<string, number> = {
       'core/custody/access.ts': 1, // adds a line to gbrain's own audit log
       'core/custody/change.ts': 1, // a new file only, in the store
-      'core/custody/edit-session.ts': 1, // the text of an edit, in a new folder in memory
+      'core/custody/edit-session.ts': 2, // the text of an edit and the empty home of its editor, in a new folder in memory
       'core/custody/keys.ts': 1, // a new key file only
       'core/custody/memory-folder.ts': 2, // a disk in memory that this process made
       'core/custody/owner-only.ts': 1, // a file or folder that this process just made
