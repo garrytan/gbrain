@@ -96,7 +96,7 @@ if (testBackends().includes('postgres')) describe('postgres: the setting', () =>
     const url = new URL(isolated.databaseUrl); // a known baseline: JIT on, whatever the server or the test URL says
     await isolated.engine.executeRaw(`ALTER DATABASE ${url.pathname.slice(1)} SET jit = on`);
     url.searchParams.delete('jit'); databaseUrl = url.toString();
-    engine = new PostgresEngine(); await engine.connect({ engine: 'postgres', database_url: databaseUrl, poolSize: 4 });
+    engine = new PostgresEngine(); await engine.connect({ engine: 'postgres', database_url: databaseUrl, poolSize: 4 } as never);
   }, 120_000);
   afterAll(async () => { await close?.(); });
 
@@ -173,7 +173,7 @@ if (testBackends().includes('postgres')) describe('postgres: the setting', () =>
     try {
       await withEnv({ GBRAIN_RLS_SCOPE_BINDING: '1' }, async () => {
         const bound = new PostgresEngine();
-        await bound.connect({ engine: 'postgres', database_url: databaseUrl, poolSize: 1 });
+        await bound.connect({ engine: 'postgres', database_url: databaseUrl, poolSize: 1 } as never);
         try {
           await bound.listPages({ sourceIds: ['default'], excludePrivate: true, limit: 5 });
           await bound.findPages({ sourceIds: ['default'], pattern: parseFindPattern('notes/*'), limit: 5, excludeSlugPrefixes: [], untrusted: { excludePrivate: true } });
