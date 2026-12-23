@@ -57,7 +57,6 @@ export const MANAGED_PHASE_TABLE: Readonly<Record<CyclePhase, ManagedPhaseEntry>
   chronicle: { tier: 'paid', class: 'writes', reason: 'Life Chronicle event pages and their projections publish through the maintenance coordinator, re-validated against the judged depth revision.' },
   facts_drain: { tier: 'paid', class: 'writes', reason: 'Queued facts-absorb jobs publish facts through the same coordinated write path as the job worker.' },
   conversation_facts_backfill: { tier: 'paid', class: 'writes', reason: 'Backfilled conversation facts publish through coordinated writes.' },
-  enrich_thin: { tier: 'paid', class: 'writes', reason: 'Enriched pages publish through the maintenance coordinator.' },
   skillopt: { tier: 'paid', class: 'no_coordinated_write', reason: 'Writes skill files and proposals outside the brain database.' },
   embed: { tier: 'paid', class: 'no_coordinated_write', reason: 'Embeddings are a physical projection the canonical writer guard does not cover.' },
   orphans: { tier: 'free', class: 'no_coordinated_write', reason: 'Read-only orphan report.' },

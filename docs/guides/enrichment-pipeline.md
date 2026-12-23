@@ -6,12 +6,29 @@ Enrich brain pages from external APIs with tiered spend -- full pipeline for key
 ## What the User Gets
 Without this: brain pages are thin shells with only what the user manually typed, API calls are wasted on nobodies, and enrichment data vanishes after the agent session ends. With this: key people have rich, multi-source portraits; spend scales to importance; raw API responses are preserved for re-processing; and cross-references connect the entire graph.
 
+## Fill a Thin Page from Your Notes
+
+A person or company page can be thin although the notes say a lot about them.
+`gbrain learned` names up to five such pages you are in touch with. Ask your
+agent to fill them in; no web search and no extra key is needed. For each page
+the agent:
+
+1. Reads what is there: `gbrain get <slug>`.
+2. Collects what the notes say: `gbrain backlinks <slug>`, the pages it finds
+   there, and `gbrain recall --entity <slug>`.
+3. Leaves the page alone when the notes say too little.
+4. Keeps every line you wrote. It adds only what a source supports, and names
+   that source.
+5. Saves with `edit_page`, which changes only the lines it names.
+
+Pages that `gbrain enrich` filled in earlier versions stay as they are, and
+`gbrain learned-undo` still undoes the ones the note lists.
+
 ## Implementation
 
-gbrain ships both halves of this: `gbrain enrich` is the batch enrichment
-primitive (finds thin pages and enriches at scale), and the `enrich` skill
-(`skills/enrich/`) is the agent-driven page-at-a-time workflow. The pipeline
-below is the pattern they implement — use it to customize or extend.
+Your agent does this, one page at a time, with the `enrich` skill
+(`skills/enrich/`). gbrain writes no page text itself. The pipeline below is
+the pattern the skill follows; use it to customize or extend.
 
 ```
 on enrich(entity, trigger):

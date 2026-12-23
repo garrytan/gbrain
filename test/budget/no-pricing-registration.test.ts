@@ -33,7 +33,6 @@ import { runExtractConversationFactsCore } from '../../src/commands/extract-conv
 import { runPhaseConversationFactsBackfill } from '../../src/core/cycle/conversation-facts-backfill.ts';
 import { conversationFactsCostCap } from '../../src/core/facts/conversation-budget.ts';
 import { runPricing } from '../../src/commands/pricing.ts';
-import { budgetExhaustedMessage } from '../../src/commands/enrich.ts';
 import { classifyAbortError } from '../../src/core/skillopt/orchestrator.ts';
 import { formatRunSummary } from '../../src/commands/skillopt.ts';
 import { operations } from '../../src/core/operations.ts';
@@ -249,16 +248,7 @@ describe('conversation facts surfaces carry the guidance', () => {
 });
 
 describe('other surfaces use the same builder', () => {
-  const tracker = () => new BudgetTracker({ maxCostUsd: 2, label: 'enrich:default', auditPath: join(auditDir, 'd.jsonl') });
-
-  test('enrich prints the lookup, the command and the remote-caller route', () => {
-    const err = captureReserve(tracker(), MODEL, 'chat');
-    const msg = budgetExhaustedMessage('no_pricing', MODEL, err.pricing);
-    expect(msg).toContain(err.pricing!.lookup);
-    expect(msg).toContain(err.pricing!.register_command);
-    expect(msg).toContain("ask the brain's operator to run that command");
-    expect(msg).toContain('--max-usd off');
-  });
+  const tracker = () => new BudgetTracker({ maxCostUsd: 2, label: 'skillopt:default', auditPath: join(auditDir, 'd.jsonl') });
 
   test('a skillopt receipt carries the guidance and the summary prints the command', () => {
     const err = captureReserve(tracker(), MODEL, 'chat');

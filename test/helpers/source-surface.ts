@@ -62,7 +62,6 @@ export const SOURCE_SURFACES = {
       'src/core/minions/handlers/cycle-phase.ts',
       'src/core/minions/handlers/embed-catch-up.ts',
       'src/core/minions/handlers/embed.ts',
-      'src/core/minions/handlers/enrich.ts',
       'src/core/minions/handlers/extract-atoms-drain.ts',
       'src/core/minions/handlers/extract-conversation-facts.ts',
       'src/core/minions/handlers/extract-ner.ts',

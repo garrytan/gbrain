@@ -4,8 +4,7 @@
 // `cycle.calibration_profile.budget_usd` written to the database config (what
 // `gbrain config set` does) are the caps their phases enforce, with an explicit
 // caller value and the file config still taking precedence; and a stored `0` for
-// `cycle.extract_atoms.budget_usd`, `cycle.enrich_thin.max_cost_usd` /
-// `max_total_cost_usd` and `cycle.conversation_facts_backfill.max_cost_usd` /
+// `cycle.extract_atoms.budget_usd` and `cycle.conversation_facts_backfill.max_cost_usd` /
 // `max_total_cost_usd` is a $0 cap, not the phase default.
 // Fails when: the calibration phases read only the file config the cycle hands
 // them (`loadConfig()`, which never carries database rows), or a phase treats a
@@ -20,7 +19,6 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { BaseCyclePhase, type BasePhaseOpts, type ScopedReadOpts } from '../src/core/cycle/base-phase.ts';
 import { runPhaseProposeTakes, type ProposeTakesExtractor } from '../src/core/cycle/propose-takes.ts';
 import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
-import { runPhaseEnrichThin } from '../src/core/cycle/enrich-thin.ts';
 import { loadCfg as loadConversationFactsCfg } from '../src/core/cycle/conversation-facts-backfill.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import type { ChatOpts, ChatResult } from '../src/core/ai/gateway.ts';
@@ -132,16 +130,6 @@ describe('a stored 0 cap stops the other paid dream phases', () => {
       console.error = saved;
     }
   }, 60_000);
-
-  test('enrich_thin: stored 0 caps are reported as 0 and no source runs', async () => {
-    await store('cycle.enrich_thin.enabled', 'true');
-    await store('cycle.enrich_thin.max_cost_usd', '0');
-    await store('cycle.enrich_thin.max_total_cost_usd', '0');
-    const r = await runPhaseEnrichThin(engine, { dryRun: true });
-    expect(r.details.max_cost_usd).toBe(0);
-    expect(r.details.max_total_cost_usd).toBe(0);
-    expect(Object.keys(r.details.per_source as Record<string, unknown>)).toEqual([]);
-  });
 
   test('conversation_facts_backfill: stored 0 caps resolve to 0', async () => {
     await store('cycle.conversation_facts_backfill.max_cost_usd', '0');

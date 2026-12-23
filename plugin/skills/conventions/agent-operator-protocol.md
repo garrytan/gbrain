@@ -1060,13 +1060,11 @@ model's per-token rates (for example by web search) and register them with
 
 ### Queued paid jobs
 
-`gbrain book-mirror`, `gbrain enrich --background` and
-`gbrain jobs submit enrich|subagent` ask for consent before they queue
+`gbrain book-mirror` and `gbrain jobs submit subagent` ask for consent before they queue
 anything (exit 3 with the consent payload; `--dry-run` queues nothing and
 needs none). The approval is stored on every job the command queues, never
 in job data, and all of them share one approved total (a spend group). The
-`enrich --background` payload's `fix` already carries `--yes --max-usd
-<derived cap>`, so it runs verbatim once the user agrees.
+payload's `fix` carries `--yes`, so it runs verbatim once the user agrees.
 
 The worker enforces the group's total on every provider attempt. What you
 see:

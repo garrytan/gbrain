@@ -16,7 +16,6 @@ import {
   resetGateway,
 } from '../src/core/ai/gateway.ts';
 import { runExtractConversationFacts } from '../src/commands/extract-conversation-facts.ts';
-import { runEnrich } from '../src/commands/enrich.ts';
 
 let home: string;
 const originalHome = process.env.GBRAIN_HOME;
@@ -58,25 +57,6 @@ describe('foreground chat gateway initialization (#2590)', () => {
         ...stubSourceMembers([]),
         executeRaw: async () => [],
       } as never, []);
-    } finally {
-      exit.mockRestore();
-    }
-
-    expect(exit).not.toHaveBeenCalled();
-    expect(isAvailable('chat')).toBe(true);
-  });
-
-  test('enrich initializes a cold gateway from persisted config before its availability gate', async () => {
-    const exit = spyOn(process, 'exit').mockImplementation((() => {
-      throw new Error('unexpected process.exit');
-    }) as never);
-
-    try {
-      await runEnrich({
-        ...stubSourceMembers([]),
-        executeRaw: async () => [],
-        getConfig: async () => null,
-      } as never, ['--yes']);
     } finally {
       exit.mockRestore();
     }

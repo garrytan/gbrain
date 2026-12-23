@@ -15,8 +15,7 @@ import { ownerMemberId } from '../access/owner.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { remoteReadPolicySql } from '../persistence/page-visibility.ts';
 import { quoteFacts } from '../search/transcript-quote.ts';
-import { CHANGE_KINDS, CONFLICT_BACKLOG_SQL, KEYLESS_THIN_CONTACTS_KEY, QUESTION_KINDS, type LearningKind } from './kinds.ts';
-import { isAvailable } from '../ai/gateway.ts';
+import { CHANGE_KINDS, CONFLICT_BACKLOG_SQL, THIN_CONTACTS_KEY, QUESTION_KINDS, type LearningKind } from './kinds.ts';
 import type { LiveDuplicate } from './duplicates.ts';
 import { ownerOnlyLoopSql } from '../loops/loops-store.ts';
 
@@ -269,27 +268,28 @@ export interface LearnedView {
   count: number;
   items: LearnedItem[];
   conflict_backlog: { count: number; command: string[] } | null;
-  /** Keyless brains, owner and local callers only: thin pages of people the owner is in touch with that a chat key would fill. */
+  /** Owner and local callers only: thin pages of people and companies the owner is in touch with, for the owner's agent to fill in. */
   thin_contacts: ThinContactsLine | null;
 }
 
-export interface ThinContactsLine { count: number; text: string; commands: string[][]; cost: { usd: number; basis: 'daily_cap' | 'per_page_estimate' } }
+export interface ThinContactsLine { count: number; text: string; pages: Array<{ source_id: string; slug: string }> }
 
-/** The keyless line from the last learning_derive count; nothing once a chat model is configured or the count is stale. */
+/** The line from the last learning_derive pass; nothing once it is stale. */
 async function thinContactsLine(engine: BrainEngine, now: Date): Promise<ThinContactsLine | null> {
-  if (isAvailable('chat')) return null;
-  const raw = await engine.getConfig(KEYLESS_THIN_CONTACTS_KEY);
+  const raw = await engine.getConfig(THIN_CONTACTS_KEY);
   if (!raw) return null;
-  let stored: { count?: unknown; cost_usd?: unknown; cost_basis?: unknown; recorded_at?: unknown };
+  let stored: { count?: unknown; pages?: unknown; recorded_at?: unknown };
   try { stored = JSON.parse(raw); } catch { return null; }
   const count = Number(stored.count);
   const age = now.getTime() - Date.parse(String(stored.recorded_at));
-  if (!Number.isInteger(count) || count <= 0 || !(age <= LEARNED_WINDOW_DAYS * 86_400_000)) return null;
+  if (!Number.isInteger(count) || count <= 0 || !Array.isArray(stored.pages) || !(age <= LEARNED_WINDOW_DAYS * 86_400_000)) return null;
+  const pages = (stored.pages as Array<{ source_id: unknown; slug: unknown }>).map(p => ({ source_id: String(p.source_id), slug: String(p.slug) }));
+  const named = pages.map(p => p.slug).join(', ') + (count > pages.length ? ` and ${count - pages.length} more` : '');
   return {
-    count,
-    text: count === 1 ? '1 close contact has a thin page; a chat key would fill it.' : count + ' close contacts have thin pages; a chat key would fill them.',
-    commands: [['export', 'ANTHROPIC_API_KEY=<your key>'], ['gbrain', 'config', 'set', 'cycle.enrich_thin.enabled', 'true']],
-    cost: { usd: Number(stored.cost_usd), basis: stored.cost_basis === 'daily_cap' ? 'daily_cap' : 'per_page_estimate' },
+    count, pages,
+    text: count === 1
+      ? `1 close contact has a thin page: ${named}. Your agent can fill it in from your notes; ask it to keep every line you wrote.`
+      : `${count} close contacts have thin pages: ${named}. Your agent can fill them in from your notes; ask it to keep every line you wrote.`,
   };
 }
 
@@ -348,11 +348,7 @@ export function formatLearned(view: LearnedView): string {
       if (item.commands) lines.push(`     different people: ${item.commands.reject.join(' ')}`);
     }
   }
-  const thin = view.thin_contacts;
-  if (thin) {
-    const cost = thin.cost.basis === 'daily_cap' ? 'at most $' + thin.cost.usd.toFixed(2) + ' a day (your daily cap)' : 'about $' + thin.cost.usd.toFixed(2) + ' (estimate)';
-    lines.push('', thin.text + ' Filling them costs ' + cost + '. To turn it on:', ...thin.commands.map(c => '  ' + c.join(' ')));
-  }
+  if (view.thin_contacts) lines.push('', view.thin_contacts.text);
   if (view.conflict_backlog) lines.push('', `${view.conflict_backlog.count} older pair(s) of disagreeing facts are waiting; review them with: ${view.conflict_backlog.command.join(' ')}`);
   return lines.join('\n') + '\n';
 }

@@ -1,7 +1,5 @@
 /**
- * `gbrain jobs submit enrich|subagent` asks for consent like the producing
- * commands, so the consent payload of `enrich --background` has no
- * unconsented alternative.
+ * `gbrain jobs submit subagent` asks for consent, like the commands that queue paid jobs.
  *
  * Protects: without authorization a non-TTY submit exits 3 with the consent
  * payload and queues nothing; with `--yes` the row carries an `authorized`
@@ -41,34 +39,30 @@ async function queued(): Promise<Array<{ name: string; spend_authorization: Reco
 const submit = (...args: string[]) => runCli(['jobs', 'submit', ...args], { home, env: { GBRAIN_INTERACTIVE: undefined }, timeoutMs: 90_000 });
 
 describe('jobs submit consent for paid job names', () => {
-  test('non-TTY enrich without --yes exits 3 with the consent payload and queues nothing', async () => {
-    const r = await submit('enrich', '--params', '{"sourceId":"default"}', '--queue-only', '--json');
+  const PARAMS = '{"prompt":"x","model":"anthropic:claude-sonnet-5"}';
+
+  test('non-TTY subagent without --yes exits 3 with the consent payload and queues nothing', async () => {
+    const r = await submit('subagent', '--params', PARAMS, '--queue-only', '--json');
     expect(r.exitCode).toBe(3);
     const payload = JSON.parse(r.stdout);
-    expect(payload).toMatchObject({ code: 'confirmation_required', effects: ['paid'], est_usd: 0.5 });
+    expect(payload).toMatchObject({ code: 'confirmation_required', effects: ['paid'] });
+    expect(payload.risk).toContain('$5 cap');
     expect(payload.fix.argv).toContain('--yes');
     expect(await queued()).toEqual([]);
   }, 120_000);
 
-  test('subagent without --yes is refused the same way', async () => {
-    const r = await submit('subagent', '--params', '{"prompt":"x","model":"anthropic:claude-sonnet-5"}', '--queue-only', '--json');
-    expect(r.exitCode).toBe(3);
-    expect(JSON.parse(r.stdout).risk).toContain('$5 cap');
-    expect(await queued()).toEqual([]);
-  }, 120_000);
-
   test('--dry-run needs no consent and queues nothing', async () => {
-    const r = await submit('enrich', '--params', '{"sourceId":"default"}', '--dry-run');
+    const r = await submit('subagent', '--params', PARAMS, '--dry-run');
     expect(r.exitCode).toBe(0);
     expect(await queued()).toEqual([]);
   }, 120_000);
 
   test('--yes queues the job with an authorized record on the row', async () => {
-    const r = await submit('enrich', '--params', '{"sourceId":"default","limit":10}', '--queue-only', '--yes');
+    const r = await submit('subagent', '--params', PARAMS, '--queue-only', '--yes');
     expect(r.exitCode).toBe(0);
     const rows = await queued();
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.spend_authorization).toMatchObject({ kind: 'authorized', command: 'jobs submit enrich', cap_usd: 0.25, cap_source: 'derived', est_usd: 0.1, of: 1 });
+    expect(rows[0]!.spend_authorization).toMatchObject({ kind: 'authorized', command: 'jobs submit subagent', cap_usd: 5, cap_source: 'default', of: 1 });
     expect(rows[0]!.data).not.toHaveProperty('spend_authorization');
   }, 120_000);
 });

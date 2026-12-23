@@ -58,8 +58,8 @@ Facts that disagree are found without any setup. Each dream cycle compares typed
 period) and files a "which one is right?" question when two disagree. It needs no key and changes no fact until you
 answer. Turn it off with `gbrain config set dream.claim_conflicts.mode off`. A value you already set is kept.
 
-Filling in thin pages stays off until you turn it on with `gbrain config set cycle.enrich_thin.enabled true` (it needs
-a chat model key). Each cycle run then fills up to 3 thin person and company pages per source, at about $0.01 a page,
-and stops at $0.50 per run. `gbrain config set cycle.enrich_thin.max_daily_cost_usd <usd>` caps a whole day.
+When pages of people or companies you are in touch with are thin, the note names up to five of them. gbrain writes no
+page text itself: ask your agent to fill them in from your notes and to keep every line you wrote
+([how](enrichment-pipeline.md#fill-a-thin-page-from-your-notes)).
 
 `gbrain doctor` reports the newest run and how much of the note you kept or undid (`learning_note`).

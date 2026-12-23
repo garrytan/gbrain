@@ -137,7 +137,7 @@ export const HANDLER_COVERAGE: Record<string, { covered: ContractCase } | { exem
   'contextual_reindex_per_chunk': { exempt: 'chunk-level reindex child of contextual retrieval; writes content_chunks only (unguarded)' },
   'embed': { exempt: 'chunk embedding; writes content_chunks only (unguarded); embed_backfill drives the source-scoped path' },
   'embed-catch-up': { exempt: 'brain-wide embedding catch-up over the same path embed_backfill drives' },
-  'enrich': { exempt: 'operator-requested entity enrichment; not an automatic connector job' },
+  'enrich': { exempt: 'a job an older version queued for the removed thin-page filling; its handler does nothing' },
   'extract-ner': { exempt: 'opt-in NER over checkout sources; not dispatched for connector sources' },
   'extract-takes-from-pages': { exempt: 'takes extraction; covered by managed-takes tests, not dispatched for connector sources' },
   'extract-timeline-from-meetings': { exempt: 'operator-requested backfill; the db timeline path is covered by extract_timeline_db' },

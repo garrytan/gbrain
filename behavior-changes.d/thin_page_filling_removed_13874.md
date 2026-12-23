@@ -1,0 +1,5 @@
+---
+kind: breaking
+exception: data-loss
+---
+gbrain no longer fills thin pages, because doing so could replace what you had written on a page with whatever the model answered, a question or an apology included. Gone: gbrain enrich (it now answers unknown command), the enrich_thin step of the dream cycle and the cycle.enrich_thin settings. Every page and fact stays as it is, pages it already filled included. If one of those lost your text, gbrain history <slug> lists its earlier versions and gbrain revert <slug> <version> brings one back; for pages filled in the last days, gbrain learned lists them and gbrain learned-undo puts them back. Settings you saved do nothing now, and a job still waiting in the queue finishes without doing anything. Remove gbrain enrich from your own scripts and cron jobs. Instead, ask your agent: gbrain learned now names up to five thin pages of people and companies you are in touch with, and the agent can add what your notes say about them and keep every line you wrote (docs/guides/enrichment-pipeline.md). There is no bulk run over hundreds of pages any more.

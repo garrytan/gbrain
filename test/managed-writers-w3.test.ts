@@ -1,7 +1,7 @@
 /**
  * Fix wave 3, Lane B: managed-brain maintenance writers that used to bypass
  * the coordinator (#5484 synthesize_concepts, #5523 chronicle extract, #5405
- * purge, #5280 enrich / add_link / remove_link / bootstrap verify cleanup).
+ * purge, #5280 add_link / remove_link / bootstrap verify cleanup).
  *
  * Contract: on a managed brain each writer's mutation lands as a COMMITTED
  * coordinated write with its intended result, instead of refusing with
@@ -20,7 +20,6 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import { runPhaseSynthesizeConcepts } from '../src/core/cycle/synthesize-concepts.ts';
 import { runChronicleExtract } from '../src/core/chronicle/extract-events.ts';
-import { runEnrichCore } from '../src/commands/enrich.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -238,51 +237,6 @@ test('#5405: the purge job fails when a coordinated purge fails, after reporting
       await expect(handlers.get('purge')!({ id: 1, data: { scope: 'pages' } })).rejects.toThrow(/could not be purged through the coordinator/);
     });
     expect((await engine.readPageSnapshot('notes/stuck', { sourceId, includeDeleted: true }))?.page.deleted_at).toBeTruthy();
-  });
-});
-
-test('#5280: enrich publishes the enriched page through the coordinator', async () => {
-  await managedFixture(async (engine, sourceId) => {
-    await putPage(engine, sourceId, 'people/alice-example', '---\ntitle: Alice Example\ntype: person\n---\nStub page.');
-    await putPage(engine, sourceId, 'meetings/m1', '---\ntitle: M1\ntype: note\n---\nNotes about [[people/alice-example]].');
-    await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, source, valid_from, visibility)
-      VALUES ($1, 'people/alice-example', 'Alice founded WidgetCo and leads its design system.', 'test', now(), 'world')`, [sourceId]);
-  }, async (engine, sourceId) => {
-    const result = await runEnrichCore(engine, { sourceId, types: ['person'] as never[], order: 'inbound-links' as const, thinThreshold: 400,
-      model: 'test:model', workers: 1, minContextChars: 20,
-      synthesizeFn: async () => '## Overview\nAlice founded WidgetCo. [Source: meetings/m1]' });
-    expect(result.pages_failed).toBe(0);
-    expect(result.pages_enriched).toBe(1);
-    const requests = await committed(engine, sourceId, 'people/alice-example');
-    expect(requests.at(-1)?.intent?.kind).toBe('managed_maintenance_page');
-    const page = await engine.getPage('people/alice-example', { sourceId });
-    expect(page?.compiled_truth).toContain('Alice founded WidgetCo.');
-    expect(page?.frontmatter?.enriched_by).toBeTruthy();
-  });
-});
-
-test('enrich carries the page facts and takes fences over the model output (Codex review)', async () => {
-  const facts = ['<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
-    '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
-    '| 1 | Founded WidgetCo | fact | 1.0 | world | high | 2017-01-01 |  | linkedin |  |', '<!--- gbrain:facts:end -->'].join('\n');
-  const takes = ['<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
-    '|---|-------|------|-----|--------|-------|--------|', '| 1 | Will ship widgets | take | brain | 0.5 | 2026-07 | notes |', '<!--- gbrain:takes:end -->'].join('\n');
-  await managedFixture(async (engine, sourceId) => {
-    await putPage(engine, sourceId, 'people/alice-example', `---\ntitle: Alice Example\ntype: person\n---\nStub.\n\n## Facts\n\n${facts}\n\n## Takes\n\n${takes}\n`);
-    await putPage(engine, sourceId, 'meetings/m1', '---\ntitle: M1\ntype: note\n---\nNotes about [[people/alice-example]] and her widget design system work.');
-  }, async (engine, sourceId) => {
-    const activeFacts = () => engine.executeRaw(`SELECT id FROM facts WHERE source_id=$1 AND entity_slug='people/alice-example' AND expired_at IS NULL`, [sourceId]);
-    const activeTakes = () => engine.executeRaw(`SELECT t.id FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1 AND p.slug='people/alice-example' AND t.active`, [sourceId]);
-    const before = { facts: (await activeFacts()).length, takes: (await activeTakes()).length };
-    expect(before).toEqual({ facts: 1, takes: 1 });
-    const result = await runEnrichCore(engine, { sourceId, types: ['person'] as never[], order: 'inbound-links' as const, thinThreshold: 4000,
-      model: 'test:model', workers: 1, minContextChars: 20,
-      synthesizeFn: async () => '## Overview\nAlice founded WidgetCo. [Source: meetings/m1]' });
-    expect(result.pages_enriched).toBe(1);
-    const page = await engine.getPage('people/alice-example', { sourceId });
-    expect(page?.compiled_truth).toContain('Alice founded WidgetCo.');
-    expect(page?.compiled_truth).toContain('Founded WidgetCo');
-    expect({ facts: (await activeFacts()).length, takes: (await activeTakes()).length }).toEqual(before);
   });
 });
 

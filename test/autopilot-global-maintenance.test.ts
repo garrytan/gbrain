@@ -68,7 +68,6 @@ describe('cycle phase partition (#2194 fix #3)', () => {
     expect(SOURCE_BACKGROUND_PHASES).toContain('extract_atoms');
     expect(SOURCE_BACKGROUND_PHASES).toContain('consolidate');
     expect(SOURCE_BACKGROUND_PHASES).toContain('propose_takes');
-    expect(SOURCE_BACKGROUND_PHASES).toContain('enrich_thin');
     expect(SOURCE_FRESHNESS_PHASES).not.toContain('extract_atoms');
   });
 

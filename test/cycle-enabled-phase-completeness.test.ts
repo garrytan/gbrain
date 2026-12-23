@@ -11,7 +11,7 @@
  *     `synthesize_concepts`) reports `status: 'skipped'` with
  *     `reason: 'not_in_active_pack'` (src/core/cycle.ts, the
  *     `packDeclaresPhase` gate). A config-disabled phase (`drift`,
- *     `enrich_thin`, `skillopt`, `conversation_facts_backfill`,
+ *     `skillopt`, `conversation_facts_backfill`,
  *     `synthesize` with no corpus dir configured) is also `'skipped'`.
  *   - `deriveStatus` only downgrades the report on `'warn'`/`'fail'`
  *     phases; `'skipped'` phases are excluded from both `anyWarn` and

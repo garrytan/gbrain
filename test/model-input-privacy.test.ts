@@ -60,7 +60,6 @@ const CALLERS: Record<string, string> = {
   'src/core/cycle/synthesize-concepts.ts': KEEPS_CLASS,
   'src/core/cycle/synthesize.ts': CONVERSATIONS,
   'src/core/questions/refresh.ts': KEEPS_CLASS,
-  'src/commands/enrich.ts': KEEPS_CLASS,
   'src/core/facts/extract.ts': HANDED,
   'src/core/page-summary.ts': HANDED,
   'src/core/content-repair/llm.ts': HANDED,

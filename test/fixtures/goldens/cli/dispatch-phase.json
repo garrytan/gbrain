@@ -734,23 +734,6 @@
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
-      "enrich": {
-        "hasSwitchCase": true,
-        "phase": "post-connect",
-        "preConnectRules": [
-          {
-            "condition": "command === 'enrich' && (args.includes('--help') || args.includes('-h'))",
-            "connectsEngine": false,
-            "refusesThinClient": false,
-            "routesThinClient": false,
-            "terminates": true,
-            "thinClientCheck": false,
-            "unconditionalFor": []
-          }
-        ],
-        "thinClient": "refuse",
-        "thinClientRoutedSubcommands": []
-      },
       "episodes": {
         "hasSwitchCase": true,
         "phase": "post-connect",

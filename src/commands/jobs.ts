@@ -15,7 +15,6 @@ import { makeChronicleExtractHandler } from '../core/minions/handlers/chronicle-
 import { makeCyclePhaseHandler } from '../core/minions/handlers/cycle-phase.ts';
 import { makeEmbedCatchUpHandler } from '../core/minions/handlers/embed-catch-up.ts';
 import { makeEmbedHandler } from '../core/minions/handlers/embed.ts';
-import { makeEnrichHandler } from '../core/minions/handlers/enrich.ts';
 import { makeExtractAtomsDrainHandler } from '../core/minions/handlers/extract-atoms-drain.ts';
 import { makeExtractConversationFactsHandler } from '../core/minions/handlers/extract-conversation-facts.ts';
 import { makeExtractNerHandler } from '../core/minions/handlers/extract-ner.ts';
@@ -104,7 +103,6 @@ export async function refreshGatewayForJob(engine: BrainEngine): Promise<void> {
 export const GATEWAY_REFRESH_JOB_NAMES = new Set([
   'embed',
   'extract-conversation-facts',
-  'enrich',
   'facts-absorb',
   'contextual_reindex_per_chunk',
   'autopilot-cycle',
@@ -164,7 +162,7 @@ USAGE
                             [--backoff-jitter 0..1] [--timeout-ms Nms]
                             [--lock-duration-ms Nms]
                             [--idempotency-key K] [--queue Q] [--dry-run]
-                            [--yes] [--max-usd USD|off]  (enrich, subagent: paid)
+                            [--yes] [--max-usd USD|off]  (subagent: paid)
                             [--redact-secrets]   (shell only; scrubs inherit
                                                   values from stdout/stderr)
   gbrain jobs list [--status S] [--queue Q] [--limit N] [--json]
@@ -546,7 +544,6 @@ export async function registerBuiltinHandlers(
   registerBuiltinJob(worker, engine, 'extract-conversation-facts', makeExtractConversationFactsHandler(engine));
   registerBuiltinJob(worker, engine, 'chronicle_extract', makeChronicleExtractHandler(engine));
   registerBuiltinJob(worker, engine, 'loops_extract', makeLoopsExtractHandler(engine));
-  registerBuiltinJob(worker, engine, 'enrich', makeEnrichHandler(engine));
   worker.register('lint-fix', makeLintFixHandler(engine));
   worker.register('integrity-auto', integrityAutoHandler);
   worker.register('sync-retry-failed', makeSyncRetryFailedHandler(engine));
@@ -658,6 +655,8 @@ export async function registerBuiltinHandlers(
   });
 
   worker.register('extract-ner', makeExtractNerHandler(engine));
+  // Filling thin pages is gone: a job an older version queued finishes here without doing anything, instead of waiting forever.
+  worker.register('enrich', async () => ({ status: 'skipped', reason: 'feature_removed' }));
   registerBuiltinJob(worker, engine, 'extract-takes-from-pages', makeExtractTakesFromPagesHandler(engine));
   worker.register('extract-timeline-from-meetings', makeExtractTimelineFromMeetingsHandler(engine));
   registerBuiltinJob(worker, engine, 'embed-catch-up', makeEmbedCatchUpHandler(engine));

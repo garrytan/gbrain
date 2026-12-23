@@ -109,7 +109,7 @@ describe('runMaintain --json keeps stdout a single JSON document', () => {
 const UNSAFE_PHASES: CyclePhase[] = [
   'purge', 'embed', 'synthesize', 'patterns', 'extract_atoms', 'synthesize_concepts', 'propose_takes',
   'grade_takes', 'calibration_profile', 'edge_contradictions', 'claim_conflicts', 'synthesize_people', 'drift',
-  'standing_questions', 'chronicle', 'facts_drain', 'conversation_facts_backfill', 'enrich_thin', 'skillopt',
+  'standing_questions', 'chronicle', 'facts_drain', 'conversation_facts_backfill', 'skillopt',
 ];
 const NO_PROVIDERS = { embedding: false, decideConflict: false, fenceRepairModel: false, contentRepairModel: false };
 

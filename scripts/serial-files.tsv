@@ -314,7 +314,7 @@ test/migrate-quiet-replay.serial.test.ts	R1	R1: mutates process.env (GBRAIN_MIGR
 test/migration-in-process.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect
 test/migration-v0-29-1.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
 test/migrations-fresh-install-audit.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll
-test/minions-spend-authorization.serial.test.ts	R2	R2: mock.module replaces the enrich core for the enrich-handler exhaustion case
+test/minions-spend-authorization.serial.test.ts	global-state	global-state: sets the process-wide group-pressure retry delay and spies on process.stderr.write
 test/minions/delegated-execution.serial.test.ts	global-state	global-state: process-wide test seams __setChatTransportForTests
 test/model-config.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_MODEL, OPENAI_API_KEY)
 test/models-newer-hint.serial.test.ts	R1	R1: mutates process.env (GBRAIN_MODEL)

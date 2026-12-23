@@ -234,7 +234,7 @@ function facadeExpansion(p: string): string[] {
     // ordinary deps, so globbing it would widen jobs' surface.
     const peeledHandlers = [
       'autopilot-cycle.ts', 'autopilot-global-maintenance.ts', 'backlinks.ts', 'chronicle-extract.ts',
-      'cycle-phase.ts', 'embed-catch-up.ts', 'embed.ts', 'enrich.ts', 'extract-atoms-drain.ts',
+      'cycle-phase.ts', 'embed-catch-up.ts', 'embed.ts', 'extract-atoms-drain.ts',
       'extract-conversation-facts.ts', 'extract-ner.ts', 'extract-takes-from-pages.ts',
       'extract-timeline-from-meetings.ts', 'extract.ts', 'facts-absorb.ts', 'import.ts',
       'integrity-auto.ts', 'integrity.ts', 'job-pull.ts', 'lint-fix.ts', 'lint.ts', 'loops-extract.ts',

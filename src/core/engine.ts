@@ -3615,8 +3615,8 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   getRecentSalience(opts: SalienceOpts): Promise<SalienceResult[]>;
 
   /**
-   * v0.41.39 (issue #1700) — enrich candidate selection for
-   * `gbrain enrich --thin`. ONE source-aware SQL query: thin-filter +
+   * v0.41.39 (issue #1700) — thin person and company pages,
+   * ranked. ONE source-aware SQL query: thin-filter +
    * per-page inbound-link count (source-correct via `to_page_id = p.id`,
    * `link_source='mentions'` excluded) + optional `enriched_at` recency
    * guard + whitelisted ORDER BY (ENRICH_ORDER_SQL) + LIMIT. Returns a
