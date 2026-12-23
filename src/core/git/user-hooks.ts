@@ -29,14 +29,17 @@ interface Hook { path: string; top: string }
 
 function pick(root: string, listed: string, name: UserHook): Hook | null {
   const [top, dir] = listed.split('\n');
-  if (!top || !dir) return null;
+  if (!top || !dir) throw lookupFailed(root, name);
   const path = join(resolve(root, dir), name);
-  try {
-    if (!statSync(path).isFile()) return null;
-    accessSync(path, constants.X_OK);
-    return OWN_HOOK.test(readFileSync(path, 'latin1')) ? null : { path, top };
-  } catch { return null; }
+  // Git runs a file it may execute and passes over anything else.
+  try { if (!statSync(path).isFile()) return null; accessSync(path, constants.X_OK); } catch { return null; }
+  try { if (OWN_HOOK.test(readFileSync(path, 'latin1'))) return null; } catch { /* a hook gbrain can't read isn't gbrain's own */ }
+  return { path, top };
 }
+
+/** Without an answer from git nobody knows whether there is a hook, so nothing is committed or pushed past it. */
+const lookupFailed = (root: string, name: UserHook) => opError('git_unavailable', `git could not name the hooks folder of ${root}, so gbrain does not know whether you have a ${name} hook there and stopped.`,
+  `Check the checkout with git -C ${root} rev-parse --git-path hooks, then repeat the write or push.`);
 
 /** `sh` starts the hook, so one without a `#!` line runs as it does under git; its input comes from a pipe. */
 const argv = (hook: Hook, input: HookInput) => ['-c', 'refs=$1; shift; hook=$1; shift; printf %s "$refs" | "$hook" "$@"', 'gbrain', input.stdin ?? '', hook.path, ...input.args ?? []];
@@ -59,7 +62,9 @@ const timedOut = (name: UserHook) => `It did not finish within ${TIMEOUT_MS[name
 /** Runs the user's `name` hook of the checkout at `root`, if there is one, and throws `git_hook_refused` when it refuses. `prepare` builds its input. */
 export async function obeyUserHook(root: string, name: UserHook, prepare: () => Promise<HookInput> | HookInput, signal?: AbortSignal): Promise<void> {
   const listed = await execFileBounded('git', ['-C', root, ...QUERY], { timeout: 20_000, env: gitChildEnv({ ...GIT_ENV }), signal });
-  const hook = listed.error ? null : pick(root, listed.stdout, name);
+  signal?.throwIfAborted();
+  if (listed.error) throw lookupFailed(root, name);
+  const hook = pick(root, listed.stdout, name);
   if (!hook) return;
   const input = await prepare();
   const { error, stdout, stderr } = await execFileBounded('sh', argv(hook, input), { ...options(hook, name, input), signal, killTree: true });
@@ -69,9 +74,10 @@ export async function obeyUserHook(root: string, name: UserHook, prepare: () => 
 
 /** {@link obeyUserHook} for the synchronous shared-checkout commands. */
 export function obeyUserHookSync(root: string, name: UserHook, input: HookInput = {}): void {
-  let hook: Hook | null = null;
-  try { hook = pick(root, execFileSync('git', ['-C', root, ...QUERY], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, env: gitChildEnv({ ...GIT_ENV }) }).toString(), name); }
-  catch { return; }
+  let listed: string;
+  try { listed = execFileSync('git', ['-C', root, ...QUERY], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, env: gitChildEnv({ ...GIT_ENV }) }).toString(); }
+  catch { throw lookupFailed(root, name); }
+  const hook = pick(root, listed, name);
   if (!hook) return;
   try { execFileSync('sh', argv(hook, input), { ...options(hook, name, input), stdio: ['ignore', 'pipe', 'pipe'] }); }
   catch (error) {

@@ -9,6 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { commitAndPush } from '../src/core/git/commit-push.ts';
+import { obeyUserHook, obeyUserHookSync } from '../src/core/git/user-hooks.ts';
 import { operations } from '../src/core/operations.ts';
 import { pushGitRoot } from '../src/core/persistence/effect-git.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
@@ -100,6 +101,15 @@ describe('a refusing pre-push hook stops the push, says why, and keeps the commi
     const result = await withEnv(c.env, () => workspacePush({ dir: c.root, allowUnverifiedRemote: true }));
     expect(result).toMatchObject({ status: 'push_failed', reason: expect.stringContaining('No pushes on Sundays.') });
     expect([tip(c.remote), runs(c.log).length]).toEqual([before, 1]);
+  }, 60_000);
+
+  test('a hook gbrain may run but not read is asked all the same, and a lookup git fails stops the push', async () => {
+    const c = ahead(), before = tip(c.remote), path = join(c.root, '.git/hooks/pre-push');
+    writeFileSync(path, `#!${process.execPath}\n`); chmodSync(path, 0o111);
+    await withEnv(c.env, async () => { expect((await refusal(() => pushGitRoot(c.root))).code).toBe('git_hook_refused'); });
+    expect((await refusal(() => obeyUserHook(join(c.home, 'nowhere'), 'pre-push', () => ({})))).code).toBe('git_unavailable');
+    expect((await refusal(() => obeyUserHookSync(join(c.home, 'nowhere'), 'pre-push'))).code).toBe('git_unavailable');
+    expect(tip(c.remote)).toBe(before);
   }, 60_000);
 
   test('a hook that is not executable, or is one of gbrain\'s own, is not run', async () => {
