@@ -28,7 +28,7 @@ import { parseMarkdown } from '../markdown.ts';
 import { OWN_TEXT_BEGIN, ownTextOf, untouchedRenderSql } from './own-text.ts';
 import { materializedSnapshot } from '../persistence/segmented-apply.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from '../persistence/sync-delete-tombstones.ts';
-import { GOOGLE_HIDDEN_OP, googleHiddenPageSql, googleHiddenRecordSql, KEEP_AUTHOR_SQL, openFrontmatterSql, READERS_ASIDE } from '../engine-sql/google-hidden.ts';
+import { ASIDE_READER, GOOGLE_HIDDEN_OP, googleHiddenPageSql, googleHiddenRecordSql, KEEP_AUTHOR_SQL, openFrontmatterSql, READERS_ASIDE } from '../engine-sql/google-hidden.ts';
 
 /**
  * A record is stamped far ahead: an older gbrain on the same database deletes any record it does not know that was not
@@ -65,12 +65,14 @@ const GONE_SQL = `jsonb_build_object(CASE WHEN ${ADDED_SQL} AND p.frontmatter->>
 
 /**
  * SQL: the readers of `p` for its record. `closed` is what the page gets instead: the owner ($4) alone when he could read
- * it, so nobody gains access, else nobody. Nothing when an earlier list is lost already: the page stays closed.
+ * it, so nobody gains access, else nobody. When an earlier list is lost already, the page is closed under the same token
+ * and its record says nothing about the list, so it stays lost.
  */
-const ASIDE_SQL = `(SELECT CASE WHEN jsonb_typeof(o.fm) IS DISTINCT FROM 'object' OR o.fm->'${READERS_ASIDE}' IS NOT NULL THEN '{}'::jsonb
-    ELSE jsonb_build_object('readers', jsonb_build_object('token', gen_random_uuid(), 'listed', o.fm->'readable_by' IS NOT NULL, 'kept', o.fm->'readable_by',
-      'closed', CASE WHEN $4::text IS NOT NULL AND (o.fm->'readable_by' IS NULL OR gbrain_access_readers(o.fm) && $5::text[]) THEN jsonb_build_array('member:' || $4::text) ELSE '[]'::jsonb END)) END
-  FROM (SELECT ${openFrontmatterSql('p')} AS fm) o)`;
+const ASIDE_SQL = `(SELECT CASE WHEN jsonb_typeof(o.fm) IS DISTINCT FROM 'object' THEN '{}'::jsonb
+    ELSE jsonb_build_object('readers', jsonb_build_object('token', o.token,
+      'closed', CASE WHEN $4::text IS NOT NULL AND (o.fm->'readable_by' IS NULL OR gbrain_access_readers(o.fm) && $5::text[]) THEN jsonb_build_array('member:' || $4::text) ELSE '[]'::jsonb END || to_jsonb('${ASIDE_READER}' || o.token))
+      || CASE WHEN o.fm->'${READERS_ASIDE}' IS NOT NULL THEN '{}'::jsonb ELSE jsonb_build_object('listed', o.fm->'readable_by' IS NOT NULL, 'kept', o.fm->'readable_by') END) END
+  FROM (SELECT q.fm, COALESCE(q.fm->>'${READERS_ASIDE}', gen_random_uuid()::text) AS token FROM (SELECT ${openFrontmatterSql('p')} AS fm) q) o)`;
 
 /** The brain's owner, and what a list of readers can call him. */
 async function ownerNames(engine: BrainEngine): Promise<{ owner: string | null; names: string[] }> {
@@ -97,7 +99,7 @@ export async function recordHiddenGooglePages(tx: BrainEngine, sourceId: string,
     ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = EXCLUDED.updated_at`, [sourceId, slugs, keep, owner, names]);
   await keepingOrigins(tx, sourceId, slugs, () => tx.executeRaw(`UPDATE pages p SET ${KEEP_AUTHOR_SQL('p')},
       frontmatter = p.frontmatter || jsonb_build_object('readable_by', ghp.completed_keys->0->'readers'->'closed', '${READERS_ASIDE}', ghp.completed_keys->0->'readers'->'token')
-    FROM op_checkpoints ghp WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${googleHiddenRecordSql('p')} AND ghp.completed_keys->0->'readers' IS NOT NULL AND ghp.completed_keys->0->'readers'->'token' IS DISTINCT FROM p.frontmatter->'${READERS_ASIDE}'`, [sourceId, slugs]));
+    FROM op_checkpoints ghp WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at = now() AND ${googleHiddenRecordSql('p')} AND ghp.completed_keys->0->'readers' IS NOT NULL`, [sourceId, slugs]));
   await keepFromOlderPurge(tx, sourceId, slugs);
 }
 

@@ -815,7 +815,10 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
   /** The stored readers of a page, the key that says they are set aside, and whether it is deleted. */
   const stored = async (engine: BrainEngine, box: { id: string }, slug: string) => {
     const [row] = await engine.executeRaw<{ readers: string | null; aside: boolean; deleted: boolean }>(`SELECT (frontmatter->'readable_by')::text AS readers, frontmatter ? 'readers_set_aside' AS aside, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND slug = $2`, [box.id, slug]);
-    return { ...row!, readers: row!.readers === null ? null : (JSON.parse(row!.readers) as string[]).map((r) => r.includes(':') ? r : `member:${r}`) };
+    const readers = row!.readers === null ? null : (JSON.parse(row!.readers) as string[]).map((r) => r.includes(':') ? r : `member:${r}`);
+    const list = readers && readers.filter((r) => !r.startsWith('member:set-aside.'));
+    expect((readers?.length ?? 0) - (list?.length ?? 0)).toBe(row!.aside ? 1 : 0); // the name that tells gbrain's closed list from one a person chose
+    return { ...row!, readers: list };
   };
   const ownerAndBob = ['member:alice-example', 'member:bob-example'];
   /** A saved page with an addition and `readable_by: readers`, on a brain with two members; hidden by a sync afterwards. */
@@ -847,6 +850,13 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     }
   };
   const restore = (box: Awaited<ReturnType<typeof mailbox>>, slug: string) => box.op('restore_page', { slug, ...(mode === 'unmanaged' ? { detach: true } : {}) }) as Promise<{ readers_lost?: { message: string } }>;
+
+  /** What `restore_page` of an older gbrain does: it brings the page back as it is stored. */
+  const olderRestore = async (engine: BrainEngine, box: { id: string; dir: string }, slug: string) => {
+    await direct(engine, () => engine.executeRaw('UPDATE pages SET deleted_at = NULL WHERE source_id = $1 AND slug = $2', [box.id, slug]));
+    const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+    writeFileSync(join(box.dir, page.source_path!), serializePageToMarkdown(page, await engine.getTags(slug, { sourceId: box.id })));
+  };
 
   test('mail someone removed is closed to every reader but the owner, and a restore gives the readers back', () => each(mode, (engine) => members(engine, 'alice-example', async () => {
     const box = await mailbox(engine, mode, [m1({ to: OWNER }), PEER]);
@@ -929,15 +939,44 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await members(engine, 'alice-example', async () => {
       for (const readers of [null, ownerAndBob]) for (const next of ['live', 'hidden again'] as const) {
         const { box, slug } = await hiddenWith(engine, readers);
-        await direct(engine, () => engine.executeRaw('UPDATE pages SET deleted_at = NULL WHERE source_id = $1 AND slug = $2', [box.id, slug]));
-        const page = (await engine.getPage(slug, { sourceId: box.id }))!;
-        writeFileSync(join(box.dir, page.source_path!), serializePageToMarkdown(page, await engine.getTags(slug, { sourceId: box.id })));
+        await olderRestore(engine, box, slug);
         await cleanup(engine, box);
         expect(await stored(engine, box, slug)).toEqual({ readers: ['member:alice-example'], aside: true, deleted: false });
         if (next === 'hidden again') await box.sync([promo(), PEER]);
         expect(await box.sync([starred(), starred({ id: M2, ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.' }), PEER])).not.toHaveProperty('readers_lost');
         expect(await stored(engine, box, slug)).toEqual({ readers, aside: false, deleted: false });
       }
+    });
+  }), 240_000);
+
+  test('a page the owner keeps to himself after an older gbrain restored it stays his alone', () => each(mode, async (engine) => {
+    await members(engine, 'alice-example', async () => {
+      for (const readers of [null, ownerAndBob]) for (const next of ['live', 'hidden again'] as const) {
+        const { box, slug } = await hiddenWith(engine, readers);
+        await olderRestore(engine, box, slug);
+        expect(await repairApply(engine, ['visibility', '--source', box.id, '--slug', slug, '--readers', 'alice-example'])).toMatchObject({ applied: 1 });
+        if (next === 'hidden again') await box.sync([promo(), PEER]);
+        expect(await box.sync([starred(), starred({ id: M2, ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.' }), PEER])).not.toHaveProperty('readers_lost');
+        expect(await stored(engine, box, slug)).toEqual({ readers: ['member:alice-example'], aside: false, deleted: false });
+        expect(await shows(box, slug, 'Foxgloves', bob)).toEqual([]);
+      }
+    });
+  }), 240_000);
+
+  for (const left of ['by a list that was lost', 'by someone who wrote it'] as const) test(`a page is closed while it is hidden although the key of a closed list is on it (${left})`, () => each(mode, async (engine) => {
+    await members(engine, 'alice-example', async () => {
+      const lost = left === 'by a list that was lost';
+      const { box, slug } = await hiddenWith(engine, null);
+      if (lost) await engine.executeRaw("DELETE FROM op_checkpoints WHERE op = 'google-hidden-page' AND completed_keys->0->>'source_id' = $1", [box.id]);
+      if (lost) expect(await restore(box, slug)).toHaveProperty('readers_lost');
+      else await box.sync([starred(), PEER]);
+      if (lost) expect(await repairApply(engine, ['visibility', '--source', box.id, '--slug', slug, '--readers', 'none'])).toMatchObject({ applied: 1 });
+      else await box.op('put_page', { slug, content: serializePageToMarkdown((await engine.getPage(slug, { sourceId: box.id }))!, []).replace('---\n', '---\nreaders_set_aside: made-up\n') });
+      expect(await engine.executeRaw(`SELECT frontmatter->>'readers_set_aside' IS NOT NULL AS key, frontmatter->'readable_by' AS readers FROM pages WHERE source_id = $1 AND slug = $2`, [box.id, slug])).toEqual([{ key: true, readers: null }]);
+      await box.sync([promo(), PEER]);
+      expect(await stored(engine, box, slug)).toEqual({ readers: ['member:alice-example'], aside: true, deleted: true });
+      expect(await box.sync([starred(), PEER])).not.toHaveProperty('readers_lost');
+      expect(await stored(engine, box, slug)).toEqual({ readers: null, aside: false, deleted: false });
     });
   }), 240_000);
 

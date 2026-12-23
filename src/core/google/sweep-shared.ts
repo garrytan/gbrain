@@ -21,7 +21,8 @@ import { wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
 import { withFrontmatterLine, withPrivateVisibility, withStoredAccess } from './google-render.ts';
-import { openFrontmatterSql, READERS_ASIDE } from '../engine-sql/google-hidden.ts';
+import { NOBODY, normalizeReaders } from '../access/principals.ts';
+import { ASIDE_READER, openFrontmatterSql, READERS_ASIDE } from '../engine-sql/google-hidden.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
@@ -306,7 +307,7 @@ export async function importRendered(
   const access = [...stored, { type: '', frontmatter: parseMarkdown(markdown, relPath).frontmatter }];
   markdown = withStoredAccess(markdown, access);
   const lost = stored.map((p) => frontmatterOf(p)[READERS_ASIDE]).find((mark) => mark !== undefined);
-  if (lost !== undefined && out?.hide) markdown = withFrontmatterLine(markdown, READERS_ASIDE, JSON.stringify(lost));
+  if (lost !== undefined && out?.hide) markdown = withFrontmatterLine(withFrontmatterLine(markdown, READERS_ASIDE, JSON.stringify(lost)), 'readable_by', JSON.stringify([...(normalizeReaders(parseMarkdown(markdown, relPath).frontmatter) ?? []).filter((r) => r !== NOBODY), `${ASIDE_READER}${lost}`]));
   else if (lost !== undefined) (summary.readersLost ??= []).push(slug);
   if (legacyPurgeCheckMarkdown) {
     let legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });

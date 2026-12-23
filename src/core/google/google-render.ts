@@ -15,6 +15,7 @@ import { renderAttachmentInspection, threadAttachmentReceipts } from './attachme
 
 import { emailCitation } from '../output/scaffold.ts';
 import { normalizeReaders } from '../access/principals.ts';
+import { ASIDE_READER } from '../engine-sql/google-hidden.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { speakerOwnerFromTurns, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -376,9 +377,9 @@ export function withPrivateVisibility(markdown: string): string {
   return withFrontmatterLine(markdown, 'visibility', 'private');
 }
 
-/** The render with the limits its stored pages carry: private when one is private, and readable only by the people every page that names readers lists. */
+/** The render with the limits its stored pages carry: private when one is private, and readable only by the people every page that names readers lists. The name gbrain puts on a closed list isn't one. */
 export function withStoredAccess(markdown: string, pages: ReadonlyArray<{ type: string; frontmatter: unknown }>): string {
-  const lists = pages.map((p) => normalizeReaders(p.frontmatter)).filter((l) => l !== null);
+  const lists = pages.map((p) => normalizeReaders(p.frontmatter)?.filter((r) => !r.startsWith(ASIDE_READER))).filter((l) => l !== undefined);
   const limited = lists.length === 0 ? markdown
     : withFrontmatterLine(markdown, 'readable_by', JSON.stringify(lists.reduce((all, l) => all.filter((r) => l.includes(r)))));
   return pages.some((p) => isPrivacyPrivatePage(p)) ? withPrivateVisibility(limited) : limited;
