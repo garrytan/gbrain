@@ -669,7 +669,7 @@ function takeCollision(rows: number[], sections: Map<number, FenceSection>, slug
  */
 export async function prepareCanonicalProjections(engine: BrainEngine, page: ParsedPage, slug: string, sourceId: string,
   prior: PageSnapshot | null, writer: ProjectionWriter, policy?: TimelineWritePolicy,
-  opts?: { linksFencePack?: ResolvedPack | null }): Promise<(tx: BrainEngine, pageId?: number) => Promise<CanonicalProjectionResult>> {
+  opts?: { linksFencePack?: ResolvedPack | null; preservePriorLinkSemantics?: boolean }): Promise<(tx: BrainEngine, pageId?: number) => Promise<CanonicalProjectionResult>> {
   // #7247: a fence row without a valid_from takes the page's stated date, as extract_facts does, never the import time.
   const factDate = pageFactDate({ slug, frontmatter: page.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
   const { factRows, takes, quoted, sections, untilCells } = compileCanonicalProjections(page, slug, sourceId, factDate);
@@ -680,10 +680,10 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   const fenceReads = { facts: readFenceBlocks(page, 'facts'), takes: readFenceBlocks(page, 'takes') };
   // G5: the links fence projects its own edges; a body with no fence (or one that does not parse) leaves them as they are.
   const fenceLinks = projectFences && !bodyUnread(page) ? await linksFenceProjectionRows(engine, sourceId, page, opts?.linksFencePack !== undefined ? { pack: opts.linksFencePack } : {}) : null;
-  let preservePriorLinkSemantics = false;
+  let preservePriorLinkSemantics = opts?.preservePriorLinkSemantics ?? false;
   if (fenceLinks && opts?.linksFencePack === undefined) {
     try {
-      preservePriorLinkSemantics = (await requireRelationSemantics(engine, { sourceId })).sourceFallback;
+      preservePriorLinkSemantics = (await requireRelationSemantics(engine, { sourceId })).brainFallback;
     } catch (error) {
       preservePriorLinkSemantics = true;
       if (!(error instanceof RelationSemanticsPackError)) {

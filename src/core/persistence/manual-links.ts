@@ -248,7 +248,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   }
   let cachedStoredState: ReturnType<typeof storedFenceState> | undefined;
   const loadStoredState = () => (cachedStoredState ??= storedFenceState(engine, pageId));
-  if (required.sourceFallback && ((row.operation === 'add_link' && absent) || priorFence.state === 'parsed')) {
+  if (required.brainFallback && ((row.operation === 'add_link' && absent) || priorFence.state === 'parsed')) {
     const { edges } = await loadStoredState();
     // Only inspect stored-semantics drift when rebuilding an absent fence on add_link (after target visibility
     // checks above) or mutating a caller-readable parsed fence (scoped to visibleFenceKeys). Absent-fence
@@ -263,9 +263,9 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
       .filter(e => e.semantics && e.semantics !== resolveRelationSemantics(e.type, required.semantics))
       .map(e => e.type))].sort();
     if (driftedTypes.length) {
-      const fix = `Configure the active schema pack on the brain host (\`gbrain config set schema_pack <pack>\` or \`gbrain schema active --json\`), then submit ${row.operation} again.`;
+      const fix = `Configure the brain-wide schema pack on the brain host (\`gbrain config set schema_pack <pack>\` or \`gbrain schema active --json\`), then submit ${row.operation} again.`;
       throw opError('unavailable',
-        `The active schema pack (${required.sourcePack.manifest.name}) resolves stored link type(s) on this page (${driftedTypes.join(', ')}) differently from their stored temporal semantics, which disagrees with the pack that wrote them. Nothing was changed. ${fix}`,
+        `No explicit brain-wide schema_pack is configured (falling back to gbrain-base), and the active schema pack (${required.sourcePack.manifest.name}) resolves stored link type(s) on this page (${driftedTypes.join(', ')}) differently from their stored temporal semantics, which disagrees with the pack that wrote them. Nothing was changed. ${fix}`,
         fix);
     }
   }
@@ -318,7 +318,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const fence = await linksFenceProjectionRows(engine, row.source_id, page, { pack: required.sourcePack });
   const prepared = await preparePageMutation(engine, row, config, {
     expectedRevision: snapshot.revision, content: serializePageToMarkdown(page, snapshot.tags),
-  }, undefined, { boundedChunkWrites: true, linksFencePack: required.sourcePack });
+  }, undefined, { boundedChunkWrites: true, linksFencePack: required.sourcePack, preservePriorLinkSemantics: required.brainFallback });
   const origin = { id: stored.page.id, source_id: row.source_id };
   if (row.operation === 'add_link') {
     return { ...prepared, apply: async tx => {
@@ -326,7 +326,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
       const outcome = await prepared.apply(tx);
       await tx.executeRaw(`DELETE FROM links l USING pages t WHERE ${RELATIONSHIP} AND ${DATABASE_ONLY} AND l.origin_page_id IS NULL`,
         [pageId, row.source_id, to, MANAGED_LINK_SOURCES, linkType ?? '', linkSource ?? 'manual']);
-      if (fence) await projectLinksFence(tx, origin, fence, { preservePriorSemantics: required.sourceFallback });
+      if (fence) await projectLinksFence(tx, origin, fence, { preservePriorSemantics: required.brainFallback });
       return { ...outcome, status: 'ok' };
     } };
   }
@@ -354,9 +354,9 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
           AND l.origin_page_id=$1 AND l.origin_field=$2 AND l.to_page_id=v.to_page_id AND l.link_type=v.link_type)))
       RETURNING lt.from_page_id, lt.to_page_id, lt.link_type`, [pageId, LINKS_FENCE_ORIGIN_FIELD],
       [{ rows: removedRows.map(({ to_page_id, link_type, link_source }) => ({ to_page_id, link_type, link_source })) }]) : [];
-    if (keys.length) await refreshRelationships(tx, keys, { preservePriorSemantics: required.sourceFallback });
+    if (keys.length) await refreshRelationships(tx, keys, { preservePriorSemantics: required.brainFallback });
     const outcome = await prepared.apply(tx);
-    if (fence) await projectLinksFence(tx, origin, fence, { preservePriorSemantics: required.sourceFallback });
+    if (fence) await projectLinksFence(tx, origin, fence, { preservePriorSemantics: required.brainFallback });
     const derived = await tx.executeRaw<{ link_type: string; link_source: string }>(`SELECT DISTINCT l.link_type, l.link_source FROM links l, pages t
       WHERE ${RELATIONSHIP} AND l.link_source = ANY($4::text[]) ORDER BY l.link_type, l.link_source`, params);
     return { ...outcome, status: 'ok', removed: before - await count(), ...(derived.length ? { derived_from_text: derived,

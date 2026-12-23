@@ -331,7 +331,7 @@ export async function sweepStaleRelationships(engine: BrainEngine, limit = 2000)
     let preservePriorSemantics = true;
     try {
       const req = await requireRelationSemantics(engine);
-      preservePriorSemantics = req.sourceFallback;
+      preservePriorSemantics = req.brainFallback;
     } catch (e) {
       if (!(e instanceof RelationSemanticsPackError)) throw e;
     }

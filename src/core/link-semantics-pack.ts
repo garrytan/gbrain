@@ -42,6 +42,8 @@ export interface RequiredRelationSemantics {
   semantics: ReadonlyMap<string, 'state' | 'event'>;
   /** Resolved active schema pack for the requested sourceId (or brain-wide when omitted). */
   sourcePack: ResolvedPack;
+  /** True when the brain-wide active pack fell back to default gbrain-base with no explicit config/env/db/home selection. */
+  brainFallback: boolean;
   /** True when the active pack for sourceId fell back to default gbrain-base with no explicit config/env/db/home selection. */
   sourceFallback: boolean;
 }
@@ -132,7 +134,7 @@ export async function requireRelationSemantics(
       : brainFallback;
     setPackRelationSemantics(semantics);
     _packSemanticsFallback = brainFallback;
-    return { semantics, sourcePack, sourceFallback };
+    return { semantics, sourcePack, brainFallback, sourceFallback };
   } catch (error) {
     if (error instanceof RelationSemanticsPackError) throw error;
     throw new RelationSemanticsPackError(error instanceof Error ? error.message : String(error), error);

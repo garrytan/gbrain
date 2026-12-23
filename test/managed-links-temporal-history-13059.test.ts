@@ -1322,7 +1322,7 @@ for (const backend of testBackends()) {
             expect(isPackSemanticsFallback()).toBe(true);
             await engine.addLink(BOB, BETA, 'derived mention', 'works_at', 'markdown');
             expect((await readRelState(engine, BOB, BETA, 'works_at')).semantics).toBe('event');
-            await engine.addLinksBatch([{ from_slug: BOB, to_slug: BETA, link_type: 'works_at', context: 'batch mention', link_source: 'markdown' }]);
+            await engine.addLinksBatch([{ from_slug: BOB, to_slug: BETA, link_type: 'works_at', context: 'batch mention', link_source: 'ner' }]);
             expect((await readRelState(engine, BOB, BETA, 'works_at')).semantics).toBe('event');
             await expect(op(
               { ...ctx, config: { engine: engine.kind, embedding_disabled: true } },
@@ -1331,6 +1331,80 @@ for (const backend of testBackends()) {
             )).rejects.toMatchObject({ code: 'unavailable' });
             expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual(['start 2021-03-01', 'start 2023-06-01']);
 
+          });
+        }, { open, setup: gitSetup });
+      } finally {
+        setPackRelationSemantics(new Map());
+        _resetPackLocatorForTests();
+        _resetPackCacheForTests();
+        rmSync(packDir, { recursive: true, force: true });
+      }
+    }, 180_000);
+
+    test('bound source (schema_pack.source.default=gbrain-base) inheriting home-only event override fails closed and preserves event semantics when home config disappears', async () => {
+      const packDir = mkdtempSync(join(tmpdir(), 'gbrain-pack-bound-source-13059-'));
+      const overridePack = {
+        api_version: 'gbrain-schema-pack-v1',
+        name: 'org-bound-source-event-13059',
+        version: '1.0.0',
+        extends: 'gbrain-base',
+        page_types: [],
+        frontmatter_links: [],
+        link_types: [{ name: 'works_at', temporal: 'event' }],
+      };
+      writeFileSync(join(packDir, 'pack.json'), JSON.stringify(overridePack));
+      __setPackLocatorForTests(name => name === overridePack.name ? join(packDir, 'pack.json') : bundledPackPath(name));
+      _resetPackCacheForTests();
+      try {
+        await managedBrain(async ({ engine, ctx }) => {
+          const cfgFile = join(process.env.GBRAIN_HOME!, '.gbrain', 'config.json');
+          mkdirSync(join(process.env.GBRAIN_HOME!, '.gbrain'), { recursive: true });
+          await withEnv({ GBRAIN_SCHEMA_PACK: undefined }, async () => {
+            writeFileSync(cfgFile, JSON.stringify({ engine: engine.kind, schema_pack: overridePack.name }));
+            _resetPackCacheForTests();
+            await seedManaged(ctx);
+            // Explicitly bind the default source to gbrain-base BEFORE writing Bob's works_at event.
+            // Because temporal semantics are brain-wide, the home-only brain pack makes works_at an event for default too.
+            await engine.setConfig('schema_pack.source.default', 'gbrain-base');
+            await putManaged(ctx, BOB, '# Bob Example\n\nBound-source override pack page.\n');
+            await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2023-06-01', context: 'event 2023' });
+            await op(ctx, 'add_link', { from: ALICE, to: BETA, link_type: 'works_at', valid_from: '2023-06-01', context: 'alice event 2023' });
+            expect((await readRelState(engine, BOB, BETA, 'works_at')).semantics).toBe('event');
+            expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual(['start 2023-06-01']);
+            expect((await readRelState(engine, ALICE, BETA, 'works_at')).semantics).toBe('event');
+
+            // Home config disappears on a cold host; schema_pack.source.default='gbrain-base' remains bound so
+            // sourceFallback is false, while brainFallback is true.
+            await disposePersistenceConsumer(engine);
+            rmSync(cfgFile, { force: true });
+            setPackRelationSemantics(new Map());
+            _resetPackCacheForTests();
+            const coldCtx = { ...ctx, config: { engine: engine.kind, embedding_disabled: true } };
+            const defaultReq = await requireRelationSemantics(engine, { sourceId: 'default' });
+            expect(defaultReq.sourceFallback).toBe(false);
+            expect(defaultReq.brainFallback).toBe(true);
+
+            // Canonical put_page on the bound source modifying a dated fence row MUST preserve stored event semantics instead of flipping to state.
+            const aliceNow = (await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!;
+            await putManaged(coldCtx, ALICE, aliceNow.page.compiled_truth.replace('2023-06-01', '2023-06-02'));
+            expect((await readRelState(engine, ALICE, BETA, 'works_at')).semantics).toBe('event');
+
+            // Fresh add_link on the bound source MUST fail closed (unavailable) and preserve the 2023 row and note.
+            await expect(op(
+              coldCtx,
+              'add_link',
+              { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2020-01-01', context: 'event 2020' },
+            )).rejects.toMatchObject({ code: 'unavailable' });
+            const bobAfter = (await engine.readPageSnapshot(BOB, { sourceId: 'default' }))!;
+            const parsed = parseLinksFence(bobAfter.page.compiled_truth);
+            expect(parsed.state).toBe('parsed');
+            if (parsed.state === 'parsed') {
+              expect(parsed.rows.map(r => [r.to, r.type, r.validFrom, r.validUntil, r.context])).toEqual([
+                [BETA, 'works_at', '2023-06-01', undefined, 'event 2023'],
+              ]);
+            }
+            expect((await readRelState(engine, BOB, BETA, 'works_at')).semantics).toBe('event');
+            expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual(['start 2023-06-01']);
           });
         }, { open, setup: gitSetup });
       } finally {
