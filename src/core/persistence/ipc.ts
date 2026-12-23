@@ -384,10 +384,14 @@ export async function startPersistenceIpcServer(
 
 /** No receipt is fabricated when delivery is ambiguous: the durable state is unknown. */
 export class PersistenceIpcTransportError extends Error {
-  constructor(public sent: boolean, public requestId?: string) {
+  /** Set on a read that reached its own deadline (`--timeout`, else the read default): it timed out, whatever the owner was doing. */
+  readDeadlineMs?: number;
+  /** `timedOut`: the owner still held the connection when this side stopped waiting, so it is busy rather than gone. */
+  constructor(public sent: boolean, public requestId?: string, public timedOut = false) {
     super(sent && requestId
       ? `The persistence response was lost. Submission state is unknown for request ${requestId}.`
-      : 'The local persistence owner is unavailable.');
+      : timedOut && !sent ? 'The gbrain serve that holds this brain is busy and did not answer in time. The command was not sent to it, so it changed nothing.'
+        : 'The local persistence owner is unavailable.');
     this.name = 'PersistenceIpcTransportError';
   }
   toJSON() {
@@ -398,7 +402,8 @@ export class PersistenceIpcTransportError extends Error {
       suggestion: this.requestId
         ? `Retry the same operation and arguments with request_id ${this.requestId}; do not generate a replacement ID.`
         : this.sent ? 'Inspect writer status and local registrations before repeating administration; the acknowledgment was lost.'
-          : 'Restart the persistence owner, then retry.',
+          : this.timedOut ? 'Run the same command again once the call it is working on is done. If it never answers, restart the agent session or server that runs it.'
+            : 'Restart the persistence owner, then retry.',
     };
   }
 }
@@ -482,7 +487,7 @@ async function exchange(socketPath: string, request: unknown, timeoutMs: number,
       if (error) reject(error); else resolve(result);
     };
     const lost = () => settle(new PersistenceIpcTransportError(sent, requestId));
-    const timer = setTimeout(lost, timeoutMs);
+    const timer = setTimeout(() => settle(new PersistenceIpcTransportError(sent, requestId, sent)), timeoutMs);
     socket.once('error', lost);
     socket.once('close', () => { if (!done) lost(); });
     socket.once('connect', () => {
@@ -512,8 +517,11 @@ async function exchange(socketPath: string, request: unknown, timeoutMs: number,
   });
 }
 
+/** Asks what the owner can do. It carries no work, so a failure here never leaves a command's outcome open: `sent` is false. */
 export async function requestPersistenceCapabilities(socketPath: string, timeoutMs = 2_000): Promise<PersistenceIpcCapabilities> {
-  const value = await exchange(socketPath, { version: 1, kind: 'capabilities' }, timeoutMs);
+  const value = await exchange(socketPath, { version: 1, kind: 'capabilities' }, timeoutMs).catch((error: unknown) => {
+    throw error instanceof PersistenceIpcTransportError ? new PersistenceIpcTransportError(false, undefined, error.timedOut) : error;
+  });
   if (!record(value) || value.version !== 1 || !isWriteRequestId(value.brain_id)
     || !Array.isArray(value.operations) || !value.operations.every(isPersistenceIpcOperation)
     || value.administration !== undefined && (!Array.isArray(value.administration) || !value.administration.every(isPersistenceAdminOperation))
@@ -548,13 +556,16 @@ export async function requestPersistenceProjectionStatus(socketPath: string, tim
     ...(typeof value.as_of === 'string' ? { as_of: value.as_of } : {}) };
 }
 
-export async function requestPersistenceOperation(socketPath: string, request: PersistenceIpcRequest, timeoutMs = 30_000): Promise<unknown> {
+/** How long an operation or administration request waits for its answer unless the caller says otherwise. */
+export const PERSISTENCE_IPC_TIMEOUT_MS = 30_000;
+
+export async function requestPersistenceOperation(socketPath: string, request: PersistenceIpcRequest, timeoutMs = PERSISTENCE_IPC_TIMEOUT_MS): Promise<unknown> {
   if (!operationRequest(request)) throw clientBug('Invalid persistence request envelope.');
   return exchange(socketPath, request, timeoutMs,
     typeof request.params.request_id === 'string' ? request.params.request_id : undefined);
 }
 
-export async function requestPersistenceAdministration(socketPath: string, request: PersistenceIpcAdminRequest, timeoutMs = 30_000): Promise<unknown> {
+export async function requestPersistenceAdministration(socketPath: string, request: PersistenceIpcAdminRequest, timeoutMs = PERSISTENCE_IPC_TIMEOUT_MS): Promise<unknown> {
   if (!administrationRequest(request)) throw clientBug('Invalid local administration envelope.');
   return exchange(socketPath, request, timeoutMs,
     typeof request.params.request_id === 'string' ? request.params.request_id : undefined);

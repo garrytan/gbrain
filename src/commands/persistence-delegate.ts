@@ -8,7 +8,8 @@ import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts
 import { isPersistenceIpcMutation, PersistenceIpcTransportError } from '../core/persistence/ipc.ts';
 import { DEFAULT_READ_WALLCLOCK_MS } from '../core/cli-socket/protocol.ts';
 import { RemoteMcpError } from '../core/remote-mcp-error.ts';
-import { getCliOptions } from '../core/cli-options.ts';
+import { getCliOptions, parseGlobalFlags } from '../core/cli-options.ts';
+import { hostedCommand } from '../core/hosted-command.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../core/exit-codes.ts';
 import { acceptPendingCovers, acceptPendingRequested, pendingReceiptOf, pollCommand, WRITE_EXIT_DOCS, writeErrorExitCode } from '../core/persistence/write-wait.ts';
 import { cliRenderContext, toAgentError } from '../core/agent-output.ts';
@@ -18,6 +19,13 @@ export async function reportPersistenceCliError(error: unknown, json = false,
   out: (payload: string) => Promise<void> = writeStdoutFinal): Promise<boolean> {
   if (!(error instanceof OperationError || error instanceof PersistenceIpcTransportError
     || error instanceof RemoteMcpError && (error.detail?.request_id || error.detail?.write_request))) return false;
+  // #12391: a read that reached its deadline in the owner ends as it does without one: a timeout, not a lost owner.
+  if (error instanceof PersistenceIpcTransportError && error.readDeadlineMs !== undefined) {
+    const hint = getCliOptions().timeoutMs ? '' : ` (default ${error.readDeadlineMs}ms; pass --timeout=Ns to override)`;
+    console.error(`gbrain ${cliCommandOf(hostedCommand()?.caller.argv ?? parseGlobalFlags(process.argv.slice(2)).rest)} timed out${hint}.`);
+    setCliExitVerdict(124);
+    return true;
+  }
   const detail = error.toJSON();
   // #5232: an admitted pending write is not a failure; it exits
   // PENDING_WRITE_EXIT_CODE (0 with --accept-pending) and names how to poll.

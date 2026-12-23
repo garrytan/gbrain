@@ -9,8 +9,8 @@ import { reviveOperationError } from '../core/cli-socket/protocol.ts';
 import { noteCommittedProgress, noteForwardProgress } from '../core/forward-progress.ts';
 import type { PersistenceAdminExtension } from '../core/persistence/admin-contract.ts';
 import type { HostedFailure, HostedPoll } from '../core/persistence/hosted-run.ts';
-import { requestPersistenceCapabilities, ownerAdministers, PersistenceIpcTransportError } from '../core/persistence/ipc.ts';
-import { maybeDelegateLocalAdministration, OWNER_STARTUP_WAIT_MS } from '../core/persistence/local-client.ts';
+import { ownerAdministers, PersistenceIpcTransportError } from '../core/persistence/ipc.ts';
+import { maybeDelegateLocalAdministration, residentOwnerCapabilities } from '../core/persistence/local-client.ts';
 import type { ResidentOwner } from '../core/persistence/resident-owner.ts';
 import { registerCleanup, registerSignalOwner } from '../core/process-cleanup.ts';
 import { endSlowRead, noteInterrupted } from '../core/read-heartbeat.ts';
@@ -41,12 +41,8 @@ export const hostedStart = (args: string[], brain: string | null, brainId: strin
 /** Whether the owner runs `operation`; an older owner, or any failure to reach it, leaves the command to its own path. */
 export async function ownerHosts(owner: ResidentOwner, operation: PersistenceAdminExtension): Promise<boolean> {
   if (!owner.socketPath) return false;
-  for (const deadline = Date.now() + OWNER_STARTUP_WAIT_MS; ;) {
-    try { return ownerAdministers(await requestPersistenceCapabilities(owner.socketPath), operation); } catch (error) {
-      if (!(error instanceof PersistenceIpcTransportError) || Date.now() > deadline || !(await owner.inspect()).held) return false;
-      await new Promise(done => setTimeout(done, 100));
-    }
-  }
+  // silent-read-ok: the command's own path then says who holds the brain.
+  try { return ownerAdministers(await residentOwnerCapabilities(owner.socketPath, owner.inspect, owner.holder), operation); } catch { return false; }
 }
 
 export async function followHostedRun(owner: ResidentOwner, send: HostedSend, client: {

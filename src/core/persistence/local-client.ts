@@ -17,7 +17,7 @@ import { isWriteRequestId } from './types.ts';
 import {
   isPersistenceIpcMutation, isPersistenceIpcOperation, isPersistenceIpcRegistration,
   persistenceSocketPathForConfig, requestPersistenceCapabilities, requestPersistenceOperation,
-  PersistenceIpcTransportError, type PersistenceIpcCapabilities, type PersistenceIpcRegistration,
+  PERSISTENCE_IPC_TIMEOUT_MS, PersistenceIpcTransportError, type PersistenceIpcCapabilities, type PersistenceIpcRegistration,
   requestPersistenceAdministration, ownerAdministers, PERSISTENCE_IPC_READ_EXTENSIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, PERSISTENCE_ROOM_MAX_CHARS,
 } from './ipc.ts';
 import type { PersistenceAdminOperation } from './admin-contract.ts';
@@ -108,27 +108,36 @@ function delegatedResult(result: unknown, roomSent: boolean, metaSent = false): 
 
 /** How long a caller waits for a serve that already holds the datastore to bind its owner socket. */
 export const OWNER_STARTUP_WAIT_MS = 3_000;
+/** How long a caller waits for a busy serve's first answer, unless its own deadline is shorter. PGLite runs a statement on the serve's only thread, so during a long one it answers nobody; a serve that is gone closes the connection at once. */
+export const OWNER_BUSY_WAIT_MS = 60_000;
 
 /**
  * The resident owner's capabilities. A `gbrain serve` takes the datastore lock before it binds its persistence
  * socket (the MCP handshake sits in between), so a call that lands in that window finds a serve holder and no
  * socket. That is an owner starting, not an owner gone: the probe is repeated for a bounded wait while the same
  * serve still holds the lock; a holder that is not a serve, a released lock or any answer other than "no socket"
- * ends the wait at once. Never falls through to the engine path.
+ * ends the wait at once. A serve in the middle of a long statement is given `OWNER_BUSY_WAIT_MS` to answer (#12324).
+ * Never falls through to the engine path.
  */
-async function residentOwnerCapabilities(socketPath: string, reinspect: () => LockHolderInfo | Promise<LockHolderInfo>, holder: LockHolderInfo,
-  startupWaitMs = OWNER_STARTUP_WAIT_MS): Promise<PersistenceIpcCapabilities> {
+export async function residentOwnerCapabilities(socketPath: string, reinspect: () => LockHolderInfo | Promise<LockHolderInfo>, holder: LockHolderInfo,
+  startupWaitMs = OWNER_STARTUP_WAIT_MS, timeoutMs = OWNER_BUSY_WAIT_MS): Promise<PersistenceIpcCapabilities> {
   const deadline = Date.now() + startupWaitMs;
   for (;;) {
-    try { return await requestPersistenceCapabilities(socketPath); }
+    try { return await requestPersistenceCapabilities(socketPath, holder.serve === true ? Math.min(timeoutMs, OWNER_BUSY_WAIT_MS) : undefined); }
     catch (error) {
-      const starting = error instanceof PersistenceIpcTransportError && !error.sent && holder.serve === true && Date.now() < deadline;
+      const starting = error instanceof PersistenceIpcTransportError && !error.timedOut && holder.serve === true && Date.now() < deadline;
       if (!starting) throw error;
       await new Promise(resolve => setTimeout(resolve, 100));
       const again = await reinspect();
       if (!again.held || again.serve !== true || again.pid !== holder.pid) throw error;
     }
   }
+}
+
+/** Marks a read whose own deadline passed unanswered. A write keeps "outcome unknown": it may still commit. */
+function atReadDeadline(error: unknown, operation: string, timeoutMs = PERSISTENCE_IPC_TIMEOUT_MS): unknown {
+  if (error instanceof PersistenceIpcTransportError && error.timedOut && !isPersistenceIpcMutation(operation)) error.readDeadlineMs = timeoutMs;
+  return error;
 }
 
 /** Administration uses a separate CLI-only envelope and never manufactures a new credential. */
@@ -142,7 +151,7 @@ export async function maybeDelegateLocalAdministration(
   if (!owner) return { handled: false };
   const { holder, socketPath } = owner;
   if (!socketPath) throw noDiscoveryPath('The PGLite owner has no persistence discovery path.', holder);
-  const capability = await residentOwnerCapabilities(socketPath, owner.inspect, holder, options.startupWaitMs);
+  const capability = await residentOwnerCapabilities(socketPath, owner.inspect, holder, options.startupWaitMs, options.timeoutMs);
   if (!ownerAdministers(capability, operation)) throw new OperationError('owner_unavailable',
     'The running owner does not support this local administration command.', 'Upgrade and restart the owner before administering this brain.');
   const registration = readPersistenceCliRegistration(capability.brain_id);
@@ -220,14 +229,17 @@ export async function maybeDelegateLocalOperation(
   // These belong to the CLI context/renderer, not the operation schema.
   if (sourceInParams) delete wireParams.source;
   delete wireParams.json;
+  const started = Date.now();
+  /** What is left of the caller's deadline once the owner has answered. */
+  const remainingMs = () => options.timeoutMs === undefined ? undefined : Math.max(1, options.timeoutMs - (Date.now() - started));
   let capability: PersistenceIpcCapabilities;
-  try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(pglitePath), holder, options.startupWaitMs); }
+  try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(pglitePath), holder, options.startupWaitMs, options.timeoutMs); }
   catch (error) {
     // A holder that is not a serve and answers no owner socket is another
     // command (concurrent CLI call) or an unverifiable pre-kernel legacy lock:
     // the engine path waits for or diagnoses its lock (C-3 legacy_owner_unverified).
-    if (error instanceof PersistenceIpcTransportError && !error.sent && holder.serve !== true) return { handled: false };
-    throw error;
+    if (error instanceof PersistenceIpcTransportError && !error.timedOut && holder.serve !== true) return { handled: false };
+    throw options.timeoutMs !== undefined && options.timeoutMs <= OWNER_BUSY_WAIT_MS ? atReadDeadline(error, operation, options.timeoutMs) : error;
   }
   if (!capability.operations.includes(operation) && !capability.read_extensions?.includes(operation)) {
     throw new OperationError('owner_unavailable', `The running persistence owner does not support '${operation}'.`,
@@ -273,14 +285,16 @@ export async function maybeDelegateLocalOperation(
     ...(marker && capability.agent_marker ? { agent_marker: marker } : {}) };
   if (!isPersistenceIpcMutation(operation)) {
     const metaSent = !roomSent && capability.meta === true;
-    return delegatedResult(await requestPersistenceOperation(socketPath, metaSent ? { ...request, with_meta: true as const } : request, options.timeoutMs), roomSent, metaSent);
+    const timeoutMs = remainingMs();
+    return delegatedResult(await requestPersistenceOperation(socketPath, metaSent ? { ...request, with_meta: true as const } : request, timeoutMs)
+      .catch((error: unknown) => { throw atReadDeadline(error, operation, options.timeoutMs); }), roomSent, metaSent);
   }
   // #5232: the owner waits the caller's wait within one transport deadline; an
   // owner without `write_wait` waits its own bound and the replay keeps the rest.
   const waitMs = options.writeWaitMs ?? currentCliWriteWait().waitMs;
   const deadline = Date.now() + waitMs;
   const result = await replayWhilePending(() => {
-    const budget = writeExchangeBudget(Math.max(0, deadline - Date.now()), options.timeoutMs);
+    const budget = writeExchangeBudget(Math.max(0, deadline - Date.now()), remainingMs());
     return requestPersistenceOperation(socketPath,
       capability.write_wait ? { ...request, write_wait_ms: budget.waitMs } : request, budget.timeoutMs);
   }, waitMs);

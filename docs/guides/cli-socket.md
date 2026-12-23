@@ -123,6 +123,12 @@ the same when the serve never answers in time. A client that disconnects
 before its answer (killed by its own `timeout`) cancels the request the same
 way, and the serve logs it.
 
+Beside a serve on a PGLite brain, a command that finds the serve in the middle of
+a long call waits up to 60 seconds for its first answer, or its own `--timeout`
+when that is shorter. A read that reaches its deadline prints
+`gbrain <command> timed out.` and exits 124. A write that could not be handed
+over in that time exits 1 and says that it was not sent, so nothing changed.
+
 While warm CLI calls flow, the serve's idle maintenance sweep does not start:
 a socket request counts as activity, as MCP stdin data does. The serve logs
 `idle sweep: started` and `idle sweep: finished in <n> ms` around each sweep.
