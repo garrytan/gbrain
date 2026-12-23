@@ -15,7 +15,7 @@ import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, front
 import { alignWithStored } from './align-stored.ts';
 import { keptWithoutTag } from './kept-import-file.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
-import { applyInference } from '../frontmatter-inference.ts';
+import { readCanonicalAsImported } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
 import { committedBlob, committedPendingImport, headBlob, isHeadPathAbsent, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
@@ -259,19 +259,6 @@ export function publishesDatabaseOnly(root: string, slug: string, snapshot: { pa
   if (!snapshot || snapshot.page.deleted_at) return false;
   return isSourceDbOnlySlug(root, slug, 'refuse') || isNeverFiledDerivedPage(slug, snapshot.page);
 }
-/**
- * #6605: a canonical file read the way the importer reads it. A file with no frontmatter under a
- * directory-inference rule is imported with the frontmatter and tags inferred from its path
- * (`applyInference` after stripping a BOM: import-prepare.ts, import-file.ts), so comparing its raw bytes
- * with the stored row reads every untouched file as drift. `sourcePath` is the path the importer infers
- * from (`scannerSourcePath`). Inference is deterministic, so this reproduces what the import stored;
- * `inferred` is false when no rule applies (the bytes are read as they are).
- */
-export function readCanonicalAsImported(bytes: string, sourcePath: string): { content: string; inferred: boolean } {
-  const inference = applyInference(sourcePath, bytes.replace(/^\uFEFF/, ''));
-  return inference.inferred.skipped === true ? { content: bytes, inferred: false } : { content: inference.content, inferred: true };
-}
-
 /**
  * Whether file bytes hold the snapshot's page: the canonical (format-insensitive)
  * comparison prepareFileTarget applies before replacing a canonical file. Lint
