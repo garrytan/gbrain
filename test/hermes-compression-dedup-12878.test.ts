@@ -741,7 +741,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     const loaded = await loadSession('hermes', 's-sec-2', [dbPath]);
     expect(loaded).not.toBeNull();
     expect(loaded!.session.messages).toHaveLength(2);
-    const redacted = redactSession(loaded!.session, { patterns: [] });
+    const redacted = redactSession(loaded!.session, { patterns: [], labeledEcho: true });
     const allRedactedText = redacted.session.messages.map(m => m.text).join('\n');
     expect(allRedactedText).not.toContain(secretVal);
     expect(allRedactedText).not.toContain(clarifyBareSecret);
@@ -1023,7 +1023,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       'Run the release checklist.',
       'Checked ' + stdSecret + ' and ' + mergedSecret + ' and ' + assistantSecret + ' cleanly.',
     ]);
-    const redactedEcho = redactSession(loadedEcho!.session, { patterns: [] });
+    const redactedEcho = redactSession(loadedEcho!.session, { patterns: [], labeledEcho: true });
     const echoJoined = redactedEcho.session.messages.map((m) => m.text).join('\n');
     expect(echoJoined).not.toContain(stdSecret);
     expect(echoJoined).not.toContain(mergedSecret);
@@ -1032,7 +1032,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
 
     const loadedIso = await loadSession('hermes', 's-dangling-iso', [dbPath]);
     expect(loadedIso).not.toBeNull();
-    const redactedIso = redactSession(loadedIso!.session, { patterns: [] });
+    const redactedIso = redactSession(loadedIso!.session, { patterns: [], labeledEcho: true });
     expect(redactedIso.session.messages[0]!.text).toBe('We mentioned ' + benignFirstLine + ' earlier.');
 
     // 6. Earlier _compressed_summary=1 must NOT steal a trailing dangling label from a
@@ -1052,7 +1052,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
 
     const loadedTrail = await loadSession('hermes', 's-trail', [trailingDbPath]);
     expect(loadedTrail).not.toBeNull();
-    const redactedTrail = redactSession(loadedTrail!.session, { patterns: [] });
+    const redactedTrail = redactSession(loadedTrail!.session, { patterns: [], labeledEcho: true });
     expect(redactedTrail.session.messages.map((m) => m.text)).toEqual([
       'Echo: <REDACTED:labeled_credential>',
       'Staging password:',
@@ -1459,7 +1459,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     ]) {
       expect(s1.messages[0]!.text).toBe('Earlier undated note.');
       expect(s1.messages[0]!.timestamp).toBe('');
-      const redacted = redactSession(s1, { patterns: [] });
+      const redacted = redactSession(s1, { patterns: [], labeledEcho: true });
       const combined = redacted.session.messages.map((m) => m.text).join('\n');
       expect(combined).not.toContain(trailingSecret);
       expect(combined).toContain('<REDACTED:');
@@ -1470,7 +1470,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       (await loadSession('hermes', 'tdn-2', [dbPath]))!.session,
       (await drainHermes(dbPath, 'tdn-2')).sessions[0]!,
     ]) {
-      const redacted = redactSession(s2, { patterns: [] });
+      const redacted = redactSession(s2, { patterns: [], labeledEcho: true });
       expect(redacted.session.messages[0]!.text).toBe('benign-undated-line');
     }
   });

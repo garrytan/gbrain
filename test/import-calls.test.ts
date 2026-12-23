@@ -105,6 +105,7 @@ describe('gbrain import --calls', () => {
     mkdirSync(home);
     const env = { HOME: home, GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_SOURCE: undefined, GBRAIN_SKIP_STARTUP_HOOKS: '1' };
     expect((await runCli(['init', '--pglite', '--no-embedding', '--json'], { env })).exitCode).toBe(0);
+    expect((await runCli(['config', 'set', 'secrets.on_write', 'redact'], { env })).exitCode).toBe(0);
     const calls = join(root, 'calls');
     mkdirSync(calls);
     const token = plantedToken();
@@ -172,6 +173,7 @@ describe('gbrain import --calls', () => {
     mkdirSync(home);
     const env = { HOME: home, GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_SOURCE: undefined, GBRAIN_SKIP_STARTUP_HOOKS: '1' };
     expect((await runCli(['init', '--pglite', '--no-embedding', '--json'], { env })).exitCode).toBe(0);
+    expect((await runCli(['config', 'set', 'secrets.on_write', 'redact'], { env })).exitCode).toBe(0);
     const token = plantedToken();
     const a = join(root, 'a');
     mkdirSync(join(a, `key ${token}`), { recursive: true });

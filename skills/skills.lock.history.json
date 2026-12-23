@@ -632,6 +632,7 @@
     "conversation-archive/SKILL.md": [
       "04c4fd966fc4d6fd0ca2d292b0ffa8c4068f71a3e45927bfeaaed0f3ddb313fd",
       "0d27c637f56fc10f8d27c1f0a02aedf70e2bac4355436e9f67f81b0bc120e3ba",
+      "131ceb06014a69ada9a8fa3eafcd37f87f7e572412a1bb59a7f149295e605fe5",
       "15e860a79e504a1213a17fee35f7acf57d2316acd7aab31ff096d1a7fb0e35cb",
       "191ec02ce4c15384f29462a709d8c0180f2ab88f130cc0b7a7307ba512c88826",
       "1ad40be9ad893eadcf6e9837cc779b37a1f7f4117c0c84a4f53a3da7208c5ed1",
@@ -1664,7 +1665,8 @@
       "7f162dddcc511e97a24db3a46136295fcbda76023019ad8994546744d7b8eb0a"
     ],
     "storage-manifest/SKILL.md": [
-      "1debbefba61007a17cda1525496875d1edfde90642adf3ec031f25a71724807e"
+      "1debbefba61007a17cda1525496875d1edfde90642adf3ec031f25a71724807e",
+      "fd2acccbc883dce5b6e24bc65495a03bdb2060c43d228f5f56b42fa1c6415048"
     ],
     "strategic-reading/SKILL.md": [
       "5be656c39c830153ec7c2f328dc8bdeac05c1412b01b3415de6b5b008926e7a2",

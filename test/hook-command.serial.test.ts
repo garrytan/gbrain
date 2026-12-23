@@ -879,7 +879,9 @@ const assistantLine = (text: string) =>
   JSON.stringify({ type: 'assistant', isSidechain: false, message: { role: 'assistant', content: [{ type: 'text', text }] } });
 
 describe('session-end', () => {
-  test('corpus write redacts a planted secret at write time [S3#2]', async () => {
+  test('corpus write redacts a planted secret at write time with secrets.on_write redact [S3#2]', async () => {
+    mkdirSync(join(tmp, '.gbrain'), { recursive: true });
+    writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ secrets: { on_write: 'redact' } }));
     const projRoot = join(tmp, 'projects');
     const planted = 'sk-' + 'FAKEfakeFAKEfake1234567890';
     const transcript = seedTranscript(join(projRoot, 'p1'), 's.jsonl', [
@@ -1812,7 +1814,9 @@ describe('compact segment lane (cathedral 5)', () => {
     expect((await lastHeartbeat())?.segment).toBe('deadline_scan');
   });
 
-  test('segment content is secret-scanned at write time', async () => {
+  test('segment content is secret-scanned at write time with secrets.on_write redact', async () => {
+    mkdirSync(join(tmp, '.gbrain'), { recursive: true });
+    writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ secrets: { on_write: 'redact' } }));
     const projRoot = join(tmp, 'projects');
     const planted = 'sk-' + 'FAKEfakeFAKEfake1234567890';
     const transcript = seedTranscript(join(projRoot, 'p1'), 'g.jsonl', [
