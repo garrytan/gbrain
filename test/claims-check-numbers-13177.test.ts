@@ -71,6 +71,23 @@ test('a number that can be read two ways is named with both, and never supported
   expect(verdicts('Tenemos 1.250 clientes activos.', 'Tenemos 1250 clientes activos.', 'Tenemos 1300 clientes activos.')).toEqual(['conflicts']);
 });
 
+test('a percent sign after a Chinese, Japanese or Korean unit counts', () => {
+  for (const percent of ['%', ' %', '％', ' percent']) {
+    expect(verdicts(`Growth was 3万${percent}.`, 'Growth was 30000.')).toEqual(['conflicts']);
+    expect(verdicts(`Growth was 3万${percent}.`, 'Growth was 30000%.')).toEqual(['supported']);
+  }
+  expect(verdicts('Growth was 3万.', 'Growth was 3万%.')).toEqual(['conflicts']);
+});
+
+test('a draft that names no language takes the thousands space of the line it is compared with', () => {
+  expect(verdicts('Clients: 1 250.', 'Nous avons 1 250 clients.')).toEqual(['supported']);
+  expect(verdicts('Nous avons 1 250 clients.', 'Clients: 1 250.')).toEqual(['supported']);
+  expect(verdicts('Clients: 1 250.', 'Nous avons 1 250 000 clients.')).toEqual(['conflicts']);
+  expect(verdicts('Clients: 1 250.', 'Nous avons 1 250 clients.', 'Nous avons 1 300 clients.')).toEqual(['conflicts']);
+  expect(verdicts('Clients: 1 250.', 'Nous avons 250 clients et 1 bureau.')).toEqual(['conflicts']);
+  expect(verdicts('Phase 2 100 users.', 'The phase 2 users are 100.', 'Nous avons 2 100 clients.')).toEqual(['supported']);
+});
+
 test('two numbers of one sentence are each checked with their own words', () => {
   expect(verdicts('Der Umsatz stieg um 5 % und die Kundenzahl um 8 %.', 'Der Umsatz stieg um 8 %.', 'Die Kundenzahl stieg um 5 %.')).toEqual(['conflicts']);
   expect(verdicts('売上は3億円です。顧客は12社です。', '売上は3億円です。', '顧客は15社です。')).toEqual(['supported', 'conflicts']);

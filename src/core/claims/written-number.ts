@@ -53,10 +53,11 @@ const EAST_PART = `${PLAIN}\\s?${EAST_UNITS}`;
 /** 1 250 000 and, where `space` allows it, 1 250. */
 const grouped = (space: string) => `\\d{1,3}(?:(?:[\\u00a0\\u202f\\u2009'’]\\d{3})+|(?: \\d{3})${space})(?!\\d)(?:[.,]\\d+)?`;
 const DOTTED = '\\d{1,3}(?:(?:\\.\\d{3}){2,}(?:,\\d+)?|(?:\\.\\d{3})+,\\d+)(?![.,]?\\d)';
+const PERCENT = `%|(?:${[...ENGLISH_PERCENT.slice(1), ...OTHER_PERCENT].sort((a, b) => b.length - a.length).join('|')})(?![\\p{L}\\p{N}_])`;
 const SUFFIX = [...ENGLISH_PERCENT.slice(1), ...OTHER_PERCENT, ...ENGLISH_SCALE.keys(), ...OTHER_SCALE.keys()].sort((a, b) => b.length - a.length).join('|');
 // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- space is a literal at both calls below
 const pattern = (space: string) => new RegExp(`([$€£%]|百分之)?\\s?(?<![\\p{sc=Latin}\\p{sc=Cyrillic}\\p{sc=Greek}\\p{N}_])`
-  + `(?:(${EAST_PART}(?:\\s?${EAST_PART})*(?:\\d{1,4}(?![\\d.,]))?)|(${grouped(space)}|${DOTTED}|${PLAIN})\\s?(%|(?:${SUFFIX})(?![\\p{L}\\p{N}_]))?)`, 'giu');
+  + `(?:(${EAST_PART}(?:\\s?${EAST_PART})*(?:\\d{1,4}(?![\\d.,]))?)(?:\\s?(${PERCENT}))?|(${grouped(space)}|${DOTTED}|${PLAIN})\\s?(%|(?:${SUFFIX})(?![\\p{L}\\p{N}_]))?)`, 'giu');
 const NUMBER = pattern('{2,}');
 const NUMBER_SPACED = pattern('+');
 
@@ -93,9 +94,9 @@ const isoFree = (text: string) => asciiDigits(text).replace(ISO_DATE, ' ');
 /** The numbers of a text, dates in ISO form aside. `spaced`: a space between digits separates thousands (`1 250`). */
 export function writtenNumbers(text: string, spaced: boolean): WrittenNumber[] {
   const out: WrittenNumber[] = [];
-  for (const [whole, before, east, plain, after] of isoFree(text).matchAll(spaced ? NUMBER_SPACED : NUMBER)) {
+  for (const [whole, before, east, eastPercent, plain, after] of isoFree(text).matchAll(spaced ? NUMBER_SPACED : NUMBER)) {
     const suffix = after?.toLowerCase();
-    const percent = !!suffix && (ENGLISH_PERCENT.includes(suffix) || OTHER_PERCENT.includes(suffix));
+    const percent = !!eastPercent || !!suffix && (ENGLISH_PERCENT.includes(suffix) || OTHER_PERCENT.includes(suffix));
     const unit = before && /[$€£]/.test(before) ? 'currency' : percent || before ? 'percent' : '';
     const value = east ? { english: eastValue(east), comma: eastValue(east) } : plainValue(plain!);
     if (!Number.isFinite(value.english) || !Number.isFinite(value.comma)) continue;
@@ -133,7 +134,7 @@ export function numberStyle(text: string): NumberStyle {
   const words = lower.match(/\p{L}+/gu) ?? [];
   const english = words.some(word => ENGLISH.has(word));
   let comma = false, foreignUnit = false;
-  for (const [, , , plain, suffix] of lower.replace(ISO_DATE, ' ').matchAll(NUMBER)) {
+  for (const [, , , , plain, suffix] of lower.replace(ISO_DATE, ' ').matchAll(NUMBER)) {
     if (plain && plainValue(plain).sure) comma = true;
     if (suffix && suffix !== 'mil' && suffix !== 'mn' && (OTHER_SCALE.has(suffix) || OTHER_PERCENT.includes(suffix))) foreignUnit = true;
   }

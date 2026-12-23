@@ -102,8 +102,21 @@ export function allowedLines(page: { slug: string; source_id: string; body: stri
   return out;
 }
 
+/**
+ * `Clients: 1 250` names no language, so the line closest to it tells whether the space separates thousands. Any other
+ * claim is read by its own words.
+ */
+function spacedStyle(claim: Side, lines: readonly AllowedLine[], lineSide: ReturnType<typeof lineReader>): NumberStyle {
+  if (claim.numbers(true).length === claim.numbers(false).length) return claim.style;
+  const closest = lines.map(l => {
+    const { style, words } = lineSide(l), foreign = readsForeign(claim.style, style), lineWords = words(foreign);
+    return { style, date: l.date, overlap: [...claim.words(foreign)].filter(w => lineWords.has(w)).length };
+  }).filter(l => l.overlap > 0).sort((a, b) => b.overlap - a.overlap || b.date.localeCompare(a.date))[0];
+  return closest?.style ?? claim.style;
+}
+
 export function checkClaim(claim: string, lines: readonly AllowedLine[], lineSide = lineReader()): ClaimCheck {
-  const whole = sideOf(claim), foreign = readsForeign(whole.style, whole.style);
+  const whole = sideOf(claim), foreign = readsForeign(whole.style, spacedStyle(whole, lines, lineSide));
   const units = numberClauses(claim, foreign).flatMap(part => writtenNumbers(part, foreign).map(n => ({ part, n })));
   if (units.length < 2) return checkPart(claim, whole, whole.style, whole.numbers(foreign), lines, lineSide);
   const results = units.map(u => checkPart(claim, sideOf(u.part), whole.style, [u.n], lines, lineSide));
