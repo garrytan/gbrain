@@ -277,6 +277,16 @@ function levelReader(mode: 'committed' | 'working', tree: Map<string, GitTreeEnt
   };
 }
 
+/**
+ * Working mode: whether a path is a file no commit holds yet that the index keeps off disk (skip-worktree), or the old path
+ * of its uncommitted rename. Git still has the bytes but there is no level to import, so the page stays as it is until the commit.
+ */
+function hiddenUncommitted(index: Map<string, GitIndexEntry>, tree: Map<string, GitTreeEntry>, eligible: (path: string) => boolean): (path: string) => boolean {
+  const staged = new Set<string>();
+  for (const [path, entry] of index) if (entry.hidden && !tree.has(path) && eligible(path)) staged.add(entry.oid);
+  return path => staged.size > 0 && (index.get(path)?.hidden === true || (!index.has(path) && staged.has(tree.get(path)?.oid ?? '')));
+}
+
 export interface ShadowLevel {
   sourceId: string; incarnation: string; root: string; gitRoot: string; scope: string; slugMode: 'git-root' | 'source-root';
   mode: 'committed' | 'working'; head: string; baselineCommit: string | null; full: boolean;
@@ -829,7 +839,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   const probes = hashed?.probes ?? new Map();
   timings.Dp = t();
 
-  const levelOf = levelReader(mode, tree, root, scope);
+  const levelOf = levelReader(mode, tree, root, scope), uncommittedHidden = hiddenUncommitted(index, tree, eligible);
   // `A` only matters where the file or the database moved (no row settles on `fileSame ∧ dbSame` with a proof): read it
   // for those pages alone, so a converged source reads none. The same walk finds whether any path needs the baseline tree.
   t = timer();
@@ -862,11 +872,6 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     return level === baselineOf(path);
   });
 
-  // Working mode: a file no commit holds yet that the index keeps off disk (skip-worktree), and the old path of its uncommitted
-  // rename. Git still has the bytes but there is no level to import, so the page stays as it is until the commit.
-  const stagedHidden = new Set<string>();
-  for (const [path, entry] of index) if (entry.hidden && !tree.has(path) && eligible(path)) stagedHidden.add(entry.oid);
-  const heldByIndex = (path: string) => stagedHidden.size > 0 && (index.get(path)?.hidden === true || (!index.has(path) && stagedHidden.has(tree.get(path)?.oid ?? '')));
   const parserFor = syncImportParsers(pack?.identity ?? null);
   const fp = (path: string) => parserFor(sourceRelative(path));
   // The page's fields come straight from `pages` (no `PageRow` per path); `at` is its slot, undefined for a page-less path.
@@ -880,7 +885,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     // #5459 (`keptWorkingTreePages`): a page whose import provenance is the pinned Git blob follows Git, so a lingering
     // untracked copy of its file does not keep it.
     const fromGit = working === false || (working === undefined && record && !!pages.blobOid[at]);
-    const presentNow = mode === 'working' ? level !== null || heldByIndex(path) : level === null ? !fromGit && readPresent(root, path, scope) : true;
+    const presentNow = mode === 'working' ? level !== null || uncommittedHidden(path) : level === null ? !fromGit && readPresent(root, path, scope) : true;
     const recordBlobOids = row ? pages.oids(at, level) : [];
     const proof = row ? pages.attested.get(at) : undefined;
     const attested = proof && (proof.arm1 || proof.hash) ? { hash: proof.hash ?? null, arm1: proof.arm1 === true } : null;
