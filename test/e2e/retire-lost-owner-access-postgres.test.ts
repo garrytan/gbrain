@@ -184,7 +184,12 @@ for (const backend of testBackends()) describe(`#12976 other people's waiting wr
     expect(await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state='queued'")).toHaveLength(2);
     await setBytes(Buffer.byteLength(uploaded));
 
+    const reserved = async () => (await engine.executeRaw<{ total: string; brain: string; people: string; texts: string }>(`SELECT ((SELECT sum(terminal_reservation) FROM persistence_requests)+(SELECT COALESCE(sum(terminal_bytes),0) FROM persistence_topology_changes))::text AS total, (SELECT terminal_bytes FROM persistence_counters WHERE key='brain')::text AS brain,
+      (SELECT sum(terminal_bytes) FROM persistence_counters WHERE key LIKE 'principal:%')::text AS people, (SELECT min(terminal_reservation-octet_length(intent::text)) FROM persistence_requests WHERE slug IN ('notes/upload','notes/open'))::text AS texts`))[0];
     await takeOver();
+    // The kept texts are counted: the totals agree with the requests, and each request reserves at least its text.
+    const counted = await reserved();
+    expect([counted.brain, counted.people, Number(counted.texts) >= 0]).toEqual([counted.total, counted.total, true]);
     // The caller asks again, every upload deadline passes and the sweep runs.
     await call('alice', 'commit_page_upload', { upload_id: created }, 0);
     await engine.executeRaw("UPDATE page_body_stagings SET hard_expires_at=now()-interval '3 days', idle_expires_at=now()-interval '3 days', updated_at=now()-interval '3 days'");

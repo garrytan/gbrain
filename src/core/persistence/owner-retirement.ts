@@ -36,6 +36,8 @@ export interface OwnerRetirement {
   writes: { waiting: number; half_finished: number; next: string };
   /** Pages of writes that had finished in the database while their file was still being checked. */
   check_files: string[];
+  /** Hidden files (at their old paths) in which a save a crash cut short may have left a page's text; no purge looks there. */
+  unfinished_copies: string[];
   effects: EndedEffects[];
   limit: string;
 }
@@ -126,12 +128,12 @@ const EFFECT_NEXT: Record<string, string> = {
 
 /** What a retirement would end (preview). Read-only. */
 export async function describeOwnerRetirement(engine: BrainEngine, plan: RetirementPlan): Promise<OwnerRetirement> {
-  const { check_files, too_large, ...writes } = await countOpenWrites(engine, plan.worktrees, PAGE_MAX_BYTES);
+  const { check_files, unfinished_copies, too_large, ...writes } = await countOpenWrites(engine, plan.worktrees, PAGE_MAX_BYTES);
   if (too_large.length) throw opError('request_too_large', `A waiting upload is too large to keep once its owner is retired: ${too_large.join(', ')}. Nothing changed.`,
     'Ask the user: gbrain cancel-write-request <request id> drops that upload, and its text is lost unless its author still has it. Then run this again.',
     { fix: readFix('Lists the waiting writes of each source, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', '--json'] }) });
   const effects = await readOpenEffects(engine, plan.worktrees);
-  return { owners: plan.owners, writes: { ...writes, next: LIST_WRITES }, check_files,
+  return { owners: plan.owners, writes: { ...writes, next: LIST_WRITES }, check_files, unfinished_copies,
     effects: effects.map(row => ({ ...row, count: Number(row.count), next: EFFECT_NEXT[row.kind] ?? 'read each page; its file may still show what the database withdrew' })), limit: COPY_LIMIT };
 }
 
@@ -160,7 +162,7 @@ export async function retireLostOwners(tx: BrainEngine, plan: RetirementPlan, se
       message: row.half ? 'The machine that owned this write stopped while writing it. Compare the page with the write before making it again.'
         : 'The machine that owned this write was retired before it ran.' });
     if (!row.recovery) continue;
-    await releaseRecovery(tx, row, recoveryFiles(row.recovery).map((file, i) => ({ path: file.path, before_hash: file.beforeHash, after_hash: file.afterHash, ...(row.state === 'committed' ? {} : earlierFile(file, `${row.id}-${i}`)) })));
+    await releaseRecovery(tx, row, recoveryFiles(row.recovery).map((file, i) => ({ path: file.path, before_hash: file.beforeHash, after_hash: file.afterHash, ...(file.staging?.publication ? { unfinished_copy: file.staging.publication.path } : {}), ...(row.state === 'committed' ? {} : earlierFile(file, `${row.id}-${i}`)) })));
   }
   ended.push(...await settleOpenEffects(tx, plan.worktrees, OWNER_RETIRED, self));
   await keepGitOff(tx);

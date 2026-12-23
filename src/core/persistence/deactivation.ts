@@ -107,18 +107,18 @@ function readBrain(engine: BrainEngine, lock = false): Promise<BrainRow> {
   return readPersistenceBrain(engine, lock ? { lock: 'update' } : {});
 }
 
-/** Every piece of work that keeps the brain from quiescing, with its CLI exit; work of a `lost` worktree is retired instead. Read-only. */
-export async function deactivationBlockers(engine: BrainEngine, lost: string[] = []): Promise<DeactivationBlocker[]> {
+/** Every piece of work that keeps the brain from quiescing, with its CLI exit; work of a `lost` worktree is retired instead, and while `retiring`, work that needs no checkout stays queued: this machine finishes it with its next write. Read-only. */
+export async function deactivationBlockers(engine: BrainEngine, lost: string[] = [], retiring = false): Promise<DeactivationBlocker[]> {
   const blockers: DeactivationBlocker[] = [];
   const lock = await readWriterAdminLock(engine);
   if (lock.locked) blockers.push({ kind: 'writer_admin_lock', id: 'persistence.writer_admin_lock', detail: `set at ${lock.set_at ?? 'unknown'}`,
     exit: 'gbrain sources writer unlock' });
   const requests = await engine.executeRaw<{ request_id: string; source_id: string; slug: string; operation: string; state: string; recovering: boolean }>(
     `SELECT request_id::text AS request_id, source_id, slug, operation, state, recovery IS NOT NULL AS recovering FROM persistence_requests
-     WHERE (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL) AND NOT COALESCE(worktree_id=ANY($1::uuid[]),false) ORDER BY sequence LIMIT 50`, [lost]);
+     WHERE (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL) AND NOT COALESCE(worktree_id=ANY($1::uuid[]),$2) ORDER BY sequence LIMIT 50`, [lost, retiring]);
   for (const r of requests) {
     blockers.push({ kind: 'request', id: r.request_id, source_id: r.source_id, detail: `${r.operation} ${r.state}${r.recovering ? ', recovering' : ''} (${r.source_id}:${r.slug})`,
-      exit: r.state === 'queued' && !r.recovering ? lost.length ? `save any page or fact on this machine, which also publishes this one, then run this again (gbrain cancel-write-request ${r.request_id} would drop it)` : `gbrain cancel-write-request ${r.request_id} (MCP: cancel_write_request), or wait for the owner to publish it`
+      exit: r.state === 'queued' && !r.recovering ? `gbrain cancel-write-request ${r.request_id} (MCP: cancel_write_request), or wait for the owner to publish it`
         : r.state === 'running' && !r.recovering ? 'wait for the owner to finish publishing it, then rerun deactivate'
           : `gbrain sync --source ${r.source_id} --no-pull` });
   }
@@ -131,7 +131,7 @@ export async function deactivationBlockers(engine: BrainEngine, lost: string[] =
       : t.admission ? `ask the user whether to finish it, because finishing deletes the rest of ${t.source_id}'s pages: to finish, rerun the same gbrain sources ${t.operation} command with all its original flags and --request-id ${t.request_id} (an automatic expired-archive purge finishes on its next run); to keep what is left, any other lifecycle change to the source (gbrain sources restore of an archived source, or archive then restore) abandons the request; then rerun deactivate`
       : `gbrain sources writer status ${t.source_id} --json, then let the owner finish recovery` });
   // GBRA-130 A-15: only work that can still change blocks, as activation checks; terminal failures are failedEffectHistory's.
-  const effects = await engine.executeRaw<EffectRow>(`${EFFECT_ROWS} WHERE (e.state IN ('queued','running') OR e.recovery IS NOT NULL) AND NOT COALESCE(e.worktree_id=ANY($1::uuid[]),false) ORDER BY e.id LIMIT 50`, [lost]);
+  const effects = await engine.executeRaw<EffectRow>(`${EFFECT_ROWS} WHERE (e.state IN ('queued','running') OR e.recovery IS NOT NULL) AND NOT COALESCE(e.worktree_id=ANY($1::uuid[]),$2) ORDER BY e.id LIMIT 50`, [lost, retiring]);
   for (const e of effects) {
     blockers.push({ kind: 'effect', id: e.effect_id, source_id: e.source_id, detail: `${e.kind} effect ${e.state}${e.recovering ? ', recovering' : ''}${e.error_code ? ` (${e.error_code})` : ''} for request ${e.request_id}`,
       exit: e.kind === 'links' || e.kind === 'facts-backstop'
@@ -276,18 +276,18 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
       await retireLostOwners(tx, plan, identityAfterRetirement(engine, plan));
     });
     if (!claims.length) return { ...classic, retired_worktrees: [], blockers: [], ...(opts.dryRun ? {} : { local_markers: await cleanUpAfterCommit(engine) }) };
-    const blockers = [...await deactivationBlockers(engine, lost), ...await physicalRootBlockers(engine, 'classic', keptHost)];
+    const blockers = [...await deactivationBlockers(engine, lost, !!plan), ...await physicalRootBlockers(engine, 'classic', keptHost)];
     if (opts.dryRun) return { ...classic, retired_worktrees: [], blockers, pre_activation_claims: claims };
     if (blockers.length) throw blockedError(blockers);
     const hostId = plan ? identityAfterRetirement(engine, plan) : keptHost;
     const released = await releasePreActivationClaims(engine, { expectedState: opts.expectedState, requestId: opts.requestId,
       ...(plan ? { retire: tx => retireLostOwners(tx, plan, hostId) } : {}),
-      blocked: async tx => { const inside = await deactivationBlockers(tx, lost); return inside.length ? blockedError(inside) : null; } });
+      blocked: async tx => { const inside = await deactivationBlockers(tx, lost, !!plan); return inside.length ? blockedError(inside) : null; } });
     const worktrees = [...new Set(released.map(claim => claim.worktree_id))];
     return { ...classic, retired_worktrees: worktrees.map(id => ({ id, roots: [...new Set(released.filter(c => c.worktree_id === id).flatMap(c => c.roots))] })),
       blockers: [], pre_activation_claims: released, local_markers: await cleanUpAfterCommit(engine) };
   }
-  const blockers = [...await deactivationBlockers(engine, lost), ...await physicalRootBlockers(engine, 'managed', keptHost)];
+  const blockers = [...await deactivationBlockers(engine, lost, !!plan), ...await physicalRootBlockers(engine, 'managed', keptHost)];
   if (opts.dryRun) {
     const carried_holds = (await planHoldCarry(engine, keptHost, lost)).filter(c => c.items > 0 && !holdCarryBlocked(c));
     return { ...base, mode: 'managed', deactivated: false, mode_epoch: Number(brain.mode_epoch), blockers, carried_holds, failed_effects: await failedEffectHistory(engine) };
@@ -326,7 +326,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
       await tx.executeRaw('SELECT id FROM persistence_worktrees ORDER BY id FOR UPDATE');
       await tx.executeRaw('SELECT id FROM sources ORDER BY id FOR UPDATE');
       await opts.hooks?.afterLocks?.();
-      const inside = await deactivationBlockers(tx, lost);
+      const inside = await deactivationBlockers(tx, lost, !!plan);
       if (inside.length) throw blockedError(inside);
       // Written before commit: if the transaction then fails, the brain stays managed and ignores these files.
       const carried_holds = await carryHoldsToClassicState(tx, hostId, lost);

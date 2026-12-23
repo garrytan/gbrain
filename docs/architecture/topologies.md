@@ -951,9 +951,12 @@ over."*
    private text from its files, that blocks too and names the pages, because the
    copied files may still hold the text. A waiting
    upload keeps its text; one over 24 MiB holds the takeover up, by name, until
-   its author or you cancel it. A write that waits for the database only, such as
-   a private fact, blocks too: save any page or fact on this machine, which also
-   publishes that one, then preview again.
+   its author or you cancel it. A write that waits for the
+   database only, such as a private fact, stays queued, and this machine's next
+   write publishes it. `unfinished_copies` names hidden files, at their old
+   paths, in which a save a crash cut short may have left a page's text
+   (`.….tmp.…`, also with `.streaming` at the end). Delete the ones the copied
+   checkout holds: `forget` and purges don't reach them.
 4. The brain is classic now, and the next write claims it for this machine. If
    the folder moved, first run `gbrain sources set-path <source> <folder>`.
 5. `gbrain repair failed-writes` previews the writes that ended;

@@ -17,6 +17,7 @@ import { deactivatePersistence } from '../src/core/persistence/deactivation.ts';
 import { graduationBlockers } from '../src/core/persistence/graduation-drain.ts';
 import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { compactWriteReceipts } from '../src/core/persistence/journal.ts';
+import { recoveryStagingFile } from '../src/core/persistence/staging.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { submitForgetMutation, submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
@@ -80,6 +81,10 @@ describe('#12976 the work a lost owner left', () => {
       return stuck;
     });
     const source = half.sourceId;
+    // A crash before the rename leaves the whole new text in a hidden file beside the page, where no purge looks: it is named before and after the takeover.
+    const staged = recoveryStagingFile(half.path, AFTER), copy = staged.path;
+    writeFileSync(copy, AFTER, { mode: 0o600 });
+    await engine.executeRaw("UPDATE persistence_requests SET recovery=jsonb_set(recovery,'{staging}',$2::text::jsonb) WHERE id=$1::uuid", [half.id, JSON.stringify({ publication: staged })]);
     await on(newHome, async () => {
       await registerLocalWriter(engine, 'cli');
       for (let i = 0; i < 30; i++) await queue(source, 'put_page', { slug: `notes/w${i}`, content: page(`W${i}`, `Waiting ${i}.`) }, i % 2 === 1);
@@ -105,6 +110,7 @@ describe('#12976 the work a lost owner left', () => {
       expect(preview.blockers).toEqual([]);
       expect(preview.retirement!.writes).toMatchObject({ waiting: 35, half_finished: 1 });
       expect(preview.retirement!.effects.map(entry => entry.kind).length).toBeGreaterThan(0);
+      expect(preview.retirement!.unfinished_copies).toEqual([copy]);
 
       const markers = () => readdirSync(half.root).filter(name => name.startsWith('.gbrain-owner')).map(name => [name, readFileSync(join(half.root, name), 'utf8')]);
       const owned = markers();
@@ -136,7 +142,7 @@ describe('#12976 the work a lost owner left', () => {
         'people/bob-example add_timeline_entry': 'replay', 'notes/w0 put_page': 'replay', 'notes/w29 put_page': 'replay' });
       const kept = listed.listing!.find(entry => entry.item.includes(':half '))!.write as any;
       expect(kept.content.content).toBe(AFTER);
-      expect(kept.files).toEqual([expect.objectContaining({ path: half.path, before_hash: expect.any(String), after_hash: expect.any(String) })]);
+      expect(kept.files).toEqual([expect.objectContaining({ path: half.path, unfinished_copy: copy, before_hash: expect.any(String), after_hash: expect.any(String) })]);
       // The file on disk is cut off, so the version it was replacing is kept, readable by this user only.
       expect(readFileSync(kept.files[0].before_copy, 'utf8')).toBe(PRIOR);
       expect(statSync(kept.files[0].before_copy).mode & 0o777).toBe(0o600);
@@ -231,24 +237,28 @@ describe('#12976 the work a lost owner left', () => {
     });
   }, 120_000);
 
-  test('a fact waiting for the database only is published here before the retirement, never dropped', async () => {
+  for (const managed of [false, true]) for (const state of ['queued', 'running']) test(`a fact that waits for the database only stays through a takeover and is saved once, also when the brain moves back (${managed ? 'activated' : 'not activated'}, ${state})`, async () => {
     const root = temp('db-only');
     await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
-    const remember = (fact: string) => submitRememberMutation({ ...ctxFor('default'), writeWaitMs: 8000 } as OperationContext, { fact, entity: 'people/example', provenance: 'test', visibility: 'private', request_id: randomUUID() }, 8000);
-    await on(oldHome, async () => {
-      await claimWorktree(engine, 'default', root);
-      await queue('default', 'remember', { fact: 'Example waits', entity: 'people/example', provenance: 'test', visibility: 'private' });
+    const waits = async (fact: string) => {
+      await queue('default', 'remember', { fact, entity: 'people/example', provenance: 'test', visibility: 'private' });
       await disposePersistenceConsumer(engine);
-    });
-    await on(newHome, async () => {
-      await registerLocalWriter(engine, 'cli');
-      expect(await count("persistence_requests WHERE state='queued' AND worktree_id IS NULL")).toBe(1);
-      expect((await retire({ dryRun: true })).blockers).toMatchObject([{ kind: 'request', exit: expect.stringContaining('save any page or fact on this machine') }]);
-      await expect(retire()).rejects.toMatchObject({ code: 'writer_not_quiesced' });
-      await remember('Example saved here');
-      expect((await retire()).retirement?.writes.waiting).toBe(0);
-      expect(await count("facts WHERE fact='Example waits'")).toBe(1);
-    });
+      const [row] = await engine.executeRaw<{ id: string }>("SELECT id::text AS id FROM persistence_requests WHERE state='queued' AND worktree_id IS NULL");
+      if (state === 'running') await engine.stampWriteClaim(row.id, randomUUID(), 1, '{}');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=$1', [managed]);
+    };
+    const takeOver = async (note: string, facts: string[]) => {
+      expect((await retire({ dryRun: true })).blockers).toEqual([]);
+      await retire();
+      expect(await count("persistence_requests WHERE state=$1 AND worktree_id IS NULL", [state])).toBe(1);
+      await claimWorktree(engine, 'default', root);
+      await write('default', 'put_page', { slug: `notes/${note}`, content: page(note, 'Saved after the takeover.') });
+      for (let i = 0; i < 100 && await count("persistence_requests WHERE state<>'committed'"); i++) await Bun.sleep(100);
+      expect((await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts ORDER BY fact')).map(row => row.fact)).toEqual(facts);
+    };
+    await on(oldHome, async () => { await claimWorktree(engine, 'default', root); await waits('Example A waits'); });
+    await on(newHome, async () => { await registerLocalWriter(engine, 'cli'); await takeOver('b', ['Example A waits']); await waits('Example B waits'); });
+    await on(oldHome, async () => { await registerLocalWriter(engine, 'cli'); await takeOver('a', ['Example A waits', 'Example B waits']); });
   }, 120_000);
 
   test('two waiting saves of one page never overwrite each other silently', async () => {

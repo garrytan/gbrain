@@ -26,17 +26,19 @@ export async function readOwnedWorktrees(engine: RawSql): Promise<Array<{ id: st
     FROM persistence_worktrees w WHERE w.state<>'retired' AND w.owner_host_id IS NOT NULL ORDER BY w.id`);
 }
 
-export async function countOpenWrites(engine: RawSql, worktrees: string[], keepable: number): Promise<{ waiting: number; half_finished: number; check_files: string[]; too_large: string[] }> {
-  const [row] = await engine.executeRaw<{ waiting: number; half: number; files: string[] | null; large: string[] | null }>(`SELECT (count(*) FILTER (WHERE NOT ${TERMINAL}))::int AS waiting,
+export async function countOpenWrites(engine: RawSql, worktrees: string[], keepable: number): Promise<{ waiting: number; half_finished: number; check_files: string[]; unfinished_copies: string[]; too_large: string[] }> {
+  const [row] = await engine.executeRaw<{ waiting: number; half: number; files: string[] | null; large: string[] | null; copies: string[] | null }>(`SELECT (count(*) FILTER (WHERE NOT ${TERMINAL}))::int AS waiting,
       (count(*) FILTER (WHERE NOT ${TERMINAL} AND ${HALF_FINISHED}))::int AS half, array_agg(DISTINCT source_id||':'||slug) FILTER (WHERE ${TERMINAL}) AS files,
-      array_agg(source_id||':'||slug||' (request '||request_id||')') FILTER (WHERE NOT ${TERMINAL} AND ${TOO_LARGE}) AS large
+      array_agg(source_id||':'||slug||' (request '||request_id||')') FILTER (WHERE NOT ${TERMINAL} AND ${TOO_LARGE}) AS large,
+      (SELECT array_agg(copy #>> '{}') FROM persistence_requests r, jsonb_path_query(r.recovery,'$.**.staging.keyvalue() ? (@.key != "before").value.path') copy WHERE ${OPEN_WRITES}) AS copies
     FROM persistence_requests WHERE ${OPEN_WRITES}`, [worktrees, keepable]);
-  return { waiting: Number(row.waiting), half_finished: Number(row.half), check_files: row.files ?? [], too_large: row.large ?? [] };
+  return { waiting: Number(row.waiting), half_finished: Number(row.half), check_files: row.files ?? [], unfinished_copies: row.copies ?? [], too_large: row.large ?? [] };
 }
 
-/** Puts an upload's text into the request that waits for it, in place of the reference to its parts. */
+/** Puts an upload's text into the request that waits for it, in place of the reference to its parts, and counts its size: the request reserved room for the reference only. */
 export async function keepUploadText(tx: RawSql, id: string, key: 'content' | 'text', text: string): Promise<void> {
-  await tx.executeRaw("UPDATE persistence_requests SET intent=(intent-'body_ref')||jsonb_build_object($2::text,$3::text) WHERE id=$1::uuid", [id, key, text]);
+  await tx.executeRaw(`WITH kept AS (UPDATE persistence_requests SET intent=(intent-'body_ref')||jsonb_build_object($2::text,$3::text),terminal_reservation=terminal_reservation+$4 WHERE id=$1::uuid RETURNING principal_kind||':'||principal_id AS who)
+    UPDATE persistence_counters SET terminal_bytes=terminal_bytes+$4 FROM kept WHERE key IN ('brain','principal:'||who)`, [id, key, text, Buffer.byteLength(JSON.stringify(text))]);
 }
 
 export async function readOpenEffects(engine: RawSql, worktrees: string[]): Promise<Array<{ kind: string; source_id: string; count: number; pages: string[] }>> {
