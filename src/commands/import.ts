@@ -17,7 +17,7 @@ import { gitFirstCommitDates } from '../core/git-first-commit.ts';
 import { gitLsFiles, gitLsFilesWithStderr, gitWorktreeRootAndPrefix } from '../core/git-visible-files.ts';
 import { currentCompanyBrainSync, importCompanyBrainFile } from '../core/company-brain/profile.ts';
 import { loadConfig, gbrainPath } from '../core/config.ts';
-import { createProgress } from '../core/progress.ts'; import { syncCommits, withCommitsSyncedTogether } from '../core/pglite-durability.ts';
+import { createProgress } from '../core/progress.ts'; import { commitsMayBeUnsynced, syncCommits, withCommitsSyncedTogether } from '../core/pglite-durability.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import {
   hasMalformedPathSegment,
@@ -960,7 +960,7 @@ export async function runImport(
   // Save the successful tail on interruption/failure. Keep this synchronous:
   // checkpoint and cancellation decisions must not race another worker.
   function preserveCompletedPaths(): void {
-    if (company) return;
+    if (company || commitsMayBeUnsynced(engine)) return;
     if (completed.size <= lastCheckpointSize) return;
     try {
       mkdirSync(gbrainPath(), { recursive: true });

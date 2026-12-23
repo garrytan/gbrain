@@ -166,11 +166,57 @@ describe('a brain on disk', () => {
     expect(has(await openAndClose(dir), dir)).toBe(true);
   }, 120_000);
 
+  test.if(onLinux)('a first sync that did not finish is never taken for a finished one', async () => {
+    const dir = newDir();
+    const failsOnce = (fail: () => void) => { let failed = false; return () => { if (!failed) { failed = true; fail(); } }; };
+    const eio = failsOnce(() => { throw Object.assign(new Error('EIO: i/o error, scandir'), { code: 'EIO', syscall: 'scandir' }); });
+    const realReaddir = fs.readdirSync;
+    const readdir = spyOn(fs, 'readdirSync').mockImplementation(((path: string, options: { withFileTypes?: boolean }) => {
+      if (path === realpathSync(dir) && options?.withFileTypes) eio();
+      return realReaddir(path, options as never);
+    }) as never);
+    try { await expect(open(dir)).rejects.toThrow('EIO'); } finally { readdir.mockRestore(); }
+    const version = join(realpathSync(dir), 'PG_VERSION');
+    const openAndClose = () => syncedPaths(async () => { const engine = await open(dir); await engine.disconnect(); });
+    expect(await openAndClose()).toContain(version);
+    expect(await openAndClose()).not.toContain(version);
+
+    fs.rmSync(join(dir, 'gbrain-synced'));
+    const realSync = fs.fsyncSync;
+    const refused = spyOn(fs, 'fsyncSync').mockImplementation(fd => { if (fs.readlinkSync(`/proc/self/fd/${fd}`) === version) throw Object.assign(new Error('EPERM: fsync'), { code: 'EPERM', syscall: 'fsync' }); realSync(fd); });
+    try { await expect(open(dir)).rejects.toMatchObject({ code: 'storage_error' }); } finally { refused.mockRestore(); }
+    expect(existsSync(join(dir, 'gbrain-synced'))).toBe(false);
+
+    writeFileSync(join(dir, 'locked'), 'x', { mode: 0o000 });
+    if (process.getuid!() !== 0) for (let i = 0; i < 2; i++) expect(await openAndClose()).toContain(version);
+  }, 60_000);
+
+  test('leaves a file named like the marker alone when gbrain did not write it', async () => {
+    const dir = newDir();
+    await (await open(dir)).disconnect();
+    const marker = join(dir, 'gbrain-synced');
+    expect(fs.readFileSync(marker, 'utf8')).toMatch(/^\d+:\d+:\d+$/);
+    writeFileSync(marker, 'my notes');
+    await (await open(dir)).disconnect();
+    expect(fs.readFileSync(marker, 'utf8')).toBe('my notes');
+    const elsewhere = join(dir, '..', 'elsewhere.txt');
+    writeFileSync(elsewhere, '');
+    rmSync(marker);
+    fs.symlinkSync(elsewhere, marker);
+    await (await open(dir)).disconnect();
+    expect(fs.readFileSync(elsewhere, 'utf8')).toBe('');
+    expect(fs.readdirSync(dir).filter(name => name.startsWith('gbrain-synced'))).toEqual(['gbrain-synced']);
+  }, 60_000);
+
   test.if(onLinux)('a new brain syncs the folders made for it, and a repaired one the names of its new log and its backup', async () => {
     const root = realpathSync(dirname(newDir()));
     const dir = join(root, 'outer', 'new', 'brain.pglite');
     const created = await syncedPaths(async () => { const engine = await open(dir); await engine.disconnect(); });
     for (const folder of [root, join(root, 'outer'), join(root, 'outer', 'new'), dir]) expect(created).toContain(folder);
+    const failing = spyOn(fs, 'fsyncSync').mockImplementation(fd => { if (fs.readlinkSync(`/proc/self/fd/${fd}`) === dir) throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' }); });
+    try { await expect(repairPgliteWal(dir)).rejects.toThrow('EIO'); } finally { failing.mockRestore(); }
+    const kept = await open(dir);
+    await kept.disconnect();
     const repaired = await syncedPaths(() => repairPgliteWal(dir));
     expect(repaired).toContain(dir);
     expect(repaired).toContain(dirname(dir));
@@ -267,15 +313,25 @@ describe('an import, which confirms all its pages at once', () => {
     const engine = await open(dir);
     await engine.initSchema();
     const events: string[] = [];
+    let refuse = false;
     const { transaction, executeRaw } = PGLiteEngine.prototype;
     const spies = [
       spyOn(engine, 'transaction').mockImplementation(async function (this: PGLiteEngine, run) { const result = await transaction.call(this, run); events.push('commit'); return result as never; }),
-      spyOn(engine, 'executeRaw').mockImplementation(async function (this: PGLiteEngine, sql, params, opts) { const rows = await executeRaw.call(this, sql, params, opts); if (sql.includes('pg_logical_emit_message')) events.push('synced'); return rows as never; }),
+      spyOn(engine, 'executeRaw').mockImplementation(async function (this: PGLiteEngine, sql, params, opts) { if (refuse && sql.includes('pg_logical_emit_message')) throw new Error('refused'); const rows = await executeRaw.call(this, sql, params, opts); if (sql.includes('pg_logical_emit_message')) events.push('synced'); return rows as never; }),
       spyOn(checkpoint, 'saveCheckpoint').mockImplementation(() => { events.push('resume file'); }),
       spyOn(console, 'log').mockImplementation(line => { if (String(line).includes('Import complete')) events.push('report'); }),
       spyOn(console, 'error').mockImplementation(() => {}),
     ];
-    try { await runImport(engine, [notes, '--no-embed'], { ownsProcess: true }); }
+    let completed: string[] = [];
+    try {
+      await runImport(engine, [notes, '--no-embed'], { ownsProcess: true });
+      completed = events.splice(0);
+      writeFileSync(join(notes, 'late.md'), '# Late\n\nSynthetic.\n');
+      refuse = true;
+      await expect(runImport(engine, [notes, '--no-embed', '--fresh'], { ownsProcess: true })).rejects.toThrow('refused');
+      expect(events).not.toContain('resume file');
+      events.splice(0, events.length, ...completed);
+    }
     finally { for (const spy of spies) spy.mockRestore(); await engine.disconnect(); }
     for (const said of ['resume file', 'report']) {
       expect(events).toContain(said);

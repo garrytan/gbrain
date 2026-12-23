@@ -5,7 +5,8 @@
  * PGLite's runtime) and gives the filesystem a sync call that reaches the disk. In-memory brains keep PGLite's defaults.
  */
 import type { Extension } from '@electric-sql/pglite';
-import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from './engine.ts';
 import type { EmbeddedPgliteOptions } from './pglite-embedded-assets.ts';
@@ -115,6 +116,7 @@ export function durablePgliteOptions(options: EmbeddedPgliteOptions): EmbeddedPg
 }
 
 const notWaitingForDisk = new WeakSet<BrainEngine>();
+const lastSyncFailed = new WeakSet<BrainEngine>();
 
 /**
  * For a step in a command that owns its process and saves many pages before it reports any (`gbrain import`): commits
@@ -127,7 +129,7 @@ export async function withCommitsSyncedTogether<T>(engine: BrainEngine, run: () 
   await engine.executeRaw('SET synchronous_commit = off');
   notWaitingForDisk.add(engine);
   try { return await run(); } finally {
-    try { await syncCommits(engine); } finally {
+    try { await syncCommits(engine); } catch (error) { lastSyncFailed.add(engine); throw error; } finally {
       notWaitingForDisk.delete(engine);
       await engine.executeRaw('SET synchronous_commit = on');
     }
@@ -139,33 +141,74 @@ export async function syncCommits(engine: BrainEngine): Promise<void> {
   if (notWaitingForDisk.has(engine)) await engine.executeRaw("SELECT pg_logical_emit_message(false, 'gbrain', 'sync', true)"); // `true` flushes the log up to here
 }
 
+/** True after `withCommitsSyncedTogether` could not put its last commits on the disk: a resume file must not name them. */
+export const commitsMayBeUnsynced = (engine: BrainEngine): boolean => lastSyncFailed.has(engine);
+
 /** True for a directory PGLite is about to create a database in. */
 export function isNewDataDir(dataDir: string): boolean {
   return !existsSync(join(dataDir, 'PG_VERSION'));
 }
 
-/** Written after a clean close. It names the `pg_control` of that moment, so a copy, a restore or an older gbrain makes it wrong. */
+/** Syncs a folder, so that the names in it survive a cut. One this process may not open is left to its owner. */
+export function syncFolderEntries(dir: string): void {
+  try { syncPath(dir, true); } catch (error) {
+    if ((error as NodeJS.ErrnoException).syscall !== 'open' || !CANNOT_OPEN.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
+  }
+}
+const CANNOT_OPEN = new Set(['EACCES', 'EPERM']);
+
+/** The disk failed before the database was opened: nothing was changed, and a WAL repair would not help. */
+export class PgliteDiskSyncError extends Error {
+  readonly code = 'storage_error';
+  constructor(path: string, cause: Error) {
+    super(`gbrain could not sync its database to the disk, so it did not open it (${cause.message}).\nFile: ${path}\nFix: check the disk for free space and errors, then try again.`, { cause });
+    this.name = 'PgliteDiskSyncError';
+  }
+}
+
+/**
+ * Written after a clean close. It names the `pg_control` of that moment, so a copy, a restore or an older gbrain makes it
+ * wrong. Only a brain whose files were all synced gets one, and a file of that name that is not ours is left alone.
+ */
 const SYNCED_MARKER = 'gbrain-synced';
+const MARKER_TEXT = /^(?:\d+:\d+:\d+)?$/;
 function controlFileId(dataDir: string): string {
   const { ino, ctimeNs, size } = statSync(join(dataDir, 'global', 'pg_control'), { bigint: true });
   return `${ino}:${ctimeNs}:${size}`;
 }
+/** The marker's text, '' without one, null when something else has its name. */
+function readMarker(dataDir: string): string | null {
+  const file = join(dataDir, SYNCED_MARKER);
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return '';
+  const text = stat.isFile() && stat.size < 200 ? readFileSync(file, 'utf8') : null;
+  return text !== null && MARKER_TEXT.test(text) ? text : null;
+}
 
-/** After a clean close under `durablePgliteOptions` everything is on the disk; the next open need not sync it again. */
+/** For a clean close of a brain `syncDataDir` returned true for: the next open need not sync it all again. */
 export function markDataDirSynced(dataDir: string): void {
-  try { writeFileSync(join(dataDir, SYNCED_MARKER), controlFileId(dataDir)); } catch { /* the next open syncs everything */ }
+  try {
+    if (readMarker(dataDir) === null) return;
+    const next = join(dataDir, `${SYNCED_MARKER}.${randomUUID()}`);
+    writeFileSync(next, controlFileId(dataDir), { flag: 'wx' });
+    renameSync(next, join(dataDir, SYNCED_MARKER));
+  } catch { /* the next open syncs everything */ }
 }
 
 /**
  * Puts a whole brain directory on the disk before anything relies on it. Postgres trusts the files a clean shutdown left,
  * but they may never have been synced: initdb and every release before this one ran without, and so does a copy. The folders
- * above are synced too, because a new brain's own folder can be as new as the brain.
+ * above are synced too, because a new brain's own folder can be as new as the brain. Returns false when a file could not
+ * be opened; then the next open tries again.
  */
-export function syncDataDir(dataDir: string): void {
-  try { if (readFileSync(join(dataDir, SYNCED_MARKER), 'utf8') === controlFileId(dataDir)) return; } catch { /* no marker */ }
+export function syncDataDir(dataDir: string): boolean {
+  try { if (readMarker(dataDir) === controlFileId(dataDir)) return true; } catch { /* sync everything */ }
+  let complete = true;
   const sync = (path: string, directory: boolean): void => {
     try { syncPath(path, directory); } catch (error) {
-      if (!['EACCES', 'EPERM', 'EROFS', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) stopAfterFailedSync(path, error as Error);
+      const { code = '', syscall } = error as NodeJS.ErrnoException;
+      if (syscall !== 'open' || !CANNOT_OPEN.has(code)) throw new PgliteDiskSyncError(path, error as Error);
+      complete = false;
     }
   };
   const walk = (dir: string): void => {
@@ -177,8 +220,14 @@ export function syncDataDir(dataDir: string): void {
     sync(dir, true);
   };
   walk(dataDir);
-  for (let dir = dirname(dataDir); ; dir = dirname(dir)) { sync(dir, true); if (dir === dirname(dir)) break; }
+  for (let dir = dirname(dataDir); ; dir = dirname(dir)) {
+    try { syncFolderEntries(dir); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EROFS') throw new PgliteDiskSyncError(dir, error as Error); // nothing new can be in a read-only folder
+    }
+    if (dir === dirname(dir)) break;
+  }
   sync(join(dataDir, 'global', 'pg_control'), false); // last, so a Mac's full sync covers every file above
+  return complete;
 }
 
 /**

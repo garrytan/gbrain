@@ -33,7 +33,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { flushDirectory } from './fs-durable.ts';
+import { syncFd, syncFolderEntries } from './pglite-durability.ts';
 
 // Exported: pglite-repair.ts validates against the same layout literals — the
 // PG17 coupling the TODOS "pglite upgrade blocker" entry says moves together.
@@ -160,8 +160,8 @@ async function unlinkIfExists(path: string): Promise<void> {
  * Atomic + durable single-file write: tmp in the same dir → fsync(tmp) →
  * rename over the target → fsync(parent dir). A kill at any instant leaves
  * either the old file or the new file, never a torn one; the dir fsync makes
- * the rename itself survive power loss. (Directory fsync is best-effort —
- * some filesystems refuse it; the rename is still atomic without it.)
+ * the rename itself survive power loss. A filesystem without directory fsync
+ * is fine; one that fails it stops the reset.
  */
 export async function writeFileAtomicSynced(dir: string, name: string, data: Buffer): Promise<void> {
   const tmpName = `.${name}.tmp-${process.pid}`;
@@ -173,21 +173,12 @@ export async function writeFileAtomicSynced(dir: string, name: string, data: Buf
   const file = await open(tmpPath, 'wx');
   try {
     await file.writeFile(data);
-    await file.sync();
+    syncFd(file.fd, join(dir, name));
   } finally {
     await file.close();
   }
   await rename(tmpPath, join(dir, name));
-  try {
-    const dirHandle = await open(dir, 'r');
-    try {
-      await dirHandle.sync();
-    } finally {
-      await dirHandle.close();
-    }
-  } catch {
-    // Best-effort: some platforms/filesystems reject fsync on a directory fd.
-  }
+  syncFolderEntries(dir);
 }
 
 /**
@@ -349,7 +340,7 @@ export async function resetWal(rootDir: string): Promise<WalResetResult> {
   const resetSegment = xlogFileName(tli, newSegNo, walSegSize);
   // Segment FIRST, control LAST (upstream order — see header comment).
   await writeFileAtomicSynced(walDir, resetSegment, wal);
-  flushDirectory(rootDir, { bestEffort: true }); // pg_wal itself may be new
+  syncFolderEntries(rootDir); // pg_wal itself may be new
   await writeFileAtomicSynced(join(rootDir, 'global'), 'pg_control', control);
 
   return { resetSegment, timelineId: tli, walSegSize };

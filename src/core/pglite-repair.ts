@@ -39,7 +39,7 @@ import {
 } from 'node:fs';
 import { readFile, rename } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { flushDirectory } from './fs-durable.ts';
+import { syncFolderEntries } from './pglite-durability.ts';
 import { resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
 import { msSinceLastReap, isProcessAlive } from './pglite-lock.ts';
 
@@ -641,7 +641,7 @@ export async function repairPgliteWal(
       const control = await readFile(join(dataDir, 'global', 'pg_control'));
       await writeFileAtomicSynced(backupPath, 'pg_control', Buffer.from(control));
       backedUpFiles.push('global/pg_control');
-      for (const dir of [dirname(dataDir), dataDir]) flushDirectory(dir, { bestEffort: true }); // the backup's own name, and pg_wal gone from here
+      for (const dir of [backupPath, dirname(dataDir), dataDir]) syncFolderEntries(dir); // the backup is on the disk before the reset starts
     } catch (err) {
       if (!backupStarted) { pruneEmptyBackup(); throw err; } // dir genuinely untouched
       const restore = await restoreWalBackup(receipt);

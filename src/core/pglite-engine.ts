@@ -127,7 +127,7 @@ import { join as joinPath, resolve as resolvePath, sep as pathSep } from 'node:p
 // so a `bun build --compile` binary can serve a PGLite brain (Bun vfs #1340).
 // The embedded `extensions` REPLACE the stock `{ vector, pg_trgm }` imports.
 import { getEmbeddedPgliteOptions, withSharedBuffers } from './pglite-embedded-assets.ts';
-import { durablePgliteOptions, isNewDataDir, markDataDirSynced, preparePgliteDirAfterPowerCut, syncDataDir } from './pglite-durability.ts';
+import { durablePgliteOptions, isNewDataDir, markDataDirSynced, PgliteDiskSyncError, preparePgliteDirAfterPowerCut, syncDataDir } from './pglite-durability.ts';
 import {
   drainBackgroundWorkBeforeDisconnect,
   backgroundWorkSinkCount,
@@ -942,6 +942,7 @@ export class PGLiteEngine implements BrainEngine {
   // #2034: captured at connect() so reconnect() can restore the same data dir
   // after a drop, matching PostgresEngine's _savedConfig contract.
   private _savedConfig: EngineConfig | null = null;
+  private _filesSync: 'caller' | 'done' | 'open' = 'open'; // 'caller': a backup restore syncs its private copy itself, before it publishes it; 'done': all files are on the disk, so a clean close may say so
   // Tier 3: when GBRAIN_PGLITE_SNAPSHOT loaded a post-initSchema state into
   // PGlite.create(loadDataDir), initSchema is a no-op (schema is already
   // present + migrations already applied). Saves ~1-3s per fresh test PGLite.
@@ -972,9 +973,9 @@ export class PGLiteEngine implements BrainEngine {
   async connect(config: EngineConfig): Promise<void> {
     return this._connectWithRootRegistration(config, true);
   }
-  async connectForRestore(config: EngineConfig, opts?: { keepRepairEpisode?: boolean }): Promise<void> { // keepRepairEpisode: the open leaves an open repair episode and its backups alone
+  async connectForRestore(config: EngineConfig, opts?: { keepRepairEpisode?: boolean; callerSyncsFiles?: boolean }): Promise<void> { // keepRepairEpisode: the open leaves an open repair episode and its backups alone
     if (!config.database_path || this._db || this._connectPromise) throw new Error('Restore staging requires a fresh engine and an explicit datastore path');
-    return this._connectWithRootRegistration(config, false, opts?.keepRepairEpisode === true);
+    this._filesSync = opts?.callerSyncsFiles ? 'caller' : 'open'; return this._connectWithRootRegistration(config, false, opts?.keepRepairEpisode === true);
   }
   private async _connectWithRootRegistration(config: EngineConfig, registerRoots: boolean, keepRepairEpisode = false): Promise<void> {
     if (this._disconnectRequested || this._closingWork || this._closePoison) throw this._closePoison ?? new PgliteClosingError();
@@ -1100,13 +1101,13 @@ export class PGLiteEngine implements BrainEngine {
     // here so both the initial create and the WAL-repair retry below share the
     // same compiled modules. Its `extensions` replaces the stock vector/pg_trgm.
     const baseOptions = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
-    const embedded = canonicalDir ? durablePgliteOptions(baseOptions) : baseOptions;
+    const embedded = canonicalDir && this._filesSync !== 'caller' ? durablePgliteOptions(baseOptions) : baseOptions;
     const newDataDir = canonicalDir !== undefined && isNewDataDir(canonicalDir);
     try {
       if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
-      if (canonicalDir) { preparePgliteDirAfterPowerCut(canonicalDir); if (!newDataDir) syncDataDir(canonicalDir); }
+      if (canonicalDir) { preparePgliteDirAfterPowerCut(canonicalDir); if (this._filesSync !== 'caller') this._filesSync = !newDataDir && syncDataDir(canonicalDir) ? 'done' : 'open'; }
       this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
-      if (canonicalDir && newDataDir) syncDataDir(canonicalDir);
+      if (canonicalDir && newDataDir && this._filesSync !== 'caller') this._filesSync = syncDataDir(canonicalDir) ? 'done' : 'open';
       if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
@@ -1159,7 +1160,7 @@ export class PGLiteEngine implements BrainEngine {
         } else {
           const attempt = await attemptWalRepairAndRetry(
             canonicalDir ?? dataDir,
-            () => { syncDataDir(canonicalDir ?? dataDir); return preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })); },
+            () => { if (this._filesSync !== 'caller') this._filesSync = syncDataDir(canonicalDir ?? dataDir) ? 'done' : 'open'; return preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })); },
             { reaped: this._lock?.reaped },
           );
           if (attempt.status === 'repaired') {
@@ -1186,7 +1187,7 @@ export class PGLiteEngine implements BrainEngine {
           }
         }
       }
-      const wrapped = new Error(buildPgliteInitErrorMessage(verdict, original, process.platform, ctx) +
+      const wrapped = err instanceof PgliteDiskSyncError ? err : new Error(buildPgliteInitErrorMessage(verdict, original, process.platform, ctx) +
         (retryError === undefined ? '' : `\n  Cold retry error: ${retryError}`));
       const repairFailed = canonicalDir ? recordFailedAutoRepair(canonicalDir, ctx.repair, ctx.backupPath, original) : null;
       if (this._db) {
@@ -1267,7 +1268,7 @@ export class PGLiteEngine implements BrainEngine {
         // settled checkpoint can still be recovered by a successful close.
         try { await work?.checkpoint(); }
         catch (error) { warnOncePerProcess('pglite-checkpoint-failed', `[pglite] checkpoint failed; retaining ownership through close: ${String(error)}`); }
-        await db.close(); if (this._savedConfig?.database_path) markDataDirSynced(this._savedConfig.database_path);
+        await db.close(); if (this._savedConfig?.database_path && this._filesSync === 'done') markDataDirSynced(this._savedConfig.database_path);
       }
       if (lock?.acquired && !opts.retainLock) await releaseLock(lock);
       this._lock = null;

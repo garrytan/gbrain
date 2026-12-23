@@ -14,7 +14,7 @@ import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, wr
 import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, type RestoreQuarantine } from './quarantine.ts';
 import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
-import { flushDirectory } from '../fs-durable.ts';
+import { syncFolderEntries } from '../pglite-durability.ts';
 import { protectNewBackupPath } from './private-path.ts';
 import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
@@ -269,7 +269,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     const dbPath = join(home, 'brain.pglite'); mkdirSync(dbPath, { mode: 0o700 });
     extractPgliteDump(join(payload, 'database.tar'), dbPath);
     if (readFileSync(join(dbPath, 'PG_VERSION'), 'utf8').trim() !== '17') throw new AgentInstallError('unsupported_database_version', 'This runtime only restores PostgreSQL 17 PGLite clusters.');
-    await engine.connectForRestore({ engine: 'pglite', database_path: dbPath });
+    await engine.connectForRestore({ engine: 'pglite', database_path: dbPath }, { callerSyncsFiles: true });
     const databaseSchema = Number(await engine.getConfig('version'));
     if (!Number.isInteger(databaseSchema) || databaseSchema !== metadata.schema_version) {
       throw new AgentInstallError('backup_schema_mismatch', 'The archived database schema does not match the backup inventory. Preserve the archive and use a verified backup.');
@@ -348,7 +348,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     }
     // root is our exclusively reserved directory; only these staged children
     // are published. No launcher exists until a subsequent setup/repair.
-    syncRestoredTree(restored);
+    syncRestoredTree(restored); syncFolderEntries(dirname(root));
     for (const name of readdirSync(restored)) {
       if (existsSync(join(root, name))) throw new AgentInstallError('restore_collision', 'New content appeared in the reserved restore root.');
       renameSync(join(restored, name), join(root, name));
@@ -358,7 +358,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
       : `Purge replay is ${purgeReplay.state} for request(s) ${purgeReplay.replays.filter(r => r.outcome !== 'complete').map(r => `${r.request_id} (${r.outcome})`).join(', ')}: review them and run those purges again if the content is still present.`];
     const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...detachedConfig, ...execution!.reconnect, ...replayWarning, 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
     privateWrite(receiptPath, JSON.stringify({ format_version: 1, restore_id: restoreId, state: 'ready', original_root: metadata.original_root, shared_skills: sharedSkills, quarantined_jobs: quarantined, reconnect_required: reconnect, purge_replay: purgeReplay, launcher_ready: false, setup_required: true, native_automation_started: false }, null, 2) + '\n');
-    syncDirectory(root); flushDirectory(dirname(root), { bestEffort: true });
+    syncDirectory(root);
     published = true;
     return { root, quarantined_jobs: quarantined, reconnect_required: reconnect, shared_skills: sharedSkills, purge_replay: purgeReplay };
   } catch (error) {
