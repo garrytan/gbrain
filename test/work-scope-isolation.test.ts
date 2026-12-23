@@ -204,6 +204,19 @@ for (const kind of testBackends()) {
         expect(await writes()).toEqual({ inside: true, outside: false });
       });
 
+      for (const list of [[], ['search']]) {
+        test(`asking for shared skills on the way to work adds nothing to ${list.length ? 'its list of operations' : 'an empty list'}`, async () => {
+          const client = await limited({ allowedOperations: list });
+          const listsSkills = async () => !/"isError":true|"error":/.test(await mcp((await askToken(client, { grant_type: 'client_credentials' })).access_token!, 'tools/call', { name: 'list_skills', arguments: {} }));
+          expect(await listsSkills()).toBe(false);
+          const res = await provisionHarnessGrant(engine, { name: 'example-agent', harness: 'claude-code', url: 'http://127.0.0.1:8787/mcp', clientId: client.clientId, sourceId: 'default', sharedSkills: 'follow', patch: WORK }, 'operator:cli');
+          expect(res.grant.allowedOperations).toEqual(list);
+          await change(client.clientId, MEMORY);
+          expect((await readClientGrant(engine, client.clientId)).allowedOperations).toEqual(list);
+          expect(await listsSkills()).toBe(false);
+        });
+      }
+
       test('its delegation limits and its other brain come back too', async () => {
         const limits = { boundSlugPrefixes: ['people/'], boundTools: ['search'], boundSourceId: 'default', boundBrainId: 'other-brain', delegatedSlugPrefixes: ['people/drafts/'], delegatedNamespace: 'prefixes' } as const;
         const client = await limited(structuredClone(limits) as unknown as GrantPatch);
