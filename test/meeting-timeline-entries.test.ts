@@ -17,7 +17,7 @@ import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { noGrantFederatedScope } from '../src/core/source-resolver.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
-import { __resetPrivateVisibilityCacheForTests, privateTimelineEventFilterFragment } from '../src/core/search/private-visibility.ts';
+import { __resetPrivateVisibilityCacheForTests, privateTimelineEventFilterForCaller, privateTimelineEventFilterFragment, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
@@ -47,7 +47,7 @@ async function readers(b: BeliefBrain, granted: string[] = []) {
   const tokens: Record<string, string> = {};
   for (const id of [OWNER, BOB]) await b.engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [id]);
   for (const [name, member] of [['owner', OWNER], ['bob', BOB], ['unbound', undefined]] as const) {
-    const minted = await mintLegacyToken(b.engine, { name, scopes: ['read', 'write', 'admin'], takesHolders: ['world'], sourceGrant: [...new Set([b.sourceId, ...granted])] });
+    const minted = await mintLegacyToken(b.engine, { name, scopes: ['read', 'write', 'admin'], takesHolders: ['world'], sourceGrant: [b.sourceId, ...granted] });
     tokens[name] = minted.token;
     if (member) await bindCredential(b.engine, { kind: 'token', id: minted.id }, { member });
     else await readsUnscopedOnPurpose(b.engine, minted.id);
@@ -246,13 +246,20 @@ for (const engineCase of testBackends().map(beliefEngineCase)) for (const manage
       expect(await r.shows('bob', ENTRY)).toEqual([]);
       expect(await r.shows('bob', OPEN_ENTRY)).toEqual(READS);
       for (const who of ['granted', 'owner']) expect({ who, entry: await r.shows(who, ENTRY) }).toEqual({ who, entry: READS });
+      const stdio = async (stdioMember: string | undefined, floor: string[]) => JSON.stringify(await dispatchToolCall(b.engine, 'get_timeline', { slug: ALICE },
+        { remote: true, transport: 'stdio', sourceId: b.sourceId, stdioMember, localFederatedSourceIds: [b.sourceId, ...floor] })).includes(ENTRY);
+      expect([await stdio(BOB, []), await stdio(BOB, ['other-example']), await stdio(OWNER, []), await stdio(undefined, [])]).toEqual([false, true, true, true]);
+      const member = (hiddenSources: string[]) => withCallerAccess({ identity: [`member:${BOB}`], hiddenSources }, async () =>
+        (await b.engine.executeRaw(`SELECT 1 FROM timeline_entries te WHERE te.summary = $1 AND ${privateTimelineEventFilterForCaller('te')}`, [ENTRY])).length);
+      expect([await member(['other-example']), await member([])]).toEqual([0, 1]);
     }), 240_000);
 
-    test('a page written from a copied entry follows the meeting it was copied from', () => brain(async b => {
+    // The report is saved in `default`, which only the managed brain's pages are in; elsewhere it is private either way.
+    if (managed) test('a page written from a copied entry follows the meeting it was copied from', () => brain(async b => {
       await seeded(b);
       const [held] = await b.engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [ALICE]);
       await raw(b, `INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) VALUES ($1, 1, 'Alice stays', 'take', 'world', 0.6)`, [held!.id]);
-      const r = await readers(b, ['default']);
+      const r = await readers(b);
       const report = async (cycleDate: string) => {
         const done = await runPhaseDrift(b.engine, { dryRun: false, forceEnabled: true, cycleDate, auditPath: join(b.root, '..', `budget-${randomUUID()}.jsonl`),
           judge: async ({ evidence }) => ({ drifted: true, confidence: 0.9, reasoning: /Quincefruit planning/.exec(evidence)?.[0] ?? 'none' }) });
@@ -262,6 +269,10 @@ for (const engineCase of testBackends().map(beliefEngineCase)) for (const manage
         return !(await read('bob')).isError;
       };
       expect(await report('2026-11-20')).toBe(true);
+      await raw(b, `INSERT INTO sources (id, name, config) VALUES ('other-example', 'other-example', '{}'::jsonb)`);
+      await raw(b, `UPDATE pages SET source_id = 'other-example' WHERE slug = $1`, [PLAN]);
+      expect(await report('2026-11-19')).toBe(false);
+      await raw(b, 'UPDATE pages SET source_id = $2 WHERE slug = $1', [PLAN, b.sourceId]);
       await b.put(PLAN, meeting('Quincefruit planning', 'visibility: private\n'));
       expect(await report('2026-11-21')).toBe(false);
     }), 240_000);

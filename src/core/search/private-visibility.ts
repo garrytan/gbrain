@@ -1118,7 +1118,7 @@ export function privateLinkOriginFilterForCaller(linkAlias: string): string {
 }
 
 /** The owner reads an entry whose meeting is gone and isn't held to a source list. */
-const meetingReader = () => { const access = currentCallerAccess(); return access.owner ? { missing: true } : { sources: access.readSources }; };
+const meetingReader = () => { const access = currentCallerAccess(); return access.owner ? { missing: true } : { sources: access.readSources, hidden: access.hiddenSources }; };
 /** privateTimelineEventFilterFragment for a remote read. */
 export function privateTimelineEventFilterForCaller(timelineAlias: string): string {
   return `((${timelineAlias}.event_page_id IS NULL OR EXISTS (
