@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { mergeHiddenFactRows } from '../src/core/import-hidden-rows.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { durableGitRepo } from './helpers/git-publication.ts';
@@ -103,6 +104,33 @@ for (const backend of testBackends()) describe(`remote saves over an unreadable 
     expect(result.error).toContain('row 3, column confidence');
     expect(result.error).not.toContain('Private example');
     expect(await over(doc(table(WORLD)), doc(table(WORLD, DAMAGED), 'Intro, new.'))).toMatchObject({ saved: true });
+  }, 60_000);
+
+  test('a page too large to read back whole is refused when its table has rows the writer may not see', async () => {
+    await engine.setConfig('pages.segmented_storage', 'on');
+    try {
+      const filler = 'A made-up line of a long page.\n'.repeat(40_000);
+      for (const [facts, refused] of [[table(WORLD, PRIVATE), true], [table(WORLD, DAMAGED), true], [table(WORLD), false]] as const) {
+        await engine.executeRaw('DELETE FROM pages');
+        expect(await save(doc(facts, filler), false)).toMatchObject({ saved: true });
+        const page = (await engine.getPage(SLUG, { sourceId: 'default' }))!;
+        expect(page.body_storage).toBe('segmented');
+        const merged = mergeHiddenFactRows(engine, SLUG, { compiled_truth: 'Short.', timeline: '' }, page);
+        if (refused) await expect(merged).rejects.toMatchObject({ code: 'page_body_segmented' });
+        else expect(await merged).toEqual({ count: 0, renumbered: 0 });
+      }
+    } finally { await engine.setConfig('pages.segmented_storage', 'off'); }
+  }, 60_000);
+
+  test('the server log names the damaged cell on a page whose table has an entity column', async () => {
+    const head = HEAD.replace(' context |\n', ' context | entity |\n').replace(/\|$/, '|--------|');
+    const facts = `${BEGIN}\n${head}\n${WORLD} people/zed-example |\n${DAMAGED} people/zed-example |\n${END}`, slug = 'memory/unattributed';
+    await importFromContent(engine, slug, doc(facts), { noEmbed: true, sourceId: 'default', remote: false });
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(importFromContent(engine, slug, doc('', 'Intro, edited.'), { noEmbed: true, sourceId: 'default', remote: true })).rejects.toThrow('cannot read the Facts table');
+      expect(warn.mock.calls.flat().join('\n')).toContain('row 3, column confidence');
+    } finally { warn.mockRestore(); }
   }, 60_000);
 
   test('a save on the brain host, and a page whose table reads show in full, are saved as before', async () => {

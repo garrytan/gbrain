@@ -2,7 +2,8 @@ import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, replaceOrInsertFactsFence, type FactsFenceParseResult } from './facts-fence.ts';
 import { loadFenceChunkOverlay } from './eligibility/fence-overlay.ts';
-import { fenceBody } from './page-body/page-shape.ts';
+import { bodyUnread, fenceBody, pageBodyOverCeilingError } from './page-body/page-shape.ts';
+import { segmentedFactsFenceView } from './page-body/segment-facts.ts';
 import { extractRawRows, primaryFence } from './fence-repair/raw-rows.ts';
 import { fenceMessage } from './fence-repair/reasons.ts';
 import { fenceOperationError, scanCanonicalFences, targetFenceRefusal } from './fence-repair/refusal.ts';
@@ -13,8 +14,8 @@ import { opError, type OperationError } from './ops/contract.ts';
 import { PROTECTED_PAIRS } from './remote-body.ts';
 import { isInt4RowRef } from './facts/supersede-resolve.ts';
 
-const factsDefect = (body: string, section: FenceSection) =>
-  scanCanonicalFences(section === 'body' ? { compiled_truth: body } : { compiled_truth: '', timeline: body }).defects.find(defect => defect.fence === 'facts');
+const factsDefect = (body: string, section: FenceSection, slug: string) =>
+  scanCanonicalFences(section === 'body' ? { slug, compiled_truth: body } : { slug, compiled_truth: '', timeline: body }).defects.find(defect => defect.fence === 'facts');
 
 /**
  * Whether `sent` still holds what remote reads left out of a stored section whose facts fence does not parse: that text
@@ -44,7 +45,7 @@ function keepsUnreadableFacts(stored: string, section: FenceSection, sent: strin
 
 /** The refusal of a save that would delete a stored facts fence gbrain cannot read. Only the server's log names its rows and line. */
 function unreadableFactsRefusal(stored: string, section: FenceSection, slug: string, sourceId: string): OperationError {
-  const defect = factsDefect(stored, section);
+  const defect = factsDefect(stored, section, slug);
   console.warn(`[gbrain] Refused a save of ${slug} (source ${sourceId}): it leaves out the page's Facts table, which gbrain cannot read. Nothing was changed. `
     + `${defect ? `${fenceMessage(defect)} ` : ''}Preview the repair with: gbrain repair fences --source ${sourceId} --slug ${slug}`);
   return opError('invalid_params', `gbrain cannot read the Facts table stored on ${slug}, so reads leave the whole table out and saving this content would delete it. Nothing was written. `
@@ -137,7 +138,7 @@ function mergeHiddenFactRowsIntoBody(
     if (!keepsUnreadableFacts(existingBody, section, sentBody, incomingFacts)) throw unreadableFactsRefusal(existingBody, section, slug, sourceId);
   } else if (incomingFacts.warnings.length > 0 && existingFacts.facts.some(f => (f.visibility !== 'world' || held?.has(f.rowNum))
     && !incomingFacts.facts.some(c => c.rowNum === f.rowNum && c.claim === f.claim))) {
-    throw fenceOperationError(factsDefect(incomingBody, section) ?? { ...location, reason: 'unparseable' }, slug, sourceId);
+    throw fenceOperationError(factsDefect(incomingBody, section, slug) ?? { ...location, reason: 'unparseable' }, slug, sourceId);
   }
   return incomingBody;
 }
@@ -145,12 +146,20 @@ function mergeHiddenFactRowsIntoBody(
 /**
  * The remote write-back merge of both page columns against the stored page (mergeHiddenFactRowsIntoBody), in place. With
  * `restoreHeld` (GST-2891: the writer's fact reads were world-only) the world rows held from it are restored too.
+ * A page over the size read back as strings is refused when it holds a row this would restore.
  * `sent` is the content before the import normalized its fences, so a stored fence sent back unchanged is recognized.
  * Returns the private rows kept as stored (left out or reworded) and the reworded rows renumbered beside them (GST-3064).
  */
 export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, parsed: { compiled_truth: string; timeline: string }, existing: Page,
   restoreHeld?: boolean, sent: { compiled_truth: string; timeline: string } = { ...parsed }): Promise<{ count: number; renumbered: number }> {
   const kept = { count: 0, renumbered: 0 };
+  if (bodyUnread(existing)) {
+    // Too large to merge as strings: a fence with a row its writer may not see, or that does not parse, refuses the write.
+    const view = await segmentedFactsFenceView(engine, existing);
+    if ([view.body, view.timeline].some(fence => fence.warnings.length > 0 || fence.facts.some(fact => restoreHeld || fact.visibility !== 'world'))
+      || Object.values(view.repeated).some(Boolean)) throw pageBodyOverCeilingError(existing, 'save');
+    return kept;
+  }
   const stored = fenceBody(existing);
   const held = restoreHeld ? (await loadFenceChunkOverlay(engine, { sourceId: existing.source_id, slug, ...stored }, { hideHeld: true }))?.held : undefined;
   const columns = ['compiled_truth', 'timeline'] as const;
