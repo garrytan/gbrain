@@ -13,9 +13,10 @@ import { join } from 'node:path';
 import { createRequireAdmin, mountAdminApi, mountAdminLogin } from '../src/commands/serve-http-admin-api.ts';
 import { createAdminLimiters } from '../src/commands/serve-http-admin-limits.ts';
 import { ADMIN_SIGN_IN_MS, SavedAdminSessions } from '../src/commands/serve-http-admin-sessions.ts';
+import { mountOwnerLoginLinks } from '../src/commands/serve-http-oauth.ts';
 import type { ServeHttpContext } from '../src/commands/serve-http.ts';
 
-const OWNER = 'made-up owner credential';
+const OWNER = 'made-up-owner-credential';
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const DAY = 24 * 60 * 60 * 1000;
 let home: string;
@@ -32,9 +33,10 @@ const sessions = (credential: string | null = OWNER, port = 3131) => new SavedAd
 async function start(adminSessions: SavedAdminSessions): Promise<string> {
   const app = express();
   app.use(cookieParser(), adminSessions.readOwnCookie);
-  const ctx = { adminSessions, bootstrapHash: hash(OWNER), adminLimits: createAdminLimiters(), requireAdmin: createRequireAdmin(adminSessions), sseClients: new Set(), issuerUrl: new URL('http://127.0.0.1:3131'), mcpResourceUrl: new URL('http://127.0.0.1:3131/mcp'),
+  const ctx = { adminSessions, bootstrapHash: hash(OWNER), adminLimits: createAdminLimiters(), requireAdmin: createRequireAdmin(adminSessions), sseClients: new Set(), magicLinkNonces: new Map(), consumedNonces: new Set(), oauthProvider: { grants: { hasPending: () => false } }, issuerUrl: new URL('http://127.0.0.1:3131'), mcpResourceUrl: new URL('http://127.0.0.1:3131/mcp'),
     adminCookie: (_req: unknown, maxAge: number) => ({ httpOnly: true, sameSite: 'strict', secure: false, maxAge, path: '/admin' }) } as unknown as ServeHttpContext;
   mountAdminLogin(app, ctx);
+  mountOwnerLoginLinks(app, ctx);
   mountAdminApi(app, ctx);
   app.get('/admin/probe', ctx.requireAdmin, (_req, res) => { res.json({ ok: true }); });
   const server = await new Promise<Server>(resolve => { const made = app.listen(0, '127.0.0.1', () => resolve(made)); });
@@ -97,6 +99,40 @@ test('a new owner credential ends every sign-in made with the old one, and one t
   rmSync(folder(), { recursive: true });
   const generated = pair((await login(await start(sessions(null))))[0]!);
   expect(await status(await start(sessions(null)), generated)).toBe(200);
+});
+
+test('signing in again, also by a sign-in link, ends the older sign-in of this browser, and Log out leaves none behind', async () => {
+  const live = sessions(), base = await start(live);
+  const jar = new Map<string, string>();
+  const keep = (cookies: string[]) => { for (const cookie of cookies) { const [name, value] = pair(cookie).split('=') as [string, string]; jar.set(name, value); } };
+  const all = () => [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
+  const byLink = async () => {
+    const made = await fetch(`${base}/admin/api/issue-magic-link`, { method: 'POST', headers: { authorization: `Bearer ${OWNER}` } });
+    const link = await fetch(`${base}/admin/auth/${new URL((await made.json() as { url: string }).url).pathname.split('/').pop()}`, { headers: { cookie: all() }, redirect: 'manual' });
+    keep(link.headers.getSetCookie());
+  };
+  const other = pair((await login(base))[0]!);
+  keep(await login(base));
+  const first = all();
+  await byLink();
+  expect([live.size, await status(base, first), await status(base, all())]).toEqual([2, 401, 200]);
+  await byLink();
+  expect(live.size).toBe(2);
+  await fetch(`${base}/admin/api/sign-out`, { method: 'POST', headers: { cookie: all() } });
+  expect([live.size, await status(base, all()), await status(base, other)]).toEqual([1, 401, 200]);
+});
+
+test('Log out also ends an older sign-in the browser kept under the shared name', async () => {
+  const live = sessions(), base = await start(live);
+  const [shared, own] = [pair((await login(base))[0]!), pair((await login(base))[1]!)];
+  await fetch(`${base}/admin/api/sign-out`, { method: 'POST', headers: { cookie: `${shared}; ${own}` } });
+  expect([live.size, await status(base, shared), await status(base, own)]).toEqual([0, 401, 401]);
+});
+
+test('going back to an earlier owner credential does not bring its sign-ins back', async () => {
+  const cookie = pair((await login(await start(sessions())))[0]!);
+  await start(sessions('another made-up credential'));
+  expect(await status(await start(sessions()), cookie)).toBe(401);
 });
 
 test('two servers on one computer do not sign each other out', async () => {
