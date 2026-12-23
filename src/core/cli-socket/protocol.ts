@@ -36,8 +36,10 @@ export function warmRoundTripTimeout(command: string, ms: number, side: 'serve' 
 export const MODEL_SETTINGS_PART = 'model settings';
 export const SEARCH_SETTINGS_PART = 'search settings';
 const REFUSED = 'refused (identity_mismatch): ';
-export const MODEL_SETTINGS_REFUSAL = REFUSED + MODEL_SETTINGS_PART;
-export const SEARCH_SETTINGS_REFUSAL = REFUSED + SEARCH_SETTINGS_PART;
+/** A fallback frame's reason for a part found to differ after the request was accepted. */
+export function refusalFor(part: string): string { return REFUSED + part; }
+export const MODEL_SETTINGS_REFUSAL = refusalFor(MODEL_SETTINGS_PART);
+export const SEARCH_SETTINGS_REFUSAL = refusalFor(SEARCH_SETTINGS_PART);
 /** The brain's settings could not be read, so nothing shows the serve still has them: the CLI runs cold. Nothing to restart or align, so it is not counted. */
 export const SETTINGS_UNREADABLE = 'settings_unreadable';
 /** The part a fallback frame's reason refused, or null when the fallback is no refusal. */

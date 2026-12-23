@@ -15,6 +15,7 @@ import { homedir } from 'node:os';
 import type { GBrainConfig } from '../config.ts';
 import { listRecipes } from '../ai/recipes/index.ts';
 import { mergedProviderEnv } from '../ai/provider-env.ts';
+import { loadedGuardrailSource } from '../guardrails.ts';
 
 /**
  * The GBRAIN_* variables that can change what a socket read (search, query,
@@ -67,7 +68,7 @@ const DRIVER_URL_PARAMS = new Set([
  * and user on another port is the same database. On any other host a port is
  * another server.
  */
-const POOLER_HOST = /(^|\.)pooler\.supabase\.com$/i;
+const POOLER_HOST = /^([^,]*\.)?pooler\.supabase\.com$/i;
 
 /**
  * Top-level config.json settings that no socket read uses: they cannot change which brain is read, what a read answers
@@ -107,8 +108,10 @@ export function providerEnv(): string[] {
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
-/** A guardrail module receives query text, so replacing the file at the same path counts as a change. */
+/** A guardrail module receives query text, so replacing the file at the same path counts as a change. A process that loaded it runs the text it loaded, whatever the file says now. */
 function guardrailModule(spec: string): string {
+  const loaded = loadedGuardrailSource(spec.trim());
+  if (loaded !== undefined) return `${spec}\0${loaded}`;
   try { return `${spec}\0${readFileSync(spec.startsWith('~') ? homedir() + spec.slice(1) : spec, 'utf8')}`; } catch { return spec; }
 }
 
@@ -162,20 +165,22 @@ export interface DatabaseTarget {
   params: string;
 }
 
-/** `env`: libpq variables fill what the URL leaves out, as the driver does (vendor/postgres parseOptions). */
+/**
+ * `env`: libpq variables fill what the URL leaves out. Every part is kept as the driver uses it (vendor/postgres
+ * parseOptions): the path undecoded, the last value of a repeated parameter, the case of a Unix socket directory.
+ */
 export function databaseTarget(databaseUrl: string, env: Record<string, string | undefined> = {}): DatabaseTarget {
   let url: URL;
   try { url = new URL(databaseUrl); }
-  catch { return { protocol: 'unparsed', host: sha256(databaseUrl), port: '', database: '', user: '', params: '' }; }
-  const params = [...url.searchParams.entries()]
-    .filter(([key]) => !DRIVER_URL_PARAMS.has(key))
-    .sort(([a, av], [b, bv]) => a === b ? av.localeCompare(bv) : a.localeCompare(b));
+  catch { return { protocol: 'unparsed', host: sha256([databaseUrl, ...['PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSERNAME', 'PGUSER'].map(name => env[name] ?? '')].join('\0')), port: '', database: '', user: '', params: '' }; }
+  const params = Object.fromEntries([...url.searchParams].filter(([key]) => !DRIVER_URL_PARAMS.has(key)));
+  const host = url.hostname || env.PGHOST || '';
   const user = decodeURIComponent(url.username) || env.PGUSERNAME || env.PGUSER || '';
   return {
     protocol: url.protocol === 'postgres:' ? 'postgresql:' : url.protocol,
-    host: (url.hostname || env.PGHOST || '').toLowerCase(),
+    host: /\/|%2f/i.test(host) ? host : host.toLowerCase(),
     port: url.port || env.PGPORT || '5432',
-    database: url.pathname.length > 1 ? decodeURIComponent(url.pathname) : `/${env.PGDATABASE || user}`,
+    database: url.pathname.length > 1 ? url.pathname : `/${env.PGDATABASE || user}`,
     user,
     params: new URLSearchParams(params).toString(),
   };
@@ -219,7 +224,7 @@ export interface CliSocketIdentity {
   env: BehaviorEnv;
   /** Each provider credential that is set, as a SHA-256: a serve holding another key would bill and send text to another account. */
   provider_keys: Record<string, string>;
-  /** Routing variables (as SHA-256) of providers this side's environment and file cannot call; compared only for `database_callable`. */
+  /** Variables (as SHA-256) that matter only in some cases: routing variables of providers this side's environment and file cannot call (compared for `database_callable`), and CLAUDE_LOGIN_ENV (`claudeLoginMismatch`). */
   idle_env: Record<string, string>;
   /** The serve's: routing variables of providers it can call only because their key is in the brain's database. */
   database_callable: string[];
@@ -233,6 +238,7 @@ export function cliSocketIdentity(input: CliSocketIdentityInput): CliSocketIdent
   const inert = inertProviderEnv(mergedProviderEnv(file.config, env));
   const stillInert = input.mergedConfig ? inertProviderEnv(mergedProviderEnv(input.mergedConfig, env)) : inert;
   const routing = [...inert].filter(name => !SECRET_PROVIDER_ENV.test(name));
+  const idle = [...routing, ...CLAUDE_LOGIN_ENV];
   return {
     version: input.version,
     brain: input.brainId,
@@ -243,7 +249,7 @@ export function cliSocketIdentity(input: CliSocketIdentityInput): CliSocketIdent
     config_sha256: file.digest,
     env: read,
     provider_keys: Object.fromEntries(read.credentials.map(name => [name, sha256(env[name]!)])),
-    idle_env: Object.fromEntries(routing.filter(name => env[name]).map(name => [name, sha256(env[name]!)])),
+    idle_env: Object.fromEntries(idle.filter(name => env[name]).map(name => [name, sha256(env[name]!)])),
     database_callable: routing.filter(name => !stillInert.has(name)),
   };
 }
@@ -256,6 +262,7 @@ export function cliSocketIdentity(input: CliSocketIdentityInput): CliSocketIdent
  * user already name the database.
  */
 export function cliSocketIdentityMismatch(serve: CliSocketIdentity, cli: CliSocketIdentity): string | null {
+  if (!cli.provider_keys || !cli.idle_env) return 'version'; // an older release's identity
   for (const part of ['version', 'brain', 'engine'] as const) if (serve[part] !== cli[part]) return part;
   if (!serve.database || !cli.database) {
     if (serve.database !== cli.database) return 'database';
@@ -276,6 +283,17 @@ export function cliSocketIdentityMismatch(serve: CliSocketIdentity, cli: CliSock
   return null;
 }
 
+/** What picks the account the local `claude` command runs under, when a model uses it. */
+const CLAUDE_LOGIN_ENV = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN'];
+
+/** Null when `cli` and this process (`env`) would run the `claude` command under the same login, or when nothing in `settings` names a model that runs through it. */
+export function claudeLoginMismatch(cli: CliSocketIdentity, env: Record<string, string | undefined>, settings: unknown): string | null {
+  const text = JSON.stringify(settings).toLowerCase();
+  if (!listRecipes().some(recipe => recipe.implementation === 'claude-cli' && text.includes(recipe.id.toLowerCase()))) return null;
+  const differs = CLAUDE_LOGIN_ENV.find(name => cli.idle_env[name] !== (env[name] ? sha256(env[name]!) : undefined));
+  return differs ? `env ${differs}` : null;
+}
+
 /** Null when two read-behavior environments answer a read alike; otherwise the first variable or provider key that differs, named without its value. */
 export function behaviorEnvMismatch(serve: BehaviorEnv, cli: BehaviorEnv): string | null {
   const names = [...new Set([...Object.keys(serve.values), ...Object.keys(cli.values)])].sort();
@@ -285,12 +303,12 @@ export function behaviorEnvMismatch(serve: BehaviorEnv, cli: BehaviorEnv): strin
   return null;
 }
 
-/** True when `value` has the shape of a CliSocketIdentity (the request validator's check). */
+/** True when `value` has the shape of a CliSocketIdentity (the request validator's check). An older release sends none of the last three fields; `cliSocketIdentityMismatch` refuses it as `version`. */
 export function isCliSocketIdentity(value: unknown): value is CliSocketIdentity {
   const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
   if (!record(value) || !record(value.env) || !record(value.env.values) || !Array.isArray(value.env.credentials)) return false;
   if (!['version', 'brain', 'engine', 'config_dir', 'config_file', 'config_sha256'].every(key => typeof value[key] === 'string')) return false;
-  if (![value.provider_keys, value.idle_env].every(v => record(v) && Object.values(v).every(hash => typeof hash === 'string')) || !Array.isArray(value.database_callable)) return false;
+  if (![value.provider_keys, value.idle_env].every(v => v === undefined || record(v) && Object.values(v).every(hash => typeof hash === 'string'))) return false;
   if (!Object.values(value.env.values).every(v => typeof v === 'string') || !value.env.credentials.every(v => typeof v === 'string')) return false;
   const db = value.database;
   return db === null || (record(db) && ['protocol', 'host', 'port', 'database', 'user', 'params'].every(key => typeof db[key] === 'string'));

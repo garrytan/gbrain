@@ -19,7 +19,7 @@ const DOCS = 'docs/guides/cli-socket.md';
 const RESTART_PARTS: Record<string, string> = {
   'config contents': 'config.json was changed after the serve started',
   [MODEL_SETTINGS_PART]: 'the brain\'s models or provider settings are no longer the ones the serve started with (a changed setting, or a newer list of OpenAI models)',
-  [SEARCH_SETTINGS_PART]: 'a vector search setting was changed after the serve first searched',
+  [SEARCH_SETTINGS_PART]: 'a vector search setting was changed after the serve first used it',
   version: 'the caller runs another gbrain version than the serve',
 };
 

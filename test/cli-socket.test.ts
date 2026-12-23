@@ -26,7 +26,8 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { cliSocketIdentity, cliSocketIdentityMismatch, databaseTarget, HARMLESS_CONFIG_KEYS, READ_BEHAVIOR_ENV, type CliSocketIdentity, readSettingsChanged } from '../src/core/cli-socket/identity.ts';
+import { __resetGuardrailProvidersForTests, loadGuardrailProvidersFromEnv } from '../src/core/guardrails.ts';
+import { behaviorEnvMismatch, cliSocketIdentity, cliSocketIdentityMismatch, databaseTarget, HARMLESS_CONFIG_KEYS, READ_BEHAVIOR_ENV, type CliSocketIdentity, readSettingsChanged } from '../src/core/cli-socket/identity.ts';
 import {
   ancestorProblem, cliSocketPath, connectProblem, ensurePrivateDir, privateDirProblem, privateSocketProblem, trustedAncestorProblem, verifyBoundSocket, type FsGuardDeps,
 } from '../src/core/cli-socket/fs-guard.ts';
@@ -37,7 +38,7 @@ import { readRefusals, REFUSALS_FILE } from '../src/core/cli-socket/refusals.ts'
 import { FILE_CONFIG_BY_ENGINE, MERGED_CONFIG_BY_ENGINE } from '../src/core/published-config.ts';
 import { cliSocketRefusalsEntry } from '../src/commands/doctor/checks/cli-socket-refusals.ts';
 import { loadOperation } from '../src/core/operation-load.ts';
-import { isResultFrame, reviveOperationError, serializeOperationError, type CliSocketRequest, type ResultFrame } from '../src/core/cli-socket/protocol.ts';
+import { isCliSocketRequest, isResultFrame, reviveOperationError, serializeOperationError, type CliSocketRequest, type ResultFrame } from '../src/core/cli-socket/protocol.ts';
 import { queueFirstFallbackHop, takeChatFallbackHopNotices, __resetChatFallbackHopNoticeForTests } from '../src/core/ai/fallback-hop-queue.ts';
 import { _uninstallOutputCaptureForTests, installOutputCapture, OutputCapture, withOutputCapture } from '../src/core/cli-socket/output-capture.ts';
 import { opError, OperationError } from '../src/core/ops/contract.ts';
@@ -178,6 +179,33 @@ describe('identity', () => {
       expect(cliSocketIdentityMismatch(at(url, { [name]: '5433' }), at(url)), `${name} with a complete URL`).toBeNull();
     }
     expect(cliSocketIdentityMismatch(at('postgresql:///brain', { PGHOST: 'db-a.acme-example.test' }), at('postgresql:///brain', { PGHOST: 'db-b.acme-example.test' }))).toBe('database host');
+  });
+
+  test('the database target keeps every spelling the driver keeps apart: an escaped path, the order of a repeated setting, the case of a socket directory, and PG* beside a multi-host URL', () => {
+    homeWithConfig('a');
+    const host = 'postgresql://alice-example@db.acme-example.test';
+    expect(cliSocketIdentityMismatch(at(`${host}/brain`), at(`${host}/%62rain`))).toBe('database database');
+    expect(cliSocketIdentityMismatch(at(host, { PGDATABASE: 'brain' }), at(`${host}/%62rain`))).toBe('database database');
+    expect(cliSocketIdentityMismatch(at(`${host}/brain?search_path=a&search_path=b`), at(`${host}/brain?search_path=b&search_path=a`))).toBe('database params');
+    expect(cliSocketIdentityMismatch(at(`${host}/brain?search_path=a&search_path=b`), at(`${host}/brain?search_path=b`))).toBeNull();
+    expect(cliSocketIdentityMismatch(at('postgresql:///brain', { PGHOST: '/run/One' }), at('postgresql:///brain', { PGHOST: '/run/one' }))).toBe('database host');
+    expect(cliSocketIdentityMismatch(at('postgresql:///brain', { PGHOST: 'DB.acme-example.test' }), at('postgresql:///brain', { PGHOST: 'db.acme-example.test' }))).toBeNull();
+    const several = 'postgresql://alice-example@db-a.acme-example.test:5433,db-b.acme-example.test:5433';
+    for (const name of ['PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGUSERNAME']) {
+      expect(cliSocketIdentityMismatch(at(several, { [name]: 'one' }), at(several, { [name]: 'two' })), name).toBe('database host');
+    }
+    expect(cliSocketIdentityMismatch(at(several, { PGDATABASE: 'brain' }), at(several, { PGDATABASE: 'brain' }))).toBeNull();
+    const pooled = 'postgresql://postgres.project-a@db.acme-example.test,aws-0-region-a.pooler.supabase.com';
+    expect(cliSocketIdentityMismatch(at(`${pooled}:5432/postgres`), at(`${pooled}:6543/postgres`))).toBe('database port');
+  });
+
+  test('an older release\'s identity, which lacks the newer fields, is well formed and refused as version', () => {
+    homeWithConfig('a');
+    const { provider_keys: _keys, idle_env: _idle, database_callable: _callable, ...older } = identity();
+    const sent = { v: 1, kind: 'op', op: 'search', params: {}, identity: older, command: 'search', routing: { cwd: '/', source_env: null }, cli: { quiet: true, timeout_ms: null } };
+    expect(isCliSocketRequest(sent)).toBe(true);
+    expect(cliSocketIdentityMismatch(identity(), older as CliSocketIdentity)).toBe('version');
+    expect(isCliSocketRequest({ ...sent, identity: { ...older, provider_keys: 'x' } })).toBe(false);
   });
 
   test('a session-lane serve answers a transaction-lane CLI on the same Supavisor host, user and database (prepare=, pool sizing and the URL variables differ)', () => {
@@ -330,6 +358,24 @@ describe('identity', () => {
     expect(cliSocketIdentityMismatch(base, env({ GBRAIN_GUARDRAILS_MODULE: module }))).toBeNull();
     writeFileSync(module, 'export default { id: "b" };');
     expect(cliSocketIdentityMismatch(base, env({ GBRAIN_GUARDRAILS_MODULE: module }))).toBe('env GBRAIN_GUARDRAILS_MODULE');
+  });
+
+  test('a guardrail module replaced after the serve loaded it is refused: the serve still runs the text it loaded', async () => {
+    homeWithConfig('a');
+    const module = join(root, 'guardrail.mjs');
+    const text = (id: string) => `export default { id: '${id}', classify() {} };`;
+    writeFileSync(module, text('a'));
+    const env = { GBRAIN_GUARDRAILS_MODULE: module };
+    const caller = () => JSON.parse(Bun.spawnSync([process.execPath, '-e', `import { behaviorEnv } from ${JSON.stringify(join(import.meta.dir, '../src/core/cli-socket/identity.ts'))};
+      console.log(JSON.stringify(behaviorEnv(${JSON.stringify(env)})));`]).stdout.toString());
+    try {
+      await loadGuardrailProvidersFromEnv(env);
+      expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBeNull();
+      writeFileSync(module, text('b'));
+      expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBe('env GBRAIN_GUARDRAILS_MODULE');
+      await loadGuardrailProvidersFromEnv(env);
+      expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBe('env GBRAIN_GUARDRAILS_MODULE');
+    } finally { __resetGuardrailProvidersForTests(); }
   });
 
   test('narrowing never lets a caller borrow a credential or a provider it did not configure (who may connect is the uid check below, never the identity)', () => {

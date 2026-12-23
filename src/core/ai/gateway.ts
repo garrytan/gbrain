@@ -63,8 +63,7 @@ import { resolveModelDetailed, resolveEffectiveChatModel, resolveEffectiveExpans
 import { readLegacyModelPin } from './legacy-model-pin.ts';
 import { repairToolPairing, recordToolLoopResult, type ToolLoopDoomDecision, type ToolLoopDoomController } from './gateway-tool-pairing.ts';
 export { repairToolPairing, type ToolLoopDoomDecision, type ToolLoopDoomController };
-import { snapshotConfigReader, withLiveConfigReads } from '../config-snapshot.ts';
-import { clearGatewayModelSources, gatewayModelSource, setGatewayModelSource } from './gateway-model-sources.ts';
+import { clearGatewayModelSources, gatewayModelSource, gatewaySettings, setGatewayModelSource, type GatewaySettings } from './gateway-model-sources.ts';
 import { parseLlmJson } from '../llm-json.ts';
 import type { BrainEngine } from '../engine.ts';
 import { dimsProviderOptions } from './dims.ts';
@@ -480,7 +479,7 @@ export function recipeSupportsStructuredOutputs(recipe: Recipe): boolean {
 /** Configure the gateway. Called by cli.ts#connectEngine. Clears cached models. */
 export function configureGateway(config: AIGatewayConfig): void {
   processState.config = gatewayConfigOf(config);
-  _discoveryEngine = null;
+  _discoverySettings = null;
   _discovery = null;
   clearGatewayModelSources();
   stashGatewayAnthropicKeyFromEnv(config.env ?? {}); // #2119: filter + rationale in anthropic-key.ts
@@ -572,18 +571,18 @@ export async function reconfigureGatewayWithEngine(engine: BrainEngine): Promise
   return withEngineScope(engine, async () => {
     // An embedded engine's models are values in its settings: nothing to re-resolve, and its config stays its own.
     if (gw() !== processState) return requireConfig();
-    _discoveryEngine = engine;
+    _discoverySettings = gatewaySettings(engine);
     _discovery = null;
-    return resolveGatewayModels(engine);
+    return resolveGatewayModels(_discoverySettings);
   });
 }
 
 /** The config a process connecting to `engine` now would give its gateway, from `config` (buildGatewayConfig of its merged config). Installs nothing. */
 export function freshGatewayConfig(engine: BrainEngine, config: AIGatewayConfig): Promise<AIGatewayConfig> {
-  return withEngineScope(engine, () => resolveGatewayModels(engine, gatewayConfigOf(config), false));
+  return withEngineScope(engine, () => resolveGatewayModels(gatewaySettings(engine), gatewayConfigOf(config), false));
 }
 
-let _discoveryEngine: BrainEngine | null = null;
+let _discoverySettings: GatewaySettings | null = null;
 let _discovery: Promise<void> | null = null;
 
 /**
@@ -603,7 +602,7 @@ export async function discoverBeforeOpenAICall(modelStr: string | undefined): Pr
       const { refreshLatestOpenAIModels, latestOpenAITiers } = await import('./openai-latest.ts');
       const before = JSON.stringify(latestOpenAITiers());
       await refreshLatestOpenAIModels({ env: cfg.env ?? process.env, baseUrl: resolveNativeBaseUrl('openai', cfg) });
-      if (_discoveryEngine && JSON.stringify(latestOpenAITiers()) !== before) await withLiveConfigReads(() => resolveGatewayModels(_discoveryEngine!)); // live: this result is the process's, not the asking request's
+      if (_discoverySettings && JSON.stringify(latestOpenAITiers()) !== before) await resolveGatewayModels(_discoverySettings);
     } catch {
       // Fail-open: the call proceeds on the models already resolved.
     }
@@ -611,11 +610,10 @@ export async function discoverBeforeOpenAICall(modelStr: string | undefined): Pr
   await _discovery;
 }
 
-async function resolveGatewayModels(engine: BrainEngine, cfg = requireConfig(), install = true): Promise<AIGatewayConfig> {
+async function resolveGatewayModels(reader: GatewaySettings, cfg = requireConfig(), install = true): Promise<AIGatewayConfig> {
   // Resolve every model (each walks a 5-tier chain plus alias expansion, and
   // the legacy DB pins below) against ONE config snapshot: per-key reads add
-  // seconds of sequential round trips on a hosted brain.
-  const reader = await snapshotConfigReader(engine);
+  // seconds of sequential round trips on a hosted brain (gatewaySettings).
 
   // Resolve expansion (utility tier) and chat (reasoning tier). Embedding is
   // intentionally NOT re-resolved here — switching embedding models invalidates
@@ -644,11 +642,7 @@ async function resolveGatewayModels(engine: BrainEngine, cfg = requireConfig(), 
   const needsFileCfg = (s: string) => s === 'tier_default' || s === 'fallback';
   let fileCfg: GBrainConfig | null = null;
   if (needsFileCfg(chatDetailed.source) || needsFileCfg(expansionDetailed.source)) {
-    try {
-      fileCfg = loadConfig();
-    } catch {
-      fileCfg = null;
-    }
+    fileCfg = reader.file();
   }
   const env = cfg.env ?? process.env;
   const chatEffective = needsFileCfg(chatDetailed.source) ? resolveEffectiveChatModel(fileCfg, env) : null;
@@ -758,7 +752,7 @@ export function __setGatewayResetBaselineForTests(
 function clearGatewayState(): void {
   processState.config = null;
   setThinkingOffBaseUrls(undefined);
-  _discoveryEngine = null;
+  _discoverySettings = null;
   _discovery = null;
   clearGatewayModelSources();
   stashGatewayAnthropicKeyFromEnv(undefined); // gateway-owned snapshot dies with the config

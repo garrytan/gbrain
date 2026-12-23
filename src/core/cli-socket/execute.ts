@@ -17,9 +17,9 @@ import { DEFAULT_CLI_OPTIONS } from '../cli-options.ts';
 import { isThinClient, loadConfig, loadConfigWithEngine, type GBrainConfig } from '../config.ts';
 import { requestConfigRows, withRequestConfigSnapshot } from '../config-snapshot.ts';
 import { FILE_CONFIG_BY_ENGINE } from '../published-config.ts';
-import { hnswIterativeScanChanged } from '../search/hnsw-iterative-scan.ts';
-import { vectorHalfvecIndexChanged } from '../search/vector-halfvec-index.ts';
-import { vectorLegacyGuardChanged } from '../search/vector-legacy-guard.ts';
+import { readHnswIterativeScan, resolveHnswIterativeScan } from '../search/hnsw-iterative-scan.ts';
+import { readVectorHalfvecIndex, resolveVectorHalfvecIndex } from '../search/vector-halfvec-index.ts';
+import { readVectorLegacyGuard, resolveVectorLegacyGuard } from '../search/vector-legacy-guard.ts';
 import type { BrainEngine } from '../engine.ts';
 import { operationsByName } from '../operations.ts';
 import { OperationError, opOwnsSource, type Operation, type OperationContext } from '../ops/contract.ts';
@@ -32,8 +32,8 @@ import { withRequestSignal } from '../request-signal.ts';
 import { withResponseDeferral } from '../background-work.ts';
 import { recordLiveCliOpEpisodeFireAndForget } from '../episodes/live-hooks.ts';
 import { resolveLiveHookBrainId } from '../episodes/personal-default.ts';
-import { providerEnv } from './identity.ts';
-import { DEFAULT_READ_WALLCLOCK_MS, MAX_ROUND_TRIP_MS, MODEL_SETTINGS_REFUSAL, SEARCH_SETTINGS_REFUSAL, SETTINGS_UNREADABLE, serializeOperationError, warmRoundTripTimeout, type CliSocketRequest, type ResultFrame } from './protocol.ts';
+import { claudeLoginMismatch, providerEnv, type CliSocketIdentity } from './identity.ts';
+import { DEFAULT_READ_WALLCLOCK_MS, MAX_ROUND_TRIP_MS, MODEL_SETTINGS_REFUSAL, refusalFor, SEARCH_SETTINGS_REFUSAL, SETTINGS_UNREADABLE, serializeOperationError, warmRoundTripTimeout, type CliSocketRequest, type ResultFrame } from './protocol.ts';
 
 /** File config merged with the DB plane, read fresh for every request (inside its config snapshot), as a cold CLI reads it at connect. */
 export async function mergedRequestConfig(engine: BrainEngine): Promise<GBrainConfig> {
@@ -51,20 +51,26 @@ export async function mergedRequestConfig(engine: BrainEngine): Promise<GBrainCo
 }
 
 /** Why the serve must not answer a request with the settings it holds, or null when they are still the brain's; `merged` is the request's config. */
-export type SettingsCheck = (engine: BrainEngine, merged: GBrainConfig) => Promise<string | null>;
+export type SettingsCheck = (engine: BrainEngine, merged: GBrainConfig, cli: CliSocketIdentity) => Promise<string | null>;
 
 /**
  * Null while this serve runs on what a cold CLI would load now. It takes its AI gateway once, when it connects, and a few
  * search settings at its first search, so after `gbrain config set models.expansion ...` (a database row, which no
  * identity part carries) it would still send query text to the model it started with. A failed settings read is a
- * refusal: the merge treats a row it could not read as unset. Reads answer from the request's config snapshot.
+ * refusal: the merge treats a row it could not read as unset. The search settings are taken here, before they are compared,
+ * so two first requests with different settings cannot both pass. Reads answer from the request's config snapshot.
  */
-export const settingsRefusal: SettingsCheck = async (engine, merged) => {
-  if (!await requestConfigRows(engine)) return SETTINGS_UNREADABLE;
-  if (hnswIterativeScanChanged(engine, merged) || vectorLegacyGuardChanged(engine, merged) || vectorHalfvecIndexChanged(engine, merged)) return SEARCH_SETTINGS_REFUSAL;
+export const settingsRefusal: SettingsCheck = async (engine, merged, cli) => {
+  const rows = await requestConfigRows(engine);
+  if (!rows) return SETTINGS_UNREADABLE;
+  if (resolveHnswIterativeScan(engine, merged) !== readHnswIterativeScan(merged).mode
+    || resolveVectorLegacyGuard(engine, merged) !== readVectorLegacyGuard(merged).enabled
+    || resolveVectorHalfvecIndex(engine, merged) !== readVectorHalfvecIndex(merged).enabled) return SEARCH_SETTINGS_REFUSAL;
   const comparable = (config: AIGatewayConfig) => JSON.stringify({ ...config, env: providerEnv().map(name => config.env[name] ?? null) });
   try {
-    return comparable(await freshGatewayConfig(engine, buildGatewayConfig(merged))) === comparable(requireConfig()) ? null : MODEL_SETTINGS_REFUSAL;
+    if (comparable(await freshGatewayConfig(engine, buildGatewayConfig(merged))) !== comparable(requireConfig())) return MODEL_SETTINGS_REFUSAL;
+    const login = claudeLoginMismatch(cli, process.env, [requireConfig(), merged, rows]);
+    return login && refusalFor(login);
   } catch (error) {
     if (error instanceof AIConfigError) return MODEL_SETTINGS_REFUSAL; // the cold path reports the unusable model
     throw error;
@@ -152,7 +158,7 @@ async function runOp(engine: BrainEngine, request: Extract<CliSocketRequest, { k
   try {
     // GBRA-156: the merged config and the source resolution read the request's snapshot together (one round trip).
     ctx = await withTimeout(track(work, cliRequestContext(engine, params, op, request, mergedRequestConfig(engine), sinks)), wallclockMs, stage);
-    const refusal = await withTimeout(track(work, check(engine, ctx.config)), wallclockMs, stage);
+    const refusal = await withTimeout(track(work, check(engine, ctx.config, request.identity)), wallclockMs, stage);
     if (refusal) return { v: 1, kind: 'fallback', reason: refusal };
     stage = `gbrain ${request.command}`;
     const raw = await withTimeout(track(work, op.handler(ctx, params)), wallclockMs, stage);
@@ -257,7 +263,7 @@ async function runRecall(engine: BrainEngine, request: Extract<CliSocketRequest,
     }
   };
   try {
-    const refusal = await withTimeout(track(work, mergedRequestConfig(engine).then(merged => check(engine, merged))), wallclockMs, `gbrain ${request.command}: settings`);
+    const refusal = await withTimeout(track(work, mergedRequestConfig(engine).then(merged => check(engine, merged, request.identity))), wallclockMs, `gbrain ${request.command}: settings`);
     if (refusal) return { v: 1, kind: 'fallback', reason: refusal };
     const raw = await withTimeout(track(work, recallVerbForCaller(engine, request.args, { cwd: request.routing.cwd, env: request.routing.source_env ?? undefined, config: FILE_CONFIG_BY_ENGINE.get(engine) })), wallclockMs, `gbrain ${request.command}`);
     if (raw === null) return { v: 1, kind: 'fallback', reason: 'not_a_recall_verb' };

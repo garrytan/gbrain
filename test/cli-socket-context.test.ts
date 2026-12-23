@@ -19,7 +19,7 @@ import { cliRequestContext, executeCliSocketRequest, settingsRefusal, mergedRequ
 import { cliSocketIdentity } from '../src/core/cli-socket/identity.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { MODEL_SETTINGS_REFUSAL, SEARCH_SETTINGS_REFUSAL, SETTINGS_UNREADABLE, serializeOperationError, warmRoundTripTimeout, type CliSocketRequest } from '../src/core/cli-socket/protocol.ts';
+import { MODEL_SETTINGS_REFUSAL, refusalFor, SEARCH_SETTINGS_REFUSAL, SETTINGS_UNREADABLE, serializeOperationError, warmRoundTripTimeout, type CliSocketRequest } from '../src/core/cli-socket/protocol.ts';
 import { _uninstallOutputCaptureForTests, installOutputCapture } from '../src/core/cli-socket/output-capture.ts';
 
 import { mergeDbPlaneConfig } from '../src/cli/db-plane-config.ts';
@@ -30,7 +30,7 @@ import { _resetHnswIterativeScanForTests, resolveHnswIterativeScan } from '../sr
 import { _resetVectorLegacyGuardForTests, resolveVectorLegacyGuard } from '../src/core/search/vector-legacy-guard.ts';
 import { resolveVectorHalfvecIndex } from '../src/core/search/vector-halfvec-index.ts';
 import { loadEngineIntentPatterns } from '../src/core/search/query-intent.ts';
-import { withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
+import { requestConfigRows, withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -171,8 +171,34 @@ describe('a serve whose models were changed in the brain (gbrain config set, a d
         await reconfigureGatewayWithEngine(engine);
         expect(await ask()).toBe('result');
 
-        // Search settings a process keeps from its first search on.
+        // A model that runs through the `claude` command: the login it uses must be the caller's.
+        const as = (env: Record<string, string>) => ask({ identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env }) });
+        await withEnv({ CLAUDE_CONFIG_DIR: '/profiles/a', CLAUDE_CODE_OAUTH_TOKEN: undefined }, async () => {
+          expect(await as({ HOME: home, CLAUDE_CONFIG_DIR: '/profiles/b' })).toBe('result');
+          for (const [key, value] of [['models.expansion', 'claude-cli:haiku'], ['models.example_task', 'Claude-CLI/haiku']] as const) {
+            await engine.setConfig(key, value);
+            await reconfigureGatewayWithEngine(engine);
+            expect(await as({ HOME: home, CLAUDE_CONFIG_DIR: '/profiles/a' }), key).toBe('result');
+            expect(await as({ HOME: home, CLAUDE_CONFIG_DIR: '/profiles/b' }), key).toBe(refusalFor('env CLAUDE_CONFIG_DIR'));
+            expect(await as({ HOME: home }), key).toBe(refusalFor('env CLAUDE_CONFIG_DIR'));
+            expect(await as({ HOME: '/home/alice-example', CLAUDE_CONFIG_DIR: '/profiles/a' }), key).toBe(refusalFor('env HOME'));
+            expect(await as({ HOME: home, CLAUDE_CONFIG_DIR: '/profiles/a', CLAUDE_CODE_OAUTH_TOKEN: 'synthetic' }), key).toBe(refusalFor('env CLAUDE_CODE_OAUTH_TOKEN'));
+            if (key === 'models.expansion') await engine.setConfig(key, 'litellm:model-old'); else await engine.unsetConfig(key);
+            await reconfigureGatewayWithEngine(engine);
+          }
+        });
+
+        // Search settings a process keeps from its first search on. Two first requests whose settings differ cannot both pass.
+        _resetHnswIterativeScanForTests();
         const merged = await mergedRequestConfig(engine);
+        const first = await withRequestConfigSnapshot(engine, async () => {
+          await requestConfigRows(engine);
+          const identity = cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env: {} });
+          const other = await settingsRefusal(engine, { ...merged, search: { ...merged.search, hnsw_iterative_scan: 'off' } }, identity);
+          return [other, await settingsRefusal(engine, merged, identity)];
+        });
+        expect(first).toEqual([null, SEARCH_SETTINGS_REFUSAL]);
+        _resetHnswIterativeScanForTests();
         resolveHnswIterativeScan(engine, merged); resolveVectorLegacyGuard(engine, merged); resolveVectorHalfvecIndex(engine, merged);
         for (const [key, value] of [['search.hnsw_iterative_scan', 'off'], ['search.vector_legacy_guard', 'true'], ['search.vector_halfvec_index', 'false']] as const) {
           await engine.setConfig(key, value);

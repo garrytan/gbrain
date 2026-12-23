@@ -79,6 +79,7 @@ refusal, which always prints a notice):
   database target is the host, database, user (from the URL, or from `PGHOST`,
   `PGPORT`, `PGDATABASE` and `PGUSER` where it leaves them out) and every URL
   parameter Postgres receives as a session setting (`options`, `search_path`),
+  each spelled as the driver uses it (`/brain` and `/%62rain` differ),
   never the password or driver-only parameters such as `prepare=`, `sslmode`
   or `application_name`. The port must match too, except on a Supabase Supavisor
   pooler host (`*.pooler.supabase.com`), where the same host and user name the
@@ -95,7 +96,12 @@ refusal, which always prints a notice):
   can call (one of its required variables is unset in the environment, the
   config file and the brain's database, and none of its keys is set) cannot reach an answer, so its
   routing settings may differ: an Azure API version exported in a shell that
-  has no Azure endpoint no longer refuses the call. The identity decides which
+  has no Azure endpoint no longer refuses the call. When a model runs through
+  the local `claude` command, `HOME`, `CLAUDE_CONFIG_DIR` and
+  `CLAUDE_CODE_OAUTH_TOKEN` are compared too, because they pick its account. A
+  guardrail module (`GBRAIN_GUARDRAILS_MODULE`) is compared by the text the
+  serve loaded; files that module imports are not compared, so restart the
+  serve after changing one. The identity decides which
   answer a call may reuse, never who may connect (see Security).
   Connection sizing and driver settings (`GBRAIN_POOL_SIZE`,
   `GBRAIN_DIRECT_POOL_SIZE`, `GBRAIN_PREPARE`, ...), the database URL
@@ -158,7 +164,7 @@ runs on, and the call takes its cold path until the serve restarts:
   never goes to a model you have replaced. A newer list of OpenAI models that
   changes an unpinned default refuses the same way.
 - **`search.hnsw_iterative_scan`, `search.vector_legacy_guard` and
-  `search.vector_halfvec_index`** are kept from the serve's first search, so a
+  `search.vector_halfvec_index`** are kept from the serve's first use, so a
   change refuses (`search settings`).
 - **Other `gbrain config set` keys**, such as `search.mode`, are read fresh for
   each call. `search.keyword_statement_timeout_ms`, a time limit, applies after

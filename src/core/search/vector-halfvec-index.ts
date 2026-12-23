@@ -117,12 +117,6 @@ export function resolveVectorHalfvecIndex(
   return state.latched;
 }
 
-/** True when `cfg` no longer says what this engine's latch holds: a new process would search differently. */
-export function vectorHalfvecIndexChanged(engine: object, cfg: Pick<GBrainConfig, 'search'> | null | undefined): boolean {
-  const known = stateByEngine.get(engineKey(engine))?.latched;
-  return known !== undefined && known !== readVectorHalfvecIndex(cfg).enabled;
-}
-
 /** Invalidate cached catalog readiness and DB config after DDL or config changes. */
 export function invalidateHalfvecCatalogCache(engine: object): void {
   const key = engineKey(engine);
