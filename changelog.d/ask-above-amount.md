@@ -1,7 +1,7 @@
 **GBrain asks before it embeds only when it costs more than an amount you choose, $0.50 by default.**
 
 ### Changed
-- **`gbrain embed`, `jobs submit embed`, `features --auto-fix`, `doctor --remediate` and `onboard --auto` start without a question** when embedding is all they pay for and the estimate is at or below `sync.cost_gate_min_usd`, the setting `gbrain sync` already used. So a scheduled `gbrain embed --stale` now runs without `--yes` when little is waiting. Above the amount, or without a known price, they ask as before. `embed --all` and `embed --held` always ask.
+- **`gbrain embed`, `jobs submit embed`, `features --auto-fix`, `doctor --remediate` and `onboard --auto` start without a question** when embedding is all they pay for and the estimate is at or below `sync.cost_gate_min_usd`, the setting `gbrain sync` already used. So a scheduled `gbrain embed --stale` now runs without `--yes` when little is waiting. Above the amount, or without a known price, they ask as before. `embed --all` and `embed --held` always ask. A `doctor --remediate` with only free steps no longer asks either.
 - **The question offers "yes, and don't ask again".** That saves `sync.cost_gate_min_usd off`. `0` asks every time. `gbrain onboard --auto` now asks at a terminal instead of refusing.
 - **With nobody there to answer, the message names the setting.** `gbrain sync` no longer waits forever at an unattended terminal: after five minutes it stops and changes nothing.
 - `gbrain doctor` no longer warns that a paid run stopped to ask.

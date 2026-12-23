@@ -214,14 +214,12 @@ describe('(2) scheduled jobs: cron and autopilot invocations, non-TTY', () => {
     }
   }, 180_000);
 
-  test('the one listed flip: doctor --remediate with runnable work now stops for consent (exit 3, nothing submitted)', async () => {
+  test('the one listed flip holds for paid work only: doctor --remediate whose work costs nothing runs unattended (exit 0)', async () => {
     const table = changelogSection('### Behavior changes for scripts and agents');
     expect(table).toContain('| `gbrain doctor --remediate` without a terminal | ran paid and mutating work');
     const r = await run(h, ['doctor', '--remediate', '--target-score', '30', '--json']);
-    expect(r.exitCode, r.stdout + r.stderr).toBe(3);
-    expect(r.json).toMatchObject({ code: 'confirmation_required', fix: { next: 'ask_user' } });
-    const stats = (await run(h, ['jobs', 'stats', '--json'])).json as { by_status: Record<string, number> };
-    expect(stats.by_status.waiting ?? 0).toBe(0);
+    expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+    expect(r.json).toMatchObject({ submitted: [{ id: 'extract.stale', status: 'completed' }], budget: { spent_usd: 0 } });
   }, 180_000);
 
   const CRON: Array<{ args: string[]; json?: true }> = [

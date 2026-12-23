@@ -116,6 +116,8 @@ describe('provider calls: plain doctor sends none, a probe runs when asked for, 
   }, 180_000);
 
   test('explicit embedding backfills refuse unauthorized (exit 3) and spend nothing', async () => {
+    // This brain costs less than the amount above which GBrain asks; 0 asks for every paid run.
+    expect((await cli(['config', 'set', 'sync.cost_gate_min_usd', '0'])).exitCode).toBe(0);
     const before = provider.embedCalls();
     const stale = await cli(['embed', '--stale', '--catch-up', '--json']);
     expect(stale.exitCode).toBe(3);
