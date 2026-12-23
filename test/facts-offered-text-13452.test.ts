@@ -140,8 +140,17 @@ for (const backend of testBackends()) {
     const jobs = () => engine.executeRaw<{ status: string; error_text: string | null; skipped: string | null }>(
       "SELECT status, error_text, result->>'skipped' AS skipped FROM minion_jobs WHERE name = 'facts-absorb' ORDER BY id");
 
+    /** `put_page` queues its offer in the background after it returned: wait until that is done. */
+    async function writesSettled(): Promise<void> {
+      const deadline = Date.now() + 20_000;
+      while ((await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE state IN ('queued', 'running') LIMIT 1")).length > 0) {
+        if (Date.now() > deadline) throw new Error('the background work of a write did not finish');
+        await Bun.sleep(25);
+      }
+    }
     /** One dream or drain pass, then on Postgres the job worker until nothing waits. */
     async function drain(): Promise<void> {
+      await writesSettled();
       await withEnv({ GBRAIN_HOME: home }, async () => {
         await runPhaseFactsDrain(engine, { dryRun: false });
         if (backend !== 'postgres') return;
