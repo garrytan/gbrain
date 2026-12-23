@@ -729,6 +729,73 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     ]);
   });
 
+  test('Outside Voice T8 & Red Team: malformed wrappers refuse instead of returning excluded examples, and non-answer leading objects never beat fenced answers', () => {
+    const realEvent = {
+      title: 'Signed enterprise pilot',
+      summary: 'Acme Example signed its enterprise pilot agreement.',
+      event_date: '2026-04-12',
+      event_date_precision: 'day',
+      category: 'work',
+      significance: 4,
+      sentiment: 'positive',
+      confidence: 0.9,
+      people: [],
+    };
+    const excludedEvent = {
+      title: 'Hypothetical future merger',
+      summary: 'Excluded hypothetical example that must not be published.',
+      event_date: '2026-05-01',
+      event_date_precision: 'day',
+      category: 'work',
+      significance: 3,
+      sentiment: 'neutral',
+      confidence: 0.5,
+      people: [],
+    };
+    const excludedAtom = {
+      title: 'Excluded draft atom',
+      atom_type: 'insight' as const,
+      body: 'Must not replace the real atom.',
+      source_quote: 'Draft only.',
+      concepts: [],
+    };
+
+    // T8: malformed fenced wrapper + excluded example must refuse (never publish excluded)
+    const malformedEvents = `${fence(`{"events":[${JSON.stringify(realEvent)},]}`)}\n\nExcluded hypothetical example:\n${fence(JSON.stringify([excludedEvent]))}`;
+    expect(parseJudgeJson(malformedEvents)).toBeNull();
+
+    const malformedAtoms = `${fence(`{"atoms":[${JSON.stringify(ATOM_ORDINARY_CODE)},]}`)}\n\nExcluded hypothetical example:\n${fence(JSON.stringify([excludedAtom]))}`;
+    expect(parseAtomsOutcome(malformedAtoms).ok).toBe(false);
+
+    const malformedMsgs = `${fence('{"messages":[{"role":"user","text":"Real"},]}')}\n\nExcluded:\n${fence(JSON.stringify([{ role: 'user', text: 'Excluded' }]))}`;
+    expect(parseLlmJson<Array<{ role: string; text: string }>>(malformedMsgs, { array: true })).toBeNull();
+
+    // T8 atoms: cut-off fenced wrapper and unfenced malformed array quoting code block + excluded example
+    const cutoffAtoms = `${fence('{"atoms":[{"title":"Real","atom_type":"insight","body":"B"')}\n\nExcluded:\n${fence(JSON.stringify([excludedAtom]))}`;
+    expect(parseAtomsOutcome(cutoffAtoms).ok).toBe(false);
+
+    const unfencedMalformed = `[${JSON.stringify(ATOM_ORDINARY_CODE)},]\n\nExcluded:\n${fence(JSON.stringify([excludedAtom]))}`;
+    expect(parseAtomsOutcome(unfencedMalformed).ok).toBe(false);
+
+    // Red Team: bare non-answer object {"excluded":[...]} before fenced final answer must return final answer
+    const bareExcludedBeforeEvents = `${JSON.stringify({ excluded: [excludedEvent] })}\n\nFinal answer:\n${fence(JSON.stringify([realEvent]))}`;
+    expect(parseJudgeJson(bareExcludedBeforeEvents)?.map((e) => e.title)).toEqual(['Signed enterprise pilot']);
+
+    const bareExcludedBeforeAtoms = `${JSON.stringify({ excluded: [excludedAtom] })}\n\nFinal answer:\n${fence(JSON.stringify([ATOM_ORDINARY_CODE]))}`;
+    const resAtoms = parseAtomsOutcome(bareExcludedBeforeAtoms);
+    expect(resAtoms.ok).toBe(true);
+    expect(resAtoms.atoms.map((a) => a.title)).toEqual([ATOM_ORDINARY_CODE.title]);
+
+    const bareExcludedBeforeMsgs = `${JSON.stringify({ excluded: [{ role: 'user', text: 'Excluded' }] })}\n\nFinal answer:\n${fence(JSON.stringify([{ role: 'user', text: 'Real' }]))}`;
+    expect(parseLlmJson<Array<{ role: string; text: string }>>(bareExcludedBeforeMsgs, { array: true })).toEqual([
+      { role: 'user', text: 'Real' },
+    ]);
+
+    // Red Team: bare object with sibling "excluded" array before named "events" prefers "events"
+    const siblingExcluded = `${JSON.stringify({ excluded: [excludedEvent], events: [realEvent] })}\n\nExcluded:\n${fence(JSON.stringify([excludedEvent]))}`;
+    expect(parseJudgeJson(siblingExcluded)?.map((e) => e.title)).toEqual(['Signed enterprise pilot']);
+  });
+
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {
     const msgs = [{ speaker: 'Alice Example', timestamp: '2024-03-15T18:37:00Z', text: `${TICKS}ts\nconst seen = [];\n${TICKS}` }];
     const withCitation = `Parsed [Source: chat]:\n${JSON.stringify(msgs)}`;
