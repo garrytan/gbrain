@@ -530,29 +530,34 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(fallbackOpts).toEqual([{ jitOff: true }]);
 
     // 2. Cold preRouting timeout (57014) enters keywordTimeouts negative cache; second call skips without re-probing
+    // The clock is held: the probe gets what is left of its 2500 ms, so one millisecond spent on the way there made it 2499, and
+    // the stub's failed expectation then read as a failed probe.
     let probeCalls = 0;
-    const timeoutEngine = new PostgresEngineClass();
-    Object.assign(timeoutEngine as unknown as Record<string, unknown>, {
-      _sql: { reserve: () => Promise.resolve({}) },
-      _connectionStyle: 'instance',
-      _savedConfig: { keyword_statement_timeout_ms: 2500 },
-      registerBeforeDisconnect: () => () => {},
-      keywordTimeouts: new KeywordTimeoutNegativeCache(Date.now, () => () => {}, () => false),
-      getConfig: async (key: string) => (key === 'search.keyword_timeout_negative_cache_seconds' ? '60' : null),
-      executeRaw: async (sql: string, _params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean }) => {
-        if (sql.includes('idx_chunk_fts_l8b')) {
-          probeCalls++;
-          expect(opts?.timeoutMs).toBe(2500);
-          expect(opts?.jitOff).toBe(true);
-          throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
-        }
-        return [];
-      },
-    });
-    await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toThrow('statement timeout');
-    expect(probeCalls).toBe(1);
-    await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toBeInstanceOf(KeywordSkippedAfterTimeoutError);
-    expect(probeCalls).toBe(1);
+    const heldClock = spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      const timeoutEngine = new PostgresEngineClass();
+      Object.assign(timeoutEngine as unknown as Record<string, unknown>, {
+        _sql: { reserve: () => Promise.resolve({}) },
+        _connectionStyle: 'instance',
+        _savedConfig: { keyword_statement_timeout_ms: 2500 },
+        registerBeforeDisconnect: () => () => {},
+        keywordTimeouts: new KeywordTimeoutNegativeCache(Date.now, () => () => {}, () => false),
+        getConfig: async (key: string) => (key === 'search.keyword_timeout_negative_cache_seconds' ? '60' : null),
+        executeRaw: async (sql: string, _params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean }) => {
+          if (sql.includes('idx_chunk_fts_l8b')) {
+            probeCalls++;
+            expect(opts?.timeoutMs).toBe(2500);
+            expect(opts?.jitOff).toBe(true);
+            throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+          }
+          return [];
+        },
+      });
+      await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toThrow('statement timeout');
+      expect(probeCalls).toBe(1);
+      await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toBeInstanceOf(KeywordSkippedAfterTimeoutError);
+      expect(probeCalls).toBe(1);
+    } finally { heldClock.mockRestore(); }
 
     // 3. Background re-run re-resolves routing fresh instead of reusing stale preRouting; btree_gin + type filter sends 1 settings statement
     let readyNow = false;
