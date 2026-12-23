@@ -335,6 +335,10 @@ for (const backend of testBackends()) {
         'after a blank line, a byte order mark and an odd space': `\n\uFEFF\n\u00A0\n${note(['house']).replace('title: Garden', REMINDER)}`,
         'in a block over 1 MiB': note(['house']).replace('title: Garden', `${REMINDER}\n# ${'p'.repeat(1024 * 1024)}`),
         'in a block opened with ---yaml': note(['house']).replace('---', '---yaml').replace('title: Garden', REMINDER),
+        'right after a quote': note(['house']).replace('title: Garden', `title: "Garden"${REMINDER.slice(REMINDER.indexOf('#'))}`),
+        'right after a list': note([]).replace('title: Garden', `title: Garden\ntags: [house]${REMINDER.slice(REMINDER.indexOf('#'))}`),
+        'after a value that ends in an odd space': note(['house']).replace('title: Garden', `title: Garden\nplan: lawn\u00A0${REMINDER.slice(REMINDER.indexOf('  #'))}`),
+        'between old Mac line ends': note(['house']).replace('title: Garden', `title: Garden\nplan: lawn\r${REMINDER.slice(REMINDER.indexOf('#'))}\rsize: small`),
         'beside a tag written as one word': note([]).replace('title: Garden', 'title: Garden\ntags: house  # Call the contractor before Friday'),
         'beside tags in an order of their own': note([]).replace('title: Garden', 'title: Garden\ntags:\n- zebra  # Call the contractor before Friday\n- house'),
       };
@@ -345,7 +349,7 @@ for (const backend of testBackends()) {
         expect(answer.message, slug).toMatch(NEVER);
       };
       for (const [where, text] of Object.entries(COMMENTS)) test(`${where} refuses a write until it is committed`, () => env(async () => {
-        const s = await source({ garden: text.replace(/  # Call.*|# (?:Mine|ppp).*\n/g, '') });
+        const s = await source({ garden: text.replace(/(?:  )?# Call[^\r\n]*|# (?:Mine|ppp).*\n/g, '') });
         writeFileSync(s.file('garden'), text);
         await refused(s, 'garden');
         s.git('commit', '-qam', 'my comment'); await s.sync();
@@ -353,8 +357,15 @@ for (const backend of testBackends()) {
         expect(s.read('garden')).toContain('Ask the builder.');
       }), 120_000);
 
+      test('is not in a committed version with frontmatter gbrain does not read', () => env(async () => {
+        const s = await source({ garden: note(['house']) }, { uncommitted: true });
+        writeFileSync(s.file('garden'), note(['house']).replace('---', '---toml')); s.git('commit', '-qam', 'toml');
+        writeFileSync(s.file('garden'), note(['house']).replace('title: Garden', REMINDER)); await s.sync();
+        await refused(s, 'garden');
+      }), 120_000);
+
       test('counts each time it stands there, and a # inside a value is none', () => env(async () => {
-        const twice = note(['house']).replace('title: Garden', 'title: Garden  # todo'), text = "title: 'Garden #1'\nplan: |\n  # Fence\n\n  # Gate";
+        const twice = note(['house']).replace('title: Garden', 'title: Garden  # todo'), text = "title: 'Garden #1'\ncodes: [c, c#]\nplan: |\n  # Fence\n\n  # Gate";
         const s = await source({ twice, value: note(['house']).replace('title: Garden', text) });
         writeFileSync(s.file('twice'), twice.replace('  - house', '  - house  # todo'));
         await refused(s, 'twice');

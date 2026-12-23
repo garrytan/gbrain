@@ -3,7 +3,7 @@
  * with a render of the page, so a comment that isn't in the file's version at HEAD either would be gone for good. Such a
  * write is refused until the note is committed.
  */
-import { scanDataFrontmatter } from '../data-frontmatter.ts';
+import { FrontmatterLanguageError, scanDataFrontmatter } from '../data-frontmatter.ts';
 import { parseMarkdown, stripLeadingBlanksBeforeFence } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
 import { digest } from './digest.ts';
@@ -15,18 +15,25 @@ import { readBlobs } from './sync-git-stream.ts';
 /** Of a file read in pieces, how much is searched for the block. */
 const HEAD_BYTES = 1024 * 1024, BLOB_BYTES = 256 * 1024 * 1024;
 
-/** The comments of the block `parseMarkdown` finds. A `#` starts one when the block reads the same without the rest of its line. */
+/**
+ * The comments of the block `parseMarkdown` finds. A `#` where YAML may start one (after a blank, a quote or a closed list)
+ * does when the block reads the same without the rest of its line.
+ */
 function comments(text: string, slug: string): string[] {
-  const { fenced } = scanDataFrontmatter(stripLeadingBlanksBeforeFence(text));
+  let fenced: ReturnType<typeof scanDataFrontmatter>['fenced'];
+  try { fenced = scanDataFrontmatter(stripLeadingBlanksBeforeFence(text)).fenced; } catch (error) { if (error instanceof FrontmatterLanguageError) return []; throw error; }
   if (!fenced || fenced.language === 'json') return [];
-  const lines = fenced.block.split(/(?<=\n)/);
-  if (!lines.some(line => /(?:^|\s)#/.test(line))) return [];
-  const read = (block: readonly string[]) => { const page = parseMarkdown(`---\n${block.join('')}---\n`, slug); return digest([page.frontmatter, page.slug, page.title, page.type, page.tags]); };
-  const whole = read(lines);
-  return lines.flatMap((line, at) => {
-    for (const { index } of line.matchAll(/(?<=^|\s)#/g)) if (read(lines.with(at, `${line.slice(0, index).trimEnd()}\n`)) === whole) return [line.slice(index).trim()];
-    return [];
-  });
+  const { block } = fenced, found: string[] = [];
+  const read = (part: string) => { const page = parseMarkdown(`---\n${part}\n---\n`, slug); return digest([page.frontmatter, page.slug, page.title, page.type, page.tags]); };
+  let whole: string | undefined, end = 0;
+  for (const { index } of block.matchAll(/(?<=^|[\s"'\]}])#/g)) {
+    if (index < end) continue;
+    const rest = /^[^\r\n]*/.exec(block.slice(index))![0];
+    if (read(block.slice(0, index) + block.slice(index + rest.length)) !== (whole ??= read(block))) continue;
+    found.push(rest.trim());
+    end = index + rest.length;
+  }
+  return found;
 }
 
 /** Refuses a write over `before`, a file that holds its page, while its frontmatter has a comment HEAD's version of it doesn't. */
