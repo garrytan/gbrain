@@ -9,4 +9,4 @@ important: regression
 - `gbrain sources add` goes on beside the same `lost+found`. It still refuses any other folder it cannot open, because another brain's checkout could be inside, and now names the folder and what to do. A remote page write that meets the same refusal is not told the folder's name. (#13187)
 
 ### Changed
-- Any other unreadable folder still stops the sync, so no page or link behind it is lost. That includes a folder Git ignores, such as a database container's data. The message names the folder and gives both ways out: access for this account or, for a folder without notes, a `sync.exclude` pattern to copy. (#13187)
+- Any other unreadable folder still stops the sync, so no page or link behind it is lost. That includes a folder Git ignores, such as a database container's data. The message names the folder. It says to give this account access or, for a folder without notes, gives a `sync.exclude` pattern to copy. (#13187)
