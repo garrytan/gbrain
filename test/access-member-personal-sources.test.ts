@@ -190,6 +190,18 @@ for (const kind of testBackends()) {
         for (const scope of [{ sourceId: 'default', localFederatedSourceIds: floor }, { sourceId: team, explicitReadBinding: binding }]) {
           expect({ pat: await via('pat', scope), quin: await via('quin', scope) }).toEqual({ pat: false, quin: true });
         }
+        await importFromContent(engine, 'chats/default-notes', '---\ntype: note\ntitle: chats/default-notes\n---\n# Chat\n\nThe plan zebracanarydefault is late.\n', { sourceId: 'default' });
+        await bindMemberSource(engine, PAGES.pat.member, 'default');
+        try {
+          const reads = async (caller: object) => {
+            const search = await dispatchToolCall(engine, 'search', { query: 'zebracanarydefault', match: 'keyword', fields: 'full' }, { remote: true, transport: 'stdio', takesHoldersAllowList: ['world'], sourceId: 'default', ...caller });
+            const page = await dispatchToolCall(engine, 'get_page', { slug: 'chats/default-notes' }, { remote: true, transport: 'stdio', takesHoldersAllowList: ['world'], sourceId: 'default', ...caller });
+            return [search, page].map(out => out.content.map(x => x.text).join('\n').includes('default-notes') && !out.isError);
+          };
+          const speakingFor = (id: string) => ({ onBehalfOf: { requestMeta: { on_behalf_of: [id] } } });
+          expect({ pat: await reads(speakingFor('pat-example')), quin: await reads(speakingFor('quin-example')), quinMember: await reads({ stdioMember: 'quin-example' }), nobody: await reads({}) })
+            .toEqual({ pat: [true, true], quin: [false, false], quinMember: [false, false], nobody: [true, true] });
+        } finally { await unbindMemberSource(engine, PAGES.pat.member, 'default', { apply: true }); }
       }, 120_000);
     });
 
