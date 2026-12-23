@@ -113,6 +113,7 @@ interface UnmanagedTarget {
 const unmanagedTargets: UnmanagedTarget[] = [];
 const neverOwnerOnlyTargets: UnmanagedTarget[] = [];
 let legacyEngine: PGLiteEngine | undefined;
+let oldBackupEngine: PGLiteEngine | undefined;
 const backends = testBackends();
 
 beforeAll(async () => {
@@ -129,6 +130,9 @@ beforeAll(async () => {
   legacyEngine = new PGLiteEngine();
   await legacyEngine.connect({});
   await legacyEngine.initSchema();
+  oldBackupEngine = new PGLiteEngine();
+  await oldBackupEngine.connect({});
+  await oldBackupEngine.initSchema();
   if (backends.includes('postgres')) {
     const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
     unmanagedTargets.push({ label: 'postgres', engine: pg.engine, databaseUrl: pg.databaseUrl, close: async () => { await pg.engine.disconnect(); await pg.close(); } });
@@ -139,6 +143,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await legacyEngine?.disconnect();
+  await oldBackupEngine?.disconnect();
   for (const t of unmanagedTargets) await t.close();
   for (const t of neverOwnerOnlyTargets) await t.close();
   rmSync(root, { recursive: true, force: true });
@@ -2040,42 +2045,36 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
     }
 
     // Older backup restore replay (ifPresent: true): succeeds and saves marker even when newer residue tables are absent.
-    const oldBackup = new PGLiteEngine();
-    await oldBackup.connect({});
-    await oldBackup.initSchema();
-    try {
-      const sourceId = 'default';
-      const canonSlug = 'people/oldbackup-example';
-      const claim = 'Old backup repeated stub marker survives missing newer residue tables';
-      await oldBackup.putPage(canonSlug, {
-        title: 'Oldbackup Example', type: 'person' as never, compiled_truth: '# Oldbackup Example\n\n' + fenceBlock(claim), frontmatter: {}, timeline: '',
-      }, { sourceId });
-      await recordRenameAlias(oldBackup, sourceId, 'oldbackup', canonSlug);
-      await oldBackup.executeRaw("UPDATE slug_aliases SET created_at = now() - interval '10 days' WHERE source_id = $1 AND alias_slug = 'oldbackup'", [sourceId]);
-      await oldBackup.executeRaw("UPDATE slug_rename_history SET created_at = now() - interval '10 days' WHERE source_id = $1 AND old_slug = 'oldbackup'", [sourceId]);
-      await oldBackup.putPage('oldbackup', {
-        title: 'oldbackup', type: 'person' as never, compiled_truth: '# oldbackup\n\n' + fenceBlock(claim), frontmatter: {}, timeline: '',
-      }, { sourceId });
-      const stub = (await oldBackup.getPage('oldbackup', { sourceId }))!;
-      await oldBackup.executeRaw(
-        `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
-         VALUES ($1, $2, $3, $2, 1, 0.9, 'private', 'manual')`,
-        [sourceId, canonSlug, claim],
-      );
-      await oldBackup.executeRaw(
-        "UPDATE pages SET created_at = now() - interval '96 hours', updated_at = now() - interval '96 hours', deleted_at = now() - interval '80 hours' WHERE id = $1",
-        [stub.id],
-      );
-      await oldBackup.executeRaw('DROP TABLE page_label_guards, trust_proposals');
-      await preservePhantomTombstoneMarkersForCanonicalSlugs(oldBackup, sourceId, [canonSlug], { ifPresent: true });
-      const [mk] = await oldBackup.executeRaw<{ n: string }>(
-        "SELECT count(*)::text AS n FROM op_checkpoints WHERE op = 'phantom-redirect-tombstone' AND fingerprint = $1::text",
-        [String(stub.id)],
-      );
-      expect(Number(mk?.n ?? 0)).toBe(1);
-    } finally {
-      await oldBackup.disconnect();
-    }
+    const oldBackup = oldBackupEngine!;
+    const sourceId = 'default';
+    const canonSlug = 'people/oldbackup-example';
+    const claim = 'Old backup repeated stub marker survives missing newer residue tables';
+    await oldBackup.putPage(canonSlug, {
+      title: 'Oldbackup Example', type: 'person' as never, compiled_truth: '# Oldbackup Example\n\n' + fenceBlock(claim), frontmatter: {}, timeline: '',
+    }, { sourceId });
+    await recordRenameAlias(oldBackup, sourceId, 'oldbackup', canonSlug);
+    await oldBackup.executeRaw("UPDATE slug_aliases SET created_at = now() - interval '10 days' WHERE source_id = $1 AND alias_slug = 'oldbackup'", [sourceId]);
+    await oldBackup.executeRaw("UPDATE slug_rename_history SET created_at = now() - interval '10 days' WHERE source_id = $1 AND old_slug = 'oldbackup'", [sourceId]);
+    await oldBackup.putPage('oldbackup', {
+      title: 'oldbackup', type: 'person' as never, compiled_truth: '# oldbackup\n\n' + fenceBlock(claim), frontmatter: {}, timeline: '',
+    }, { sourceId });
+    const stub = (await oldBackup.getPage('oldbackup', { sourceId }))!;
+    await oldBackup.executeRaw(
+      `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
+       VALUES ($1, $2, $3, $2, 1, 0.9, 'private', 'manual')`,
+      [sourceId, canonSlug, claim],
+    );
+    await oldBackup.executeRaw(
+      "UPDATE pages SET created_at = now() - interval '96 hours', updated_at = now() - interval '96 hours', deleted_at = now() - interval '80 hours' WHERE id = $1",
+      [stub.id],
+    );
+    await oldBackup.executeRaw('DROP TABLE page_label_guards, trust_proposals');
+    await preservePhantomTombstoneMarkersForCanonicalSlugs(oldBackup, sourceId, [canonSlug], { ifPresent: true });
+    const [mk] = await oldBackup.executeRaw<{ n: string }>(
+      "SELECT count(*)::text AS n FROM op_checkpoints WHERE op = 'phantom-redirect-tombstone' AND fingerprint = $1::text",
+      [String(stub.id)],
+    );
+    expect(Number(mk?.n ?? 0)).toBe(1);
   }, 180_000);
 
   test('R196 Blocker E4: revived repeated legacy phantom with stale op_checkpoints deleted_at keeps moved fact and custom frontmatter residue', async () => {
