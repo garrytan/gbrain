@@ -713,6 +713,8 @@ async function cleanupStalePriorTargets(
       if (pt.kind === 'hooks') return nt.path === pt.path && nt.marker === pt.marker;
       if (pt.kind === 'permission') return nt.path === pt.path && nt.entry === pt.entry;
       if (pt.kind === 'instructions') return nt.path === pt.path;
+      // Codex's file has one managed block, so this run's own write replaced the server in it, whatever its old name (#13410).
+      if (pt.host === 'codex' && nt.state === 'confirmed' && (nt.path ?? d.codexConfig) === (pt.path ?? d.codexConfig)) return true;
       return (nt.name ?? 'gbrain') === (pt.name ?? 'gbrain');
     });
   for (const pt of prior.targets) {
