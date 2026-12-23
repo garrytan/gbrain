@@ -75,6 +75,17 @@ pub const DEFAULT_GROUP_COMMIT_MAX_OPS: usize = 64;
 
 /// Pre-frozen UDS fair admission global queue capacity (`S/R-4`).
 pub const DEFAULT_MAX_QUEUE: usize = 256;
+
+/// The chunk has its embedding.
+pub const EMB_READY: u8 = 0;
+/// The chunk has no text to embed.
+pub const EMB_EMPTY: u8 = 1;
+/// The chunk has no embedding and none is on the way.
+pub const EMB_NULL: u8 = 2;
+/// The chunk's embedding failed its checks and must not be used.
+pub const EMB_QUARANTINED: u8 = 3;
+/// The chunk waits for its embedding.
+pub const EMB_PENDING: u8 = 4;
 /// Pre-frozen per-client queue cap preventing noisy-neighbor starvation (`S/R-4`).
 pub const DEFAULT_MAX_QUEUE_PER_CLIENT: usize = 16;
 /// Pre-frozen aggregate queued request bytes cap (`16 MiB`, `S/R-4`).
