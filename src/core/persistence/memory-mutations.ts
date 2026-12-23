@@ -10,6 +10,7 @@ import { opError, OperationError, verbError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope, validatePageSlug } from '../ops/context.ts';
 import { hasScope } from '../scope.ts';
+import { normalizeSlug } from '../utils.ts';
 import { isNullLikeEntity } from '../facts/write-single.ts';
 import { isFactWithdrawn, planFactWithdrawal } from '../facts/withdrawal.ts';
 import { inferFactSubject, isEntityInferenceEnabled, type InferredVia } from '../facts/subject-infer.ts';
@@ -526,8 +527,13 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
 async function resolveRememberEntity(ctx: OperationContext, sourceId: string, given: string): Promise<{ slug: string }> {
   const entity = given.trim().replace(/^(?:\.?\/)+(?=[^\s/]+\.mdx?$)/i, '');
   const { entityReferenceCandidates, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
-  if (entity.includes('/')) return (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity))!;
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  if (entity.includes('/')) {
+    const resolved = (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity))!;
+    // An explicit path goes through the usual write guard. A different inferred target must be readable.
+    if (!resolved || !excludePrivate || resolved.slug === normalizeSlug(entity)) return resolved;
+    return (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity, { excludePrivate }))!;
+  }
   const strict = await resolveStrictEntityReference(ctx.engine, sourceId, entity, { sameName: true, excludePrivate, forCaller: true, wholeWordBasename: true });
   if (strict.slug !== null) return { slug: strict.slug };
   const candidates = await entityReferenceCandidates(ctx.engine, sourceId, entity, { excludePrivate, forCaller: true });
