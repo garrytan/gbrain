@@ -306,13 +306,16 @@ describe('F7 coaching reaches agents', () => {
 
 describe('onboarding notices on the stdio channel', () => {
   test('an onboard_* notice renders as a prefixed block and in _meta.gbrain_notices; first_run_decisions carries its decisions', async () => {
-    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
     const { __resetMcpOnboardingForTests, __warmOnboardingCacheForTests } = await import('../src/core/onboard/mcp-onboarding.ts');
     const home = mkdtempSync(join(tmpdir(), 'gb-notice-onboard-'));
+    // An agent workspace without the recommended skills: the one thing the bundle still asks about.
+    mkdirSync(join(home, 'workspace', 'skills'), { recursive: true });
+    writeFileSync(join(home, 'workspace', 'skills', 'RESOLVER.md'), '# Skills\n');
     try {
-      await withEnv({ GBRAIN_HOME: home, GBRAIN_NO_ONBOARD_NUDGE: undefined }, async () => {
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_NO_ONBOARD_NUDGE: undefined, OPENCLAW_WORKSPACE: join(home, 'workspace') }, async () => {
         __resetMcpOnboardingForTests();
         __resetBackupNoticeForTests();
         for (const p of ['alice-example', 'bob-example', 'charlie-example']) {
@@ -329,8 +332,8 @@ describe('onboarding notices on the stdio channel', () => {
         expect(meta?.contract_version).toBe(1);
         const second = await dispatchToolCall(engine as never, 'list_pages', {}, opts);
         const ask = (second._meta?.gbrain_notices as Array<{ code: string; decisions?: Array<{ id: string; options: Array<{ argv?: string[] }> }> }>).find(n => n.code === 'first_run_decisions');
-        const writeback = ask?.decisions?.find(d => d.id === 'writeback');
-        expect(writeback?.options.map(o => o.argv)).toContainEqual(['gbrain', 'config', 'set', 'memory.auto_writeback', 'salient']);
+        const scaffold = ask?.decisions?.find(d => d.id === 'skills_scaffold');
+        expect(scaffold?.options.map(o => o.argv?.slice(0, 3))).toContainEqual(['gbrain', 'skillpack', 'scaffold']);
         expect(second.content.some(c => c.text.startsWith('[gbrain notice first_run_decisions kind=ask]'))).toBe(true);
       });
     } finally {
