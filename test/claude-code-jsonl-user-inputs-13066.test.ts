@@ -2550,11 +2550,62 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
             },
           },
         }),
-        // 4. Prose-only label containing `" notes:`
+        // 4. Prose-only label containing `" notes:` (alone, + real note, and multi-select + typed text)
         toolUseLine('ask-pnotes', 'AskUserQuestion', {
           questions: [{ question: qProseNotes, options: [{ label: proseNotesLabel }] }],
         }),
         toolResultLine('ask-pnotes', `The user answered: "${qProseNotes}"="${proseNotesLabel}".`),
+        toolUseLine('ask-pnotes-real', 'AskUserQuestion', {
+          questions: [{ question: 'Prose label with real note?', options: [{ label: proseNotesLabel }] }],
+        }),
+        toolResultLine(
+          'ask-pnotes-real',
+          `The user answered: "Prose label with real note?"="${proseNotesLabel}" notes: Keep just the date.`,
+        ),
+        toolUseLine('ask-pnotes-mix', 'AskUserQuestion', {
+          questions: [{ question: 'Prose label mixed?', multiSelect: true, options: [{ label: proseNotesLabel }] }],
+        }),
+        toolResultLine(
+          'ask-pnotes-mix',
+          `The user answered: "Prose label mixed?"="${proseNotesLabel}, Keep my custom prose line".`,
+        ),
+        // 5. Leading-comma multi-select label and trailing non-breaking space (\u00a0) label
+        toolUseLine('ask-lead-comma', 'AskUserQuestion', {
+          questions: [
+            {
+              question: 'Leading comma and NBSP?',
+              multiSelect: true,
+              options: [
+                { label: 'foo' },
+                { label: ',4000 people slept in tents' },
+                { label: 'LEAK_NBSP_OPTION\u00a0' },
+              ],
+            },
+          ],
+        }),
+        toolResultLine(
+          'ask-lead-comma',
+          'The user answered: "Leading comma and NBSP?"="foo, ,4000 people slept in tents, LEAK_NBSP_OPTION\u00a0, Keep NBSP custom".',
+          {
+            extraEntry: {
+              toolUseResult: {
+                questions: [
+                  {
+                    question: 'Leading comma and NBSP?',
+                    multiSelect: true,
+                    options: [
+                      { label: 'foo' },
+                      { label: ',4000 people slept in tents' },
+                      { label: 'LEAK_NBSP_OPTION\u00a0' },
+                    ],
+                  },
+                ],
+                answers: { 'Leading comma and NBSP?': 'foo, ,4000 people slept in tents, LEAK_NBSP_OPTION\u00a0, Keep NBSP custom' },
+                annotations: {},
+              },
+            },
+          },
+        ),
       ],
       'library-mark-ask-edge-cases.jsonl',
     );
@@ -2567,11 +2618,14 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     expect(corpus).not.toContain('4000 people slept in tents');
     expect(corpus).not.toContain('LEAK_NL_A');
     expect(corpus).not.toContain('LEAK_NL_B');
+    expect(corpus).not.toContain('LEAK_NBSP_OPTION');
     expect(corpus).not.toContain('ZEBRAFACT_PROSE_NOTES_LEAK');
 
     const hidden = hook.turns.flatMap((t) => withheldText(t));
     expect(hidden).toContain(optOverlap3);
     expect(hidden).toContain(proseNotesLabel);
+    expect(hidden).toContain(',4000 people slept in tents');
+    expect(hidden).toContain('LEAK_NBSP_OPTION');
 
     const genuineTexts = hook.genuineUserTurnIndexes.map((idx) => hook.turns[idx]!.text);
     expect(genuineTexts).toEqual([
@@ -2580,6 +2634,9 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
       'Also add a date',
       'No, wait for approval',
       'No, Yes',
+      'Keep just the date.',
+      'Keep my custom prose line',
+      'Keep NBSP custom',
     ]);
   });
 });

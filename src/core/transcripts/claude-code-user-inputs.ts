@@ -81,6 +81,7 @@ const ASK_USER_QUESTION_SUFFIX_RE =
   /(?:\.\s*|\s+)(?:You can now continue with (?:the user's|these) answers in mind\.?|Read the answers carefully\s*[—–-]\s*they may request clarification, changes, or that you not proceed\s*[—–-]\s*and follow what they actually say\.?)$/;
 const EMPTY_ASK_ANSWERS_RE = /^"[^"]*"=""(?:,\s*"[^"]*"="")*$/;
 const ASK_QUOTED_TAIL_RE = /"\s+((?:user\s+)?notes:[\s\S]*)$/;
+const ASK_QUOTED_TAIL_SPLIT_RE = /"\s+(?:user\s+)?notes:/g;
 const ASK_NOTE_LABEL_RE = /^(?:user\s+)?notes:\s*([\s\S]*)$/;
 const UNCONSUMED_ASK_PAIR_RE =
   /["\u201c\u201d][\s\S]*?["\u201c\u201d]\s*=\s*(?:["\u201c\u201d]|\(no option selected\))/;
@@ -399,8 +400,9 @@ interface RawAskPair {
   note?: string;
 }
 
+const WHITESPACE_CHAR_RE = /\s/;
 function isWs(ch: string | undefined): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+  return ch !== undefined && WHITESPACE_CHAR_RE.test(ch);
 }
 
 function collectStructuredQuestionMeta(
@@ -460,19 +462,31 @@ function filterAssistantOptionLabels(
   }
   if (segs.length === 0) return { keptAnswer: '', strippedLabels: [] };
 
-  // Union of ALL valid comma-boundary option label spans (handles overlapping prefix/comma splits + typed text).
+  // Every delimiter boundary where an option label can begin (0 and first non-ws char after each comma,
+  // including a leading comma of the next label such as ",4000 people...").
+  const starts: number[] = [0];
+  for (let i = 0; i < n; i++) {
+    if (trimmed[i] === ',') {
+      let next = i + 1;
+      while (next < n && isWs(trimmed[next])) next++;
+      if (next < n && next > starts[starts.length - 1]!) starts.push(next);
+    }
+  }
+
+  // Union of ALL valid comma-boundary option label spans (handles overlapping prefix/comma splits,
+  // leading/trailing-comma labels, Unicode whitespace matching .trim(), and mixed typed text).
   const covered = new Array<boolean>(segs.length).fill(false);
   const matchedLabels = new Set<string>();
-  for (let i = 0; i < segs.length; i++) {
-    const pos = segs[i]!.start;
+  for (const pos of starts) {
     for (const label of sortedLabels) {
       if (!trimmed.startsWith(label, pos)) continue;
       let end = pos + label.length;
       while (end < n && isWs(trimmed[end])) end++;
       if (end !== n && trimmed[end] !== ',') continue;
       matchedLabels.add(label);
-      for (let j = i; j < segs.length && segs[j]!.start < pos + label.length; j++) {
-        covered[j] = true;
+      const spanEnd = pos + label.length;
+      for (let j = 0; j < segs.length; j++) {
+        if (segs[j]!.start < spanEnd && segs[j]!.end > pos) covered[j] = true;
       }
     }
   }
@@ -618,13 +632,42 @@ function cleanExpectedAnswerSlice(
   const rest = s.slice(1);
   if (libraryOptionLabels && libraryOptionLabels.length > 0) {
     const fullInner = rest.endsWith('"') ? rest.slice(0, -1).trim() : rest.endsWith('".') ? rest.slice(0, -2).trim() : null;
-    if (
-      fullInner !== null &&
-      fullInner.length > 0 &&
-      !UNCONSUMED_ASK_PAIR_RE.test(fullInner) &&
-      filterAssistantOptionLabels(fullInner, libraryOptionLabels, multiSelect).keptAnswer === ''
-    ) {
-      return { answer: fullInner };
+    const fullFilter =
+      fullInner !== null && fullInner.length > 0 && !UNCONSUMED_ASK_PAIR_RE.test(fullInner)
+        ? filterAssistantOptionLabels(fullInner, libraryOptionLabels, multiSelect)
+        : null;
+    if (fullFilter && fullFilter.keptAnswer === '') {
+      return { answer: fullInner! };
+    }
+    const splitPositions: number[] = [];
+    ASK_QUOTED_TAIL_SPLIT_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = ASK_QUOTED_TAIL_SPLIT_RE.exec(rest)) !== null) {
+      splitPositions.push(m.index);
+    }
+    if (splitPositions.length > 0) {
+      for (let i = splitPositions.length - 1; i >= 0; i--) {
+        const splitIdx = splitPositions[i]!;
+        const mainPart = rest.slice(0, splitIdx).trim();
+        if (filterAssistantOptionLabels(mainPart, libraryOptionLabels, multiSelect).strippedLabels.length === 0) {
+          continue;
+        }
+        const tail = rest.slice(splitIdx + 1).trim();
+        if (UNCONSUMED_ASK_PAIR_RE.test(mainPart) || UNCONSUMED_ASK_PAIR_RE.test(tail)) return null;
+        const noteMatch = ASK_NOTE_LABEL_RE.exec(tail);
+        if (!noteMatch) return null;
+        const notePart = noteMatch[1]!.trim();
+        return { ...(mainPart ? { answer: mainPart } : {}), ...(notePart ? { note: notePart } : {}) };
+      }
+      if (fullFilter && fullFilter.strippedLabels.length > 0) {
+        return { answer: fullInner! };
+      }
+      // If a known label itself embeds `" notes:` and appears inside rest without a clean label boundary, fail closed to assistant.
+      if (libraryOptionLabels.some((l) => l.length > 0 && rest.includes(l))) {
+        return null;
+      }
+    } else if (fullFilter && fullFilter.strippedLabels.length > 0) {
+      return { answer: fullInner! };
     }
   }
   const tailMatch = ASK_QUOTED_TAIL_RE.exec(rest);
