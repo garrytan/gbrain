@@ -98,7 +98,7 @@ import { sourceWindowKey, type SourceWindow } from '../page-body/derivations.ts'
 import { bytesToHex, clearWholePageProgress, hexToBytes, hydrateStagedFactRow, isValidStagedSegmentOutput, upsertWholePageDerivationsSafe, validateManagedSegmentsPublication, validateManagedWholePageProgress, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, wholePageProgressDerivationInput, wholePageStagedDerivationInput, type BudgetCutPage, type ManagedWholePageProgress, type StagedSegmentEntry } from './conversation-page-progress.ts';
 import { findCaptureDuplicate } from './capture-dedup.ts';
 import { normalizeSlot } from './slots.ts';
-import { unbackedEntitySql } from './withdrawal-schema.ts';
+import { unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
 import { CONVERSATION_SLOT_SQL, valueHash } from '../chronicle/ontology.ts';
 
 export const CONVERSATION_FACTS_INTENT = 'managed_maintenance_conversation_facts';
@@ -197,6 +197,8 @@ export interface ConversationPageResult {
   facts_inserted: number;
   /** #7438: extracted claims left out because they match a purge tombstone. */
   facts_skipped_purged?: number;
+  /** Extracted claims left out because the same words were forgotten in this source. */
+  facts_skipped_withdrawn?: number;
   page_outcome: 'complete' | 'non_extractable' | null;
   newest_end: string | null;
   /** True when this committed entry was a mid-page partial progress checkpoint (#12034), not a completed page. */
@@ -594,8 +596,9 @@ async function stampSourceWindows(tx: BrainEngine, ids: readonly number[], windo
  * One page's extractor rows published under its lock, shared by the managed
  * apply and the unmanaged writer. Fact rows pass the write gate at the page's
  * derived tier (#5575 I2/B3); outcome rows are not gated. #7013: only a
- * complete replacement (`full` scope, at least one fact, none held or
- * rejected by the gate) retires the prior batch (`replaceConversationFacts`),
+ * complete replacement (`full` scope, none held or rejected by the gate, and
+ * at least one fact that is stored: not withdrawn, purged, superseded or a
+ * copy of another page's fact) retires the prior batch (`replaceConversationFacts`),
  * or any replacement of a page with no active extractor facts. Otherwise the
  * prior facts stay: the outcome replaces the page's prior outcome rows, so
  * the page is not paid for again, a `window` run's facts (a `--since` start,
@@ -613,7 +616,7 @@ async function stampSourceWindows(tx: BrainEngine, ids: readonly number[], windo
  * or duplicating `flag` records (which are recorded on final atomic publish).
  */
 /**
- * Filter off-table staged replacement segments against `fact_purges` tombstones (#7438, #12034),
+ * Filter off-table staged replacement segments against `fact_purges` tombstones of either visibility (#7438, #12034),
  * after entity-merge and carried-relink resolution, so purged claims are never written into
  * `page_segment_derivations.output` or managed `persistence_requests.intent`.
  */
@@ -639,13 +642,12 @@ export async function filterPurgedStagedSegments(
   });
   const relinked = await inheritRelinkedEntities(tx, sourceId, slug, hydrated, { activeScope: { kind: 'all' } });
   const matches = await tx.executeRaw<{ ord: number | string }>(
-    `SELECT n.ord FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, ord)
-     WHERE EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
-       AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact))`,
+    `SELECT n.ord FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS n(fact, entity_slug, ord)
+     WHERE EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1
+       AND (p.subject IN ('*', n.entity_slug) OR n.entity_slug IS NULL OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact))`,
     [
       sourceId,
       relinked.map((r) => ensureWellFormed(r.fact)),
-      relinked.map((r) => r.visibility ?? 'private'),
       relinked.map((r) => (r.entity_slug ? ensureWellFormed(r.entity_slug) : null)),
     ],
   );
@@ -732,7 +734,7 @@ export async function narrowStagedPrivateFacts(
 }
 
 export async function publishConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[],
-  opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; gate_blocked?: boolean }> {
+  opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; withdrawn_skipped?: number; gate_blocked?: boolean }> {
   // GST-5200: resolve carried free relinks/promotes ONCE under the page lock BEFORE write-gate and capture dedup,
   // scoped strictly to rows being retired so an append never copies an active relink from another window and the
   // exact entity resolved here is what gets inserted (no second contradictory pass inside insertConversationFacts).
@@ -776,26 +778,42 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   const holdRetainsPriorSegments = !!segments && (segments.relink_carry_all === true || segments.dedup_same_page === true || opts.priorGateBlocked === true || segments.prior_gate_blocked === true);
   const blockSegmentRetire = holdRetainsPriorSegments && effectiveGateBlocked;
   const priorBlockedFull = !segments && opts.priorGateBlocked === true;
-  const retire = !segments && !priorBlockedFull && (!hasActive || (opts.scope === 'full' && !effectiveGateBlocked && kept.some(({ row }) => !OUTCOME_SOURCES.has(row.source))));
-  const replacingPage = retire || (!!segments && !segments.dedup_same_page && !blockSegmentRetire);
-  // Only bypass same-page capture dedup when this publication is retiring prior rows of slug; gate-blocked and window-only batches deduplicate against retained rows.
-  const scope = { engine: tx, sourceId, lane: CONVERSATION_FACTS_SOURCE_PREFIX, sessionId: null, anchor: null, ...(replacingPage ? { replacingPage: slug } : {}) };
-  const published: typeof kept = [];
-  let duplicates = 0;
-  const candidates = priorBlockedFull
-    ? (hasActive ? kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)) : [])
-    : (retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)));
-  for (const entry of candidates) {
-    const { row } = entry;
-    const [prior] = row.dimension && row.value && row.entity_slug ? await tx.executeRaw<{ value_hash: string }>(`SELECT value_hash FROM facts
-      WHERE source_id=$1 AND entity_slug=$2 AND dimension=$3 AND value_hash IS NOT NULL AND expired_at IS NULL AND superseded_by IS NULL AND ${CONVERSATION_SLOT_SQL}
-        AND COALESCE(valid_from, created_at) <= $4::timestamptz ORDER BY COALESCE(valid_from, created_at) DESC, id DESC LIMIT 1`,
-      [sourceId, row.entity_slug, row.dimension, (row.valid_from ? new Date(row.valid_from) : new Date()).toISOString()]) : [];
-    if (OUTCOME_SOURCES.has(row.source) || (prior && prior.value_hash !== valueHash(row.value!)) || !await findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null,
-      visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null })) published.push(entry);
-    else duplicates++;
+  // A forget or purge takes the source row FOR UPDATE: from here on none can commit between the checks below and the insert.
+  await tx.lockSourceShared(sourceId);
+  let retire = !segments && !priorBlockedFull && (!hasActive || (opts.scope === 'full' && !effectiveGateBlocked && kept.some(({ row }) => !OUTCOME_SOURCES.has(row.source))));
+  const select = async () => {
+    const replacingPage = retire || (!!segments && !segments.dedup_same_page && !blockSegmentRetire);
+    // Only bypass same-page capture dedup when this publication is retiring prior rows of slug; gate-blocked and window-only batches deduplicate against retained rows.
+    const scope = { engine: tx, sourceId, lane: CONVERSATION_FACTS_SOURCE_PREFIX, sessionId: null, anchor: null, ...(replacingPage ? { replacingPage: slug } : {}) };
+    const published: typeof kept = [];
+    let duplicates = 0;
+    const candidates = priorBlockedFull
+      ? (hasActive ? kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)) : [])
+      : (retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)));
+    for (const entry of candidates) {
+      const { row } = entry;
+      const [prior] = row.dimension && row.value && row.entity_slug ? await tx.executeRaw<{ value_hash: string }>(`SELECT value_hash FROM facts
+        WHERE source_id=$1 AND entity_slug=$2 AND dimension=$3 AND value_hash IS NOT NULL AND expired_at IS NULL AND superseded_by IS NULL AND ${CONVERSATION_SLOT_SQL}
+          AND COALESCE(valid_from, created_at) <= $4::timestamptz ORDER BY COALESCE(valid_from, created_at) DESC, id DESC LIMIT 1`,
+        [sourceId, row.entity_slug, row.dimension, (row.valid_from ? new Date(row.valid_from) : new Date()).toISOString()]) : [];
+      if (OUTCOME_SOURCES.has(row.source) || (prior && prior.value_hash !== valueHash(row.value!)) || !await findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null,
+        visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null })) published.push(entry);
+      else duplicates++;
+    }
+    return { published, duplicates };
+  };
+  let { published, duplicates } = await select();
+  let leftOut = { purged: 0, withdrawn: 0 };
+  if (retire && hasActive) {
+    const facts = published.flatMap(({ row }) => OUTCOME_SOURCES.has(row.source) ? [] : [row]);
+    const blocked = await blockedConversationClaims(tx, sourceId, slug, facts);
+    if (facts.every((_, i) => blocked.purged.has(i) || blocked.withdrawn.has(i) || blocked.superseded.has(i))) {
+      retire = false;
+      leftOut = { purged: blocked.purged.size, withdrawn: blocked.withdrawn.size };
+      ({ published } = await select());
+    }
   }
-  const { deleted, ids, purged, superseded } = await withWriteTrust(tx, derivation.trust, async () => {
+  const { deleted, ids, purged, unguarded, superseded } = await withWriteTrust(tx, derivation.trust, async () => {
     if (retire) return replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true });
     let retiredWindows = 0;
     if (segments) {
@@ -807,7 +825,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
       ? await tx.deleteConversationOutcomeRows(sourceId, slug) : [];
     return { deleted: retiredWindows + outcomes.length, ...await insertConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true }) };
   });
-  const stored = published.filter((_, i) => !purged.has(i) && !superseded.has(i));
+  const stored = published.filter((_, i) => !purged.has(i) && !unguarded.has(i) && !superseded.has(i));
   // #10443 + GST-5464: a claim this run narrows to private (stored, or skipped as a duplicate) narrows ALL copies
   // of it on this page (both expired history and any active world copy retained by a window/mixed-noise publication),
   // matched by claim fingerprint, so an unrelated heartbeat window can never leave a private claim publicly visible.
@@ -822,7 +840,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   if (stored.some(({ row }) => row.source === TERMINAL_AUDIT_SOURCE)) await recordReextractMemo(tx, sourceId, slug); // #6764
   // Every committed publication starts the page's next generation, also one that changed no fact row.
   await bumpConversationPublicationSeq(tx, sourceId, slug);
-  return { deleted, facts_inserted: stored.filter(({ row }) => !OUTCOME_SOURCES.has(row.source)).length, duplicates_skipped: duplicates, purged_skipped: purged.size, ...(gateBlocked ? { gate_blocked: true } : {}) };
+  return { deleted, facts_inserted: stored.filter(({ row }) => !OUTCOME_SOURCES.has(row.source)).length, duplicates_skipped: duplicates, purged_skipped: purged.size + leftOut.purged, ...(unguarded.size + leftOut.withdrawn ? { withdrawn_skipped: unguarded.size + leftOut.withdrawn } : {}), ...(gateBlocked ? { gate_blocked: true } : {}) };
 }
 
 /**
@@ -832,41 +850,51 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
  * the prior batch may be retired.
  */
 export async function replaceConversationFacts(tx: BrainEngine, sourceId: string, slug: string,
-  rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ deleted: number; inserted: number; ids: number[]; purged: Set<number>; superseded: Set<number> }> {
+  rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ deleted: number; inserted: number; ids: number[] } & BlockedClaims> {
   const deleted = await clearConversationFacts(tx, sourceId, slug);
   return { deleted, ...await insertConversationFacts(tx, sourceId, slug, rows, opts) };
 }
 
+interface BlockedClaims { purged: Set<number>; withdrawn: Set<number>; unguarded: Set<number>; superseded: Set<number> }
+
 /**
- * Inserts `rows` numbered above every fact row of the page; a lost insert throws, rolling the publication back.
- * #7438: a row whose claim matches a purge tombstone (under the entity it carries after relink inheritance; under any
- * subject for an unbacked name key, GBRA-574) is left out and its index returned in `purged`; the facts insert guard
- * would otherwise refuse the whole statement.
+ * The indexes of the rows whose claim a page's extraction must not bring back, one set each.
+ * #7438: the claim matches a purge tombstone (under the entity the row carries after relink inheritance; under any
+ * subject for an unbacked name key, GBRA-574); the facts insert guard would otherwise refuse the whole statement.
+ * `withdrawn`: the claim is withdrawn for the row's subject. Both match at any visibility, as for every automatic writer
+ * (`isFactWithdrawn`), and a row whose subject the extraction could not name matches under any subject. `unguarded`:
+ * withdrawn, but not at the row's own visibility and subject, so the insert guard would not store the row as expired.
+ * #10895: the claim is already superseded on this page (matching occurrence valid_from across world <-> private
+ * visibility replays; undo clears superseded_by).
  * #7778: never the page outcome row, which no tombstone applies to (the guard exempts it too).
  */
-async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ inserted: number; ids: number[]; purged: Set<number>; superseded: Set<number> }> {
-  if (!rows.length) return { inserted: 0, ids: [], purged: new Set(), superseded: new Set() };
-  if (!opts?.skipRelinkCarry) rows = await inheritRelinkedEntities(tx, sourceId, slug, rows);
+async function blockedConversationClaims(tx: BrainEngine, sourceId: string, slug: string, rows: readonly UnnumberedFact[]): Promise<BlockedClaims> {
+  if (!rows.length) return { purged: new Set(), withdrawn: new Set(), unguarded: new Set(), superseded: new Set() };
   const rowFacts = rows.map(row => ensureWellFormed(row.fact));
   const rowVis = rows.map(row => row.visibility ?? 'private');
   const rowEntities = rows.map(row => row.entity_slug ? ensureWellFormed(row.entity_slug) : null);
   const rowSources = rows.map(row => row.source ?? null);
   const rowValidFrom = rows.map(row => row.valid_from ? new Date(row.valid_from).toISOString() : null);
-  // #7438 / #10895: in one pass, skip facts tombstoned by fact_purges or already superseded in DB on this page
-  // (matching occurrence valid_from across world <-> private visibility replays; undo clears superseded_by).
-  const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>(`SELECT n.ord,
-      EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
-        AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
+  const anySubject = `(n.entity_slug IS NULL OR ${unbackedEntitySql('n', '$1')})`;
+  const withdrawals = (visibility: string, unbacked: string) => `SELECT 1 FROM fact_withdrawals w WHERE w.source_id=$1 AND ${visibility}
+        AND ${withdrawalCoversRowSql('w', 'n', unbacked)} AND w.fact_hash IN (gbrain_fact_fingerprint(n.fact), gbrain_fact_fingerprint_v1(n.fact))`;
+  const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_withdrawn: boolean; is_guarded: boolean; is_superseded: boolean }>(`SELECT n.ord,
+      EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1
+        AND (p.subject IN ('*', n.entity_slug) OR ${anySubject}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
+      EXISTS (${withdrawals("w.visibility IN ('private', 'world')", anySubject)}) AS is_withdrawn,
+      EXISTS (${withdrawals('w.visibility=n.visibility', unbackedEntitySql('n', '$1'))}) AS is_guarded,
       EXISTS (SELECT 1 FROM facts f
-        WHERE f.source_id=$1 AND f.source_markdown_slug=$6
+        WHERE f.source_id=$1 AND f.source_markdown_slug=$5
           AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
           AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
           AND f.valid_from IS NOT DISTINCT FROM n.valid_from
           AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)) AS is_superseded
-    FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $7::timestamptz[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, valid_from, ord)
+    FROM (SELECT r.*, $5::text AS source_markdown_slug FROM unnest($2::text[], $3::text[], $4::text[], $6::timestamptz[], $7::text[]) WITH ORDINALITY AS r(fact, entity_slug, source, valid_from, visibility, ord)) n
     WHERE NOT ${outcomeMarkerSql('n')}`,
-  [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug, rowValidFrom]);
+  [sourceId, rowFacts, rowEntities, rowSources, slug, rowValidFrom, rowVis]);
   const purged = new Set<number>();
+  const withdrawn = new Set<number>();
+  const unguarded = new Set<number>();
   const superseded = new Set<number>();
   for (const match of blocked) {
     const idx = Number(match.ord) - 1;
@@ -874,9 +902,24 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
     const sFlag = match.is_superseded === true || (match.is_superseded as unknown) === 't';
     if (pFlag) purged.add(idx);
     else if (sFlag) superseded.add(idx);
+    else if (match.is_withdrawn === true || (match.is_withdrawn as unknown) === 't') {
+      withdrawn.add(idx);
+      if (match.is_guarded !== true && (match.is_guarded as unknown) !== 't') unguarded.add(idx);
+    }
   }
-  rows = await insertableSlots(tx, sourceId, slug, rows.filter((_, i) => !purged.has(i) && !superseded.has(i)));
-  if (!rows.length) return { inserted: 0, ids: [], purged, superseded };
+  return { purged, withdrawn, unguarded, superseded };
+}
+
+/**
+ * Inserts `rows` numbered above every fact row of the page; a lost insert throws, rolling the publication back.
+ * The rows `blockedConversationClaims` names are left out and their indexes returned, but one the
+ * insert guard stores as expired.
+ */
+async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ inserted: number; ids: number[] } & BlockedClaims> {
+  if (rows.length && !opts?.skipRelinkCarry) rows = await inheritRelinkedEntities(tx, sourceId, slug, rows);
+  const blocked = await blockedConversationClaims(tx, sourceId, slug, rows);
+  rows = await insertableSlots(tx, sourceId, slug, rows.filter((_, i) => !blocked.purged.has(i) && !blocked.unguarded.has(i) && !blocked.superseded.has(i)));
+  if (!rows.length) return { inserted: 0, ids: [], ...blocked };
   const [top] = await tx.executeRaw<{ n: number | string | null }>(
     'SELECT max(row_num) AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [sourceId, slug]);
   const start = top?.n == null ? 0 : Number(top.n) + 1;
@@ -892,7 +935,7 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
     const owner = ownerOf(identity, sourceId);
     if (!identity.degraded && subjects.includes(owner.entity)) await recordOwnerEntityChoice(tx, sourceId, identity, owner.entity);
   }
-  return { inserted, ids, purged, superseded };
+  return { inserted, ids, ...blocked };
 }
 
 /**
@@ -1014,7 +1057,7 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
   }));
   // Entries frozen before #7013 carry no scope: a --since run counts as a window, an entry without its outcome as partial.
   const scope = entry.scope ?? (!entry.complete ? 'partial' : entry.selectors?.since ? 'window' : 'full');
-  const { deleted, facts_inserted, purged_skipped, gate_blocked } = await publishConversationFacts(tx, row.source_id, entry.slug, rows, {
+  const { deleted, facts_inserted, purged_skipped, withdrawn_skipped, gate_blocked } = await publishConversationFacts(tx, row.source_id, entry.slug, rows, {
     scope,
     requestId: row.id,
     ...(entry.segments ? { segments: entry.segments } : {}),
@@ -1031,7 +1074,7 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
   }
   const totalPurged = purged_skipped + stagedPurged;
   const outcome = entry.rows.find(fact => OUTCOME_SOURCES.has(fact.source));
-  return { ...base, status: 'committed', deleted, facts_inserted, ...(totalPurged ? { facts_skipped_purged: totalPurged } : {}),
+  return { ...base, status: 'committed', deleted, facts_inserted, ...(totalPurged ? { facts_skipped_purged: totalPurged } : {}), ...(withdrawn_skipped ? { facts_skipped_withdrawn: withdrawn_skipped } : {}),
     ...(progressPersisted ? { partial_progress: true } : {}),
     ...(entry.progress?.action === 'upsert' && !progressPersisted && !entry.complete ? { progress_unsaved: true } : {}),
     ...(entry.progress?.action === 'clear' && !entry.complete ? { progress_cleared: true } : {}),
@@ -1150,7 +1193,7 @@ const RUN_STOPPING = new WeakSet<object>();
 /** The run counters a managed batch publication books into. */
 export interface ManagedRunCounters {
   pages_processed: number; pages_marked_non_extractable: number; pages_skipped_too_large: number; pages_failed: number;
-  orphan_facts_cleaned: number; facts_inserted: number; facts_skipped_purged?: number; pages_pending?: number; pages_blocked?: number;
+  orphan_facts_cleaned: number; facts_inserted: number; facts_skipped_purged?: number; facts_skipped_withdrawn?: number; pages_pending?: number; pages_blocked?: number;
   /** Pages the run listed more than once and extracted once (#6500). */
   pages_skipped_duplicate_listing?: number;
   /** Pages with durable mid-page segment progress saved (#12034). */
@@ -1312,8 +1355,12 @@ async function enqueueEntry(state: ManagedRunState, entry: ConversationPageEntry
   if (m.batch.length >= batchCaps.pages || factPages >= batchCaps.factPages || m.bytes >= cap) await flushManagedBatch(state);
 }
 
-/** #7438: counts and logs a page's extracted claims left out because they match a purge tombstone. */
-export function notePurgedSkips(counters: { facts_skipped_purged?: number }, slug: string, skipped: number): void {
+/** #7438: counts and logs a page's extracted claims left out because they match a purge tombstone, or were forgotten. */
+export function notePurgedSkips(counters: { facts_skipped_purged?: number; facts_skipped_withdrawn?: number }, slug: string, skipped: number, withdrawn = 0): void {
+  if (withdrawn) {
+    counters.facts_skipped_withdrawn = (counters.facts_skipped_withdrawn ?? 0) + withdrawn;
+    log(`${slug}: left out ${withdrawn} extracted fact(s) that were forgotten in this source`);
+  }
   if (!skipped) return;
   counters.facts_skipped_purged = (counters.facts_skipped_purged ?? 0) + skipped;
   log(`${slug}: left out ${skipped} extracted fact(s) that match a purge tombstone (#7438)`);
@@ -1323,7 +1370,7 @@ export function notePurgedSkips(counters: { facts_skipped_purged?: number }, slu
 function bookPage(state: ManagedRunState, result: ConversationPageResult): void {
   state.result.orphan_facts_cleaned += Number(result.deleted ?? 0);
   state.result.facts_inserted += Number(result.facts_inserted ?? 0);
-  notePurgedSkips(state.result, result.slug, result.facts_skipped_purged ?? 0);
+  notePurgedSkips(state.result, result.slug, result.facts_skipped_purged ?? 0, result.facts_skipped_withdrawn);
   if (result.status === 'skipped') {
     state.result.pages_failed++;
     log(`${result.slug} changed during extraction (${result.reason}); its prior facts were kept and it stays unfinished for the next run`);

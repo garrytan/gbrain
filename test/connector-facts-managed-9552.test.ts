@@ -20,6 +20,9 @@ import { parseMeetingsSourceConfig } from '../src/core/meetings/source-config.ts
 import { firefliesProvider } from '../src/core/meetings/providers/fireflies.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests, type ChatResult } from '../src/core/ai/gateway.ts';
+import { computeExtractableContentHash } from '../src/core/facts/durable-coverage.ts';
+import { connectorFactsSession } from '../src/core/facts/retire.ts';
+import { digest } from '../src/core/persistence/digest.ts';
 import { runFactsDrain, __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import { runPhaseConversationFactsBackfill } from '../src/core/cycle/conversation-facts-backfill.ts';
 
@@ -103,6 +106,14 @@ test('managed brain: a Slack page and a meeting page a connector publishes are q
       await runPhaseConversationFactsBackfill(engine, {});
     } finally { __setChatTransportForTests(null); }
     if (engine.kind === 'pglite') expect({ slack: await factRows(engine, 'slack-9552'), meeting: await factRows(engine, 'meet-9552') }).toEqual({ slack: 1, meeting: 1 });
+    // A job admitted before an upgrade is replayed after it: the extraction input digest its receipt stores must stay the same.
+    if (engine.kind === 'pglite') {
+      const [page] = await engine.executeRaw<{ slug: string; compiled_truth: string }>('SELECT slug, compiled_truth FROM pages WHERE source_id=$1', ['meet-9552']);
+      const [completion] = await engine.executeRaw<{ digest: string }>(
+        `SELECT COALESCE(intent->>'inputDigest', outcome->>'input_digest') AS digest FROM persistence_requests WHERE source_id=$1 AND slug='__managed_facts_complete__'`, ['meet-9552']);
+      expect(completion?.digest).toBe(digest({ text: computeExtractableContentHash(page!.compiled_truth), source: 'sync:import', sessionId: connectorFactsSession('meet-9552', page!.slug),
+        entityHints: [], visibility: 'private', validFrom: `${new Date(NOW - DAY).toISOString().slice(0, 10)}T00:00:00.000Z`, sourceSlug: null, model: null, filter: 'high-only' }));
+    }
   }
 }), 180_000);
 
