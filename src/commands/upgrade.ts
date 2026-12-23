@@ -14,7 +14,7 @@ import { MIGRATIONS_RUNNING_EXIT_CODE, readMigrationLockHolder } from '../core/m
 import { isThinClient, loadConfig, gbrainPath } from '../core/config.ts';
 import { clearSnooze, clearUpdateCache, currentReleaseChannel, writeJustUpgraded, writeSwapReceipt, type ReleaseChannel } from '../core/self-upgrade.ts';
 import { handleRestartOnly, preflightHostRestart, stopMcpForMigrations } from './upgrade-restart.ts';
-import { finishCloneUpgrade, upgradeClone, type CloneUpgrade } from './upgrade-clone.ts';
+import { finishedCloneUpgrade, installClonePackages, unfinishedCloneUpgrade, upgradeClone, type CloneUpgrade } from './upgrade-clone.ts';
 import { resolveStableRelease } from '../core/stable-channel.ts';
 import { channelTarget, resolveAlphaChannelPin, runUpgradeDryRun, upstreamChannelPin } from './upgrade-channel.ts';
 export { parseChannelArg, resolveStableRelease } from '../core/stable-channel.ts';
@@ -74,28 +74,31 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
   if (await runUpgradeDryRun(args, json)) return;
   const noRestart = args.includes('--no-restart');
   // Capture old version BEFORE upgrading (Codex finding: old binary runs this code)
-  const oldVersion = VERSION;
+  let oldVersion: string = VERSION;
   const method = detectInstallMethod();
+  const clone = method === 'bun-link' ? detectBunLink() : null;
+  const unfinished = clone ? unfinishedCloneUpgrade(clone.repoRoot) : null;
 
   console.log(`Detected install method: ${method}`);
 
-  const stableTarget = await channelTarget(args, oldVersion, json);
-  if (stableTarget === 'stop') {
-    const clone = method === 'bun-link' ? detectBunLink() : null;
-    if (clone) finishCloneUpgrade(clone.repoRoot, installedGbrain(method), { env: upgradeEnv, record: recordCloneFailure(oldVersion) });
-    return;
-  }
+  const channel = await channelTarget(args, oldVersion, json, !!unfinished);
+  if (channel === 'stop') return;
+  const stableTarget = channel === 'finish' ? null : channel;
+  // #13327: an upgrade that did not finish is taken from the version it started at, so nothing after the install is skipped.
+  if (unfinished) { oldVersion = unfinished.from_version; console.log(`Finishing the upgrade of this clone from gbrain ${oldVersion}, which did not get to its end.`); }
   if (stableTarget) opts = { ...opts, targetVersion: stableTarget.version };
   if (!swapOnly && !noRestart && !await preflightHostRestart(restartOpts)) return;
   const preMacVolumeRisk = !swapOnly ? await checkUpgradeMacOsRemovableVolumeRisk(method).catch(() => null) : null;
   if (preMacVolumeRisk) console.warn(`Warning: ${preMacVolumeRisk.message}`);
 
   let upgraded = false;
-  const recovery: SmokeRecovery = { method, oldVersion };
+  const recovery: SmokeRecovery = { method, oldVersion, ...(unfinished ? { previousSha: unfinished.from_sha, repoRoot: unfinished.repo_root } : {}) };
   if (stableTarget) {
     const outcome = await installStableRelease(method, stableTarget, { oldVersion, upgradeEnv, checkBunFloor, recovery });
     if (outcome === 'refused') return;
     upgraded = outcome === 'installed';
+  } else if (channel === 'finish') {
+    upgraded = installClonePackages({ repoRoot: clone!.repoRoot, env: upgradeEnv, record: recordCloneFailure(oldVersion) });
   } else switch (method) {
     case 'bun-link': {
       const linkInfo = detectBunLink();
@@ -108,9 +111,9 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
       const checked = checkBunFloor ? readBunLinkTarget(linkInfo.repoRoot) : null;
       if (checked && refuseForBunFloor(checked.target, opts.targetVersion)) return;
       const sha = checked?.sha;
-      try { recovery.previousSha = execFileSync('git', ['-C', linkInfo.repoRoot, 'rev-parse', 'HEAD'], { encoding: 'utf-8', timeout: 10_000 }).trim(); } catch { /* recovery text falls back */ }
+      try { recovery.previousSha ??= execFileSync('git', ['-C', linkInfo.repoRoot, 'rev-parse', 'HEAD'], { encoding: 'utf-8', timeout: 10_000 }).trim(); } catch { /* recovery text falls back */ }
       recovery.repoRoot = linkInfo.repoRoot;
-      upgraded = upgradeClone({ repoRoot: linkInfo.repoRoot, move: sha ? ['merge', '--ff-only', sha] : ['pull', '--ff-only'], env: upgradeEnv,
+      upgraded = upgradeClone({ repoRoot: linkInfo.repoRoot, move: sha ? ['merge', '--ff-only', sha] : ['pull', '--ff-only'], fromVersion: oldVersion, env: upgradeEnv,
         byHand: `cd ${linkInfo.repoRoot} && git pull && bun install`, record: recordCloneFailure(oldVersion) });
       break;
     }
@@ -263,6 +266,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
   // next launch so the autopilot silent channel can swap + relaunch without
   // freezing its tick. connectEngine's pending-migration probe + runPostUpgrade run on boot.
   if (swapOnly) {
+    if (clone) finishedCloneUpgrade();
     return;
   }
   // Run post-upgrade feature discovery (reads migration files from the NEW binary).
@@ -275,6 +279,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
     process.env.GBRAIN_POST_UPGRADE_TIMEOUT_MS || 1_800_000,
   );
   let migrationsLine = 'Migrations: complete';
+  let migrated = true;
   const [gbrain, ...entry] = installedGbrain(method);
   if (stopMcp && !noRestart) await stopMcpForMigrations();
   try {
@@ -283,7 +288,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
     migrationsLine = await describeMigrationFailure(e, newVersion);
     // The new build stays installed, but the run exits non-zero (#13642) and leaves a trail so `gbrain doctor` can give
     // the user a paste-ready recovery command. A competing runner is not a failure: its own run finishes the migrations.
-    if ((e as { status?: number }).status !== MIGRATIONS_RUNNING_EXIT_CODE) setCliExitVerdict(1), recordUpgradeError({
+    if ((e as { status?: number }).status !== MIGRATIONS_RUNNING_EXIT_CODE) migrated = false, setCliExitVerdict(1), recordUpgradeError({
       phase: 'post-upgrade',
       fromVersion: oldVersion,
       toVersion: newVersion,
@@ -293,6 +298,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
         : 'Run: gbrain apply-migrations --yes',
     });
   }
+  if (clone && migrated) finishedCloneUpgrade();
   // Run features scan to show what's new and what to fix
   try {
     execFileSync(gbrain, [...entry, 'features'], { stdio: 'inherit', timeout: 30_000 });
@@ -371,7 +377,7 @@ async function installStableRelease(method: string, target: { version: string; c
     const link = detectBunLink();
     if (!link) { console.error('bun-link detected but could not resolve repo root.'); return 'failed'; }
     const git = (gitArgs: string[]) => spawnSync('git', ['-C', link.repoRoot, ...gitArgs], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
-    try { ctx.recovery.previousSha = execFileSync('git', ['-C', link.repoRoot, 'rev-parse', 'HEAD'], { encoding: 'utf-8', timeout: 10_000 }).trim(); } catch { /* recovery text falls back */ }
+    try { ctx.recovery.previousSha ??= execFileSync('git', ['-C', link.repoRoot, 'rev-parse', 'HEAD'], { encoding: 'utf-8', timeout: 10_000 }).trim(); } catch { /* recovery text falls back */ }
     ctx.recovery.repoRoot = link.repoRoot;
     if (git(['fetch', '--quiet', 'origin', `+refs/tags/v${target.version}:refs/tags/v${target.version}`]).status !== 0) {
       console.error(`Could not fetch v${target.version} into ${link.repoRoot}. Nothing was changed.`);
@@ -384,7 +390,7 @@ async function installStableRelease(method: string, target: { version: string; c
       setCliExitVerdict(1);
       return 'refused';
     }
-    return upgradeClone({ repoRoot: link.repoRoot, move: ['merge', '--ff-only', target.commit], env: ctx.upgradeEnv,
+    return upgradeClone({ repoRoot: link.repoRoot, move: ['merge', '--ff-only', target.commit], fromVersion: ctx.oldVersion, env: ctx.upgradeEnv,
       byHand: `cd ${link.repoRoot} && git merge --ff-only ${target.commit} && bun install`, record: recordCloneFailure(ctx.oldVersion) }) ? 'installed' : 'failed';
   }
   if (probeReleaseTag(target.version) === 'not_published') {

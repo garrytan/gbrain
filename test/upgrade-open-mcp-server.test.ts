@@ -3,12 +3,14 @@
  *
  * 1. Protects: with --stop-mcp the server is stopped before the migrations, so they run and the one-time notices appear;
  *    when the migrations cannot run, the summary says so and the exit code is not 0.
- * 2. Fails when: the server still holds the brain during post-upgrade, or a failed migration reads as "complete".
+ *    A clone finishing an earlier upgrade does the same. A server whose brain home cannot be read is not this brain's to stop.
+ * 2. Fails when: the server still holds the brain during post-upgrade, a failed migration reads as "complete", or a server
+ *    of an unknown brain is stopped before the migrations.
  * 3. Real seams: a real `gbrain serve` on a real PGLite brain, the real post-upgrade; only the install step and the
  *    restart of the (already current) build are stand-ins.
  */
 import { afterAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { VERSION } from '../src/version.ts';
@@ -47,8 +49,39 @@ async function openServer(fx: ReturnType<typeof fixture>) {
   await proc.stdin.flush();
   let seen = '';
   for await (const chunk of proc.stdout) { seen += new TextDecoder().decode(chunk); if (seen.includes('"id":2')) break; }
-  expect(proc.exitCode).toBeNull();
+  expect([proc.exitCode, proc.signalCode]).toEqual([null, null]);
   return proc;
+}
+
+/** A process `ps` shows as this install's gbrain MCP server, with no HOME or GBRAIN_HOME to say which brain it serves. Only this fixture's `ps` shows it so. */
+function unknownServer(fx: ReturnType<typeof fixture>) {
+  const proc = Bun.spawn(['/bin/sleep', '600'], { env: {}, stdio: ['ignore', 'ignore', 'ignore'] });
+  servers.push(proc);
+  writeFileSync(join(fx.home, 'bin', 'ps'), `#!/bin/sh\n'${Bun.which('ps')}' "$@" | sed -E 's#^( *${proc.pid} .* )/bin/sleep 600#\\1${process.execPath} --no-env-file ${CLI} serve#'\n`, { mode: 0o755 });
+  return proc;
+}
+
+/** The package as a clone at NEWER whose earlier upgrade did not finish, on a stable channel with nothing newer. */
+function makeUnfinishedClone(fx: ReturnType<typeof fixture>) {
+  const clone = join(fx.home, 'clone'), cli = join(clone, 'src', 'cli.ts'), commit = 'a'.repeat(40);
+  mkdirSync(join(clone, 'src'), { recursive: true });
+  writeFileSync(join(clone, 'package.json'), JSON.stringify({ name: 'gbrain', version: NEWER }));
+  writeFileSync(cli, `const args = process.argv.slice(2);
+if (args[0] === '--version') console.log('gbrain ${NEWER}');
+else if (args[0] === 'post-upgrade') process.exit(Bun.spawnSync([process.execPath, '--no-env-file', ${JSON.stringify(CLI)}, ...args], { stdio: ['ignore', 'inherit', 'inherit'] }).exitCode);
+else if (args[0] === '--no-bun-floor-check') {
+  globalThis.fetch = (async () => new Response(${JSON.stringify(JSON.stringify({ schema: 1, channel: 'stable', version: VERSION, commit, tree: 'f'.repeat(40), soak_run: 'https://github.com/garrytan/gbrain/actions/runs/123456', known_bad: [] }))})) as unknown as typeof fetch;
+  const { runUpgrade } = await import(${JSON.stringify(join(REPO, 'src/commands/upgrade.ts'))});
+  const { currentExitCode } = await import(${JSON.stringify(join(REPO, 'src/core/cli-force-exit.ts'))});
+  await runUpgrade(args);
+  process.exit(currentExitCode());
+}
+`);
+  const git = (...args: string[]) => Bun.spawnSync(['git', '-c', 'user.name=Alice Example', '-c', 'user.email=alice@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: clone, env: { PATH: '/usr/bin:/bin', HOME: fx.home, GIT_CONFIG_NOSYSTEM: '1' } });
+  git('init', '-q'); git('remote', 'add', 'origin', 'https://github.com/garrytan/gbrain.git'); git('add', '-A'); expect(git('commit', '-qm', 'new').exitCode).toBe(0);
+  writeFileSync(join(fx.home, 'bin', 'git'), `#!/bin/sh\n[ "$1" = ls-remote ] && { printf '${commit}\\trefs/tags/stable\\n${commit}\\trefs/tags/v${VERSION}\\n'; exit 0; }\nexec '${Bun.which('git')}' "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(fx.home, '.gbrain', 'clone-upgrade.json'), JSON.stringify({ repo_root: realpathSync(clone), from_version: VERSION, from_sha: 'b'.repeat(40) }));
+  return (...args: string[]) => fx.run([cli, '--no-bun-floor-check', '--channel', 'stable', ...args]);
 }
 
 test('with --stop-mcp the open server stops before the migrations, which then run; without it a migration that cannot run fails the upgrade', async () => {
@@ -62,9 +95,11 @@ test('with --stop-mcp the open server stops before the migrations, which then ru
   expect(failed.out).toContain('Migrations: failed');
   expect(failed.out).not.toContain('Migrations: complete');
   expect(failed.code, failed.out).toBe(1);
-  expect(held.exitCode).toBeNull();
+  expect([held.exitCode, held.signalCode]).toEqual([null, null]);
 
+  const unknown = unknownServer(fx);
   const done = await fx.upgrade('--stop-mcp');
+  expect([unknown.exitCode, unknown.signalCode]).toEqual([null, null]);
   expect(done.code, done.out).toBe(0);
   expect(await held.exited).toBeDefined();
   expect(done.out).not.toContain('apply-migrations failed');
@@ -72,4 +107,25 @@ test('with --stop-mcp the open server stops before the migrations, which then ru
   expect(done.out).toContain('Migrations: complete');
   expect(done.out.indexOf('Before the migrations: stopped mcp')).toBeLessThan(done.out.indexOf('Schema up to date.'));
   expect(done.out).toContain('Reconnect gbrain in the harness');
+}, 180_000);
+
+test('a clone that finishes an earlier upgrade stops the open server before the migrations too', async () => {
+  const fx = fixture();
+  const init = await fx.run([CLI, 'init', '--pglite', '--no-embedding', '--json']);
+  expect(init.code, init.out).toBe(0);
+  const upgrade = makeUnfinishedClone(fx);
+
+  const held = await openServer(fx);
+  const failed = await upgrade('--no-restart');
+  expect(failed.out).toContain('Migrations: failed');
+  expect(failed.code, failed.out).toBe(1);
+  expect([held.exitCode, held.signalCode]).toEqual([null, null]);
+
+  const done = await upgrade('--stop-mcp');
+  expect(done.code, done.out).toBe(0);
+  expect(await held.exited).toBeDefined();
+  expect(done.out).toContain('Finishing the upgrade of this clone');
+  expect(done.out.indexOf('Before the migrations: stopped mcp')).toBeLessThan(done.out.indexOf('Schema up to date.'));
+  expect(done.out).toContain('Migrations: complete');
+  expect((await upgrade('--stop-mcp')).out).toContain("Already on the stable channel's release");
 }, 180_000);

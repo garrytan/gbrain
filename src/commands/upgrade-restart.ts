@@ -401,14 +401,15 @@ const MCP_EXIT_TIMEOUT_MS = 20_000;
 /**
  * #13642, `gbrain upgrade --stop-mcp`: an MCP server an agent harness started holds a local (PGLite) brain open, so its
  * migrations cannot run until that server is gone. The user said it may be stopped, so stop it before them, not after.
- * On Postgres nothing is held, and the servers stay up until the restart.
+ * On Postgres nothing is held, and the servers stay up until the restart. A server whose brain home cannot be read may hold
+ * another brain, so it is left alone here.
  */
 export async function stopMcpForMigrations(): Promise<void> {
   const config = loadConfig();
   if (!config || isThinClient(config) || toEngineConfig(config).engine !== 'pglite') return;
   const { sources, close, pidFile } = await hostSources(false);
   try {
-    const plan = planRestart((await collectHostProcesses(sources)).filter(p => p.role === 'mcp'), { expected: PENDING_BUILD, serveService: null, autopilotService: null, stopMcp: true, ownInstallRoot: null });
+    const plan = planRestart((await collectHostProcesses(sources)).filter(p => p.role === 'mcp' && !p.home_unread), { expected: PENDING_BUILD, serveService: null, autopilotService: null, stopMcp: true, ownInstallRoot: null });
     if (!plan.steps.length) return;
     for (const r of await runRestartSteps(plan, hostExecutor(pidFile))) console.log(`Before the migrations: ${r.detail}`);
     const pids = plan.steps.flatMap(step => step.kind === 'stop' ? [step.pid] : []);

@@ -113,9 +113,11 @@ failed.
 On a bun-link clone, Git moves the source first and `bun install` then fetches
 the release's packages. If `bun install` fails, the upgrade exits 1, doesn't run
 the migrations, and prints the command that finishes it:
-`cd <clone> && bun install && gbrain post-upgrade`. Running `gbrain upgrade`
-again finishes it too, also when the clone already is at the stable release, and
-`gbrain doctor` keeps naming it until the packages match the clone's `bun.lock`.
+`cd <clone> && bun install && gbrain upgrade`. Until an upgrade of that clone gets
+to its end, every `gbrain upgrade` takes the whole way again with its own options
+(`--stop-mcp`, `--swap-only`), also when the clone already is at the stable
+release, and `gbrain doctor` keeps naming the failed install. An invalid or
+unusable channel still changes nothing.
 
 If the migrations fail, the summary says `Migrations: failed` with the command to
 run, and `gbrain upgrade` and `gbrain post-upgrade` exit non-zero. The new version
@@ -351,7 +353,8 @@ process this brain runs on the host, or refuses before it installs anything:
    the exact step for each process; nothing is installed. For MCP servers the
    fix asks the user, then reruns with `--stop-mcp`: the upgrade stops them
    (each pid only while `ps` still shows the same MCP server; on a local PGLite
-   brain before the migrations, which cannot run while a server holds the brain) and
+   brain, a server that is known to serve it stops before the migrations, which
+   cannot run while a server holds the brain) and
    each harness starts the new build when gbrain is reconnected (Claude Code:
    `/mcp`, then reconnect; other harnesses: a new session).
 2. **After the swap and migrations** the new build runs

@@ -58,11 +58,13 @@ function refuse(plan: Extract<Plan, { kind: 'invalid' | 'stable_failure' }>, old
 /**
  * The release `--channel` (default: env, config, stable) selects: null on alpha, the stable release to install, or
  * 'stop' after reporting an invalid channel, an unusable stable channel (non-zero, typed code) or nothing to install.
+ * `unfinished`: an earlier upgrade of this clone still has to be finished, so nothing newer to install is 'finish' (#13327).
  */
-export async function channelTarget(args: readonly string[], oldVersion: string, json: boolean): Promise<StableTarget | null | 'stop'> {
+export async function channelTarget(args: readonly string[], oldVersion: string, json: boolean, unfinished = false): Promise<StableTarget | null | 'stop' | 'finish'> {
   const plan = await planChannelUpgrade(args, oldVersion);
   if (plan.kind === 'invalid' || plan.kind === 'stable_failure') { refuse(plan, oldVersion, json); return 'stop'; }
   if (plan.kind === 'alpha') return null;
+  if (unfinished && (plan.kind === 'stable_current' || plan.kind === 'stable_ahead')) return 'finish';
   if (plan.kind === 'stable_current') { console.log(`Already on the stable channel's release: gbrain ${oldVersion}.`); return 'stop'; }
   if (plan.kind === 'stable_ahead') {
     console.log(`gbrain ${oldVersion} is newer than the stable channel's release (${plan.version}); the stable channel never downgrades. Nothing was changed.`);
