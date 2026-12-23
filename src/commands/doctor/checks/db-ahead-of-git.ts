@@ -19,6 +19,7 @@ import { censusGitGap, GIT_GAP_DOCS, type GitGapCensus } from '../../sources-git
 import { isGitCheckout } from '../../../core/persistence/git-gap.ts';
 import { currentStatementDeadline } from '../../../core/statement-deadline.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
+import { redactedErrorMessage } from '../../../core/audit/redact-connection-info.ts';
 
 /** `GBRAIN_DOCTOR_GIT_GAP_TIMEOUT_MS` (default 10 s): the wall-clock bound of the census across every source. */
 export function gitGapScanTimeoutMs(): number {
@@ -77,7 +78,7 @@ async function runDbAheadOfGit(ctx: DoctorContext): Promise<Check[]> {
         const { source_id, complete, pages, live_pages, rederive_hidden, newest, newest_since, states, declared, worktree } = await doctorGitGapCensus(engine, row.id, deadlineAt);
         sources.push({ source_id, complete, pages, live_pages, ...(rederive_hidden > 0 ? { rederive_hidden } : {}), newest, newest_since, states, declared, worktree });
       } catch (error) {
-        errors.push({ source_id: row.id, message: error instanceof Error ? error.message : String(error) });
+        errors.push({ source_id: row.id, message: redactedErrorMessage(error) });
       }
     }
     const partial = [...sources.filter(source => !source.complete).map(source => source.source_id), ...unread];
@@ -94,7 +95,7 @@ async function runDbAheadOfGit(ctx: DoctorContext): Promise<Check[]> {
     checks.push({ name: 'db_ahead_of_git', status: unknown ? 'warn' : 'ok', details, message });
   } catch (error) {
     checks.push({ name: 'db_ahead_of_git', status: 'warn', details: { informational: true, health: 'unknown', docs: GIT_GAP_DOCS },
-      message: `Health unknown, not clear: the git-gap census could not run (${error instanceof Error ? error.message : String(error)}); run gbrain sources git-gap <source-id> for one source.` });
+      message: `Health unknown, not clear: the git-gap census could not run (${redactedErrorMessage(error)}); run gbrain sources git-gap <source-id> for one source.` });
   }
   return checks;
 }

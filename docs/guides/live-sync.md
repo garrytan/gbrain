@@ -674,7 +674,9 @@ vars — incident-time escape hatches, not everyday knobs.
    the run reports `sync_deferred`, the refresh still completes (writes to
    the checkout are admitted again) and the next
    `gbrain sources refresh <source-id>` or sync continues from the member's
-   last commit. A member whose sync committed nothing in its share (a write no
+   last commit. When a refresh was abandoned or rolled back first and a member
+   then stays behind, `refresh_status` still says how the refresh itself ended.
+   A member whose sync committed nothing in its share (a write no
    consumer claims) is reported in `sync_blocked` as
    [`refresh_sync_timeout`](write-refusals.md#refresh_sync_timeout) and
    catches up on its next sync.

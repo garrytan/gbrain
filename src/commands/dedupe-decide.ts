@@ -35,6 +35,7 @@ import { slugifyEntity } from '../core/enrichment-service.ts';
 import { importFromFile } from '../core/import-file.ts';
 import { DEFAULT_SOURCE_ID } from '../core/sync-failure-ledger.ts';
 import { contactPages, GOOGLE_CONTACTS_LINK_ORIGIN, identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage } from '../core/google/contact-identity.ts';
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 export const CONTACT_ACTIONS = ['link', 'new', 'reject', 'ignore', 'skip'] as const;
 export type ContactAction = typeof CONTACT_ACTIONS[number];
@@ -188,7 +189,7 @@ export async function decideContacts(engine: BrainEngine, sourceId: string, choi
   for (const p of planned) {
     if (p.newPage && !home) {
       try { await putPersonPage(engine, p.newPage.ref, p.newPage.title); } catch (err) {
-        Object.assign(p.line, { status: 'refused', decisions: [], undo: undefined, reason: 'page_write_failed', message: err instanceof Error ? err.message : String(err) });
+        Object.assign(p.line, { status: 'refused', decisions: [], undo: undefined, reason: 'page_write_failed', message: redactedErrorMessage(err) });
         continue;
       }
     }

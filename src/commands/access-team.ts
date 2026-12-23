@@ -50,6 +50,7 @@ import { readSharedFromColumns } from '../core/grants/model.ts';
 import { noGrantFloorReads } from '../core/source-resolver.ts';
 import { DEFAULT_SHARED_PACK_ID, packagedSharedSkills } from '../core/shared-skills/setup-bundle.ts';
 import { gitRootAbove, memberKeyDir, memberKeyName, writeKeyFile } from './access-serves.ts';
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 export const TEMPLATE = 'team';
 export const TEAM_GROUP = 'team';
@@ -406,8 +407,8 @@ export async function teamTemplate(engine: BrainEngine, opts: TeamOpts): Promise
   } catch (e) { // capability-refusal-ok: the failure is reported in the result; every step is idempotent and keys come last
     const code = (e as { code?: string }).code;
     result.error = code === '23505'
-      ? { code: 'team_template_not_fresh', message: `Another run changed the brain while this one ran (${e instanceof Error ? e.message : String(e)}), so this run issued no key. Run gbrain access team again to see the brain as it is now.` }
-      : { code: code ?? 'internal_error', message: e instanceof Error ? e.message : String(e) };
+      ? { code: 'team_template_not_fresh', message: `Another run changed the brain while this one ran (${redactedErrorMessage(e)}), so this run issued no key. Run gbrain access team again to see the brain as it is now.` }
+      : { code: code ?? 'internal_error', message: redactedErrorMessage(e) };
   }
   return result;
 }

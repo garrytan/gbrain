@@ -31,6 +31,7 @@ import {
 import { lockSkill, snapshotSkill } from "../core/skills/versions.ts";
 import { recordSkillSave } from "./skill-save-log.ts";
 import type { SkillBrainClient } from "./skill-brain-bridge.ts";
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
@@ -544,7 +545,7 @@ async function fetchFollowedSkillBundle(
     }, { source: sourceId });
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    return { kind: 'transient_error', message: err instanceof Error ? err.message : String(err) };
+    return { kind: 'transient_error', message: redactedErrorMessage(err) };
   }
 
   const prefix = `skills/${item.name}/`;
@@ -596,7 +597,7 @@ async function fetchFollowedSkillBundle(
         buf = Buffer.from(asset.content, 'base64');
       } catch (err) {
         rethrowCapabilityRefusal(err);
-        return { kind: 'transient_error', message: err instanceof Error ? err.message : String(err) };
+        return { kind: 'transient_error', message: redactedErrorMessage(err) };
       }
     }
     fetchedBytes += buf.length;

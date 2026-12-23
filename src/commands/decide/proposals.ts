@@ -23,6 +23,7 @@ import { isConsentRefusal, printConsentRefusal, requireConsent } from '../../cor
 import { PENDING_WRITE_EXIT_CODE } from '../../core/exit-codes.ts';
 import { acceptPendingCovers, currentCliWriteWait, pendingReceiptOf } from '../../core/persistence/write-wait.ts';
 import { confirmTierCrossingAccepts, reportTrustCliError } from '../trust.ts';
+import { redactedErrorMessage } from '../../core/audit/redact-connection-info.ts';
 
 function sweepLine(r: ConflictSweepResult): string {
   if (r.mode === 'off') return `${r.source_id}: the contradiction slot is off; nothing was swept (turn it on: gbrain decide enable conflict).`;
@@ -174,7 +175,7 @@ async function reviewActionCommand(engine: BrainEngine, action: 'accept' | 'reje
       if (receipt && action === 'accept') {
         results.push(pendingReviewAcceptResult(`r${id}`, receipt, (err as { fix?: { argv?: readonly string[] } }).fix));
       } else {
-        results.push({ id: `r${id}`, action, status: 'refused', reason: `write_failed: ${err instanceof Error ? err.message : String(err)}` });
+        results.push({ id: `r${id}`, action, status: 'refused', reason: `write_failed: ${redactedErrorMessage(err)}` });
       }
     }
   }
@@ -218,7 +219,7 @@ async function actionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 
       if (receipt && action !== 'reject') {
         results.push(pendingProposalActionResult(id, action, receipt, (err as { fix?: { argv?: readonly string[] } }).fix));
       } else {
-        results.push({ id, action, status: 'refused', reason: `write_failed: ${err instanceof Error ? err.message : String(err)}` });
+        results.push({ id, action, status: 'refused', reason: `write_failed: ${redactedErrorMessage(err)}` });
       }
     }
   }

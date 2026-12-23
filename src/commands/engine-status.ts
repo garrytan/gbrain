@@ -57,6 +57,7 @@ import {
   type PgAccessDiagnosis,
   type PgDbUrlSource,
 } from '../core/pg-access-classify.ts';
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 class UnknownFlagError extends Error {}
 
@@ -432,7 +433,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         try {
           engCfg = toEngineConfig(cfg);
         } catch (err) {
-          report.probe = { ok: false, note: 'config_unreadable', refusal: { code: 'config_error', reason: 'config_unreadable', message: err instanceof Error ? err.message : String(err) } };
+          report.probe = { ok: false, note: 'config_unreadable', refusal: { code: 'config_error', reason: 'config_unreadable', message: redactedErrorMessage(err) } };
           engCfg = null as never;
         }
         if (engCfg) report.probe = await probeSafely(cfg.engine ?? 'postgres', engCfg, dataDir, url, source, brainId);

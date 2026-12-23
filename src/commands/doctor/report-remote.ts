@@ -72,6 +72,7 @@ import { embeddingsDisabled } from '../../core/embedding-disabled.ts';
 import { formatDoctorBrainScoreCheck } from './brain-score.ts';
 import { checkError } from './check-fix.ts';
 import type { RenderContext } from '../../core/agent-output.ts';
+import { redactedErrorMessage } from '../../core/audit/redact-connection-info.ts';
 
 // Same alias the local doctor keeps for its own freshness checks; the alias
 // is a private one-liner in doctor.ts's check-fn library, so this module
@@ -100,7 +101,7 @@ export async function doctorReportRemote(
     checks.push({
       name: 'connection',
       status: 'fail',
-      message: e instanceof Error ? e.message : String(e),
+      message: redactedErrorMessage(e),
     });
     // #2674: on PGLite, a dead connection is exactly the ambiguous case the
     // scratch probe exists for — pay its cold start only on this failure path.

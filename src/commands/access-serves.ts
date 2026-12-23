@@ -52,6 +52,7 @@ import { ALL_SOURCES, resolveSourceId } from '../core/source-resolver.ts';
 import { addFolderRules, currentFolderRules } from './access-rules.ts';
 import { mintToken } from './auth-mint.ts';
 import { rescopeArchiveAfter, rescopeArchiveBefore } from './archive-rescope.ts';
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 export const MEMBER_KEY_DIR = 'member-keys';
 export const memberKeyName = (member: string): string => `member-${member}`;
@@ -371,7 +372,7 @@ export async function labelSeveral(engine: BrainEngine, roster: string[], source
     receipt.open_pages = open_pages;
     if (open_pages_error) receipt.open_pages_error = open_pages_error; else delete receipt.open_pages_error;
   } catch (e) {
-    receipt.error = { code: (e as { code?: string }).code ?? 'internal_error', message: e instanceof Error ? e.message : String(e) };
+    receipt.error = { code: (e as { code?: string }).code ?? 'internal_error', message: redactedErrorMessage(e) };
   }
   return receipt;
 }

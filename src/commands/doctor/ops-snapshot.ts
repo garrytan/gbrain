@@ -9,6 +9,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { readCapacityView, type CapacityView } from '../../core/persistence/capacity-view.ts';
 import { buildChecks, computeDoctorReport, type DoctorReport } from '../doctor.ts';
 import { startDoctorDeadline } from './budget.ts';
+import { redactedErrorMessage } from '../../core/audit/redact-connection-info.ts';
 
 export const OPS_SNAPSHOT_TTL_MS = 60_000;
 
@@ -32,7 +33,7 @@ async function computeOpsSnapshot(engine: BrainEngine): Promise<OpsSnapshot> {
   const args = ['--json', '--tier', 'ops'];
   const deadline = startDoctorDeadline(args);
   const checks = await buildChecks(engine, args, undefined, undefined, deadline);
-  const capacity = await readCapacityView(engine).catch((error: unknown) => ({ status: 'unknown' as const, reason: error instanceof Error ? error.message : String(error) }));
+  const capacity = await readCapacityView(engine).catch((error: unknown) => ({ status: 'unknown' as const, reason: redactedErrorMessage(error) }));
   return { generated_at: new Date().toISOString(),
     report: computeDoctorReport(checks, { engine: engine.kind, run: { tier: 'ops', startedAt: deadline.startedAt, budgetMs: deadline.budgetMs } }), capacity };
 }

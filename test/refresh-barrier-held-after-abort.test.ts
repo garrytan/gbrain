@@ -214,3 +214,29 @@ test('GST-1853: an owed sync that fails is logged with connection details redact
   expect(owed).toHaveLength(1);
   expect(owed[0]).not.toContain(secret);
 }), 180_000);
+
+for (const [path, setUp] of [
+  ['the checkout already at the upstream head', async (f: RefreshFixture) => { await abortedByScan(f); git(f.root, 'push', '-q', '-f', 'origin', 'HEAD:main'); }],
+  ['a refresh that moves the checkout', async (f: RefreshFixture) => { f.push('alpha/two.md', page('Alpha two', 'An upstream observation.')); }],
+] as const) test(`#8854: a member sync that fails reports its error without the database password (${path})`, () => each(async f => {
+  await setUp(f);
+  const secret = 'pw-example-not-real';
+  const executeRaw = f.engine.executeRaw;
+  (f.engine as { executeRaw: unknown }).executeRaw = function (this: BrainEngine, sql: string, ...rest: unknown[]) {
+    return sql.startsWith('SELECT incarnation,archived,local_path,last_commit,config FROM sources')
+      ? Promise.reject(new Error(`connect failed: postgresql://owner:${secret}@db.example.invalid:5432/brain`)) : executeRaw.call(this, sql, ...(rest as [never]));
+  };
+  let result: Awaited<ReturnType<typeof refreshWorktree>>;
+  try { result = await refreshWorktree(f.engine, f.alpha); } finally { delete (f.engine as { executeRaw?: unknown }).executeRaw; }
+  expect(result.status).toBe('sync_blocked');
+  expect(result.sync_blocked!.map(blocked => blocked.source_id)).toContain(f.alpha);
+  for (const blocked of result.sync_blocked!) expect(blocked.message).toContain('connect failed');
+  expect(JSON.stringify(result)).not.toContain(secret);
+}), 180_000);
+
+test('#8854: an abandon whose owed sync leaves a member behind still says that the refresh was abandoned', () => each(async f => {
+  await killedAtFenced(f);
+  const result = await refreshWorktree(f.engine, f.alpha, { abandon: true, syncBudgetMs: 0 });
+  expect(['sync_blocked', 'sync_deferred']).toContain(result.status);
+  expect(result.refresh_status).toBe('abandoned');
+}), 180_000);
