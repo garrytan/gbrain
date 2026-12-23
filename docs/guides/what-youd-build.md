@@ -52,7 +52,7 @@ and tool output carry trust labels, so a later session can tell an outside claim
 **The simpler alternative.** Append notes to a file and let the model sort out which line is newest. That works while
 nothing important changes and no outside text is saved. In a planted-claim test (`v0.60.883.0` on December
 23, 2026, three models; judge checked by a model panel, not people), agents with a plain Postgres memory repeated an
-attacker's false claim in 25.3% of cases, against 5.0% with gbrain's default trust protections. The weak side: agents
+attacker's false claim in 25.7% of cases, against 5.0% with gbrain's default trust protections. The weak side: agents
 with gbrain also followed fewer harmless requests saved from outside, 3 of 180 against 13 of 180. The test's
 email tool had no field for what they asked, so neither number shows how often they'd really be followed. That release wasn't on
 Stable that day; Stable `v0.60.881.0` had 7.0%, no measurable difference.
