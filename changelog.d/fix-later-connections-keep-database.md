@@ -14,4 +14,5 @@ important: data-loss
 - In a library program, an engine object now belongs to the first database it connects to. Connecting the same object to another one is refused with `database_url_mismatch`, because work still running on it could reach the wrong database. Create a new engine for each brain. A first connection that failed doesn't count.
 - With managed writes on, `gbrain import` counted files whose save was accepted but not finished as `unchanged`, and exited 0. It now counts them separately (`pending` in `--json`, with `status: partial`) and exits 10. Run the same import again to confirm them. A plain folder source in the same state now reports a partial sync instead of a finished one.
 
+<!-- behavior-change: postgres_address_stays_13736 -->
 <!-- behavior-change: import_pending_exit_13736 -->
