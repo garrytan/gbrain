@@ -301,7 +301,7 @@
       "expected_revision": "Revision returned by the page read. Required when replacing an existing page unless force is true. Omit both for create-only writes.",
       "force": "Explicitly overwrite the current revision. Mutually exclusive with expected_revision; does not bypass authorization or the empty-content guard.",
       "request_id": "Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID.",
-      "content_origin": "Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). On `starter`, only `inferred` and `tool_output` are accepted (`user_said` is refused off-surface so starter callers can only lower trust tier).",
+      "content_origin": "Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). It never raises the trust tier: `tool_output` lowers it, and the other two stay written by an agent.",
       "fact": "The fact to remember, one claim per call.",
       "provenance": "Where this fact came from (REQUIRED, free text, max 500 chars). Examples: \"conversation 2026-06-12\", \"user said in chat\", \"import: meeting-notes.md\".",
       "ttl": "Optional expiry: duration shorthand (\"30d\", \"12h\", \"45m\") or absolute ISO 8601 timestamp (\"2026-07-12T00:00:00Z\"). NOT ISO-8601 durations (\"P30D\" is rejected). Omit = never expires.",

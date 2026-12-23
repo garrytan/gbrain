@@ -840,6 +840,42 @@ describe('multi-account BYO Google OAuth clients (#9201)', () => {
     });
   });
 
+  test('an account connected with a web page\'s client gets the steps for a Desktop client instead of a sign-in Google would refuse', async () => {
+    const home = freshHome();
+    await withEnv({
+      GBRAIN_HOME: home,
+      GOOGLE_CLIENT_ID: undefined,
+      GOOGLE_CLIENT_SECRET: undefined,
+      GBRAIN_OAUTH_RELAY_URL: undefined,
+    }, async () => {
+      const vault = new FileVaultBackend();
+      const webClient: ProviderClientRecord = { ...CLIENT_A, account: 'alice@example.com', mode: 'personal', application: 'web' };
+      const alice = makeByoEntry('alice@example.com', {
+        meta: { ...makeByoEntry('alice@example.com').meta, client_id: webClient.client_id, client_mode: 'personal' },
+      });
+      await vault.commitGrant({ entry: alice, client: webClient, expectedGeneration: null });
+      await vault.putClient(CLIENT_B);
+      const before = readVaultJson(home);
+
+      for (const args of [['--reauth', 'alice@example.com'], ['--account', 'alice@example.com'], ['--personal', '--account', 'alice@example.com']]) {
+        const r = await captured(() => runGoogleConnect([...args, '--paste', '--json']));
+        const answer = JSON.parse(r.out) as { status: string; next_action: { command: string; user_message: string } };
+        expect(answer.status).toBe('needs_client_credentials');
+        expect(answer.next_action.command).toBe('gbrain google connect --personal --account alice@example.com --client-json <path>');
+        expect(answer.next_action.user_message).toContain('Connect it again on that page');
+        expect(r.verdict).toBe(2);
+        _resetCliExitVerdictForTests();
+      }
+      expect(existsSync(join(home, '.gbrain', 'google-connect-pending.json'))).toBe(false);
+      expect(readVaultJson(home)).toEqual(before);
+
+      const desktop = join(home, 'desktop.json');
+      writeFileSync(desktop, JSON.stringify({ installed: { client_id: CLIENT_ID, client_secret: CLIENT_SECRET } }));
+      const r = await captured(() => runGoogleConnect(['--personal', '--account', 'alice@example.com', '--client-json', desktop, '--paste', '--json']));
+      expect(JSON.parse(r.out).status).toBe('awaiting_consent');
+    });
+  });
+
   test('ordinary --reauth of a Personal-mode account keeps client_mode personal instead of promoting to provider-wide BYO', async () => {
     const home = freshHome();
     await withEnv({

@@ -10,7 +10,6 @@ import {
   STARTER_CALLABLE_PARAMS,
   STARTER_OPS,
   STARTER_PARAM_CEILINGS,
-  STARTER_PARAM_VALUES,
   TOOL_PACK_NAMES,
   TOOL_PACKS,
   filterOpsForSurface,
@@ -91,11 +90,8 @@ describe('docs/mcp/TOOL_REFERENCE.md generator', () => {
         if (advertised.has(paramName)) {
           expectedAvail = 'starter';
         } else if (Object.prototype.hasOwnProperty.call(callable, paramName)) {
-          const vals = STARTER_PARAM_VALUES[starterOp.name]?.[paramName];
           const ceiling = STARTER_PARAM_CEILINGS[starterOp.name]?.[paramName];
-          if (vals && vals.length > 0) {
-            expectedAvail = 'starter (callable: ' + [...vals].sort().map((v) => '`' + v + '`').join(', ') + ' only)';
-          } else if (ceiling !== undefined) {
+          if (ceiling !== undefined) {
             expectedAvail = 'starter (callable: `<= ' + ceiling + '`)';
           } else {
             expectedAvail = 'starter (callable)';
@@ -105,8 +101,6 @@ describe('docs/mcp/TOOL_REFERENCE.md generator', () => {
       }
     }
 
-    const rememberVals = [...STARTER_PARAM_VALUES.remember.content_origin].sort();
-    expect(doc).toContain('starter (callable: ' + rememberVals.map((v) => '`' + v + '`').join(', ') + ' only)');
     expect(doc).toContain('starter (callable: `<= ' + STARTER_PARAM_CEILINGS.submit_agent.max_turns + '`)');
 
     for (const mutatingOp of ['remember', 'forget', 'correct']) {

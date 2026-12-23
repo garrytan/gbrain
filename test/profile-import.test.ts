@@ -28,7 +28,7 @@ import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { batchParams, facetHint, planImport, previewHash, sniffFormat, IMPORT_BATCH } from '../src/core/profile/import.ts';
-import { allowedOpNames } from '../src/mcp/surface.ts';
+import { allowedOpNames, filterOpsForSurface } from '../src/mcp/surface.ts';
 import { newReceipt, runImport, summarize, type ImportCall } from '../src/core/profile/import-run.ts';
 import { loadReceipt, parseImportArgs, runProfileImport, saveReceipt } from '../src/commands/profile-import.ts';
 import { localPrincipal } from '../src/commands/profile.ts';
@@ -331,27 +331,23 @@ describe('local import on a single-user keyless brain', () => {
     expect(res.isError ?? false).toBe(false);
     expect((await rows(engine, 'canarystarter'))[0]).toMatchObject({ origin: 'inferred', visibility: 'private' });
   }, 60_000);
-  test('a starter-surface client cannot label a fact user_said, at the top or in an item; the full surface still can', async () => {
+  test('a starter-surface client may say the user said it, at the top or in an item, and the trust tier stays agent_written', async () => {
+    // The connection `gbrain setup claude-code` makes: starter calls, the verbs listing.
+    const listed = filterOpsForSurface(operations, 'verbs').find(o => o.name === 'remember')!.params.content_origin!;
+    expect(listed.enum).toContain('user_said');
     const starter = { remote: true, transport: 'stdio' as const, surface: 'starter' as const, allowedOps: allowedOpNames(operations, 'starter'), sourceId: 'default' };
-    const before = await count(engine);
     for (const params of [
       { fact: 'Says it is vegan canarystartersaid', provenance: 'told me', content_origin: 'user_said' },
-      { provenance: 'told me', items: [{ fact: 'Says it is vegan canarystartersaid', content_origin: 'user_said' }] },
+      { provenance: 'told me', items: [{ fact: 'Says it likes plums canarystartersaid', content_origin: 'user_said' }] },
     ]) {
       const res = await dispatchToolCall(engine, 'remember', params, starter);
-      expect(res.isError).toBe(true);
-      const body = JSON.parse(res.content[0]!.text) as R;
-      expect(body.code).toBe('param_not_on_surface');
-      expect(body.message).toContain('content_origin "user_said"');
-      expect(body.suggestion).toContain('content_origin inferred or tool_output');
+      expect(res.isError ?? false).toBe(false);
     }
-    expect(await count(engine)).toBe(before);
+    const said = await engine.executeRaw<{ origin: string; trust_tier: string }>(
+      `SELECT write_origin->>'content_origin' AS origin, trust_tier FROM facts WHERE fact LIKE '%canarystartersaid' ORDER BY id`);
+    expect(said).toEqual([{ origin: 'user_said', trust_tier: 'agent_written' }, { origin: 'user_said', trust_tier: 'agent_written' }]);
     const tool = await dispatchToolCall(engine, 'remember', { fact: 'Read in a tool canarystartertool', provenance: 'a tool', content_origin: 'tool_output' }, starter);
     expect(tool.isError ?? false).toBe(false);
-    const full = await dispatchToolCall(engine, 'remember', { fact: 'Says it is vegan canarystartersaid', provenance: 'told me', content_origin: 'user_said' },
-      { remote: true, transport: 'stdio', surface: 'full', allowedOps: allowedOpNames(operations, 'full'), sourceId: 'default' });
-    expect(full.isError ?? false).toBe(false);
-    expect((await rows(engine, 'canarystartersaid'))[0]).toMatchObject({ origin: 'user_said' });
   }, 60_000);
   test('an import never supersedes a fact the user said', async () => {
     const said = await localCall(engine)('remember', { fact: 'Eats pescatarian canarysaid', facet: 'diet', provenance: 'told me 2026-11-25', content_origin: 'user_said' });
