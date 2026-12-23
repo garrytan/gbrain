@@ -223,6 +223,13 @@ test('the workflow still selects an addon importer by content when it downloads 
   expect(r.exitCode, r.stderr).toBe(0);
   expect(r.stdout).toContain('master-preserved: PASS (0/');
 });
+test('a Rust branch that was never pushed is judged offline, also in a clone made without old file contents', () => {
+  const f = workflowFixture(); f.commit('new.txt', f.oldText);
+  f.git('config', 'remote.origin.url', join(f.root, 'gone')); f.git('config', 'remote.origin.promisor', 'true'); f.git('config', 'remote.origin.partialclonefilter', 'blob:none');
+  const r = f.run('--branch', 'rust-engine/example');
+  expect(r.exitCode, r.stderr.toString()).toBe(1);
+  expect(r.stdout.toString()).toContain('STALE_COPY "new.txt"');
+});
 test('the workflow follows an edited rename for a Rust pull request and reports what a full clone reports', () => {
   const f = workflowFixture(); f.commit('new.txt', f.oldText);
   const r = runWorkflowStep(f, 'rust-engine/example');

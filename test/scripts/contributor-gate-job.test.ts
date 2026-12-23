@@ -65,8 +65,8 @@ describe('contributor-gate', () => {
     };
   };
 
-  function runJob(pr: { files: Record<string, string>; fork?: boolean; branch?: string; missingRef?: boolean }) {
-    git(server, 'switch', '-q', '-C', 'part', 'master');
+  function runJob(pr: { files: Record<string, string>; from?: string; fork?: boolean; branch?: string; missingRef?: boolean }) {
+    git(server, 'switch', '-q', '-C', 'part', pr.from ?? 'master');
     const head = commit(pr.files);
     git(server, 'switch', '-q', 'master');
     git(server, 'update-ref', 'refs/pull/7/head', pr.missingRef ? 'master' : head);
@@ -170,6 +170,26 @@ describe('contributor-gate', () => {
       expect(r.named).toHaveLength(1);
     }, 60_000);
   }
+
+  test('the CHANGELOG.md guard judges what merging changes on master, not what the branch did since it forked', () => {
+    const start = git(server, 'rev-parse', 'master');
+    const shorter = 'entry\n'.repeat(150);
+    try {
+      commit({ 'CHANGELOG.md': shorter });
+      const already = runJob({ from: start, files: { 'CHANGELOG.md': shorter, 'part.txt': 'part' } });
+      expect(already.outcome.changelog, already.log).toBe('success');
+      const lines = Array.from({ length: 80 }, (_, i) => `entry ${i}\n`);
+      const fork = commit({ 'CHANGELOG.md': [...lines, ...Array.from({ length: 10 }, (_, i) => `old ${i}\n`)].join('') });
+      commit({ 'CHANGELOG.md': lines.join('') });
+      const quarter = runJob({ from: fork, files: { 'CHANGELOG.md': [...lines.slice(20), ...Array.from({ length: 10 }, (_, i) => `old ${i}\n`)].join('') } });
+      expect(quarter.outcome.changelog, quarter.log).toBe('failure');
+      expect(quarter.log).toContain('deleted 20 of 80 lines (25.0%)');
+      const conflicted = runJob({ from: fork, files: { 'CHANGELOG.md': 'rewritten\n' } });
+      expect(conflicted.outcome.changelog, conflicted.log).toBe('failure');
+    } finally {
+      git(server, 'reset', '-q', '--hard', start);
+    }
+  }, 60_000);
 
   test('a pull request whose commits cannot be fetched as named fails instead of passing unchecked', () => {
     const r = runJob({ files: { 'part.txt': 'part' }, missingRef: true });

@@ -100,14 +100,20 @@ jobs:
           # This YAML and checker come from master; candidate objects are data.
           git -C "$GITHUB_WORKSPACE" show origin/master:scripts/check-master-preserved.ts > "$checker"
           cd "$RUNNER_TEMP"
-          bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD" --no-fetch --branch "$HEAD_BRANCH"
+          bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD" --no-fetch --fetch-old-contents --branch "$HEAD_BRANCH"
       - name: Refuse a large CHANGELOG.md deletion or move
         id: changelog
         if: ${{ !cancelled() && steps.history.outcome == 'success' }}
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: bun --no-env-file scripts/ci-doc-deletion-guard.ts --base origin/master --head "$PR_HEAD"
+        run: |
+          # Judges what merging would change on master. A conflicted PR has no merge result, so its own changes count.
+          head="$PR_HEAD"
+          if tree=$(git merge-tree --write-tree origin/master "$PR_HEAD"); then
+            head=$(git -c user.name=contributor-gate -c user.email=contributor-gate@localhost commit-tree "$tree" -p origin/master -p "$PR_HEAD" -m merge)
+          fi
+          bun --no-env-file scripts/ci-doc-deletion-guard.ts --base origin/master --head "$head"
       - name: Name every failed check
         if: ${{ failure() }}
         shell: bash

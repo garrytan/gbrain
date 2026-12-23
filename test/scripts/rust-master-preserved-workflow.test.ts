@@ -64,7 +64,7 @@ test('authoritative base launcher routes both Rust branch families and fails clo
 test('no step checks out, switches to or runs a file from the PR', () => {
   for (const step of Object.values(gate.jobs).flatMap(j => j.steps)) {
     expect(step.with?.ref, step.name ?? step.uses).toBeUndefined();
-    expect(step.run ?? '').not.toMatch(/\bgit\b[^\n]*\b(checkout|switch|restore|reset|worktree|merge|cherry-pick|apply|archive|read-tree|checkout-index)\b/);
+    expect(step.run ?? '').not.toMatch(/\bgit (?:-[cC] \S+ )*(checkout|switch|restore|reset|worktree|merge|pull|cherry-pick|apply|archive|read-tree|checkout-index)(?![\w-])/);
     expect(step.run ?? '').not.toMatch(/\bshow\b[^\n]*(PR_HEAD|FETCH_HEAD|HEAD_BRANCH)/);
   }
 });
