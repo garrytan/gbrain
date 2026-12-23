@@ -211,6 +211,29 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
     });
   }, 120_000);
 
+  test('a first use that another one overtakes follows the source the other one fixed', async () => {
+    await withBrain(async ({ engine }) => {
+      const key = messageSourceKey('whatsapp');
+      await addSource(engine, 'archive', 'Archive');
+      await engine.setConfig(key, 'archive');
+      let paused = false;
+      const slow = new Proxy(engine, { get(target, name) {
+        if (name !== 'getConfig') { const value = Reflect.get(target, name); return typeof value === 'function' ? value.bind(target) : value; }
+        return async (asked: string) => {
+          const setting = await target.getConfig(asked);
+          if (!paused) {
+            paused = true;
+            await targetSource(engine, 'whatsapp');
+            await removeSource(engine, 'archive');
+            await addSource(engine, 'archive', 'Unrelated notes');
+          }
+          return setting;
+        };
+      } });
+      await expect(targetSource(slow, 'whatsapp')).rejects.toThrow('was removed and another one has its name now');
+    });
+  }, 120_000);
+
   test('the iMessage connector and this store never share a page, so its deletions take nothing of ours', async () => {
     await withBrain(async ({ engine, ctx }) => {
       await addSource(engine, 'imessage', 'iMessage', { kind: 'imessage', federated: false });

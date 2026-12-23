@@ -65,7 +65,11 @@ export async function targetSource(engine: BrainEngine, app: MessageApp): Promis
     throw new Error(`The source "${chosen}" was removed and another one has its name now, so new ${NAMES[app]} messages wait. To save them there: gbrain config set ${key} ${chosen}`);
   }
   if (isConnectorSourceKind(configOf(source).kind)) throw new Error(`${key} names "${chosen}", which another connector fills and may rebuild, so new ${NAMES[app]} messages wait. Name another source.`);
-  if (bound === undefined) await engine.executeRaw('UPDATE config SET value=$1 WHERE key=$2 AND value=$3', [`${chosen}@${source.incarnation}`, key, setting]);
+  if (bound === undefined) {
+    const [won] = await engine.executeRaw('UPDATE config SET value=$1 WHERE key=$2 AND value=$3 RETURNING key', [`${chosen}@${source.incarnation}`, key, setting]);
+    // Somebody else has written the key since it was read, so what it says now counts.
+    if (!won) return targetSource(engine, app);
+  }
   return { id: source.id, incarnation: source.incarnation };
 }
 
