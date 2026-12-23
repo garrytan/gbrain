@@ -37,14 +37,10 @@ export function mintDeliveryId(): string {
   return `mem_${[...randomBytes(10)].map(b => ID_ALPHABET[b % 32]).join('')}`;
 }
 
-/** On unless the owner turned it off; an unreadable config asks nothing. */
+/** On unless the owner turned it off. */
 export async function memoryOutcomesEnabled(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
-  try {
-    const raw = (await engine.getConfig(MEMORY_OUTCOMES_KEY))?.trim().toLowerCase();
-    return raw === undefined || !['false', '0', 'off', 'no'].includes(raw);
-  } catch {
-    return false;
-  }
+  const raw = (await engine.getConfig(MEMORY_OUTCOMES_KEY))?.trim().toLowerCase();
+  return raw === undefined || !['false', '0', 'off', 'no'].includes(raw);
 }
 
 type Caller = Pick<OperationContext, 'auth' | 'sessionId'>;
@@ -69,7 +65,11 @@ function ownsDelivery(ctx: Caller, stored: string | null): boolean {
 export async function deliveryIdFor(ctx: OperationContext): Promise<string | null> {
   if (isReadOnlyEngine(ctx.engine) || currentCallerAccess().actor) return null;
   if (ctx.remote !== false && ctx.isCallable?.('memory_outcome') !== true) return null;
-  return await memoryOutcomesEnabled(ctx.engine) ? mintDeliveryId() : null;
+  try {
+    return await memoryOutcomesEnabled(ctx.engine) ? mintDeliveryId() : null;
+  } catch { // silent-read-ok: asking is optional, so a failed config read never costs the caller its memories
+    return null;
+  }
 }
 
 /** The one line that asks. A block with a single entry needs no `ref`. */
