@@ -540,15 +540,8 @@ matched count and up to 20 matched pages. Reduce the matched set, then retry:
 forget the entity-scoped copies of the fact first (each withdrawal changes only
 its own entity's pages), or edit the claim out of pages that should not carry
 it. A refusal that names a time limit leaves the fact active: retry when the
-database is less busy. If it keeps failing and the fact has no entity, replace it
-with the same text on a page marked `visibility: private` (create one if you have
-none). On any other page, readers who cannot see the fact now could read it. Run
-`gbrain remember "<the same text>" --entity <a private page> --replaces <the
-fact's id> --visibility <its visibility> --provenance "<where it came from>"
---json`. If that answers `status: superseded`, the
-old fact has ended, and forgetting the new one removes the text from that page
-alone. The old page keeps the text crossed out, where a search can find it, until a
-forget of the old fact succeeds too. Any other answer leaves the old fact active. Never delete the source or
+database is less busy. Do not save the text on another page to forget it there:
+people who cannot read it now could read it on that page. Never delete the source or
 force a cursor reset. There is no
 override that trades away complete discovery.
 

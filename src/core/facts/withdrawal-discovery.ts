@@ -27,12 +27,9 @@ function refuse(code = 'withdrawal_capacity'): never {
 /** #13271: the search for the claim ran out of time, which says nothing about the pages or their fences. */
 export const WITHDRAWAL_TIME_LIMIT = { message: 'Looking for this claim across the source hit a time limit, so this attempt changed nothing.',
   suggestion: `Retry when the database is less busy. ${RECOVERY}` } as const;
-/** The same for a forget, where the caller can link the fact to one page first: a claim with an entity is looked up on that page alone. */
+/** The same for a forget. No way around it is offered: on another page, people who cannot read the fact now could read it. */
 export const FORGET_TIME_LIMIT = { message: 'Looking for this claim across the source hit a time limit, so nothing was changed and the fact is still active.',
-  suggestion: 'Retry when the database is less busy. If it fails again and the fact has no entity, replace it with the same text on a page marked `visibility: private`. On any other page, readers who cannot see the fact now could read it. '
-    + 'Run `gbrain remember "<the same text>" --entity <a private page> --replaces <the fact\'s id> --visibility <its visibility> --provenance "<where it came from>" --json`. '
-    + 'If that answers `status: superseded`, the old fact has ended: forget the new one, which removes the text from that page alone. The old page keeps the text crossed out, where a search can find it, until a forget of the old fact succeeds too. '
-    + `Any other answer leaves the old fact active. ${RECOVERY}` } as const;
+  suggestion: `Retry when the database is less busy. Do not save the text on another page to forget it there: people who cannot read it now could read it on that page. ${RECOVERY}` } as const;
 function refuseTimeLimit(limit: { message: string; suggestion: string } = WITHDRAWAL_TIME_LIMIT): never {
   throw new OperationError('withdrawal_capacity', limit.message, limit.suggestion);
 }
