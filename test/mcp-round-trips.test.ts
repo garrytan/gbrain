@@ -2,16 +2,18 @@
  * #12456 / #12301: reads of one MCP call that do not use each other's result go to the database together.
  *
  * 1. Protects: over a database that is not on the same host every wait costs the whole network delay, so a call pays per
- *    wait, not per statement. The two token lookups, the config snapshot and the source rows, get_page's trust and hold
- *    reads, get_backlinks' excerpt and status reads and the folder access reads each share one round trip, a keyless
- *    search reads its identity lookups and matched facts once, and no reply waits for its request-log row.
- * 2. Fails when: one of those reads waits for another's answer again, an OAuth token is looked up in access_tokens, or
- *    the request-log row is lost instead of written behind the reply.
+ *    wait, not per statement. The two token lookups, get_page's trust and hold reads, get_backlinks' excerpt and status
+ *    reads and the folder access reads each share one round trip, a keyless search reads its identity lookups and matched
+ *    facts once, and no reply waits for its request-log row. The sources a caller reads are looked up only once its whole
+ *    request has arrived.
+ * 2. Fails when: one of those reads waits for another's answer again, an OAuth token is looked up in access_tokens, the
+ *    request-log row is lost instead of written behind the reply, or a request held open still reads a source that was
+ *    closed or archived before it was sent.
  * 3. Existing coverage: test/serve-request-round-trips.test.ts covers the CLI socket and MCP stdio; nothing saw HTTP token checks or what an operation waits for.
  * 4. Seam: none. test/helpers/statement-depth.ts holds every PGLite statement and records how many round trips came before it.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import type { Server } from 'node:http';
+import { request as httpRequest, type Server } from 'node:http';
 import express from 'express';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -92,10 +94,9 @@ afterAll(async () => {
 });
 
 describe('reads that do not depend on each other share a round trip', () => {
-  test('the token lookups, the config snapshot and source rows, and get_page\'s trust and hold reads', async () => {
+  test('the token lookups, and get_page\'s trust and hold reads', async () => {
     const trace = await traced(legacy, 'get_page', { slug: 'notes/widget-0' });
     expect(depthOf(trace, 'FROM access_tokens WHERE token_hash')).toBe(depthOf(trace, 'FROM oauth_tokens t'));
-    expect(depthOf(trace, 'AS default_has_pages')).toBe(depthOf(trace, 'SELECT key, value FROM config WHERE key NOT LIKE'));
     const trust = depthOf(trace, 'SELECT pages.id, pages.source_id, pages.slug, trust_tier');
     expect(depthOf(trace, 'SELECT count(*)::int AS n FROM pages p WHERE p.id = $1 AND NOT')).toBe(trust);
     expect(depthOf(trace, 'SELECT h.completed_keys->0 AS record')).toBe(trust);
@@ -124,6 +125,40 @@ describe('reads that do not depend on each other share a round trip', () => {
     expect(await Promise.race([readFolderAccess(exec as never, ['member:alice-example']), stuck])).toEqual({ rules: [], coverage: [] });
     expect(issued).toEqual([FOLDER_RULES_READABLE_BY_SQL, FOLDER_COVERAGE_SQL]);
   });
+});
+
+describe('a request whose body is held back', () => {
+  const CLOSED: Array<[string, string]> = [
+    ['is no longer shared', `UPDATE sources SET config = '{"federated":false}'::jsonb WHERE id = 'side'`],
+    ['is archived', `UPDATE sources SET archived = true WHERE id = 'side'`],
+  ];
+  for (const [how, sql] of CLOSED) {
+    test(`does not read a source that ${how} before the body arrives`, async () => {
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('side', 'side', '{"federated":true}'::jsonb)
+        ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config, archived = false`);
+      await importFromContent(engine, 'notes/side-page', serializeMarkdown({}, 'Side source text.', '', { type: 'note', title: 'Side', tags: [] }), { noEmbed: true, forceRechunk: true, sourceId: 'side' });
+      const ask = async (whileHeld: () => Promise<unknown>) => {
+        const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_page', arguments: { slug: 'notes/side-page' } } });
+        const answered = Promise.withResolvers<string>();
+        const req = httpRequest(`${base}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${legacy}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'Content-Length': Buffer.byteLength(body) } }, res => {
+          let text = ''; res.on('data', d => { text += d; }); res.on('end', () => answered.resolve(text)); res.on('error', answered.reject);
+        });
+        req.on('error', answered.reject);
+        depth.reset();
+        req.write(body.slice(0, 5));
+        const until = Date.now() + 10_000;
+        while (!depth.records.some(r => r.sql.includes('SELECT key, value FROM config WHERE key NOT LIKE'))) { if (Date.now() > until) throw new Error('the headers were not handled'); await Bun.sleep(20); }
+        await Bun.sleep(500);
+        await whileHeld();
+        req.end(body.slice(5));
+        return answered.promise;
+      };
+      expect(await ask(async () => {})).toContain('Side source text.');
+      const closed = await ask(() => engine.executeRaw(sql));
+      expect(closed).toContain('page_not_found');
+      expect(closed).not.toContain('Side source text.');
+    }, 60_000);
+  }
 });
 
 describe('a keyless question', () => {

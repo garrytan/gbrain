@@ -17332,8 +17332,7 @@ __export(exports_source_resolver, {
   resolveSourceId: () => resolveSourceId,
   resolveSourceIdEngineFree: () => resolveSourceIdEngineFree,
   resolveSourceWithTier: () => resolveSourceWithTier,
-  sourceGuardBlocksWrite: () => sourceGuardBlocksWrite,
-  warmRequestSourceRows: () => warmRequestSourceRows
+  sourceGuardBlocksWrite: () => sourceGuardBlocksWrite
 });
 import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync4 } from "fs";
 import { join as join13, dirname as dirname7, isAbsolute as isAbsolute8, resolve as resolve6 } from "path";
@@ -17505,9 +17504,6 @@ function requestSourceRows(engine) {
       throw err;
     return null;
   }));
-}
-function warmRequestSourceRows(engine) {
-  requestSourceRows(engine)?.catch(() => {});
 }
 function isAuxiliaryNonKnowledgeSourceConfig(config) {
   if (!config)

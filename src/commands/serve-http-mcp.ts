@@ -38,7 +38,6 @@ import { resolveStrictParamsMode } from '../mcp/validate-params.ts';
 import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, isLegacyBridgeCatalogClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
 import { buildVisibleToolDefs } from '../mcp/tool-defs.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
-import { warmRequestSourceRows } from '../core/source-resolver.ts';
 import {
   filterOpsForSurface,
   grantedCompatOpsForAuth,
@@ -216,8 +215,6 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     // SELECT). No per-request DB roundtrip needed. Falls back to clientId
     // for legacy tokens or when the JOIN row's client_name is NULL.
     const agentName = authInfo.clientName ?? authInfo.clientId;
-    // #12456: a no-grant caller's read scope needs the source rows; read them beside the config snapshot, not after it.
-    if (authInfo.hasSourceGrant === false) warmRequestSourceRows(engine);
 
     // WP4 (D2): per-request effective surface + fail-closed allow-set,
     // recomputed per request (amendment 20) so rescopes/request_tools
