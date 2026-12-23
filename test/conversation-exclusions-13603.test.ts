@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { __setChatTransportForTests, __setGenerateTextTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { registerGuardrailProvider, unregisterGuardrailProvider } from '../src/core/guardrails.ts';
 import { countExtractAtomsBacklog, runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { DISABLED_DEFAULT_EXCLUSIONS_KEY, EXCLUDE_PATTERNS_KEY, exclusionRulesId, isExcludedConversation, loadConversationExclusions } from '../src/core/cycle/conversation-exclusions.ts';
 import { buildLinkManifest, buildManifestContext } from '../src/core/cycle/link-manifest.ts';
@@ -464,12 +465,16 @@ for (const backend of testBackends()) {
         await w.engine.setConfig('models.dream.triage', MODEL);
         await page(w, 'acmeword', 'conversation', 'conversations/visit-a');
         const toolUse = { type: 'tool_use', id: 'call-1', name: 'brain_get_page', input: { slug: 'conversations/visit-a', include_content: true } };
+        const classified: number[] = [];
+        let calls = 0;
+        registerGuardrailProvider({ id: 'made-up', classify: async () => { classified.push(calls); return { action: 'pass' }; } } as never);
         for (const route of ['gateway', 'direct', 'oneshot'] as const) {
           for (const change of ['added', 'unreadable', 'none'] as const) {
             await w.engine.setConfig('agent.use_gateway_loop', route === 'direct' ? 'false' : 'true');
             await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
             let broken: ReturnType<typeof failing> | undefined;
-            let calls = 0;
+            calls = 0;
+            classified.length = 0;
             const afterFirst = async () => {
               if (++calls > 1) return false;
               if (change === 'added') await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]');
@@ -498,9 +503,11 @@ for (const backend of testBackends()) {
             broken?.mockRestore();
             __setGenerateTextTransportForTests(null);
             expect([route, change, change === 'none' ? calls > 1 : calls]).toEqual([route, change, change === 'none' ? true : 1]);
+            if (route !== 'direct') expect(classified.some(n => n > 0)).toBe(change === 'none'); // a content classifier the owner added gets nothing more either
             if (change !== 'none') expect(outcome).toContain(change === 'added' ? 'conversation_exclusions_changed' : 'could not be read');
           }
         }
+        unregisterGuardrailProvider('made-up');
       });
     }, 180_000);
 

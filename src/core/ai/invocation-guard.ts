@@ -77,6 +77,11 @@ const sendChecks = new AsyncLocalStorage<() => Promise<void>>();
  */
 export function withAISendCheck<T>(check: () => Promise<void>, run: () => Promise<T>): Promise<T> { return sendChecks.run(check, run); }
 export function hasAISendCheck(): boolean { return sendChecks.getStore() !== undefined; }
+/** Asks the active check, if any. `invokeAI` does; call it too where text leaves another way, such as to a registered content classifier. */
+export async function passAISendCheck(): Promise<void> {
+  try { await sendChecks.getStore()?.(); }
+  catch (error) { if (typeof error === 'object' && error !== null) refused.add(error); throw error; }
+}
 export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined; }
 
 /**
@@ -168,10 +173,11 @@ export async function invokeAI<T>(call: AIInvocation, run: () => Promise<T>, usa
 
 async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
   rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
-  const guard = guards.getStore(), check = sendChecks.getStore();
-  if (!guard && !check) return run();
+  const guard = guards.getStore();
+  await passAISendCheck();
+  if (!guard) return run();
   let permit: AIInvocationPermit;
-  try { await check?.(); permit = guard ? await guard(call) : { settle: async () => {} }; }
+  try { permit = await guard(call); }
   catch (error) {
     if (typeof error === 'object' && error !== null) refused.add(error);
     throw error;
