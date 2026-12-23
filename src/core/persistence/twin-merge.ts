@@ -17,7 +17,7 @@
  *
  * The merge deletes no knowledge row (#13156). A row that would land on a survivor row's unique key stays on the twin,
  * as do its import-owned tags, chunks, page versions and everything else not listed above, and the automatic purge keeps
- * a merged twin until the page it was merged into is purged (`mergedTwinSql`), so a restore brings all of it back however late. An older gbrain's automatic purge keeps it too (`hideMergedHashes`). Because a hidden row is as good as
+ * a merged twin until a person purges it, also once the page it was merged into is gone (`mergedTwinSql`), so a restore brings all of it back however late. An older gbrain's automatic purge keeps it too (`hideMergedHashes`). Because a hidden row is as good as
  * lost to a reader, `twinMergeConflicts` still lists each one a person or an agent stated and the survivor lacks, and
  * the merge refuses before writing (the group needs a person). `TWIN_PAGE_TABLES` says what the merge does with every
  * table that references a page.
@@ -50,24 +50,26 @@ export interface TwinMergeConflict { table: 'links' | 'link_transitions' | 'time
 const mergeRecordSql = (record: string, page: string) => `${record}.op='${SYNC_DELETE_TOMBSTONE_OP}' AND ${record}.fingerprint=${page}.id::text AND ${record}.completed_keys->0->>'kept_page_id' IS NOT NULL
       AND (${record}.completed_keys->0->>'deleted_at')::timestamptz=${page}.deleted_at`;
 
+/** SQL: the rest of a query on the alias `merged_alias` that a merge wrote in the transaction that hid page `page`, so both carry one time. */
+const mergeAliasSql = (page: string) => `merged_alias.source_id=${page}.source_id AND merged_alias.alias_slug=${page}.slug AND ${page}.database_only_reason='${ORIGIN_TWIN_REASON}'
+      AND abs(extract(epoch FROM merged_alias.created_at-${page}.deleted_at))<1`;
+
 /**
  * SQL: the pages (`id`, `slug`) that the deleted page `page` was merged into; no row for any other page. The merge records
  * the hidden page's id, its delete time and the kept page's id, so renaming either page or changing an alias loses nothing.
  * The record is a `sync-delete-tombstone` with a `kept_page_id`, because an older gbrain on the same brain keeps that record
  * through its checkpoint cleanup, and keeps the page through its automatic purge.
- * A merge from before that record is read from its alias, which it wrote in the transaction that deleted the page, so both
- * carry one time. The row ends with the kept page itself (purged), and with a restore: a page a person deletes afterwards
- * has another delete time and expires as usual. A page an undo hid again can name itself (`keepRevertedPage`).
+ * A merge from before that record is read from its alias. The row ends with the kept page itself (purged), and with a
+ * restore: a page a person deletes afterwards has another delete time and expires as usual. A page an undo hid again can name itself (`keepRevertedPage`).
  */
 const mergedIntoSql = (page: string) => `SELECT kept.id, kept.slug FROM op_checkpoints merged JOIN pages kept ON kept.id::text=merged.completed_keys->0->>'kept_page_id'
     WHERE ${mergeRecordSql('merged', page)}
   UNION SELECT kept.id, kept.slug FROM slug_aliases merged_alias JOIN pages kept ON kept.source_id=merged_alias.source_id AND kept.slug=merged_alias.canonical_slug
-    WHERE merged_alias.source_id=${page}.source_id AND merged_alias.alias_slug=${page}.slug AND ${page}.database_only_reason='${ORIGIN_TWIN_REASON}'
-      AND abs(extract(epoch FROM merged_alias.created_at-${page}.deleted_at))<1`;
+    WHERE ${mergeAliasSql(page)}`;
 
-/** SQL: page `page` is a twin a merge folded and hid, so the automatic purge keeps it. */
+/** SQL: page `page` is a twin a merge folded and hid, so the automatic purge keeps it, also when the page it was merged into is gone. */
 export function mergedTwinSql(page: string): string {
-  return `(${page}.deleted_at IS NOT NULL AND EXISTS (${mergedIntoSql(page)}))`;
+  return `(${page}.deleted_at IS NOT NULL AND (EXISTS (SELECT 1 FROM op_checkpoints merged WHERE ${mergeRecordSql('merged', page)}) OR EXISTS (SELECT 1 FROM slug_aliases merged_alias WHERE ${mergeAliasSql(page)})))`;
 }
 
 /** Writes the record of each merged twin (of all, or of `pageIds`). The automatic purge calls it for merges made before the record existed, so a later rename or alias change can't lose them. */
@@ -142,11 +144,10 @@ export async function keepMergedTwinWithSlug(tx: Pick<BrainEngine, 'executeRaw'>
   }
 }
 
-/** The ids among `pageIds` that are merged copies, also once the page they were merged into is gone (its purge writes their record first). */
+/** The ids among `pageIds` that are merged copies. */
 export async function readMergedTwinIds(engine: Pick<BrainEngine, 'executeRaw'>, pageIds: readonly number[]): Promise<Set<number>> {
   if (!pageIds.length) return new Set();
-  return new Set((await engine.executeRaw<{ id: number | string }>(`SELECT p.id FROM pages p WHERE p.id=ANY($1::int[])
-    AND (${mergedTwinSql('p')} OR (p.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM op_checkpoints c WHERE ${mergeRecordSql('c', 'p')})))`, [[...pageIds]])).map(row => Number(row.id)));
+  return new Set((await engine.executeRaw<{ id: number | string }>(`SELECT p.id FROM pages p WHERE p.id=ANY($1::int[]) AND ${mergedTwinSql('p')}`, [[...pageIds]])).map(row => Number(row.id)));
 }
 
 /** The hidden copies merged into page `keptId`: they keep its text after the page itself is purged. */

@@ -91,8 +91,8 @@ export const PURGE_RESIDUALS = 'Removed from live stores: the page row with its 
 
 /** #13156: what an owner purge says about the hidden copies of pages merged into the purged one. */
 export function mergedCopiesNote(sourceId: string, slugs: readonly string[]): string {
-  return `A hidden copy of this page's text remains on ${slugs.length} page(s) merged into it earlier: ${slugs.join(', ')}. The automatic purge now removes each one 72 h after its merge (purge.retention_hours). `
-    + `To remove one now: ${slugs.map(slug => `gbrain delete ${slug} --source-id ${sourceId} --purge`).join('; ')}.`;
+  return `A hidden copy of this page's text remains on ${slugs.length} page(s) merged into it earlier: ${slugs.join(', ')}. Each stays, hidden, until you purge it. `
+    + `To remove one: ${slugs.map(slug => `gbrain delete ${slug} --source-id ${sourceId} --purge`).join('; ')}.`;
 }
 
 function hostOnly(command: string) {
@@ -567,7 +567,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   if (!retention && stored?.content_hash) hashes.add(stored.content_hash);
   if (!retention) await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes);
   const { factRows, takeRows, needles } = await readPurgeClaims(tx, sourceId, slug, page.id);
-  // Read while the page exists: the automatic purge's hold on these copies ends with it.
+  // Read while the page exists: only its row says that a copy an older version merged belongs to it.
   if (!retention) await recordMergedTwins(tx);
   const mergedCopies = retention ? [] : await readMergedCopies(tx, sourceId, Number(page.id));
   const reasons = await pageChangeReasons(tx, sourceId, slug, page.id);

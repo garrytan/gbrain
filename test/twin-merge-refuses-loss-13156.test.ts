@@ -250,6 +250,31 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     expect((await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL', [t.twin.slug])).map(row => row.fact)).toEqual(['Prefers mornings']);
   });
 
+  for (const [name, older, undone] of [['', false, false], [' that an older version made', true, false], [', restored and hidden again by an undo', false, true]] as const) test(`a merged page${name} stays when the automatic purge removes the page it was merged into`, async () => {
+    const t = await trio();
+    await run("INSERT INTO page_versions (page_id,compiled_truth) VALUES ($1,'An older text only the copy had.')", [t.twin.page_id]);
+    await merge(t);
+    if (older) {
+      await run("DELETE FROM op_checkpoints WHERE op='sync-delete-tombstone' AND fingerprint=$1", [String(t.twin.page_id)]);
+      await run("UPDATE pages SET content_hash=regexp_replace(content_hash, '^merged:[0-9]+:', '') WHERE id=$1", [t.twin.page_id]);
+    }
+    if (undone) {
+      const ctx = { engine, sourceId, remote: true, transport: 'http', dryRun: false, config: { engine: engine.kind, embedding_disabled: true }, takesHoldersAllowList: ['world'], logger: { info() {}, warn() {}, error() {} } } as never;
+      const call = (operation: string, more: Record<string, unknown>) => operationsByName[operation]!.handler(ctx, { slug: t.twin.slug, source_id: sourceId, request_id: randomUUID(), ...more });
+      await call('restore_page', { force: true });
+      const [hidden] = await engine.executeRaw<{ id: number }>('SELECT id FROM page_versions WHERE page_id=$1 AND is_deleted ORDER BY id DESC LIMIT 1', [t.twin.page_id]);
+      await call('revert_version', { version_id: Number(hidden!.id), expected_revision: (await engine.readPageSnapshot(t.twin.slug, { sourceId, includeDeleted: true }))!.revision });
+    }
+    await write(tx => tx.softDeletePage(t.survivor.slug, { sourceId }));
+    for (const pass of [1, 2]) {
+      await purgeDeletedPagesCoordinated(engine, 0, { automatic: true, allowBulkPurge: true });
+      await purgeStaleCheckpoints(engine);
+      expect([pass, await state(t.survivor.page_id), await state(t.twin.page_id)]).toEqual([pass, 'purged', 'hidden']);
+    }
+    expect((await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM page_versions WHERE page_id=$1', [t.twin.page_id])).map(v => v.body)).toContain('An older text only the copy had.');
+    expect((await selectPurgeCandidates(engine, 0, { model: false })).slugs).toContain(t.twin.slug);
+  });
+
   test('a page someone deletes expires as usual, also one that was merged and restored before; merging it again keeps it again', async () => {
     const t = await trio();
     await merge(t);
