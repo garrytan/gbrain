@@ -25,7 +25,7 @@ const OLD_TEXT = `WITH incoming AS MATERIALIZED (SELECT i.visibility, i.claim, g
     SELECT 1 FROM incoming
     JOIN (SELECT source_id,visibility,subject,fact_hash,marks FROM fact_withdrawals WHERE source_id=$1
       UNION ALL SELECT source_id,visibility,subject,fact_hash,marks FROM fact_purges WHERE source_id=$1) w
-      ON w.source_id=$1 AND w.fact_hash IN (incoming.fp,incoming.fp_v1) AND (w.marks = '*' OR w.marks = gbrain_fact_marks(incoming.claim))
+      ON w.source_id=$1 AND w.fact_hash IN (incoming.fp,incoming.fp_v1) AND (w.marks = '*' OR gbrain_fact_marks_cover(w.marks, gbrain_fact_marks(incoming.claim)))
       AND (incoming.visibility IS NULL OR w.visibility=incoming.visibility)
       AND ($3::text IS NULL OR w.subject = '*' OR w.subject = $3::text) LIMIT 1`;
 

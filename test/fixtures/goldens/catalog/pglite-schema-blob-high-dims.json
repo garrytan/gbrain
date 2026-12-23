@@ -94,11 +94,11 @@
       "extract_atoms_page_state.extract_atoms_page_state_pkey": "p PRIMARY KEY (source_incarnation, page_id, content_hash)",
       "extract_atoms_page_state.extract_atoms_page_state_source_incarnation_fkey": "f FOREIGN KEY (source_incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE",
       "extract_atoms_transcript_state.extract_atoms_transcript_state_pkey": "p PRIMARY KEY (source_id, file_path, content_hash)",
-      "fact_purges.fact_purges_pkey": "p PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)",
+      "fact_purges.fact_purges_pkey": "p PRIMARY KEY (claim_id)",
       "fact_purges.fact_purges_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "fact_purges.fact_purges_visibility_check": "c CHECK ((visibility = ANY (ARRAY['private'::text, 'world'::text])))",
       "fact_relink_attempts.fact_relink_attempts_pkey": "p PRIMARY KEY (source_id, fact_id)",
-      "fact_withdrawals.fact_withdrawals_pkey": "p PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)",
+      "fact_withdrawals.fact_withdrawals_pkey": "p PRIMARY KEY (claim_id)",
       "fact_withdrawals.fact_withdrawals_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "fact_withdrawals.fact_withdrawals_visibility_check": "c CHECK ((visibility = ANY (ARRAY['private'::text, 'world'::text])))",
       "files.files_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE SET NULL",
@@ -423,7 +423,7 @@
       "take_proposals.take_proposals_pkey": "p PRIMARY KEY (id)",
       "take_proposals.take_proposals_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "take_proposals.take_proposals_status_check": "c CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'rejected'::text, 'superseded'::text])))",
-      "take_purges.take_purges_pkey": "p PRIMARY KEY (source_id, subject, claim_hash, marks)",
+      "take_purges.take_purges_pkey": "p PRIMARY KEY (claim_id)",
       "take_purges.take_purges_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "task_corrections.task_corrections_owner_id_task_id_fkey": "f FOREIGN KEY (owner_id, task_id) REFERENCES tasks(owner_id, task_id) ON DELETE CASCADE",
       "task_corrections.task_corrections_pkey": "p PRIMARY KEY (owner_id, task_id, correction_seq)",
@@ -469,6 +469,7 @@
       "gbrain_guard_request_protocol()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=2709686143e064b577e2b3c8e3e2b1009d52a836a2bc709f5f003a251eb004d2",
       "gbrain_guard_skill_publication()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=e854c0d058e75a65c3a90127c5c417380975100e83fc34288f6085e786df10a9",
       "gbrain_lease_shared_skill_delivery()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=5e493c1ac8dce8cb025a736629e563437c4b214744137c302c532c20bf7e7acf",
+      "gbrain_ledger_claim_id(source_id text, visibility text, subject text, claim_hash text, marks text)": "RETURNS text kind=f lang=sql volatility=i secdef=false config=[] body_sha256=da85d759a1b7f77717de890ddbf66050556a137d9d591b913cf4080ec1a784e8",
       "gbrain_mark_derivation_scope_entry()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=592e9e3bcab2cf339197544185dc0ae3664698acecaf77cc6a1588c4134d7a93",
       "gbrain_queue_page_projection()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=dc7a279205df83f00b9147adea8e609a410d0484d04648ea3fdb4344a5caf259",
       "gbrain_refuse_purging_derivation()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=4bbe0281b504599ecf7facae1e1d6701d8890b692a1bcb559b8dc3549557e169",
@@ -1026,11 +1027,11 @@
       "extract_atoms_transcript_state_pkey": "CREATE UNIQUE INDEX extract_atoms_transcript_state_pkey ON public.extract_atoms_transcript_state USING btree (source_id, file_path, content_hash)",
       "extract_atoms_transcript_state_tombstoned_idx": "CREATE INDEX extract_atoms_transcript_state_tombstoned_idx ON public.extract_atoms_transcript_state USING btree (source_id, content_hash) WHERE tombstoned",
       "fact_purges_all_subjects_idx": "CREATE INDEX fact_purges_all_subjects_idx ON public.fact_purges USING btree (source_id, purged_at) WHERE (subject = '*'::text)",
-      "fact_purges_pkey": "CREATE UNIQUE INDEX fact_purges_pkey ON public.fact_purges USING btree (source_id, visibility, subject, fact_hash, marks)",
+      "fact_purges_pkey": "CREATE UNIQUE INDEX fact_purges_pkey ON public.fact_purges USING btree (claim_id)",
       "fact_purges_subject_idx": "CREATE INDEX fact_purges_subject_idx ON public.fact_purges USING btree (source_id, subject, fact_hash) INCLUDE (visibility, purged_at)",
       "fact_relink_attempts_outcome_idx": "CREATE INDEX fact_relink_attempts_outcome_idx ON public.fact_relink_attempts USING btree (source_id, outcome, attempted_at)",
       "fact_relink_attempts_pkey": "CREATE UNIQUE INDEX fact_relink_attempts_pkey ON public.fact_relink_attempts USING btree (source_id, fact_id)",
-      "fact_withdrawals_pkey": "CREATE UNIQUE INDEX fact_withdrawals_pkey ON public.fact_withdrawals USING btree (source_id, visibility, subject, fact_hash, marks)",
+      "fact_withdrawals_pkey": "CREATE UNIQUE INDEX fact_withdrawals_pkey ON public.fact_withdrawals USING btree (claim_id)",
       "files_pkey": "CREATE UNIQUE INDEX files_pkey ON public.files USING btree (id)",
       "files_storage_path_key": "CREATE UNIQUE INDEX files_storage_path_key ON public.files USING btree (storage_path)",
       "gbrain_cycle_locks_pkey": "CREATE UNIQUE INDEX gbrain_cycle_locks_pkey ON public.gbrain_cycle_locks USING btree (id)",
@@ -1293,7 +1294,7 @@
       "take_proposals_pending_idx": "CREATE INDEX take_proposals_pending_idx ON public.take_proposals USING btree (source_id, status, proposed_at DESC) WHERE (status = 'pending'::text)",
       "take_proposals_pkey": "CREATE UNIQUE INDEX take_proposals_pkey ON public.take_proposals USING btree (id)",
       "take_proposals_run_id_idx": "CREATE INDEX take_proposals_run_id_idx ON public.take_proposals USING btree (proposal_run_id)",
-      "take_purges_pkey": "CREATE UNIQUE INDEX take_purges_pkey ON public.take_purges USING btree (source_id, subject, claim_hash, marks)",
+      "take_purges_pkey": "CREATE UNIQUE INDEX take_purges_pkey ON public.take_purges USING btree (claim_id)",
       "task_corrections_pkey": "CREATE UNIQUE INDEX task_corrections_pkey ON public.task_corrections USING btree (owner_id, task_id, correction_seq)",
       "tasks_pkey": "CREATE UNIQUE INDEX tasks_pkey ON public.tasks USING btree (owner_id, task_id)",
       "think_ab_results_pkey": "CREATE UNIQUE INDEX think_ab_results_pkey ON public.think_ab_results USING btree (id)",
@@ -2081,7 +2082,8 @@
           "6 request_id uuid/uuid NULL",
           "7 actor text/text NULL",
           "8 reason text/text NULL",
-          "9 purged_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+          "9 purged_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "10 claim_id text/text NOT NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
@@ -2106,7 +2108,8 @@
           "3 subject text/text NOT NULL DEFAULT '*'::text",
           "4 fact_hash text/text NOT NULL",
           "5 marks text/text NOT NULL DEFAULT '*'::text",
-          "6 withdrawn_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+          "6 withdrawn_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "7 claim_id text/text NOT NULL"
         ],
         "flags": "relkind=r rls=false force_rls=false"
       },
@@ -3597,7 +3600,8 @@
           "3 claim_hash text/text NOT NULL",
           "4 marks text/text NOT NULL DEFAULT '*'::text",
           "5 request_id uuid/uuid NULL",
-          "6 purged_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+          "6 purged_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "7 claim_id text/text NOT NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
