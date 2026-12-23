@@ -29,15 +29,17 @@ function setup() {
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const store = openRelayV2Store({ dbPath: join(dir, 'relay-v2.sqlite') });
   cleanups.push(() => store.close());
-  const receiver = { answer: (_seq: number) => 200, requests: 0, got: [] as number[], during: () => {} };
+  const receiver = { answer: (_seq: number) => 200, requests: 0, got: [] as number[], paths: [] as string[], during: async (_path: string) => {} };
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     async fetch(req) {
       const { data } = (await req.json()) as { data: { seq: number } };
+      const { pathname } = new URL(req.url);
       receiver.requests++;
-      receiver.during();
-      const status = receiver.answer(data.seq);
+      receiver.paths.push(pathname);
+      await receiver.during(pathname);
+      const status = pathname.startsWith('/down') ? 503 : receiver.answer(data.seq);
       if (status === 200) receiver.got.push(data.seq);
       return new Response('', { status });
     },
@@ -54,11 +56,13 @@ function setup() {
     owner_principal_id: 'alice-example', grant_id: grant.grant_id, lease_owner_target_id: 'worker-one', harness_id: 'codex', driver_id: 'acp-stdio:codex', title: 'Webhook', approval_policy: 'harness_default',
     lease_expires_at: new Date(Date.now() + 86_400_000).toISOString(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), idempotency_key: 'wh', request_hash: 'wh', workspace_handle: 'default', workspace_meta: {},
   });
-  const hook = createRelayV2Webhook(store, { grant_id: grant.grant_id, url: `http://127.0.0.1:${server.port}/hook`, event_kinds: ['approval.requested'], netGuardPolicy: policy }).webhook.webhook_id;
+  const addHook = (url: string) => createRelayV2Webhook(store, { grant_id: grant.grant_id, url, event_kinds: ['approval.requested'], netGuardPolicy: policy }).webhook.webhook_id;
+  const local = (path: string) => `http://127.0.0.1:${server.port}${path}`;
+  const hook = addHook(local('/hook'));
   let now = Date.now();
   let seq = 0;
   return {
-    store, receiver, hook,
+    store, receiver, hook, addHook, local,
     advance: (ms: number) => { now += ms; },
     emit: (count: number) => {
       let recorded = 0;
@@ -70,7 +74,7 @@ function setup() {
       }
       return recorded;
     },
-    tick: () => deliverDueWebhooksOnce(store, { now: () => now, netGuardPolicy: policy }),
+    tick: (opts: { lookupAll?: () => Promise<never> } = {}) => deliverDueWebhooksOnce(store, { now: () => now, netGuardPolicy: policy, ...opts }),
     status: () => listRelayV2Webhooks(store, { includeDisabled: true }).find((w) => w.webhook_id === hook)!.status,
     deliveries: () => listRelayV2WebhookDeliveries(store, { webhookId: hook, limit: 200 }),
   };
@@ -144,7 +148,7 @@ test('a subscription its owner turned off records and sends nothing, also when a
   t.emit(11);
   await t.tick();
   t.receiver.answer = () => 200;
-  t.receiver.during = () => { setRelayV2WebhookStatus(t.store, t.hook, 'disabled'); };
+  t.receiver.during = async () => { setRelayV2WebhookStatus(t.store, t.hook, 'disabled'); };
   t.advance(5_001);
   await t.tick();
   expect(t.receiver.got).toHaveLength(1);
@@ -154,4 +158,40 @@ test('a subscription its owner turned off records and sends nothing, also when a
   await t.tick();
   expect(t.receiver.got).toHaveLength(1);
   expect(t.status()).toBe('disabled');
+});
+
+test('paused receivers that hang neither starve a healthy one nor make it get an event twice', async () => {
+  const t = setup();
+  for (let i = 0; i < 6; i++) {
+    const down = t.addHook(t.local('/down' + i));
+    t.store.prepareStatement("UPDATE relay_v2_webhooks SET status = 'paused_circuit_open', consecutive_failures = 10 WHERE webhook_id = ?").run(down);
+  }
+  t.emit(1);
+  t.receiver.during = async (path) => {
+    if (path.startsWith('/down')) return t.advance(28_000);
+    t.advance(4_000);
+    await t.tick();
+  };
+  await t.tick();
+  expect(t.receiver.paths.filter((p) => p === '/hook')).toHaveLength(1);
+  expect(t.receiver.got).toEqual([1]);
+
+  t.receiver.during = async () => {};
+  for (let i = 0; i < 6; i++) await t.tick();
+  expect(new Set(t.receiver.paths.filter((p) => p.startsWith('/down'))).size).toBe(6);
+  expect(t.receiver.paths.filter((p) => p === '/hook')).toHaveLength(1);
+});
+
+test('when the name of the receiver stops resolving, the events behind the pause keep their attempts', async () => {
+  const t = setup();
+  setRelayV2WebhookStatus(t.store, t.hook, 'disabled');
+  const named = t.addHook('https://hook.example/relay');
+  t.emit(12);
+  t.store.prepareStatement('UPDATE relay_v2_webhook_deliveries SET attempts = 4 WHERE event_seq > 10').run();
+  let lookups = 0;
+  await t.tick({ lookupAll: async () => { lookups++; throw new Error('EAI_AGAIN'); } });
+  expect(lookups).toBe(10);
+  const rows = listRelayV2WebhookDeliveries(t.store, { webhookId: named });
+  expect(rows.filter((d) => d.event_seq > 10).map((d) => [d.status, d.attempts])).toEqual([['pending', 4], ['pending', 4]]);
+  expect(listRelayV2Webhooks(t.store).find((w) => w.webhook_id === named)).toMatchObject({ status: 'paused_circuit_open', consecutive_failures: 10 });
 });
