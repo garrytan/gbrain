@@ -332,6 +332,36 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     }
   }, 300_000);
 
+  test('#13113: a window the model refuses again keeps the title vectors it has, and the refusal is kept though the run has no budget left', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-refused-twice';
+    await brain.seed(slug, page(days(1_300_000).body));
+    const { id } = await pageRow(slug);
+    const all = await chunks(slug);
+    const refused = nonCode(all)[0]!.chunk_index;
+    refuse = args => args.chunkIndex === refused;
+    try {
+      expect(await run(slug)).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal' });
+      const settled = await chunks(slug);
+      await brain.engine.executeRaw(`UPDATE page_segment_derivations SET pipeline_version = 1 WHERE page_id = $1 AND pipeline = 'synopsis'`, [id]);
+      reset();
+      const embeds: string[] = [];
+      const again = await withAIInvocationGuard(async call => {
+        if (call.kind === 'embedding') { embeds.push(call.operation); throw new Error('fixture run cap'); }
+        return { settle: async () => {} };
+      }, () => run(slug)).catch((err: Error) => err.message);
+      expect({ again, embeds }).toMatchObject({ again: { kind: 'page_fallback', fallback_kind: 'refusal', chunks_embedded: 0 }, embeds: [] });
+      expect(calls.map(c => c.chunkIndex)).toContain(refused);
+      expect(await chunks(slug)).toEqual(settled);
+      reset();
+      await run(slug);
+      expect({ calls: calls.length, embedded: brain.embedded.length }).toEqual({ calls: 0, embedded: 0 });
+    } finally {
+      refuse = null;
+    }
+  }, 300_000);
+
   test('#13113: a second job that waits for the page while the first settles it pays for nothing the first one paid for', async () => {
     const brain = opts.getBrain();
     await roomyCap();

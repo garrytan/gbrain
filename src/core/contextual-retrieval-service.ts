@@ -676,9 +676,12 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
         const synopsized = await synopsisWrappedTexts({ chunks: todo, sourceText: window.document, title: page.title, args, sending, synopsisModel, synopsisMaxTokens });
         if (!Array.isArray(synopsized) && synopsized.kind !== 'page_level_fallback_requested') return synopsized;
         const tier: EmbeddingTier = Array.isArray(synopsized) ? 'per_chunk_synopsis' : 'title';
-        const inputTexts = Array.isArray(synopsized) ? synopsized : todo.map(c => wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source));
+        // A refused window may already hold its title vectors: only the missing ones are sent, and the refusal is kept either way.
+        const chunks = Array.isArray(synopsized) ? todo : todo.filter(c => c.embedding_input_hash !== embeddingInputHash(base, 'title', c));
+        const inputTexts = Array.isArray(synopsized) ? synopsized : chunks.map(c => wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source));
         try {
-          return { kind: 'built' as const, tier, fallback: Array.isArray(synopsized) ? null : synopsized.cause, vectors: await sendEmbeddings(args.engine, inputTexts, args.abortSignal) };
+          return { kind: 'built' as const, tier, chunks, fallback: Array.isArray(synopsized) ? null : synopsized.cause,
+            vectors: chunks.length ? await sendEmbeddings(args.engine, inputTexts, args.abortSignal) : [] };
         } catch (err) {
           return classifyEmbedError(err, err instanceof Error ? err.message : String(err));
         }
@@ -701,15 +704,15 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
       if (built.kind !== 'built') {
         return { kind: built.kind === 'permanent' ? 'permanent_error' : 'transient_error', cause: built.cause, detail: built.detail };
       }
-      if (built.vectors.length !== todo.length || built.vectors.some(v => !v?.length || !v.every(Number.isFinite))) {
+      if (built.vectors.length !== built.chunks.length || built.vectors.some(v => !v?.length || !v.every(Number.isFinite))) {
         return { kind: 'transient_error', cause: 'embed', detail: 'Embedding provider returned an incomplete or invalid batch' };
       }
       let held = true;
-      const installed = await installSegmentedVectors(engine, page, target, todo.map((c, i) => ({ chunk_index: c.chunk_index, chunk_text: c.chunk_text,
+      const installed = await installSegmentedVectors(engine, page, target, built.chunks.map((c, i) => ({ chunk_index: c.chunk_index, chunk_text: c.chunk_text,
         vector: built.vectors[i]!, hash: embeddingInputHash(built.tier === 'title' ? base : provenance, built.tier, c), expected: c.embedding_input_hash ?? null })),
       async tx => (held = await lease.assertHeld(tx).then(() => true, () => false)));
       if (!held) return { kind: 'transient_error', cause: 'db', detail: pageEmbeddingLeaseUnavailable(page.id, true).message };
-      if (installed < todo.length) return superseded;
+      if (installed < built.chunks.length) return superseded;
       embedded += installed;
       if (built.fallback) segmentFallback ??= built.fallback;
       anchors.push({ ...anchor, tier: built.tier });
