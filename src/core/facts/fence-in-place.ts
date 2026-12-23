@@ -12,7 +12,7 @@
 import { assertFenceRewritable, escapeFenceCell, FenceRewriteRefusal, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
 import {
-  FACTS_FENCE_BEGIN, FACTS_FENCE_COLUMNS, FACTS_FENCE_END, factsFenceEditor, factsHeaderLayout, hasRepeatedFactsFenceMarker, hasRepeatedSectionFactsFence,
+  FACTS_FENCE_BEGIN, FACTS_FENCE_COLUMNS, FACTS_FENCE_END, factsFenceEditor, factsFenceSection, factsHeaderLayout, hasRepeatedFactsFenceMarker, hasRepeatedSectionFactsFence,
   HOLDING_FACTS_COLUMNS, isHoldingSlug, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, upsertFactRow,
   type FactsFenceColumn, type FactsFenceParseOpts, type FactsFenceParseResult, type NewFactRow, type ParsedFact,
 } from '../facts-fence.ts';
@@ -63,6 +63,20 @@ export function endFactRow(body: string, rowNum: number, end: (fact: ParsedFact)
   const next = body.slice(0, beginIdx) + strikeFactsFenceRows(body.slice(beginIdx, blockEnd), new Map([[rowNum, ended]])) + body.slice(blockEnd);
   const after = parseFactsFenceFor(next, opts);
   return after.warnings.length === 0 && after.facts.some(fact => fact.rowNum === rowNum && !fact.active) && sameRows(parsed.facts, after, new Set([rowNum])) ? next : null;
+}
+
+/**
+ * `endFactRow` on the section of `page` that holds the fact: above the `<!-- timeline -->` marker, else below it
+ * (#13338). A row named by its number alone is looked for in the page's own table only (`factsFenceSection`), because
+ * a second table can use the number for another fact. Null when no section holds a row that can be ended.
+ */
+export function endFactRowInPage<T extends { compiled_truth: string | null; timeline?: string | null }>(page: T, rowNum: number, end: (fact: ParsedFact) => ParsedFact,
+  opts?: FactsFenceParseOpts & { fact?: IndexedFact }): T | null {
+  for (const key of opts?.fact ? ['compiled_truth', 'timeline'] as const : [factsFenceSection(page)]) {
+    const next = endFactRow(page[key] ?? '', rowNum, end, opts);
+    if (next !== null) return { ...page, [key]: next };
+  }
+  return null;
 }
 
 /** `body` with `rows` added after the last line of its facts table, which holds other text too. Throws `FenceRewriteRefusal` when that cannot keep the rows it has. */

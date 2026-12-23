@@ -32,7 +32,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { withdrawnFact } from './withdrawal-overlay.ts';
-import { endFactRow } from './fence-in-place.ts';
+import { endFactRow, endFactRowInPage } from './fence-in-place.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
 
 export interface ForgetFactResult {
@@ -264,8 +264,7 @@ export async function forgetFactInFence(
   // active facts even if this best-effort mirror fails or a stale file returns.
   // Wave B (spec 11): a segmented page's row is struck in the segment holding its fence (a new generation; only the
   // rewritten occurrences' chunks are replaced), never by loading the body. As `endFactRow` on the whole string,
-  // only the first facts fence is a candidate: of the compiled truth for the DB body, of truth then timeline for the
-  // file mirror (the file holds both); a first fence without the row strikes nothing.
+  // only the first facts fence is a candidate, of truth then timeline (#13338); a first fence without the row strikes nothing.
   const strikeSegments = async (pageId: number, regions: readonly BodyRegion[], strikeRow = strike): Promise<void> => {
     let first = true;
     await maintenanceTransaction(engine, tx => rewriteLiveSegmentedFences(tx, pageId, async (fence, at) => {
@@ -281,8 +280,8 @@ export async function forgetFactInFence(
     const expected = await readStoredBody(engine, row.source_id, slug);
     const page = await engine.getPage(slug, { sourceId: row.source_id });
     if (!page) return;
-    if (isSegmentedPage(page)) return strikeSegments(page.id, ['truth']);
-    const struck = endRow(page.compiled_truth ?? '', row.row_num);
+    if (isSegmentedPage(page)) return strikeSegments(page.id, ['truth', 'timeline']);
+    const struck = endFactRowInPage(page, row.row_num, strike, { slug, fact: expiresOnly ? row : undefined });
     if (struck === null) return;
     // The FILE was not rewritten on this tier, so the row must NOT keep the
     // importer's hash: sync would see file == row and skip, leaving
@@ -297,7 +296,7 @@ export async function forgetFactInFence(
         return;
       }
       await tx.createVersion(slug, { sourceId: row.source_id });
-      await tx.refreshPageBody(slug, row.source_id, struck, page.timeline ?? '', contentHash({ ...page, compiled_truth: struck }));
+      await tx.refreshPageBody(slug, row.source_id, struck.compiled_truth, struck.timeline ?? '', contentHash(struck));
     });
   };
 

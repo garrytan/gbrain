@@ -188,6 +188,15 @@ export function planUndoFence(body: string, fence: FenceState, after: FenceState
   return restored === null ? 'changed' : { body: restored };
 }
 
+/** `plan` for the section of `page` that holds the row: above the `<!-- timeline -->` marker, else below it (#13338). */
+function planInPage<P extends { body: string }>(page: StoredBody, plan: (body: string) => P | 'changed' | null): (P & { page: StoredBody }) | null {
+  for (const key of ['compiled_truth', 'timeline'] as const) {
+    const planned = plan(page[key] ?? '');
+    if (planned !== null && planned !== 'changed') return { ...planned, page: { ...page, [key]: planned.body } };
+  }
+  return null;
+}
+
 /** Undo refusal: either fact (or the fence row) changed since accept. */
 export function undoRefusal(state: { before: SupersedeState; after: SupersedeState }, oldF: PairFact | null, newF: PairFact | null): string | null {
   if (!oldF || !newF) return 'fact_missing';
@@ -274,10 +283,10 @@ function restorePublishedFile(filePath: string, before: string, published: strin
     + `when both changed, ask the user which edit wins)`);
 }
 
-/** Mirror the page body the fence change produced (the #4696 rule: keep the old hash so sync re-imports). */
-async function mirrorBody(tx: BrainEngine, slug: string, sourceId: string, body: string, fromFile: boolean, expected: StoredBody | null): Promise<string | null> {
-  if (fromFile) {
-    if (!expected || !await mirrorFileBody(tx, sourceId, slug, body, expected)) throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'during'));
+/** Mirror the page body the fence change produced, a file's text or the two stored sections (the #4696 rule: keep the old hash so sync re-imports). */
+async function mirrorBody(tx: BrainEngine, slug: string, sourceId: string, next: string | StoredBody, expected: StoredBody | null): Promise<string | null> {
+  if (typeof next === 'string') {
+    if (!expected || !await mirrorFileBody(tx, sourceId, slug, next, expected)) throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'during'));
     return (await tx.readPageSnapshot(slug, { sourceId }))?.revision ?? null;
   }
   const current = await readStoredBody(tx, sourceId, slug, true);
@@ -288,7 +297,8 @@ async function mirrorBody(tx: BrainEngine, slug: string, sourceId: string, body:
   if (!page) return null;
   assertInlineBody(page, 'proposal fence mirror');
   await tx.createVersion(slug, { sourceId });
-  await tx.refreshPageBody(slug, sourceId, body, page.timeline ?? '', contentHash({ ...page, compiled_truth: body }));
+  const body = { ...page, compiled_truth: next.compiled_truth ?? '', timeline: next.timeline ?? '' };
+  await tx.refreshPageBody(slug, sourceId, body.compiled_truth, body.timeline, contentHash(body));
   return (await tx.readPageSnapshot(slug, { sourceId }))?.revision ?? null;
 }
 
@@ -321,10 +331,10 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
     if (fileBody !== null && (!stored || !fileBodyMatchesStored(fileBody, slug!, stored))) {
       return { id: fresh.id, action: 'accept', status: 'refused', reason: proposalDrift(slug!, fresh.source_id, 'before') };
     }
-    const body = fileBody ?? stored?.compiled_truth ?? null;
-    let plan: ReturnType<typeof planAcceptFence> = null;
+    let plan: ReturnType<typeof planAcceptFence> & { page?: StoredBody } | null = null;
     try {
-      plan = slug && body !== null ? planAcceptFence(body, oldF!, newF!, formatFenceDate(new Date())) : null;
+      const accept = (body: string) => planAcceptFence(body, oldF!, newF!, formatFenceDate(new Date()));
+      plan = !slug ? null : fileBody !== null ? accept(fileBody) : stored && planInPage(stored, accept);
     } catch (err) {
       if (err instanceof FenceRewriteRefusal) {
         return { id: fresh.id, action: 'accept', status: 'refused', reason: `${slug}: facts fence holds content that re-rendering would drop; edit the fence by hand before accepting this proposal` };
@@ -337,7 +347,7 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
     try {
       // The strike edits a managed fence without authoring the page: it keeps its trust tier (#5575 ENG-1).
       await maintenanceTransaction(engine, (tx) => withTrustKeep(tx, ['pages'], async () => recordedPair(tx, fresh, 'accept', async () => {
-        const revision = plan ? await mirrorBody(tx, slug!, fresh.source_id, plan.body, fileBody !== null, stored) : null;
+        const revision = plan ? await mirrorBody(tx, slug!, fresh.source_id, plan.page ?? plan.body, stored) : null;
         await expireOld(tx, fresh);
         await finishAccept(tx, fresh, before, plan ? fence(plan.after, revision) : null, store);
         if (plan && fileBody !== null) { publishFile(filePath!, plan.body, fileBody, slug!, fresh.source_id); published = true; }
@@ -362,7 +372,7 @@ async function undoUnmanaged(engine: BrainEngine, proposal: PairProposal, store:
     const refusal = undoRefusal(states, oldF, newF);
     if (refusal) return { id: fresh.id, action: 'undo', status: 'refused', reason: refusal };
     const { before, after } = states;
-    let plan: { body: string } | null = null;
+    let plan: { body: string; page?: StoredBody } | null = null;
     let fileBody: string | null = null;
     let stored: StoredBody | null = null;
     if (before.fence && after.fence) {
@@ -371,9 +381,9 @@ async function undoUnmanaged(engine: BrainEngine, proposal: PairProposal, store:
       const page = await engine.getPage(before.fence.slug, { sourceId: fresh.source_id });
       if (page && bodyUnread(page)) return { id: fresh.id, action: 'undo', status: 'refused', reason: `${before.fence.slug} (page_body_segmented: this proposal needs an inline page; nothing changed)` };
       stored = await readStoredBody(engine, fresh.source_id, before.fence.slug);
-      const body = fileBody ?? stored?.compiled_truth ?? null;
-      const planned = body === null ? 'changed' : planUndoFence(body, before.fence, after.fence);
-      if (planned === 'changed') return { id: fresh.id, action: 'undo', status: 'refused', reason: 'fence_changed' };
+      const undo = (body: string) => planUndoFence(body, before.fence!, after.fence!);
+      const planned = fileBody !== null ? undo(fileBody) : stored && planInPage(stored, undo);
+      if (planned === null || planned === 'changed') return { id: fresh.id, action: 'undo', status: 'refused', reason: 'fence_changed' };
       if (fileBody !== null && (!stored || !fileBodyMatchesStored(fileBody, before.fence.slug, stored))) {
         return { id: fresh.id, action: 'undo', status: 'refused', reason: proposalDrift(before.fence.slug, fresh.source_id, 'before') };
       }
@@ -382,7 +392,7 @@ async function undoUnmanaged(engine: BrainEngine, proposal: PairProposal, store:
     let published = false;
     try {
       await maintenanceTransaction(engine, (tx) => withTrustKeep(tx, ['pages'], async () => recordedPair(tx, fresh, 'undo', async () => {
-        if (plan) await mirrorBody(tx, before.fence!.slug, fresh.source_id, plan.body, fileBody !== null, stored);
+        if (plan) await mirrorBody(tx, before.fence!.slug, fresh.source_id, plan.page ?? plan.body, stored);
         await applyUndoDb(tx, fresh, before, after, store);
         if (plan && fileBody !== null) { publishFile(filePath!, plan.body, fileBody, before.fence!.slug, fresh.source_id); published = true; }
       })));
@@ -437,9 +447,10 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
         { fix: proposalsFix(`Shows proposal ${id}'s current status, read-only.`) });
     }
   };
-  const pageFor = async (body: string): Promise<PreparedMutation | undefined> => {
+  const sections = (page: { compiled_truth: string; timeline?: string | null }): StoredBody => ({ compiled_truth: page.compiled_truth, timeline: page.timeline ?? null });
+  const pageFor = async (text: StoredBody): Promise<PreparedMutation | undefined> => {
     if (!snapshot) return undefined;
-    const page = await preparePage(engine, { ...row, intent: { ...row.intent, content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), expected_revision: observedRevision, force: false } }, config);
+    const page = await preparePage(engine, { ...row, intent: { ...row.intent, content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: text.compiled_truth ?? '', timeline: text.timeline ?? '' }, snapshot.tags), expected_revision: observedRevision, force: false } }, config);
     if (page.observedRevision !== observedRevision) {
       throw opError('revision_conflict', 'The fact page changed during preparation.',
         `Fact page ${row.slug} in source ${row.source_id} changed while proposal ${id} (request ${row.request_id}) was prepared, so nothing was applied. Review the page and the proposal, then decide it again if it still applies.`,
@@ -454,9 +465,9 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
       return { id, action, status: 'stale', reason: stale };
     } };
     const plan = oldF!.source_markdown_slug === row.slug && snapshot
-      ? refuseUnparsedRewrite(snapshot.page, row.slug, row.source_id, () => planAcceptFence(snapshot.page.compiled_truth, oldF!, newF!, formatFenceDate(new Date())))
+      ? refuseUnparsedRewrite(snapshot.page, row.slug, row.source_id, () => planInPage(sections(snapshot.page), body => planAcceptFence(body, oldF!, newF!, formatFenceDate(new Date()))))
       : null;
-    const page = plan ? await pageFor(plan.body) : undefined;
+    const page = plan ? await pageFor(plan.page) : undefined;
     const fence = (r: ParsedFact, revision: string | null): FenceState => ({ slug: row.slug, row_num: oldF!.row_num!, row: r, page_revision: revision, file: page?.file !== undefined });
     const before: SupersedeState = { old: factFields(oldF!), new: factFields(newF!), fence: plan ? fence(plan.before, observedRevision) : null };
     return { observedRevision, file: page?.file, ...pairKeys, validate: async (tx) => { await unchanged(tx); await page?.validate?.(tx); }, apply: async (tx) => {
@@ -475,9 +486,9 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
   const { before, after } = states;
   let page: PreparedMutation | undefined;
   if (before.fence && after.fence) {
-    const planned = snapshot && before.fence.slug === row.slug ? planUndoFence(snapshot.page.compiled_truth, before.fence, after.fence) : 'changed';
-    if (planned === 'changed') return done({ id, action, status: 'refused', reason: 'fence_changed' });
-    page = await pageFor(planned.body);
+    const planned = snapshot && before.fence.slug === row.slug ? planInPage(sections(snapshot.page), body => planUndoFence(body, before.fence!, after.fence!)) : null;
+    if (planned === null) return done({ id, action, status: 'refused', reason: 'fence_changed' });
+    page = await pageFor(planned.page);
   }
   return { observedRevision, file: page?.file, ...pairKeys, validate: async (tx) => { await unchanged(tx); await page?.validate?.(tx); }, apply: async (tx) => {
     await page?.apply(tx);
