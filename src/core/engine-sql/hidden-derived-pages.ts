@@ -88,6 +88,271 @@ export async function listSourceIncarnations(
   );
 }
 
+interface AncestorStats {
+  missingOrDeletedCount: number;
+  hasMarkedDeletedAncestor: boolean;
+  hasCrossSourceHiddenAncestor: boolean;
+}
+
+async function loadRetentionAndTombstoneProofs(
+  db: Pick<BrainEngine, 'executeRaw'>,
+  candidateIds: readonly number[],
+  requestIds: readonly string[],
+) {
+  const tombstoneRequestIds = new Set<string>();
+  const provenRetentionPageIds = new Set<number>();
+  const [ppReqs, fpReqs, tpReqs, retentionPageRows, explicitMomentRows] = await Promise.all([
+    requestIds.length
+      ? db.executeRaw<{ request_id: string }>('SELECT DISTINCT request_id::text AS request_id FROM page_purges WHERE request_id = ANY($1::uuid[])', [requestIds])
+      : Promise.resolve([]),
+    requestIds.length
+      ? db.executeRaw<{ request_id: string }>(`SELECT DISTINCT request_id::text AS request_id FROM fact_purges WHERE request_id = ANY($1::uuid[]) AND COALESCE(reason, '') <> 'retention purge'`, [requestIds])
+      : Promise.resolve([]),
+    requestIds.length
+      ? db.executeRaw<{ request_id: string }>('SELECT DISTINCT request_id::text AS request_id FROM take_purges WHERE request_id = ANY($1::uuid[])', [requestIds])
+      : Promise.resolve([]),
+    requestIds.length
+      ? db.executeRaw<{ page_id: number | string }>(
+        `SELECT p.id AS page_id
+           FROM pages p
+           JOIN needs_rederive pn ON pn.derived_table = 'pages' AND pn.derived_id = p.id::text
+           JOIN persistence_requests pr ON pr.id = pn.request_id
+          WHERE p.id = ANY($1::int[])
+            AND pr.source_id = p.source_id
+            AND pr.operation = 'delete_page'
+            AND pr.intent IS NOT NULL
+            AND pr.intent->>'retention' = 'true'
+            AND pn.marked_at >= pr.created_at
+            AND (pr.completed_at IS NULL OR pn.marked_at <= pr.completed_at + interval '1 second')
+            AND (
+              p.deleted_at IS NOT NULL
+              OR pn.reason LIKE 'retention purge%'
+              OR EXISTS (
+                SELECT 1 FROM persistence_requests rr
+                 WHERE rr.source_id = p.source_id
+                   AND rr.slug = p.slug
+                   AND rr.operation = 'restore_page'
+                   AND rr.state = 'committed'
+                   AND rr.created_at >= pn.marked_at
+              )
+            )`,
+        [candidateIds],
+      )
+      : Promise.resolve([]),
+    db.executeRaw<{ page_id: number | string }>(
+      `SELECT DISTINCT p.id AS page_id
+         FROM pages p
+         JOIN needs_rederive pn ON pn.derived_table = 'pages' AND pn.derived_id = p.id::text
+        WHERE p.id = ANY($1::int[])
+          AND (
+            EXISTS (SELECT 1 FROM page_purges pp WHERE pp.purged_at = pn.marked_at)
+            OR EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.purged_at = pn.marked_at AND COALESCE(fp.reason, '') <> 'retention purge')
+            OR EXISTS (SELECT 1 FROM take_purges tp WHERE tp.purged_at = pn.marked_at)
+          )`,
+      [candidateIds],
+    ),
+  ]);
+  for (const r of [...ppReqs, ...fpReqs, ...tpReqs]) tombstoneRequestIds.add(r.request_id);
+  for (const r of retentionPageRows) provenRetentionPageIds.add(Number(r.page_id));
+  const explicitPurgeMomentPageIds = new Set(explicitMomentRows.map(r => Number(r.page_id)));
+
+  const [pagePurgeRows, explicitPurgeSourceRows, ancestorStatsRows] = await Promise.all([
+    db.executeRaw<{ slug: string }>('SELECT DISTINCT slug FROM page_purges'),
+    db.executeRaw<{ source_id: string }>(
+      `SELECT DISTINCT source_id FROM page_purges
+        UNION
+       SELECT DISTINCT source_id FROM fact_purges WHERE COALESCE(reason, '') <> 'retention purge'
+        UNION
+       SELECT DISTINCT source_id FROM take_purges`,
+    ),
+    db.executeRaw<{
+      root_id: string;
+      missing_or_deleted_count: number | string;
+      has_marked_deleted_ancestor: boolean;
+      has_cross_source_hidden_ancestor: boolean;
+    }>(
+      `WITH RECURSIVE anc(root_id, root_source_id, input_table, input_id) AS (
+          SELECT p.id::text AS root_id, p.source_id AS root_source_id, d.input_table, d.input_id
+            FROM pages p
+            JOIN derivation_inputs d
+              ON d.derived_table = 'pages' AND d.derived_id = p.id::text
+           WHERE p.id = ANY($1::int[])
+             AND NOT (d.input_table = 'pages' AND d.input_id = p.id::text)
+          UNION
+          SELECT a.root_id, a.root_source_id, d.input_table, d.input_id
+            FROM anc a
+            JOIN derivation_inputs d
+              ON d.derived_table = a.input_table AND d.derived_id = a.input_id
+           WHERE NOT (d.input_table = 'pages' AND d.input_id = a.root_id)
+        )
+        SELECT d.root_id,
+               count(*) FILTER (WHERE
+                 (d.input_table = 'pages' AND (ip.id IS NULL OR ip.deleted_at IS NOT NULL))
+                 OR (d.input_table = 'facts' AND inf.id IS NULL)
+                 OR (d.input_table = 'takes' AND intk.id IS NULL)
+                 OR (d.input_table = 'timeline_entries' AND inte.id IS NULL)
+                 OR d.input_table NOT IN ('pages', 'facts', 'takes', 'timeline_entries')
+               )::int AS missing_or_deleted_count,
+               bool_or(
+                 d.input_table = 'pages'
+                 AND ip.deleted_at IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = d.input_id)
+               ) AS has_marked_deleted_ancestor,
+               bool_or(
+                 d.input_table = 'pages'
+                 AND ip.id IS NOT NULL
+                 AND ip.source_id <> d.root_source_id
+                 AND (
+                   ip.deleted_at IS NOT NULL
+                   OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = d.input_id)
+                 )
+               ) AS has_cross_source_hidden_ancestor
+          FROM anc d
+          LEFT JOIN pages ip
+            ON d.input_table = 'pages'
+           AND ip.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+          LEFT JOIN facts inf
+            ON d.input_table = 'facts'
+           AND inf.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+          LEFT JOIN takes intk
+            ON d.input_table = 'takes'
+           AND intk.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+          LEFT JOIN timeline_entries inte
+            ON d.input_table = 'timeline_entries'
+           AND inte.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+         GROUP BY d.root_id`,
+      [candidateIds],
+    ),
+  ]);
+  const allPurgedSlugs = new Set<string>();
+  const allPurgedBasenames = new Set<string>();
+  for (const r of pagePurgeRows) {
+    const lower = r.slug.toLowerCase();
+    allPurgedSlugs.add(lower);
+    const base = lower.split('/').pop() ?? '';
+    if (base.length >= 3) allPurgedBasenames.add(base);
+  }
+  const explicitPurgeSources = new Set(explicitPurgeSourceRows.map(r => r.source_id));
+  const ancestorStatsMap = new Map<number, AncestorStats>(
+    ancestorStatsRows.map(r => [
+      Number(r.root_id),
+      {
+        missingOrDeletedCount: Number(r.missing_or_deleted_count),
+        hasMarkedDeletedAncestor: Boolean(r.has_marked_deleted_ancestor),
+        hasCrossSourceHiddenAncestor: Boolean(r.has_cross_source_hidden_ancestor),
+      },
+    ]),
+  );
+  return {
+    tombstoneRequestIds,
+    provenRetentionPageIds,
+    explicitPurgeMomentPageIds,
+    allPurgedSlugs,
+    allPurgedBasenames,
+    explicitPurgeSources,
+    ancestorStatsMap,
+  };
+}
+
+async function loadCandidateDiagnostics(
+  db: Pick<BrainEngine, 'executeRaw'>,
+  candidateIds: readonly number[],
+) {
+  const liveInputRows = await db.executeRaw<{ derived_id: string; n: number }>(
+    `SELECT d.derived_id, count(DISTINCT ip.id)::int AS n
+       FROM derivation_inputs d
+       JOIN pages ip
+         ON d.input_table = 'pages'
+        AND ip.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+        AND ip.deleted_at IS NULL
+        AND ip.id::text <> d.derived_id
+      WHERE d.derived_table = 'pages'
+        AND d.derived_id = ANY($1::text[])
+      GROUP BY d.derived_id`,
+    [candidateIds.map(String)],
+  );
+  const liveInputCountMap = new Map(liveInputRows.map(r => [Number(r.derived_id), Number(r.n)]));
+
+  const factConflictRows = await db.executeRaw<{ page_id: number | string }>(
+    `SELECT DISTINCT p.id AS page_id
+       FROM pages p
+       JOIN facts f
+         ON f.source_id = p.source_id
+        AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.entity_slug = p.slug))
+       JOIN fact_purges fp
+         ON fp.source_id = f.source_id
+        AND fp.fact_hash = gbrain_fact_fingerprint(f.fact)
+        AND fp.subject IN ('*', p.slug, COALESCE(f.entity_slug, '*'))
+        AND COALESCE(fp.reason, '') <> 'retention purge'
+      WHERE p.id = ANY($1::int[])`,
+    [candidateIds],
+  );
+  const pagesWithFactPurgeConflict = new Set(factConflictRows.map(r => Number(r.page_id)));
+
+  const ownFactRows = await db.executeRaw<{ page_id: number | string; fact_id: number | string }>(
+    `SELECT DISTINCT p.id AS page_id, f.id AS fact_id
+       FROM pages p
+       JOIN needs_rederive pn ON pn.derived_table = 'pages' AND pn.derived_id = p.id::text
+       JOIN facts f
+         ON f.source_id = p.source_id
+        AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.entity_slug = p.slug))
+        AND f.expired_at IS NOT NULL
+        AND f.expired_at = pn.marked_at
+        AND f.superseded_by IS NULL
+        AND f.consolidated_at IS NULL
+        AND f.consolidated_into IS NULL
+       JOIN needs_rederive fn
+         ON fn.derived_table = 'facts'
+        AND fn.derived_id = f.id::text
+        AND (fn.reason LIKE 'page purge%' OR fn.reason LIKE 'retention purge%')
+      WHERE p.id = ANY($1::int[])
+        AND NOT EXISTS (
+          SELECT 1 FROM fact_purges fp
+           WHERE fp.source_id = f.source_id
+             AND fp.fact_hash = gbrain_fact_fingerprint(f.fact)
+             AND fp.subject IN ('*', p.slug, COALESCE(f.entity_slug, '*'))
+             AND COALESCE(fp.reason, '') <> 'retention purge'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM derivation_inputs di
+          LEFT JOIN pages ip
+            ON ip.source_id = f.source_id
+           AND ip.id = (CASE WHEN di.input_id ~ '^[0-9]{1,18}$' THEN di.input_id::bigint END)
+           WHERE di.derived_table = 'facts'
+             AND di.derived_id = f.id::text
+             AND di.input_table = 'pages'
+             AND di.input_id <> p.id::text
+             AND (ip.id IS NULL OR ip.deleted_at IS NOT NULL)
+        )
+      ORDER BY p.id ASC, f.id ASC`,
+    [candidateIds],
+  );
+  const ownFactIdsMap = new Map<number, number[]>();
+  for (const r of ownFactRows) {
+    const pid = Number(r.page_id);
+    const list = ownFactIdsMap.get(pid) ?? [];
+    list.push(Number(r.fact_id));
+    ownFactIdsMap.set(pid, list);
+  }
+
+  const inactiveTakeCounts = await db.executeRaw<{ page_id: number | string; n: number }>(
+    `SELECT p.id AS page_id, count(DISTINCT t.id)::int AS n
+       FROM pages p
+       JOIN needs_rederive pn ON pn.derived_table = 'pages' AND pn.derived_id = p.id::text
+       JOIN takes t ON t.page_id = p.id AND t.active = false
+       JOIN needs_rederive tn
+         ON tn.derived_table = 'takes'
+        AND tn.derived_id = t.id::text
+        AND (tn.reason LIKE 'page purge%' OR tn.reason LIKE 'retention purge%')
+      WHERE p.id = ANY($1::int[])
+        AND ((pn.request_id IS NOT NULL AND tn.request_id = pn.request_id) OR tn.marked_at = pn.marked_at)
+      GROUP BY p.id`,
+    [candidateIds],
+  );
+  const inactiveTakesMap = new Map(inactiveTakeCounts.map(r => [Number(r.page_id), Number(r.n)]));
+  return { liveInputCountMap, pagesWithFactPurgeConflict, ownFactIdsMap, inactiveTakesMap };
+}
+
 /**
  * Scan `sourceIds` for pages hidden by an input purge that can safely be
  * restored without resurfacing explicitly purged content.
@@ -191,255 +456,21 @@ export async function scanHiddenDerivedPages(
   const candidateIds = candidates.map(c => Number(c.id));
   const requestIds = [...new Set(candidates.map(c => c.mark_request_id).filter((x): x is string => Boolean(x)))];
 
-  // Durable explicit-purge tombstones (never wiped by persistence_requests compaction).
-  // Also tie retention proof to the hide moment so a later retention re-mark overwriting request_id
-  // while preserving marked_at (KEEP_HIDDEN_AT) can never disguise an earlier explicit privacy purge.
-  const tombstoneRequestIds = new Set<string>();
-  const provenRetentionPageIds = new Set<number>();
-  const [ppReqs, fpReqs, tpReqs, retentionPageRows, explicitMomentRows] = await Promise.all([
-    requestIds.length
-      ? db.executeRaw<{ request_id: string }>('SELECT DISTINCT request_id::text AS request_id FROM page_purges WHERE request_id = ANY($1::uuid[])', [requestIds])
-      : Promise.resolve([]),
-    requestIds.length
-      ? db.executeRaw<{ request_id: string }>(`SELECT DISTINCT request_id::text AS request_id FROM fact_purges WHERE request_id = ANY($1::uuid[]) AND COALESCE(reason, '') <> 'retention purge'`, [requestIds])
-      : Promise.resolve([]),
-    requestIds.length
-      ? db.executeRaw<{ request_id: string }>('SELECT DISTINCT request_id::text AS request_id FROM take_purges WHERE request_id = ANY($1::uuid[])', [requestIds])
-      : Promise.resolve([]),
-    requestIds.length
-      ? db.executeRaw<{ page_id: number | string }>(
-        `SELECT p.id AS page_id
-           FROM pages p
-           JOIN needs_rederive pn ON pn.derived_table = 'pages' AND pn.derived_id = p.id::text
-           JOIN persistence_requests pr ON pr.id = pn.request_id
-          WHERE p.id = ANY($1::int[])
-            AND pr.source_id = p.source_id
-            AND pr.operation = 'delete_page'
-            AND pr.intent IS NOT NULL
-            AND pr.intent->>'retention' = 'true'
-            AND pn.marked_at >= pr.created_at
-            AND (pr.completed_at IS NULL OR pn.marked_at <= pr.completed_at + interval '1 second')
-            AND (
-              p.deleted_at IS NOT NULL
-              OR pn.reason LIKE 'retention purge%'
-              OR EXISTS (
-                SELECT 1 FROM persistence_requests rr
-                 WHERE rr.source_id = p.source_id
-                   AND rr.slug = p.slug
-                   AND rr.operation = 'restore_page'
-                   AND rr.state = 'committed'
-                   AND rr.created_at >= pn.marked_at
-              )
-            )`,
-        [candidateIds],
-      )
-      : Promise.resolve([]),
-    // Check explicit purge moments across ALL sources (catches cross-source explicit purges too).
-    db.executeRaw<{ page_id: number | string }>(
-      `SELECT DISTINCT p.id AS page_id
-         FROM pages p
-         JOIN needs_rederive pn ON pn.derived_table = 'pages' AND pn.derived_id = p.id::text
-        WHERE p.id = ANY($1::int[])
-          AND (
-            EXISTS (SELECT 1 FROM page_purges pp WHERE pp.purged_at = pn.marked_at)
-            OR EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.purged_at = pn.marked_at AND COALESCE(fp.reason, '') <> 'retention purge')
-            OR EXISTS (SELECT 1 FROM take_purges tp WHERE tp.purged_at = pn.marked_at)
-          )`,
-      [candidateIds],
-    ),
-  ]);
-  for (const r of [...ppReqs, ...fpReqs, ...tpReqs]) tombstoneRequestIds.add(r.request_id);
-  for (const r of retentionPageRows) provenRetentionPageIds.add(Number(r.page_id));
-  const explicitPurgeMomentPageIds = new Set(explicitMomentRows.map(r => Number(r.page_id)));
-
-  // Explicit page_purges slugs AND sources across ALL sources (retention purges never write page_purges),
-  // plus transitive derivation ancestry for legacy-mark safety (catches indirect chains through soft-deleted
-  // intermediates and cross-source copies whose origin source was later deleted).
-  const [pagePurgeRows, explicitPurgeSourceRows, ancestorStatsRows] = await Promise.all([
-    db.executeRaw<{ slug: string }>('SELECT DISTINCT slug FROM page_purges'),
-    db.executeRaw<{ source_id: string }>(
-      `SELECT DISTINCT source_id FROM page_purges
-        UNION
-       SELECT DISTINCT source_id FROM fact_purges WHERE COALESCE(reason, '') <> 'retention purge'
-        UNION
-       SELECT DISTINCT source_id FROM take_purges`,
-    ),
-    db.executeRaw<{
-      root_id: string;
-      missing_or_deleted_count: number | string;
-      has_marked_deleted_ancestor: boolean;
-      has_cross_source_hidden_ancestor: boolean;
-    }>(
-      `WITH RECURSIVE anc(root_id, root_source_id, input_table, input_id) AS (
-          SELECT p.id::text AS root_id, p.source_id AS root_source_id, d.input_table, d.input_id
-            FROM pages p
-            JOIN derivation_inputs d
-              ON d.derived_table = 'pages' AND d.derived_id = p.id::text
-           WHERE p.id = ANY($1::int[])
-             AND NOT (d.input_table = 'pages' AND d.input_id = p.id::text)
-          UNION
-          SELECT a.root_id, a.root_source_id, d.input_table, d.input_id
-            FROM anc a
-            JOIN derivation_inputs d
-              ON d.derived_table = a.input_table AND d.derived_id = a.input_id
-           WHERE NOT (d.input_table = 'pages' AND d.input_id = a.root_id)
-        )
-        SELECT d.root_id,
-               count(*) FILTER (WHERE
-                 (d.input_table = 'pages' AND (ip.id IS NULL OR ip.deleted_at IS NOT NULL))
-                 OR (d.input_table = 'facts' AND inf.id IS NULL)
-                 OR (d.input_table = 'takes' AND intk.id IS NULL)
-                 OR (d.input_table = 'timeline_entries' AND inte.id IS NULL)
-                 OR d.input_table NOT IN ('pages', 'facts', 'takes', 'timeline_entries')
-               )::int AS missing_or_deleted_count,
-               bool_or(
-                 d.input_table = 'pages'
-                 AND ip.deleted_at IS NOT NULL
-                 AND EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = d.input_id)
-               ) AS has_marked_deleted_ancestor,
-               bool_or(
-                 d.input_table = 'pages'
-                 AND ip.id IS NOT NULL
-                 AND ip.source_id <> d.root_source_id
-                 AND (
-                   ip.deleted_at IS NOT NULL
-                   OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = d.input_id)
-                 )
-               ) AS has_cross_source_hidden_ancestor
-          FROM anc d
-          LEFT JOIN pages ip
-            ON d.input_table = 'pages'
-           AND ip.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
-          LEFT JOIN facts inf
-            ON d.input_table = 'facts'
-           AND inf.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
-          LEFT JOIN takes intk
-            ON d.input_table = 'takes'
-           AND intk.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
-          LEFT JOIN timeline_entries inte
-            ON d.input_table = 'timeline_entries'
-           AND inte.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
-         GROUP BY d.root_id`,
-      [candidateIds],
-    ),
-  ]);
-  const allPurgedSlugs = new Set<string>();
-  const allPurgedBasenames = new Set<string>();
-  for (const r of pagePurgeRows) {
-    const lower = r.slug.toLowerCase();
-    allPurgedSlugs.add(lower);
-    const base = lower.split('/').pop() ?? '';
-    if (base.length >= 3) allPurgedBasenames.add(base);
-  }
-  const explicitPurgeSources = new Set(explicitPurgeSourceRows.map(r => r.source_id));
-  const ancestorStatsMap = new Map(
-    ancestorStatsRows.map(r => [
-      Number(r.root_id),
-      {
-        missingOrDeletedCount: Number(r.missing_or_deleted_count),
-        hasMarkedDeletedAncestor: Boolean(r.has_marked_deleted_ancestor),
-        hasCrossSourceHiddenAncestor: Boolean(r.has_cross_source_hidden_ancestor),
-      },
-    ]),
-  );
-
-  // Count live page inputs per candidate for preview diagnostics.
-  const liveInputRows = await db.executeRaw<{ derived_id: string; n: number }>(
-    `SELECT d.derived_id, count(DISTINCT ip.id)::int AS n
-       FROM derivation_inputs d
-       JOIN pages ip
-         ON d.input_table = 'pages'
-        AND ip.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
-        AND ip.deleted_at IS NULL
-        AND ip.id::text <> d.derived_id
-      WHERE d.derived_table = 'pages'
-        AND d.derived_id = ANY($1::text[])
-      GROUP BY d.derived_id`,
-    [candidateIds.map(String)],
-  );
-  const liveInputCountMap = new Map(liveInputRows.map(r => [Number(r.derived_id), Number(r.n)]));
-
-  // Pages carrying any fact whose fingerprint matches an explicit (non-retention) fact_purges tombstone.
-  const factConflictRows = await db.executeRaw<{ page_id: number | string }>(
-    `SELECT DISTINCT p.id AS page_id
-       FROM pages p
-       JOIN facts f
-         ON f.source_id = p.source_id
-        AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.entity_slug = p.slug))
-       JOIN fact_purges fp
-         ON fp.source_id = f.source_id
-        AND fp.fact_hash = gbrain_fact_fingerprint(f.fact)
-        AND fp.subject IN ('*', p.slug, COALESCE(f.entity_slug, '*'))
-        AND COALESCE(fp.reason, '') <> 'retention purge'
-      WHERE p.id = ANY($1::int[])`,
-    [candidateIds],
-  );
-  const pagesWithFactPurgeConflict = new Set(factConflictRows.map(r => Number(r.page_id)));
-
-  // Collect exact own fact IDs whose expired_at matches the purge moment (not previously expired/superseded/consolidated,
-  // and not derived from another missing/deleted input page; self-edges to the page being restored are allowed).
-  const ownFactRows = await db.executeRaw<{ page_id: number | string; fact_id: number | string }>(
-    `SELECT DISTINCT p.id AS page_id, f.id AS fact_id
-       FROM pages p
-       JOIN needs_rederive pn ON pn.derived_table = 'pages' AND pn.derived_id = p.id::text
-       JOIN facts f
-         ON f.source_id = p.source_id
-        AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.entity_slug = p.slug))
-        AND f.expired_at IS NOT NULL
-        AND f.expired_at = pn.marked_at
-        AND f.superseded_by IS NULL
-        AND f.consolidated_at IS NULL
-        AND f.consolidated_into IS NULL
-       JOIN needs_rederive fn
-         ON fn.derived_table = 'facts'
-        AND fn.derived_id = f.id::text
-        AND (fn.reason LIKE 'page purge%' OR fn.reason LIKE 'retention purge%')
-      WHERE p.id = ANY($1::int[])
-        AND NOT EXISTS (
-          SELECT 1 FROM fact_purges fp
-           WHERE fp.source_id = f.source_id
-             AND fp.fact_hash = gbrain_fact_fingerprint(f.fact)
-             AND fp.subject IN ('*', p.slug, COALESCE(f.entity_slug, '*'))
-             AND COALESCE(fp.reason, '') <> 'retention purge'
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM derivation_inputs di
-          LEFT JOIN pages ip
-            ON ip.source_id = f.source_id
-           AND ip.id = (CASE WHEN di.input_id ~ '^[0-9]{1,18}$' THEN di.input_id::bigint END)
-           WHERE di.derived_table = 'facts'
-             AND di.derived_id = f.id::text
-             AND di.input_table = 'pages'
-             AND di.input_id <> p.id::text
-             AND (ip.id IS NULL OR ip.deleted_at IS NOT NULL)
-        )
-      ORDER BY p.id ASC, f.id ASC`,
-    [candidateIds],
-  );
-  const ownFactIdsMap = new Map<number, number[]>();
-  for (const r of ownFactRows) {
-    const pid = Number(r.page_id);
-    const list = ownFactIdsMap.get(pid) ?? [];
-    list.push(Number(r.fact_id));
-    ownFactIdsMap.set(pid, list);
-  }
-
-  // Count inactive takes marked alongside the page; takes lack a deactivated_at column so we never reactivate them blindly.
-  const inactiveTakeCounts = await db.executeRaw<{ page_id: number | string; n: number }>(
-    `SELECT p.id AS page_id, count(DISTINCT t.id)::int AS n
-       FROM pages p
-       JOIN needs_rederive pn ON pn.derived_table = 'pages' AND pn.derived_id = p.id::text
-       JOIN takes t ON t.page_id = p.id AND t.active = false
-       JOIN needs_rederive tn
-         ON tn.derived_table = 'takes'
-        AND tn.derived_id = t.id::text
-        AND (tn.reason LIKE 'page purge%' OR tn.reason LIKE 'retention purge%')
-      WHERE p.id = ANY($1::int[])
-        AND ((pn.request_id IS NOT NULL AND tn.request_id = pn.request_id) OR tn.marked_at = pn.marked_at)
-      GROUP BY p.id`,
-    [candidateIds],
-  );
-  const inactiveTakesMap = new Map(inactiveTakeCounts.map(r => [Number(r.page_id), Number(r.n)]));
+  const {
+    tombstoneRequestIds,
+    provenRetentionPageIds,
+    explicitPurgeMomentPageIds,
+    allPurgedSlugs,
+    allPurgedBasenames,
+    explicitPurgeSources,
+    ancestorStatsMap,
+  } = await loadRetentionAndTombstoneProofs(db, candidateIds, requestIds);
+  const {
+    liveInputCountMap,
+    pagesWithFactPurgeConflict,
+    ownFactIdsMap,
+    inactiveTakesMap,
+  } = await loadCandidateDiagnostics(db, candidateIds);
 
   const restorable: RestorableHiddenDerivedPage[] = [];
   for (const row of candidates) {

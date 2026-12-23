@@ -639,7 +639,7 @@ describe('#13501 Condition 2: hidden derived pages are unreadable on every read 
       try {
         const [cRow] = await engine.executeRaw<{ id: number | string }>(
           `INSERT INTO pages(source_id, slug, type, title, compiled_truth, timeline, frontmatter, content_hash)
-           VALUES ($1, $2, 'note', 'Hidden Cross Source', $3, '', $4::jsonb, md5($3))
+           VALUES ($1, $2, 'note', 'Hidden Cross Source', $3, '', $4::text::jsonb, md5($3))
            RETURNING id`,
           [
             crossSource,
@@ -655,7 +655,7 @@ describe('#13501 Condition 2: hidden derived pages are unreadable on every read 
         );
         await engine.executeRaw(
           `INSERT INTO page_versions(page_id, title, type, compiled_truth, timeline, frontmatter, tags)
-           VALUES ($1, 'Hidden Cross Source v1', 'note', $2, '', $3::jsonb, '[]'::jsonb)`,
+           VALUES ($1, 'Hidden Cross Source v1', 'note', $2, '', $3::text::jsonb, '[]'::jsonb)`,
           [crossId, `Cross-source v1 ${secretToken}.`, JSON.stringify({ visibility: 'world', valid_from: '2026-01-01' })],
         );
         await recordDerivationInputs(engine, { table: 'pages', id: sameId, sourceId: 'default' }, [{ table: 'pages', id: originId }]);
@@ -771,7 +771,7 @@ describe('#13501 Condition 2: hidden derived pages are unreadable on every read 
         try {
           const [aRow] = await engine.executeRaw<{ id: number | string }>(
             `INSERT INTO pages(source_id, slug, type, title, compiled_truth, timeline, frontmatter, content_hash)
-             VALUES ($1, 'atoms/hidden-cross-atom', 'atom', 'Hidden Cross Atom', $2, '', $3::jsonb, md5($2))
+             VALUES ($1, 'atoms/hidden-cross-atom', 'atom', 'Hidden Cross Atom', $2, '', $3::text::jsonb, md5($2))
              RETURNING id`,
             [crossSource, `Hidden atom echoing ${secretToken}.`, JSON.stringify({ visibility: 'world', concepts: ['secret-concept'] })],
           );
