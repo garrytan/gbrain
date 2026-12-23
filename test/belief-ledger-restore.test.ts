@@ -69,13 +69,14 @@ async function carriersWithoutLedger(b: BeliefBrain, claim: string): Promise<str
   return found;
 }
 
+/** Restores without the original database. The owner says that the record lacks no later purge, unless `purgeMirror` names another one. */
 async function backupAndRestore(fb: FileBeliefBrain, between: () => Promise<void>, opts: { purgeMirror?: string } = {}) {
   const archive = join(fb.home, `archive-${randomUUID().slice(0, 8)}.gbrain-backup`);
   const archived = await fb.open(b => ledgerRows(b.engine));
   await createPgliteBackup({ root: fb.home, output: archive });
   await between();
   const into = join(fb.home, `restored-${randomUUID().slice(0, 8)}`);
-  const result = await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into, ...opts }));
+  const result = await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into, confirmRecord: async () => !opts.purgeMirror, ...opts }));
   const { brain: restored, close } = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
   return { archived, result, restored, receipt: JSON.parse(readFileSync(join(into, 'restore-receipt.json'), 'utf8')), close };
 }
@@ -540,7 +541,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           const dry = await viaDb(dbArgs);
           const afterDry = (await carriers(fromDb!, X)).length;
           const applied = await viaDb([...dbArgs, '--apply']);
-          const mirror = await replayPurgesCli(fromMirror!.engine, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+          const mirror = await replayPurgesCli(fromMirror!.engine, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply'], { interactive: () => true, ask: async () => 'no later purge' });
           resolve({ dry: [dry.value.applied, dry.value.replays.length, dry.value.apply_argv?.at(-1)], afterDry: afterDry > 0,
             applied: [applied.value.applied, applied.value.state], leftDb: await carriers(fromDb!, X),
             mirror: [mirror.value.from, mirror.value.state], leftMirror: await carriers(fromMirror!, X) });
