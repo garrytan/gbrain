@@ -82,6 +82,8 @@ the text:
 - **Facts:** the ones you import from another assistant's memory, allergies, and promises found in your mail.
 - **GBrain's own records:** the log of what your agents did, and person pages made from private chats.
 
+What GBrain itself writes from something private is saved private too, such as a saved answer or a drift report.
+
 You or your agent can remove the mark here too, with `visibility: world`. Know two things first. A later sync can set it
 again. And iMessage pages stay closed to everyone but the owner even without the mark. If you want to share something
 from one of these, have your agent write it on a page of its own.
@@ -90,8 +92,10 @@ from one of these, have your agent write it on a page of its own.
 
 - **We don't guess what is private.** GBrain won't mark a page because of its words. Apart from
   [what arrives marked](#what-arrives-marked), you and your agent decide.
-- **We don't follow what was made from a page.** Pages, facts and timeline lines made from a page before you marked it,
-  or copied from it to another page, stay readable. Your agent can mark or delete them.
+- **We don't follow copies you or your agent make.** If you or your agent write something from a private page, or copy
+  from it to another page, the new text is open unless you mark it too. What was made from a page before you marked it
+  also stays as it is. Your agent can mark or delete it. What GBrain itself writes from a page that is already private
+  is saved private.
 - **We don't stop your agent from talking.** Once your agent has read a private page, what it says and writes is up to
   the agent and to what you told it. That's why GBrain tells it which pages are private.
 - **We don't hide your files.** The mark works on what people get *through GBrain*. It isn't encryption. Whoever can
@@ -106,7 +110,7 @@ a source you haven't given them.
 ## Why it works this way
 
 We tried the other way first. GBrain used to work out privacy by itself: it read several labels as "private", passed
-them on to pages written from private ones, and treated some kinds of page as private unless told otherwise. Every
+them on from page to page, and treated some kinds of page as private unless told otherwise. Every
 rule needed exceptions, and every exception needed another rule. Pages people needed disappeared from their own agents.
 Other pages stayed open that shouldn't have. Fixing one case broke the next, and there was no end in sight.
 
