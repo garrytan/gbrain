@@ -2724,11 +2724,11 @@ BEGIN
   ELSIF TG_TABLE_NAME IN ('facts','takes') AND TG_OP='UPDATE' THEN
     row_data := row_data - ARRAY['embedding_model','embedded_text_hash','write_origin'] - ARRAY['write_request_id','write_principal_kind','write_principal_id','last_write_request_id','last_write_principal_kind','last_write_principal_id','last_written_at'];
     old_data := old_data - ARRAY['embedding_model','embedded_text_hash','write_origin'] - ARRAY['write_request_id','write_principal_kind','write_principal_id','last_write_request_id','last_write_principal_kind','last_write_principal_id','last_written_at'];
-    -- Embedding completion, retrieval telemetry, write attribution
+    -- Embedding completion, retrieval telemetry, the date the user last repeated a fact, write attribution
     -- (attribution-schema.ts; a journal backfill fills it) and the write origin
     -- record are physical projections. The trust tier is not: it stays guarded.
-    IF (row_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','updated_at'])
-      = (old_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','updated_at']) THEN RETURN NEW; END IF;
+    IF (row_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','last_confirmed_at','updated_at'])
+      = (old_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','last_confirmed_at','updated_at']) THEN RETURN NEW; END IF;
   END IF;
   IF TG_TABLE_NAME NOT IN ('tags','timeline_entries','takes') THEN
     target_source := row_data->>'source_id'; old_source := old_data->>'source_id';

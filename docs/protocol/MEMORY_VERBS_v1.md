@@ -328,7 +328,9 @@ protocol_version }` (+ `degraded_dedup: true` when no embedding provider —
 near-duplicates may insert; dedup and supersession ride embedding similarity).
 
 - `id` — opaque STRING (gbrain serializes integers; another implementation may
-  use UUIDs). On `status: "duplicate"` it is the EXISTING fact's id.
+  use UUIDs). On `status: "duplicate"` it is the EXISTING fact's id. In gbrain,
+  a duplicate sent with `content_origin: "user_said"` also moves the fact back
+  up the session-start list ([said again](../guides/ambient-writeback.md#said-again)).
 - `status` — `inserted` \| `duplicate` \| `superseded`. **Branch on `status`,
   never on `status_text`** (the human rendering). Supersession is
   implementation-defined; the reference rule: same entity + same kind +

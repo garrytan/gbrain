@@ -479,20 +479,36 @@ export async function listFactsSince(
     const kinds = (opts?.kinds && opts.kinds.length > 0) ? opts.kinds : null;
     const visibility = (opts?.visibility && opts.visibility.length > 0) ? opts.visibility : null;
     const eventTime = opts?.eventTime === true;
+    const confirmed = opts?.confirmed === true;
+    const at = confirmed ? sqlFragment`last_confirmed_at` : eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`;
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``} FROM facts
+      SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``}${confirmed ? sqlFragment`, last_confirmed_at` : sqlFragment``} FROM facts
       WHERE source_id = ${source_id}
         ${eventTime && opts?.includeUndated !== true ? sqlFragment`AND valid_from IS NOT NULL` : sqlFragment``}
-        AND ${eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`} >= ${since}${recallNarrowing(opts)}
+        AND ${at} >= ${since}${recallNarrowing(opts)}
         ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
         ${unconsolidatedOnly ? sqlFragment`AND consolidated_at IS NULL` : sqlFragment``}
         ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}
         ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, activeOnly)}
-      ORDER BY ${eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`} DESC, id DESC
+      ORDER BY ${at} DESC, id DESC
       LIMIT ${limit} OFFSET ${offset}
     `)).rows;
-    return rows.map(rowToFact);
+    return rows.map(row => confirmed ? { ...rowToFact(row), last_confirmed_at: new Date(row.last_confirmed_at!) } : rowToFact(row));
   }
+
+/**
+ * Records that the user said these saved facts again at `at`. Only an active fact older than `at` moves, and only
+ * forward, so a replay or an older transcript changes nothing. One row per statement: outside a transaction it never
+ * holds one row's lock while waiting for another.
+ */
+export async function confirmFacts(raw: EngineRawRead, sourceId: string, ids: readonly number[], at: Date): Promise<void> {
+  for (const id of [...new Set(ids)].sort((a, b) => a - b)) {
+    await raw(`UPDATE facts SET last_confirmed_at = $3::text::timestamptz
+      WHERE id = $1 AND source_id = $2 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())
+        AND created_at < $3::text::timestamptz AND (last_confirmed_at IS NULL OR last_confirmed_at < $3::text::timestamptz)`,
+    [id, sourceId, at.toISOString()]);
+  }
+}
 
 /**
  * delta's facts arm (contributor audit wave P0): facts strictly after a
@@ -837,6 +853,7 @@ export async function getFactsHealth(exec: LegacyUnscopedRead, source_id: string
  * codec — we handle both.
  */
 export interface FactRowSqlShape {
+  last_confirmed_at?: Date | string | null;
   id: number | bigint;
   source_id: string;
   entity_slug: string | null;

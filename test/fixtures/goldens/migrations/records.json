@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 355,
+    "count": 356,
     "gaps": [
       17,
       18,
@@ -129,7 +129,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 360,
+    "latest": 361,
     "records": [
       {
         "handler": {
@@ -2323,8 +2323,8 @@
         "idempotent": true,
         "name": "durable_concurrent_persistence",
         "sql": {
-          "length": 15681,
-          "sha256": "3469491bf4f3cef7cb92ef806000e97478ce967d7a5d5f1263ee876d8c820857"
+          "length": 15761,
+          "sha256": "4f338a7f2037d1d3340b579f8d90cf0a5d64b0863829043e2f87fd70a770d8fa"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -2399,8 +2399,8 @@
         "idempotent": true,
         "name": "managed_alias_and_source_checkpoint_guards",
         "sql": {
-          "length": 8974,
-          "sha256": "7f39c376f99af6ea442379fba2a8166738f667eed2e62abb2e69852f797012f2"
+          "length": 9054,
+          "sha256": "34d0439c0e18e68680c97a72d97fc5b883d2b07d6977a9f77b05b605788e9a76"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -2558,8 +2558,8 @@
         "idempotent": true,
         "name": "fact_embedding_identity",
         "sql": {
-          "length": 9119,
-          "sha256": "9067dd501835ea000fdff90ef05953064249f038669982fd55fbab58d62a126b"
+          "length": 9199,
+          "sha256": "350e07be0b445943db99a7a5dd07cfa74a0a4889a37c8389d44b40b3a7be36eb"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -2964,8 +2964,8 @@
         "idempotent": true,
         "name": "take_embedding_identity",
         "sql": {
-          "length": 9119,
-          "sha256": "2ceabb09115fb51ee1a933ae0103a1dfac9dc408b77976236c7aa97bf29e647d"
+          "length": 9199,
+          "sha256": "400c71cfe1e9407031ab03e55fbb8ff279038fc1d0fc70f92f0915288cb71721"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -2977,8 +2977,8 @@
         "idempotent": true,
         "name": "f1_write_attribution",
         "sql": {
-          "length": 19913,
-          "sha256": "1928920ef04fcb31a4ec2a8921044dce55242674ab2e8f3a6cf125aa1867eab7"
+          "length": 19993,
+          "sha256": "cb2c930c5730ac424306201769be07a6fccf211dc46b51cccdcbf029716871b2"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -3035,8 +3035,8 @@
         "idempotent": true,
         "name": "managed_guard_null_source_fallback",
         "sql": {
-          "length": 8505,
-          "sha256": "aa65360fad64b34f449a9acab91aecc587ed16b7317cd3798a478cdbece59b7f"
+          "length": 8585,
+          "sha256": "32afb60e00e3df52b3d7fd4a883b95be37cb6f2b371954432779eac37d083fc4"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -3048,8 +3048,8 @@
         "idempotent": true,
         "name": "publication_failure_detail",
         "sql": {
-          "length": 8596,
-          "sha256": "7d3e4f5a515b7b28607bca82779c42c2c3e29a77b398f84b3dcd7c788fbebd2e"
+          "length": 8676,
+          "sha256": "4082982867ee28424d6cdcf3d9a404af7ef412f582250f0ae6c380e833c3c7f8"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -3499,8 +3499,8 @@
         "idempotent": true,
         "name": "trust_tiers",
         "sql": {
-          "length": 25288,
-          "sha256": "c34f05b4e89e3f72009622761a5adc15b170754a4d4dc7bf3bc3ba19082c2285"
+          "length": 25368,
+          "sha256": "25e2a08d03493596bb4ca577d630290483c6802560be24354c13723d94853490"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -4451,8 +4451,8 @@
         "idempotent": true,
         "name": "git_canonical_declared",
         "sql": {
-          "length": 10791,
-          "sha256": "b57802c7b19d8146ffb806922b0ff09ed372a11fed0752019511d6cc9b835091"
+          "length": 10871,
+          "sha256": "d9cfdcadecef24b7ea5d9e8d481c73cf684cbbdf81cab70751001ebc8f3b90ab"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -4574,8 +4574,8 @@
         "idempotent": true,
         "name": "writer_fence_fail_closed",
         "sql": {
-          "length": 14684,
-          "sha256": "5178c247505dcb9aef90613cf507ae0d4e9e1a882d94550479fcaff600664274"
+          "length": 14764,
+          "sha256": "7563273e2ce0d75bdb9a18233e1570aa2a1fa7d8600b7cb9575df7066ab45967"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -5984,6 +5984,19 @@
         "transaction": "absent",
         "verify": "absent",
         "version": 360
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "facts_last_confirmed",
+        "sql": {
+          "length": 8831,
+          "sha256": "9ee7a333f2aa08ac5b49e6b4a98bfa30b6131f3f604b2391396e62853a65e8dc"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 361
       }
     ],
     "versions": [
@@ -6341,7 +6354,8 @@
       357,
       358,
       359,
-      360
+      360,
+      361
     ]
   },
   "normalizer": "migrations-record-v1"

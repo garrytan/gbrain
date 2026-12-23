@@ -1,4 +1,5 @@
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { confirmRepeatedFacts } from './confirm-facts.ts';
 import { attributionCompatible } from '../facts/attribution.ts';
 import type { GBrainConfig } from '../config.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -419,5 +420,9 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
         ...(p.part ? { publication: p.part.deferred_facts ? 'partial' : 'final_part', part: p.part } : {}),
         ...(page && target?.fixes.length ? { fences_normalized: pageFencesNormalized({ sourceId: row.source_id, slug: row.slug, fixes: target.fixes,
           writer: row.principal_kind, path: snapshot?.page.source_path ?? null, remote: row.authority.remote }) } : {}) };
+    }, afterCommit: async committed => {
+      for (const { fact, duplicateId } of entries) {
+        if (duplicateId !== null && fact.attributed_to === 'user') await confirmRepeatedFacts(committed, row.source_id, [duplicateId], fact.valid_from ?? new Date(row.created_at));
+      }
     } };
 }

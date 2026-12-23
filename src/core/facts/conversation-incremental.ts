@@ -62,7 +62,7 @@ import { planSegmentDerivations, segmentDerivationContextHash, sourceWindowFor, 
 import { conversationDetectionWork, readConversationOccurrences, readOccurrenceText } from '../page-body/segment-conversation.ts';
 import { emptySaveTimeResolutionCounts, mergeSaveTimeResolutionCounts } from '../entities/resolve-on-save.ts';
 import { conversationEntityHints } from './conversation-entity-hints.ts';
-import { countConversationFactsOutside, countWindowFacts, notePurgedSkips, publishConversationFacts, type ConversationFactRow } from './conversation-publication.ts';
+import { countConversationFactsOutside, countWindowFacts, notePurgedSkips, confirmSaidAgain, publishConversationFacts, type ConversationFactRow } from './conversation-publication.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { recordFailedPage } from './conversation-run-status.ts';
 import { detectPagePattern, startsConversationRun, streamConversationWindows } from './conversation-stream.ts';
@@ -503,6 +503,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
       if (settled) await db.retireSegmentDerivations(page.id, liveIds, { kind: KIND });
       return { ...published, unchanged, settled, liveKeys, outcome };
     });
+    await confirmSaidAgain(engine, sourceId, out.said_again);
     const { unchanged, settled, liveKeys, outcome } = out;
     pendingMoves.splice(0, moves.length);
     movedOff.clear();

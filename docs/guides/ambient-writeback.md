@@ -505,8 +505,8 @@ facts (with admitted quoted, unconfirmed, or untrusted current-session facts
 competing with 90-day history in the ranked tail), unless
 `context.hot_memory.session_only` is enabled. This Step 1 default recovers
 quiet-weekend notes the 24-hour window dropped (5 of 10 primary notes in the
-counted `sb2-03` benchmark), and does not yet recover every older note until
-persistent cross-day reinforcement tracking ships in Step 2.
+counted `sb2-03` benchmark). An older preference stays on the list when the
+user says it again (below); one said only once still ages off it.
 
 With default `recency_head` on `turn_context` and `context_pack`:
 
@@ -522,6 +522,28 @@ With default `recency_head` on `turn_context` and `context_pack`:
 - **Capture-cluster reinforcement:** Tail slots rank by blended ACT-R
   activation and trust/confidence decay, rewarding trusted facts corroborated
   across distinct UTC days in the same visibility and member-page domain.
+- <a id="said-again"></a>**Said again:** When the user repeats a saved fact,
+  it ranks as if it had been saved on the day of the repeat, however old it is.
+  The list shows both dates: `created_at` stays the original one and
+  `last_confirmed_at` is the last repeat.
+
+What counts as said again:
+
+- Only the user's own words: `remember` with `content_origin: "user_said"`, and
+  facts that `extract_facts`, automatic capture or a conversation import
+  attribute to the user. An agent that saves again what it read, or a save that
+  names no origin, changes nothing.
+- Only a repeat gbrain already answers with `duplicate`. A rewording it saves
+  as a new fact has that day's date anyway.
+- Never a fact that was forgotten, purged, expired or replaced. It stays gone.
+  A private fact stays private, and quoted, flagged or untrusted text never
+  moves up.
+
+The date lives in the database (`facts.last_confirmed_at`), not in the page's
+`## Facts` table. It survives syncs and page edits. Rebuilding a brain from its
+Markdown files alone starts without it, and so does a fact whose text is edited
+in the file; those rank by their original date until the user says them again.
+Recall keeps ranking, and showing confidence, by the original date.
 
 To opt out and restore legacy 24-hour-only fallback behavior:
 

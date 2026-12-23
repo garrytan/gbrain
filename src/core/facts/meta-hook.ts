@@ -292,7 +292,7 @@ async function selectRankedHotFacts(
     // session rows can never suppress 90d backfill or drop cross-day corroborations.
     // Preserve a populated current-session read if the 90d backfill fails with an ordinary error.
     const since = new Date(now.getTime() - DEFAULT_LOOKBACK_DAYS * 86_400_000);
-    const [sessionRes, wideRes] = await Promise.allSettled([
+    const [sessionRes, wideRes, confirmedRes] = await Promise.allSettled([
       sessionId
         ? ctx.engine.listFactsBySession(sourceId, sessionId, {
             activeOnly: true, limit: sessionLimit, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
@@ -300,6 +300,9 @@ async function selectRankedHotFacts(
         : Promise.resolve([] as FactRow[]),
       ctx.engine.listFactsSince(sourceId, since, {
         activeOnly: true, limit: MAX_SEARCH_LIMIT, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
+      }),
+      ctx.engine.listFactsSince(sourceId, since, {
+        activeOnly: true, limit: MAX_SEARCH_LIMIT, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true, confirmed: true,
       }),
     ]);
     if (sessionRes.status === 'rejected') throw sessionRes.reason;
@@ -324,6 +327,14 @@ async function selectRankedHotFacts(
           fetched.push(row);
         }
       }
+    }
+    // Facts the user said again: their repeat dates, and the ones too old or too far down for the reads above.
+    if (confirmedRes.status === 'rejected') {
+      rethrowCapabilityRefusal(confirmedRes.reason);
+      degradedBackfill = true;
+    } else {
+      const confirmed = new Map(confirmedRes.value.map((r) => [r.id, r]));
+      fetched = [...fetched.map((r) => confirmed.get(r.id) ?? r), ...confirmedRes.value.filter((r) => !fetched.some((f) => f.id === r.id))];
     }
   } else {
     if (sessionId) {
@@ -435,8 +446,16 @@ async function selectRankedHotFacts(
       isQuotedFactSource(m.item.source) || quotedPageIds.has(m.item.id);
     const quotedProvenance = isQuotedMember(repMember) || scopeMembers.some(isQuotedMember);
 
+    // Only the user's words set last_confirmed_at, but a flagged, quoted or outside copy still never moves up by it.
+    const lastConfirmedAt = quotedProvenance
+      ? null
+      : members
+          .filter((m) => canEnterRecencyHead({ trustTier: m.tier, unconfirmed: m.unconfirmed, quotedProvenance: isQuotedMember(m) }))
+          .reduce<Date | null>((max, { item: { last_confirmed_at: at } }) => (at && (!max || at > max) ? at : max), null);
+
     const repRow: CandidateFact = {
       ...repMember.item,
+      last_confirmed_at: lastConfirmedAt,
       ...(slugs ? { entity_slugs: slugs } : {}),
       collapsed_ids: collapsedIds,
       _unconfirmed: repMember.unconfirmed,
@@ -482,6 +501,12 @@ async function selectRankedHotFacts(
         const day = utcDayOf(a);
         if (day) reinforcementDays.push(day);
       }
+    }
+    // Said again: it ranks as if saved on that day, and the days it was seen before still count.
+    if (lastConfirmedAt) {
+      reinforcementDays.push(utcDayOf(firstObservedAt) ?? '');
+      firstObservedAt = lastConfirmedAt;
+      if (lastConfirmedAt > recencyAnchor) recencyAnchor = lastConfirmedAt;
     }
 
     return {
@@ -718,6 +743,7 @@ export async function getBrainHotMemoryMeta(
               ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
               valid_from: r.valid_from?.toISOString() ?? null,
               created_at: r.created_at.toISOString(),
+              ...(r.last_confirmed_at ? { last_confirmed_at: r.last_confirmed_at.toISOString() } : {}),
               context: r.context ?? null,
               confidence: Number(effectiveConfidence(r, now).toFixed(3)),
               ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),

@@ -58,6 +58,7 @@ import { cosineVerdict, dedupCapturedFacts, isCaptureLane, withCaptureDrops, wou
 import { warnSamePageShadow } from './same-page-shadow.ts';
 import { readDedupVetoMode, type DedupVetoMode } from './idf-veto.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
+import { confirmRepeatedFacts } from '../persistence/confirm-facts.ts';
 import { assertAmbientCaptureAdmissible, type FactsBackstopSource } from './capture-sources.ts';
 import { appendContextNote, type InferredVia } from './subject-infer.ts';
 import { inferenceNote, inferMissingSubjects } from './subject-infer-write.ts';
@@ -1082,6 +1083,7 @@ async function prepareOriginBinding(
   binding: OriginBinding;
   facts: ExtractedFact[];
   dropped: number[];
+  saidAgain: number[];
   resolveForRun: typeof resolveEntitySlugWithSource;
 }> {
   const { resolveDefaultVisibility, originAccessRestricted } = await import('./visibility.ts');
@@ -1095,8 +1097,8 @@ async function prepareOriginBinding(
   const originalSubjects = new Map<ExtractedFact, string>();
   if (!restricted) {
     const inferred = await inferMissingSubjects(ctx, normalized, visibility, input.pageSlug, managed);
-    const { facts, dropped } = await dedupCapturedFacts(ctx, inferred, visibility, resolveEntitySlugWithSource);
-    return { binding: { visibility, fenceable: true, originalSubjects }, facts, dropped, resolveForRun: resolveEntitySlugWithSource };
+    const { facts, dropped, saidAgain } = await dedupCapturedFacts(ctx, inferred, visibility, resolveEntitySlugWithSource);
+    return { binding: { visibility, fenceable: true, originalSubjects }, facts, dropped, saidAgain, resolveForRun: resolveEntitySlugWithSource };
   }
   const snap = await ctx.engine.readPageSnapshot(originSlug!, { sourceId: ctx.sourceId, includeDeleted: true });
   const boundSlug = snap?.page.slug ?? originSlug!;
@@ -1122,8 +1124,8 @@ async function prepareOriginBinding(
     bound.push(copy);
   }
   const resolveForRun: typeof resolveEntitySlugWithSource = async () => ({ slug: boundSlug, source: 'exact_page' as const });
-  const { facts, dropped } = await dedupCapturedFacts(ctx, bound, visibility, resolveForRun);
-  return { binding: { visibility, fenceable, originalSubjects }, facts, dropped, resolveForRun };
+  const { facts, dropped, saidAgain } = await dedupCapturedFacts(ctx, bound, visibility, resolveForRun);
+  return { binding: { visibility, fenceable, originalSubjects }, facts, dropped, saidAgain, resolveForRun };
 }
 
 function resolveNotabilityAdmission(filter: FactsBackstopCtx['notabilityFilter']) {
@@ -1213,13 +1215,16 @@ async function runPipelineBodyInner(
   }
 
   // [ENG-8] + #5888 + GST-6589: resolve visibility, bind restricted-origin facts, and dedup capture lanes before either writer.
-  const { binding, facts, dropped, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntitySlugWithSource);
+  const { binding, facts, dropped, saidAgain, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntitySlugWithSource);
   const visibility = binding.visibility;
   if (!managed) await assertAmbientCaptureAdmissible(ctx.engine, ctx.source);
   if (managed) {
-    return withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts,
+    const published = withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts,
       visibility, input.pageSlug, { withdrawn: 'skip', originalSubjects: binding.originalSubjects }) : null);
+    await confirmRepeatedFacts(ctx.engine, ctx.sourceId, saidAgain, ctx.validFrom ?? ctx.turnAt);
+    return published;
   }
+  await confirmRepeatedFacts(ctx.engine, ctx.sourceId, saidAgain, ctx.validFrom ?? ctx.turnAt);
 
   const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
   let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
@@ -1280,6 +1285,7 @@ async function runPipelineBodyInner(
     if (matchedExistingId !== null) {
       counts.duplicate += 1;
       counts.fact_ids.push(matchedExistingId);
+      if (f.attributed_to === 'user') await confirmRepeatedFacts(ctx.engine, ctx.sourceId, [matchedExistingId], ctx.validFrom ?? ctx.turnAt);
       continue;
     }
 

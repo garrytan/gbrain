@@ -717,6 +717,8 @@ export interface FactRow {
   fact_fingerprint?: string;
   /** Set by `listFactsKeyset`: created_at at the column's microsecond precision (ISO UTC). */
   created_at_iso?: string;
+  /** When the user last said this saved fact again. Set only by a `confirmed` read, and only on a fact that was repeated. */
+  last_confirmed_at?: Date | null;
   /** Who asserted the claim (migration v215); null when attribution is unavailable. */
   attributed_to?: FactAttribution | null;
   /** #5575: the stored trust tier and write origin (absent on brains before the trust migration). */
@@ -848,7 +850,9 @@ export interface FactListOpts {
 }
 
 /** FactListOpts plus the entity (and the page the fact sits on) listFactsSince and listFactsKeyset narrow to before LIMIT. */
-export type RecallFactReadOpts = FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string };
+export type RecallFactReadOpts = FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string;
+  /** listFactsSince: facts the user repeated since `since`, latest repeat first, each with its `last_confirmed_at`. */
+  confirmed?: boolean };
 
 /** Per-source operational health snapshot consumed by `gbrain doctor`. */
 export interface FactsHealth {
