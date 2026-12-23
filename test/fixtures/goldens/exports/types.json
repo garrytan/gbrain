@@ -632,7 +632,7 @@
           "listStagingsHoldingClaim: (sourceId: string, claim: string) => Promise<string[]>",
           "listStaleChunkVectors: (pageId: number, provenanceModel: string | null, column: KeepColumn, currentIds: readonly number[]) => Promise<number[]>",
           "listStaleChunks: (opts?: { batchSize?: number; afterPageId?: number; afterChunkIndex?: number; sourceId?: string; orderBy?: \"page_id\" | \"updated_desc\"; afterUpdatedAt?: string | null; }) => Promise<StaleChunkRow[]>",
-          "listStaleFactEmbeddingBatch: (query: EmbeddingBatchQuery) => Promise<Array<{ id: string; fact: string; version: string; not_withdrawn: boolean; }>>",
+          "listStaleFactEmbeddingBatch: (query: EmbeddingBatchQuery) => Promise<StaleFactEmbeddingRow[]>",
           "listStaleFrontmatterKeyPages: (opts: { sourceId: string; afterId: number; limit: number; }) => Promise<Array<{ id: number; slug: string; keys: string[]; }>>",
           "listStalePagesForExtraction: (opts: { batchSize: number; afterPageId?: number; sourceId?: string; versionTs?: string; held?: \"exclude\"; wantedProducers?: readonly string[]; }) => Promise<StalePageRow[]>",
           "listStaleSyncSourceIds: () => Promise<string[]>",
@@ -2702,7 +2702,7 @@
           "listStagingsHoldingClaim: (sourceId: string, claim: string) => Promise<string[]>",
           "listStaleChunkVectors: (pageId: number, provenanceModel: string | null, column: KeepColumn, currentIds: readonly number[]) => Promise<number[]>",
           "listStaleChunks: (opts?: { batchSize?: number; afterPageId?: number; afterChunkIndex?: number; sourceId?: string; orderBy?: \"page_id\" | \"updated_desc\"; afterUpdatedAt?: string | null; }) => Promise<StaleChunkRow[]>",
-          "listStaleFactEmbeddingBatch: (query: EmbeddingBatchQuery) => Promise<Array<{ id: string; fact: string; version: string; not_withdrawn: boolean; }>>",
+          "listStaleFactEmbeddingBatch: (query: EmbeddingBatchQuery) => Promise<StaleFactEmbeddingRow[]>",
           "listStaleFrontmatterKeyPages: (opts: { sourceId: string; afterId: number; limit: number; }) => Promise<{ id: number; slug: string; keys: string[]; }[]>",
           "listStalePagesForExtraction: (opts: { batchSize: number; afterPageId?: number; sourceId?: string; versionTs?: string; held?: \"exclude\"; wantedProducers?: readonly string[]; }) => Promise<StalePageRow[]>",
           "listStaleSyncSourceIds: () => Promise<string[]>",
@@ -6420,7 +6420,7 @@
           "listStagingsHoldingClaim: (sourceId: string, claim: string) => Promise<string[]>",
           "listStaleChunkVectors: (pageId: number, provenanceModel: string | null, column: KeepColumn, currentIds: readonly number[]) => Promise<number[]>",
           "listStaleChunks: (opts?: { batchSize?: number; afterPageId?: number; afterChunkIndex?: number; sourceId?: string; orderBy?: \"page_id\" | \"updated_desc\"; afterUpdatedAt?: string | null; }) => Promise<StaleChunkRow[]>",
-          "listStaleFactEmbeddingBatch: (query: EmbeddingBatchQuery) => Promise<Array<{ id: string; fact: string; version: string; not_withdrawn: boolean; }>>",
+          "listStaleFactEmbeddingBatch: (query: EmbeddingBatchQuery) => Promise<StaleFactEmbeddingRow[]>",
           "listStaleFrontmatterKeyPages: (opts: { sourceId: string; afterId: number; limit: number; }) => Promise<Array<{ id: number; slug: string; keys: string[]; }>>",
           "listStalePagesForExtraction: (opts: { batchSize: number; afterPageId?: number; sourceId?: string; versionTs?: string; held?: \"exclude\"; wantedProducers?: readonly string[]; }) => Promise<StalePageRow[]>",
           "listStaleSyncSourceIds: () => Promise<string[]>",
@@ -7688,7 +7688,8 @@
         "members": [
           "dims?: number | undefined",
           "model?: string | undefined",
-          "sourceId?: string | undefined"
+          "sourceId?: string | undefined",
+          "takeIds?: readonly number[] | undefined"
         ],
         "name": "StaleTakeOpts"
       },
@@ -7696,6 +7697,7 @@
         "kind": "interface",
         "members": [
           "claim: string",
+          "embed_skip?: boolean | undefined",
           "page_slug: string",
           "row_num: number",
           "take_id: number"
@@ -8672,7 +8674,7 @@
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; originPages?: readonly PageRef[]; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
         ]
       },
       {
@@ -10432,6 +10434,7 @@
           "logger: Logger",
           "mcpCaller?: { client?: string; userAgent?: string; meta?: Record<string, unknown>; } | undefined",
           "notifyToolListChanged?: (() => Promise<void>) | undefined",
+          "originPages?: readonly { source_id: string; slug: string; }[] | undefined",
           "remote: boolean",
           "replayAuthority?: WriteAuthority | undefined",
           "resultRows?: \"full\" | \"lean\" | undefined",
@@ -11251,7 +11254,7 @@
           "listStagingsHoldingClaim: (sourceId: string, claim: string) => Promise<string[]>",
           "listStaleChunkVectors: (pageId: number, provenanceModel: string | null, column: projectionRebuildImpl.KeepColumn, currentIds: readonly number[]) => Promise<number[]>",
           "listStaleChunks: (opts?: { batchSize?: number; afterPageId?: number; afterChunkIndex?: number; sourceId?: string; orderBy?: \"page_id\" | \"updated_desc\"; afterUpdatedAt?: string | null; }) => Promise<StaleChunkRow[]>",
-          "listStaleFactEmbeddingBatch: (query: EmbeddingBatchQuery) => Promise<Array<{ id: string; fact: string; version: string; not_withdrawn: boolean; }>>",
+          "listStaleFactEmbeddingBatch: (query: EmbeddingBatchQuery) => Promise<StaleFactEmbeddingRow[]>",
           "listStaleFrontmatterKeyPages: (opts: { sourceId: string; afterId: number; limit: number; }) => Promise<{ id: number; slug: string; keys: string[]; }[]>",
           "listStalePagesForExtraction: (opts: { batchSize: number; afterPageId?: number; sourceId?: string; versionTs?: string; held?: \"exclude\"; wantedProducers?: readonly string[]; }) => Promise<StalePageRow[]>",
           "listStaleSyncSourceIds: () => Promise<string[]>",
