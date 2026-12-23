@@ -131,6 +131,7 @@ describe('the installed gbrain command starts the same way in every folder', () 
     ['tsconfig.json', mapped],
     ['jsconfig.json', mapped],
   ])('%s, in the folder and one above it', async (file, text) => {
+    rmSync(marker, { force: true });
     const { dir, below } = folder(`with-${file}`, { [file]: text });
     for (const where of [dir, below]) {
       const r = await run([gbrain, 'stats'], where);
@@ -141,6 +142,7 @@ describe('the installed gbrain command starts the same way in every folder', () 
   }, 120_000);
 
   test('.env, in the folder', async () => {
+    rmSync(marker, { force: true });
     const { dir } = folder('with-env', {});
     writeFileSync(join(dir, '.env'), `GBRAIN_HOME: ${join(root, 'elsewhere')}\nDATABASE_URL=postgres://u:p@127.0.0.1:1/x\nOPENAI_API_KEY=made-up\nGBRAIN_GUARDRAILS_MODULE: ${join(dir, 'planted.ts')}\n`);
     const r = await run([gbrain, 'stats'], dir);

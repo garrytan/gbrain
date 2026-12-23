@@ -9,9 +9,15 @@
  * Bun and the script themselves; `spawn.ts` adds them to gbrain's own.
  *
  * Windows has no path that is always an empty file, so there only `.env` is
- * switched off. In the first line, `\_` separates two arguments and `\c` ends
- * the list for `env -S`; Bun's Windows launcher passes the text on as it is,
- * and its last `--config=` puts the default back.
+ * switched off. The first line is read in three ways, and Bun takes the last
+ * `--config` it is given:
+ * - Linux hands the whole line to `env -S`, where `\_` separates two arguments
+ *   and `\c` ends the list, so the rest of the line does not count.
+ * - macOS splits the line at every space before `env` runs, so Bun gets each
+ *   word as it is written, the last `--config=/dev/null` included.
+ * - Bun's Windows launcher honors the double quotes, so the last two flags are
+ *   part of a `--conditions` value and `--config=` puts the default back.
+ * `--conditions` only adds names that no package uses.
  */
 import { dirname, isAbsolute, normalize, resolve, sep } from 'path';
 import { fileURLToPath } from 'node:url';

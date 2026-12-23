@@ -431,13 +431,24 @@ describe('starts that name Bun and the script', () => {
 
   test('the first line of src/cli.ts gives env -S the same flags', () => {
     const first = readFileSync(CLI, 'utf8').split('\n')[0]!;
-    expect(first.length).toBeLessThan(127); // older kernels cut the line there
+    expect(first.indexOf('\\c')).toBeLessThan(125); // older Linux kernels cut the line at 127, newer ones refuse 256
+    expect(first.length).toBeLessThan(255);
     const posix = first.slice('#!/usr/bin/env -S '.length).split('\\c')[0]!.replaceAll('\\_', ' ');
     expect(posix.split(' ')).toEqual(['bun', '--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null']);
   });
 
+  test.each(Object.entries(CODE_FILES))('what the macOS kernel makes of that line ignores %s: it splits at every space before env runs', async (_name, files) => {
+    const words = readFileSync(CLI, 'utf8').split('\n')[0]!.slice('#!/usr/bin/env '.length).split(' ');
+    const { dir, below } = folder(files);
+    for (const where of [dir, below]) {
+      const r = await run(['/usr/bin/env', ...words, CLI, 'stats'], where);
+      expect({ where, exit: r.exitCode, stderr: r.stderr, ran: r.ran, pages: r.stdout.includes('Pages:') }).toEqual({ where, exit: 0, stderr: '', ran: false, pages: true });
+    }
+  });
+
   test("what Bun's Windows launcher makes of that line starts gbrain, without the .env", async () => {
-    const args = readFileSync(CLI, 'utf8').split('\n')[0]!.slice('#!/usr/bin/env -S bun '.length).split(' ');
+    const args = readFileSync(CLI, 'utf8').split('\n')[0]!.slice('#!/usr/bin/env -S bun '.length).match(/(?:"[^"]*"|[^ "])+/g)!.map((arg) => arg.replaceAll('"', ''));
+    expect(args).toEqual(['--no-env-file', '--config=/dev/null\\_--tsconfig-override=/dev/null\\c', '--config=', '--conditions=gbrain --config=/dev/null --tsconfig-override=/dev/null --conditions=']);
     const { dir } = folder({ '.env': 'GBRAIN_HOME: /nonexistent\n' });
     const r = await run([process.execPath, ...args, CLI, '--version'], dir);
     expect({ exit: r.exitCode, stderr: r.stderr.replace(/^\[env\] Ignoring GBRAIN_HOME .*\n/, '') }).toEqual({ exit: 0, stderr: '' });
