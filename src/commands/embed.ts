@@ -65,6 +65,7 @@ import {
   embedBatchWithBackoff,
   embedBatchKeepingUsable,
   isEmbedRetriableError,
+  isSharedEmbedProviderFailure,
   isTransientNetworkEmbedError,
   type EmbedBatchWithBackoffOpts,
 } from '../core/embed-retry.ts';
@@ -2179,7 +2180,8 @@ async function embedAllStale(
           if (isAIInvocationPolicyError(e)) throw e;
           recordFailure(result, stale.length, slug, e);
           serr(`\n  Error embedding ${slug}: ${e instanceof Error ? e.message : e}`);
-          noteEmbedQuarantineFailure(key, slug); await healAndReportOverLength(engine, slug, keySourceId, e, stale.map(c => c.chunk_text), serr);
+          if (!isSharedEmbedProviderFailure(e)) noteEmbedQuarantineFailure(key, slug);
+          await healAndReportOverLength(engine, slug, keySourceId, e, stale.map(c => c.chunk_text), serr);
         } finally {
           const tally = staleProgress.pageDone(census, stale.length); onProgress?.(tally.done, tally.total, result.embedded);
         }
