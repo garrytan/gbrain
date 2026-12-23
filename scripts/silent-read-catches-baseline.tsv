@@ -1892,7 +1892,7 @@ src/core/sync-cost-gate.ts#runInlineCostGate	catch_empty	3
 src/core/sync-cost-gate.ts#runInlineCostGate	promise_catch_empty	1
 src/core/sync-git.ts#resolveSlugByPathOrSourcePath	catch_empty	1
 src/core/sync-git.ts#resolveSlugsForRemovedPaths	capability_refusal_swallowed	3
-src/core/sync-git.ts#resolveSlugsForRemovedPaths	catch_empty	4
+src/core/sync-git.ts#resolveSlugsForRemovedPaths	catch_empty	3
 src/core/sync-identity-downgrades.ts#identityRemedyParts	capability_refusal_swallowed	1
 src/core/sync-identity-downgrades.ts#identityRemedyParts	promise_catch_empty	1
 src/core/sync-metafile-pages.ts#diskMetafileHeads<anon@1>	catch_empty	1

@@ -169,15 +169,15 @@ export function listEverCommittedPaths(repoPath: string): Set<string> | null {
 }
 
 /**
- * Every path a commit of any branch, or of `lastSynced`, changed, with the blobs it held there. `-c` adds what a merge commit
+ * Every path changed by a commit that a branch or one of `alsoFrom` leads to, with the blobs it held there. `-c` adds what a merge commit
  * itself changed, which `git log` leaves out (#13778).
  */
-export function committedFileVersions(repoPath: string, lastSynced?: string): Map<string, Set<string>> | null {
+export function committedFileVersions(repoPath: string, alsoFrom: readonly string[] = []): Map<string, Set<string>> | null {
   let stdout: string;
   try {
     stdout = execFileSync(
       'git',
-      ['-C', repoPath, 'log', '--all', ...(lastSynced ? [lastSynced] : []), '--no-renames', '-c', '--raw', '--no-abbrev', '-z', '--format=', '--'],
+      ['-C', repoPath, 'log', '--all', ...alsoFrom, '--no-renames', '-c', '--raw', '--no-abbrev', '-z', '--format=', '--'],
       { env: gitChildEnv(), encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
     );
   } catch {

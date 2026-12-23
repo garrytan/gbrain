@@ -249,6 +249,22 @@ exec '${realGit}' "$@"
     expect(await slugs()).toContain('diary');
   }, 90_000);
 
+  test('which file a page records can\'t be read: the page of another note stays', async () => {
+    writeFileSync(join(seed, 'diary-.md'), note('not for the brain')); upstream('diary');
+    await sync({ exclude: ['diary-.md'] });
+    await brainOnly('diary');
+    git(seed, 'rm', '-q', 'diary-.md'); upstream('no diary');
+    const read = engine.executeRaw;
+    let failed = 0;
+    engine.executeRaw = function (this: BrainEngine, ...args: Parameters<typeof read>) {
+      if (args[0].startsWith('SELECT slug, source_path FROM pages WHERE slug IN') && !failed++) return Promise.reject(new Error('canceling statement due to statement timeout'));
+      return read.apply(this, args);
+    } as typeof read;
+    try { await sync(); } finally { engine.executeRaw = read; }
+    expect(failed).toBeGreaterThan(0);
+    expect(await slugs()).toContain('diary');
+  }, 90_000);
+
   test('a page from before gbrain recorded files goes with its file, unless it was changed in the brain', async () => {
     await engine.executeRaw("UPDATE pages SET source_path = NULL WHERE source_id = 'notes'", []);
     await engine.putPage('old', { type: 'note', title: 'old', compiled_truth: 'Changed in the brain only.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
@@ -274,6 +290,8 @@ exec '${realGit}' "$@"
   }, 90_000);
 
   test('two clones were lost, the first with history upstream no longer has: finding the second again settles nothing', async () => {
+    const backup = join(work, 'backup.git'), first = git(seed, 'rev-parse', 'HEAD');
+    git(work, 'clone', '-q', '--bare', bare, backup);
     git(seed, 'checkout', '-q', '--orphan', 'again'); git(seed, 'rm', '-qf', 'gone.md'); git(seed, 'commit', '-qm', 'unrelated history'); git(seed, 'branch', '-qM', 'main'); git(seed, 'push', '-q', '--force', bare, 'main');
     git(bare, 'reflog', 'expire', '--expire=now', '--all'); git(bare, 'gc', '-q', '--prune=now');
     await cloneByHand('--depth=1');
@@ -286,6 +304,11 @@ exec '${realGit}' "$@"
     expect(await slugs()).toEqual(['gone', 'keep', 'later', 'more', 'old']);
     expect(untracked()).toBe('');
     expect(said).not.toContain('Commit + push');
+    // The first is found again too, without a branch that leads to it.
+    git(clone, 'fetch', '-q', `file://${backup}`, first);
+    await sync({ full: true });
+    expect(await slugs()).toEqual(['keep', 'later', 'more', 'old']);
+    expect(untracked()).toBe('');
   }, 90_000);
 
   test('the synced commit is there again after a run without it: a page that was never committed gets its file back', async () => {

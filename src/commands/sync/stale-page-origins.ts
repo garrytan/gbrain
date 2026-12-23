@@ -3,7 +3,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { serr } from '../../core/console-prefix.ts';
 import { sanitizePathForDisplay } from '../../core/sync.ts';
 import { committedFileVersions } from '../../core/sync-reconcile.ts';
-import { fetchMissingHistory, hasCommit, isShallow, pagesOfLostHistory, type PageAge } from '../../core/synced-history.ts';
+import { fetchMissingHistory, hasCommit, isShallow, lostHistory, type PageAge } from '../../core/synced-history.ts';
 import { parseMarkdown } from '../../core/markdown.ts';
 import { contentHash, contentHashLegacy } from '../../core/utils.ts';
 import { execFileSync } from '../../core/spawn.ts';
@@ -29,15 +29,15 @@ export async function stalePageOrigins(engine: BrainEngine, input: {
   const origins: StalePageOrigins = { committed: stale.filter(page => synced.has(page.gitPath)).map(page => page.slug), neverCommitted: [] };
   const open = stale.filter(page => !synced.has(page.gitPath));
   const read = async () => {
-    const versions = committedFileVersions(root, lastSynced);
-    return versions && { versions, same: await pagesWithTextOf(engine, sid, root, open.map(page => ({ ...page, objects: [...versions.get(page.gitPath) ?? []] }))) };
+    const { found, missing } = await lostHistory(engine, sid, root);
+    const versions = committedFileVersions(root, [...lastSynced ? [lastSynced] : [], ...found]);
+    return versions && { versions, lost: missing, same: await pagesWithTextOf(engine, sid, root, open.map(page => ({ ...page, objects: [...versions.get(page.gitPath) ?? []] }))) };
   };
   let history = await read();
   if (!history) return null;
   if (input.mayFetch && open.some(page => !history!.same.has(page.slug)) && isShallow(root) && await fetchMissingHistory(root, sid, input.signal)) history = await read();
   if (!history) return null;
-  const partial = isShallow(root);
-  const lost = await pagesOfLostHistory(engine, sid, root);
+  const partial = isShallow(root), { lost } = history;
   const ages = new Map(input.pages.map(page => [page.slug, page]));
   const unknown: Record<'other' | 'partial' | 'lost', string[]> = { other: [], partial: [], lost: [] };
   for (const { slug, gitPath } of open) {
