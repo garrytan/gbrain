@@ -326,7 +326,7 @@ describe('default ToolAnnotations (#5952, ported)', () => {
       'submit_agent', 'run_onboard', 'takes_update', 'takes_supersede', 'run_skillopt',
       'entity_identity_link', 'sync_brain_skills',
       'add_tag', 'add_timeline_entry', 'promote_guest_note', 'memory_write',
-      'memory_propose', 'policy_reserve', 'memory_conversation_mode', 'mute_notice',
+      'memory_propose', 'policy_reserve', 'memory_conversation_mode', 'mute_notice', 'unread_conversations',
       'takes_add', 'takes_resolve', 'storage_register', 'learned_keep', 'loops_unmute',
       'watch_job', 'begin_page_upload', 'upload_page_part', 'rate_answer', 'log_ingest',
     ];

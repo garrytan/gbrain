@@ -61,7 +61,7 @@ const REFUSED_OPS = [
   'put_raw_data', 'put_skill', 'delete_skill', 'delete_page', 'restore_page', 'revert_version', 'cancel_write_request',
   'list_write_requests', 'confirm_memory', 'promote_guest_note', 'extract_entities', 'extract_facts', 'forget',
   'forget_fact', 'correct', 'household_add', 'household_mark', 'household_replace', 'learned_keep', 'learned_undo', 'log_ingest', 'loops_close', 'loops_mute', 'loops_unmute', 'memory_conversation_mode', 'memory_propose',
-  'memory_write', 'mute_notice', 'ontology_propose', 'questions_pin', 'questions_refresh', 'questions_unpin', 'rate_answer',
+  'memory_write', 'mute_notice', 'unread_conversations', 'ontology_propose', 'questions_pin', 'questions_refresh', 'questions_unpin', 'rate_answer',
   'takes_add', 'takes_resolve', 'takes_supersede', 'takes_update', 'entity_identity_link', 'entity_identity_unlink',
   'extraction_review', 'takes_rebuild', 'takes_remove',
   // admin, agent and local-only

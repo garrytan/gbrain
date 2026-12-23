@@ -104,6 +104,7 @@ export const OP_DRY_RUN_POLICY: Readonly<Record<string, DryRunPolicy>> = {
   questions_pin: 'handler_refuses',
   questions_unpin: 'handler_refuses',
   mute_notice: 'handler_refuses',
+  unread_conversations: 'handler_refuses',
   onboarding_off: 'handler_refuses',
   propose_decide: 'handler_refuses',
 

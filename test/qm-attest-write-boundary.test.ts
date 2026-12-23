@@ -46,6 +46,7 @@ const NOT_PAGE_WRITES: Record<string, string> = {
   memory_propose: 'holds the write for the brain owner; nothing is written until the owner approves',
   cancel_write_request: "cancels the caller's own queued request",
   memory_conversation_mode: 'returns a rule for the conversation and stores nothing',
+  unread_conversations: 'read marks for pages the caller may read, no page content',
   mute_notice: 'a local notice mute list, outside the brain database',
   onboarding_off: "the first-session suggestion's own config row; only the install owner may call it, and no page is written",
   propose_decide: "the first-session record's answer for one proposed job; only the install owner may call it, and no page is written",

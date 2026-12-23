@@ -735,6 +735,34 @@ gbrain bootstrap harness --yes
 gbrain sweep --once   # drives the sweep backstop extraction immediately
 ```
 
+## Conversations nobody went through
+
+Not every conversation has an agent saving facts as it happens: a meeting
+transcript, an import, a chat with another agent. `unread_conversations` lists
+the saved ones whose facts nobody has picked out yet, newest first. Your agent
+reads each, saves its facts, and marks it. GBrain keeps the list and never reads
+the text for facts itself.
+
+**Say to your agent:** *"Go through my unread conversations and save what
+matters"*, or *"How many conversations has nobody gone through yet?"* It calls
+the tool `unread_conversations`, or runs:
+
+```bash
+gbrain unread-conversations                       # the newest 5, and how many are left
+gbrain unread-conversations --read '["<id>"]'     # facts saved: take it off the list
+gbrain unread-conversations --reopen '["<slug>"]' # list it again
+```
+
+- A conversation that grows comes back. One that changed after it was listed is
+  not marked (`not_marked`, reason `changed`): read it again.
+- A conversation touched in the last 3 hours waits and is counted in
+  `still_active`. Email is only listed with `mail: true`, and always counted in
+  `unread_mail`.
+- Conversations GBrain's own extraction finished earlier count as read. So do
+  scheduled OpenClaw jobs' chats, unless `facts.extract_cron_jobs` keeps them.
+- The marks live in the database. After a rebuild from files every conversation
+  counts as unread again; going through one twice can save a fact twice.
+
 <a id="audit-unwritten"></a>
 ## Audit unwritten promises and corrections (`gbrain transcripts audit-unwritten`)
 
