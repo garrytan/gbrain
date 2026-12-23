@@ -24,12 +24,17 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
+import { listEntityIdentities } from '../entity-identity.ts';
 import { exactIdentityStatement, type ExactIdentityProbes, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 
 /** Pages of one source read per address or name; past it nobody is named. */
 const EXACT_CANDIDATES = 100;
+/** Pages compared as one person; with more, nobody is named. */
+const ONE_PERSON_PAGES = 10;
+/** Who made an identity link that nobody has looked at (google/contact-identity.ts, apple-contacts/identity-match.ts). */
+const UNCONFIRMED_LINKS: ReadonlySet<string> = new Set(['google-contacts', 'apple-contacts']);
 const ENTITY_DIRS: ReadonlySet<string> = new Set(NAME_KEY_PAGE_DIRS);
 
 export interface ResolvedCounterparty {
@@ -109,8 +114,49 @@ async function nameProbes(name: string): Promise<Partial<ExactIdentityProbes>> {
 export interface OwnSourceMatch { slug: string | null; tied?: true }
 
 /**
+ * The page to take when several with one key are one person, else null: all of
+ * them in one identity group, or one contact saved twice, with the same name
+ * and an address they share (`sameAddress`: the key is one). Pages in two groups, pages the owner
+ * recorded as different people, also through a page their group holds, and
+ * linked contacts whose names disagree stay apart.
+ */
+async function onePerson(engine: BrainEngine, sourceId: string, slugs: string[], sameAddress: boolean): Promise<string | null> {
+  if (slugs.length > ONE_PERSON_PAGES) return null;
+  const { decidedSets, memberKey } = await import('../entities/identity-decisions.ts');
+  const { namesAgree } = await import('../entities/name-variants.ts');
+  const here = (slug: string) => ({ source_id: sourceId, slug });
+  const members = new Map(slugs.map((slug) => [memberKey(here(slug)), here(slug)]));
+  const links = [];
+  for (const slug of slugs) {
+    const group = await listEntityIdentities(engine, { slug, slugSourceId: sourceId });
+    for (const { source_id, slug: member } of group) members.set(memberKey({ source_id, slug: member }), { source_id, slug: member });
+    const link = group.find((m) => m.source_id === sourceId && m.slug === slug);
+    if (link) links.push(link);
+  }
+  if (new Set(links.map((link) => link.entity_id)).size > 1) return null;
+  const { apart } = decidedSets(await engine.listIdentityDecisions());
+  if (apart.some((set) => set.filter((member) => members.has(memberKey(member))).length > 1)) return null;
+  const names: string[] = [];
+  const addresses: Array<Set<string>> = [];
+  for (const { source_id, slug } of members.values()) {
+    const page = await engine.getPage(slug, { sourceId: source_id });
+    const distinct = [page?.frontmatter?.distinct_from].flat();
+    if ([...members.values()].some((other) => other.slug !== slug && distinct.includes(other.slug))) return null;
+    if (source_id !== sourceId || !slugs.includes(slug)) continue;
+    names.push(page?.title?.trim() ?? '');
+    addresses.push(new Set([page?.frontmatter?.email, page?.frontmatter?.emails].flat().filter((a) => typeof a === 'string').map((a) => a.trim().toLowerCase()).filter(Boolean)));
+  }
+  if (links.length < slugs.length) {
+    const keys = new Set(names.map(normalizeAlias));
+    const shared = sameAddress || [...addresses[0] ?? []].some((address) => addresses.every((own) => own.has(address)));
+    if (!shared || keys.size > 1 || keys.has('')) return null;
+  } else if (links.some((link) => UNCONFIRMED_LINKS.has(link.established_by)) && names.some((a) => names.some((b) => namesAgree(a, b) === false))) return null;
+  return (links.find((link) => link.canonical) ?? links[0])?.slug ?? slugs[0]!;
+}
+
+/**
  * The live page of the source that carries the key exactly; two different ones
- * are a tie. A page of an entity type or in an entity folder is taken over a
+ * are a tie, unless they are one person's. A page of an entity type or in an entity folder is taken over a
  * note with the same key; with neither, any page counts.
  */
 async function exactPage(engine: BrainEngine, sourceId: string, probes: Partial<ExactIdentityProbes>): Promise<OwnSourceMatch> {
@@ -132,8 +178,8 @@ async function exactPage(engine: BrainEngine, sourceId: string, probes: Partial<
   const slugs = entities.length ? entities : [...live.keys()];
   if (slugs.length < 2) return { slug: slugs[0] ?? null };
   const { siblingCanonical } = await import('../mentions/siblings.ts');
-  const sibling = await siblingCanonical(engine, sourceId, slugs);
-  return sibling ? { slug: sibling } : { slug: null, tied: true };
+  const one = await siblingCanonical(engine, sourceId, slugs) ?? await onePerson(engine, sourceId, slugs, Boolean(probes.emails?.length));
+  return one ? { slug: one } : { slug: null, tied: true };
 }
 
 /** The counterparty's page in the loop's own source: by address when there is one, else by a name only one person here has. */

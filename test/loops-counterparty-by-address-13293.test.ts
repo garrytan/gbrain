@@ -20,6 +20,9 @@ import { applyThreadLoopVerdict } from '../src/core/google/loop-detect.ts';
 import { renderPersonPage } from '../src/core/google/google-render.ts';
 import { runLoopsExtract } from '../src/core/google/loops-extract.ts';
 import type { ContactData, GmailThreadData } from '../src/core/google/types.ts';
+import { linkGoogleContacts } from '../src/core/google/contact-identity.ts';
+import { decisionId } from '../src/core/entities/identity-decisions.ts';
+import { linkEntityIdentity } from '../src/core/entity-identity.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { runPhaseLearningDerive } from '../src/core/learning/derive.ts';
 import type { LearnedView } from '../src/core/learning/read.ts';
@@ -413,6 +416,69 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     await applyThreadLoopVerdict(engine, SRC, { ...thread, messages: [...thread.messages, next] }, new Set(['me@example.invalid']), null, new Date('2026-09-20T10:00:00Z'));
     expect(await engine.executeRaw(`SELECT counterparty_slug, counterparty_source_id, counterparty_email FROM open_loops WHERE source_id = $1 AND thread_id = 'waiting-globex'`, [SRC]))
       .toEqual([{ counterparty_slug: null, counterparty_source_id: null, counterparty_email: 'alex@elsewhere.example.invalid' }]);
+  }, 60_000);
+
+  const person = (slug: string, title: string, front: Record<string, unknown> = {}) =>
+    engine.putPage(slug, { type: 'person', title, compiled_truth: 'A synthetic page.', frontmatter: front }, { sourceId: 'default' });
+  const twice = async (id: string, name: string, email: string, second = name) =>
+    [await contactPage(contact(id, name, email)), await contactPage(contact(`${id}-again`, second, email), true)] as const;
+  const recordDifferent = (...slugs: Array<[source_id: string, slug: string]>) => {
+    const members = slugs.map(([source_id, slug]) => ({ source_id, slug }));
+    return engine.applyIdentityDecisions({ upsert: [{ decision_id: decisionId(members), verdict: 'different', members, group_id: null, entity_id: null, canonical: null,
+      decided_by: 'owner', origin: 'database', home_source_id: null, git_blob: null }] });
+  };
+
+  test('two contacts linked to one person page are one person', async () => {
+    const email = 'pat@acme.example.invalid';
+    await person('people/pat-of-acme', 'Pat Example', { email });
+    const [first] = await twice('pat', 'Pat Example', email);
+    expect(await linkGoogleContacts(engine, SRC, { apply: true })).toMatchObject({ linked: 2 });
+    for (const given of [email, '']) expect(await promise('Pat Example', given)).toMatchObject({ page: 'people/pat-of-acme', fact: first, edges: ['people/pat-of-acme'] });
+  }, 60_000);
+
+  test('one contact saved twice under one name and address is one person', async () => {
+    const email = 'sam@acme.example.invalid';
+    const [first] = await twice('sam', 'Sam Example', email);
+    for (const given of [email, '']) expect(await promise('Sam Example', given)).toMatchObject({ page: first, fact: first, edges: [first] });
+    await contactPage(contact('sam-other', 'Sam Example', 'sam@globex.example.invalid'), true);
+    expect(await promise('Sam Example', email)).toMatchObject({ page: first, fact: first });
+    expect(await promise('Sam Example', '')).toMatchObject({ page: null, fact: null, edges: [] });
+  }, 60_000);
+
+  test('pages with one address that the owner confirmed as one person are one, whatever their names', async () => {
+    const email = 'kim@acme.example.invalid';
+    const [first, second] = await twice('kim', 'Kim Example', email, 'Kim Sample');
+    expect(await promise('Kim Example', email)).toMatchObject({ page: null, email });
+    for (const slug of [first, second]) await linkEntityIdentity(engine, { entityId: 'kim-13293', slug, sourceId: SRC, canonical: slug === second });
+    expect(await promise('Kim Example', email)).toMatchObject({ page: second, fact: second });
+  }, 60_000);
+
+  test('two people with one address stay two when a link joins both to one page', async () => {
+    const email = 'family@example.invalid';
+    await person('people/example-family', 'Example', { email });
+    await twice('lee', 'Lee Example', email, 'Jordan Example');
+    expect(await linkGoogleContacts(engine, SRC, { apply: true })).toMatchObject({ linked: 2 });
+    expect(await promise('Lee Example', email)).toMatchObject({ page: null, email, fact: null, edges: [] });
+  }, 60_000);
+
+  test('two people of one name and address stay two when the owner said so', async () => {
+    const email = (id: string) => `${id}@desk.example.invalid`;
+    const nobody = async (id: string) => expect(await promise('Drew Example', email(id))).toMatchObject({ page: null, email: email(id), fact: null, edges: [] });
+    const recorded = await twice('drew1', 'Drew Example', email('recorded'));
+    await recordDifferent([SRC, recorded[0]], [SRC, recorded[1]]);
+    await nobody('recorded');
+    // The owner told the second contact apart from the person page the first one is linked to.
+    await person('people/drew-of-desk', 'Drew Example', { email: email('linked') });
+    const linked = await twice('drew2', 'Drew Example', email('linked'));
+    await recordDifferent(['default', 'people/drew-of-desk'], [SRC, linked[1]]);
+    expect(await linkGoogleContacts(engine, SRC, { apply: true })).toMatchObject({ linked: 1, rejected: 1 });
+    await nobody('linked');
+    const grouped = await twice('drew3', 'Drew Example', email('grouped'));
+    for (const slug of grouped) await linkEntityIdentity(engine, { entityId: slug.replace('people/', ''), slug, sourceId: SRC, canonical: true });
+    await nobody('grouped');
+    await page('people/drew-a', `type: person\ntitle: Drew Example\nemail: ${email('written')}\ndistinct_from: people/drew-b`);
+    await page('people/drew-b', `type: person\ntitle: Drew Example\nemail: ${email('written')}`);
+    await nobody('written');
   }, 60_000);
 
   test('a reader may open pages in its own sources and in those explicit reads admit, and nowhere else', () => {

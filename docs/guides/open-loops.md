@@ -97,7 +97,10 @@ on a federated brain the Gmail source holds the threads while
 `people/<slug>` lives in `default`. Both detectors resolve the counterparty
 in the mail's own source first and then across sources by identity only. In
 the mail's own source the address decides: the promise goes to the one page
-that has it in `email`, `emails` or `aliases`. The name is used only when no
+that has it in `email`, `emails` or `aliases`. Several pages count as one when
+they are one person's: linked in one identity group, or one contact saved twice
+with the same name and address. Pages you recorded as different people
+(`gbrain dedupe reject`) never do. The name is used only when no
 address was given and only one person has it, so of two contacts called Alex
 Example each gets their own promises, and a stranger who signs "Robin" never
 lands on the card of the Robin you know. A promise that matches nobody keeps

@@ -3,6 +3,7 @@
 ### Fixed
 - When gbrain finds a promise in a mail, it looks up the other person's address first and uses the name only when no address was given. Of two contacts called Alex Example, each now gets their own promises, and a stranger who signs "Robin" no longer lands on the card of the one Robin you know. (#13293)
 - A promise whose address is on no page keeps the address, and `gbrain waiting` lists it there. In the mail's own source, an address in a hand-written page's `email` or `emails` field now counts as well as one in `aliases`.
+- A contact you saved twice, with the same name and address, counts as one person, and so do contacts linked to the same person. Two people who share an address stay two, and so do people you recorded as different.
 - With no address, a name that two people share is no longer given to the first of them. `gbrain waiting` lists the promise with the name the mail gave.
 - When a later mail in the thread names someone else for the same promise, by another address or only by a name, the promise takes that person's page and address as a whole, and its link to the first person goes away.
 - When a remote reader can't open the person's page, `open_loops` shows the address instead, and `learned` leaves the person out. Serious if you share your brain with remote readers: upgrade to the next release.
