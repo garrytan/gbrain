@@ -786,9 +786,9 @@ describe('an unfinished Git operation is left to the user (#13741)', () => {
     expect(spawnSync('git', ['-C', work, ...args], { env: { ...process.env, GIT_EDITOR: 'true' }, stdio: 'ignore' }).status).not.toBe(0);
   }
   const cases: [string, string, () => void][] = [
-    ['a merge stopped on a conflict', 'commit_paths_unmerged', () => stops('merge', 'origin/main')],
-    ['a rebase stopped on a conflict', 'commit_paths_unmerged', () => stops('rebase', 'origin/main')],
-    ['a cherry-pick stopped on a conflict', 'commit_paths_unmerged', () => stops('cherry-pick', 'origin/main')],
+    ['a merge stopped on a conflict', 'git_operation_in_progress', () => stops('merge', 'origin/main')],
+    ['a rebase stopped on a conflict', 'git_operation_in_progress', () => stops('rebase', 'origin/main')],
+    ['a cherry-pick stopped on a conflict', 'git_operation_in_progress', () => stops('cherry-pick', 'origin/main')],
     ['a stash pop stopped on a conflict', 'commit_paths_unmerged', () => {
       git(work, 'reset', '-q', '--soft', 'HEAD~1');
       git(work, 'stash');
@@ -810,7 +810,8 @@ describe('an unfinished Git operation is left to the user (#13741)', () => {
       const before = state();
       const r = await push();
       expect(r).toMatchObject({ ok: false, status: 'error', code });
-      expect(r.suggestion).toBeTruthy();
+      expect(r.reason).toContain(work);
+      expect(r.reason).not.toContain('\n');
       expect(state()).toEqual(before);
       expect(readPushStatusForRoot(work)).toMatchObject({ ok: false, code });
     }, T);

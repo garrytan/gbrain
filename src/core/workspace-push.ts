@@ -118,7 +118,7 @@ export interface WorkspacePushResult {
   unscannable?: string[];
   /** blocked_secrets: `.gbrain-scan-allow` lines that allow nothing (a malformed rule entry, an unknown rule name). */
   allowlistProblems?: AllowlistProblem[];
-  /** blocked_history, or an unfinished git operation: the refusal's code, what to do (a longer `--scan-timeout` after a timeout) and its findings JSON (never a value). */
+  /** blocked_history: the refusal's code, what to do (a longer `--scan-timeout` after a timeout) and its findings JSON (never a value). */
   code?: string;
   suggestion?: string;
   detail?: string;
@@ -954,19 +954,21 @@ function pushScannedHead(root: string, branch: string, log: (line: string) => vo
 }
 
 /**
- * The refusal for a merge, rebase, cherry-pick or stash pop the user hasn't finished, or null (#13741). `git add -A` would mark
- * its conflicts resolved as they stand, and the push would publish them. Same checks as `gbrain git commit-push`.
+ * One line naming the merge, rebase, cherry-pick or stash pop that isn't finished in `root`, or null (#13741). `git add -A` would
+ * mark its conflicts resolved as they stand, and the push would publish them. Same checks as `gbrain git commit-push`; ending
+ * the operation is up to the agent's harness and the user.
  */
-async function unfinishedGitOperation(root: string): Promise<Pick<WorkspacePushResult, 'code' | 'reason' | 'suggestion' | 'detail'> | null> {
-  const [{ assertNoOperationInProgress }, { assertNoUnmergedPaths }] = await Promise.all([import('./git/commit-push.ts'), import('./git/skipped-paths.ts')]);
+async function unfinishedGitOperation(root: string): Promise<Required<Pick<WorkspacePushResult, 'code' | 'reason'>> | null> {
+  const [{ assertNoOperationInProgress }, { unmergedPaths }] = await Promise.all([import('./git/commit-push.ts'), import('./git/skipped-paths.ts')]);
   try {
-    assertNoUnmergedPaths(root, []); // no paths named: the whole index
     assertNoOperationInProgress(root);
-    return null;
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
-    return { code: e.code, reason: `${e.code}: ${e.message}`, suggestion: e.suggestion, detail: e.detail };
+    return { code: e.code, reason: `${e.code}: ${e.message} Nothing was committed or pushed.` };
   }
+  return unmergedPaths(root, []).length // no paths named: the whole index
+    ? { code: 'commit_paths_unmerged', reason: `commit_paths_unmerged: A git merge or stash pop has unresolved conflicts in ${root}. Nothing was committed or pushed.` }
+    : null;
 }
 
 export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspacePushResult> {

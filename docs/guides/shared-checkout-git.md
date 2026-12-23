@@ -620,8 +620,12 @@ before anything else. Never delete the directory first.
    git stash list
    ```
 
-3. End the rebase. `git rebase --abort` returns the branch to where it was
-   before the rebase started, so local commits are kept. If it refuses, use
+3. Before you end the rebase, run `git status` and `git diff`, show the user
+   what is there and ask. `git rebase --abort` deletes every uncommitted change
+   to a tracked file for good, conflicts someone already resolved and other
+   writers' edits included. Copy anything worth keeping out of the checkout
+   first. With their agreement, `git rebase --abort` returns the branch to where
+   it was before the rebase started, so local commits are kept. If it refuses, use
    `git rebase --quit`, which leaves HEAD, the index and the working tree as
    they are.
 4. Check whether the edits are back: `git rebase --abort` re-applies the
