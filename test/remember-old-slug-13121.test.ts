@@ -328,10 +328,13 @@ for (const backend of testBackends()) describe(`[${backend}] a remembered fact i
     await call(ctx, 'put_page', { slug: 'people/ama-example', content: person('Ama Example', 'A nurse in Accra.') });
     await call(ctx, 'put_page', { slug: 'companies/ama-example', content: '---\ntype: company\ntitle: Ama Example\n---\n\nA bakery.\n' });
     await call(ctx, 'put_page', { slug: 'people/ama-example-lisbon', content: person('Ama Example', 'A pilot in Lisbon.') });
+    await call(ctx, 'put_page', { slug: 'people/ama-example-accra', content: person('Ama Example', 'A baker in Accra.') });
     await call(ctx, 'put_page', { slug: 'people/kofi-smith-example', content: person('Kofi Smith-Example', 'Notes.') });
     await upkeep(engine);
     await remove(ctx, 'companies/ama-example');
     await remove(ctx, 'people/ama-example-lisbon', true);
+    await call(ctx, 'put_page', { slug: 'people/ama-example-accra', content: person('Ama Mensah-Example', 'A baker in Accra.'),
+      expected_revision: (await engine.readPageSnapshot('people/ama-example-accra', { sourceId: 'default' }))!.revision });
     await call(ctx, 'put_page', { slug: 'people/kofi', content: person('Kofi', 'Another Kofi, a barber.') });
     await upkeep(engine);
     expect(await fact(engine, ama)).toMatchObject({ entity_slug: 'ama-example', fenced: false });
