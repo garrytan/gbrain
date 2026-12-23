@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**9,010 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**9,013 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,582 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,585 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 105 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -856,7 +856,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `timeline_queries` | `pages` | 49 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::all_pages`, +3 | dep facts → pages |
 | `timeline_queries` | `sources` | 6 | `sources::DEFAULT_SOURCE`, `sources::all_sources` | dep facts → pages |
 | `timeline` | `generations` | 1 | `generations::timeline_hidden_by_rederive` | dep facts → pages |
-| `timeline` | `pages` | 36 | `pages::PageInput`, `pages::PageInput::default`, `pages::PageRecord`, `pages::PutPageOptions`, +6 | dep facts → pages |
+| `timeline` | `pages` | 39 | `pages::PageInput`, `pages::PageInput::default`, `pages::PageRecord`, `pages::PutPageOptions`, +6 | dep facts → pages |
 | `timeline` | `sources` | 6 | `sources::DEFAULT_SOURCE`, `sources::SourceInput` | dep facts → pages |
 
 ### facts → access (33 module pairs, allowed direction)
