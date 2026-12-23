@@ -32,7 +32,7 @@ import { withRequestSignal } from '../request-signal.ts';
 import { withResponseDeferral } from '../background-work.ts';
 import { recordLiveCliOpEpisodeFireAndForget } from '../episodes/live-hooks.ts';
 import { resolveLiveHookBrainId } from '../episodes/personal-default.ts';
-import { claudeLoginMismatch, providerEnv, type CliSocketIdentity } from './identity.ts';
+import { claudeLoginMismatch, providerEnv, routingMismatch, type CliSocketIdentity } from './identity.ts';
 import { DEFAULT_READ_WALLCLOCK_MS, MAX_ROUND_TRIP_MS, MODEL_SETTINGS_REFUSAL, refusalFor, SEARCH_SETTINGS_REFUSAL, SETTINGS_UNREADABLE, serializeOperationError, warmRoundTripTimeout, type CliSocketRequest, type ResultFrame } from './protocol.ts';
 
 /** File config merged with the DB plane, read fresh for every request (inside its config snapshot), as a cold CLI reads it at connect. */
@@ -66,8 +66,8 @@ export const settingsRefusal: SettingsCheck = async (engine, merged, cli) => {
   const comparable = (config: AIGatewayConfig) => JSON.stringify({ ...config, env: providerEnv().map(name => config.env[name] ?? null) });
   try {
     if (comparable(await freshGatewayConfig(engine, buildGatewayConfig(merged))) !== comparable(requireConfig())) return MODEL_SETTINGS_REFUSAL;
-    const login = claudeLoginMismatch(cli, process.env, [requireConfig(), merged, rows]);
-    if (login) return refusalFor(login);
+    const account = routingMismatch(cli, process.env, requireConfig().env) ?? claudeLoginMismatch(cli, process.env, [requireConfig(), merged, rows]);
+    if (account) return refusalFor(account);
   } catch (error) {
     if (error instanceof AIConfigError) return MODEL_SETTINGS_REFUSAL; // the cold path reports the unusable model
     throw error;

@@ -165,6 +165,9 @@ runs on, and the call takes its cold path until the serve restarts:
   every call, and refuses (`model settings`) when they differ, so query text
   never goes to a model you have replaced. A newer list of OpenAI models that
   changes an unpinned default refuses the same way.
+- **A provider key saved with `gbrain creds set`** or on the Connections page is used
+  from the next call. If it changes a default model, the serve refuses
+  (`model settings`) until its next MCP call or a restart.
 - **`search.hnsw_iterative_scan`, `search.vector_legacy_guard` and
   `search.vector_halfvec_index`** are kept from the first search or CLI read the serve answers, so a
   change refuses (`search settings`).

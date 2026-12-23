@@ -23,8 +23,9 @@ import { MODEL_SETTINGS_REFUSAL, refusalFor, SEARCH_SETTINGS_REFUSAL, SETTINGS_U
 import { _uninstallOutputCaptureForTests, installOutputCapture } from '../src/core/cli-socket/output-capture.ts';
 
 import { mergeDbPlaneConfig } from '../src/cli/db-plane-config.ts';
-import { reconfigureGatewayWithEngine, resetGateway } from '../src/core/ai/gateway.ts';
+import { reconfigureGatewayWithEngine, requireConfig, resetGateway, settleSavedKeyModels } from '../src/core/ai/gateway.ts';
 import { loadConfig } from '../src/core/config.ts';
+import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { FILE_CONFIG_BY_ENGINE } from '../src/core/published-config.ts';
 import { _resetHnswIterativeScanForTests, resolveHnswIterativeScan } from '../src/core/search/hnsw-iterative-scan.ts';
 import { _resetVectorLegacyGuardForTests, resolveVectorLegacyGuard } from '../src/core/search/vector-legacy-guard.ts';
@@ -135,7 +136,7 @@ describe('a serve whose models were changed in the brain (gbrain config set, a d
         await engine.setConfig('models.expansion', 'litellm:model-old');
         await mergeDbPlaneConfig(engine, loadConfig()!, new WeakMap());
         const ask = async (extra: Partial<CliSocketRequest> = {}, on: PGLiteEngine = engine) => {
-          const { frame, settled } = await executeCliSocketRequest(on, { v: 1, identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env: {} }),
+          const { frame, settled } = await executeCliSocketRequest(on, { v: 1, identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env: { LITELLM_BASE_URL: process.env.LITELLM_BASE_URL } }),
             command: 'search', kind: 'op', op: 'search', params: { query: 'alpha' }, routing: { cwd: home, source_env: null }, cli: { quiet: true, timeout_ms: null }, ...extra } as CliSocketRequest, undefined, settingsRefusal);
           await settled;
           return frame.kind === 'fallback' ? frame.reason : frame.kind;
@@ -172,7 +173,7 @@ describe('a serve whose models were changed in the brain (gbrain config set, a d
         expect(await ask()).toBe('result');
 
         // A model that runs through the `claude` command: the login it uses must be the caller's.
-        const as = (env: Record<string, string>) => ask({ identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env }) });
+        const as = (env: Record<string, string>) => ask({ identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env: { LITELLM_BASE_URL: process.env.LITELLM_BASE_URL, ...env } }) });
         await withEnv({ CLAUDE_CONFIG_DIR: '/profiles/a', CLAUDE_CODE_OAUTH_TOKEN: undefined }, async () => {
           await engine.setConfig('search.intent_patterns', JSON.stringify({ temporal: ['claude-cli release'] }));
           expect(await as({ HOME: home, CLAUDE_CONFIG_DIR: '/profiles/b' })).toBe('result');
@@ -195,7 +196,7 @@ describe('a serve whose models were changed in the brain (gbrain config set, a d
         const merged = await mergedRequestConfig(engine);
         const first = await withRequestConfigSnapshot(engine, async () => {
           await requestConfigRows(engine);
-          const identity = cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env: {} });
+          const identity = cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env: { LITELLM_BASE_URL: process.env.LITELLM_BASE_URL } });
           const other = await settingsRefusal(engine, { ...merged, search: { ...merged.search, hnsw_iterative_scan: 'off' } }, identity);
           return [other, await settingsRefusal(engine, merged, identity)];
         });
@@ -232,6 +233,45 @@ describe('a serve whose models were changed in the brain (gbrain config set, a d
       resetGateway();
       _resetHnswIterativeScanForTests();
       _resetVectorLegacyGuardForTests();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('a provider key saved while the serve runs is used at once, and refuses only while it leaves the serve on a default model a cold CLI would not pick', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-cli-sock-saved-key-'));
+    mkdirSync(join(home, '.gbrain'));
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(home, 'brain') }));
+    installOutputCapture();
+    const dead = 'http://127.0.0.1:9';
+    try {
+      await withEnv({ GBRAIN_HOME: home, HOME: home, GBRAIN_BRAIN_ID: undefined, GBRAIN_MODEL: undefined, GBRAIN_CHAT_MODEL: undefined, GBRAIN_EXPANSION_MODEL: undefined, GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_MODEL_DISCOVERY: '0',
+        OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, GOOGLE_GENERATIVE_AI_API_KEY: undefined, GEMINI_API_KEY: undefined, VOYAGE_API_KEY: undefined, DEEPSEEK_API_KEY: undefined,
+        OPENAI_ORG_ID: 'org-a', OPENAI_BASE_URL: dead, ANTHROPIC_BASE_URL: dead, GOOGLE_GENERATIVE_AI_BASE_URL: dead }, async () => {
+        await mergeDbPlaneConfig(engine, loadConfig()!, new WeakMap());
+        const caller = { OPENAI_BASE_URL: dead, ANTHROPIC_BASE_URL: dead, GOOGLE_GENERATIVE_AI_BASE_URL: dead };
+        const ask = async (env: Record<string, string> = caller) => {
+          const { frame, settled } = await executeCliSocketRequest(engine, { v: 1, identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env }),
+            command: 'search', kind: 'op', op: 'search', params: { query: 'alpha', match: 'keyword' }, routing: { cwd: home, source_env: null }, cli: { quiet: true, timeout_ms: null } } as CliSocketRequest, undefined, settingsRefusal);
+          await settled;
+          return frame.kind === 'fallback' ? frame.reason : frame.kind;
+        };
+        const save = (provider: string) => new FileVaultBackend().upsertGrant({ entry: { id: `${provider}:default`, provider, kind: 'api_key', client_ref: 'byo', secret: { token: `synthetic-${provider}` },
+          meta: { account: 'default', connected_at: '2026-12-01T00:00:00.000Z', use_allowed_at: '2026-12-01T00:00:00.000Z' } } });
+        expect(await ask()).toBe('result');
+        await save('voyage');
+        expect(await ask()).toBe('result');
+        expect(requireConfig().env.VOYAGE_API_KEY).toBe('synthetic-voyage');
+        await save('openai');
+        expect(await ask()).toBe(MODEL_SETTINGS_REFUSAL);
+        await settleSavedKeyModels(engine);
+        expect(requireConfig().expansion_model).toStartWith('openai:');
+        // The key makes the serve's OpenAI organization matter, which was idle when the socket opened.
+        expect(await ask()).toBe(refusalFor('env OPENAI_ORG_ID'));
+        expect(await ask({ ...caller, OPENAI_ORG_ID: 'org-b' })).toBe(refusalFor('env OPENAI_ORG_ID'));
+        expect(await ask({ ...caller, OPENAI_ORG_ID: 'org-a' })).toBe('result');
+      });
+    } finally {
+      resetGateway();
       rmSync(home, { recursive: true, force: true });
     }
   });

@@ -123,7 +123,7 @@ function guardrailModule(spec: string): string {
  * The serve compares such a name only when the other side can use its provider, so a variable of a provider neither
  * side can call (an Azure API version on a brain with no Azure endpoint) no longer sends a CLI to its cold path.
  */
-function inertProviderEnv(merged: Record<string, string>): Set<string> {
+function inertProviderEnv(merged: Record<string, string | undefined>): Set<string> {
   const inert = new Set<string>();
   const live = new Set<string>(EXTRA_PROVIDER_ENV);
   for (const recipe of listRecipes()) {
@@ -226,7 +226,7 @@ export interface CliSocketIdentity {
   env: BehaviorEnv;
   /** Each provider credential that is set, as a SHA-256: a serve holding another key would bill and send text to another account. */
   provider_keys: Record<string, string>;
-  /** Variables (as SHA-256) that matter only in some cases: routing variables of providers this side's environment and file cannot call (compared for `database_callable`), and CLAUDE_LOGIN_ENV (`claudeLoginMismatch`). */
+  /** Variables (as SHA-256) that matter only in some cases: routing variables of providers this side's environment and file cannot call (compared for `database_callable` and by `routingMismatch`), and CLAUDE_LOGIN_ENV (`claudeLoginMismatch`). */
   idle_env: Record<string, string>;
   /** The serve's: routing variables of providers it can call only because their key is in the brain's database. */
   database_callable: string[];
@@ -300,6 +300,13 @@ export function behaviorEnvWatch(env: Record<string, string | undefined>): () =>
   };
 }
 
+/** Null when `cli` and this process (`env`) route every provider callable with `keys` (the gateway's environment now) alike: `gbrain creds` can save a key, and so make a variable matter, after the socket opened. */
+export function routingMismatch(cli: CliSocketIdentity, env: Record<string, string | undefined>, keys: Record<string, string | undefined>): string | null {
+  const inert = inertProviderEnv(keys);
+  const differs = providerEnv().find(name => !SECRET_PROVIDER_ENV.test(name) && !inert.has(name) && (cli.idle_env[name] ?? cli.env.values[name]) !== (env[name] ? sha256(env[name]!) : undefined));
+  return differs ? `env ${differs}` : null;
+}
+
 /** What picks the account the local `claude` command runs under, when a model uses it. */
 const CLAUDE_LOGIN_ENV = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN'];
 
@@ -313,11 +320,22 @@ export function claudeLoginMismatch(cli: CliSocketIdentity, env: Record<string, 
 
 /** Null when two read-behavior environments answer a read alike; otherwise the first variable or provider key that differs, named without its value. */
 export function behaviorEnvMismatch(serve: BehaviorEnv, cli: BehaviorEnv): string | null {
-  const names = [...new Set([...Object.keys(serve.values), ...Object.keys(cli.values)])].sort();
-  for (const name of names) if (serve.values[name] !== cli.values[name]) return `env ${name}`;
-  const keys = [...new Set([...serve.credentials, ...cli.credentials])].sort();
-  for (const name of keys) if (serve.credentials.includes(name) !== cli.credentials.includes(name)) return `provider key ${name}`;
-  return null;
+  const [first] = behaviorEnvDifferences(serve, cli);
+  return first ? `${first.credential ? 'provider key' : 'env'} ${first.name}` : null;
+}
+
+/** One variable two read-behavior environments disagree on, and which side sets it. */
+export interface BehaviorEnvDifference { name: string; credential: boolean; inServe: boolean; inCli: boolean }
+
+/** Every difference, settings before provider keys; `providers: false` (a read that calls no provider, #12508) compares READ_BEHAVIOR_ENV alone. */
+export function behaviorEnvDifferences(serve: BehaviorEnv, cli: BehaviorEnv, opts: { providers?: boolean } = {}): BehaviorEnvDifference[] {
+  const providers = opts.providers !== false;
+  const names = [...new Set([...Object.keys(serve.values), ...Object.keys(cli.values)])].sort()
+    .filter(name => serve.values[name] !== cli.values[name] && (providers || READ_BEHAVIOR_ENV.includes(name)));
+  const keys = providers ? [...new Set([...serve.credentials, ...cli.credentials])].sort()
+    .filter(name => serve.credentials.includes(name) !== cli.credentials.includes(name)) : [];
+  return [...names.map(name => ({ name, credential: false, inServe: serve.values[name] !== undefined, inCli: cli.values[name] !== undefined })),
+    ...keys.map(name => ({ name, credential: true, inServe: serve.credentials.includes(name), inCli: cli.credentials.includes(name) }))];
 }
 
 /** True when `value` has the shape of a CliSocketIdentity (the request validator's check). An older release sends none of the last three fields; `cliSocketIdentityMismatch` refuses it as `version`. */
