@@ -205,7 +205,7 @@ export async function performFullSync(
     await settleFullSyncHolds(engine, holds, { root: holdRoot, gitRoot: gitContextRoot, walked, failed: fullFailureSet, unreadableDirs: holdUnreadable });
   }
   const blockingUnreadable = importUnreadable.length > 0
-    ? await entriesThatMayHoldPages(engine, importUnreadable, { root: syncScopeRoot, sourceId: opts.sourceId, includeGitignored: opts.includeGitignored })
+    ? await entriesThatMayHoldPages(engine, importUnreadable, { root: syncScopeRoot, sourceId: opts.sourceId })
     : importUnreadable;
   const importUnreadableSet = new Set(holdUnreadable.map(u => u.path));
   const isUnreadableImportPath = (p: string): boolean =>

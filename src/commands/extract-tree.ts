@@ -30,7 +30,7 @@ export class UnreadableMarkdownTreeError extends Error {
   readonly rootDir: string;
   readonly unreadable: ReadonlyArray<UncheckablePath>;
 
-  constructor(rootDir: string, unreadable: ReadonlyArray<UncheckablePath>) {
+  constructor(rootDir: string, unreadable: ReadonlyArray<UncheckablePath>, scope = '') {
     const sample = unreadable
       .slice(0, 20)
       .map(u => `${sanitizePathForDisplay(u.path || '.')} (${u.code})`)
@@ -39,7 +39,7 @@ export class UnreadableMarkdownTreeError extends Error {
     super(
       `Cannot read ${sample}${more} under ${sanitizePathForDisplay(rootDir)}: ` +
       `aborted before link extraction so saved links into unreadable folders are preserved. ` +
-      `Restore directory/file permissions and re-run.${excludeFolderHint(unreadable)}`,
+      `Restore directory/file permissions and re-run.${excludeFolderHint(unreadable, scope)}`,
     );
     this.name = 'UnreadableMarkdownTreeError';
     this.rootDir = rootDir;
@@ -56,6 +56,8 @@ export interface MarkdownWalkFilter {
   includeHidden?: readonly string[];
   /** #13187: the unreadable entries that may hold a page. The walk stops for these only; unset, for every one. */
   mayHoldPages?: (entries: UncheckablePath[]) => Promise<UncheckablePath[]>;
+  /** The source's folder below the walk's root, when it is not the root itself. */
+  scope?: string;
 }
 
 /**
@@ -386,7 +388,7 @@ export async function indexMarkdownTree(
 async function refuseUnreadable(dir: string, unreadable: UncheckablePath[], filter: MarkdownWalkFilter | undefined): Promise<void> {
   if (unreadable.length === 0) return;
   const blocking = await filter?.mayHoldPages?.(unreadable) ?? unreadable;
-  if (blocking.length > 0) throw new UnreadableMarkdownTreeError(dir, blocking);
+  if (blocking.length > 0) throw new UnreadableMarkdownTreeError(dir, blocking, filter?.scope);
 }
 
 /** Walk `dir` honoring persisted `sync.exclude` / `sync.include_hidden` and `sync.metafile_pages`. */

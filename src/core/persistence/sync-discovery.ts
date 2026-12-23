@@ -509,7 +509,7 @@ async function loadManagedWorkingTreeManifest(
     return eligible(u.path);
   }), { root: gitRoot, scope: scope || '', sourceId });
   if (inScope.length === 0) return manifest;
-  const warning = formatUncheckableWarning(inScope, 'working-tree sync', gitRoot);
+  const warning = formatUncheckableWarning(inScope, 'working-tree sync', gitRoot, scope || '');
   serr(warning);
   throw opError(
     'file_unreadable',

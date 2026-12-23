@@ -1101,7 +1101,7 @@ async function resolveWorkingTreeScope(
     ? await entriesThatMayHoldPages(engine, syncableUncheckable, { root: gitContextRoot, scope: syncScopeRelPath, sourceId: opts.sourceId })
     : syncableUncheckable;
   if (importWorkingTree && workingTreeUncheckable.length > 0) {
-    serr(formatUncheckableWarning(workingTreeUncheckable, 'working-tree sync', gitContextRoot));
+    serr(formatUncheckableWarning(workingTreeUncheckable, 'working-tree sync', gitContextRoot, syncScopeRelPath));
   }
 
   let uncommittedDrift: { added: number; modified: number; deleted: number } | undefined;

@@ -289,10 +289,11 @@ export function filterUncheckableWorkingTreeManifest(
   };
 }
 
-/** The other way out for a folder without notes, such as a disk's own or a database's: leave it out of the sync. */
-export function excludeFolderHint(unreadable: ReadonlyArray<UncheckablePath>): string {
-  const folder = unreadable.find(entry => entry.isDir && entry.path && entry.path !== '.');
-  return folder ? ` If a folder holds no notes, add it to the sync.exclude config instead, for example ${sanitizePathForDisplay(folder.path)}/**.` : '';
+/** The other way out for a folder without notes, such as a disk's own or a database's: leave it out of the sync. Patterns are matched from the source's folder, `scope` below the paths' root. */
+export function excludeFolderHint(unreadable: ReadonlyArray<UncheckablePath>, scope = ''): string {
+  const below = scope ? `${scope}/` : '';
+  const folder = unreadable.find(entry => entry.isDir && !entry.nameUnsure && entry.path && entry.path !== '.' && entry.path.startsWith(below));
+  return folder ? ` If a folder holds no notes, add it to the sync.exclude config instead, for example ${sanitizePathForDisplay(folder.path.slice(below.length))}/**.` : '';
 }
 
 /** Format a clear operator warning naming errno code(s) and unreadable path(s). */
@@ -300,6 +301,7 @@ export function formatUncheckableWarning(
   uncheckable: ReadonlyArray<UncheckablePath>,
   mode: 'full sync' | 'working-tree sync',
   rootPath?: string,
+  scope = '',
 ): string {
   const sample = uncheckable
     .slice(0, 20)
@@ -309,6 +311,6 @@ export function formatUncheckableWarning(
   const macHint = removableVolumeUncheckableHint(rootPath, uncheckable, hostMacOsVolumeProbe());
   return (
     `\n  WARNING: kept ${uncheckable.length} live page(s) during ${mode} because their files could not be checked on disk (${sample}${more}). ` +
-    `Only ENOENT/ENOTDIR proves a file was removed. No pages were deleted for them; restore directory/file permissions or disk access and sync again.${excludeFolderHint(uncheckable)}${macHint}`
+    `Only ENOENT/ENOTDIR proves a file was removed. No pages were deleted for them; restore directory/file permissions or disk access and sync again.${excludeFolderHint(uncheckable, scope)}${macHint}`
   );
 }

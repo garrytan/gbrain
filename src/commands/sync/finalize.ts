@@ -414,7 +414,7 @@ export function buildExtractTreeFilter(
 
 /** `buildExtractTreeFilter`, and stop only for an unreadable folder that may hold a page (#13187). */
 function syncTreeFilter(engine: BrainEngine, plan: Parameters<typeof buildExtractTreeFilter>[0] & Pick<SyncPlan, 'opts' | 'gitContextRoot' | 'syncScopeRelPath'>): MarkdownWalkFilter {
-  return { ...buildExtractTreeFilter(plan), mayHoldPages: entries => entriesThatMayHoldPages(engine, entries, { root: plan.gitContextRoot, scope: plan.syncScopeRelPath, sourceId: plan.opts.sourceId }) };
+  return { ...buildExtractTreeFilter(plan), scope: plan.syncScopeRelPath, mayHoldPages: entries => entriesThatMayHoldPages(engine, entries, { root: plan.gitContextRoot, scope: plan.syncScopeRelPath, sourceId: plan.opts.sourceId }) };
 }
 
 async function applyBookmarkGate(
