@@ -21,6 +21,7 @@ import { loadSensitivityConfig } from '../src/core/context/sensitivity-scan.ts';
 import { isPrivatePage } from '../src/core/search/private-visibility.ts';
 import * as tokenBudget from '../src/core/search/token-budget.ts';
 import type { Page, PageFilters, GetPageOpts } from '../src/core/types.ts';
+import { withOnWrite } from './helpers/on-write.ts';
 
 let tmp: string | null = null;
 afterEach(() => {
@@ -225,7 +226,7 @@ describe('compileView — digest', () => {
 });
 
 describe('compileView — sensitivity scan integration', () => {
-  test('a scan hit drops the entry and reports {slug, family, fingerprint}', async () => {
+  test('a scan hit drops the entry and reports {slug, family, fingerprint}', () => withOnWrite('redact', async () => {
     const dirty = [
       ...FIXTURE_PAGES,
       page('concepts/dirty', {
@@ -242,7 +243,7 @@ describe('compileView — sensitivity scan integration', () => {
     expect(meta.scan_drops[0].fingerprint).toMatch(/^sha256:[0-9a-f]{16}$/);
     // Clean entries still compiled.
     expect(text).toContain('concepts/alpha');
-  });
+  }));
 });
 
 describe('compileView — recency arm (adversarial review: newest-first + tie-drop)', () => {
