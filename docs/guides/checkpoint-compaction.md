@@ -131,6 +131,13 @@ config while serve resolves it from DB config. Keep
 resolves as a typed `not_found` skip on the flush and the sweep extracts from
 wherever the hook actually wrote.
 
+**A folder of your own is safe to name there.** Only in gbrain's default folder
+does the end of a session delete old files. In any other folder nothing is
+deleted by age, because neither a name nor a session record proves that gbrain
+wrote a file. So the transcripts gbrain saves there stay as well; delete them
+yourself when you no longer want them. A resumed session writes its transcript
+again and keeps text it would replace in a `.replaced-` file beside it.
+
 **Remote thin clients:** link re-pull over remote MCP sees world-grade fences
 (private-visibility facts are stripped by `get_page`'s trust boundary). The
 trusted-local lane (CLI, hooks, IPC) sees the full fence.

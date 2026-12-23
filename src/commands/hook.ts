@@ -78,7 +78,8 @@ import {
   segmentHash,
   sessionCorpusFileName,
 } from '../core/context/corpus-segments.ts';
-import { openSessionCorpus } from '../core/context/corpus-source.ts';
+import { isOwnMark, keepReplacedText, replaceFile } from '../core/context/corpus-marks.ts';
+import { isOwnCorpusFolder, isOwnFolder, openSessionCorpus } from '../core/context/corpus-source.ts';
 import { hookLaneLabel, resolveSeat, seatReasonHint, writeSeatSidecar } from '../core/context/seat.ts';
 import { hookSpeakerDecision, type AncestorProcess } from '../core/context/session-speaker.ts';
 import { gateWritebackTurn, WRITEBACK_SKIP_REASONS } from '../core/facts/writeback-gate.ts';
@@ -697,10 +698,11 @@ export function memoryDigest(memoryPath: string): string | null {
   }
 }
 
+const LIVE_BUFFERS = join('transcripts', 'live');
 async function liveBufferDir(): Promise<string> {
   const home = await resolveHome();
   ensureDir0700(join(home, 'transcripts'));
-  return ensureDir0700(join(home, 'transcripts', 'live'));
+  return ensureDir0700(join(home, LIVE_BUFFERS));
 }
 
 async function pushStatusNote(): Promise<string | null> {
@@ -1528,7 +1530,8 @@ async function hookStop(io: HookIo): Promise<number> {
     j = await readStdinJson(io, 300);
     // #5558: stop no longer buffers assistant text; GC drains any buffers
     // older binaries left behind.
-    gcOldFiles(await liveBufferDir(), STOP_BUFFER_RETENTION_MS);
+    const buffers = await liveBufferDir();
+    if (isOwnFolder(buffers, await resolveHome(), LIVE_BUFFERS)) gcOldFiles(buffers, STOP_BUFFER_RETENTION_MS);
   } catch (e) {
     outcome = 'error';
     reason = errorCode(e);
@@ -1843,6 +1846,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         // legitimately hold assistant turns alone.
         if (parsed.genuineUserTurnIndexes.length === 0 && bytesN >= conf.size) degrade('no_user_turns');
         const { root, dir, stamp, source } = await sessionCorpus(io, cfg, sessionId, ws ?? hookSessionCwd());
+        const ownFolder = isOwnCorpusFolder(root, await resolveHome()); // #13401: a folder the user chose holds their files too
         const speaker = hookSpeaker(io, dir, sessionId);
         if (speaker.bank !== true) {
           segmentMode = speaker.reason;
@@ -1893,10 +1897,8 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
           // resumed session's new turns were being permanently skipped when the
           // completion sidecar survived the overwrite).
           const corpusFile = join(dir, sessionCorpusFileName(sessionId, stamp));
-          const tmpCorpus = `${corpusFile}.tmp-${process.pid}`;
           recordCaptureIfOff(cfg, corpusFile, text, source); // #6091, before the rename
-          writeFileSync(tmpCorpus, text, { mode: 0o600 });
-          renameSync(tmpCorpus, corpusFile);
+          replaceFile(corpusFile, text, () => { if (!ownFolder) keepReplacedText(corpusFile, text); });
           await clearDriftStatus(io.harness ?? 'claude-code'); // #8016: a lane that saves turns again is not drifting
           // Additive signal for a local third-party consumer (never gbrain
           // itself): the corpus file above is done, hashed post-redaction so
@@ -1930,18 +1932,18 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
             }
           }
           try {
-            rmSync(corpusFile + CORPUS_INGESTED_SUFFIX, { force: true });
+            if (isOwnMark(corpusFile + CORPUS_INGESTED_SUFFIX)) rmSync(corpusFile + CORPUS_INGESTED_SUFFIX, { force: true });
           } catch {
             /* best effort — sidecar invalidation never fails the hook */
           }
           try {
-            rmSync(corpusFile + CORPUS_CLAIM_SUFFIX, { force: true });
+            if (isOwnMark(corpusFile + CORPUS_CLAIM_SUFFIX)) rmSync(corpusFile + CORPUS_CLAIM_SUFFIX, { force: true });
           } catch {
             /* best effort */
           }
         }
         const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
-        for (const gcDir of [dir, root]) { // the spool and the legacy top level
+        for (const gcDir of ownFolder ? [dir, root] : []) { // the spool and the legacy top level
           gcCorpusTurnFiles(gcDir, retentionMs); // [G15]; un-ingested turns kept longer (E-N1)
           gcCorpusArtifacts(gcDir, retentionMs, [CORPUS_INGESTED_SUFFIX, CORPUS_CLAIM_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, HARVEST_RECEIPT_SUFFIX, CORPUS_FAILURE_SUFFIX], [dir, root]); // #6611
         }
@@ -1998,8 +2000,8 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
   // GC this session's stop buffer [G15].
   try {
     const dir = await liveBufferDir();
-    rmSync(join(dir, `${sessionId}.txt`), { force: true });
-  } catch {
+    if (isOwnFolder(dir, await resolveHome(), LIVE_BUFFERS)) rmSync(join(dir, `${sessionId}.txt`), { force: true });
+  } catch { // silent-read-ok: only this session's buffer stays behind
     /* best effort */
   }
 

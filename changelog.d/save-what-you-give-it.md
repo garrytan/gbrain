@@ -4,7 +4,7 @@
 
 ### Changed
 - **A password or key in a note or chat is now shown to every login that can read it.** Search, recall and the other read tools used to replace what looked like a credential; now they return the text as it was saved, and so do the models that read it. Page reads always did. Who can read a page or room hasn't changed.
-- **To hide credentials, run `gbrain config set secrets.on_write redact`** on the machine that holds the brain. It hides them while saving and in search and recall results. The setting used to cover only pages that agents write over MCP. If you already set it to `redact` or `block`, chats, imports and results stay redacted, and Gmail follows it too unless `google.gmail.redact_credentials` is set.
+- **If you already set `secrets.on_write` to `redact` or `block`, it keeps working for now.** It will be removed in a later release. Until then it hides credentials while saving and in search and recall results, so your chats, imports and results stay redacted. It used to cover only pages that agents write over MCP. Gmail follows it too unless `google.gmail.redact_credentials` is set.
 - By default, nothing is scanned or redacted while saving either. Chats, the conversation archive, chat connectors, call imports, captured sessions, profile imports, storage cards and reasons for a change are saved as they were given. Until now most of these hid what looked like a credential, and the original was gone from the brain. Email addresses in chats and calls are no longer hidden either.
 - Core memory and `gbrain compile-context` leave a page out only when it matches your own patterns or word list, unless the setting is on.
 - Your own patterns in `~/.gbrain/harvest-private-patterns.txt` still apply, whatever the setting is.
