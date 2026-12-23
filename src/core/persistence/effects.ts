@@ -26,6 +26,7 @@ import { validateEmbeddingCreds, EmbeddingCredentialError } from '../embed-prefl
 import { wrapChunkTextsForStoredMode } from '../embedding-context.ts';
 import { isEmbedRetriableError, MAX_RATE_LIMIT_RETRIES, rateLimitDelayMs, restampIfDemotedToTitleTier, transientBackoffMs } from '../embed-retry.ts';
 import { AIConfigError, normalizeAIError } from '../ai/errors.ts';
+import { keptEmbedVectors, paidEmbedInputs } from '../ai/embed-batch-plan.ts';
 import { EMBEDDING_ZERO_NORM, isEmbeddingZeroNormError, type EmbeddingZeroNormError } from '../ai/embedding-guard.ts';
 import { isAIInvocationPolicyError, withAIInvocationPreflight } from '../ai/invocation-guard.ts';
 import { quoteIdentifier } from '../search/embedding-column.ts';
@@ -715,6 +716,8 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
     let vectors: (Float32Array | null)[];
     // #4616: a degenerate vector refuses only its own chunk; the usable vectors still install.
     let refused: EmbeddingZeroNormError | undefined;
+    // #12110: a failure in the middle keeps the vectors already paid for; the effect then fails, and its retry buys the rest.
+    let failure: unknown;
     try {
       await renew();
       signal.throwIfAborted();
@@ -726,16 +729,24 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
       }, () => (opts.embedding?.embed ?? embedBatch)(wrapChunkTextsForStoredMode(prepared.snapshot.page, pending), { abortSignal: signal, maxRetries: 0 }));
       await grant?.settle({ ok: true });
     } catch (error) {
-      await grant?.settle({ ok: isEmbeddingZeroNormError(error) }).catch(() => {});
-      if (!isEmbeddingZeroNormError(error) || error.vectors.length !== pending.length) throw error;
-      refused = error;
-      vectors = error.vectors;
+      const paid = paidEmbedInputs(error);
+      await grant?.settle(isEmbeddingZeroNormError(error) ? { ok: true } : paid ? { ok: true, completed: paid } : { ok: false }).catch(() => {});
+      if (isEmbeddingZeroNormError(error) && error.vectors.length === pending.length) {
+        refused = error;
+        vectors = error.vectors;
+      } else {
+        // A synopsis page is rebuilt as a whole on every attempt, so a part of it would be bought again anyway.
+        const kept = prepared.snapshot.page.contextual_retrieval_mode === 'per_chunk_synopsis' ? undefined : keptEmbedVectors(error, pending.length);
+        if (!kept) throw error;
+        failure = error;
+        vectors = kept;
+      }
     } finally {
       clearInterval(interval);
       await renewing;
     }
     signal.throwIfAborted();
-    if (vectors.length !== pending.length || pending.some((_, index) => !vectors[index]?.length && !refused?.failures.some(f => f.index === index))) {
+    if (vectors.length !== pending.length || failure === undefined && pending.some((_, index) => !vectors[index]?.length && !refused?.failures.some(f => f.index === index))) {
       throw opError('embedding_unavailable', 'The provider returned an incomplete embedding batch.',
         `No vectors were installed for ${snapshot.page.slug} in source ${effect.source_id}; the effect worker tries again with backoff up to its attempt limit. If it keeps failing, check the embedding provider.`,
         { fix: embeddingsFix() });
@@ -755,7 +766,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
       // still match and settles like a superseded one: the newer revision's own effect embeds the rest.
       const installed = (await installPageEmbeddings(tx, prepared, pending.map((chunk, i) => ({ chunk_index: chunk.chunk_index,
         chunk_text: chunk.chunk_text, chunk_source: chunk.chunk_source, embedding: vectors[i] ?? undefined, model: opts.embedding?.model })),
-      refused || grant?.deferred ? undefined : signature)).complete;
+      refused || failure !== undefined || grant?.deferred ? undefined : signature)).complete;
       if (installed && refused) {
         // A refused chunk keeps no vector from an earlier convention, and the page reads as not fully embedded.
         const ids = refused.failures.map(f => pending[f.index]?.id).filter((id): id is number => id !== undefined);
@@ -763,11 +774,13 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
           embedded_text_hash=NULL,embedding_input_hash=NULL,embedding_pending_since=COALESCE(embedding_pending_since,now()) WHERE page_id=$1 AND id=ANY($2::int[])`, [prepared.snapshot.page.id, ids]);
         await tx.executeRaw('UPDATE pages SET embedding_signature=NULL WHERE id=$1', [prepared.snapshot.page.id]);
       }
-      if (installed && !refused) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, snapshot.page.slug, effect.source_id);
+      const whole = installed && !refused && failure === undefined;
+      if (whole) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, snapshot.page.slug, effect.source_id);
       signal.throwIfAborted();
-      if (installed && !refused) await finishPage(tx, effect, snapshot);
+      if (whole) await finishPage(tx, effect, snapshot);
       return installed;
     });
+    if (failure !== undefined) throw failure;
     if (installed && refused) {
       // Terminal, never retried: the same input would return the same vector. A scan moves on to its next
       // page; the page keeps no signature, so `gbrain embed --stale` finds it.
@@ -822,6 +835,7 @@ async function embedSegmentedEffect(engine: BrainEngine, config: GBrainConfig, e
     } });
   if (result.stopped === 'budget') { await completeEffect(engine, effect, { embedding: 'skipped', reason: 'budget_capped' }); return; }
   if (result.stopped === 'page_moved') { await completeEffect(engine, effect, { embedding: 'superseded', reason: 'revision_changed' }); return; }
+  if (result.failure !== undefined) throw result.failure;
   if (result.stopped === 'busy') throw pageEmbeddingLeaseUnavailable(page.id, false);
   const stamp = await resolveProvenanceStamp(engine, signature);
   if (stamp) await stampIfPageProvenanceComplete(engine, page.slug, page.source_id, stamp);

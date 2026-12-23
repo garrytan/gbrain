@@ -81,6 +81,7 @@ import type { GBrainConfig } from '../config.ts';
 import { mergedProviderEnv } from './provider-env.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
+import { askWidthFirst, noteWrongWidth, recoverEmbeddingAnswer } from './embedding-answer-faults.ts';
 import { orderEmbeddingRowsByIndex, wrapEmbeddingResponseOrderFetch } from './embedding-response-order.ts';
 import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
@@ -487,7 +488,7 @@ export function configureGateway(config: AIGatewayConfig): void {
   setThinkingOffBaseUrls(config.base_urls);
   processState.modelCache.clear();
   clearQueryEmbedCache();
-  processState.shrink.clear();
+  processState.shrink.clear(); processState.widthChecks.clear();
   // A (re)configure is a new env snapshot: a key that appeared or vanished
   // since the last no_key audit row deserves a fresh once-per-process row.
   processState.noKeyNoticed.clear();
@@ -665,7 +666,7 @@ async function resolveGatewayModels(engine: BrainEngine): Promise<AIGatewayConfi
   processState.config = { ...cfg, expansion_model: expansion.full, chat_model: chat.full };
   setGatewayModelSource('expansion', expansion.full, dbExpansion ? { source: 'config_key', origin: 'expansion_model' } : gatewayModelSource('expansion', expansionDetailed, expansionEffective));
   setGatewayModelSource('chat', chat.full, dbChat ? { source: 'config_key', origin: 'chat_model' } : gatewayModelSource('chat', chatDetailed, chatEffective));
-  processState.modelCache.clear(); clearQueryEmbedCache(); processState.shrink.clear();
+  processState.modelCache.clear(); clearQueryEmbedCache(); processState.shrink.clear(); processState.widthChecks.clear();
   if (expansion.error ?? chat.error) throw (expansion.error ?? chat.error);
   return processState.config;
 }
@@ -759,7 +760,7 @@ function clearGatewayState(): void {
   stashGatewayAnthropicKeyFromEnv(undefined); // gateway-owned snapshot dies with the config
   processState.modelCache.clear();
   clearQueryEmbedCache();
-  processState.shrink.clear();
+  processState.shrink.clear(); processState.widthChecks.clear();
   _embedTransport = sdkEmbedMany;
   _generateTextTransport = sdkGenerateText;
   _generateObjectTransport = sdkGenerateObject;
@@ -1671,7 +1672,7 @@ export async function embed(texts: string[], opts?: EmbedOpts): Promise<Float32A
     ? planned.flatMap(batch => capBatchItems(batch, perCall)) : planned;
 
   const allEmbeddings = await runAdmittedEmbedBatches(batches, truncated.length, sent, `${recipe.id}:${modelId}`,
-    batch => embedSubBatch(batch, model, providerOpts, expected, recipe, modelId, resolveTarget, opts));
+    batch => askWidthFirst(gw().widthChecks, `${recipe.id}:${modelId}:${expected}`, opts?.inputType, opts?.abortSignal, () => embedSubBatch(batch, model, providerOpts, expected, recipe, modelId, resolveTarget, opts)));
   return screenEmbeddings(truncated, sent, allEmbeddings, `${recipe.id}:${modelId}`);
 }
 
@@ -1791,7 +1792,7 @@ async function embedSubBatch(
       // deadline) — shorter wins.
       abortSignal: withDefaultTimeout(opts?.abortSignal, AI_EMBED_TIMEOUT_MS),
       ...(maxRetries !== undefined ? { maxRetries } : {}),
-    })), embedUsage, err => unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : sdkInvocationUsage(err));
+    }).catch(error => recoverEmbeddingAnswer(error, texts.length) as never)), embedUsage, err => unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : sdkInvocationUsage(err));
     // Carry the threaded input_type across the SDK boundary via
     // __embedInputTypeStore (the adapter strips it from providerOptions —
     // see the store's doc comment). Populated only when dimsProviderOptions
@@ -1821,7 +1822,7 @@ async function embedSubBatch(
     const embeddings: number[][] = result.embeddings.map((e: number[]) => fitMatryoshkaPrefix(recipe, modelId, e, expectedDims)); // PR #5921
     for (const embedding of embeddings) {
       if (Array.isArray(embedding) && embedding.length !== expectedDims) {
-        throw embeddingDimMismatchError(modelId, embedding.length, expectedDims, `gbrain migrate --embedding-model ${getEmbeddingModel()} --embedding-dimensions ${embedding.length}`, { provider: recipe.id, baseUrl: gw().config?.base_urls?.[recipe.id], defaultBaseUrl: recipe.base_url_default });
+        throw noteWrongWidth(gw().widthChecks, `${servedModel}:${expectedDims}`, embeddingDimMismatchError(modelId, embedding.length, expectedDims, `gbrain migrate --embedding-model ${getEmbeddingModel()} --embedding-dimensions ${embedding.length}`, { provider: recipe.id, baseUrl: gw().config?.base_urls?.[recipe.id], defaultBaseUrl: recipe.base_url_default }));
       }
     }
 

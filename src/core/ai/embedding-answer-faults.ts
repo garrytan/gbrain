@@ -1,0 +1,122 @@
+/**
+ * Two provider faults that used to be paid for again on every run (#12110).
+ *
+ * A vector of another width than the brain's cannot be stored, and no other text gets a better one: `EmbeddingWidthError`
+ * tells a bulk run to stop, and the gateway remembers it, so the next file, page or batch of claims is not sent.
+ *
+ * A vector with a NaN or infinite coordinate arrives as `null` (or as a bare `NaN` token, or `1e999`), because JSON has no
+ * such number. The AI SDK then rejects the whole answer. `recoverEmbeddingAnswer` reads it again, so only that input is
+ * refused (`embedding-guard.ts`) and the other vectors of the request are kept.
+ */
+import { AIConfigError } from './errors.ts';
+import { orderEmbeddingRowsByIndex } from './embedding-response-order.ts';
+
+/** The provider answered with vectors of another width than the brain's column. */
+export class EmbeddingWidthError extends AIConfigError {
+  constructor(message: string, fix: string) {
+    super(message, fix);
+    this.name = 'EmbeddingWidthError';
+  }
+}
+
+export function isEmbeddingWidthError(error: unknown): error is EmbeddingWidthError {
+  return error instanceof EmbeddingWidthError;
+}
+
+/** `run.reason` of a bulk run that stopped because no page can get a storable vector. */
+export const WRONG_WIDTH_STOP = 'wrong_width';
+
+/** Whether `error` ends the whole bulk run: marks it stopped, saying why the first time. */
+export function stopAtWrongWidth(run: { reason?: string }, error: unknown, say: (line: string) => void): boolean {
+  if (!isEmbeddingWidthError(error)) return false;
+  if (run.reason !== WRONG_WIDTH_STOP) say(`\n  [embed] stopped: ${error.message} ${error.fix} Nothing more is sent in this run; the chunks left stay queued for \`gbrain embed --stale\`.`);
+  run.reason = WRONG_WIDTH_STOP;
+  return true;
+}
+
+/** Long enough that an import or a nightly run pays once, short enough that a long-lived process notices a repaired provider. */
+const WRONG_WIDTH_PAUSE_MS = 5 * 60_000;
+
+/** What is known about the width one `provider:model:requested width` answers with. */
+interface WidthCheck {
+  right?: boolean;
+  wrong?: { error: EmbeddingWidthError; until: number };
+  /** Settles with the request that finds out. */
+  asking?: Promise<void>;
+}
+export type WidthChecks = Map<string, WidthCheck>;
+
+export function noteWrongWidth(checks: WidthChecks, key: string, error: EmbeddingWidthError): EmbeddingWidthError {
+  const check = checks.get(key) ?? {};
+  checks.set(key, Object.assign(check, { right: false, wrong: { error, until: Date.now() + WRONG_WIDTH_PAUSE_MS } }));
+  return error;
+}
+
+/**
+ * Send one document request. While the model's width is unknown, it goes out alone and the requests beside it wait for its
+ * answer; after a wrong width, the next ones are refused here without being sent until the pause is over. A query is
+ * always sent: it is one input.
+ */
+export async function askWidthFirst<T>(checks: WidthChecks, key: string, inputType: string | undefined, signal: AbortSignal | undefined, request: () => Promise<T>): Promise<T> {
+  if (inputType === 'query') return request();
+  const check = checks.get(key) ?? {};
+  checks.set(key, check);
+  if (check.asking) await settledOrAborted(check.asking, signal);
+  if (check.wrong && Date.now() < check.wrong.until) throw new EmbeddingWidthError(check.wrong.error.message, check.wrong.error.fix!);
+  if (check.right || check.asking) return request();
+  let settled!: () => void;
+  check.asking = new Promise<void>(resolve => { settled = resolve; });
+  try {
+    const answer = await request();
+    check.right = true;
+    return answer;
+  } finally {
+    check.asking = undefined;
+    settled();
+  }
+}
+
+function settledOrAborted(request: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return request;
+  return new Promise(resolve => {
+    const done = () => { signal.removeEventListener('abort', done); resolve(); };
+    if (signal.aborted) { resolve(); return; }
+    signal.addEventListener('abort', done, { once: true });
+    void request.then(done);
+  });
+}
+
+const NON_FINITE_TOKEN = /([[,:]\s*)-?(?:NaN|Infinity)(?=\s*[,\]}])/g;
+const NON_FINITE_TEXT = new Set(['NaN', 'Infinity', '-Infinity']);
+
+function coordinates(row: unknown): number[] | null {
+  const raw = (row as { embedding?: unknown } | null)?.embedding ?? (row as { values?: unknown } | null)?.values;
+  if (!Array.isArray(raw)) return null;
+  const out: number[] = [];
+  for (const value of raw) {
+    if (typeof value === 'number') out.push(value);
+    else if (value === null || NON_FINITE_TEXT.has(value)) out.push(NaN);
+    else return null;
+  }
+  return out;
+}
+
+/**
+ * The vectors of a success answer the SDK rejected because a coordinate is not a finite number, with NaN in its place.
+ * Any other failure, and an answer that does not hold one vector per input, is thrown unchanged.
+ */
+export function recoverEmbeddingAnswer(error: unknown, inputs: number): { embeddings: number[][]; usage?: { tokens: number } } {
+  const call = ((error as { lastError?: unknown } | null)?.lastError ?? error) as { statusCode?: unknown; responseBody?: unknown } | null;
+  if (typeof call?.statusCode !== 'number' || call.statusCode < 200 || call.statusCode > 299 || typeof call.responseBody !== 'string') throw error;
+  let embeddings: (number[] | null)[];
+  let tokens: unknown;
+  try {
+    const body = JSON.parse(call.responseBody.replace(NON_FINITE_TOKEN, '$1null'));
+    embeddings = orderEmbeddingRowsByIndex<unknown>(body.data ?? body.embeddings, inputs, 'Embedding provider').rows.map(coordinates);
+    tokens = body.usage?.prompt_tokens ?? body.usage?.total_tokens;
+  } catch {
+    throw error;
+  }
+  if (embeddings.some(vector => vector === null) || !embeddings.some(vector => vector!.some(value => !Number.isFinite(value)))) throw error;
+  return { embeddings: embeddings as number[][], ...(typeof tokens === 'number' ? { usage: { tokens } } : {}) };
+}

@@ -41,7 +41,8 @@ import { estimateCostFromChars } from './embedding-pricing.ts';
 import { reservationCostUsd, usageCostUsd } from './budget/reservation-cost.ts';
 import { BudgetTracker, type PricingOverrides } from './budget/budget-tracker.ts';
 import { getCurrentBudgetTracker, withBudgetTracker } from './ai/gateway.ts';
-import { readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
+import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
+import { keptEmbedVectors, paidEmbedInputs, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { recordOnTracker } from './ai/budget-record.ts';
 import { RESERVATION_WINDOW_SQL, RESERVED_AT_SQL, reserveDerivationSpend, settleLedgerReservation, type PageSpendDecision, type PageSpendGrant,
   type PageSpendKind, type PageSpendSignature } from './page-spend.ts';
@@ -381,7 +382,7 @@ export async function listBudgetLimitedPages(engine: Pick<BrainEngine, 'executeR
   return rows.map(row => ({ ...row, spent_usd: Number(row.spent_usd), cap_usd: row.cap_usd === null ? null : Number(row.cap_usd), pending_chunks: Number(row.pending_chunks), pending_chars: Number(row.pending_chars) }));
 }
 
-/** Run the provider call under a grant: booked as spent once it returns, settled proportionally on partial BudgetExhausted, released if nothing completed. */
+/** Run the provider call under a grant: booked as spent once it returns, in proportion to the vectors a stopped or failed call still paid for, released if there are none. */
 export async function spendGrant<T>(grant: Pick<PageEmbedGrant, 'settle'> | undefined, call: () => Promise<T>): Promise<T> {
   if (!grant) return call();
   try {
@@ -390,9 +391,24 @@ export async function spendGrant<T>(grant: Pick<PageEmbedGrant, 'settle'> | unde
     await grant.settle(partial && partial.completed > 0 ? { ok: true, completed: partial.vectors.map(v => v !== null) } : { ok: true });
     return out;
   } catch (error) {
-    const partial = readPartialEmbedProgress(error);
-    await grant.settle(partial && partial.completed > 0 ? { ok: true, completed: partial.vectors.map(v => v !== null) } : { ok: false }).catch(() => {});
+    const paid = paidEmbedInputs(error);
+    await grant.settle(paid ? { ok: true, completed: paid } : { ok: false }).catch(() => {});
     throw error;
+  }
+}
+
+/**
+ * spendGrant for a page's chunk texts that keeps what a failed call already paid for (#12110): the vectors, null where one
+ * is missing, and the error to act on once they are installed. A call that paid for no vector throws.
+ */
+export async function spendGrantKeepingPaid(grant: Parameters<typeof spendGrant>[0], inputs: number,
+  call: () => Promise<Float32Array[]>): Promise<{ vectors: (Float32Array | null)[]; stopped?: unknown }> {
+  try {
+    return { vectors: await spendGrant(grant, call) };
+  } catch (error) {
+    const vectors = keptEmbedVectors(error, inputs);
+    if (!vectors || isAIInvocationPolicyError(error)) throw error;
+    return { vectors, stopped: error };
   }
 }
 

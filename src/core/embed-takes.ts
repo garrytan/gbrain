@@ -11,8 +11,10 @@
 
 import type { BrainEngine, StaleTakeRow, TakeEmbeddingInput } from './engine.ts';
 import { embedBatchWithBackoff } from '../commands/embed.ts';
+import { stopAtWrongWidth } from './ai/embedding-answer-faults.ts';
+import { spendGrantKeepingPaid } from './page-embedding-budget.ts';
 import { getEmbeddingDimensions, getEmbeddingModel } from './ai/gateway.ts';
-import { slog } from './console-prefix.ts';
+import { serr, slog } from './console-prefix.ts';
 import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { currentEmbeddingSignature } from './embedding.ts';
 
@@ -37,6 +39,8 @@ export interface EmbedTakesResult {
   failures: number;
   failure_samples: string[];
   dryRun: boolean;
+  /** `wrong_width` (#12110): the pass stopped because the provider's vectors don't fit takes.embedding. */
+  reason?: string;
 }
 
 /** `takes.auto_embed` (config) with `GBRAIN_EMBED_TAKES` (env) taking precedence; default on. */
@@ -98,31 +102,30 @@ export async function embedStaleTakes(
   for (let start = 0; start < stale.length; start += batchSize) {
     if (opts.signal?.aborted) break;
     const batch = stale.slice(start, start + batchSize);
+    let failed = batch.length;
     try {
-      const embeddings = await embedFn(
-        batch.map((row) => row.claim),
-        { abortSignal: opts.signal },
-      );
+      const { vectors: embeddings, stopped } = await spendGrantKeepingPaid(undefined, batch.length,
+        () => embedFn(batch.map((row) => row.claim), { abortSignal: opts.signal }));
       if (embeddings.length !== batch.length) {
         throw new Error(`embedding provider returned ${embeddings.length} vectors for ${batch.length} takes`);
       }
-      const writes: TakeEmbeddingInput[] = batch.map((row: StaleTakeRow, index) => ({
-        take_id: row.take_id,
-        embedding: embeddings[index],
-        claim: row.claim,
-        model,
-      }));
+      const writes: TakeEmbeddingInput[] = batch.flatMap((row: StaleTakeRow, index) => {
+        const embedding = embeddings[index];
+        return embedding ? [{ take_id: row.take_id, embedding, claim: row.claim, model }] : [];
+      });
       const written = opts.assertOwned
         ? await engine.transaction(async tx => { await opts.assertOwned!(tx); return tx.updateTakeEmbeddings(writes, { signal: opts.signal }); })
         : await engine.updateTakeEmbeddings(writes, { signal: opts.signal });
       result.embedded += written;
-      result.discarded += batch.length - written;
+      result.discarded += writes.length - written;
+      if (stopped !== undefined) { failed = batch.length - writes.length; throw stopped; }
     } catch (error: unknown) {
       if (isAIInvocationPolicyError(error)) throw error;
-      result.failures += batch.length;
+      result.failures += failed;
       if (result.failure_samples.length < 10) {
         result.failure_samples.push(error instanceof Error ? error.message : String(error));
       }
+      if (stopAtWrongWidth(result, error, serr)) break;
     }
     opts.onProgress?.(Math.min(start + batch.length, stale.length), stale.length, result.embedded);
   }

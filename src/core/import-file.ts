@@ -45,7 +45,7 @@ import { embedMultimodal, currentEmbeddingSignature } from './embedding.ts';
 // mid-sync no longer aborts the whole file import. Same core→commands edge
 // precedent as embed-stale.ts.
 import { embedBatchKeepingUsable, embedBatchWithBackoff } from './embed-retry.ts';
-import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
+import { keptEmbedVectors } from './ai/embed-batch-plan.ts';
 import { slugifyPath, slugifyCodePath, isCodeFilePath, hasMalformedPathSegment } from './sync.ts';
 import { addCodeReferenceLinks } from './engine-sql/links.ts';
 import type { ChunkInput, Page, PageInput, PageType } from './types.ts';
@@ -683,9 +683,9 @@ export async function importFromContent(
       if (noEmbed || pending.length === 0) return;
       const prefix = modeRequiresWrapper(effectiveCRMode) && !modeRequiresSynopsis(effectiveCRMode) ? buildContextualPrefix(parsed.title, null) : null;
       const wrappedTexts = pending.map(i => prefix ? wrapChunkForEmbedding(chunks[i].chunk_text, prefix, chunks[i].chunk_source) : chunks[i].chunk_text);
-      const { vectors: embeddings, refused, partial } = await embedBatchKeepingUsable(wrappedTexts);
+      const { vectors: embeddings, refused, partial, failure = partial?.error } = await embedBatchKeepingUsable(wrappedTexts);
       if (refused) embeddingPartialNotice = `${refused.message} ${refused.suggestionFor(slug, sourceId)}`;
-      else if (partial) embeddingPartialNotice = `${partial.error.message}; kept ${partial.completed}/${chunks.length} paid chunk embedding(s), remaining queued for \`gbrain embed --stale\`.`;
+      else if (failure !== undefined) embeddingPartialNotice = `${failure instanceof Error ? failure.message : String(failure)}; kept ${embeddings.filter(Boolean).length}/${chunks.length} paid chunk embedding(s), remaining queued for \`gbrain embed --stale\`.`;
       pending.forEach((i, j) => {
         if (!embeddings[j]) return;
         chunks[i].embedding = embeddings[j]!;
@@ -1350,8 +1350,8 @@ export async function importCodeFile(
       }
     } catch (e: unknown) {
       codeEmbeddingFailed = true;
-      // #4616: keep the usable vectors of a partially refused batch.
-      if (isEmbeddingZeroNormError(e)) needsEmbedIndexes.forEach((i, j) => { if (e.vectors[j]) chunks[i]!.embedding = e.vectors[j]!; });
+      // Keep what the call already paid for: the usable vectors of a partially refused (#4616) or failed (#12110) batch.
+      needsEmbedIndexes.forEach((i, j, all) => { chunks[i]!.embedding = keptEmbedVectors(e, all.length)?.[j] ?? undefined; });
       console.warn(`[gbrain] embedding failed for code file ${slug}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
