@@ -316,7 +316,7 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     }
   }, 120_000);
 
-  for (const release of ['before ids went by place', 'since']) for (const note of [false, true]) test(`replies archived in full before library text counted keep their day when the session goes on, archived ${release}${note ? ', with a note' : ''}`, async () => {
+  for (const release of ['before ids went by place', 'since']) for (const [note, idle] of [[false, false], [false, true], [true, true]] as const) test(`replies archived in full before library text counted keep their day when the session goes on, archived ${release}${note ? ', with a note' : idle ? '' : ', with no pass in between'}`, async () => {
     const excerpt = fenceLibraryExcerpt({ librarySlug: 'sf-call-1906', citationId: 'cit:v1:sf-call-1906:0123456789abcdef:newspaper-ocr:sn00000001%3A1906-04-19%3Ap1#raw_bytes=0-120;slice=0123456789abcdef', text: 'Synthetic report of tents in the park.' });
     const read = line({ type: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'mcp__gbrain__query', arguments: '{}' }] }) + line({ type: 'tool_result', tool_call_id: 'c1', content: excerpt });
     writeFileSync(log, SYSTEM + user('question one') + read + assistant('answer one') + user('question two') + assistant('answer two'));
@@ -335,7 +335,7 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     const [stored] = await engine.executeRaw<{ slug: string; body: string }>("SELECT slug, compiled_truth AS body FROM pages WHERE slug LIKE 'conversations/grok/2026-11-10/%'");
     const full = stored!.body.replace(LIBRARY_REPLY_WITHHELD, 'answer one').replace(LIBRARY_REPLY_WITHHELD, 'answer two');
     await engine.executeRaw(`UPDATE pages SET compiled_truth = $1${note ? ', source_kind = NULL, ingested_via = NULL' : ''} WHERE slug = $2`, [note ? full + '\n\nMy own note.' : full, stored!.slug]);
-    await run('2026-11-10T13:00:00Z');
+    if (idle) await run('2026-11-10T13:00:00Z');
     appendFileSync(log, user('question three') + assistant('answer three'));
     summary(start, '2026-11-12T13:00:00.000Z');
     for (const hour of ['14', '15']) {
