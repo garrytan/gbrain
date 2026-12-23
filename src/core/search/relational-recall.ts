@@ -630,8 +630,25 @@ async function planChain(
       anchors: ChainAnchor[];
       plan: RelationalPlan;
     }> = [];
+    // Pack-specific parses can differ, but identical structural plans are one
+    // logical chain interpretation. Execute those once across their union of
+    // sources so the frontier cap is global; per-source signatures still
+    // partition orientation and vocabulary inside the coordinated walk.
+    const executions = new Map<string, { plan: RelationalPlan; groups: ChainPackGroup[] }>();
     for (const { group, plan } of planned) {
-      const refs = await resolveSeedScoped(engine, group.sources, plan.anchor, scopedOpts, chainAnchorTypes(plan, group.signatures));
+      const key = JSON.stringify([plan.anchor, plan.excludeAnchor, plan.hops.map(h => [h.linkTypes, h.toward, h.nodeType ?? null, h.status ?? null])]);
+      const execution = executions.get(key) ?? { plan, groups: [] };
+      execution.groups.push(group);
+      executions.set(key, execution);
+    }
+    for (const { groups: planGroups, plan } of executions.values()) {
+      const refsByKey = new Map<string, { source_id: string; slug: string }>();
+      for (const group of planGroups) {
+        for (const ref of await resolveSeedScoped(engine, group.sources, plan.anchor, scopedOpts, chainAnchorTypes(plan, group.signatures))) {
+          refsByKey.set(`${ref.source_id}:${ref.slug}`, ref);
+        }
+      }
+      const refs = [...refsByKey.values()].sort((a, b) => a.source_id.localeCompare(b.source_id) || a.slug.localeCompare(b.slug));
       const anchors: ChainAnchor[] = hasBounds
         ? await resolveCutoffChainAnchors(engine, refs, scopedOpts, bounds)
         : (await Promise.all(refs.map(ref => resolveChainAnchors(engine, ref.slug, { ...scopedOpts, sourceIds: undefined, sourceId: ref.source_id })))).flat();
@@ -639,11 +656,19 @@ async function planChain(
       // Live relationships by default; a tense marker on one relation ("formerly advised") sets that hop's status.
       const asOf = cutoffAsOfDay(scopedOpts);
       const temporal = await edgeValidityEnabled(engine) ? { status: 'live' as const, ...(asOf ? { asOf } : {}) } : undefined;
-      let hopIndex = 0;
+      let currentHop = 1;
       const chainEngine = hasBounds
-        ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds, ++hopIndex === plan.hops.length) }
+        ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds, currentHop === plan.hops.length) }
         : engine;
-      const run = await runRelationalChain(chainEngine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor }, temporal ? { ...scopedOpts, temporal } : scopedOpts, DEFAULT_CHAIN_LIMITS, group.signatures);
+      const signaturesBySource = new Map<string, ChainSignatureMap>();
+      for (const group of planGroups) for (const sourceId of group.sources) if (!signaturesBySource.has(sourceId)) signaturesBySource.set(sourceId, group.signatures);
+      const unionSignatures = Object.freeze(Object.assign({}, ...planGroups.map(group => group.signatures))) as ChainSignatureMap;
+      const run = await runRelationalChain(
+        chainEngine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor },
+        temporal ? { ...scopedOpts, temporal } : scopedOpts, DEFAULT_CHAIN_LIMITS, unionSignatures,
+        sourceId => signaturesBySource.get(sourceId),
+        hasBounds ? { onHopStart: hopIndex => { currentHop = hopIndex; } } : undefined,
+      );
       runs.push({ ...run, anchors, plan });
     }
 

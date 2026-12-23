@@ -13,7 +13,7 @@
 
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { chainSignaturesWithLinkTypes, DEFAULT_CHAIN_LIMITS, runRelationalChain, linkFamily, validateChainHops, type ChainAnchor, type ChainPlan } from '../src/core/search/relational-chain.ts';
+import { chainSignaturesWithLinkTypes, DEFAULT_CHAIN_LIMITS, runRelationalChain, runRelationalChainBySource, linkFamily, validateChainHops, type ChainAnchor, type ChainPlan } from '../src/core/search/relational-chain.ts';
 import { QUARANTINE_KEY } from '../src/core/quarantine.ts';
 
 let eng: PGLiteEngine;
@@ -158,6 +158,31 @@ describe('runRelationalChain', () => {
     expect(answers(unconstrained.rows)).toContain('people/gail-example');
     expect(answers(constrained.rows)).not.toContain('people/frank-example');
     expect(answers(constrained.rows)).toContain('people/gail-example');
+  });
+
+  test('federated execution shares one frontier cap across sources', async () => {
+    await eng.executeRaw(`INSERT INTO sources (id, name) VALUES ('fed', 'fed') ON CONFLICT (id) DO NOTHING`);
+    for (const sourceId of ['default', 'fed'] as const) {
+      const pageOpts = sourceId === 'default' ? undefined : { sourceId } as never;
+      const linkOpts = sourceId === 'default' ? undefined : { fromSourceId: sourceId, toSourceId: sourceId } as never;
+      await eng.putPage('people/federated-anchor-example', { type: 'person' as never, title: 'federated anchor', compiled_truth: 'anchor body', timeline: '' }, pageOpts as never);
+      for (let i = 1; i <= 3; i++) {
+        const company = `companies/${sourceId}-frontier-${i}-example`;
+        const founder = `people/${sourceId}-frontier-${i}-example`;
+        await eng.putPage(company, { type: 'company' as never, title: company, compiled_truth: `${company} body`, timeline: '' }, pageOpts as never);
+        await eng.putPage(founder, { type: 'person' as never, title: founder, compiled_truth: `${founder} body`, timeline: '' }, pageOpts as never);
+        await eng.addLink('people/federated-anchor-example', company, 'backed the company', 'invested_in', 'manual', undefined, undefined, linkOpts);
+        await eng.addLink(founder, company, 'founded the company', 'founded', 'manual', undefined, undefined, linkOpts);
+      }
+    }
+    const anchorRows = await eng.executeRaw<{ id: number; source_id: string }>(`SELECT id, source_id FROM pages WHERE slug = 'people/federated-anchor-example' ORDER BY source_id`);
+    const anchors: ChainAnchor[] = anchorRows.map(r => ({ page_id: Number(r.id), slug: 'people/federated-anchor-example', source_id: r.source_id }));
+    const { rows, diagnostics } = await runRelationalChainBySource(
+      eng, anchors, investedThenFounders, {}, { ...DEFAULT_CHAIN_LIMITS, frontierCap: 5 }, chainSignaturesWithLinkTypes([]), () => chainSignaturesWithLinkTypes([]),
+    );
+    expect(diagnostics.cap_hit).toEqual({ cap: 'frontier', hop: 2 });
+    expect(diagnostics.per_hop[1]?.frontier).toBe(5);
+    expect(rows.filter(r => r.role === 'answer')).toHaveLength(5);
   });
 
   test('the anchor can be an answer when the plan does not exclude it', async () => {
