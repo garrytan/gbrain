@@ -308,6 +308,7 @@ const MAX_KEPT_NAMED = 5;
 async function keptTranscriptProblem(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>, details: Record<string, unknown>, sourceIds: () => Promise<ReadonlySet<string>>): Promise<string | null> {
   if (await extractionTurnedOff(engine)) return null;
   const dir = await sessionCorpusDir(engine, fileCfg);
+  if (!isOwnCorpusFolder(dir, resolveGbrainHome())) return null; // #13401: nothing is deleted there, so nothing is kept past a limit
   const days = corpusRetentionDays(fileCfg) * CORPUS_UNINGESTED_RETENTION_FACTOR;
   const now = Date.now();
   let known: ReadonlySet<string> | null = null;

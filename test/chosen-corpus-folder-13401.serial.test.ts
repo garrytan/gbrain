@@ -4,7 +4,7 @@
  *
  * SERIAL: mutates GBRAIN_HOME and the database URLs.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -331,6 +331,43 @@ test('a sweep replaces no file that only has the name of its marks', async () =>
     expect(readFileSync(join(chosen, 'free.txt.ingested'), 'utf8')).toContain('writeback_off'); // control: an ordinary file is still handled
   } finally { await engine.disconnect(); }
 }, 120_000);
+
+test('with fact extraction turned off a sweep deletes no transcript it began to read in a chosen folder', async () => {
+  const { runMaintenanceSweep } = await import('../src/core/sweep.ts');
+  const { __setChatTransportForTests, configureGateway, resetGateway } = await import('../src/core/ai/gateway.ts');
+  const own = join(tmp, '.gbrain', 'transcripts', 'corpus');
+  const long = Array.from({ length: 24 }, (_, i) => `[user]\n${`part ${i} of the long talk `.repeat(400)}\n`).join('');
+  for (const [folder, stays] of [[chosen, true], [own, false]] as const) {
+    writeConfig(folder);
+    const engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    try {
+      await engine.setConfig('memory.auto_writeback', 'salient');
+      await engine.setConfig('dream.synthesize.session_corpus_dir', folder);
+      configureGateway({ env: { ANTHROPIC_API_KEY: 'test-key' } });
+      __setChatTransportForTests(async () => ({
+        text: '{"facts":[]}', blocks: [], stopReason: 'end', model: 'anthropic:test-stub', providerId: 'anthropic',
+        usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 },
+      }));
+      const interview = aged(join(folder, 'long interview.txt'), 400, long);
+      const sweep = () => runMaintenanceSweep(engine, { sourceId: 'default', capabilities: { embeddings: { available: false }, extraction: { available: true, provider: 'anthropic' }, search: 'keyword-only', mode: 'keyed' }, budgetMs: 60_000 });
+      const [first] = (await sweep()).corpus_files;
+      expect(first!.windows_done).toBeGreaterThan(0);
+      expect(first!.windows_remaining).toBeGreaterThan(0);
+      const kept = (await buildMemoryWritebackCheck(engine)).details?.transcripts_kept;
+      if (stays) expect(kept).toBeUndefined(); // nothing is due there, so doctor offers no command that deletes it
+      else expect(kept).toHaveLength(1);
+      await engine.setConfig('facts.extraction_enabled', 'false');
+      await sweep();
+      expect(existsSync(interview)).toBe(stays);
+    } finally {
+      __setChatTransportForTests(null);
+      resetGateway();
+      await engine.disconnect();
+    }
+  }
+}, 240_000);
 
 test('doctor says that nothing in a chosen folder is deleted, and when old sessions in its own are', async () => {
   const engine = new PGLiteEngine();
