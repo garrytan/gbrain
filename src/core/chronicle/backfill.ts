@@ -105,13 +105,14 @@ function quote(value: string): string {
  */
 function filterDate(flag: string, value: string | undefined, now: Date): string | undefined {
   if (value === undefined) return undefined;
-  let at: string | undefined;
-  try { at = parseSince(value, flag, now.getTime()); } catch { /* refused below */ }
-  if (!at) {
-    throw opError('invalid_params', `${flag} ${value.trim() ? `"${value}" is not a date gbrain can read` : 'needs a date'}. Nothing was queued.`,
-      `Pass a date like ${flag} 2026-03-01, or an age like ${flag} 7d.`);
+  const refusal = (why: string) => opError('invalid_params', `${flag} ${why}. Nothing was queued.`,
+    `Pass a date like ${flag} 2026-03-01, or an age like ${flag} 7d.`);
+  if (!value.trim()) throw refusal('needs a date');
+  try {
+    return parseSince(value, flag, now.getTime());
+  } catch {
+    throw refusal(`"${value}" is not a date gbrain can read`);
   }
-  return at;
 }
 
 export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleBackfillOpts): Promise<ChronicleBackfillResult> {
