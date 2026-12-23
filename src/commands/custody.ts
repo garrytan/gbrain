@@ -664,7 +664,8 @@ const onlyLooks = ({ command, has }: Parsed): boolean => ['list', 'status', 'doc
 async function finishStartOver(run: Run): Promise<void> {
   const dirs = custodyDirs();
   if (!existsSync(switchPath(dirs))) return;
-  await withStoreLock(dirs, async () => {}, run.parsed.has('leftover-notices'));
+  await withStoreLock(dirs, async () => {}, run.parsed.has('start-over'));
+  if (existsSync(switchPath(dirs))) return;
   run.warn('A start-over that was stopped is finished now, and the store in use is the new, empty one. No credential is gone. gbrain custody doctor says how to bring the old ones back.');
 }
 /** Every command names what stopped commands left, unless its own answer already does. */

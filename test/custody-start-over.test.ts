@@ -1,7 +1,7 @@
 /** A start-over that is killed at any step says what happened, and every way on brings all credentials back, with and without the old recovery key. */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanMachines, machine, piped, tree, type Machine } from './helpers/custody-home.ts';
 
@@ -29,6 +29,15 @@ async function bringBack(m: Machine, key: string | null, open: string): Promise<
   const done = await m.run([...args, '--apply', '--expect', plan.json.hash], given);
   expect([done.exit, done.json.restored]).toEqual([0, IDS]);
   for (const id of IDS) { expect((await m.run(['get', id, '--recovery-key-stdin', '--out', join(m.root, `out-${id}`)], piped(open))).exit).toBe(0); expect(readFileSync(join(m.root, `out-${id}`), 'utf8')).toBe(value(id)); }
+}
+/** Starts over again with a new key, and then runs every restore that doctor prints. */
+async function startAgain(m: Machine, key: string | null, ids = IDS): Promise<void> {
+  const next = join(m.root, 'next.key'), args = key ? ['--recovery-key-stdin'] : [], given = () => key ? piped(key) : {};
+  expect((await m.run(['init', '--start-over', '--recovery-out', next])).exit).toBe(0);
+  const said = await m.text(['doctor']), folders = [...new Set([...(said.out + said.err).matchAll(/gbrain custody restore (\S+)/g)].map(match => match[1]!))];
+  for (const folder of folders) { const plan = await m.run(['restore', folder, ...args], given()); await m.run(['restore', folder, ...args, '--apply', '--expect', plan.json.hash], given()); }
+  for (const id of ids) { expect([id, (await m.run(['get', id, '--recovery-key-stdin', '--out', join(m.root, `again-${id}`)], piped(keyIn(next)))).exit]).toEqual([id, 0]); expect(readFileSync(join(m.root, `again-${id}`), 'utf8')).toBe(value(id)); }
+  expect((await m.run(['status'])).json).toMatchObject({ credentials: 0, unverified: ids.length });
 }
 const keyIn = (path: string): string => readFileSync(path, 'utf8').match(/AGE-SECRET-KEY-PQ-1[A-Z0-9]+/)![0];
 
@@ -80,24 +89,64 @@ describe('a start-over whose prepared store is missing or not whole', () => {
       expect([args[0], done.exit, said.includes('not here, or not whole'), said.includes('is finished now')]).toEqual([args[0]!, 1, true, false]);
     }
     expect(tree(copy.gbrain).replaceAll(/^.*(custody\.lock|\.locks|logs).*$/gm, '')).toBe(before.replaceAll(/^.*(custody\.lock|\.locks|logs).*$/gm, ''));
-    const ended = await copy.run(['remove', '--leftover-notices']), inUse = at === 'switch_recorded';
-    expect([ended.exit, ended.json.reason, ended.json.message.includes(inUse ? 'still the old one' : 'No store is in use here now')]).toEqual([1, 'start_over_given_up', true]);
-    const next = join(copy.root, 'next.key');
-    if (inUse) {
-      const status = await copy.run(['status']);
-      expect([status.exit, status.json.credentials]).toEqual([0, 2]);
-      for (const id of IDS) { expect((await copy.run(['get', id, '--recovery-key-stdin', '--out', join(copy.root, id)], piped(key))).exit).toBe(0); expect(readFileSync(join(copy.root, id), 'utf8')).toBe(value(id)); }
-      return;
-    }
-    expect((await copy.run(['init', '--start-over', '--recovery-out', next])).exit).toBe(0);
-    const said = await copy.text(['doctor']), folders = [...new Set([...(said.out + said.err).matchAll(/gbrain custody restore (\S+)/g)].map(match => match[1]!))], back = new Set<string>();
-    for (const folder of folders) {
-      const plan = await copy.run(['restore', folder, '--recovery-key-stdin'], piped(key));
-      const done = await copy.run(['restore', folder, '--recovery-key-stdin', '--apply', '--expect', plan.json.hash], piped(key));
-      for (const id of [...(done.json.restored ?? []), ...(done.json.existing ?? [])]) back.add(id);
-    }
-    expect([...back].sort()).toEqual(IDS);
+    await startAgain(copy, null);
+    const again = copyWithout(m, leaves);
+    await startAgain(again, key);
   }, 120_000);
+
+  test.each(STEPS)('stopped at %s, with a switch record that can not be read: the start-over is the way out, also without the old key', async at => {
+    const { m, out } = await stored();
+    kill(m, at, out);
+    writeFileSync(join(m.gbrain, 'custody-switch.json'), '{');
+    expect((await m.run(['remove', '--leftover-notices'])).json.reason).toBe('start_over_incomplete');
+    await startAgain(m, null);
+  }, 120_000);
+
+  test('the second start-over can be killed at any step too', async () => {
+    const { m, out } = await stored();
+    kill(m, 'switch_credential', out);
+    const lacks = (path: string): boolean => /custody\.new-[0-9a-f]+$/.test(path), args = (copy: Machine) => ['init', '--start-over', '--recovery-out', join(copy.root, 'second.key')];
+    const first = copyWithout(m, lacks), steps = JSON.parse(child('custody-kill-child.ts', first, ['0', ...args(first)]).stdout.toString()).steps as string[];
+    expect(steps).toEqual(expect.arrayContaining(['switch_recorded', 'switch_credential', 'switch_moved']));
+    for (const [index, step] of steps.entries()) {
+      const copy = copyWithout(m, lacks);
+      expect([step, child('custody-kill-child.ts', copy, [String(index + 1), ...args(copy)]).signal]).toEqual([step, 'SIGKILL']);
+      const record = join(copy.gbrain, 'custody-switch.json'), begun = !existsSync(record) || readFileSync(record, 'utf8') !== readFileSync(join(m.gbrain, 'custody-switch.json'), 'utf8');
+      expect([step, (await copy.run(['remove', '--leftover-notices'])).json.reason ?? null]).toEqual([step, begun ? null : 'start_over_incomplete']);
+      await startAgain(copy, null);
+    }
+  }, 120_000);
+
+  test('a copy that has the earlier record beside the new store in use: what was stored there since comes back too, and no key is called useless', async () => {
+    const { m, out } = await stored();
+    kill(m, 'switch_moved', out);
+    const record = readFileSync(join(m.gbrain, 'custody-switch.json'));
+    expect((await m.run(['put', 'three', '--type', 'secret_file', '--stdin'], piped(value('three')))).exit).toBe(0);
+    writeFileSync(join(m.gbrain, 'custody-switch.json'), record, { mode: 0o600 });
+    const said = await m.text(['put', 'four', '--type', 'secret_file', '--stdin'], piped(value('four')));
+    expect([said.exit, said.err.includes('not whole'), said.err.includes('opens nothing')]).toEqual([1, true, false]);
+    await startAgain(m, null, [...IDS, 'three']);
+  }, 60_000);
+
+  test('a copy made file by file around a move: whatever is there twice, a command either finishes or names the way out', async () => {
+    const { m, out } = await stored(), old = machine(), late = (from: Machine, to: Machine, name: string) => cpSync(join(from.gbrain, name), join(to.gbrain, name), { recursive: true });
+    cpSync(m.gbrain, old.gbrain, { recursive: true });
+    kill(m, 'switch_moved', out);
+    const prepared = readdirSync(m.gbrain).find(name => name.startsWith('custody.new-'))!, moved = readdirSync(m.gbrain).find(name => name.startsWith('custody.old-'))!;
+    const both = copyWithout(m, () => false), twice = copyWithout(m, () => false), alone = copyWithout(m, path => path.endsWith(moved));
+    // The prepared store was copied before the last move, and the same one again after it.
+    cpSync(join(both.gbrain, prepared), both.custody, { recursive: true });
+    expect((await both.run(['remove', '--leftover-notices'])).exit).toBe(0);
+    await bringBack(both, null, keyIn(out));
+    // The old store was copied before the first move, and again after it.
+    late(old, twice, 'custody'); late(old, twice, 'creds');
+    expect((await twice.run(['remove', '--leftover-notices'])).json.reason).toBe('start_over_incomplete');
+    await startAgain(twice, null);
+    // The new store is in use, and the old one was not copied.
+    renameSync(join(alone.gbrain, prepared), alone.custody);
+    expect((await alone.run(['put', 'three', '--type', 'secret_file', '--stdin'], piped(value('three')))).exit).toBe(0);
+    expect((await alone.run(['get', 'three', '--recovery-key-stdin', '--out', join(alone.root, 'three')], piped(keyIn(out)))).exit).toBe(0);
+  }, 60_000);
 
   test('a kill after the last move and before the record is gone still counts as finished', async () => {
     const { m, out } = await stored();
