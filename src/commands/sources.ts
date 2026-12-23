@@ -1028,10 +1028,13 @@ async function runRestore(engine: BrainEngine, args: string[]): Promise<void> {
       // would be actively misleading. Surface the real situation instead.
       console.error(`  WARN: ${e.message}`);
       console.error(`  The DB row is restored; gbrain syncs this path read-only.`);
+    } else if (e instanceof SourceOpError && e.code === 'clone_kept') {
+      console.error(`  WARN: ${e.message}`);
+      console.error(`  The DB row is restored.`);
     } else if (e instanceof SourceOpError) {
       console.error(`  WARN: could not re-clone: ${e.message}`);
       console.error(`  The DB row is restored but the on-disk clone is missing.`);
-      console.error(`  Try \`gbrain sync --source ${id}\` to recover, or remove + re-add.`);
+      console.error(`  Try \`gbrain sync --source ${id}\` to recover.`);
     } else {
       throw e;
     }

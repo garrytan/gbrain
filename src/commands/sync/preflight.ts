@@ -475,12 +475,12 @@ async function validateSourceRepoState(engine: BrainEngine, opts: SyncOpts, repo
   // v0.28: source-aware re-clone branch. When the source has a remote_url
   // recorded (i.e. it was registered via `sources add --url`), the on-disk
   // clone is auto-managed. validateRepoState classifies the on-disk state;
-  // we recover from missing/no-git/not-a-dir by re-cloning, refuse on
-  // url-drift or corruption with structured hints.
+  // we recover from missing/no-git/not-a-dir by re-cloning, and on url-drift
+  // or corruption refuse, keep the clone and name the repair.
   if (opts.sourceId) {
     serr(`[gbrain phase] sync.validate_repo_state`);
     const { validateRepoState } = await import('../../core/git-remote.ts');
-    const { recloneIfMissing, isOwnedClone, unownedHint } = await import(
+    const { recloneIfMissing, isOwnedClone, unownedHint, keptCloneHint } = await import(
       '../../core/sources-ops.ts'
     );
     const sourceRow = await engine.getSource(opts.sourceId);
@@ -538,19 +538,8 @@ async function validateSourceRepoState(engine: BrainEngine, opts: SyncOpts, repo
           await recloneIfMissing(engine, opts.sourceId);
           break;
         case 'corrupted':
-          throw new Error(
-            `Source "${opts.sourceId}" clone at ${repoPath} is corrupted ` +
-              `(\`git remote get-url origin\` failed). Run: ` +
-              `gbrain sources remove ${opts.sourceId} --confirm-destructive && ` +
-              `gbrain sources add ${opts.sourceId} --url ${remoteUrl}`,
-          );
         case 'url-drift':
-          throw new Error(
-            `Source "${opts.sourceId}" clone at ${repoPath} has a remote ` +
-              `that differs from config.remote_url=${remoteUrl}. ` +
-              `Re-clone with: gbrain sources rebase-clone ${opts.sourceId} ` +
-              `(if available, else: sources remove + sources add).`,
-          );
+          throw new Error(keptCloneHint(ownSrc, repoPath, state, remoteUrl));
       }
     }
   }

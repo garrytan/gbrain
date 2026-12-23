@@ -47,6 +47,7 @@ import type { BrainEngine } from './engine.ts';
 import {
   parseRemoteUrl,
   cloneRepo,
+  isRepoTopLevel,
   validateRepoState,
   inGitCheckout,
   hasTrackedContent,
@@ -89,6 +90,7 @@ export type SourceOpErrorCode =
   | 'clone_dir_outside_gbrain'
   | 'symlink_escape'
   | 'unmanaged_path'
+  | 'clone_kept'
   | 'not_a_git_repo';
 
 export class SourceOpError extends Error {
@@ -391,9 +393,41 @@ export function unownedHint(
     `Source "${src.id}" has config.remote_url set but local_path ${path} is not a clone ` +
     `gbrain created and is not a usable git repo (state: ${state}). gbrain will NOT ` +
     `re-clone over it (it is your working tree, not a gbrain-managed mirror). Restore the ` +
-    `directory yourself, or remove + re-add the source with --url to let gbrain manage the ` +
-    `clone.`
+    `directory yourself, then sync again. Don't remove the source to fix this: that deletes ` +
+    `its pages and facts.`
   );
+}
+
+/** Clone states with nothing of the user's repository left in place; every other state is a clone to keep (#13585). */
+export function cloneIsGone(state: RepoState): boolean {
+  return state === 'missing' || state === 'no-git' || state === 'not-a-dir';
+}
+
+/**
+ * Why gbrain keeps a clone it can't use, and the command that repairs it.
+ * Shared by `gbrain sync` and `gbrain sources restore`. Never names the
+ * removal of the source, which deletes its pages and facts for good.
+ */
+export function keptCloneHint(src: Pick<SourceRow, 'id' | 'local_path' | 'config'>, path: string, state: RepoState, remoteUrl: string): string {
+  const { id } = src;
+  const at = shellQuote(path);
+  const url = shellQuote(remoteUrl);
+  const again = `gbrain sync --source ${id}`;
+  const startOver = isOwnedClone(src)
+    ? ` To start over from ${remoteUrl} instead, move that folder somewhere else and run ${again}: gbrain then clones it again.` : '';
+  if (!isRepoTopLevel(path)) {
+    return `Source "${id}": Git can't read the clone at ${path}, so gbrain doesn't sync it. The clone is kept as it is. See what Git says:\n` +
+      `  git -C ${at} status\n${startOver.trim()}`;
+  }
+  if (state === 'url-drift') {
+    return `Source "${id}": origin of the clone at ${path} isn't ${remoteUrl}, so gbrain doesn't sync it. The clone is kept as it is. ` +
+      `If it's a clone of the same repository, set the address back:\n` +
+      `  git -C ${at} remote set-url origin ${url}\n` +
+      `and run ${again}. To push to another address, set only that one: git -C ${at} remote set-url --push origin <address>.${startOver}`;
+  }
+  return `Source "${id}": the clone at ${path} has no origin, so gbrain doesn't sync it. The clone is kept as it is. Add it again:\n` +
+    `  git -C ${at} remote add origin ${url}\n` +
+    `and run ${again}.${startOver}`;
 }
 
 // ── addSource ───────────────────────────────────────────────────────────────
@@ -1210,7 +1244,9 @@ export function lfsDownloadsOff(config: unknown): boolean {
  * Re-clone a source's remote_url into its local_path if the clone is
  * missing on disk. Used by `gbrain sources restore` after an operator
  * autopurged $GBRAIN_HOME/clones/. Idempotent: returns false (didn't clone)
- * if the clone is already there.
+ * if the clone is already there. A clone that is there but can't be used
+ * (another `origin`, none, or unreadable Git data) may hold unpushed work, so
+ * it's kept and `clone_kept` names the repair (#13585).
  *
  * Throws SourceOpError on clone failure. Does NOT touch the DB row.
  */
@@ -1224,7 +1260,11 @@ export async function recloneIfMissing(
     const remoteUrl=getRemoteUrl(src.config);
     if(!remoteUrl||!src.local_path)return false;
     const binding=await (await import('./persistence/ownership.ts')).getWorktreeBinding(engine,id);
-    if(binding?.local_path&&existsSync(binding.local_path)&&validateRepoState(binding.local_path,remoteUrl)==='healthy')return false;
+    if(binding?.local_path&&existsSync(binding.local_path)){
+      const state=validateRepoState(binding.local_path,remoteUrl);
+      if(state==='healthy')return false;
+      if(!cloneIsGone(state))throw new SourceOpError('clone_kept',keptCloneHint(src,binding.local_path,state,remoteUrl));
+    }
     const {runManagedSourceLifecycle}=await import('./persistence/source-lifecycle.ts');
     const result=await runManagedSourceLifecycle(engine,{operation:'reclone',sourceId:id});
     (await import('./persistence/managed-sources.ts')).assertTopologyCommitted(result);return true;
@@ -1259,6 +1299,7 @@ export async function recloneIfMissing(
   if (!isOwnedClone(src) || !isInsideManagedClonesDir(targetPath)) {
     throw new SourceOpError('unmanaged_path', unownedHint(src, state));
   }
+  if (!cloneIsGone(state)) throw new SourceOpError('clone_kept', keptCloneHint(src, targetPath, state, remoteUrl));
 
   // EXDEV-safe atomic reclone. Clone into a SIBLING temp of targetPath inside
   // the managed clones directory, then swap: move old aside → move new in →

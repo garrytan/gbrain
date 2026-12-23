@@ -317,9 +317,9 @@ export type RepoState =
 
 /**
  * Classify the on-disk state of a clone. Used by performSync to decide
- * whether to run pull (healthy), re-clone (missing/no-git/not-a-dir),
- * refuse with corruption error (corrupted), or refuse with rebase-clone
- * hint (url-drift).
+ * whether to run pull (healthy), re-clone (missing/no-git/not-a-dir), or
+ * refuse and keep the clone (corrupted, url-drift; `keptCloneHint` in
+ * sources-ops.ts names the repair).
  */
 export function validateRepoState(
   repoPath: string,
@@ -365,10 +365,36 @@ export function validateRepoState(
     return 'corrupted';
   }
 
-  if (expectedRemoteUrl !== undefined && remoteUrl !== expectedRemoteUrl) {
+  if (expectedRemoteUrl !== undefined && remoteUrl !== expectedRemoteUrl && recordedOriginUrl(repoPath) !== expectedRemoteUrl) {
     return 'url-drift';
   }
   return 'healthy';
+}
+
+/** `origin` as the clone records it: `git remote get-url` answers with the user's `url.<base>.insteadOf` rules applied (#13585). */
+function recordedOriginUrl(repoPath: string): string | null {
+  try {
+    return execFileSync('git', ['-C', repoPath, 'config', '--get-all', 'remote.origin.url'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10_000,
+      env: gitChildEnv({ ...GIT_ENV }),
+    }).toString().split('\n')[0]!.trim();
+  } catch {
+    return null;
+  }
+}
+
+/** Whether Git reads `path` itself as a repository's top level. With an unreadable `.git` it answers for a repository above. */
+export function isRepoTopLevel(path: string): boolean {
+  try {
+    return execFileSync('git', ['-C', path, 'rev-parse', '--show-prefix'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10_000,
+      env: gitChildEnv({ ...GIT_ENV }),
+    }).toString().trim() === '';
+  } catch {
+    return false;
+  }
 }
 
 /**
