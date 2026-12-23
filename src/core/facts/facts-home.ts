@@ -108,9 +108,10 @@ export async function scanFactsHome(engine: BrainEngine, sourceId: string): Prom
     if (!row.old) continue;
     add({ id: Number(row.id), entity_slug: row.entity_slug, group: 'held_over_30_days', nearest: await nearestPage(engine, sourceId, row.entity_slug!), held_since: row.held_since });
   }
-  const settled = await connectorPages(engine, sourceId, [...waiting.keys()]);
+  const connectorTargets = await connectorPages(engine, sourceId, [...waiting.keys()]);
   for (const [slug, group] of waiting) {
-    if (settled.has(slug)) continue; // The page takes no rows: the holding page is the fact's home, and nothing is left to do.
+    // The upkeep moves a held fact about a page a connector writes into the database, whatever the page's table can take.
+    if (connectorTargets.has(slug)) { for (const row of group) add({ id: Number(row.id), entity_slug: slug, group: 'entity_page_exists' }); continue; }
     for (const [id, reason] of await heldUnmovable(engine, sourceId, slug, group)) add({ id, entity_slug: slug, group: reason ? 'held_fact_unmovable' : 'entity_page_exists', ...(reason ? { reason } : {}) });
   }
   const orphaned = await engine.executeRaw<{ id: number; slug: string }>(`SELECT f.id, f.source_markdown_slug AS slug FROM facts f WHERE f.source_id=$1 AND f.row_num IS NOT NULL

@@ -23,7 +23,7 @@ import { lexicalContestCandidate, recordContestedFact, recordHeldShare, restated
 import { storedTrustTier } from '../trust/tier.ts';
 import { fenceAppendPendingTier } from '../eligibility/fence-overlay.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { CONNECTOR_PAGE_FACT_NOTE } from '../facts/connector-pages.ts';
+import { CONNECTOR_PAGE_FACT_NOTE, isConnectorPage } from '../facts/connector-pages.ts';
 import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetirement, requestReceiptFix, type FenceFactAppend } from '../facts/fence-fact-append.ts';
 import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { tightenToPage } from '../facts/visibility.ts';
@@ -176,8 +176,10 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   };
   if (decision.status === 'duplicate') {
     const duplicate = decision.candidate!;
-    return { observedRevision, noop: true, validate, apply: async () => ({ ...outcome(duplicate.id, 'duplicate', input.entity_slug, duplicate.valid_until, degraded, p), ...claimColumns(duplicate),
-      ...(claim && JSON.stringify(storedClaim(duplicate)) !== JSON.stringify(claim) ? { claim_ignored: 'existing_claim' } : {}) }) };
+    const inDatabase = duplicate.row_num == null && duplicate.entity_slug === row.slug && await isConnectorPage(engine, row.source_id, row.slug);
+    return { observedRevision, noop: true, ...(inDatabase ? { databaseOnlyReason: 'connector_page' as const } : {}), validate, apply: async () => ({ ...outcome(duplicate.id, 'duplicate', input.entity_slug, duplicate.valid_until, degraded, p), ...claimColumns(duplicate),
+      ...(claim && JSON.stringify(storedClaim(duplicate)) !== JSON.stringify(claim) ? { claim_ignored: 'existing_claim' } : {}),
+      ...(inDatabase ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : {}) }) };
   }
   const validUntil = p.valid_until ? new Date(String(p.valid_until)) : null;
   const validFrom = statedFrom == null ? null : new Date(statedFrom);

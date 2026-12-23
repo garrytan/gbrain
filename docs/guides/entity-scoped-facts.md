@@ -122,6 +122,8 @@ gbrain finds itself.
   it was so far only in the database's copy of the page, it goes into the file
   when the connector next rewrites the page. Git history keeps the old text of a
   file, also after a purge.
+- A fact that waited on `memory/unattributed` for its page moves into the
+  database once a connector writes that page.
 - To have a fact in a file, save it about a page you wrote yourself.
 
 The reply tells you when that happened. A fact that landed on a page names it

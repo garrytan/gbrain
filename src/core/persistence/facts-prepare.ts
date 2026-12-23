@@ -261,10 +261,16 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const taint = await managedFactsTrust(engine, p);
   const page0 = snapshot?.page ?? (holding ? { slug: row.slug, source_id: row.source_id, type: 'note', title: 'Unattributed memory', compiled_truth: '', timeline: '', frontmatter: newHoldingPageFrontmatter(row, taint?.trust.tier) } as unknown as NonNullable<typeof snapshot>['page'] : null);
   // #6188 (D20): the entity's stored fence is normalized in this same write; a residual refuses typed `target_fence_malformed`.
-  const target = snapshot ? await normalizeTargetFences(engine, { sourceId: row.source_id, slug: row.slug, kind: 'facts', page: snapshot.page }) : null;
-  // #6686: the fence is edited in the section it lives in (a lone timeline fence stays below the sentinel); the other section is kept byte for byte.
-  // A page a connector writes takes no new row (connector-pages.ts); only a row these facts replace is struck in the table it has.
+  // A page a connector writes takes no new row (connector-pages.ts); only a row these facts replace is struck in the table
+  // it has, so a table that cannot be read refuses the facts only when one of them replaces a row of it.
   const connectorPage = snapshot !== null && await isConnectorPage(engine, row.source_id, row.slug);
+  let unreadableTable: OperationError | null = null;
+  const target = snapshot ? await normalizeTargetFences(engine, { sourceId: row.source_id, slug: row.slug, kind: 'facts', page: snapshot.page }).catch((error: unknown) => {
+    if (!connectorPage || !(error instanceof OperationError) || error.reason !== 'target_fence_malformed') throw error;
+    unreadableTable = error;
+    return null;
+  }) : null;
+  // #6686: the fence is edited in the section it lives in (a lone timeline fence stays below the sentinel); the other section is kept byte for byte.
   const stated = { compiled_truth: target?.page.compiled_truth ?? '', timeline: target?.page.timeline ?? '' };
   const fenced = connectorPage ? stated : await withHeldFactsFence(engine, row.source_id, row.slug, stated);
   const section = factsFenceSection(fenced);
@@ -324,6 +330,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       ...(fact.entity_slug && fact.entity_slug !== row.slug ? { entity: fact.entity_slug } : {}) }));
     // Strike the superseded row in this page's fence, as the remember mutation does (#6686: in the section that holds it).
     if (supersedes && (rowNum !== undefined || connectorPage) && supersedes.source_markdown_slug === row.slug && supersedes.row_num != null) {
+      if (unreadableTable) throw unreadableTable;
       const until = supersededValidUntil(supersedes, filed.valid_from ?? null);
       fence.strike(Number(supersedes.row_num), rowNum ?? null, until ? formatFenceDate(until) : undefined);
     }

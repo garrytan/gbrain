@@ -42,6 +42,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
 import { recordFlaggedRow, type GatedRowDecision } from '../write-gate-store.ts';
+import { isConnectorPage } from './connector-pages.ts';
 import { supersededValidUntil } from './supersede-interval.ts';
 
 /**
@@ -272,8 +273,10 @@ export async function writeSingleFact(
     // stubGuardBlocked / legacyFallback (sync.write_through off, or the
     // defensive null-localPath echo) / targetUnresolvable (#4204: source
     // tree unusable) → DB-only path below.
-    if (result.databaseOnlyReason === 'connector_page') { strikeId = supersedeId; supersedeId = null; }
   }
+  // The insert below expires a replaced fact in the facts table only. On a page a connector writes, the page's own table
+  // can still hold that row, so it is struck there too, whether or not gbrain writes files.
+  if (supersedeId !== null && resolvedSlug !== null && await isConnectorPage(engine, sourceId, resolvedSlug)) { strikeId = supersedeId; supersedeId = null; }
 
   const inserted = await maintenanceTransaction(engine, async tx => {
     const row = await tx.insertFact(newFact, { // gbrain-allow-direct-insert: writeSingleFact legacy path for unparented / thin-client / stub-guarded facts (mirrors the pipeline's fallback buckets)

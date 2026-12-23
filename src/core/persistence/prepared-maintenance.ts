@@ -18,6 +18,7 @@ import { fenceOperationError, scanCanonicalFences } from '../fence-repair/refusa
 import { fenceCellReadBackProblem, formatFenceDate, normalizeClaimWhitespace, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG, type ParsedFact } from '../facts-fence.ts';
 import { heldRowsInVersions, prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
 import { noteBelief } from '../belief/ledger.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
 import { submissionAuthority, authorizeStoredRequest, authorizeWrite } from './authority.ts';
 import { currentVerifiedLocalWriter, hostIdFor, registerLocalWriter } from './identity.ts';
@@ -601,13 +602,13 @@ export type FactFenceAdoptionPlan =
  * every cycle, so the page waits a day or a planner change.
  */
 export async function planFactFenceAdoption(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
-  options: { content: string; expectedRevision: string; assignments: Array<{ id: number; row_num: number }>; move?: { note: string; from_entity?: string; from_slug?: string; drop?: readonly HeldDrop[] } }): Promise<FactFenceAdoptionPlan> {
+  options: { content: string; expectedRevision: string; assignments: Array<{ id: number; row_num: number }>; move?: { note: string; from_entity?: string; from_slug?: string; drop?: readonly HeldDrop[]; to_database?: true } }): Promise<FactFenceAdoptionPlan> {
   const current = await readFacts(engine, authority.writer.sourceId, options.assignments.map(a => a.id));
   const facts: FactFenceAssignment[] = options.assignments.map(a => ({ ...a, hash: pinnedFactHash(current.find(f => f.id === a.id)?.value) }));
   const intent = { kind: options.move ? HELD_FACT_MOVE : 'managed_maintenance_adopt_fact_fence', expected_revision: options.expectedRevision,
     source_incarnation: authority.writer.sourceIncarnation, content: options.content, facts, planner: FACT_FENCE_PLANNER,
     ...(options.move ? { note: options.move.note, ...(options.move.from_entity ? { from_entity: options.move.from_entity } : {}),
-      ...(options.move.from_slug ? { from_slug: options.move.from_slug } : {}), ...(options.move.drop?.length ? { drop: options.move.drop } : {}) } : {}) };
+      ...(options.move.from_slug ? { from_slug: options.move.from_slug } : {}), ...(options.move.drop?.length ? { drop: options.move.drop } : {}), ...(options.move.to_database ? { to_database: true } : {}) } : {}) };
   for (let attempt = 0; ; attempt++) {
     const requestId = maintenanceRequestId({ authority: authority.writer, slug, intent, ...(attempt ? { attempt } : {}) });
     const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
@@ -688,7 +689,9 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
     return { ...page.mutation, afterEffects: scrubbing([], page.mutation.afterEffects), apply: async (tx, preimage) => { await unhold(tx); return page.mutation.apply(tx, preimage); } };
   }
   enterClaimStep(clock, 'adoption_parse_fence');
-  const fence = new Map(parseFactsFenceFor(p.content as string, { slug: row.slug }).facts.map(f => [f.rowNum, f]));
+  // A held row of a page a connector writes takes no row there: it leaves the holding page and stays in the database.
+  const toDatabase = held && p.to_database === true;
+  const fence = new Map(toDatabase ? [] : parseFactsFenceFor(p.content as string, { slug: row.slug }).facts.map(f => [f.rowNum, f]));
   // GST-2492 PR 2 (gbrain repair facts-home): a database-only fact with no entity, or whose entity has no page, is adopted
   // onto a holding page; its cell must name the fact's entity (none for a fact with no entity), so the projection keeps it.
   // A held move onto a holding page (a held row whose entity a folder rule now covers) keeps its entity the same way.
@@ -702,6 +705,8 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
   const check = async (db: BrainEngine, lock: boolean) => {
     if (!lock) enterClaimStep(clock, 'adoption_read_facts', undefined, 'db');
     const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, held ? 'target' : 'managed_adoption', row.slug);
+    if (held && toDatabase !== await isConnectorPage(db, row.source_id, row.slug)) throw opError('revision_conflict', 'The page these facts are about changed its writer.',
+      `Whether a connector writes ${row.slug} in ${row.source_id} changed before request ${row.request_id} published; nothing was written. The next maintenance run plans from the current page.`, { fix: receiptFix(row) });
     for (const assignment of facts) {
       const fact = current.find(f => f.id === assignment.id);
       if (!fact || pinnedFactHash(fact.value) !== assignment.hash || !ownsRow(fact.value, assignment.row_num) || fact.value.expired_at !== null
@@ -713,13 +718,14 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
       // #6278: the fence codec trims and folds line endings, so the cell is
       // compared with the legacy text modulo that whitespace; the cell's text
       // is what the projection expects and is written back on apply.
-      const problem = fenceCellReadBackProblem(fence.get(assignment.row_num), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) });
+      const problem = toDatabase ? null : fenceCellReadBackProblem(fence.get(assignment.row_num), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) });
       if (problem) {
         throw opError('fence_unrenderable', 'The adopted fence row does not render its legacy fact.',
           `Fact-fence adoption request ${row.request_id} for ${row.slug} in ${row.source_id} was refused before publication; nothing changed. Fence row ${assignment.row_num} does not read back as legacy fact ${assignment.id} (${READ_BACK_TEXT[problem]}). This is a gbrain planning defect, not caller input: report the request ID with the gbrain version; the legacy fact stays active and searchable and nothing is lost.`,
           { fix: receiptFix(row) });
       }
     }
+    if (toDatabase) return current;
     if (!lock) enterClaimStep(clock, 'adoption_occupied_rows', undefined, 'db');
     const occupied = await db.executeRaw(`SELECT id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2
       AND row_num=ANY($3::integer[])${lock ? ' FOR UPDATE' : ''}`, [row.source_id, row.slug, facts.map(f => f.row_num)]);
@@ -742,7 +748,8 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
   }
   const pageRow = { ...row, intent: { kind: 'managed_maintenance_page', content: p.content, expected_revision: p.expected_revision } };
   const preparePage = () => preparePageMutation(unbounded, pageRow, config, undefined, undefined, { clock });
-  const prepared = pendingNums.length && pendingTier
+  const prepared: PreparedMutation = toDatabase ? { observedRevision: p.expected_revision as string, databaseOnlyReason: 'connector_page', apply: async () => ({ database_only: true }) }
+    : pendingNums.length && pendingTier
     ? await withPendingFenceRows({ sourceId: row.source_id, slug: row.slug, rowNums: pendingNums, tier: pendingTier, unconfirmed: pendingUnconfirmed }, preparePage)
     : await preparePage();
   const holding = held ? await prepareFenceRowRetirement(unbounded, pageRow, config, fromSlug, { note: String(p.note), remove: p.note === 'moved',
@@ -750,7 +757,8 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
   // GST-2492 (A2): a row removed from its holding page (it moved where not every reader of that page can read) leaves the
   // page's saved versions too, in this transaction; the receipt records which rows, how many versions and where they went.
   const afterEffects = held && p.note === 'moved'
-    ? scrubbing(facts.map(f => ({ entity: holdingAdoption ? fence.get(f.row_num)!.entity ?? '' : fromEntity ?? row.slug, claim: fence.get(f.row_num)!.claim })), prepared.afterEffects)
+    ? scrubbing(facts.map(f => ({ entity: holdingAdoption ? fence.get(f.row_num)!.entity ?? '' : fromEntity ?? row.slug,
+      claim: fence.get(f.row_num)?.claim ?? String(checkedFacts.find(c => c.id === f.id)!.value.fact) })), prepared.afterEffects)
     : prepared.afterEffects;
   return { ...prepared, ...(afterEffects ? { afterEffects } : {}), ...(holding ? { companions: [holding] } : {}), validate: async tx => { await prepared.validate?.(tx); await check(tx, true); }, apply: async tx => {
     // Runs ahead of the page import and its canonical projection, so the
@@ -758,7 +766,9 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
     // The fence cell's parsed text is written back with the row number: the
     // projection expires any row whose (row_num, fact, visibility) differs from
     // its fence row and inserts a new one, which would lose the legacy id.
-    const adopted = await tx.executeRaw(`UPDATE facts f SET row_num=a.row_num,source_markdown_slug=$2,fact=a.fact${held && !holdingAdoption ? ',entity_slug=$2' : ''}
+    const adopted = toDatabase ? await tx.executeRaw(`UPDATE facts SET entity_slug=$2,source_markdown_slug=NULL,row_num=NULL
+      WHERE source_id=$1 AND id=ANY($3::int[]) AND source_markdown_slug=$4 RETURNING id`, [row.source_id, row.slug, facts.map(f => f.id), fromSlug])
+      : await tx.executeRaw(`UPDATE facts f SET row_num=a.row_num,source_markdown_slug=$2,fact=a.fact${held && !holdingAdoption ? ',entity_slug=$2' : ''}
       FROM jsonb_to_recordset($3::text::jsonb) AS a(id integer,row_num integer,fact text)
       WHERE f.source_id=$1 AND f.id=a.id AND ${held ? 'f.source_markdown_slug=$4' : 'f.row_num IS NULL'} RETURNING f.id`,
     [row.source_id, row.slug, JSON.stringify(facts.map(({ id, row_num }) => ({ id, row_num, fact: fence.get(row_num)!.claim }))), ...(held ? [fromSlug] : [])]);

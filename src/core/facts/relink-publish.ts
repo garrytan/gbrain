@@ -117,6 +117,7 @@ function isActiveUnlinked(v: Record<string, unknown>, now: number): boolean {
 }
 
 async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent, lock: boolean): Promise<Classified[]> {
+  const inDatabase = await isConnectorPage(db, row.source_id, row.slug);
   const current = await readFacts(db, row.source_id, intent.facts.map(f => f.id), lock, 'target', row.slug);
   const now = Date.now();
   const seen = new Map<string, { id: number; visibility: string }>();
@@ -129,7 +130,7 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
     }
     const v = snap.value;
     const visibility = v.visibility as 'private' | 'world';
-    if (!roundTrips(v, appendContextNote(v.context as string | null, f.note))) {
+    if (!inDatabase && !roundTrips(v, appendContextNote(v.context as string | null, f.note))) {
       out.push({ id: f.id, action: 'skip', reason: 'claim_unfenceable' });
       continue;
     }
