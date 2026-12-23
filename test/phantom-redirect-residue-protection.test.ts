@@ -38,6 +38,7 @@ import {
   isPhantomResidueTombstone,
   phantomHasUnmovedRows,
   readPhantomResidueTombstones,
+  readPhantomUnrepointableDerivedTargets,
 } from '../src/core/engine-sql/phantom-residue.ts';
 import { isFactWithdrawn } from '../src/core/facts/withdrawal.ts';
 import { assertPurgeParams } from '../src/core/persistence/purge-params.ts';
@@ -1704,6 +1705,289 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       });
       expect(legacyPurge.slugs).not.toContain('legacylive');
       expect(legacyPurge.blocked.some(b => b.source_id === sourceId && b.slug === 'legacylive' && b.code === 'phantom_redirect_residue_unreviewed')).toBe(true);
+    }
+  }, 180_000);
+
+  test('R196 Blocker E: repeated legacy redirects to the same canonical keep moved facts (incl. escaped pipes) and hold residue on both automatic and manual purge', async () => {
+    for (const { label, engine } of unmanagedTargets) {
+      const sourceId = `r196e-${label}-${randomUUID().slice(0, 6)}`;
+      const brainDir = join(root, sourceId);
+      mkdirSync(join(brainDir, 'people'), { recursive: true });
+      await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [sourceId, sourceId, JSON.stringify({ path: brainDir })]);
+
+      // (1) Second stub after earlier redirect + purge (alias & history created_at 10 days ago,
+      //     stub created 4 days ago, claim contains escaped pipe '|'): automatic purge repoints
+      //     moved fact and preserves canonical fact + file without fact_purges tombstone.
+      const e1CanonSlug = 'people/e1repeat-example';
+      const e1Claim = 'Alpha | Beta deal closed on repeat redirect';
+      const e1Escaped = 'Alpha \\| Beta deal closed on repeat redirect';
+      const e1CanonBody = '# E1repeat Example\n\n' + fenceBlock(e1Escaped);
+      await engine.putPage(e1CanonSlug, {
+        title: 'E1repeat Example', type: 'person' as never, compiled_truth: e1CanonBody, frontmatter: {}, timeline: '',
+      }, { sourceId });
+      writeFileSync(join(brainDir, 'people/e1repeat-example.md'), '---\ntype: person\ntitle: E1repeat Example\n---\n\n' + e1CanonBody);
+      await recordRenameAlias(engine, sourceId, 'e1repeat', e1CanonSlug);
+      await engine.executeRaw(
+        "UPDATE slug_aliases SET created_at = now() - interval '10 days' WHERE source_id = $1 AND alias_slug = 'e1repeat'",
+        [sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE slug_rename_history SET created_at = now() - interval '10 days' WHERE source_id = $1 AND old_slug = 'e1repeat' AND new_slug = $2",
+        [sourceId, e1CanonSlug],
+      );
+      await engine.putPage('e1repeat', {
+        title: 'e1repeat', type: 'person' as never, compiled_truth: '# e1repeat\n\n' + fenceBlock(e1Escaped), frontmatter: {}, timeline: '',
+      }, { sourceId });
+      const e1Canon = (await engine.getPage(e1CanonSlug, { sourceId }))!;
+      const e1Stub = (await engine.getPage('e1repeat', { sourceId }))!;
+      const [e1Fact] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
+         VALUES ($1, $2, $3, $2, 1, 0.9, 'private', 'manual') RETURNING id`,
+        [sourceId, e1CanonSlug, e1Claim],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+         VALUES ('facts', $1::text, 'pages', $2::text, $3)`,
+        [e1Fact.id, e1Stub.id, sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '96 hours', updated_at = now() - interval '96 hours', deleted_at = now() - interval '80 hours' WHERE id = $1",
+        [e1Stub.id],
+      );
+      expect((await readPhantomUnrepointableDerivedTargets(engine, [e1Stub.id])).get(e1Stub.id) ?? []).toEqual([]);
+      const e1Purge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'e1repeat',
+      });
+      expect(e1Purge.slugs).toContain('e1repeat');
+      const [e1FactAfter] = await engine.executeRaw<{ expired_at: string | null; row_num: number | null }>(
+        'SELECT expired_at, row_num FROM facts WHERE id = $1',
+        [e1Fact.id],
+      );
+      expect(e1FactAfter?.expired_at).toBeNull();
+      expect(Number(e1FactAfter?.row_num)).toBe(1);
+      const [e1PurgeRow] = await engine.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM fact_purges WHERE source_id = $1 AND subject = $2', [sourceId, e1CanonSlug]);
+      expect(Number(e1PurgeRow?.n ?? 0)).toBe(0);
+      const e1Di = await engine.executeRaw<{ input_id: string }>(
+        "SELECT input_id FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = $1::text AND input_table = 'pages'",
+        [e1Fact.id],
+      );
+      expect(e1Di.map(r => r.input_id)).toEqual([String(e1Canon.id)]);
+      expect(readFileSync(join(brainDir, 'people/e1repeat-example.md'), 'utf8')).toContain(e1Escaped);
+
+      // (2) Same stub row revived within 72h and redirected a second time over a pre-existing
+      //     non-rename alias (Blocker D1 + Blocker E combined): manual --yes purge keeps canonical fact.
+      const e2CanonSlug = 'people/e2revive-example';
+      const e2Claim = 'Revived repeated redirect claim survives manual purge';
+      const e2CanonBody = '# E2revive Example\n\n' + fenceBlock(e2Claim);
+      await engine.putPage(e2CanonSlug, {
+        title: 'E2revive Example', type: 'person' as never, compiled_truth: e2CanonBody, frontmatter: {}, timeline: '',
+      }, { sourceId });
+      writeFileSync(join(brainDir, 'people/e2revive-example.md'), '---\ntype: person\ntitle: E2revive Example\n---\n\n' + e2CanonBody);
+      await recordSlugLineAlias(engine, sourceId, 'e2revive', e2CanonSlug);
+      await recordRenameAlias(engine, sourceId, 'e2revive', e2CanonSlug);
+      await engine.executeRaw(
+        "UPDATE slug_aliases SET created_at = now() - interval '10 days' WHERE source_id = $1 AND alias_slug = 'e2revive'",
+        [sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE slug_rename_history SET created_at = now() - interval '10 days' WHERE source_id = $1 AND old_slug = 'e2revive' AND new_slug = $2",
+        [sourceId, e2CanonSlug],
+      );
+      await engine.putPage('e2revive', {
+        title: 'e2revive', type: 'person' as never, compiled_truth: '# e2revive\n\n' + fenceBlock(e2Claim), frontmatter: {}, timeline: '',
+      }, { sourceId });
+      const e2Stub = (await engine.getPage('e2revive', { sourceId }))!;
+      const [e2Fact] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
+         VALUES ($1, $2, $3, $2, 1, 0.9, 'private', 'manual') RETURNING id`,
+        [sourceId, e2CanonSlug, e2Claim],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+         VALUES ('facts', $1::text, 'pages', $2::text, $3)`,
+        [e2Fact.id, e2Stub.id, sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '11 days', updated_at = now() - interval '96 hours', deleted_at = now() - interval '80 hours' WHERE id = $1",
+        [e2Stub.id],
+      );
+      const e2Purge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: false,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'e2revive',
+      });
+      expect(e2Purge.slugs).toContain('e2revive');
+      const [e2FactAfter] = await engine.executeRaw<{ expired_at: string | null; row_num: number | null }>(
+        'SELECT expired_at, row_num FROM facts WHERE id = $1',
+        [e2Fact.id],
+      );
+      expect(e2FactAfter?.expired_at).toBeNull();
+      expect(Number(e2FactAfter?.row_num)).toBe(1);
+      const [e2PurgeRow] = await engine.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM fact_purges WHERE source_id = $1 AND subject = $2', [sourceId, e2CanonSlug]);
+      expect(Number(e2PurgeRow?.n ?? 0)).toBe(0);
+
+      // (3) Repeated legacy redirect carrying both a moved fact and unmoved raw_data:
+      //     (a) automatic purge repoints moved fact and holds raw_data;
+      //     (b) purging canonical first still stamps op_checkpoints marker so raw_data stays held.
+      const e3CanonSlug = 'people/e3held-example';
+      const e3Claim = 'Repeated redirect with raw_data stays held';
+      await engine.putPage(e3CanonSlug, {
+        title: 'E3held Example', type: 'person' as never, compiled_truth: '# E3held Example\n\n' + fenceBlock(e3Claim), frontmatter: {}, timeline: '',
+      }, { sourceId });
+      await recordRenameAlias(engine, sourceId, 'e3held', e3CanonSlug);
+      await engine.executeRaw(
+        "UPDATE slug_aliases SET created_at = now() - interval '10 days' WHERE source_id = $1 AND alias_slug = 'e3held'",
+        [sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE slug_rename_history SET created_at = now() - interval '10 days' WHERE source_id = $1 AND old_slug = 'e3held' AND new_slug = $2",
+        [sourceId, e3CanonSlug],
+      );
+      await engine.putPage('e3held', {
+        title: 'e3held', type: 'person' as never, compiled_truth: '# e3held\n\n' + fenceBlock(e3Claim), frontmatter: {}, timeline: '',
+      }, { sourceId });
+      const e3Stub = (await engine.getPage('e3held', { sourceId }))!;
+      await engine.executeRaw(
+        "INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'enrich:e3', '{\"keep\":true}'::jsonb)",
+        [e3Stub.id],
+      );
+      const [e3Fact] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
+         VALUES ($1, $2, $3, $2, 1, 0.9, 'private', 'manual') RETURNING id`,
+        [sourceId, e3CanonSlug, e3Claim],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+         VALUES ('facts', $1::text, 'pages', $2::text, $3)`,
+        [e3Fact.id, e3Stub.id, sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '96 hours', updated_at = now() - interval '96 hours', deleted_at = now() - interval '80 hours' WHERE id = $1",
+        [e3Stub.id],
+      );
+      expect(await isPhantomResidueTombstone(engine, e3Stub.id)).toBe(true);
+      const e3Purge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'e3held',
+      });
+      expect(e3Purge.slugs).not.toContain('e3held');
+      expect(e3Purge.blocked.some(b => b.source_id === sourceId && b.slug === 'e3held' && b.code === 'phantom_redirect_residue_unreviewed')).toBe(true);
+      const [e3Raw] = await engine.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM raw_data WHERE page_id = $1', [e3Stub.id]);
+      expect(Number(e3Raw?.n ?? 0)).toBe(1);
+      const [e3FactAfter] = await engine.executeRaw<{ expired_at: string | null }>('SELECT expired_at FROM facts WHERE id = $1', [e3Fact.id]);
+      expect(e3FactAfter?.expired_at).toBeNull();
+
+      // (3b) Canonical purged first before repeated-redirect stub is purged -> marker preserved -> raw_data held.
+      const e3bCanonSlug = 'people/e3canon-example';
+      const e3bClaim = 'Repeated redirect survives canonical purge first';
+      await engine.putPage(e3bCanonSlug, {
+        title: 'E3canon Example', type: 'person' as never, compiled_truth: '# E3canon Example\n\n' + fenceBlock(e3bClaim), frontmatter: {}, timeline: '',
+      }, { sourceId });
+      await recordRenameAlias(engine, sourceId, 'e3canon', e3bCanonSlug);
+      await engine.executeRaw(
+        "UPDATE slug_aliases SET created_at = now() - interval '10 days' WHERE source_id = $1 AND alias_slug = 'e3canon'",
+        [sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE slug_rename_history SET created_at = now() - interval '10 days' WHERE source_id = $1 AND old_slug = 'e3canon' AND new_slug = $2",
+        [sourceId, e3bCanonSlug],
+      );
+      await engine.putPage('e3canon', {
+        title: 'e3canon', type: 'person' as never, compiled_truth: '# e3canon\n\n' + fenceBlock(e3bClaim), frontmatter: {}, timeline: '',
+      }, { sourceId });
+      const e3bCanon = (await engine.getPage(e3bCanonSlug, { sourceId }))!;
+      const e3bStub = (await engine.getPage('e3canon', { sourceId }))!;
+      await engine.executeRaw(
+        "INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'enrich:e3b', '{\"keep\":true}'::jsonb)",
+        [e3bStub.id],
+      );
+      const [e3bFact] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
+         VALUES ($1, $2, $3, $2, 1, 0.9, 'private', 'manual') RETURNING id`,
+        [sourceId, e3bCanonSlug, e3bClaim],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+         VALUES ('facts', $1::text, 'pages', $2::text, $3)`,
+        [e3bFact.id, e3bStub.id, sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '96 hours', updated_at = now() - interval '96 hours', deleted_at = now() - interval '80 hours' WHERE id = $1",
+        [e3bStub.id],
+      );
+      await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [e3bCanon.id]);
+      await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: false,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === e3bCanonSlug,
+      });
+      const e3bPurge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'e3canon',
+      });
+      expect(e3bPurge.slugs).not.toContain('e3canon');
+      expect(e3bPurge.blocked.some(b => b.source_id === sourceId && b.slug === 'e3canon' && b.code === 'phantom_redirect_residue_unreviewed')).toBe(true);
+      const [e3bRaw] = await engine.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM raw_data WHERE page_id = $1', [e3bStub.id]);
+      expect(Number(e3bRaw?.n ?? 0)).toBe(1);
+
+      // (4) Revived row with stale op_checkpoints deleted_at from prior redirect + custom frontmatter + raw_data ->
+      //     repoints moved fact, refreshes op_checkpoints marker to current deleted_at, and holds residue on automatic purge.
+      const e4CanonSlug = 'people/e4stale-example';
+      const e4Claim = 'Revived stale-marker stub keeps fact and custom frontmatter residue';
+      await engine.putPage(e4CanonSlug, {
+        title: 'E4stale Example', type: 'person' as never, compiled_truth: '# E4stale Example\n\n' + fenceBlock(e4Claim), frontmatter: {}, timeline: '',
+      }, { sourceId });
+      await recordRenameAlias(engine, sourceId, 'e4stale', e4CanonSlug);
+      await engine.executeRaw(
+        "UPDATE slug_aliases SET created_at = now() - interval '10 days' WHERE source_id = $1 AND alias_slug = 'e4stale'",
+        [sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE slug_rename_history SET created_at = now() - interval '10 days' WHERE source_id = $1 AND old_slug = 'e4stale' AND new_slug = $2",
+        [sourceId, e4CanonSlug],
+      );
+      await engine.putPage('e4stale', {
+        title: 'e4stale', type: 'person' as never, compiled_truth: '# e4stale\n\n' + fenceBlock(e4Claim),
+        frontmatter: { title: 'e4stale', type: 'person', legacy_note: 'keep-custom-fm' }, timeline: '',
+      }, { sourceId });
+      const e4Stub = (await engine.getPage('e4stale', { sourceId }))!;
+      await engine.executeRaw(
+        "INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at) VALUES ('phantom-redirect-tombstone', $1::text, jsonb_build_array(jsonb_build_object('source_id', $2::text, 'page_id', $3::int, 'slug', 'e4stale', 'deleted_at', now() - interval '10 days')), now() - interval '10 days')",
+        [String(e4Stub.id), sourceId, e4Stub.id],
+      );
+      await engine.executeRaw(
+        'INSERT INTO raw_data (page_id, source, data) VALUES ($1, $2, $3::jsonb)',
+        [e4Stub.id, 'enrich:e4', JSON.stringify({ keep: true })],
+      );
+      const [e4Fact] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
+         VALUES ($1, $2, $3, $2, 1, 0.9, 'private', 'manual') RETURNING id`,
+        [sourceId, e4CanonSlug, e4Claim],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+         VALUES ('facts', $1::text, 'pages', $2::text, $3)`,
+        [e4Fact.id, e4Stub.id, sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '10 days', updated_at = now() - interval '96 hours', deleted_at = now() - interval '80 hours' WHERE id = $1",
+        [e4Stub.id],
+      );
+      const e4Purge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'e4stale',
+      });
+      expect(e4Purge.slugs).not.toContain('e4stale');
+      expect(e4Purge.blocked.some(b => b.source_id === sourceId && b.slug === 'e4stale' && b.code === 'phantom_redirect_residue_unreviewed')).toBe(true);
+      const [e4Raw] = await engine.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM raw_data WHERE page_id = $1', [e4Stub.id]);
+      expect(Number(e4Raw?.n ?? 0)).toBe(1);
+      const [e4FactAfter] = await engine.executeRaw<{ expired_at: string | null }>('SELECT expired_at FROM facts WHERE id = $1', [e4Fact.id]);
+      expect(e4FactAfter?.expired_at).toBeNull();
     }
   }, 180_000);
 

@@ -14,9 +14,62 @@
  * table must be classified in PHANTOM_PAGE_REF_TABLES.
  */
 import type { BrainEngine } from '../engine.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
+import { locateOutsideCode } from '../fence-scan.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
+import { BOUNDED_PREFIX_BYTES } from '../page-window/document.ts';
+import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { readPageBodySizes } from './large-page.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
+
+function stripPhantomStubBody(body: string): string {
+  if (!body) return '';
+  let working = body;
+  const located = locateOutsideCode(working, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
+  if (located.beginIdx !== -1 && located.endIdx !== -1) {
+    let headingStart = located.beginIdx;
+    while (headingStart > 0 && working[headingStart - 1] !== '\n') headingStart--;
+    while (headingStart > 0) {
+      const prevLineEnd = headingStart - 1;
+      const prevLineStart = working.lastIndexOf('\n', prevLineEnd - 1) + 1;
+      const prevLine = working.slice(prevLineStart, prevLineEnd);
+      if (prevLine.trim() === '') { headingStart = prevLineStart; continue; }
+      if (/^#{1,6}\s+facts\b/i.test(prevLine)) headingStart = prevLineStart;
+      break;
+    }
+    working = working.slice(0, headingStart) + working.slice(located.endIdx + FACTS_FENCE_END.length);
+  }
+  return working.replace(/^\s*#\s+[^\n]*\n?/, '').trim();
+}
+
+function isPhantomStubWithMovedFact(
+  bodyLead: string | null | undefined,
+  factText: string | null | undefined,
+): boolean {
+  if (!bodyLead || !factText) return false;
+  if (stripPhantomStubBody(bodyLead) !== '') return false;
+  const target = factText.trim();
+  if (!target) return false;
+  return parseFactsFence(bodyLead).facts.some(row => row.claim.trim() === target);
+}
+
+async function pageHasCompleteEmptyTimelineStubBody(
+  exec: Raw,
+  pageId: number,
+  cache: Map<number, boolean>,
+): Promise<boolean> {
+  const hit = cache.get(pageId);
+  if (hit !== undefined) return hit;
+  const sizes = await readPageBodySizes(exec, pageId);
+  const ok = sizes !== null
+    && sizes.truth !== null
+    && sizes.truth <= BOUNDED_PREFIX_BYTES
+    && (sizes.bytes === null || sizes.bytes <= sizes.truth);
+  cache.set(pageId, ok);
+  return ok;
+}
 
 export type PhantomPageRefDisposition = 'residue' | 'migrated' | 'derived';
 
@@ -363,7 +416,9 @@ export async function lockDeletedPhantomPageRow(exec: Raw, pageId: number, sourc
 /** True iff the given soft-deleted page id is a phantom-redirect tombstone still holding unmoved residue. */
 export async function isPhantomResidueTombstone(exec: Raw, pageId: number): Promise<boolean> {
   const rows = await exec.executeRaw<{ has_residue: number }>(IS_PHANTOM_RESIDUE_TOMBSTONE_SQL, [pageId]);
-  return rows.length > 0;
+  if (rows.length > 0) return true;
+  const repeated = await findRepeatedLegacyPhantomHoldPages(exec, { kind: 'page', pageId });
+  return repeated.length > 0;
 }
 
 /**
@@ -503,6 +558,16 @@ export async function preservePhantomTombstoneMarkersForCanonicalSlugs(
     if (!present?.ok) return;
   }
   await exec.executeRaw(PRESERVE_PHANTOM_TOMBSTONE_MARKERS_SQL, [sourceId, [...canonicalSlugs]]);
+  if (opts.ifPresent) {
+    const [hasDeriv] = await exec.executeRaw<{ ok: boolean }>(
+      "SELECT to_regclass('derivation_inputs') IS NOT NULL AND to_regclass('facts') IS NOT NULL AS ok",
+    );
+    if (!hasDeriv?.ok) return;
+  }
+  const repeated = await findRepeatedLegacyPhantomHoldPages(exec, { kind: 'canonicals', sourceId, canonicalSlugs });
+  for (const row of repeated) {
+    await recordPhantomRedirectTombstone(exec, row.id, row.source_id, row.slug);
+  }
 }
 
 /** Immediately drop phantom-redirect tombstone markers for pages that were themselves purged. */
@@ -663,7 +728,7 @@ ORDER BY p.id ASC
 `;
 
 const PHANTOM_UNREPOINTABLE_DERIVED_LIVE_TARGETS_SQL = `
-SELECT DISTINCT p.id AS page_id, t.slug AS target_slug
+SELECT DISTINCT p.id AS page_id, t.slug AS target_slug, f.id::bigint AS fact_id
 FROM pages p
 JOIN derivation_inputs di
   ON di.derived_table = 'facts'
@@ -732,8 +797,226 @@ WHERE p.id = ANY($1::int[])
       )
     )
   ), false)
-ORDER BY p.id ASC, t.slug ASC
+ORDER BY p.id ASC, t.slug ASC, f.id ASC
 `;
+
+interface RepeatedLegacyRepointRow {
+  page_id: number;
+  source_id: string;
+  phantom_slug: string;
+  canonical_id: number;
+  fact_id: number;
+  has_prior_marker: boolean;
+}
+
+type RepeatedRepointScope =
+  | { kind: 'page'; pageId: number }
+  | { kind: 'pages'; pageIds: readonly number[] }
+  | { kind: 'expired'; hours: string };
+
+async function findRepeatedLegacyPhantomRepointRows(
+  exec: Raw,
+  scope: RepeatedRepointScope,
+): Promise<RepeatedLegacyRepointRow[]> {
+  if (scope.kind === 'pages' && scope.pageIds.length === 0) return [];
+  const lead = trustedSql(boundedBodyPrefixSql('p'));
+  const scopeFilter = scope.kind === 'page'
+    ? sqlFragment`p.id = ${scope.pageId}::int`
+    : scope.kind === 'pages'
+      ? sqlFragment`p.id = ANY(${[...new Set(scope.pageIds)]}::int[])`
+      : sqlFragment`p.deleted_at < now() - (${scope.hours}::text || ' hours')::interval AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived)`;
+  const { text, params } = renderFragment(sqlFragment`
+SELECT p.id AS page_id,
+       p.source_id,
+       p.slug AS phantom_slug,
+       c.id::bigint AS canonical_id,
+       f.id::bigint AS fact_id,
+       f.fact AS fact_text,
+       ${lead} AS body_lead,
+       EXISTS (
+         SELECT 1 FROM op_checkpoints oc
+         WHERE oc.op = 'phantom-redirect-tombstone'
+           AND oc.fingerprint = p.id::text
+           AND p.deleted_at = (oc.completed_keys->0->>'deleted_at')::timestamptz
+       ) AS has_prior_marker
+FROM pages p
+JOIN derivation_inputs di
+  ON di.derived_table = 'facts'
+ AND di.input_table = 'pages'
+ AND di.input_id = p.id::text
+JOIN facts f
+  ON f.id = CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint ELSE NULL END
+ AND f.source_id = p.source_id
+JOIN pages c
+  ON c.source_id = p.source_id
+ AND c.slug = f.source_markdown_slug
+ AND c.id <> p.id
+ AND c.slug LIKE '%/%'
+WHERE ${scopeFilter}
+  AND p.deleted_at IS NOT NULL
+  AND p.slug NOT LIKE '%/%'
+  AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
+  AND p.body_storage = 'inline'
+  AND NOT pg_catalog.row_security_active('pages')
+  AND NOT pg_catalog.row_security_active('facts')
+  AND NOT pg_catalog.row_security_active('derivation_inputs')
+  AND NOT pg_catalog.row_security_active('slug_aliases')
+  AND NOT pg_catalog.row_security_active('slug_rename_history')
+  AND NOT pg_catalog.row_security_active('persistence_requests')
+  AND NOT pg_catalog.row_security_active('access_rules')
+  AND NOT pg_catalog.row_security_active('access_pending_coverage')
+  AND NOT pg_catalog.row_security_active('op_checkpoints')
+  AND NOT (CASE WHEN gbrain_owner_only_marks_denied('r') THEN gbrain_owner_only_lineage() ELSE gbrain_owner_only_lineage('pages', p.id) END)
+  AND NOT gbrain_access_state_unreadable()
+  AND NOT gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)
+  AND p.folder_rule_ids IS NULL
+  AND p.page_readers IS NULL
+  AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by', false)
+  AND NOT EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
+  AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
+  AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR COALESCE(c.frontmatter->>'visibility', '') = 'private')
+  AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'), false)
+  AND strpos(COALESCE(${lead}, ''), ${FACTS_FENCE_BEGIN}) > 0
+  AND strpos(COALESCE(${lead}, ''), ${FACTS_FENCE_END}) > 0
+  AND EXISTS (
+    SELECT 1 FROM slug_aliases sa
+    WHERE sa.source_id = p.source_id
+      AND sa.alias_slug = p.slug
+      AND sa.canonical_slug = c.slug
+      AND (
+        sa.notes = 'rename'
+        OR EXISTS (
+          SELECT 1 FROM slug_rename_history h
+          WHERE h.source_id = p.source_id
+            AND h.old_slug = p.slug
+            AND h.new_slug = c.slug
+        )
+      )
+  )
+ORDER BY p.id ASC, f.id ASC`);
+  const candidates = await exec.executeRaw<{
+    page_id: number | string;
+    source_id: string;
+    phantom_slug: string;
+    canonical_id: number | string;
+    fact_id: number | string;
+    fact_text: string;
+    body_lead: string | null;
+    has_prior_marker: boolean;
+  }>(text, params);
+  if (!candidates.length) return [];
+  const sizeCache = new Map<number, boolean>();
+  const provenPairs = new Set<string>();
+  for (const row of candidates) {
+    const pid = Number(row.page_id);
+    const pairKey = `${pid}:${Number(row.canonical_id)}`;
+    if (provenPairs.has(pairKey)) continue;
+    if (!isPhantomStubWithMovedFact(row.body_lead, row.fact_text)) continue;
+    if (!await pageHasCompleteEmptyTimelineStubBody(exec, pid, sizeCache)) continue;
+    provenPairs.add(pairKey);
+  }
+  if (!provenPairs.size) return [];
+  const out: RepeatedLegacyRepointRow[] = [];
+  for (const row of candidates) {
+    const pid = Number(row.page_id);
+    const cid = Number(row.canonical_id);
+    if (!provenPairs.has(`${pid}:${cid}`)) continue;
+    out.push({
+      page_id: pid,
+      source_id: row.source_id,
+      phantom_slug: row.phantom_slug,
+      canonical_id: cid,
+      fact_id: Number(row.fact_id),
+      has_prior_marker: Boolean(row.has_prior_marker),
+    });
+  }
+  return out;
+}
+
+type RepeatedHoldScope =
+  | { kind: 'page'; pageId: number }
+  | { kind: 'all'; hours: string }
+  | { kind: 'canonicals'; sourceId: string; canonicalSlugs: readonly string[] };
+
+async function findRepeatedLegacyPhantomHoldPages(
+  exec: Raw,
+  scope: RepeatedHoldScope,
+): Promise<PhantomResidueTombstone[]> {
+  if (scope.kind === 'canonicals' && scope.canonicalSlugs.length === 0) return [];
+  const lead = trustedSql(boundedBodyPrefixSql('p'));
+  const expiredExpr = scope.kind === 'all'
+    ? sqlFragment`p.deleted_at < now() - (${scope.hours}::text || ' hours')::interval`
+    : sqlFragment`false`;
+  const scopeFilter = scope.kind === 'page'
+    ? sqlFragment`p.id = ${scope.pageId}::int`
+    : scope.kind === 'canonicals'
+      ? sqlFragment`sa.source_id = ${scope.sourceId}::text AND sa.canonical_slug = ANY(${[...scope.canonicalSlugs]}::text[]) AND NOT (p.slug = ANY(${[...scope.canonicalSlugs]}::text[]))`
+      : sqlFragment`true`;
+  const { text, params } = renderFragment(sqlFragment`
+SELECT p.id,
+       p.source_id,
+       p.slug,
+       ${expiredExpr} AS expired,
+       f.fact AS fact_text,
+       ${lead} AS body_lead
+FROM pages p
+JOIN slug_aliases sa
+  ON sa.source_id = p.source_id
+ AND sa.alias_slug = p.slug
+ AND sa.canonical_slug LIKE '%/%'
+JOIN derivation_inputs di
+  ON di.derived_table = 'facts'
+ AND di.input_table = 'pages'
+ AND di.input_id = p.id::text
+JOIN facts f
+  ON f.id = CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint ELSE NULL END
+ AND f.source_id = p.source_id
+ AND f.source_markdown_slug = sa.canonical_slug
+WHERE ${scopeFilter}
+  AND p.deleted_at IS NOT NULL
+  AND p.slug NOT LIKE '%/%'
+  AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
+  AND p.body_storage = 'inline'
+  AND NOT EXISTS (
+    SELECT 1 FROM op_checkpoints oc
+    WHERE oc.op = 'phantom-redirect-tombstone'
+      AND oc.fingerprint = p.id::text
+      AND p.deleted_at = (oc.completed_keys->0->>'deleted_at')::timestamptz
+  )
+  AND strpos(COALESCE(${lead}, ''), ${FACTS_FENCE_BEGIN}) > 0
+  AND strpos(COALESCE(${lead}, ''), ${FACTS_FENCE_END}) > 0
+  AND (
+    sa.notes = 'rename'
+    OR EXISTS (
+      SELECT 1 FROM slug_rename_history h
+      WHERE h.source_id = p.source_id
+        AND h.old_slug = p.slug
+        AND h.new_slug = sa.canonical_slug
+    )
+  )
+ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`);
+  const candidates = await exec.executeRaw<{
+    id: number | string;
+    source_id: string;
+    slug: string;
+    expired: boolean;
+    fact_text: string;
+    body_lead: string | null;
+  }>(text, params);
+  if (!candidates.length) return [];
+  const sizeCache = new Map<number, boolean>();
+  const seen = new Set<number>();
+  const out: PhantomResidueTombstone[] = [];
+  for (const row of candidates) {
+    const pid = Number(row.id);
+    if (seen.has(pid)) continue;
+    if (!isPhantomStubWithMovedFact(row.body_lead, row.fact_text)) continue;
+    if (!await pageHasCompleteEmptyTimelineStubBody(exec, pid, sizeCache)) continue;
+    seen.add(pid);
+    out.push({ id: pid, source_id: row.source_id, slug: row.slug, expired: Boolean(row.expired) });
+  }
+  return out;
+}
 
 /**
  * Repoint self-derivation edges for moved phantom facts from ('pages', phantomId)
@@ -766,19 +1049,30 @@ export async function repointLegacyPhantomDerivationInputs(
     FIND_LEGACY_PHANTOM_REPOINT_SQL,
     [pageId],
   );
-  if (!rows.length) return 0;
-  const byCanonical = new Map<number, number[]>();
-  for (const row of rows) {
-    const cid = Number(row.canonical_id);
-    const fid = Number(row.fact_id);
-    const list = byCanonical.get(cid) ?? [];
-    list.push(fid);
-    byCanonical.set(cid, list);
+  const repeated = await findRepeatedLegacyPhantomRepointRows(exec, { kind: 'page', pageId });
+  if (!rows.length && !repeated.length) return 0;
+  const byCanonical = new Map<number, Set<number>>();
+  const add = (cid: number, fid: number) => {
+    const set = byCanonical.get(cid) ?? new Set<number>();
+    set.add(fid);
+    byCanonical.set(cid, set);
+  };
+  for (const row of rows) add(Number(row.canonical_id), Number(row.fact_id));
+  let repeatedUnmarkedMeta: { source_id: string; slug: string } | null = null;
+  for (const row of repeated) {
+    add(row.canonical_id, row.fact_id);
+    if (!row.has_prior_marker && !repeatedUnmarkedMeta) {
+      repeatedUnmarkedMeta = { source_id: row.source_id, slug: row.phantom_slug };
+    }
   }
   let count = 0;
-  for (const [canonicalId, factIds] of byCanonical) {
+  for (const [canonicalId, factIdSet] of byCanonical) {
+    const factIds = [...factIdSet];
     await repointMovedFactDerivationInputs(exec, pageId, canonicalId, factIds);
     count += factIds.length;
+  }
+  if (repeatedUnmarkedMeta && count > 0) {
+    await recordPhantomRedirectTombstone(exec, pageId, repeatedUnmarkedMeta.source_id, repeatedUnmarkedMeta.slug);
   }
   return count;
 }
@@ -793,7 +1087,15 @@ export async function listLegacyPhantomRepointIds(
 ): Promise<Array<{ id: number; source_id: string }>> {
   const hours = String(Math.max(0, Math.floor(olderThanHours)));
   const rows = await exec.executeRaw<{ id: number | string; source_id: string }>(LIST_LEGACY_PHANTOM_REPOINT_IDS_SQL, [hours]);
-  return rows.map(r => ({ id: Number(r.id), source_id: r.source_id }));
+  const repeated = await findRepeatedLegacyPhantomRepointRows(exec, { kind: 'expired', hours });
+  const byId = new Map<number, string>();
+  for (const r of rows) byId.set(Number(r.id), r.source_id);
+  for (const r of repeated) {
+    if (!byId.has(r.page_id)) byId.set(r.page_id, r.source_id);
+  }
+  return [...byId.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([id, source_id]) => ({ id, source_id }));
 }
 
 /**
@@ -807,12 +1109,17 @@ export async function readPhantomUnrepointableDerivedTargets(
 ): Promise<Map<number, string[]>> {
   const out = new Map<number, string[]>();
   if (!pageIds.length) return out;
-  const rows = await exec.executeRaw<{ page_id: number | string; target_slug: string }>(
+  const rows = await exec.executeRaw<{ page_id: number | string; target_slug: string; fact_id: number | string }>(
     PHANTOM_UNREPOINTABLE_DERIVED_LIVE_TARGETS_SQL,
     [[...new Set(pageIds)]],
   );
+  if (!rows.length) return out;
+  const candidatePageIds = [...new Set(rows.map(r => Number(r.page_id)))];
+  const repeated = await findRepeatedLegacyPhantomRepointRows(exec, { kind: 'pages', pageIds: candidatePageIds });
+  const repointableFactKeys = new Set(repeated.map(r => `${r.page_id}:${r.fact_id}`));
   for (const row of rows) {
     const pid = Number(row.page_id);
+    if (repointableFactKeys.has(`${pid}:${Number(row.fact_id)}`)) continue;
     const list = out.get(pid) ?? [];
     if (!list.includes(row.target_slug)) list.push(row.target_slug);
     out.set(pid, list);
@@ -856,7 +1163,17 @@ export async function readPhantomResidueTombstones(
     PHANTOM_RESIDUE_TOMBSTONES_SQL,
     [hours],
   );
-  return rows.map(row => ({ ...row, id: Number(row.id) }));
+  const repeated = await findRepeatedLegacyPhantomHoldPages(exec, { kind: 'all', hours });
+  if (!repeated.length) return rows.map(row => ({ ...row, id: Number(row.id) }));
+  const seen = new Set(rows.map(row => Number(row.id)));
+  const merged = rows.map(row => ({ ...row, id: Number(row.id) }));
+  for (const row of repeated) {
+    if (!seen.has(row.id)) {
+      seen.add(row.id);
+      merged.push(row);
+    }
+  }
+  return merged;
 }
 
 export const PHANTOM_RESIDUE_HELD_CODE = 'phantom_redirect_residue_unreviewed';
