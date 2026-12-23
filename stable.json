@@ -19,6 +19,11 @@
       "version": "0.60.747.0",
       "reason": "access member handover can apply a preview approved for another member or a moved folder rule; fix pending",
       "fixed_in": "0.60.748.0"
+    },
+    {
+      "version": "0.60.882.0",
+      "reason": "Regressions #13599 and #13602",
+      "fixed_in": "0.60.883.0"
     }
   ]
 }
