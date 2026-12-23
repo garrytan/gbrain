@@ -458,7 +458,7 @@ each('managed: a connector item that is deleted or turns private is not held for
   expect((await engine.executeRaw('SELECT 1 FROM facts WHERE id=$1 AND expired_at IS NULL', [fact.id])).length).toBe(0);
   expect(f.bytes('diner').equals(fact.original)).toBe(true);
   for (const slug of ['gone', 'late']) {
-    expect((await session.page(slug).catch(() => null))?.slug ?? slug).toBe(slug);
+    expect((await session.page(slug))!.slug).toBe(slug);
     await deleteConnectorPage(ctx, `${slug}.md`, 'remove', 'deleted upstream');
     expect(await page(slug)).toBeNull();
   }

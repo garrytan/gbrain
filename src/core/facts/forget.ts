@@ -283,7 +283,7 @@ export async function forgetFactInFence(
     if (outcome !== 'expired') return { ok: false, path: outcome, reason, ...(warning ? { warning } : {}) };
     reassertExpiry = () => maintenanceTransaction(engine, tx => reassertOwnExpiry(tx, factId, row.source_id, claim, expire, supersession?.factId));
     undoExpiry = async () => { await maintenanceTransaction(engine, tx => tx.executeRaw(
-      `UPDATE facts SET expired_at = NULL, valid_until = $3::timestamptz, superseded_by = NULL
+      `UPDATE facts SET expired_at = NULL, valid_until = $3::text::timestamptz, superseded_by = NULL
         WHERE id = $1 AND source_id = $2 AND ${EXPIRY_TOKEN_SQL('facts')} = $4`, [factId, row.source_id, row.valid_until, claim.token])); };
   } else {
     // W1 #6783 §5.1: the withdrawal's ledger publication is marked committed once its transaction commits.

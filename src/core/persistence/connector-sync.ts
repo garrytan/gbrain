@@ -764,8 +764,8 @@ export class ManagedConnectorSync {
     const reads = callReads(this.engine);
     await this.recover(slug, reads);
     const snapshot = await materializedSnapshot(this.engine, await this.engine.readPageSnapshot(slug, { sourceId: this.sourceId }));
-    if (snapshot && this.binding) await prepareFileTarget(reads,
-      { source_id: this.sourceId, worktree_id: this.binding.worktree_id, slug }, snapshot, null);
+    const row = { source_id: this.sourceId, worktree_id: this.binding?.worktree_id ?? null, slug };
+    if (snapshot && this.binding) await orKeepUnreadableFile(reads, row, snapshot, undefined, null, this.canonicalRoot, prepareFileTarget(reads, row, snapshot, null));
     return snapshot?.page ?? null;
   }
   /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
