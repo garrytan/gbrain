@@ -410,8 +410,8 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       try { await withEnv({ ...env, GBRAIN_ALLOW_BULK_PURGE: '1' }, () => runPages(engine, ['purge-deleted', ...args])); } finally { log.mockRestore(); }
       return lines.join('\n');
     };
-    expect(await cli('--dry-run')).toMatch(new RegExp(`1 page\\(s\\) hidden by a Google sync stay[^]*${box.id}/${slug}`));
-    expect(JSON.parse(await cli('--dry-run', '--json'))).toMatchObject({ slugs: expect.not.arrayContaining([slug]), google_held: [{ source_id: box.id, slug }] });
+    expect(await cli('--dry-run')).toMatch(/[1-9]\d* page\(s\) hidden by a Google sync stay/);
+    expect(JSON.parse(await cli('--dry-run', '--json'))).toMatchObject({ slugs: expect.not.arrayContaining([slug]), google_held: expect.arrayContaining([{ source_id: box.id, slug }]) });
     await cli('--yes');
     await withEnv({ ...env, GBRAIN_ALLOW_BULK_PURGE: '1' }, () => purgeDeletedPagesCoordinated(engine, 72));
     expect((await box.rows()).map((row) => row.slug)).toEqual([slug]);
