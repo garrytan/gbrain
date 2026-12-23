@@ -45,12 +45,11 @@ function pick(root: string, listed: string, name: string, own = false): Hook | n
     const found = statSync(path);
     if (!found.isFile()) return null;
     size = found.size;
-  } catch (error) {
+  } catch (error) { // silent-read-ok: a missing file is no hook; anything else stops the write
     if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
     throw lookupFailed(root, name);
   }
-  // Git runs a file it may execute and passes over anything else.
-  try { accessSync(path, constants.X_OK); } catch { return null; } // silent-read-ok: git skips a hook it may not execute
+  try { accessSync(path, constants.X_OK); } catch { return null; } // silent-read-ok: git passes over a hook it may not execute
   if (!own && name === 'pre-commit' && size <= GENERATED_MAX_BYTES) {
     try { if (isGeneratedFrontmatterHook(readFileSync(path, 'utf8'))) return null; } catch { /* a hook gbrain can't read isn't gbrain's own */ }
   }
