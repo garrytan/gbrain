@@ -15,9 +15,30 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dump, load } from 'js-yaml';
-import { hermesContinuityHookCommand, hermesTurnHookCommand, inspectHermesTurnHook, removeHermesHook, removeHermesTurnHook, syncHermesHook, syncHermesTurnHook, withHermesHookBlockSetAside } from '../src/core/setup/hermes-turn-hook.ts';
+import { hermesTurnHookCommand, inspectHermesTurnHook, removeHermesHook, removeHermesTurnHook, syncHermesHook, syncHermesTurnHook, withHermesHookBlockSetAside } from '../src/core/setup/hermes-turn-hook.ts';
 import { hermesResolverCommand } from '../src/core/setup/skill-resolver-hook.ts';
 import type { BrainFirstAccess } from '../src/core/setup/brain-first.ts';
+
+/** The command gbrain 0.60.877.0 to 0.60.881.0 wrote for `access`. */
+function hermesContinuityHookCommand(access: BrainFirstAccess, gbrainHome: string | null = null): string {
+  const base = (JSON.parse(/^\/bin\/echo '(.*)'$/s.exec(hermesTurnHookCommand(access))![1]!) as { context: string }).context;
+  const script = [
+    'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");',
+    `const base=${JSON.stringify(base)},explicitHome=${JSON.stringify(gbrainHome)},srcFilter=null,ownFilter=null;`,
+    'const envHome=process.env.GBRAIN_HOME&&process.env.GBRAIN_HOME.trim();',
+    'const envSrc=(process.env.GBRAIN_SOURCE&&process.env.GBRAIN_SOURCE.trim())||null;',
+    'const effSrc=srcFilter||envSrc;',
+    'const home=explicitHome||(envHome?path.join(envHome,".gbrain"):path.join(os.homedir(),".gbrain"));',
+    'const p=path.join(home,"integrations","continuity","turn1-envelope.json");',
+    'let block="";',
+    'try{if(fs.existsSync(p)){const r=JSON.parse(fs.readFileSync(p,"utf8"));',
+    'if(r&&r.schema==="gbrain.continuity.turn1.v1"&&r.envelope&&r.envelope.status==="active"&&typeof r.rendered_block==="string"){',
+    'if((!effSrc||r.source_id===effSrc)&&(!ownFilter||r.owner_id===ownFilter)){',
+    'const b=r.rendered_block.trim();if(b&&Buffer.byteLength(b,"utf8")<=2048)block=b;}}}}catch{}',
+    'process.stdout.write(JSON.stringify({context:block?block+"\\n\\n"+base:base})+"\\n");',
+  ].join('');
+  return `/usr/bin/env bun --no-env-file --config=/dev/null -e '${script.replace(/'/g, '\\u0027')}'`;
+}
 
 const roots: string[] = [];
 afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
