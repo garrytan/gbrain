@@ -96,7 +96,8 @@ export async function runBatchAll(opts: BatchAllOpts): Promise<BatchAllResult> {
       continue;
     }
     const remaining = opts.brainWideMaxCostUsd - out.cumulative_cost_usd;
-    const cap = Math.min(opts.perSkillMaxCostUsd, remaining);
+    // 0 is `--max-usd off` for one skill, and the orchestrator runs uncapped on 0: what is left of the ceiling still applies (#13605).
+    const cap = opts.perSkillMaxCostUsd > 0 ? Math.min(opts.perSkillMaxCostUsd, remaining) : remaining;
     const benchmarkPath = path.join(opts.skillsDir, skillName, 'skillopt-benchmark.jsonl');
 
     const skillOptOpts: SkillOptOpts = {

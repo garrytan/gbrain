@@ -183,7 +183,7 @@ export function parseIngestArgs(args: string[]): IngestCliOpts | { help: true } 
       continue;
     }
     if (a === '--max-cost-usd') {
-      const n = parseFloat(args[++i] ?? '');
+      const n = Number(args[++i]);
       if (!Number.isFinite(n) || n <= 0) return { error: 'max-cost-usd must be a positive number' };
       opts.maxCostUsd = n;
       continue;

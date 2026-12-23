@@ -83,6 +83,34 @@ const DELEGATED_MODULES: Record<string, string[]> = {
   upgrade: ['src/commands/upgrade-restart.ts', 'src/commands/upgrade-channel.ts'],
   // `transcripts audit-unwritten` parses its own flags in transcripts-audit-unwritten.ts (Stage-1 pre-connect).
   transcripts: ['src/commands/transcripts-audit-unwritten.ts'],
+  // `eval prune` parses --dry-run in eval-prune.ts, which eval.ts imports by subcommand (#13431).
+  eval: ['src/commands/eval-prune.ts'],
+};
+
+/**
+ * Flags a user passes to limit a run: leave files out, cap what it spends or
+ * how long it takes, or only check. Ignoring one does more than was asked, so
+ * each needs the consumption evidence SAFETY_FLAGS needs; text that mentions
+ * the flag is not evidence (#13431).
+ */
+const LIMIT_FLAGS = ['--exclude', '--max-usd', '--max-cost', '--max-cost-usd', '--budget-usd', '--max-runtime', '--check-only', '--cost-estimate'];
+
+/** Limit flags a command reads outside its own module. Keep commented with the reader. */
+const LIMIT_FLAG_READERS: Record<string, string[]> = {
+  // core/consent.ts parseConsentFlags reads both, and each of these runs under the cap it returns.
+  'book-mirror': ['--max-usd', '--max-cost'],
+  features: ['--max-usd', '--max-cost'],
+  jobs: ['--max-cost'],
+  reindex: ['--max-cost'],
+  // lsd shares parseBrainstormArgs (commands/brainstorm.ts).
+  lsd: ['--max-usd', '--max-cost'],
+  // `dream retriage` (commands/dream-retriage.ts); dream.ts refuses it on every other form.
+  dream: ['--max-usd'],
+  // `sources inspect` and `sources connect` (commands/company-brain-inspect.ts, company-brain-connect.ts); repos is their alias.
+  sources: ['--exclude'],
+  repos: ['--exclude'],
+  // Checking is all this command does.
+  'check-update': ['--check-only'],
 };
 
 /**
@@ -513,6 +541,9 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
     for (const f of EXTRA_FLAGS[command] ?? []) { flags.add(f); depthZero.add(f); }
     for (const f of SAFETY_FLAGS) {
       if (flags.has(f) && !consumes(depthZeroText, f)) flags.delete(f);
+    }
+    for (const f of LIMIT_FLAGS) {
+      if (flags.has(f) && !consumes(depthZeroText, f) && !LIMIT_FLAG_READERS[command]?.includes(f)) flags.delete(f);
     }
     for (const f of SCOPING_FLAGS_BY_COMMAND[command] ?? []) {
       if (flags.has(f) && !consumes(depthZeroText, f)) flags.delete(f);

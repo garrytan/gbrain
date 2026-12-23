@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **280 commands**, **804 flags**, **4 `--json` fields**, **598 config keys**, and **1034 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **280 commands**, **805 flags**, **4 `--json` fields**, **598 config keys**, and **1034 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -167,7 +167,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | Command | Flags | Summary |
 | --- | --- | --- |
 | `gbrain identity` | — | Who gbrain takes the owner to be, and the signals behind it |
-| `gbrain import` | `--allow-noncanonical-root`, `--calls`, `--convert-documents`, `--fresh`, `--include-gitignored`, `--json`, `--log-noop`, `--no-embed`, `--prefix`, `--slug`, `--source`, `--source-id`, `--workers` | Import a directory (or one file) of markdown into the brain. |
+| `gbrain import` | `--allow-noncanonical-root`, `--calls`, `--convert-documents`, `--exclude`, `--fresh`, `--include-gitignored`, `--json`, `--log-noop`, `--no-embed`, `--prefix`, `--slug`, `--source`, `--source-id`, `--workers` | Import a directory (or one file) of markdown into the brain. |
 | `gbrain init` | — | Create brain (PGLite default, no server) |
 | `gbrain integrations` | — | Manage integration recipes (senses + reflexes) |
 | `gbrain integrity` | — | Run `gbrain integrity --help`. |

@@ -518,3 +518,6 @@ test/mount-init-safety-wave-part3.serial.test.ts	global-state	mutates CLI option
 test/integration/multi-harness/continuity-sigkill-recovery.serial.test.ts	global-state	spawns a setsid child process opening an on-disk PGLite continuity ledger and terminates it with SIGKILL to prove Cut C crash recovery
 test/notifier-fair-slice-and-stall-status.serial.test.ts	global-state	global-state: process-wide delegated sync singleton (__resetDelegatedSyncForTests), residentNotifier singleton, and live dual-engine PGLite + Postgres tests
 test/whoknows-abstention.serial.test.ts	global-state	global-state: mutates module-level AI gateway via resetGateway and sets OPENAI_BASE_URL/OPENAI_API_KEY via withEnv while pointing embeddings at a local loopback stub server
+test/limit-flags-13431.serial.test.ts	global-state	global-state: configureGateway and __setEmbedTransportForTests change the process-wide AI gateway; patches process console
+test/unreadable-cost-cap-13605.serial.test.ts	global-state	global-state: configureGateway and __setEmbedTransportForTests change the process-wide AI gateway; patches process console, stdout and stderr
+test/skillopt/batch-ceiling-13605.serial.test.ts	R2	R2: mock.module(../../src/core/skillopt/orchestrator.ts) replaces modules for every file in the process

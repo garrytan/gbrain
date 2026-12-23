@@ -46,6 +46,7 @@ import { isScopeErrorCode } from '../core/error-catalogue.ts';
 import { shouldForceExitAfterMain, finishCliTeardown, flushThenExit, currentExitCode, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { printCuratedHelp } from './help/render.ts';
 import { OWN_EQUALS_PARSERS, READER_ALIASES, findUnknownFlag, splitFlagEquals } from './flag-equals.ts';
+import { refuseIgnoredDryRun } from './dry-run-policy.ts';
 import { buildCliAliases, cliAliases, findUnknownOpFlag, validateCommandFlags } from './flag-validation.ts';
 import { cliSurface } from './skill-surface.ts';
 import { setSkillSurfaceProvider } from '../core/skill-health.ts';
@@ -337,6 +338,7 @@ async function main() {
 
   // #6114: decided once, before startup side effects; help never runs the command (grammar: cli/subcommands.ts).
   const helpRequested = cliHelpRequested(command, args.slice(1));
+  refuseIgnoredDryRun(args); // #13431: before the first side effect, and also when --help is in the line
 
   if (command === 'extract' && !args.some(arg => arg === '--help' || arg === '-h')
     && args.some(arg => ['--repair-attendance', '--apply-preview', '--backup-verified', '--confirm', '--checkpoint'].includes(arg.split('=')[0]))) {

@@ -36,7 +36,7 @@
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
-import { previewArchiveSource, previewPurgeExpiredSources, previewPurgeSource, runAttach, runDetach } from './sources-dry-run.ts';
+import { previewArchiveSource, previewPurgeExpiredSources, previewPurgeSource, refuseRestoreDryRun, runAttach, runDetach } from './sources-dry-run.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import {
@@ -998,6 +998,7 @@ async function runRestore(engine: BrainEngine, args: string[]): Promise<void> {
     console.error('Usage: gbrain sources restore <id> [--no-federate]');
     process.exit(2);
   }
+  refuseRestoreDryRun(args);
 
   const restored = await restoreSource(engine, id, !noFederate);
   if (!restored) {

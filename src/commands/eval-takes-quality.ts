@@ -152,8 +152,8 @@ export async function runEvalTakesQuality(engine: BrainEngine, args: string[]): 
     const cyclesSuffix = getFlag(argv, '--cycles') === undefined ? cycleDefaultSuffix(cycleDef) : '';
     const budgetStr = getFlag(argv, '--budget-usd');
     const budgetUsd = budgetStr === undefined ? null : Number(budgetStr);
-    if (budgetStr !== undefined && !Number.isFinite(budgetUsd)) {
-      process.stderr.write(`Invalid --budget-usd value: ${budgetStr}\n`);
+    if (budgetStr === undefined ? hasFlag(argv, '--budget-usd') : budgetStr.trim() === '' || !Number.isFinite(budgetUsd)) {
+      process.stderr.write(`Invalid --budget-usd value: ${budgetStr ?? '(missing)'}\n`);
       process.exit(2);
     }
     const slugPrefix = getFlag(argv, '--slug-prefix') ?? null;

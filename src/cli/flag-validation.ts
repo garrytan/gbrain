@@ -8,6 +8,7 @@
 import type { OperationMeta } from '../core/ops/contract.ts';
 import { OPERATION_MANIFEST, cliOps } from './op-manifest.ts';
 import { CLI_ONLY } from './command-table.ts';
+import { dryRunRefusal } from './dry-run-policy.ts';
 import { findUnknownFlag } from './flag-equals.ts';
 import { isBooleanLiteral } from '../core/op-flag-tokens.ts';
 import { CLI_FLAG_REGISTRY } from '../core/cli-flag-registry.generated.ts';
@@ -73,8 +74,18 @@ function flagValidationExempt(command: string, subArgs: string[]): boolean {
     || (command === 'eval' && subArgs[0] === 'brainbench');
 }
 
+/** `--max-cost-usd` caps only `embed --facts`; other embed runs and `jobs submit` take `--max-usd`, and read it nowhere (#13431). */
+function ignoredCostCap(command: string, subArgs: string[]): boolean {
+  const end = subArgs.indexOf('--');
+  const args = end < 0 ? subArgs : subArgs.slice(0, end);
+  return args.some(a => a.split('=', 1)[0] === '--max-cost-usd')
+    && (command === 'embed' && !args.includes('--facts') || command === 'jobs' && args[0] === 'submit');
+}
+
 /** Returns the first unknown flag (e.g. '--dry-run') or null when clean. */
 export function validateCommandFlags(command: string, subArgs: string[]): string | null {
+  if (dryRunRefusal(command, subArgs)) return '--dry-run';
+  if (ignoredCostCap(command, subArgs)) return '--max-cost-usd';
   if (flagValidationExempt(command, subArgs)) return null;
   if (command === 'retrieval-upgrade' || command === 'migrate' && subArgs[0] === 'embeddings') return migrationCliArgumentError(command, subArgs)?.flag ?? null;
   // Lane order MUST mirror dispatch order (CLI_ONLY first): commands that are

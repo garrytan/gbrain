@@ -198,6 +198,21 @@ function lockAdmissionAbort(dirArg: string, dir: string, error: unknown): Import
   return new ImportAbortError(`source filesystem lock admission failed (${reason})`, 1, undefined, error);
 }
 
+/** `--exclude <glob>` (repeatable), matched like `gbrain sync --exclude`: against the path below the imported folder. */
+function readExcludeFlags(args: readonly string[]): string[] {
+  const patterns: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== '--exclude' && !args[i]!.startsWith('--exclude=')) continue;
+    const pattern = args[i] === '--exclude' ? args[++i] : args[i]!.slice('--exclude='.length);
+    if (!pattern || pattern.startsWith('--')) {
+      console.error("--exclude (missing value); nothing was imported.\nFix: pass a glob, for example --exclude 'drafts/**'.");
+      throw new ImportAbortError('--exclude (missing value)', 2);
+    }
+    patterns.push(pattern);
+  }
+  return patterns;
+}
+
 /**
  * #3969 — a poll that changed nothing is not an ingest event. Cron-driven
  * `import`/`sync` against a mostly-static tree was writing an ingest_log row
@@ -505,15 +520,17 @@ export async function runImport(
     console.error(e instanceof Error ? e.message : String(e));
     throw new ImportAbortError('invalid --workers value');
   }
+  const cliExclude = readExcludeFlags(args);
+  const exclude = cliExclude.length > 0 ? [...(opts.exclude ?? []), ...cliExclude] : opts.exclude;
   // Find dir: first non-flag arg that isn't a value for --workers
   const flagValues = new Set<number>();
   if (workersIdx !== -1) flagValues.add(workersIdx + 1);
   if (sourceIdIdx !== -1) flagValues.add(sourceIdIdx + 1);
   if (sourceIdx !== -1) flagValues.add(sourceIdx + 1);
-  const dirArg = args.find((a, i) => !a.startsWith('--') && !flagValues.has(i) && args[i - 1] !== '--access-policy' && args[i - 1] !== '--prefix' && args[i - 1] !== '--slug');
+  const dirArg = args.find((a, i) => !a.startsWith('--') && !flagValues.has(i) && args[i - 1] !== '--access-policy' && args[i - 1] !== '--prefix' && args[i - 1] !== '--slug' && args[i - 1] !== '--exclude');
 
   if (!dirArg) {
-    console.error('Usage: gbrain import <dir> [--no-embed] [--workers N] [--fresh] [--source <id> | --source-id <id>] [--access-policy <exported-source>|none] [--include-gitignored] [--allow-noncanonical-root] [--calls [--prefix <slug prefix>]] [--json]');
+    console.error('Usage: gbrain import <dir> [--no-embed] [--workers N] [--fresh] [--source <id> | --source-id <id>] [--access-policy <exported-source>|none] [--exclude <glob>]... [--include-gitignored] [--allow-noncanonical-root] [--calls [--prefix <slug prefix>]] [--json]');
     throw new ImportAbortError('no import directory given');
   }
   // #1728: capture the import target ONCE as an absolute real path. Every
@@ -530,6 +547,10 @@ export async function runImport(
   }
   const ownedRefusal = (await import('./import-source-refusal.ts')).ownedFolderImportRefusal(dir); if (ownedRefusal) throw new ImportAbortError(ownedRefusal.message, 1, undefined, ownedRefusal);
   if (!args.includes('--allow-noncanonical-root') && !opts.managedBookmark) { const dup = await (await import('./import-source-refusal.ts')).duplicateOriginImportRefusal(engine, lstatSync(dir).isFile() ? dirname(dir) : dir); if (dup) throw new ImportAbortError(dup.message, 1, undefined, dup); }
+  if (args.includes('--calls') && cliExclude.length > 0) {
+    console.error('--exclude does not work with --calls, which imports every transcript in the folder; nothing was imported.\nFix: move the files you want left out to another folder, or import without --calls.');
+    throw new ImportAbortError('--exclude does not work with --calls', 2);
+  }
   if (args.includes('--calls')) return (await import('./import-calls.ts')).runCallImport(engine, dir, args, { sourceId, json: jsonOutput });
 
   const managedImport = await readManagedModeTyped(engine), resolvedArg = resolve(dirArg);
@@ -609,10 +630,11 @@ export async function runImport(
   reportMalformedExcluded(malformedExcluded);
   const fileTypeLabel = strategy === 'code' ? 'code'
     : strategy === 'auto' ? 'syncable' : 'markdown';
-  // #753/#774: apply --exclude glob patterns (threaded by performFullSync).
-  if (!company && opts.exclude && opts.exclude.length > 0) {
+  // #753/#774: apply --exclude glob patterns (the command's own, or threaded by performFullSync).
+  if (!company && exclude && exclude.length > 0) {
     const beforeExclude = allFiles.length;
-    allFiles = allFiles.filter(abs => !matchesAnyGlob(relative(dir, abs), opts.exclude));
+    const collected = allFiles.map(abs => relative(importRoot, abs));
+    allFiles = allFiles.filter(abs => !matchesAnyGlob(relative(importRoot, abs), exclude));
     info(
       `Found ${allFiles.length} ${fileTypeLabel} files ` +
       `(${beforeExclude - allFiles.length} excluded by --exclude patterns)`,
@@ -620,9 +642,12 @@ export async function runImport(
     // NAV-4: everything excluded is almost always a mistyped pattern — warn.
     if (beforeExclude > 0 && allFiles.length === 0) {
       console.warn(
-        `[gbrain sync] No files matched after applying ${opts.exclude.length} --exclude pattern(s). ` +
-        `Check your --exclude flags. Patterns: ${JSON.stringify(opts.exclude)}`,
+        `[gbrain ${cliExclude.length > 0 ? 'import' : 'sync'}] No files matched after applying ${exclude.length} --exclude pattern(s). ` +
+        `Check your --exclude flags. Patterns: ${JSON.stringify(exclude)}`,
       );
+    }
+    for (const pattern of cliExclude.filter(p => !collected.some(path => matchesAnyGlob(path, [p])))) {
+      console.error(`[gbrain import] --exclude ${JSON.stringify(pattern)} matched no file, so it left nothing out. A folder needs a glob, for example --exclude 'drafts/**'.`);
     }
   } else {
     info(`Found ${allFiles.length} ${fileTypeLabel} files`);
@@ -1101,7 +1126,9 @@ export async function runImport(
     throwIfInterrupted();
 
     if (owns) {
-      if (failures.length === 0) {
+      if (cliExclude.length > 0) {
+        console.error(`\nsync.last_commit NOT advanced: --exclude left files out, so the next 'gbrain sync' still checks them.`);
+      } else if (failures.length === 0) {
         await engine.setConfig('sync.last_commit', gitHead);
       } else {
         console.error(
@@ -1148,7 +1175,7 @@ export async function runImport(
   // that silently dropped files isn't "clean" for freshness purposes even
   // with zero recorded failures.
   const totalMalformed = malformedExcluded.length + malformedFileSkips;
-  if (sourceId && failures.length === 0 && totalMalformed === 0 && !opts.managedBookmark && !managedImport) {
+  if (sourceId && failures.length === 0 && totalMalformed === 0 && cliExclude.length === 0 && !opts.managedBookmark && !managedImport) {
     try {
       const row = await engine.readSourceRow(sourceId);
       const { sourceConfigHasRemoteUrl, parseSourceConfig } = await import('../core/sources-load.ts');

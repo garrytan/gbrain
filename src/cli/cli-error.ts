@@ -129,6 +129,8 @@ export function usageError(
   return opError(code, message, suggestion, rest);
 }
 
+const COST_CAP_FLAGS = ['--max-usd', '--max-cost', '--max-cost-usd'];
+
 /**
  * D3: `unknown_flag` with a did-you-mean drawn from `candidates`: the
  * command's curated help flags when it has a help module, else the generated
@@ -137,7 +139,9 @@ export function usageError(
  */
 export function unknownFlagError(command: string, flag: string, message: string, candidates: readonly string[] = []): OperationError {
   const bare = flag.split('=')[0];
-  const nearest = suggestNearest(bare, candidates.filter(c => c !== bare));
+  const others = candidates.filter(c => c !== bare);
+  // A refused spending cap points only to another cap: `--max-rss` in its place would run without one (#13431).
+  const nearest = COST_CAP_FLAGS.includes(bare) ? COST_CAP_FLAGS.find(f => others.includes(f)) : suggestNearest(bare, others);
   const suggestion = nearest
     ? `Did you mean ${nearest}? Run \`gbrain ${command} --help\` for the accepted flags.`
     : `Run \`gbrain ${command} --help\` for the accepted flags.`;
