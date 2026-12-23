@@ -16519,9 +16519,14 @@ function isOwnScript(file) {
 }
 function missingBunStartFlags(execArgv) {
   return BUN_START_FLAGS.filter((flag) => {
-    const name = flag.split("=")[0];
-    return !execArgv.some((a) => a.split("=")[0] === name || name === "--no-env-file" && a.split("=")[0] === "--env-file" || name === "--config" && a === "-c");
+    const name = nameOf(flag);
+    const last = execArgv.findLast((a) => nameOf(a) === name || name === "--no-env-file" && nameOf(a) === "--env-file");
+    return last === undefined || last === `${name}=`;
   });
+}
+function bunStartArgs(given) {
+  const missing = missingBunStartFlags(given);
+  return [...missing, ...given.filter((a) => !missing.some((flag) => nameOf(flag) === nameOf(a)))];
 }
 function withBunStartFlags(argv) {
   const at = argv.findIndex(isBun);
@@ -16532,12 +16537,11 @@ function withBunStartFlags(argv) {
     script++;
   if (!isOwnScript(argv[script]))
     return [...argv];
-  const missing = missingBunStartFlags(argv.slice(at + 1, script));
-  return [...argv.slice(0, at + 1), ...missing, ...argv.slice(at + 1)];
+  return [...argv.slice(0, at + 1), ...bunStartArgs(argv.slice(at + 1, script)), ...argv.slice(script)];
 }
-var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file);
+var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
 var init_bun_start_flags = __esm(() => {
-  BUN_START_FLAGS = process.platform === "win32" ? ["--no-env-file"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
+  BUN_START_FLAGS = sep3 === "\\" ? ["--no-env-file", "--config=C:/Windows/NUL", "--tsconfig-override=C:/Windows/NUL"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
 });
 
 // src/core/spawn.ts
