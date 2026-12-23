@@ -742,6 +742,22 @@ each('unmanaged: a connector that commits its pages refuses one whose file is no
   }
 });
 
+each('unmanaged: a page saved as Latin-1 while the connector\'s commit fails is not put back to what it was', async engine => {
+  for (const isNew of [false, true]) {
+    const f = await fixture(engine, false, { other: note('Other'), ...(isNew ? {} : { menu: note('Menu') }) });
+    const saved = join(home, `${f.id}.saved`), hook = join(f.root, '.git', 'hooks', 'pre-commit');
+    // The provider's text already holds U+FFFD, so the user's Latin-1 file reads as the very text the connector just wrote.
+    const upstream = note('Menu', 'Caf\ufffd menu.');
+    writeFileSync(saved, Buffer.from(upstream.replace('\ufffd', '\u00e9'), 'latin1'));
+    writeFileSync(hook, `#!/bin/sh\ncp "${saved}" "${f.path('menu')}"\nexit 1\n`, { mode: 0o755 });
+    const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root,
+      summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } };
+    const failed = await publishConnectorPage(ctx, { relPath: 'menu.md', markdown: upstream, commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream' }).catch(error => error);
+    expect(failed).toBeInstanceOf(Error);
+    expect({ isNew, kept: existsSync(f.path('menu')) && f.bytes('menu').equals(readFileSync(saved)) }).toEqual({ isNew, kept: true });
+  }
+});
+
 each('unmanaged: a page saved while a connector writes the pages before it in one commit is kept, and the next run finishes', async engine => {
   const f = await fixture(engine, false, { first: note('First'), second: note('Second') });
   const run = async (late?: Buffer) => {
