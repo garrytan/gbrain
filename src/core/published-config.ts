@@ -23,14 +23,12 @@ type EngineWithFileConfig = { [FILE_CONFIG_SYM]?: GBrainConfig };
  * settings from DB `config` rows (such as `search.vector_halfvec_index`) see
  * the file plane even before DB-plane hydration completes.
  */
-export const FILE_CONFIG_BY_ENGINE: WeakMap<object, GBrainConfig> = {
-  [Symbol.toStringTag]: 'WeakMap',
+export const FILE_CONFIG_BY_ENGINE = {
   get(engine: object): GBrainConfig | undefined {
     return (engineKey(engine) as EngineWithFileConfig)[FILE_CONFIG_SYM];
   },
-  set(engine: object, config: GBrainConfig): WeakMap<object, GBrainConfig> {
+  set(engine: object, config: GBrainConfig): void {
     Object.defineProperty(engineKey(engine), FILE_CONFIG_SYM, { value: config, writable: true, configurable: true });
-    return FILE_CONFIG_BY_ENGINE;
   },
   has(engine: object): boolean {
     return (engineKey(engine) as EngineWithFileConfig)[FILE_CONFIG_SYM] !== undefined;

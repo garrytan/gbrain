@@ -1330,7 +1330,7 @@ export { findUnknownFlag, buildCliAliases, cliAliases, findUnknownOpFlag, valida
 setSkillSurfaceProvider(cliSurface);
 
 
-const SELECTED_CONFIG_BY_ENGINE = FILE_CONFIG_BY_ENGINE as WeakMap<BrainEngine, GBrainConfig>;
+const SELECTED_CONFIG_BY_ENGINE = FILE_CONFIG_BY_ENGINE;
 
 /**
  * Adversarial-review fixup (PR #4186): which BrainEngine instances came from

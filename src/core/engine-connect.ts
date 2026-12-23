@@ -29,7 +29,7 @@ import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 /** The CLI-owned pieces the connect records into (cli.ts passes its dispatch context). */
 export interface EngineConnectHooks {
   /** The config each connected engine was opened with; read by startup completion and makeContext. */
-  SELECTED_CONFIG_BY_ENGINE: WeakMap<BrainEngine, GBrainConfig>;
+  SELECTED_CONFIG_BY_ENGINE: Pick<WeakMap<BrainEngine, GBrainConfig>, 'get'> & { set(engine: BrainEngine, config: GBrainConfig): unknown };
   /** Migrations, retired-marker cleanup and the DB-plane config merge after the connect. */
   completeStartup(engine: BrainEngine, opts?: EngineConnectOptions): Promise<void>;
 }
