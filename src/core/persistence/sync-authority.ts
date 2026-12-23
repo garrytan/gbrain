@@ -15,7 +15,7 @@ import { readManagedMode, readPersistenceBrain } from './managed-mode.ts';
 import { dispatchManagedMode, syncDispatchRow } from '../sync-dispatch-read.ts';
 import type { WriteAuthority } from './model.ts';
 import { writerAdminState } from './admin-intent.ts';
-import { classicSyncClaims } from './pre-activation-release.ts';
+import { CLAIM_REFUSAL_WHY, classicSyncClaims, type ClaimRefusal } from './pre-activation-release.ts';
 
 const legacyDelegation = new AsyncLocalStorage<boolean>();
 /** The bulk sync of one source, which only the brain host's CLI may run. */
@@ -50,7 +50,8 @@ export async function resolveSyncPersistenceMode(engine: BrainEngine, opts: Sync
   if (managed || opts.signal?.aborted) return managed;
   const claimed = routing ? routing.id !== null && routing.claimed : await engine.isSourceClaimed(opts.sourceId ?? 'default');
   const sourceId = opts.sourceId ?? 'default';
-  if (claimed && (await classicSyncClaims(engine)).some(claim => claim.sourceId === sourceId && claim.refusal)) throw await preActivationClaimRefusal(engine, sourceId);
+  const refusal = claimed ? (await classicSyncClaims(engine)).find(claim => claim.sourceId === sourceId)?.refusal : null;
+  if (refusal) throw await preActivationClaimRefusal(engine, sourceId, refusal);
   return false;
 }
 /**
@@ -59,10 +60,10 @@ export async function resolveSyncPersistenceMode(engine: BrainEngine, opts: Sync
  * so the user chooses: release the claim (classic sync resumes) or activate managed persistence. The fix is the
  * state-bound release, behind ask_user; its preview changes nothing.
  */
-async function preActivationClaimRefusal(engine: BrainEngine, sourceId: string): Promise<OperationError> {
+async function preActivationClaimRefusal(engine: BrainEngine, sourceId: string, refusal: ClaimRefusal): Promise<OperationError> {
   const state = await writerAdminState(engine);
   return opError('writer_coordinator_required', 'Claimed-source sync, including connectors, requires explicit persistence activation.',
-    `Source ${sourceId} is claimed by a managed writer, but managed persistence was never activated on this brain, so classic sync is fenced and nothing was synced. `
+    `Source ${sourceId} is claimed by a managed writer, but managed persistence was never activated on this brain, so classic sync is fenced and nothing was synced (${CLAIM_REFUSAL_WHY[refusal]}). `
       + 'This is a topology decision for the user: release the claim so classic sync resumes (the command in fix; preview it first with gbrain sources writer deactivate --dry-run --json), '
       + 'or stop older writers on every host and activate managed persistence (gbrain sources writer activate --confirm-quiesced --admin-intent writer_activate --expected-state <admin_state>, see docs/architecture/topologies.md).',
     { fix: releaseClaimsFix(sourceId, state) });

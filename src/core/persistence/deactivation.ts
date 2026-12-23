@@ -26,7 +26,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { DATABASE_ONLY_SOURCES_KEY } from './unbound-source.ts';
-import { DELIBERATE_CLAIMS_KEY } from './deliberate-claims.ts';
+import { CLAIM_ORIGINS_KEY } from './claim-origins.ts';
 import { NOT_PAGE_EMBEDDING_LEASE } from '../page-embedding-lease.ts';
 import { existsSync, lstatSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -332,7 +332,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
       await tx.executeRaw('DELETE FROM persistence_source_bindings');
       await tx.executeRaw('DELETE FROM persistence_host_bindings');
       await tx.unsetConfig(DATABASE_ONLY_SOURCES_KEY);
-      await tx.unsetConfig(DELIBERATE_CLAIMS_KEY);
+      await tx.unsetConfig(CLAIM_ORIGINS_KEY);
       const sourceRoots = (await tx.executeRaw<{ local_path: string }>('SELECT local_path FROM sources WHERE local_path IS NOT NULL')).map(r => r.local_path);
       const outcome = { brain_id: current.brain_id, retired_mode_epoch: Number(current.mode_epoch), mode_epoch: Number(epoch.mode_epoch),
         worktrees: retired.worktrees, source_roots: sourceRoots };

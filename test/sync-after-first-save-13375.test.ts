@@ -13,6 +13,7 @@
  * persistence-preactivation-claim.test.ts holds the Postgres refusal.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -25,7 +26,9 @@ import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
+import { CLAIM_ORIGINS_KEY } from '../src/core/persistence/claim-origins.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { tryAcquireNativeLock } from '../src/core/persistence/native-lock.ts';
 import { acquireWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { loadActivationPendingSourceIds } from '../src/core/sync-policy.ts';
@@ -67,6 +70,51 @@ const sync = (b: Pick<Brain, 'engine' | 'dir'>, extra: Record<string, unknown> =
   performSync(b.engine, { sourceId: 'default', repoPath: b.dir, noPull: true, noEmbed: true, noExtract: true, ...extra });
 const commit = (b: Brain) => { b.git('add', '-A', 'people'); b.git('commit', '-qm', 'edit'); };
 const claimed = async (engine: BrainEngine) => await getWorktreeBinding(engine, 'default') !== null;
+
+/** A brain whose process was killed after a save wrote its file and before it recorded the page. */
+async function crashed(run: (crash: { engine: BrainEngine; dir: string; git: (...args: string[]) => void; open: () => Promise<unknown[]> }) => Promise<void>): Promise<void> {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-first-save-crash-'));
+  const src = resolve(import.meta.dir, '..', 'src');
+  try {
+    const dir = join(home, 'notes'), db = join(home, 'db'); mkdirSync(dir);
+    writeFileSync(join(dir, 'kept.md'), page('Kept', 'Kept text.'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' });
+    git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'seed');
+    const script = join(home, 'crash.ts');
+    writeFileSync(script, `
+      const { PGLiteEngine } = await import(${JSON.stringify(join(src, 'core/pglite-engine.ts'))});
+      const { operations } = await import(${JSON.stringify(join(src, 'core/operations.ts'))});
+      const { performSync } = await import(${JSON.stringify(join(src, 'commands/sync.ts'))});
+      const { installFaultHook } = await import(${JSON.stringify(join(src, 'core/persistence/fault-points.ts'))});
+      const engine = new PGLiteEngine(); await engine.connect({ database_path: ${JSON.stringify(db)} }); await engine.initSchema();
+      await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [${JSON.stringify(dir)}]);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await performSync(engine, { sourceId: 'default', repoPath: ${JSON.stringify(dir)}, noPull: true, noEmbed: true, noExtract: true });
+      const ctx = { engine, sourceId: 'default', remote: false, dryRun: false, config: { engine: 'pglite', embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} } };
+      const put = operations.find(op => op.name === 'put_page');
+      await put.handler(ctx, { slug: 'saved', content: ${JSON.stringify(page('Saved', 'First text.'))}, request_id: crypto.randomUUID() });
+      const revision = (await engine.readPageSnapshot('saved', { sourceId: 'default' })).revision;
+      installFaultHook(async point => { if (point === 'publication:after_publication') process.kill(process.pid, 'SIGKILL'); });
+      await put.handler(ctx, { slug: 'saved', content: ${JSON.stringify(page('Saved', 'Second text.'))}, expected_revision: revision, request_id: crypto.randomUUID() });
+    `);
+    const crashed = spawnSync('bun', ['run', script], { env: { ...process.env, GBRAIN_HOME: home, DATABASE_URL: '', GBRAIN_DATABASE_URL: '' }, encoding: 'utf8', timeout: 90_000 });
+    expect(crashed.signal).toBe('SIGKILL');
+    expect(readFileSync(join(dir, 'saved.md'), 'utf8')).toContain('Second text.');
+    await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(undefined, db);
+      try {
+        const open = () => engine.executeRaw("SELECT id FROM persistence_requests WHERE recovery IS NOT NULL");
+        expect(await open()).toHaveLength(1);
+        await run({ engine, dir, git, open });
+        } finally { await disposePersistenceConsumer(engine); await close(); }
+      });
+    } finally { rmSync(home, { recursive: true, force: true }); }
+}
+const claimByPerson = async (engine: BrainEngine, dir: string) => runPersistenceAdministration(engine, 'writer_claim',
+  { source_id: 'default', path: dir, admin_intent: 'writer_claim', expected_state: await writerAdminState(engine) });
+/** Runs the printed `gbrain sources writer deactivate` with exactly its arguments. */
+const release = (engine: BrainEngine, argv: string[]) => runPersistenceAdministration(engine, 'writer_deactivate',
+  { admin_intent: argv[argv.indexOf('--admin-intent') + 1], expected_state: argv[argv.indexOf('--expected-state') + 1] }, context(engine).config);
 
 afterEach(() => installFaultHook(undefined));
 
@@ -203,54 +251,155 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     expect(pages.map(row => row.title)).toEqual(['Plan']);
   }), TIMEOUT);
 
-  test('a save cut in half by a crash is finished before sync reads the folder', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'gbrain-first-save-crash-'));
-    const src = resolve(import.meta.dir, '..', 'src');
-    try {
-      const dir = join(home, 'notes'), db = join(home, 'db'); mkdirSync(dir);
-      writeFileSync(join(dir, 'kept.md'), page('Kept', 'Kept text.'));
-      const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' });
-      git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'seed');
-      const script = join(home, 'crash.ts');
-      writeFileSync(script, `
-        const { PGLiteEngine } = await import(${JSON.stringify(join(src, 'core/pglite-engine.ts'))});
-        const { operations } = await import(${JSON.stringify(join(src, 'core/operations.ts'))});
-        const { performSync } = await import(${JSON.stringify(join(src, 'commands/sync.ts'))});
-        const { installFaultHook } = await import(${JSON.stringify(join(src, 'core/persistence/fault-points.ts'))});
-        const engine = new PGLiteEngine(); await engine.connect({ database_path: ${JSON.stringify(db)} }); await engine.initSchema();
-        await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [${JSON.stringify(dir)}]);
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        await performSync(engine, { sourceId: 'default', repoPath: ${JSON.stringify(dir)}, noPull: true, noEmbed: true, noExtract: true });
-        const ctx = { engine, sourceId: 'default', remote: false, dryRun: false, config: { engine: 'pglite', embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} } };
-        const put = operations.find(op => op.name === 'put_page');
-        await put.handler(ctx, { slug: 'saved', content: ${JSON.stringify(page('Saved', 'First text.'))}, request_id: crypto.randomUUID() });
-        const revision = (await engine.readPageSnapshot('saved', { sourceId: 'default' })).revision;
-        installFaultHook(async point => { if (point === 'publication:after_publication') process.kill(process.pid, 'SIGKILL'); });
-        await put.handler(ctx, { slug: 'saved', content: ${JSON.stringify(page('Saved', 'Second text.'))}, expected_revision: revision, request_id: crypto.randomUUID() });
-      `);
-      const crashed = spawnSync('bun', ['run', script], { env: { ...process.env, GBRAIN_HOME: home, DATABASE_URL: '', GBRAIN_DATABASE_URL: '' }, encoding: 'utf8', timeout: 90_000 });
-      expect(crashed.signal).toBe('SIGKILL');
-      expect(readFileSync(join(dir, 'saved.md'), 'utf8')).toContain('Second text.');
-      await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
-        const { engine, close } = await isolatedSharedSkillsEngine(undefined, db);
-        try {
-          const open = () => engine.executeRaw("SELECT id FROM persistence_requests WHERE recovery IS NOT NULL");
-          expect(await open()).toHaveLength(1);
-          writeFileSync(join(dir, 'kept.md'), page('Kept', 'Edited by hand.')); git('add', 'kept.md'); git('commit', '-qm', 'edit');
-          await sync({ engine, dir }, { full: true });
-          expect(await open()).toHaveLength(0);
-          expect(await text(engine, 'kept')).toContain('Edited by hand.');
-          // The page and its file agree whichever half the recovery kept, and the interrupted save still lands.
-          const file = readFileSync(join(dir, 'saved.md'), 'utf8'), stored = await text(engine, 'saved');
-          expect(['First text.', 'Second text.'].filter(line => file.includes(line))).toEqual(['First text.', 'Second text.'].filter(line => stored!.includes(line)));
-          await put(engine, 'another', page('Another', 'Later save.'));
-          for (let i = 0; i < 100 && !(await text(engine, 'saved'))!.includes('Second text.'); i++) await Bun.sleep(100);
-          expect(await text(engine, 'saved')).toContain('Second text.');
-          expect(readFileSync(join(dir, 'saved.md'), 'utf8')).toContain('Second text.');
-        } finally { await disposePersistenceConsumer(engine); await close(); }
-      });
-    } finally { rmSync(home, { recursive: true, force: true }); }
-  }, TIMEOUT);
+  test('a save cut in half by a crash is finished before sync reads the folder', () => crashed(async ({ engine, dir, git, open }) => {
+    writeFileSync(join(dir, 'kept.md'), page('Kept', 'Edited by hand.')); git('add', 'kept.md'); git('commit', '-qm', 'edit');
+    await sync({ engine, dir }, { full: true });
+    expect(await open()).toHaveLength(0);
+    expect(await text(engine, 'kept')).toContain('Edited by hand.');
+    // The page and its file agree whichever half the recovery kept, and the interrupted save still lands.
+    const file = readFileSync(join(dir, 'saved.md'), 'utf8'), stored = await text(engine, 'saved');
+    expect(['First text.', 'Second text.'].filter(line => file.includes(line))).toEqual(['First text.', 'Second text.'].filter(line => stored!.includes(line)));
+    await put(engine, 'another', page('Another', 'Later save.'));
+    for (let i = 0; i < 100 && !(await text(engine, 'saved'))!.includes('Second text.'); i++) await Bun.sleep(100);
+    expect(await text(engine, 'saved')).toContain('Second text.');
+    expect(readFileSync(join(dir, 'saved.md'), 'utf8')).toContain('Second text.');
+  }), TIMEOUT);
+
+  test('a half-finished save whose file changed since keeps sync out until the user chose a version', () => crashed(async ({ engine, dir, git, open }) => {
+    const published = readFileSync(join(dir, 'saved.md'));
+    writeFileSync(join(dir, 'saved.md'), page('Saved', 'Edited after the crash.'));
+    writeFileSync(join(dir, 'kept.md'), page('Kept', 'Edited by hand.')); git('add', '-A'); git('commit', '-qm', 'edit');
+    const refusal = await sync({ engine, dir }, { full: true }).then(() => null, error => error);
+    expect(refusal).toMatchObject({ code: 'recovery_required', fix: { argv: ['gbrain', 'repair', 'stuck-recovery', '--source', 'default'] } });
+    expect(await text(engine, 'saved')).toContain('First text.');
+    expect(await text(engine, 'kept')).toContain('Kept text.');
+    // Putting the file back is one of the two ways out; sync then finishes the save by itself and goes on.
+    writeFileSync(join(dir, 'saved.md'), published);
+    await sync({ engine, dir }, { full: true });
+    expect(await open()).toHaveLength(0);
+    expect(await text(engine, 'kept')).toContain('Edited by hand.');
+  }), TIMEOUT);
+
+  test('a half-finished save is not written into a different folder at the same path', () => crashed(async ({ engine, dir, open }) => {
+    rmSync(dir, { recursive: true }); mkdirSync(dir);
+    writeFileSync(join(dir, 'saved.md'), page('Saved', 'Second text.'));
+    await expect(sync({ engine, dir }, { full: true })).rejects.toMatchObject({ code: 'writer_coordinator_required' });
+    expect(readFileSync(join(dir, 'saved.md'), 'utf8')).toBe(page('Saved', 'Second text.'));
+    expect(await open()).toHaveLength(1);
+  }), TIMEOUT);
+
+  test('a first save waits for a sync that started before the folder was claimed, and is kept', () => brain({ git: true }, async b => {
+    const { engine, dir } = b;
+    await sync(b);
+    writeFileSync(join(dir, 'people', 'dan-example.md'), page('dan Example', 'Edited by hand.')); commit(b);
+    const revision = (await engine.readPageSnapshot('people/dan-example', { sourceId: 'default' }))!.revision;
+    let started = false, saving: Promise<unknown> | undefined, during = '';
+    const outside = AsyncLocalStorage.snapshot();
+    const getConfig = engine.getConfig;
+    // The sync reads settings while it holds the folder: the save starts there.
+    engine.getConfig = async function (this: BrainEngine, key) {
+      if (this === engine && !started && (await engine.executeRaw("SELECT 1 FROM gbrain_cycle_locks WHERE id LIKE 'gbrain-fs:%'")).length && !started) {
+        started = true;
+        saving = outside(() => operations.find(op => op.name === 'put_page')!.handler(context(engine), { slug: 'people/dan-example', content: page('dan Example', 'Saved during the sync.'), expected_revision: revision, request_id: randomUUID() }) as Promise<unknown>);
+        saving.catch(() => {});
+        await Bun.sleep(1000);
+        during = `${await claimed(engine)} ${readFileSync(join(dir, 'people', 'dan-example.md'), 'utf8')}`;
+      }
+      return getConfig.call(this, key);
+    };
+    await sync(b, { full: true });
+    engine.getConfig = getConfig;
+    expect(during).toStartWith('false ');
+    expect(during).toContain('Edited by hand.');
+    // The save named the text from before the hand edit, so it is refused as stale: neither side overwrote the other.
+    await expect(saving).rejects.toMatchObject({ writeError: 'revision_conflict' });
+    expect(await claimed(engine)).toBe(true);
+    expect(await text(engine, 'people/dan-example')).toContain('Edited by hand.');
+    expect(readFileSync(join(dir, 'people', 'dan-example.md'), 'utf8')).toContain('Edited by hand.');
+    await put(engine, 'people/dan-example', page('dan Example', 'Saved after the sync.'));
+    await sync(b, { full: true });
+    expect(await text(engine, 'people/dan-example')).toContain('Saved after the sync.');
+  }), TIMEOUT);
+
+  test('a folder claimed while sync was starting is synced under its writer lock', () => brain({ git: true }, async b => {
+    const { engine, dir } = b;
+    await sync(b);
+    writeFileSync(join(dir, 'people', 'dan-example.md'), page('dan Example', 'Edited by hand.')); commit(b);
+    const listRoots = engine.listSourceLocalPaths.bind(engine);
+    let started = false, busy: unknown;
+    engine.listSourceLocalPaths = async () => {
+      if (!started) { started = true; await put(engine, 'notes/saved', page('Saved', 'Saved by put.')); }
+      return listRoots();
+    };
+    const getConfig = engine.getConfig;
+    engine.getConfig = async function (this: BrainEngine, key) {
+      const binding = this === engine && busy === undefined && started && await getWorktreeBinding(engine, 'default');
+      if (binding && (await engine.executeRaw("SELECT 1 FROM gbrain_cycle_locks WHERE id LIKE 'gbrain-sync:%'")).length) {
+        const lock = await tryAcquireNativeLock(binding.coordination_path!); busy = lock === null; await lock?.release();
+      }
+      return getConfig.call(this, key);
+    };
+    await sync(b, { full: true });
+    Object.assign(engine, { listSourceLocalPaths: listRoots, getConfig });
+    expect(busy).toBe(true);
+    expect(await text(engine, 'notes/saved')).toContain('Saved by put.');
+    expect(await text(engine, 'people/dan-example')).toContain('Edited by hand.');
+  }), TIMEOUT);
+
+  test('a different folder at the claimed path is refused by name, and the printed release makes it sync', () => brain({ git: true }, async b => {
+    const { engine, dir } = b;
+    await sync(b);
+    await put(engine, 'notes/saved', page('Saved', 'Saved by put.'));
+    for (let i = 0; i < 100 && (await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE state<>'committed'")).length; i++) await Bun.sleep(100);
+    await disposePersistenceConsumer(engine);
+    rmSync(dir, { recursive: true }); mkdirSync(join(dir, 'people'), { recursive: true });
+    writeFileSync(join(dir, 'people', 'alice-example.md'), page('alice Example', 'From another folder.'));
+    b.git('init', '-q', '-b', 'main'); b.git('add', '-A'); b.git('commit', '-qm', 'other');
+    const refusal = await sync(b).then(() => null, error => error);
+    expect(refusal).toMatchObject({ code: 'writer_coordinator_required' });
+    expect(await text(engine, 'people/alice-example')).toContain('alice notes.');
+    expect([...await loadActivationPendingSourceIds(engine)]).toEqual(['default']);
+    expect((await checkClaimedFolderSync(engine)).details).toMatchObject({ folders: [{ source_id: 'default', reason: 'folder_replaced' }] });
+    await release(engine, refusal.fix.argv);
+    await sync(b, { full: true });
+    expect(await text(engine, 'people/alice-example')).toContain('From another folder.');
+  }), TIMEOUT);
+
+  test('a claim from before claims were recorded syncs when a save made it, and refuses when nothing shows who did', () => brain({ git: true }, async b => {
+    const { engine, dir } = b;
+    const edited = async (body: string) => { writeFileSync(join(dir, 'people', 'alice-example.md'), page('alice Example', body)); commit(b); };
+    await sync(b);
+    await claimByPerson(engine, dir);
+    await engine.unsetConfig(CLAIM_ORIGINS_KEY);
+    await edited('First edit.');
+    const refusal = await sync(b).then(() => null, error => error);
+    expect(refusal).toMatchObject({ code: 'writer_coordinator_required' });
+    expect((await checkClaimedFolderSync(engine)).details).toMatchObject({ folders: [{ reason: 'claim_origin_unknown' }] });
+    await release(engine, refusal.fix.argv);
+
+    await put(engine, 'notes/saved', page('Saved', 'Saved by put.'));
+    await engine.unsetConfig(CLAIM_ORIGINS_KEY);
+    await sync(b);
+    expect(await text(engine, 'people/alice-example')).toContain('First edit.');
+
+    // A record that can't be read never opens a folder, and a later claim doesn't overwrite it.
+    await engine.setConfig(CLAIM_ORIGINS_KEY, '{"broken');
+    await claimByPerson(engine, dir);
+    expect(await engine.getConfig(CLAIM_ORIGINS_KEY)).toBe('{"broken');
+    await edited('Second edit.');
+    await expect(sync(b)).rejects.toMatchObject({ code: 'writer_coordinator_required' });
+  }), TIMEOUT);
+
+  test('a release reviewed before a person claimed the folder does not undo that claim', () => brain({ git: true }, async b => {
+    const { engine, dir } = b;
+    await sync(b);
+    await put(engine, 'notes/saved', page('Saved', 'Saved by put.'));
+    const reviewed = await writerAdminState(engine);
+    await claimByPerson(engine, dir);
+    await expect(runPersistenceAdministration(engine, 'writer_deactivate', { admin_intent: 'writer_deactivate', expected_state: reviewed }, context(engine).config))
+      .rejects.toMatchObject({ code: 'writer_admin_state_changed' });
+    await expect(sync(b)).rejects.toMatchObject({ code: 'writer_coordinator_required' });
+  }), TIMEOUT);
 
   test('automatic sync and doctor treat a claim gbrain made as synced, and one a person made as refused until released', () => brain({ git: true }, async b => {
     const { engine, dir } = b;
@@ -259,7 +408,7 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     expect([...await loadActivationPendingSourceIds(engine)]).toEqual([]);
     expect((await checkClaimedFolderSync(engine)).status).toBe('ok');
 
-    await runPersistenceAdministration(engine, 'writer_claim', { source_id: 'default', path: dir, admin_intent: 'writer_claim', expected_state: await writerAdminState(engine) });
+    await claimByPerson(engine, dir);
     expect([...await loadActivationPendingSourceIds(engine)]).toEqual(['default']);
     const refusal = await sync(b).then(() => null, error => error);
     expect(refusal).toMatchObject({ code: 'writer_coordinator_required' });
@@ -274,8 +423,7 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     expect((check.fix as { argv: string[] }).argv).toEqual(argv);
     await engine.executeRaw("UPDATE persistence_effects SET state='queued' WHERE id=(SELECT max(id) FROM persistence_effects)");
     expect(await engine.executeRaw("SELECT id FROM persistence_effects WHERE state='queued'")).not.toHaveLength(0);
-    const released = await runPersistenceAdministration(engine, 'writer_deactivate',
-      { admin_intent: argv[argv.indexOf('--admin-intent') + 1], expected_state: argv[argv.indexOf('--expected-state') + 1] }, context(engine).config);
+    const released = await release(engine, argv);
     expect(released).toMatchObject({ mode: 'classic', blockers: [], pre_activation_claims: [{ source_id: 'default' }] });
     writeFileSync(join(dir, 'people', 'alice-example.md'), page('alice Example', 'Edited by hand.')); commit(b);
     await sync(b);

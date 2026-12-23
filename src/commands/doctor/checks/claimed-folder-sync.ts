@@ -8,17 +8,12 @@ import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { writerAdminState } from '../../../core/persistence/admin-intent.ts';
 import { readManagedMode } from '../../../core/persistence/managed-mode.ts';
-import { classicSyncClaims, type ClaimRefusal } from '../../../core/persistence/pre-activation-release.ts';
+import { CLAIM_REFUSAL_WHY, classicSyncClaims } from '../../../core/persistence/pre-activation-release.ts';
 import { releaseClaimsFix } from '../../../core/persistence/sync-authority.ts';
 import { checkError, doctorVerify } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 
 const NAME = 'claimed_folder_sync';
-const WHY: Record<ClaimRefusal, string> = {
-  claimed_on_purpose: 'it was claimed for managed writing, which was never turned on',
-  postgres: 'it was claimed for managed writing, which was never turned on',
-  other_host: 'another machine or gbrain home owns it',
-};
 
 export async function checkClaimedFolderSync(engine: BrainEngine): Promise<Check> {
   try {
@@ -28,7 +23,7 @@ export async function checkClaimedFolderSync(engine: BrainEngine): Promise<Check
     return {
       name: NAME, status: 'warn', details: { refused: folders.length, folders },
       message: `gbrain sync refuses ${folders.length} claimed folder(s), so edits made there by hand do not reach the brain: `
-        + `${folders.map(folder => `${folder.source_id}${folder.path ? ` (${folder.path})` : ''}: ${WHY[folder.reason]}`).join('; ')}.`,
+        + `${folders.map(folder => `${folder.source_id}${folder.path ? ` (${folder.path})` : ''}: ${CLAIM_REFUSAL_WHY[folder.reason]}`).join('; ')}.`,
       fix: { ...releaseClaimsFix(folders[0]!.source_id, await writerAdminState(engine)), verify: doctorVerify(NAME) },
     };
   } catch (error) { return checkError(NAME, 'read the claimed folders', error); }

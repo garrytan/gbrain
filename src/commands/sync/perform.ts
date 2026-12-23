@@ -200,7 +200,8 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
     let entered = false;
     let result: SyncResult | undefined;
     try {
-      return finish(await withClaimedFolders(engine, opts.sourceId ?? 'default', filesystemRoot, opts.signal, () => withSourceFilesystemLock(engine, filesystemRoot, async () => {
+      return finish(await withClaimedFolders(engine, opts.sourceId ?? 'default', filesystemRoot, opts.signal, confirm => withSourceFilesystemLock(engine, filesystemRoot, async () => {
+        await confirm();
         entered = true;
         return result = await performSyncWithRecursionFlag(engine, opts, true);
       }, { signal: opts.signal })));

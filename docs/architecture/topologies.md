@@ -845,13 +845,18 @@ whose managed persistence was never activated, sync runs in classic mode while
 it holds the folder's writer lock, so a save waits for a running sync and a
 sync waits for a running save (#13375). There is nothing to run or switch on.
 A sync that finds the folder still busy after 10 seconds stops without
-importing anything; run it again.
+importing anything; run it again. The very first save into a folder waits the
+same 10 seconds for a running sync, then refuses `writer_lock_unavailable`
+without saving; send it again. If a crash cut a save in half and its file was
+changed afterwards, sync stops with `recovery_required` until you chose a
+version with `gbrain repair stuck-recovery`.
 
 A claim someone made with `gbrain sources writer claim` is different: it fences
 classic `gbrain sync` of the source until activation, so sync refuses
-`writer_coordinator_required` (#6122). So does any claim on Postgres, and a
-folder owned by another host. `gbrain doctor` names each such folder as
-`claimed_folder_sync`. On such a brain, the dry run
+`writer_coordinator_required` (#6122). So does any claim on Postgres, a folder
+owned by another host, a different folder now standing at the claimed path, and
+a claim made by an older gbrain when no save shows who made it. `gbrain doctor`
+names each such folder and its reason as `claimed_folder_sync`. On such a brain, the dry run
 reports the claims as `pre_activation_claims` (with `source_bindings` counting
 them) and, when nothing blocks, an `apply_command`; running it releases every
 claim: the claimed worktrees are retired, source and host bindings are removed

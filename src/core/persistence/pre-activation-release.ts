@@ -14,12 +14,14 @@
  * it is created (idempotently, as activation would) for the trusted local caller.
  */
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { acquireWorktree, getWorktreeBinding, readPersistenceBrain, type WorktreeBinding } from './ownership.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter, existingHostIdFor } from './identity.ts';
 import type { NativeLockHandle } from './native-lock.ts';
+import { assertPhysicalRoot } from './physical-root-record.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
@@ -27,7 +29,7 @@ import { recordTopologyChange } from './topology-receipts.ts';
 import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
 import type { RawSqlEngine } from './model.ts';
 import { savesClaimFolders } from './unbound-source.ts';
-import { DELIBERATE_CLAIMS_KEY, parseDeliberateClaims } from './deliberate-claims.ts';
+import { CLAIM_ORIGINS_KEY, CLAIMED_BY_SAVE_SQL, parseClaimOrigins, type ClaimOrigin } from './claim-origins.ts';
 
 export interface PreActivationClaim { source_id: string; worktree_id: string; roots: string[] }
 
@@ -44,21 +46,40 @@ export async function preActivationClaims(engine: RawSqlEngine): Promise<PreActi
   return [...claims.values()];
 }
 
-export type ClaimRefusal = 'claimed_on_purpose' | 'postgres' | 'other_host';
+export type ClaimRefusal = 'claimed_on_purpose' | 'claim_origin_unknown' | 'folder_replaced' | 'postgres' | 'other_host';
+/** Why the claim refuses, as the sync refusal and doctor say it. */
+export const CLAIM_REFUSAL_WHY: Record<ClaimRefusal, string> = {
+  claimed_on_purpose: 'it was claimed for managed writing, which was never turned on',
+  claim_origin_unknown: 'it was claimed before gbrain recorded who claims a folder, and no save claimed it',
+  folder_replaced: 'a different folder stands there than the one gbrain claimed',
+  postgres: 'it was claimed for managed writing, which was never turned on',
+  other_host: 'another machine or gbrain home owns it',
+};
 export interface FolderClaim { sourceId: string; binding: WorktreeBinding | null; refusal: ClaimRefusal | null }
 
 /** Every claimed source of a brain whose managed writing is off, with why classic sync still refuses it, if it does (#13375). */
 export async function classicSyncClaims(engine: RawSqlEngine & Partial<Pick<BrainEngine, 'kind' | 'getConfig'>>): Promise<FolderClaim[]> {
   const claimed = await preActivationClaims(engine);
   if (!claimed.length) return [];
-  const deliberate = new Set(parseDeliberateClaims(await engine.getConfig?.(DELIBERATE_CLAIMS_KEY)));
+  const origins = parseClaimOrigins(await engine.getConfig?.(CLAIM_ORIGINS_KEY));
   const hostId = existingHostIdFor(engine as BrainEngine);
   const claims = await Promise.all(claimed.map(async ({ source_id, worktree_id }) =>
     ({ sourceId: source_id, worktreeId: worktree_id, binding: await getWorktreeBinding(engine, source_id, hostId) })));
-  const onPurpose = new Set(claims.filter(claim => claim.binding && deliberate.has(claim.binding.source_incarnation)).map(claim => claim.worktreeId));
+  const claimedBy = (origin: ClaimOrigin) => new Set(claims.filter(claim => claim.binding && origins?.[claim.binding.source_incarnation] === origin).map(claim => claim.worktreeId));
+  const byPerson = claimedBy('person'), bySave = claimedBy('save');
+  if (origins && savesClaimFolders(engine) && claims.some(claim => !bySave.has(claim.worktreeId))) {
+    for (const { id } of await engine.executeRaw<{ id: string }>(CLAIMED_BY_SAVE_SQL)) bySave.add(id);
+  }
   return claims.map(({ sourceId, worktreeId, binding }) => ({ sourceId, binding,
-    refusal: !savesClaimFolders(engine) ? 'postgres' : onPurpose.has(worktreeId) ? 'claimed_on_purpose'
-      : !binding?.local_path || !hostId || binding.owner_host_id !== hostId ? 'other_host' : null }));
+    refusal: !savesClaimFolders(engine) ? 'postgres' : byPerson.has(worktreeId) ? 'claimed_on_purpose' : !bySave.has(worktreeId) ? 'claim_origin_unknown'
+      : !binding?.local_path || !hostId || binding.owner_host_id !== hostId ? 'other_host' : replaced(binding, binding.local_path) ? 'folder_replaced' : null }));
+}
+
+/** A different directory now stands at the claimed path. A missing one is sync's own error, a new device number is re-stamped by the lock. */
+function replaced(binding: WorktreeBinding, path: string): boolean {
+  if (!existsSync(path)) return false;
+  try { assertPhysicalRoot(path, { worktreeId: binding.worktree_id, coordinationPath: binding.coordination_path }); return false; }
+  catch (error) { return !(error instanceof OperationError) || error.detail !== 'physical_root_device_changed'; }
 }
 
 /**
@@ -104,7 +125,7 @@ export async function releasePreActivationClaims(engine: BrainEngine, opts: { ex
       const worktrees = [...new Set(claims.map(claim => claim.worktree_id))];
       await tx.executeRaw("UPDATE persistence_worktrees SET state='retired' WHERE id=ANY($1::uuid[]) AND state<>'retired'", [worktrees]);
       await tx.executeRaw('DELETE FROM persistence_source_bindings');
-      await tx.unsetConfig(DELIBERATE_CLAIMS_KEY);
+      await tx.unsetConfig(CLAIM_ORIGINS_KEY);
       await tx.executeRaw('DELETE FROM persistence_host_bindings WHERE worktree_id=ANY($1::uuid[])', [worktrees]);
       const retired = worktrees.map(id => ({ id, roots: [...new Set(claims.filter(claim => claim.worktree_id === id).flatMap(claim => claim.roots))] }));
       await lockTopologyPrincipal(tx, principal);
