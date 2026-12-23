@@ -246,6 +246,13 @@ export interface ParsedTranscript {
    */
   genuineUserTurnIndexes: number[];
   /**
+   * Claude Code only: the genuine user turns that opened a turn. A message
+   * queued while a turn runs, an answer to a question card and the reason for
+   * a rejected tool call are genuine too, but the request they belong to came
+   * before them.
+   */
+  openingUserTurnIndexes?: number[];
+  /**
    * Context blocks a gbrain hook previously INJECTED this session, oldest →
    * newest. Claude Code records a UserPromptSubmit hook's additionalContext
    * as a structured `{"type":"attachment","attachment":{"type":
@@ -410,6 +417,7 @@ export function parseTranscript(
   const lines = raw.split('\n');
   const turns: WindowTurn[] = [];
   const genuineUserTurnIndexes: number[] = [];
+  const openingUserTurnIndexes: number[] = [];
   const injectedContextBlocks: string[] = [];
   const boundaryTurnIndexes: number[] = [];
   const toolCalls: ToolCallWithId[] = [];
@@ -494,6 +502,7 @@ export function parseTranscript(
     const parsedTurns = entryToTurns(entry, askUserQuestionInputs);
     for (const parsedTurn of parsedTurns) {
       if (parsedTurn.genuineUser) genuineUserTurnIndexes.push(turns.length);
+      if (parsedTurn.genuineUser && !parsedTurn.midTurn) openingUserTurnIndexes.push(turns.length);
       turns.push(keepParsedTurn(library, parsedTurn.turn, parsedTurn));
       if (collectWriteResultMeta) {
         const e = entry as Record<string, unknown>;
@@ -539,6 +548,7 @@ export function parseTranscript(
   return {
     turns,
     genuineUserTurnIndexes,
+    openingUserTurnIndexes,
     injectedContextBlocks,
     bytesRead,
     parsedLines,
@@ -655,6 +665,8 @@ function hasNonHumanOrigin(e: Record<string, unknown>): boolean {
 interface ParsedEntryTurn {
   turn: WindowTurn;
   genuineUser: boolean;
+  /** Said while a turn ran, so it didn't open one. */
+  midTurn?: true;
   withhold?: boolean;
   withheldTexts?: string[];
 }
@@ -685,7 +697,7 @@ function entryToTurns(
   if (classifyQueuedCommandEntry(e) === 'accepted') {
     const rendered = renderQueuedPromptContent((e.attachment as Record<string, unknown>).prompt);
     if (!rendered) return [];
-    return [{ turn: { role: 'user', text: rendered.text }, genuineUser: rendered.genuineUser }];
+    return [{ turn: { role: 'user', text: rendered.text }, genuineUser: rendered.genuineUser, midTurn: true }];
   }
 
   const type = e.type;
@@ -779,7 +791,7 @@ function entryToTurns(
     const out: ParsedEntryTurn[] = [];
     for (const item of items) {
       if (item.kind === 'turn') {
-        out.push({ turn: item.turn, genuineUser: item.genuineUser });
+        out.push({ turn: item.turn, genuineUser: item.genuineUser, midTurn: true });
       } else {
         pairOrdinal++;
         const prefix = numberPairs ? `${pairOrdinal}. ` : '';
@@ -789,6 +801,7 @@ function entryToTurns(
         out.push({
           turn: { role: 'user', text: `${prefix}${item.answer}` },
           genuineUser: item.answerWithheld ? false : isGenuineUserText(item.answer),
+          midTurn: true,
           ...(item.answerWithheld ? { withhold: true } : {}),
           ...(item.withheldAnswerTexts?.length ? { withheldTexts: item.withheldAnswerTexts } : {}),
         });

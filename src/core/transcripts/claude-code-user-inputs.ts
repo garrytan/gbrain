@@ -52,6 +52,12 @@ export function isSkippedTurnEntry(e: Record<string, unknown>): boolean {
 const RELAYED_LEADIN_RE = /^\s*Another Claude session sent a message(?: while you were working)?:\s*/;
 const ENVELOPE_OPEN_RE = /^<(cross-session|teammate|agent)-message(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>/;
 const TASK_NOTIFICATION_OPEN_RE = /^<task-notification(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>/;
+/**
+ * The sentence Claude Code itself writes under a relayed envelope, in each wording it has shipped. It has to be the
+ * whole rest of the text, one paragraph long: words typed after it, or about it, are the person's.
+ */
+const RELAYED_NOTE_RE =
+  /^(?:This came from another Claude session\s*[—–-]\s*not typed by your user\b|This is from another Claude session, not your user\.|This was written by another person or one of their threads, or passes on what they wrote\.)[^\n]*$/;
 const WRAPPER_CLOSE_RE: Record<
   'cross-session-message' | 'teammate-message' | 'agent-message' | 'task-notification',
   RegExp
@@ -104,10 +110,24 @@ export function hasNonHumanOriginValue(origin: unknown): boolean {
  * Guard exclusively for additive `queued_command` attachments lacking an
  * explicit `origin.kind: 'human'`: reject standalone synthetic wrappers
  * (`cross-session-message`, `teammate-message`, `agent-message`,
- * `task-notification`) while preserving any message with self-closing tags,
- * whitespace-spaced closing tags followed by text, or user-authored words.
+ * `task-notification`), several relayed envelopes in one message, and the note
+ * Claude Code writes under them, while preserving any message with
+ * self-closing tags, whitespace-spaced closing tags followed by text, or
+ * user-authored words.
  */
 function isStandaloneQueuedWrapperText(raw: string): boolean {
+  for (let rest = raw; ; ) {
+    const envelope = leadingWrapper(rest);
+    if (envelope === null) return false;
+    rest = envelope.after.trim();
+    if (rest.length === 0) return true;
+    if (!envelope.relayed) return false;
+    if (RELAYED_NOTE_RE.test(rest)) return true;
+  }
+}
+
+/** The harness wrapper `raw` opens with: whether it relays another agent's message, and the text after its closing tag. */
+function leadingWrapper(raw: string): { relayed: boolean; after: string } | null {
   let rest = raw;
   const leadin = RELAYED_LEADIN_RE.exec(rest);
   if (leadin) {
@@ -118,20 +138,20 @@ function isStandaloneQueuedWrapperText(raw: string): boolean {
   let tagName: keyof typeof WRAPPER_CLOSE_RE;
   const envMatch = ENVELOPE_OPEN_RE.exec(rest);
   if (envMatch) {
-    if (envMatch[0].endsWith('/>')) return false;
+    if (envMatch[0].endsWith('/>')) return null;
     tagName = `${envMatch[1] as 'cross-session' | 'teammate' | 'agent'}-message`;
     rest = rest.slice(envMatch[0].length);
   } else if (!leadin) {
     const taskMatch = TASK_NOTIFICATION_OPEN_RE.exec(rest);
-    if (!taskMatch || taskMatch[0].endsWith('/>')) return false;
+    if (!taskMatch || taskMatch[0].endsWith('/>')) return null;
     tagName = 'task-notification';
     rest = rest.slice(taskMatch[0].length);
   } else {
-    return false;
+    return null;
   }
   const closeMatch = WRAPPER_CLOSE_RE[tagName].exec(rest);
-  if (!closeMatch) return false;
-  return rest.slice(closeMatch.index + closeMatch[0].length).trim().length === 0;
+  if (!closeMatch) return null;
+  return { relayed: tagName !== 'task-notification', after: rest.slice(closeMatch.index + closeMatch[0].length) };
 }
 
 function isNonHumanQueuedPrompt(prompt: unknown): boolean {
@@ -139,15 +159,13 @@ function isNonHumanQueuedPrompt(prompt: unknown): boolean {
     return isStandaloneQueuedWrapperText(prompt);
   }
   if (!Array.isArray(prompt)) return false;
-  let wrapperText: string | undefined;
+  const texts: string[] = [];
   for (const block of prompt) {
     if (!isPlainRecord(block)) return false;
     if (block.type !== 'text' || typeof block.text !== 'string') return false;
-    if (block.text.trim().length === 0) continue;
-    if (wrapperText !== undefined) return false;
-    wrapperText = block.text;
+    if (block.text.trim().length > 0) texts.push(block.text);
   }
-  return wrapperText !== undefined && isStandaloneQueuedWrapperText(wrapperText);
+  return texts.length > 0 && isStandaloneQueuedWrapperText(texts.join('\n\n'));
 }
 
 export function classifyQueuedCommandEntry(e: Record<string, unknown>): 'none' | 'accepted' | 'excluded' {
