@@ -181,17 +181,17 @@ describe('a brain on disk', () => {
     expect(await openAndClose()).toContain(version);
     expect(await openAndClose()).not.toContain(version);
 
-    fs.rmSync(join(dir, 'gbrain-synced'));
+    fs.rmSync(`${dir}.gbrain-synced`);
     const realSync = fs.fsyncSync;
     const refused = spyOn(fs, 'fsyncSync').mockImplementation(fd => { if (fs.readlinkSync(`/proc/self/fd/${fd}`) === version) throw Object.assign(new Error('EPERM: fsync'), { code: 'EPERM', syscall: 'fsync' }); realSync(fd); });
     try { await expect(open(dir)).rejects.toMatchObject({ code: 'storage_error' }); } finally { refused.mockRestore(); }
-    expect(existsSync(join(dir, 'gbrain-synced'))).toBe(false);
+    expect(existsSync(`${dir}.gbrain-synced`)).toBe(false);
 
     writeFileSync(join(dir, 'locked'), 'x', { mode: 0o000 });
     if (process.getuid!() === 0) return;
     expect(await openAndClose()).toContain(version);
     expect(await openAndClose()).not.toContain(version);
-    fs.rmSync(join(dir, 'gbrain-synced'));
+    fs.rmSync(`${dir}.gbrain-synced`);
     const control = join(dir, 'global', 'pg_filenode.map');
     fs.chmodSync(control, 0o000);
     try { await expect(open(dir)).rejects.toMatchObject({ code: 'storage_error' }); } finally { fs.chmodSync(control, 0o600); }
@@ -201,7 +201,7 @@ describe('a brain on disk', () => {
   test('leaves a file named like the marker alone when gbrain did not write it', async () => {
     const dir = newDir();
     await (await open(dir)).disconnect();
-    const marker = join(dir, 'gbrain-synced');
+    const marker = `${dir}.gbrain-synced`;
     expect(fs.readFileSync(marker, 'utf8')).toMatch(/^gbrain power-cut marker v1\n\d+:\d+:\d+\n$/);
     for (const text of ['my notes', '12:34:56', '']) {
       writeFileSync(marker, text);
@@ -214,7 +214,7 @@ describe('a brain on disk', () => {
     fs.symlinkSync(elsewhere, marker);
     await (await open(dir)).disconnect();
     expect(fs.readFileSync(elsewhere, 'utf8')).toBe('');
-    expect(fs.readdirSync(dir).filter(name => name.startsWith('gbrain-synced'))).toEqual(['gbrain-synced']);
+    expect(fs.readdirSync(dirname(dir)).filter(name => name.includes('gbrain-synced'))).toEqual(['brain.pglite.gbrain-synced']);
   }, 60_000);
 
   test('an engine that opened a private restore copy without syncing opens the next brain with it', async () => {

@@ -169,10 +169,10 @@ export class PgliteDiskSyncError extends Error {
 }
 
 /**
- * Written after a clean close. It names the `pg_control` of that moment, so a copy, a restore or an older gbrain makes it
+ * A file next to the brain directory, written after a clean close. It names the `pg_control` of that moment, so a copy, a restore or an older gbrain makes it
  * wrong. Only a brain whose files were all synced gets one, and a file of that name that is not ours is left alone.
  */
-const SYNCED_MARKER = 'gbrain-synced';
+const markerPath = (dataDir: string): string => `${dataDir}.gbrain-synced`;
 const MARKER_HEADER = 'gbrain power-cut marker v1\n';
 function markerFor(dataDir: string): string {
   const { ino, ctimeNs, size } = statSync(join(dataDir, 'global', 'pg_control'), { bigint: true });
@@ -180,7 +180,7 @@ function markerFor(dataDir: string): string {
 }
 /** The marker's text, '' without one, null when something else has its name. */
 function readMarker(dataDir: string): string | null {
-  const file = join(dataDir, SYNCED_MARKER);
+  const file = markerPath(dataDir);
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return '';
   const text = stat.isFile() && stat.size < 200 ? readFileSync(file, 'utf8') : '';
@@ -191,10 +191,10 @@ function readMarker(dataDir: string): string | null {
 export function markDataDirSynced(dataDir: string): void {
   try {
     if (readMarker(dataDir) === null) return;
-    const next = join(dataDir, `${SYNCED_MARKER}.${randomUUID()}`);
+    const next = `${markerPath(dataDir)}.${randomUUID()}`;
     writeFileSync(next, markerFor(dataDir), { flag: 'wx' });
     syncPath(next, false);
-    renameSync(next, join(dataDir, SYNCED_MARKER));
+    renameSync(next, markerPath(dataDir));
   } catch { /* the next open syncs everything */ }
 }
 

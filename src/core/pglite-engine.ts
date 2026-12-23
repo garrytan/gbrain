@@ -1132,7 +1132,7 @@ export class PGLiteEngine implements BrainEngine {
       // pglite.data WASM payload). Route the hint by failure shape so
       // users get the right next step.
       const original = stringifyPgliteInitError(err); // #2674
-      const verdict = classifyPgliteInitError(original);
+      const syncFailed = err instanceof PgliteDiskSyncError, verdict = syncFailed ? 'unknown' : classifyPgliteInitError(original);
       let ctx: PgliteInitRepairContext = { repair: 'not-attempted' };
       let retryError: string | undefined;
       if (!dataDir && !this._db) {
@@ -1154,7 +1154,7 @@ export class PGLiteEngine implements BrainEngine {
       // shutdown — repairable in place. The seam NEVER throws (its failure
       // modes fold into `ctx`), so every non-repaired path still funnels
       // through the single lock-release-then-throw site below.
-      if (verdict === 'wasm-abort' && !(err instanceof PgliteDiskSyncError)) {
+      if (verdict === 'wasm-abort') {
         if (!dataDir) {
           ctx = { repair: 'in-memory' };
         } else {
@@ -1187,7 +1187,7 @@ export class PGLiteEngine implements BrainEngine {
           }
         }
       }
-      const wrapped = err instanceof PgliteDiskSyncError ? err : new Error(buildPgliteInitErrorMessage(verdict, original, process.platform, ctx) +
+      const wrapped = new Error(buildPgliteInitErrorMessage(verdict, original, process.platform, ctx) +
         (retryError === undefined ? '' : `\n  Cold retry error: ${retryError}`));
       const repairFailed = canonicalDir ? recordFailedAutoRepair(canonicalDir, ctx.repair, ctx.backupPath, original) : null;
       if (this._db) {
@@ -1202,7 +1202,7 @@ export class PGLiteEngine implements BrainEngine {
         this._lock = null;
       }
       if (canonicalDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
-      throw wrapped;
+      throw syncFailed ? err : wrapped;
     }
   }
   async disconnect(): Promise<void> {
