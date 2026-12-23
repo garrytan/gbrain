@@ -5821,7 +5821,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "5 distinct typed values (pack gbrain-base-v2 declares 29)",
+            "message": "5 distinct typed values (pack gbrain-base-v2 declares 32)",
             "name": "type_proliferation",
             "priority": "hygiene",
             "status": "ok"
@@ -11999,7 +11999,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "5 distinct typed values (pack gbrain-base-v2 declares 29)",
+            "message": "5 distinct typed values (pack gbrain-base-v2 declares 32)",
             "name": "type_proliferation",
             "priority": "hygiene",
             "status": "ok"
