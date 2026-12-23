@@ -114,7 +114,7 @@ describe('gbrain pages status: embedding states', () => {
     const [large, edited] = out.pages;
     expect(large).toMatchObject({ state: 'pending_embedding', searchable: 'keyword', page: { chunks: 3, unembedded: 2 },
       embedding_hold: { state: 'held', reason: 'upgrade_backfill', updated_at: expect.any(String) } });
-    expect(large!.fix).toMatchObject({ ask_user: true, consent: ['paid', 'egress'], preview_argv: ['gbrain', 'embed', '--held', '--dry-run', '--source', source, '--json'] });
+    expect(large!.fix).toMatchObject({ ask_user: true, consent: ['paid'], preview_argv: ['gbrain', 'embed', '--held', '--dry-run', '--source', source, '--json'] });
     expect(large!.fix!.argv!.slice(0, 5)).toEqual(['gbrain', 'embed', '--slugs', 'notes/large-example', '--source']);
     expect(large!.fix!.argv).toContain('--max-usd');
     expect(large!.why).toContain('wait for embedding approval');

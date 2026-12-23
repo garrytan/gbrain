@@ -159,7 +159,7 @@ describe('a paid provider on dense text (one token per character)', () => {
   test('doctor\'s printed approve finishes the page within its N; the verify shows held 0', async () => {
     const found = await partial(brain);
     const fix = found.fix!;
-    expect(fix.consent).toEqual(['paid', 'egress']);
+    expect(fix.consent).toEqual(['paid']);
     const n = Number(fix.argv[fix.argv.indexOf('--max-usd') + 1]);
     expect(n).toBeGreaterThanOrEqual(found.details!.by_source[0]!.est_usd * 1.5);
     const run = await gbrain(brain, argvOf(fix.command));

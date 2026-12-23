@@ -39,12 +39,12 @@ function warn(code: string, message: string, fix: Action, extra: Record<string, 
 }
 
 /** The two answers to the default-on change; keeping it is the paid choice. */
-const KEEP_FIX: Action = { argv: [...AUTO_CHRONICLE_KEEP_ARGV], consent: ['paid', 'egress'], actor: 'agent', requires_exclusive: false,
+const KEEP_FIX: Action = { argv: [...AUTO_CHRONICLE_KEEP_ARGV], consent: ['paid'], actor: 'agent', requires_exclusive: false,
   why: 'Keeping automatic extraction records that the user accepted one paid chat call per eligible page; page text goes to the chat provider.',
   user_message: 'Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?',
   verify: doctorVerify('auto_chronicle_default_on') };
 /** Off by choice: the enable command, information only (turning it on is paid; ask first). */
-const ENABLE_FIX: Action = { argv: [...AUTO_CHRONICLE_KEEP_ARGV], consent: ['paid', 'egress'], actor: 'agent', requires_exclusive: false,
+const ENABLE_FIX: Action = { argv: [...AUTO_CHRONICLE_KEEP_ARGV], consent: ['paid'], actor: 'agent', requires_exclusive: false,
   why: 'Turns automatic event extraction back on: one paid chat call per eligible new or changed page, page text sent to the chat provider.',
   verify: doctorVerify('auto_chronicle') };
 const OPT_OUT_FIX: Action = { argv: [...AUTO_CHRONICLE_OPT_OUT_ARGV], consent: [], actor: 'agent', requires_exclusive: false,

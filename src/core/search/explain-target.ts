@@ -172,7 +172,7 @@ export function diagnoseTrace(
   if (arms.length === 0 && !trace.last('supersession_promote')?.present) {
     return { target, state: 'not_retrieved', code: 'target_not_retrieved', arms, stages,
       why: `No retrieval arm (semantic, keyword, title, relational) returned the page for this query.${degradedClause(degraded)}`,
-      fix: retryAction('query', { ...retry.arguments, expand: true }, 'Expansion (one LLM call) recovers pages phrased differently from the question; or read the page directly with get_page.', ['paid', 'egress']) };
+      fix: retryAction('query', { ...retry.arguments, expand: true }, 'Expansion (one LLM call) recovers pages phrased differently from the question; or read the page directly with get_page.', ['paid']) };
   }
   // The page reached at least one arm: find the first post-arm stage that lost it.
   const keywordRaw = trace.last('arm:keyword_raw');

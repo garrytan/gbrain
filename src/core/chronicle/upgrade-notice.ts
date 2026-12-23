@@ -60,7 +60,7 @@ export async function autoChronicleUpgradeNotice(engine: BrainEngine, view?: Chr
         `Only pages written after this upgrade, dated within ${settings.recentDays} days, run automatically; history is not swept. ${runs}` +
         (provider.chatAvailable ? '' : ' No chat provider is configured, so nothing runs until the user sets one up.'),
       risk: cost,
-      consent: 'paid, egress',
+      consent: 'paid',
       actor: 'user',
       next: 'ask_user',
       if_yes: `Run ${AUTO_CHRONICLE_KEEP_ARGV.join(' ')} (records the user's answer). History is paid too; ask before running it. ` +

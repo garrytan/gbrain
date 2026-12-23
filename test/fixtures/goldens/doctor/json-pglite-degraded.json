@@ -1489,8 +1489,7 @@
             ],
             "command": "bun <repo>/scripts/eval-c2-candidate-fusion.ts calibrate openai:text-embedding-3-large 3072 <tmp>/gbrain-supersession-openai-text-embedding-3-large-3072.json.gz",
             "consent": [
-              "paid",
-              "egress"
+              "paid"
             ],
             "docs": "https://github.com/garrytan/gbrain/blob/master/docs/eval/decisions/supersession-threshold-dev/README.md",
             "next": "ask_user",
@@ -3377,8 +3376,7 @@
                     "true"
                   ],
                   "consent": [
-                    "paid",
-                    "egress"
+                    "paid"
                   ],
                   "requires_exclusive": false,
                   "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -3442,8 +3440,7 @@
                 "true"
               ],
               "consent": [
-                "paid",
-                "egress"
+                "paid"
               ],
               "requires_exclusive": false,
               "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -3474,8 +3471,7 @@
             ],
             "command": "gbrain config set auto_chronicle true --brain host",
             "consent": [
-              "paid",
-              "egress"
+              "paid"
             ],
             "next": "ask_user",
             "requires_exclusive": false,

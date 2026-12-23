@@ -128,8 +128,8 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
     boundBodySha256: '57252503445b49afdd35e8c227e23ef79a263bb3b9a44b13fbb44dae5819e5ef',
   },
   'two-tier-extraction': {
-    bm25FmSha256: '565d908258075c3dcedef36e49d21ca349fca1ac93041432aa85628676845b8a',
-    boundBodySha256: '7f6f294999336ce43d16d4c5d78120e8a78f1b664d104654a41e5bb1e3346fad',
+    bm25FmSha256: '9bcee3626df6b987c8a877e2d1f75aa78a30497655f9077805d82c4faa84bfb4',
+    boundBodySha256: '58c49a02c5e664993c9566961982ba00b0a1be2b5148ac4f442d84d9df24bd88',
   },
   'voice-note-ingest': {
     bm25FmSha256: '564914a083097437b596bbca5fdbb3688bc57b3c57b5ac7715ef06dc3eecbe95',

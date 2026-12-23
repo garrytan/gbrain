@@ -168,19 +168,18 @@ Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened opera
 ### Remote / Thin-Client Mode
 
 - **Bind discovery, filing, and read-back to one connection:** check transport once via `<root>/bin/gbrain whoami --json` (or MCP `whoami`), and run all reads, writes, and read-back checks on that **same** MCP connection or verified absolute `<root>/bin/gbrain` launcher — never mix MCP `whoami` with ambient `gbrain` on `PATH` (which can silently file a private voice note into a different local or shared brain). When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), treat the CLI like Hosted MCP for storage and config: `gbrain storage`, `gbrain files upload-raw`, and `gbrain config set` are **host-only** (`requires_local_engine`, `fix.actor: "host_admin"`).
-- **Degraded remote workflow & personal-visibility gate:** transcribe and redact locally in a `0700` temp dir (never touching `~/.gbrain`). Before filing private reflections (e.g. `personal/`), `whoami.shared === false` alone cannot guarantee personal-only access (a new team brain with no other members yet returns `shared: false`, `whoami.shared` omits unbound tokens/OAuth clients without a `member_id`, and path `personal/` adds no reader restriction without a folder rule): require **both** `whoami.shared === false` and independent confirmation of effective destination readers (including unbound tokens/OAuth clients) and personal audience (or verified folder reader restrictions, or explicit user consent to shared/team visibility); otherwise stop or stage locally. Verify effective write permission (`"write"` or `"admin"` in `scopes`), `write_source !== null`, `direct_write.prefixes`, and required ops in `available_operations` (falling back to `gbrain://capabilities` / MCP `capabilities` or `scopes` on `legacy`/older hosts), file text on that same bound connection (`put_page` / `append_page` / `add_timeline_entry`, polling `get_write_request` on exit `10`, falling back from `voice-notes/` on `folder_not_allowed`), skip raw-audio upload (omit `storage_path`), and report `Raw Audio: skipped (remote thin-client / hosted transport)`. See [hardening.md](hardening.md).
+- **Degraded remote workflow & personal-visibility gate:** transcribe in a `0700` temp dir (never touching `~/.gbrain`). Before filing private reflections (e.g. `personal/`), `whoami.shared === false` alone cannot guarantee personal-only access (a new team brain with no other members yet returns `shared: false`, `whoami.shared` omits unbound tokens/OAuth clients without a `member_id`, and path `personal/` adds no reader restriction without a folder rule): require **both** `whoami.shared === false` and independent confirmation of effective destination readers (including unbound tokens/OAuth clients) and personal audience (or verified folder reader restrictions, or explicit user consent to shared/team visibility); otherwise stop or stage locally. Verify effective write permission (`"write"` or `"admin"` in `scopes`), `write_source !== null`, `direct_write.prefixes`, and required ops in `available_operations` (falling back to `gbrain://capabilities` / MCP `capabilities` or `scopes` on `legacy`/older hosts), file text on that same bound connection (`put_page` / `append_page` / `add_timeline_entry`, polling `get_write_request` on exit `10`, falling back from `voice-notes/` on `folder_not_allowed`), skip raw-audio upload (omit `storage_path`), and report `Raw Audio: skipped (remote thin-client / hosted transport)`. See [hardening.md](hardening.md).
 
 ## Contract
 
 - **Inputs:** a solo voice note audio file or transcript plus target brain visibility.
-- **Guarantees:** prefers local transcription, redacts unapproved secrets/PII tracking `detected`/`removed`/`retained` separately, deduplicates on raw-byte `source_id`, guards `personal/` on shared brains, handles Hosted `folder_not_allowed` on `voice-notes/`, writes the target page before optional Local CLI `upload-raw`, and verifies with read-back.
+- **Guarantees:** prefers local transcription, saves the words as they were said, deduplicates on raw-byte `source_id`, guards `personal/` on shared brains, handles Hosted `folder_not_allowed` on `voice-notes/`, writes the target page before optional Local CLI `upload-raw`, and verifies with read-back.
 
 ## Output Format
 
 Report:
 - **Route & Slug:** route number, branch (new/append), exact slug(s)
 - **Target Brain & Visibility:** personal vs shared
-- **Sensitive Spans:** `detected`, `removed`, `retained`
 - **Extraction Receipt:** `facts_backstop` and `chronicle_backstop` from write
   receipt
 - **Raw Audio:** `storagePath` or `skipped (text-only / hosted transport)`
@@ -196,6 +195,6 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 ## Anti-Patterns
 
 - Uploading raw audio to a cloud transcriber or calling `gbrain files upload-raw` before the target page exists (orphans audio in `unsorted/`).
-- Hashing post-redaction text instead of raw input bytes for `source_id`.
+- Hashing the transcript instead of raw input bytes for `source_id`.
 - Filing private reflections under `personal/` on a shared workspace without explicit confirmation.
-- Calling local-only `file_upload` on Hosted MCP or leaving unredacted temporary transcript files on disk.
+- Calling local-only `file_upload` on Hosted MCP or leaving temporary transcript files on disk.

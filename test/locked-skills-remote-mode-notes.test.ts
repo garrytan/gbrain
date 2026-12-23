@@ -68,7 +68,7 @@ const PINNED_RAW_4096: Record<string, { len: number; sha256: string }> = {
   },
   'skills/two-tier-extraction/SKILL.md': {
     len: 4096,
-    sha256: 'dca61cf2916cc89efa14c1b52cf18ea95efbcddc9ab81293cda77d4fed3a6af5',
+    sha256: '4640e72c461220bf179b55b05b7027b6506a75d1f2f72b09d878065c64d82cd0',
   },
   'skills/voice-note-ingest/SKILL.md': {
     len: 4096,

@@ -68,13 +68,12 @@ describe('skills ask before audio leaves, others can read or a webhook goes live
 });
 
 describe("skills send the user's own text to the models the user set up", () => {
-  test('two-tier-extraction filters credentials and named exclusions, nothing by topic', () => {
+  test('two-tier-extraction filters only what the user excluded', () => {
     const skill = read('two-tier-extraction');
     const text = flat(skill + readFileSync(join(import.meta.dir, '..', 'skills', 'two-tier-extraction', 'hardening.md'), 'utf8'));
     expect(text).toContain("The user's own text goes to the models they set up");
-    expect(text).toContain('quarantine the whole item locally');
     expect(text).toContain('Empty until the user names one.');
-    expect(text).not.toMatch(/privacy wall|cloud_opt_in_personal|SENSITIVE_PATTERNS|High-sensitivity keywords/i);
+    expect(text).not.toMatch(/privacy wall|cloud_opt_in_personal|SENSITIVE_PATTERNS|High-sensitivity keywords|quarantine|CREDENTIAL_PATTERNS/i);
   });
 
   test.each(['academic-verify', 'fact-check', 'perplexity-research'])('%s asks about cost, not about private text', slug => {
