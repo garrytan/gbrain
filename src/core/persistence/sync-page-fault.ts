@@ -42,6 +42,7 @@ import { VERSION } from '../../version.ts';
 import { concurrentWriteHold, concurrentWriteProof } from './sync-concurrent-write.ts';
 import { KEEP_DISK_ABANDONED_PREFIX } from './verb-errors.ts';
 import { isImmediateImageHoldOrigin, isRepeatedImageHoldOrigin, type ImageRefusalOrigin } from '../engine-sql/image-files.ts';
+import { isImageFilePath } from '../sync.ts';
 
 export { HOLD_ATTEMPTS_NEEDS_HUMAN } from './sync-fault-class.ts';
 
@@ -109,13 +110,15 @@ export async function idempotentDeletionProof(engine: Pick<BrainEngine, 'execute
  * entry was held in the sync: it takes the predecessor's code and waits on it (`meta.blocked_on`) instead of publishing
  * against a page whose earlier change never landed.
  */
-export function dependentHold(entry: HoldEntry, slug: string, pageId: number | null, intent: Pick<SyncIntent, 'content' | 'blobOid'>,
+export function dependentHold(entry: HoldEntry, slug: string, pageId: number | null, intent: Pick<SyncIntent, 'content' | 'blobOid'> & Partial<Pick<SyncIntent, 'rawHash'>>,
   predecessor: { path: string; code: GitHoldRecord['code'] }): HeldEntry {
   const rename: SyncRename | undefined = entry.renameFrom ?? entry.renameHeld;
+  const content = holdContent(entry, intent);
   return { path: entry.path, source_path: entry.sourcePath, slug, page_id: pageId, code: predecessor.code,
     message: `${entry.path} changes page ${slug}, which ${predecessor.path} changes earlier in the same sync, and ${predecessor.path} is held (${predecessor.code}); this file waits on it and the next sync after that hold clears imports it.`,
-    upstream_version: typeof intent.content === 'string' ? sha256(intent.content) : null,
+    upstream_version: content === null ? null : sha256(content),
     meta: { recovery_version: RECOVERY_VERSION, ...(typeof intent.blobOid === 'string' ? { blob_oid: intent.blobOid } : {}), ...(entry.working ? { working: true } : {}),
+      ...(entry.working && typeof intent.rawHash === 'string' ? { working_hash: intent.rawHash } : {}),
       ...(rename ? { rename_from: rename } : {}), ...(entry.action === 'delete' ? { deleted: true as const } : {}), blocked_on: predecessor.path } };
 }
 
@@ -145,7 +148,7 @@ function base(entry: HoldEntry, slug: string, pageId: number | null, code: 'conc
  * and revisions only, never content. `repair file-drift` is the exit; the hold is re-screened when the file or the
  * page revision changes.
  */
-export function fileDriftHold(entry: HoldEntry, slug: string, pageId: number | null, intent: Pick<SyncIntent, 'content' | 'blobOid'>,
+export function fileDriftHold(entry: HoldEntry, slug: string, pageId: number | null, intent: Pick<SyncIntent, 'content' | 'blobOid'> & Partial<Pick<SyncIntent, 'rawHash'>>,
   observed: { sides: 'database' | 'both' | 'unknown'; revision: string | null; proof: PageChangeProof | null; sharedOrigin: boolean; baseline?: string | null }): HeldEntry {
   const by = observed.proof ? `${observed.proof.operation} request ${observed.proof.request_id} wrote page ${slug} straight to the database` : `page ${slug} changed in the database`;
   const file = observed.sides === 'database' ? 'its file did not change in Git' : 'its file changed too';
@@ -156,7 +159,7 @@ export function fileDriftHold(entry: HoldEntry, slug: string, pageId: number | n
     : `${by} since the file was last imported and ${observed.sides === 'unknown' ? 'there is no import record to tell whether the file changed too' : file}`;
   return base(entry, slug, pageId, 'file_drift',
     `${entry.path}: ${held}, so sync held the import instead of overwriting the database version; the rest of the source synced.`,
-    intent.content ?? null, intent.blobOid, { sides: observed.sides, drift_version: FILE_DRIFT_VERSION, ...(entry.driftHistoryUnread ? { history_unread: true as const } : {}), ...(observed.sides !== 'database' ? { side: observed.sides } : {}), ...(observed.revision ? { page_revision: observed.revision } : {}),
+    holdContent(entry, intent), intent.blobOid, { sides: observed.sides, drift_version: FILE_DRIFT_VERSION, ...(entry.working && typeof intent.rawHash === 'string' ? { working_hash: intent.rawHash } : {}), ...(entry.driftHistoryUnread ? { history_unread: true as const } : {}), ...(observed.sides !== 'database' ? { side: observed.sides } : {}), ...(observed.revision ? { page_revision: observed.revision } : {}),
       ...(observed.proof ? { competing_request_id: observed.proof.request_id, competing_operation: observed.proof.operation } : {}),
       ...(observed.sharedOrigin ? { shared_origin: true as const } : {}) });
 }
@@ -177,14 +180,15 @@ export async function sharedOriginSurvivor(engine: Pick<BrainEngine, 'executeRaw
  * The `concurrent_write` hold for a page that changed in the database after this entry was enumerated (or after its
  * import was admitted). `why` names the change as the caller saw it; identifiers and revisions only, never content.
  */
-export function pageChangedHold(entry: HoldEntry, slug: string, pageId: number | null, intent: Pick<SyncIntent, 'content' | 'blobOid' | 'expected_revision'>,
+export function pageChangedHold(entry: HoldEntry, slug: string, pageId: number | null, intent: Pick<SyncIntent, 'content' | 'blobOid' | 'expected_revision'> & Partial<Pick<SyncIntent, 'rawHash'>>,
   observed: { proof: PageChangeProof | null; revision: string | null; why: string }): HeldEntry {
   const what = entry.action === 'delete' ? 'deletion' : 'import';
   const by = observed.proof ? `${observed.proof.operation} request ${observed.proof.request_id} wrote page ${slug} straight to the database` : observed.why;
   return base(entry, slug, pageId, 'concurrent_write',
     `${entry.path}: ${by} after this sync enumerated it, so its ${what} is held and the rest of the source synced; neither version was overwritten.`,
-    typeof intent.content === 'string' ? intent.content : null, typeof intent.blobOid === 'string' ? intent.blobOid : null,
-    { ...(observed.proof ? { competing_request_id: observed.proof.request_id, competing_operation: observed.proof.operation } : {}),
+    holdContent(entry, intent), typeof intent.blobOid === 'string' ? intent.blobOid : null,
+    { ...(entry.working && typeof intent.rawHash === 'string' ? { working_hash: intent.rawHash } : {}),
+      ...(observed.proof ? { competing_request_id: observed.proof.request_id, competing_operation: observed.proof.operation } : {}),
       ...(observed.revision ?? observed.proof?.revision ? { page_revision: observed.revision ?? observed.proof!.revision } : {}),
       ...(intent.expected_revision ? { expected_revision: String(intent.expected_revision) } : {}) });
 }
@@ -201,7 +205,7 @@ export function worktreeDirtyHold(entry: HoldEntry, slug: string, pageId: number
     : 'has uncommitted working-tree bytes that match neither the pinned commit nor the current page';
   return base(entry, slug, pageId, 'worktree_dirty',
     `${entry.path} ${what}, so its import is held and the rest of the source synced; the local edit was not overwritten. Commit the file (or restore it) and the next sync imports it.`,
-    typeof intent.content === 'string' ? intent.content : null, typeof intent.blobOid === 'string' ? intent.blobOid : null,
+    holdContent(entry, intent), typeof intent.blobOid === 'string' ? intent.blobOid : null,
     { ...(intent.rawHash ? { working_hash: intent.rawHash } : {}) });
 }
 
@@ -254,15 +258,16 @@ const IMAGE_REFUSAL_FALLBACK: Record<ImageRefusalOrigin, string> = {
   image_decode_failed: 'The image could not be decoded.',
   image_decode_timeout: 'Decoding the image timed out.',
   image_protected_ocr: 'The image OCR contains protected sections.',
+  image_ocr_required: 'This image had protected OCR, so indexing it requires successful fresh OCR.',
   image_symlink: 'The image path is a symlink.',
   image_rename_foreign_attachment: 'Renaming this image would leave an attachment without access protection.',
   image_rename_derived_from: 'Renaming this private image would remove derived_from privacy protection from a dependent page.',
   image_rename_folder_access: 'Renaming this image leaves a restricted folder policy and would widen access to retained data.',
 };
 
-function imageHoldContent(entry: HoldEntry, intent: Pick<SyncIntent, 'content'>): string | null {
+function holdContent(entry: HoldEntry, intent: Pick<SyncIntent, 'content'>): string | null {
   if (typeof intent.content !== 'string') return null;
-  return entry.working ? Buffer.from(intent.content, 'base64').toString('utf8') : intent.content;
+  return entry.working && isImageFilePath(entry.path) ? Buffer.from(intent.content, 'base64').toString('utf8') : intent.content;
 }
 
 function buildImageRefusalHold(entry: HoldEntry, pending: { slug: string; pageId: number | null; intent: SyncIntent },
@@ -277,7 +282,7 @@ function buildImageRefusalHold(entry: HoldEntry, pending: { slug: string; pageId
       : 'Replace or remove the file and commit, or run gbrain sources retry-held.';
   return base(entry, pending.slug, pending.pageId, 'page_write_failed',
     `${entry.path}: ${detail} The image is held and the rest of the source synced. ${next}`,
-    imageHoldContent(entry, pending.intent), typeof pending.intent.blobOid === 'string' ? pending.intent.blobOid : null,
+    holdContent(entry, pending.intent), typeof pending.intent.blobOid === 'string' ? pending.intent.blobOid : null,
     { ...(entry.working && typeof pending.intent.rawHash === 'string' ? { working_hash: pending.intent.rawHash } : {}),
       write_failure: { code: done.error_code ?? 'invalid_params', origin, error_class: null, errno: null, request_id: done.request_id, attempts, gbrain_version: VERSION } });
 }
@@ -303,8 +308,9 @@ export async function receiptPageFaultHold(engine: Pick<BrainEngine, 'executeRaw
     return base(entry, pending.slug, pending.pageId, 'page_write_failed',
       `${entry.path}: its ${entry.action === 'delete' ? 'deletion' : 'import'} failed the same way ${repeated.attempts} times (${repeated.origin ?? repeated.code}${repeated.errno ? `, SQLSTATE ${repeated.errno}` : ''}${repeated.error_class ? `, ${repeated.error_class}` : ''}; request ${done.request_id}), so it is held and the rest of the source synced. `
         + 'Read the receipt with gbrain write-request, report it or fix the file, then gbrain sources retry-held; an upgrade re-tests it on its own.',
-      typeof pending.intent.content === 'string' ? pending.intent.content : null, typeof pending.intent.blobOid === 'string' ? pending.intent.blobOid : null,
-      { write_failure: { ...repeated, request_id: done.request_id, gbrain_version: VERSION } });
+      holdContent(entry, pending.intent), typeof pending.intent.blobOid === 'string' ? pending.intent.blobOid : null,
+      { ...(entry.working && typeof pending.intent.rawHash === 'string' ? { working_hash: pending.intent.rawHash } : {}),
+        write_failure: { ...repeated, request_id: done.request_id, gbrain_version: VERSION } });
   }
   const page = pending.intent.kind === 'managed_sync_import' && typeof pending.intent.content === 'string';
   const proof = page ? await concurrentWriteProof(engine, { sourceId: input.sourceId, incarnation: input.incarnation, pending, done }) : null;

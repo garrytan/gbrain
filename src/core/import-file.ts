@@ -1729,9 +1729,9 @@ async function maybeOcr(
   engine: BrainEngine,
   imgBuf: Buffer,
   mime: string,
-): Promise<{ text: string; successful: boolean }> {
+): Promise<{ text: string; successful: boolean; disabled?: boolean }> {
   const opt = process.env.GBRAIN_EMBEDDING_IMAGE_OCR;
-  if (opt !== 'true') return { text: '', successful: false };
+  if (opt !== 'true') return { text: '', successful: false, disabled: true };
   let successful = false;
   const text = await maybeOcrGated(engine, imgBuf, mime, () => { successful = true; });
   return { text, successful };
@@ -1911,11 +1911,11 @@ export async function importImageFile(
   // OCR opt-in (cherry-1). Runs through the per-process limiter so 100
   // images first-import doesn't serialize into 200s of OCR latency.
   const ocr = opts.noEmbed
-    ? { text: '', successful: false }
+    ? { text: '', successful: false, disabled: true }
     : await _ocrLimiter(() => maybeOcr(engine, decoded.buf, decoded.mime));
   if ((hadProtectedOcr || (prior?.content_hash === hash && await provenanceDistrusted(engine, prior.id))) && !ocr.successful) {
     return { slug: imageSlug, status: 'skipped', chunks: 0,
-      error: OCR_REQUIRED_ERROR };
+      ...(ocr.disabled ? { skip_reason: 'image_ocr_required' } : {}), error: OCR_REQUIRED_ERROR };
   }
   // Protection checks, chunks and stored OCR must agree on canonical text,
   // including markers made recognizable by NUL removal.

@@ -701,7 +701,7 @@ async function holdFailedFenceRequest(engine: BrainEngine, cursor: Cursor, key: 
   const streamed = !stalled && !fence && !fault && pending.intent.body_ref && isContentRefusal(done.error_code, null)
     ? streamedRefusalHold(entry, pending.slug, pending.pageId, done, pending.intent.blobOid) : null;
   if (!stalled && !fence && !fault && !streamed) return null;
-  const hold = stalled ? preparationStalledHold(entry, pending.slug, pending.pageId, done, pending.intent.content ?? null, pending.intent.blobOid, resumeArgsOf(cursor, run))
+  const hold = stalled ? preparationStalledHold(entry, pending.slug, pending.pageId, done, pending.intent.content ?? null, pending.intent.blobOid, resumeArgsOf(cursor, run), pending.intent.rawHash)
     : fence ? prepareTimeFenceHold(entry, pending.slug, pending.pageId, fence, pending.intent.content!, pending.intent.blobOid) : fault ?? streamed!;
   return holdUnderGate(engine, { cursor, key, pending, hold, assertActive, observedAt, waitMs, base });
 }

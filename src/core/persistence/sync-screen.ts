@@ -197,13 +197,13 @@ const INTENDED_HOLDS: Record<IntendedRefusal, { code: GitHoldCode; cause: string
 
 function heldEntry(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld'>, slug: string, pageId: number | null,
   refusal: { code: GitHoldRecord['code']; reason?: GitHoldRecord['meta']['reason']; key?: string; line?: number; message: string; fence?: FenceMessageLocation },
-  content: string | null, blob: Pick<TreeBlob, 'oid'> | null | undefined): HeldEntry {
+  content: string | null, blob: Pick<TreeBlob, 'oid'> | null | undefined, workingHash?: string | null): HeldEntry {
   const line = refusal.line ?? (refusal.fence && content !== null ? fenceFileLine(content, parseMarkdown(content, entry.path), refusal.fence) ?? undefined : undefined);
   return { path: entry.path, source_path: entry.sourcePath, slug, page_id: pageId, code: refusal.code, message: refusal.message,
     upstream_version: content === null ? null : sha256(content),
     meta: { ...(refusal.reason ? { reason: refusal.reason } : {}), ...(refusal.key ? { key: refusal.key } : {}), ...(line !== undefined ? { line } : {}),
       recovery_version: RECOVERY_VERSION, ...(refusal.fence ? { fence: refusal.fence, fence_version: FENCE_VERSION, quote_version: QUOTE_SCREEN_VERSION } : {}),
-      ...(blob ? { blob_oid: blob.oid } : {}), ...(entry.working ? { working: true } : {}),
+      ...(blob ? { blob_oid: blob.oid } : {}), ...(entry.working ? { working: true } : {}), ...(entry.working && workingHash ? { working_hash: workingHash } : {}),
       ...(entry.renameFrom ?? entry.renameHeld ? { rename_from: entry.renameFrom ?? entry.renameHeld } : {}) } };
 }
 
@@ -240,14 +240,15 @@ export function preparationStallMeta(receipt: Pick<WriteRequest, 'request_id' | 
  * discovery leaves it alone until a retry or a gbrain change.
  */
 export function preparationStalledHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'action'>, slug: string, pageId: number | null,
-  receipt: Pick<WriteRequest, 'request_id' | 'error_code' | 'error_detail'>, content: string | null, blobOid: string | null | undefined, syncArgv: string[]): HeldEntry {
+  receipt: Pick<WriteRequest, 'request_id' | 'error_code' | 'error_detail'>, content: string | null, blobOid: string | null | undefined, syncArgv: string[], rawHash?: string | null): HeldEntry {
   const stall = preparationStallMeta(receipt, syncArgv);
   const where = stall.step ? ` at step ${stall.step}` : '';
   const kind = entry.action === 'delete' ? 'deletion' : 'import';
   const interrupted = receipt.error_code === 'write_interrupted';
+  const holdContent = entry.working && isImageFilePath(entry.path) && content !== null ? Buffer.from(content, 'base64').toString('utf8') : content;
   const held = heldEntry(entry, slug, pageId, { code: interrupted ? 'write_interrupted' : 'preparation_stalled',
     message: `${entry.path}: ${interrupted ? `the database ended its ${kind}'s statements before they finished every time` : `its ${kind} could not finish preparing${where}`} (request ${receipt.request_id}), so it is held and the rest of the source synced. `
-      + `Inspect the writer with gbrain sources writer status, then gbrain sources retry-held and the same sync.` }, content, blobOid ? { oid: blobOid } : null);
+      + `Inspect the writer with gbrain sources writer status, then gbrain sources retry-held and the same sync.` }, holdContent, blobOid ? { oid: blobOid } : null, rawHash);
   return { ...held, meta: { ...held.meta, stall, ...(entry.action === 'delete' ? { deleted: true as const } : {}) } };
 }
 
@@ -402,18 +403,20 @@ export async function unreadPageImportScreen(engine: BrainEngine, input: { sourc
 export async function screenFrozenImport(engine: BrainEngine, input: FrozenImportScreen, run: SyncScreenRun): Promise<HeldEntry | null> {
   const { entry, slug, pageId, snapshot, content, blob } = input;
   if (input.oversize || (content === null && !input.streamed)) return oversizeHold(entry, slug, pageId, input.oversize?.size ?? blob?.size ?? null, blob);
+  const holdContent = input.image && entry.working && content !== null ? Buffer.from(content, 'base64').toString('utf8') : content;
+  const workingHash = entry.working ? input.rawHash : null;
   if (entry.renameHeld) {
-    return heldEntry(entry, slug, pageId, { code: 'rename_held', reason: 'rename_source_changed', message: `${entry.path} is a rename of page ${entry.renameHeld.slug}, which changed after the rename was recorded, so the page was not moved.` }, content, blob);
+    return heldEntry(entry, slug, pageId, { code: 'rename_held', reason: 'rename_source_changed', message: `${entry.path} is a rename of page ${entry.renameHeld.slug}, which changed after the rename was recorded, so the page was not moved.` }, holdContent, blob, workingHash);
   }
   if (entry.legacySlugs?.length && entry.legacyIdVeto) {
     const held = heldEntry(entry, slug, pageId, { code: 'legacy_slug_conflict', reason: 'explicit_id_conflict', message: `${entry.path} imports as page ${slug}, but page ${entry.legacySlugs[0]}, which an older gbrain imported from a file of that name `
-      + `and records no file, has a frontmatter id that differs from the file's, so it is a different document and sync held the file instead of taking that page over.` }, content, blob);
+      + `and records no file, has a frontmatter id that differs from the file's, so it is a different document and sync held the file instead of taking that page over.` }, holdContent, blob, workingHash);
     return { ...held, meta: { ...held.meta, legacy_slugs: entry.legacySlugs } };
   }
   if (entry.legacySlugs?.length) {
     const [only, several] = [entry.legacySlugs[0], entry.legacySlugs.length > 1];
     const held = heldEntry(entry, slug, pageId, { code: 'legacy_slug_conflict', message: `${entry.path} imports as page ${slug}, but ${several ? `pages ${entry.legacySlugs.join(', ')}` : `page ${only}`}, which an older gbrain imported from a file of that name, `
-      + `record${several ? '' : 's'} no file${several ? ' and sync cannot tell which is its page' : ' and has a slug sync cannot write as it stands'}, so sync held the file instead of creating another page.` }, content, blob);
+      + `record${several ? '' : 's'} no file${several ? ' and sync cannot tell which is its page' : ' and has a slug sync cannot write as it stands'}, so sync held the file instead of creating another page.` }, holdContent, blob, workingHash);
     return { ...held, meta: { ...held.meta, legacy_slugs: entry.legacySlugs } };
   }
   if (input.image || content === null) return null;

@@ -35,6 +35,7 @@ export const IMAGE_HOLD_IMMEDIATE_ORIGINS = [
   'image_too_large',
   'image_decode_failed',
   'image_protected_ocr',
+  'image_ocr_required',
   'image_symlink',
   'image_rename_foreign_attachment',
   'image_rename_derived_from',

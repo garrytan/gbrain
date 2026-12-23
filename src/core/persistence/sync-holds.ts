@@ -385,9 +385,10 @@ export async function writeGitHold(tx: Exec, input: Omit<GitHoldRecord, 'version
   // #6188/#6377: a re-screen of the same bytes under the same code keeps the last repair verdict; a changed file drops it.
   const sameBytes = existing && existing.code === input.code && existing.upstream_version === input.upstream_version;
   const keepDeleted = existing && !input.meta.keep_deleted ? await carriedKeepDeleted(tx, existing, input) : undefined;
+  const renameFrom = existing?.meta.rename_from && !input.meta.rename_from && !input.meta.deleted ? existing.meta.rename_from : undefined;
   const kept = sameBytes ? { ...(existing.meta.fence_repair && !input.meta.fence_repair ? { fence_repair: existing.meta.fence_repair } : {}),
     ...(existing.meta.content_repair && !input.meta.content_repair ? { content_repair: existing.meta.content_repair } : {}) } : {};
-  const record: GitHoldRecord = { version: 1, ...input, meta: { ...kept, ...(keepDeleted ? { keep_deleted: keepDeleted } : {}), ...input.meta, attempts, ...escalationStamps(existing, input, now) },
+  const record: GitHoldRecord = { version: 1, ...input, meta: { ...kept, ...(keepDeleted ? { keep_deleted: keepDeleted } : {}), ...(renameFrom ? { rename_from: renameFrom } : {}), ...input.meta, attempts, ...escalationStamps(existing, input, now) },
     held_at: existing && existing.upstream_version === input.upstream_version && existing.code === input.code ? existing.held_at : now, updated_at: now };
   await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
@@ -1108,6 +1109,9 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
     case 'rename_identity_unreadable': case 'rename_reconcile_failed':
       return classicRenameHoldFix(record);
     case 'rename_held':
+      if (isImageFilePath(record.path)) return { argv: ['gbrain', 'sources', 'retry-held', source], consent: [], actor: 'agent', requires_exclusive: false, docs: 'docs/guides/write-refusals.md#rename_held-rename_source_changed',
+        why: `The image page that ${record.path} renames changed in the database after the rename was recorded, so it was not moved and stayed under its existing name and access policy. Move the file back, or reconcile the page and run retry-held.`,
+        verify: { argv: ['gbrain', 'sources', 'status', source, '--json'] } };
       return repair(true, `The page that ${record.path} renames changed after the rename was recorded, so it was not moved; the preview proposes re-binding the rename to the current page for approval.`);
     case 'frontmatter_slug_conflict':
       return contentHoldFix(record);

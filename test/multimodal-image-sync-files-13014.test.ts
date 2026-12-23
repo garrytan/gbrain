@@ -34,7 +34,7 @@ import { operationsByName, type OperationContext } from '../src/core/operations.
 import { buildChecks } from '../src/commands/doctor.ts';
 import { executeRawJsonb } from '../src/core/sql-query.ts';
 import { upsertImageAssetFile } from '../src/core/engine-sql/image-files.ts';
-import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { gitHoldFix, readGitSourceHolds, writeGitHold } from '../src/core/persistence/sync-holds.ts';
 import { gitHoldStatusJson, gitHoldStatusLines, readGitHoldStatuses } from '../src/core/persistence/connector-status.ts';
 import { retryHeld } from '../src/commands/sources-retry-held.ts';
 import { restampSource } from '../src/core/access/policy.ts';
@@ -999,6 +999,45 @@ for (const backend of testBackends()) {
         expect(await engine.getPage(protB, { sourceId, includeDeleted: true })).toBeNull();
         const stillProtA = (await engine.getPage(protA, { sourceId }))!;
         expect(stillProtA.compiled_truth).toContain('<!--- gbrain:facts:begin -->');
+
+        // Replacing held destination pixels when OCR is disabled must hold only the image (image_ocr_required) while unrelated files sync,
+        // whereas an active OCR provider outage still blocks the source.
+        const afterProtNote = `notes/after-prot-replace-${tag}`;
+        writeRepoFile(root, protB, pngWithTag(`prot-replaced-${tag}`));
+        writeRepoFile(root, `${afterProtNote}.md`, '---\ntype: note\ntitle: After Protected Replace\n---\n# After Protected Replace\n');
+        commit(root, 'replace held protected image pixels + add unrelated note');
+        const disabledOcrSync = await withEnv({ ...env(), GBRAIN_EMBEDDING_IMAGE_OCR: 'false' }, () =>
+          performManagedSync(engine, { sourceId, noPull: true }),
+        );
+        expect(disabledOcrSync.status).toBe('synced');
+        expect(await engine.getPage(afterProtNote, { sourceId })).not.toBeNull();
+        expect(await engine.getPage(protB, { sourceId, includeDeleted: true })).toBeNull();
+        const ocrReqHold = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === protB);
+        expect(ocrReqHold).toMatchObject({
+          path: protB,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_ocr_required' } },
+        });
+
+        // Distinct control: OCR enabled but provider throws 503 stays blocking (never silently holds on transient provider outage).
+        configureGateway({
+          embedding_model: 'openai:text-embedding-3-small',
+          embedding_multimodal_model: 'voyage:voyage-multimodal-3',
+          embedding_dimensions: 1536,
+          env: { OPENAI_API_KEY: 'test-key', VOYAGE_API_KEY: 'test-key', ANTHROPIC_API_KEY: 'test-key' },
+        });
+        let ocrErrorCalls = 0;
+        __setGenerateTextTransportForTests((async () => {
+          ocrErrorCalls++;
+          throw new Error('OCR provider returned 503');
+        }) as never);
+        await retryHeld(engine, sourceId);
+        const ocrOutageSync = await withEnv({ ...env(), GBRAIN_EMBEDDING_IMAGE_OCR: 'true' }, () =>
+          performManagedSync(engine, { sourceId, noPull: true }),
+        );
+        expect(ocrErrorCalls).toBeGreaterThan(0);
+        expect(ocrOutageSync.status).toBe('blocked_by_failures');
+        expect(await engine.getPage(protB, { sourceId, includeDeleted: true })).toBeNull();
       }), 240_000);
 
     test('non-raw_sql upsertImageAssetFile ownership parity and case-only-then-cross-slug rename cleanup', () =>
@@ -2996,6 +3035,97 @@ for (const backend of testBackends()) {
           { state: 'conflict', error_code: 'revision_conflict' },
         );
         expect(moved).toEqual({ revision: mvSnap.revision, slug: mvOld });
+      }), 240_000);
+
+    test('working-tree held restricted photo keeps rename_from across DB edits, repeated syncs, and retry-held without exposing the photo', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        const oldPath = `partners/alice-example/wt-photo-${tag}.png`;
+        const newPath = `family/wt-photo-${tag}.png`;
+        const { sourceId, root } = await setupManagedSource({
+          [oldPath]: pngWithTag(`wt-sec-${tag}`),
+          'README.md': '# Seed\n',
+        });
+        await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
+        await engine.executeRaw(
+          "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'alice-only', 'partners/alice-example/', ARRAY['member:alice-example']::text[], 1)",
+          [sourceId],
+        );
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+
+        await engine.setConfig('sync.include_working_tree', 'true');
+        await engine.setConfig('sync.write_through', 'false');
+        try {
+          mkdirSync(join(root, 'family'), { recursive: true });
+          git(root, 'mv', oldPath, newPath);
+
+          // Initial working-tree sync refuses the move and holds the image with working_hash and rename_from.
+          const firstHeld = await performManagedSync(engine, { sourceId, noPull: true });
+          expect(firstHeld.status).toBe('synced');
+          const held1 = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds[0];
+          expect(held1).toMatchObject({
+            path: newPath,
+            code: 'page_write_failed',
+            meta: { working: true, rename_from: { slug: oldPath }, write_failure: { origin: 'image_rename_folder_access' } },
+          });
+          expect(typeof held1?.meta.working_hash).toBe('string');
+
+          // Database-only edit advances the original page's knowledge_revision while the move is held.
+          await callOp('add_tag', sourceId, { slug: oldPath, tag: 'reviewed' }, false);
+          await retryHeld(engine, sourceId);
+
+          // 5 consecutive syncs must keep the hold as rename_held with working_hash and rename_from — never settle_mismatch!
+          for (let i = 0; i < 5; i++) {
+            await performManagedSync(engine, { sourceId, noPull: true });
+          }
+          const heldAfter5 = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+          expect(heldAfter5).toHaveLength(1);
+          expect(heldAfter5[0]).toMatchObject({
+            path: newPath,
+            code: 'rename_held',
+            meta: { working: true, rename_from: { slug: oldPath } },
+          });
+          expect(typeof heldAfter5[0]!.meta.working_hash).toBe('string');
+          expect(gitHoldFix(heldAfter5[0]!).argv).toEqual(['gbrain', 'sources', 'retry-held', sourceId]);
+          expect(await engine.getPage(newPath, { sourceId, includeDeleted: true })).toBeNull();
+
+          // Documented retry-held + sync must STILL never publish the photo as a new unrestricted page.
+          await retryHeld(engine, sourceId);
+          await performManagedSync(engine, { sourceId, noPull: true });
+          expect(await engine.getPage(newPath, { sourceId, includeDeleted: true })).toBeNull();
+          const bobAccess = { identity: ['member:bob-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
+          expect(await withCallerAccess(bobAccess, () => callOp('list_pages', sourceId, {}, true))).toEqual([]);
+          const bobFiles = await withCallerAccess(bobAccess, () => callOp('file_list', sourceId, {}, true)) as Array<{ page_slug?: string; storage_path?: string }>;
+          expect(bobFiles.filter(f => (f.page_slug ?? '').includes(tag) || (f.storage_path ?? '').includes(tag))).toEqual([]);
+          expect(await withCallerAccess(bobAccess, () => callOp('file_list', sourceId, { slug: newPath }, true))).toEqual([]);
+          expect(await withCallerAccess(bobAccess, () => callOp('file_list', sourceId, { slug: oldPath }, true))).toEqual([]);
+          let bobErr: unknown = null;
+          try { await withCallerAccess(bobAccess, () => callOp('get_page', sourceId, { slug: newPath }, true)); } catch (e) { bobErr = e; }
+          expect(bobErr).not.toBeNull();
+
+          // Defense-in-depth: overwriting a held rename with settle_mismatch (no rename_from in input) preserves rename_from.
+          const existing = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]!.holds[0]!;
+          await writeGitHold(engine, {
+            source_id: existing.source_id,
+            incarnation: existing.incarnation,
+            path: existing.path,
+            source_path: existing.source_path,
+            slug: existing.slug,
+            page_id: existing.page_id,
+            code: 'settle_mismatch',
+            message: 'synthetic settle_mismatch overwrite',
+            upstream_version: existing.upstream_version,
+            observed_at: new Date().toISOString(),
+            run_id: null,
+            mode: 'managed',
+            meta: { recovery_version: existing.meta.recovery_version, working: true, working_hash: existing.meta.working_hash },
+          });
+          const afterOverwrite = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]!.holds[0]!;
+          expect(afterOverwrite.meta.rename_from).toEqual(existing.meta.rename_from);
+        } finally {
+          await engine.setConfig('sync.include_working_tree', 'false');
+          await engine.setConfig('sync.write_through', 'true');
+        }
       }), 240_000);
   });
 }

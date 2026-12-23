@@ -16,6 +16,8 @@ import type { BrainEngine } from '../engine.ts';
 import { RECOVERY_VERSION } from '../markdown.ts';
 import { sha256 } from './digest.ts';
 import type { WriteRequest } from './model.ts';
+import { isImageFilePath } from '../sync.ts';
+import type { SyncEntry } from './sync-discovery.ts';
 import type { SyncIntent } from './sync-prepare.ts';
 import type { HeldEntry } from './sync-screen.ts';
 
@@ -37,11 +39,14 @@ export async function concurrentWriteProof(engine: Pick<BrainEngine, 'executeRaw
 }
 
 /** The `concurrent_write` hold for a proven race; location and identifiers only, never page content. */
-export function concurrentWriteHold(entry: { path: string; sourcePath: string; working?: boolean }, slug: string, pageId: number,
+export function concurrentWriteHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld'>, slug: string, pageId: number,
   intent: SyncIntent, proof: ConcurrentWriteProof): HeldEntry {
+  const rename = entry.renameFrom ?? entry.renameHeld;
+  const content = typeof intent.content !== 'string' ? null : entry.working && isImageFilePath(entry.path) ? Buffer.from(intent.content, 'base64').toString('utf8') : intent.content;
   return { path: entry.path, source_path: entry.sourcePath, slug, page_id: pageId, code: 'concurrent_write',
     message: `${entry.path} changed in Git while ${proof.operation} request ${proof.request_id} wrote page ${slug} straight to the database, so the two versions diverge; neither was overwritten.`,
-    upstream_version: typeof intent.content === 'string' ? sha256(intent.content) : null,
+    upstream_version: content === null ? null : sha256(content),
     meta: { recovery_version: RECOVERY_VERSION, competing_request_id: proof.request_id, competing_operation: proof.operation, page_revision: proof.revision,
-      ...(typeof intent.blobOid === 'string' ? { blob_oid: intent.blobOid } : {}), ...(entry.working ? { working: true } : {}) } };
+      ...(typeof intent.blobOid === 'string' ? { blob_oid: intent.blobOid } : {}), ...(entry.working ? { working: true } : {}),
+      ...(entry.working && typeof intent.rawHash === 'string' ? { working_hash: intent.rawHash } : {}), ...(rename ? { rename_from: rename } : {}) } };
 }
