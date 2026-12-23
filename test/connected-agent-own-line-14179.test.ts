@@ -79,7 +79,8 @@ for (const backend of testBackends()) describe(`a line of the user's own in the 
       mkdirSync(dirname(join(root, slug)), { recursive: true });
       writeFileSync(join(root, `${slug}.md`), text);
     }
-    git(root, 'init', '-q'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'content');
+    // gbrain commits here too, and a CI machine has no Git identity of its own.
+    git(root, 'init', '-q'); git(root, 'config', 'user.name', 'Example'); git(root, 'config', 'user.email', 'example@example.invalid'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'content');
   } });
 
   test('remember without an entity saves the fact and leaves every other line as it is', async () => {
