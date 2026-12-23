@@ -26,9 +26,10 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { parseFactsFence } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { logPhantomEvent } from '../facts/phantom-audit.ts';
-import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
+import { COPY_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { noteBelief } from '../belief/ledger.ts';
@@ -39,6 +40,7 @@ import { writeFailureDiagnostic } from '../persistence/verb-errors.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { maintenancePreflight, submitMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
+import { lockPhantomPageRow, movePhantomWithdrawals, recordPhantomRedirectTombstone } from '../engine-sql/phantom-residue.ts';
 import { inspectRegularFile, mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, pathsReferToSameFile, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
 
 async function loadOptionalActivePack(engine: BrainEngine, sourceId: string, remote: boolean): Promise<ParseOpts['activePack']> {
@@ -204,8 +206,8 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
     'SELECT MAX(row_num) AS n FROM facts WHERE source_id = $1 AND source_markdown_slug = $2', [sourceId, canonical]);
   // #6385 R12: a fence that parses with warnings would lose its skipped rows, the phantom's with the deleted page and the canonical's in the re-render.
   const phantomFence = parseFactsFence(page.compiled_truth ?? '');
-  if (phantomFence.warnings.length > 0) return drift('phantom facts fence does not parse cleanly');
-  if (parseFactsFence(target.page.compiled_truth).warnings.length > 0) return drift('canonical facts fence does not parse cleanly');
+  if (fenceRewriteWarnings(phantomFence).length > 0) return drift('phantom facts fence does not parse cleanly');
+  if (fenceRewriteWarnings(parseFactsFence(target.page.compiled_truth)).length > 0) return drift('canonical facts fence does not parse cleanly');
   if (authority.binding) {
     const activePack = await loadOptionalActivePack(engine, sourceId, authority.writer.remote);
     const bindingTarget = {
@@ -252,6 +254,9 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
     outcome = await submitMaintenanceIntent(engine, authority, canonical, mergeIntent, mergeRequestId);
   } catch (err) {
     if (isPhantomFileDriftRefusal(err)) return drift(err.message);
+    if (err instanceof OperationError && err.code === 'revision_conflict') {
+      return drift('phantom or canonical changed during managed merge');
+    }
     throw err;
   }
 
@@ -260,6 +265,7 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
   const current = await engine.readPageSnapshot(page.slug, { sourceId });
   if (current?.page.id === page.id) {
     if (current.revision !== phantom.revision) return drift('phantom page edited after its merge; delete deferred to the next run');
+    if (await phantomHasResidue(engine, current.page)) return drift('phantom page gained unmoved data after its merge; delete deferred to the next run');
     const deleteIntent = {
       kind: 'managed_maintenance_phantom_delete',
       expected_revision: phantom.revision,
@@ -270,6 +276,9 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
       await submitMaintenanceIntent(engine, authority, page.slug, deleteIntent, deleteRequestId);
     } catch (err) {
       if (isPhantomFileDriftRefusal(err)) return drift(err.message);
+      if (err instanceof OperationError && err.code === 'revision_conflict') {
+        return drift('phantom page changed or gained unmoved data during managed delete');
+      }
       throw err;
     }
   }
@@ -284,7 +293,12 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
   const phantomSlug = String(p.phantom_slug);
   const phantomId = Number(p.phantom_page_id);
   const rowMap = new Map((p.row_map as Array<[number, number]>).map(([from, to]) => [Number(from), Number(to)]));
-  const phantomUnchanged = async (db: BrainEngine) => {
+  const phantomUnchanged = async (db: BrainEngine, lock: boolean) => {
+    if (lock && !await lockPhantomPageRow(db, phantomId, row.source_id)) {
+      throw opError('revision_conflict', 'The phantom page changed before its redirect.',
+        `Phantom page ${phantomSlug} in source ${row.source_id} changed before request ${row.request_id} could redirect it, so nothing was merged. Review the page; the next cycle re-evaluates it.`,
+        { fix: readFix(`Shows page ${phantomSlug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', phantomSlug] }) });
+    }
     const phantom = await db.readPageSnapshot(phantomSlug, { sourceId: row.source_id });
     if (!phantom || phantom.page.id !== phantomId || phantom.revision !== p.phantom_revision || await phantomHasResidue(db, phantom.page)) {
       throw opError('revision_conflict', 'The phantom page changed before its redirect.',
@@ -293,7 +307,7 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
     }
     return phantom;
   };
-  const phantom = await phantomUnchanged(engine);
+  const phantom = await phantomUnchanged(engine, false);
   const activePack = await loadOptionalActivePack(engine, row.source_id, row.authority.remote);
   const phantomFile = await verifyManagedPhantomFileTarget(engine, row, phantomSlug, phantom, activePack, row.authority.remote);
   const page = await preparePageMutation(engine, row, config);
@@ -312,19 +326,19 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
   return { ...page, additionalPageKeys: [...(page.additionalPageKeys ?? []), { sourceId: row.source_id, slug: phantomSlug }],
     validate: async tx => {
       await page.validate?.(tx);
-      await phantomUnchanged(tx);
+      await phantomUnchanged(tx, true);
       reverifyManagedPhantomFile(phantomFile, row.source_id, phantomSlug);
     },
     apply: async tx => {
-      // Withdrawals move first so the trigger honors them as the rows take the
-      // canonical subject; moved rows then match the published fence rows.
-      await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [row.source_id, phantomSlug, row.slug]);
+      // Copy withdrawals onto canonical without removing phantomSlug yet so a
+      // post-merge residue abort that leaves the phantom live never resurrects
+      // forgotten claims on the phantom; preparePhantomDelete moves/cleans them.
+      await tx.executeRaw(COPY_WITHDRAWAL_SUBJECT_SQL, [row.source_id, phantomSlug, row.slug]);
       const phantomLinks = await tx.executeRaw<{ id: number }>('SELECT id FROM links WHERE from_page_id = $1 AND origin_page_id IS NULL', [phantomId]);
       const phantomFacts = await tx.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND expired_at IS NULL', [row.source_id, phantomSlug]);
-      const moved = await movePhantomFacts(tx, row.source_id, phantomSlug, row.slug, rowMap);
+      const moved = await movePhantomFacts(tx, row.source_id, phantomSlug, row.slug, rowMap, phantomId, Number(row.page_id));
       const outcome = await page.apply(tx);
       await mergePhantomLinks(tx, phantomId, Number(row.page_id));
-      await recordRenameAlias(tx, row.source_id, phantomSlug, row.slug);
       // W1 #6783 §3: a merge is not a rename; each assertion that moved to the canonical page is one *.transferred from the phantom's lifetime.
       const movedFacts = await tx.executeRaw<{ id: number }>('SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND source_markdown_slug = $2 AND expired_at IS NULL',
         [phantomFacts.map(f => Number(f.id)), row.slug]);
@@ -339,21 +353,33 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
  * Preparer for `managed_maintenance_phantom_delete`: the phantom's soft delete
  * and file removal, holding the canonical key too. Edges added to the phantom
  * after the merge (they advance no revision) move in the same transaction;
- * timeline rows added since then defer the delete.
+ * any unmoved data (attachments, raw_data, timeline entries, takes, tags,
+ * entity identities, aliases, open loops, holds, etc.) added since then defers
+ * the delete. Inside validate(tx), lockPhantomPageRow takes FOR UPDATE as a
+ * separate statement before phantomHasUnmovedRows so PostgreSQL READ COMMITTED
+ * waits for concurrent FOR SHARE / FOR KEY SHARE writers and reads a fresh
+ * MVCC snapshot.
  */
 export async function preparePhantomDelete(engine: BrainEngine, row: WriteRequest, config: GBrainConfig): Promise<PreparedMutation> {
   const canonicalSlug = String(row.intent!.canonical_slug);
-  const noTimeline = async (db: BrainEngine) => {
-    if ((await db.executeRaw('SELECT 1 FROM timeline_entries WHERE page_id=$1 LIMIT 1', [row.page_id])).length) {
-      throw opError('revision_conflict', 'The phantom gained timeline rows after its merge.',
-        `Phantom page ${row.slug} in source ${row.source_id} gained timeline entries after its merge, so request ${row.request_id} did not delete it. Review those entries; the next cycle re-evaluates the phantom.`,
-        { fix: readFix(`Shows page ${row.slug} with its timeline, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
+  const noResidue = async (db: BrainEngine, lock: boolean) => {
+    const pageId = Number(row.page_id);
+    if (lock && !await lockPhantomPageRow(db, pageId, row.source_id)) {
+      throw opError('revision_conflict', 'The phantom page changed after its merge.',
+        `Phantom page ${row.slug} in source ${row.source_id} changed before request ${row.request_id} could delete it, so nothing was deleted. Review the page; the next cycle re-evaluates it.`,
+        { fix: readFix(`Shows page ${row.slug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
+    }
+    const current = await db.readPageSnapshot(row.slug, { sourceId: row.source_id });
+    if (!current || current.page.id !== pageId || await phantomHasResidue(db, current.page)) {
+      throw opError('revision_conflict', 'The phantom gained unmoved data after its merge.',
+        `Phantom page ${row.slug} in source ${row.source_id} gained unmoved data after its merge, so request ${row.request_id} did not delete it. Review the page; the next cycle re-evaluates it.`,
+        { fix: readFix(`Shows page ${row.slug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
     }
   };
-  await noTimeline(engine);
+  await noResidue(engine, false);
   const page = await preparePageMutation(engine, { ...row, operation: 'delete_page' }, config);
   return { ...page, additionalPageKeys: [...(page.additionalPageKeys ?? []), { sourceId: row.source_id, slug: canonicalSlug }],
-    validate: async tx => { await page.validate?.(tx); await noTimeline(tx); },
+    validate: async tx => { await page.validate?.(tx); await noResidue(tx, true); },
     apply: async tx => {
       const canonical = await tx.readPageSnapshot(canonicalSlug, { sourceId: row.source_id });
       if (!canonical) {
@@ -361,6 +387,10 @@ export async function preparePhantomDelete(engine: BrainEngine, row: WriteReques
           `Canonical page ${canonicalSlug} in source ${row.source_id} was deleted before request ${row.request_id} could redirect phantom ${row.slug} to it, so the transaction rolled back and the phantom stays. No manual step is needed; the next cycle re-evaluates it.`);
       }
       await mergePhantomLinks(tx, Number(row.page_id), canonical.page.id);
-      return page.apply(tx);
+      const outcome = await page.apply(tx);
+      await recordPhantomRedirectTombstone(tx, Number(row.page_id), row.source_id, row.slug);
+      await movePhantomWithdrawals(tx, row.source_id, row.slug, canonicalSlug);
+      await recordRenameAlias(tx, row.source_id, row.slug, canonicalSlug);
+      return outcome;
     } };
 }
