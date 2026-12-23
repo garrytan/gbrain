@@ -99,12 +99,21 @@ export function intersectGrantedScopes(issued: readonly string[], current: reado
 /**
  * The grant as stored. A work_* scope drops every other scope and everything that only a memory grant uses: sources,
  * private reads, path limits and delegation. An older server then finds nothing to grant, or to describe.
+ * The path and delegation limits come back when the client moves to memory (MemoryLimits).
  */
 export function storedClientGrant(grant: ClientGrant): ClientGrant {
   if (!hasAnyWorkScope(grant.scopes)) return grant;
   return { ...grant, scopes: workIsolatedScopes(grant.scopes), sourceId: null, federatedRead: [], sourcesNone: true, readShared: false,
     privatePages: 'none', privateFacts: 'none', boundSlugPrefixes: null, boundTools: null, boundSourceId: null, boundBrainId: null,
     delegatedSlugPrefixes: null, delegatedNamespace: 'job' };
+}
+
+const MEMORY_LIMITS = ['boundSlugPrefixes', 'boundTools', 'boundSourceId', 'boundBrainId', 'delegatedSlugPrefixes', 'delegatedNamespace'] as const;
+/** The limits a work grant is stored without. The audit record keeps them for the client's way back to memory. */
+export type MemoryLimits = Pick<ClientGrant, typeof MEMORY_LIMITS[number]>;
+
+export function memoryLimitsOf(grant: MemoryLimits): MemoryLimits {
+  return Object.fromEntries(MEMORY_LIMITS.map(key => [key, grant[key]])) as unknown as MemoryLimits;
 }
 
 export function stringArray(value: unknown): string[] | null {

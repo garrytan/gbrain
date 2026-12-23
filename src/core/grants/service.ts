@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../sql-query.ts';
-import { GrantError, grantFromRow, normalizeGrantBrain, storedClientGrant, validateClientGrant, type ClientGrant, type GrantPatch, type GrantValidationContext, type InactiveGrantSources } from './model.ts';
-import { hasAnyWorkScope } from '../scope.ts';
+import { GrantError, grantFromRow, memoryLimitsOf, normalizeGrantBrain, storedClientGrant, validateClientGrant, type ClientGrant, type GrantPatch, type GrantValidationContext, type InactiveGrantSources, type MemoryLimits } from './model.ts';
+import { hasAnyWorkScope, hasScope } from '../scope.ts';
 import { catalogProvenance, grantCatalog, type CatalogProvenance } from './profiles.ts';
 
 export type GrantDatabase = BrainEngine | SqlQuery;
@@ -78,11 +78,36 @@ const operationSet = (ops: readonly string[]): string => JSON.stringify([...new 
  * The audit document for a grant write. A write that sets a new operation
  * snapshot records the catalog it was written against (`catalogProvenance`);
  * every other write leaves provenance with the audit row that wrote the snapshot.
+ * A work grant records the memory limits it is stored without.
  */
-function auditDocument(after: ClientGrant, before: ClientGrant | null): string {
+function auditDocument(after: ClientGrant, before: ClientGrant | null, memoryLimits: MemoryLimits | null): string {
   const snapshotWritten = after.allowedOperations !== null
     && (before?.allowedOperations == null || operationSet(before.allowedOperations) !== operationSet(after.allowedOperations));
-  return JSON.stringify(snapshotWritten ? { ...after, catalogProvenance: catalogProvenance() } : after);
+  return JSON.stringify({ ...after, ...(snapshotWritten ? { catalogProvenance: catalogProvenance() } : {}), ...(memoryLimits ? { memoryLimits } : {}) });
+}
+
+/** What a work client was limited to on memory. Null when that record is gone, also when one from an earlier move is left. */
+async function readMemoryLimits(sql: SqlQuery, clientId: string): Promise<MemoryLimits | null> {
+  const [row] = await sql`SELECT after_grant->'memoryLimits' AS limits FROM oauth_grant_audit
+    WHERE client_id = ${clientId} AND (after_grant->'memoryLimits' IS NOT NULL OR position('"work_' in after_grant->>'scopes') = 0)
+    ORDER BY id DESC LIMIT 1`;
+  const limits = typeof row?.limits === 'string' ? JSON.parse(row.limits) : row?.limits;
+  return limits ? memoryLimitsOf(limits as MemoryLimits) : null;
+}
+
+/** Without a record, a client could come back to memory with fewer limits than it had, so the operator has to state them. */
+function assertMemoryLimitsStated(before: ClientGrant, changes: GrantPatch, after: ClientGrant): void {
+  const unstated = [
+    changes.boundSlugPrefixes === undefined ? '--bound-slug-prefixes <prefix/,...|none>' : null,
+    ...(hasScope(after.scopes, 'agent') ? [
+      changes.boundBrainId === undefined ? '--bound-brain <id|current>' : null,
+      changes.delegatedSlugPrefixes === undefined ? '--delegated-slug-prefixes <prefix/,...|none>' : null,
+    ] : []),
+  ].filter(Boolean);
+  if (unstated.length) {
+    throw new GrantError('invalid_grant', `Client "${before.clientName}" is limited to work, and the record of the limits it had on memory is gone. `
+      + `Ask the user which limits it should have, then state them in this change: ${unstated.join(' ')}`, ['memory_limits_unknown']);
+  }
 }
 
 /**
@@ -107,6 +132,7 @@ export async function readClientCatalogProvenance(db: GrantDatabase, clientId: s
 
 /** Called after validation. Never exposes the credential in the audit document. */
 export async function insertClientGrant(sql: SqlQuery, grant: ClientGrant, metadata: GrantClientMetadata, actor = 'operator'): Promise<void> {
+  const memoryLimits = hasAnyWorkScope(grant.scopes) ? memoryLimitsOf(grant) : null;
   grant = storedClientGrant(grant);
   const { assertScopeSourceGrant, clientGrantReads } = await import('../access/attest-sources.ts');
   await assertScopeSourceGrant(sql, null, clientGrantReads(grant));
@@ -132,7 +158,7 @@ export async function insertClientGrant(sql: SqlQuery, grant: ClientGrant, metad
         ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(grant.repairReasons)}::text::jsonb)))
       RETURNING client_id
     ) INSERT INTO oauth_grant_audit (client_id, actor, action, revision, before_grant, after_grant)
-      SELECT client_id, ${actor}, 'register', ${grant.revision}, NULL, ${auditDocument(grant, null)}::text::jsonb FROM created
+      SELECT client_id, ${actor}, 'register', ${grant.revision}, NULL, ${auditDocument(grant, null, memoryLimits)}::text::jsonb FROM created
   `;
   if (grant.sourcesNone === true) await sql`UPDATE oauth_clients SET source_grant = 'none' WHERE client_id = ${grant.clientId}`;
   await stampReadShared(sql, grant.clientId, grant.readShared === true, grant.revision, false);
@@ -171,9 +197,13 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   if (opts.repair && patch.scopes?.includes('agent') && before.repairReasons.length > 0) {
     changes.scopes = [...new Set([...before.scopes, 'agent'])];
   }
-  let after: ClientGrant = { ...before, ...changes, revision: before.revision + 1, repairReasons: [] };
+  const wasWork = hasAnyWorkScope(before.scopes);
+  const held = wasWork ? await readMemoryLimits(sql, clientId) : memoryLimitsOf(before);
+  let after: ClientGrant = { ...before, ...held, ...changes, revision: before.revision + 1, repairReasons: [] };
   if (changes.sourceId != null && changes.sourcesNone === undefined) after.sourcesNone = false;
   after.boundBrainId = normalizeGrantBrain(after.boundBrainId);
+  if (!held && !hasAnyWorkScope(after.scopes)) assertMemoryLimitsStated(before, changes, after);
+  const memoryLimits = held && hasAnyWorkScope(after.scopes) ? memoryLimitsOf(after) : null;
   after = storedClientGrant(after);
   if (after.sourcesNone === true && after.readShared === true && patch.readShared !== true) throw (await import('./read-shared.ts')).readSharedNoSourceRefusal('client', before.clientId);
   const { activeSourceIds, inactiveSources } = await readGrantSourceState(db, after, opts.includeInactiveSourceDiagnostics);
@@ -188,12 +218,13 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
     }
     throw error;
   }
-  if (JSON.stringify({ ...after, revision: before.revision }) === JSON.stringify(before)) {
+  const limitsKept = !wasWork || !memoryLimits || JSON.stringify(memoryLimits) === JSON.stringify(held);
+  if (limitsKept && JSON.stringify({ ...after, revision: before.revision }) === JSON.stringify(before)) {
     return { before, after: before, revision: before.revision, dryRun: opts.dryRun === true };
   }
   if (opts.dryRun) return { before, after, revision: before.revision, dryRun: true };
-  await persistGrant(sql, before, after, opts.actor, opts.repair ? 'repair' : 'rescope');
-  if (hasAnyWorkScope(before.scopes) !== hasAnyWorkScope(after.scopes)) await dropClientAuthorizations(sql, clientId);
+  await persistGrant(sql, before, after, opts.actor, opts.repair ? 'repair' : 'rescope', memoryLimits);
+  if (wasWork !== hasAnyWorkScope(after.scopes)) await dropClientAuthorizations(sql, clientId);
   return { before, after, revision: after.revision, dryRun: false };
 }
 
@@ -252,7 +283,7 @@ export async function recordFirstConsentInTransaction(db: GrantDatabase, clientI
 }
 
 /** One UPDATE+audit statement: SQL-only provider callers get atomicity too. */
-export async function persistGrant(sql: SqlQuery, before: ClientGrant, after: ClientGrant, actor: string, action: string): Promise<void> {
+export async function persistGrant(sql: SqlQuery, before: ClientGrant, after: ClientGrant, actor: string, action: string, memoryLimits: MemoryLimits | null = null): Promise<void> {
   const { assertScopeSourceGrant, clientGrantReads } = await import('../access/attest-sources.ts');
   const widened = clientGrantReads(after).filter(s => !clientGrantReads(before).includes(s));
   await assertScopeSourceGrant(sql, { kind: 'client', id: before.clientId }, widened, {
@@ -296,7 +327,7 @@ export async function persistGrant(sql: SqlQuery, before: ClientGrant, after: Cl
       RETURNING j.id
     ), audited AS (
       INSERT INTO oauth_grant_audit (client_id, actor, action, revision, before_grant, after_grant)
-      SELECT client_id, ${actor}, ${action}, ${after.revision}, ${JSON.stringify(before)}::text::jsonb, ${auditDocument(after, before)}::text::jsonb FROM updated
+      SELECT client_id, ${actor}, ${action}, ${after.revision}, ${JSON.stringify(before)}::text::jsonb, ${auditDocument(after, before, memoryLimits)}::text::jsonb FROM updated
       RETURNING client_id
     ) SELECT client_id FROM audited
   `;

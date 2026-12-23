@@ -1,6 +1,6 @@
 import { operations } from '../operations.ts';
 import { BRAIN_TOOL_ALLOWLIST } from '../minions/tools/brain-allowlist.ts';
-import { operationScopesAllowed } from '../scope.ts';
+import { hasAnyWorkScope, operationScopesAllowed } from '../scope.ts';
 import { opAllowedForBoundClient } from '../ops/context.ts';
 import { addedOnlyByName } from '../ops/execution-prerequisites.ts';
 import { GrantError, type ClientGrant, type GrantPatch, type GrantProfileId, type GrantValidationContext } from './model.ts';
@@ -60,7 +60,7 @@ export function resolveGrantProfile(opts: {
     && operationScopesAllowed(scopes, op)
     && (!addedOnlyByName(op.name) || !!opts.existing?.allowedOperations?.includes(op.name))
     && opAllowedForBoundClient({ boundSlugPrefixes: directPrefixes ?? undefined }, op)).map(op => op.name).sort();
-  return {
+  const grant: GrantPatch = {
     profile: opts.profile, scopes, sourceId: opts.sourceId,
     federatedRead: opts.federatedRead ?? opts.existing?.federatedRead ?? [opts.sourceId],
     boundSlugPrefixes: directPrefixes, allowedOperations,
@@ -77,4 +77,12 @@ export function resolveGrantProfile(opts: {
     tokenTtlSeconds: opts.existing?.tokenTtlSeconds ?? (opts.staticToken ? STATIC_GRANT_TTL_SECONDS : RENEWABLE_GRANT_TTL_SECONDS),
     repairReasons: [],
   };
+  // A work client is stored without these limits, so its grant can't tell what they were. What the caller
+  // didn't state is left out here, and the change restores it from the audit record.
+  if (opts.existing && hasAnyWorkScope(opts.existing.scopes)) {
+    if (opts.boundSlugPrefixes === undefined) delete grant.boundSlugPrefixes;
+    if (opts.delegatedSlugPrefixes === undefined && opts.delegatedNamespace === undefined) { delete grant.delegatedSlugPrefixes; delete grant.delegatedNamespace; }
+    delete grant.boundBrainId;
+  }
+  return grant;
 }

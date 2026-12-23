@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
-import { rescopeClientGrant } from '../src/core/grants/service.ts';
+import { readClientGrant, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../src/core/grants/service.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -170,6 +170,99 @@ for (const kind of testBackends()) {
           expect((await askToken(client, { grant_type: 'refresh_token', refresh_token: token.refresh_token! })).access_token).toBeUndefined();
         }
       }
+    });
+
+    describe('what limited a client on memory still limits it after a move to work and back', () => {
+      const WORK: GrantPatch = { scopes: ['work_read'] };
+      const MEMORY: GrantPatch = { scopes: ['read', 'write'], sourceId: 'default', federatedRead: ['default'] };
+      const change = (id: string, patch: GrantPatch, dryRun = false) => rescopeClientGrant(engine, id, patch, { actor: 'operator:cli', dryRun });
+      const paths = async (id: string) => (await readClientGrant(engine, id)).boundSlugPrefixes;
+      async function limited(patch: GrantPatch = { boundSlugPrefixes: ['people/'] }) {
+        const client = await register('read write');
+        await change(client.clientId, patch);
+        return client;
+      }
+
+      test('it can write only inside its paths, before and after', async () => {
+        const client = await limited();
+        const writes = async () => {
+          const token = (await askToken(client, { grant_type: 'client_credentials' })).access_token!;
+          const write = async (slug: string) => !(await mcp(token, 'tools/call', { name: 'put_page', arguments: { slug, content: '---\ntype: note\ntitle: Limit check\n---\n\nLimit check.' } })).includes('"isError":true');
+          return { inside: await write(`people/limit-${++n}`), outside: await write(`companies/limit-${++n}`) };
+        };
+        expect(await writes()).toEqual({ inside: true, outside: false });
+        await change(client.clientId, WORK);
+        expect(await paths(client.clientId)).toBeNull();
+        await change(client.clientId, { scopes: ['work_read', 'work_claim'] });
+        expect((await change(client.clientId, MEMORY, true)).after.boundSlugPrefixes).toEqual(['people/']);
+        await change(client.clientId, MEMORY);
+        expect(await writes()).toEqual({ inside: true, outside: false });
+      });
+
+      test('its delegation limits and its other brain come back too', async () => {
+        const limits = { boundSlugPrefixes: ['people/'], boundTools: ['search'], boundSourceId: 'default', boundBrainId: 'other-brain', delegatedSlugPrefixes: ['people/drafts/'], delegatedNamespace: 'prefixes' } as const;
+        const client = await limited(structuredClone(limits) as unknown as GrantPatch);
+        await change(client.clientId, WORK);
+        await expect(change(client.clientId, { ...MEMORY, scopes: ['read', 'write', 'agent'] })).rejects.toThrow('delegated_brain_unavailable');
+        await change(client.clientId, MEMORY);
+        expect(await readClientGrant(engine, client.clientId)).toMatchObject(limits);
+      });
+
+      test('a profile applied on the way back keeps them', async () => {
+        const limits = { boundSlugPrefixes: ['people/'], boundBrainId: 'other-brain', delegatedSlugPrefixes: ['people/drafts/'], delegatedNamespace: 'prefixes' } as const;
+        const client = await limited(structuredClone(limits) as unknown as GrantPatch);
+        await change(client.clientId, WORK);
+        await change(client.clientId, resolveGrantProfile({ profile: 'memory-writer', sourceId: 'default', federatedRead: ['default'], existing: await readClientGrant(engine, client.clientId) }));
+        expect(await readClientGrant(engine, client.clientId)).toMatchObject({ ...limits, profile: 'memory-writer' });
+      });
+
+      test('a limit the operator states in the change wins, and none has to be said', async () => {
+        for (const [stated, stored] of [[['companies/'], ['companies/']], [null, null]] as const) {
+          const client = await limited();
+          await change(client.clientId, WORK);
+          await change(client.clientId, { ...MEMORY, boundSlugPrefixes: stated ? [...stated] : null });
+          expect(await paths(client.clientId)).toEqual(stored ? [...stored] : null);
+        }
+      });
+
+      test('a path limit given to a work client applies once it moves to memory', async () => {
+        const born = await provider.registerClientManual(`client-${++n}`, ['client_credentials'], 'read work_read', [], 'default', ['default'], undefined, { boundSlugPrefixes: ['people/'] }) as { clientId: string };
+        const later = await limited();
+        await change(later.clientId, WORK);
+        await change(later.clientId, { boundSlugPrefixes: ['companies/'] });
+        for (const [id, limit] of [[born.clientId, 'people/'], [later.clientId, 'companies/']] as const) {
+          expect(await paths(id)).toBeNull();
+          await change(id, MEMORY);
+          expect(await paths(id)).toEqual([limit]);
+        }
+      });
+
+      test('without the record of its limits it cannot come back until they are stated', async () => {
+        const client = await limited();
+        await change(client.clientId, WORK);
+        await change(client.clientId, MEMORY);
+        await change(client.clientId, { boundSlugPrefixes: ['companies/'] });
+        await change(client.clientId, WORK);
+        await engine.executeRaw(`DELETE FROM oauth_grant_audit WHERE id = (SELECT max(id) FROM oauth_grant_audit WHERE client_id = $1)`, [client.clientId]);
+        await change(client.clientId, { scopes: ['work_read', 'work_claim'] });
+        const profile = resolveGrantProfile({ profile: 'memory-writer', sourceId: 'default', federatedRead: ['default'], existing: await readClientGrant(engine, client.clientId) });
+        for (const patch of [MEMORY, profile]) {
+          for (const dryRun of [true, false]) await expect(change(client.clientId, patch, dryRun)).rejects.toThrow('state them in this change: --bound-slug-prefixes');
+        }
+        expect((await readClientGrant(engine, client.clientId)).scopes).toEqual(['work_read', 'work_claim']);
+        await change(client.clientId, { ...MEMORY, boundSlugPrefixes: ['companies/'] });
+        expect(await paths(client.clientId)).toEqual(['companies/']);
+      });
+
+      test('an access token keeps its operation list and holders, and gets no source or private read back', async () => {
+        const minted = await mintLegacyToken(engine, { name: `token-${++n}`, scopes: ['read', 'write'], takesHolders: ['alice-example'], sourceGrant: ['default', 'board-example'], readShared: true });
+        const rescope = (more: Partial<Parameters<typeof rescopeLegacyToken>[1]>) => rescopeLegacyToken(engine, { target: { id: minted.id }, reset: [], refreshOperations: false, allNew: false, dryRun: false, json: false, ...more });
+        await rescope({ operations: ['search', 'get_page'], privatePages: 'granted_sources', privateFacts: 'granted_sources' });
+        await rescope({ scopes: ['work_read'] });
+        const { after } = await rescope({ scopes: ['read', 'write'] });
+        expect(after).toEqual({ sources: [], takesHolders: ['alice-example'], operations: ['search', 'get_page'] });
+        expect(await reach(minted.token)).toMatchObject({ page: false });
+      });
     });
 
     test('a narrowed token stored before this rule existed reaches nothing', async () => {

@@ -1072,9 +1072,9 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
       });
       if (grantPatch) assertGrantPatch(grantPatch);
       const changes = Object.fromEntries(Object.entries(grantPatch ?? {}).filter(([, value]) => value !== undefined)) as GrantPatch;
-      const grant = storedClientGrant({ ...initial, ...changes, revision: 1 });
+      const grant = { ...initial, ...changes, revision: 1 };
       grant.boundBrainId = normalizeGrantBrain(grant.boundBrainId);
-      validateClientGrant(grant, await grantValidationContext(this.sql));
+      validateClientGrant(storedClientGrant(grant), await grantValidationContext(this.sql));
       // GST-1113: with a transaction, the scope-source check and the insert commit together under the source row locks.
       const metadata = { secretHash, redirectUris, grantTypes, authMethod, issuedAt: now };
       await (this.transaction ? this.transaction(sql => insertClientGrant(sql, grant, metadata)) : insertClientGrant(this.sql, grant, metadata));
