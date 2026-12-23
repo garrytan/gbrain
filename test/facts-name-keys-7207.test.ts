@@ -439,7 +439,10 @@ for (const backend of testBackends()) for (const strict of [true, false]) descri
     await engine.executeRaw(`INSERT INTO access_rules(source_id,rule_id,prefix,readable_by,revision) VALUES ('default','r2','guide-md',ARRAY['member:alice-example'],1)`);
     await put(ctx, 'projects/first-guide', 'Guide MD', 'project');
     await put(ctx, 'projects/second-guide', 'Guide MD+', 'project');
-    expect(await moveRuledSharedHeld(engine, 'default')).toMatchObject({ moved: 0, unmovable: [{ reason: expect.stringContaining('projects/first-guide, projects/second-guide') }] });
+    for (const writeThrough of ['true', 'false', 'true']) {
+      await engine.setConfig('sync.write_through', writeThrough);
+      expect({ writeThrough, moved: await moveRuledSharedHeld(engine, 'default') }).toMatchObject({ writeThrough, moved: { moved: 0, unmovable: [{ reason: expect.stringContaining('projects/first-guide, projects/second-guide') }] } });
+    }
     await upkeep();
     expect(await rows(engine, twins)).toEqual([{ entity_slug: 'guide-md', source_markdown_slug: 'memory/unattributed' }]);
     for (const params of [{ limit: 100 }, { entity: 'Guide MD' }, { entity: 'projects/first-guide' }]) {

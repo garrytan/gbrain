@@ -167,8 +167,8 @@ export async function heldRowDestination(engine: BrainEngine, sourceId: string, 
   let target = await heldFactTarget(engine, sourceId, key);
   // GST-7207: a fact from before that a page rule on its key hides moves only where it would have moved before, so telling names apart by their signs never opens it.
   if (target && 'slug' in target && target.slug !== key && oldKey(key) === null) {
-    const ruled = await home(key);
-    if (ruled && 'refused' in ruled && ruled.refused === 'page_rule') target = await heldFactTarget(engine, sourceId, key, false);
+    const ruled = await home(key) ?? await holdingPageFor(engine, sourceId, key);
+    if ('refused' in ruled && ruled.refused === 'page_rule') target = await heldFactTarget(engine, sourceId, key, false);
   }
   if (target && 'ambiguous' in target) return { unmovable: ambiguousHeldReason(target.ambiguous) };
   if (target) return { slug: target.slug, kind: 'page' };
