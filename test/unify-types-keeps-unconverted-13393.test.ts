@@ -354,6 +354,19 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
+    test.each([
+      ['concepts/comment', '<!-- was [two](concepts/two)\nand [[concepts/two]] --> Redirect: [[concepts/one]].'],
+      ['concepts/escaped', 'Not \\[two](concepts/two) or \\[\\[concepts/two]] but \\\\[one](concepts/one).'],
+      ['concepts/wrapped', 'Redirect: [[concepts/one|the page\nit was renamed to]]. Related: [[concepts/two]].'],
+    ])('%s leads to the page its first link names', async (slug, body) => {
+      await withBrain(backend, [], async ({ engine, put, run }) => {
+        for (const target of ['concepts/one', 'concepts/two']) await put(target, 'concept');
+        await put(slug, 'concept-redirect', { body });
+        expect(phases(await run())).toMatchObject({ alias: [1, 1], kept: [] });
+        expect(await engine.resolveSlugWithAlias(slug, 'default')).toBe('concepts/one');
+      });
+    }, 60_000);
+
     test('the first link in the text is the one used, whichever way it is written; when it is not clear the page stays', async () => {
       await withBrain(backend, [], async ({ engine, put, run, links }) => {
         for (const slug of ['concepts/one', 'concepts/two', 'concepts/three']) await put(slug, 'concept');
