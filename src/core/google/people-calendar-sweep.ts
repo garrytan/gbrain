@@ -16,7 +16,7 @@
  * deletion as a contact tombstone or a cancelled event, and its hold clears only once that deletion lands.
  * Run-scoped failures stop the sweep as before.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { abortsManagedRun, type ConnectorHoldSession } from '../connectors/connector-hold-session.ts';
@@ -24,6 +24,7 @@ import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { applyContactPage } from '../contact-page-apply.ts';
+import { parseDataFrontmatter } from '../data-frontmatter.ts';
 import { slugifyPath } from '../sync.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
@@ -329,15 +330,36 @@ async function storedSlug(deps: GoogleSyncDeps, slug: string | null): Promise<st
  * rewritten nor deleted; the colliding contact gets a disambiguated slug.
  */
 async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<string | null> {
-  if (deps.managed) {
-    const page = await deps.managed.page(relPath.replace(/\.md$/, ''));
-    if (!page) return null;
-    return typeof page.frontmatter.google_contact_id === 'string' ? page.frontmatter.google_contact_id : 'hand-authored';
-  }
   const filePath = join(deps.cfg.dir, relPath);
-  if (!existsSync(filePath)) return null;
-  const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*"([^"]+)"/m);
-  return m ? m[1] : 'hand-authored';
+  const entry = deps.managed ? undefined : lstatSync(filePath, { throwIfNoEntry: false });
+  let owner: unknown;
+  if (entry) {
+    // A local edit can remove ownership before the stored page sees it.
+    let markdown: string;
+    try {
+      const file = entry.isSymbolicLink() ? statSync(filePath) : entry;
+      if (!file.isFile()) return 'hand-authored';
+      markdown = readFileSync(filePath, 'utf8');
+    } catch (error) {
+      // A link without a reachable target still occupies the checkout path.
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') return 'hand-authored';
+      throw error;
+    }
+    try {
+      owner = parseDataFrontmatter(markdown).data.google_contact_id;
+    } catch {
+      return 'hand-authored';
+    }
+  } else {
+    const slug = slugifyPath(relPath);
+    const page = deps.managed
+      ? await deps.managed.page(slug)
+      : await deps.engine.readLivePageFrontmatter(deps.sourceId, slug);
+    if (!page) return null;
+    owner = page.frontmatter?.google_contact_id;
+  }
+  return typeof owner === 'string' ? owner : 'hand-authored';
 }
 
 /**
