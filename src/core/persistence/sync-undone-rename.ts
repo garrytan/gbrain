@@ -5,7 +5,9 @@ import { syncOriginPath, type SyncOriginScope } from './sync-origin.ts';
 
 type Level = SyncOriginScope & { sourceId: string; gitRoot: string; baselineCommit: string | null };
 type Moves = Map<string, string>;
-const memos = new WeakMap<Level, { moves: Map<string, Promise<Moves>>; verdicts: Map<string, Promise<boolean>> }>();
+type UndoneMemo = { moves: Map<string, Promise<Moves>>; verdicts: Map<string, Promise<boolean>> };
+const MEMO = Symbol('undone-rename-memo');
+type MemoizedLevel = Level & { [MEMO]?: UndoneMemo };
 
 /** Where each file that left in `commit` went: the one file that has its exact bytes, else Git's rename. */
 async function movesOf(gitRoot: string, commit: string): Promise<Moves> {
@@ -46,8 +48,8 @@ async function cameFrom(level: Level, moves: Map<string, Promise<Moves>>, to: st
  * that file when Git renamed it away from there, or when the page it has now was made after the deletion with the same text.
  */
 export function undoesRename(engine: BrainEngine, level: Level, deletedId: number, livePageId: number): Promise<boolean> {
-  let memo = memos.get(level);
-  if (!memo) memos.set(level, memo = { moves: new Map(), verdicts: new Map() });
+  const host = level as MemoizedLevel;
+  const memo = host[MEMO] ??= { moves: new Map(), verdicts: new Map() };
   const key = `${deletedId}:${livePageId}`, known = memo.verdicts.get(key);
   if (known) return known;
   const verdict = (async () => {

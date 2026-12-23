@@ -45,6 +45,7 @@ import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { prepareManagedSyncStreamed } from '../src/core/persistence/sync-streamed.ts';
+import { runManagedStaleExtraction } from '../src/core/persistence/links-maintenance.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { frontmatterRepair } from '../src/core/repair/frontmatter.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
@@ -2891,6 +2892,121 @@ for (const backend of testBackends()) {
         expect(raceAfter[0]!.slug).toBe('notes/p11-race');
         expect(raceAfter[0]!.folder_rule_ids).toEqual(['default:exact-p11']);
       }
+    }, { setup: setupRepo, ...open() }), 240_000);
+
+    test('vacating a tombstone re-extracts linking pages so backlinks move onto the renamed page and survive purge (incl. --no-extract, origin_page_id, mentions, remote=true)', () => managedBrain(async ({ engine, root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      mkdirSync(join(root, 'people'), { recursive: true });
+      writeFileSync(join(root, 'notes/offsite.md'), note('Offsite v1', 'Original offsite planning document.'));
+      writeFileSync(join(root, 'notes/offsite-v2.md'), note('Offsite v2', 'Replacement offsite schedule with distinct content.'));
+      writeFileSync(join(root, 'notes/agenda.md'), note('Agenda', 'Agenda references [[notes/offsite]] directly.'));
+      writeFileSync(join(root, 'notes/target.md'), note('Target v1', 'Original target doc for no-extract path.'));
+      writeFileSync(join(root, 'notes/target-v2.md'), note('Target v2', 'Replacement target doc with distinct body.'));
+      writeFileSync(join(root, 'notes/agenda-noext.md'), note('NoExtract Agenda', 'Tracks [[notes/target]] for stale catch-up.'));
+      writeFileSync(join(root, 'people/alex-example.md'), '---\ntype: person\ntitle: Alex Old\n---\n\nOriginal person profile.\n');
+      writeFileSync(join(root, 'people/alex-v2.md'), '---\ntype: person\ntitle: Alex Replacement\n---\n\nReplacement person profile with distinct bio.\n');
+      writeFileSync(join(root, 'notes/meeting-att.md'), '---\ntype: meeting\ntitle: Weekly Sync\nattendees:\n  - people/alex-example\n---\n\nReviewed roadmap with [[people/alex-example]].\n');
+      writeFileSync(join(root, 'notes/mentioner.md'), note('Mentioner', 'Unedited note carrying a mention edge to target.'));
+      writeFileSync(join(root, 'notes/unrelated.md'), note('Unrelated', 'Standalone note that never links to any renamed page.'));
+      await commitAll(root, 'seed backlinks regression fixture');
+
+      // Initial sync with link extraction so every linking page has links_extracted_at populated.
+      const SYNC_EXTRACT = { sourceId: SOURCE, noPull: true, noEmbed: true, noExtract: false };
+      expect(await performManagedSync(engine, SYNC_EXTRACT)).toMatchObject({ status: 'first_sync' });
+      const offsiteOld = (await pageRow(engine, 'notes/offsite'))!;
+      const offsiteV2 = (await pageRow(engine, 'notes/offsite-v2'))!;
+      const targetOld = (await pageRow(engine, 'notes/target'))!;
+      const targetV2 = (await pageRow(engine, 'notes/target-v2'))!;
+      const alexOld = (await pageRow(engine, 'people/alex-example'))!;
+      const alexV2 = (await pageRow(engine, 'people/alex-v2'))!;
+      const mentioner = (await pageRow(engine, 'notes/mentioner'))!;
+
+      // Seed a mention link + fresh page_mention_state row on notes/mentioner -> notes/target.
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw(
+        `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source)
+         VALUES ($1, $2, 'mentions', 'target', 'mentions') ON CONFLICT DO NOTHING`,
+        [mentioner.id, targetOld.id],
+      );
+      await engine.executeRaw(
+        `INSERT INTO page_mention_state (page_id, source_id, mention_revision, mention_version, mention_generation, mentions_scanned_at)
+         SELECT id, source_id, knowledge_revision, 1, 1, now() FROM pages WHERE id = $1
+         ON CONFLICT (page_id) DO UPDATE SET mention_revision = EXCLUDED.mention_revision`,
+        [mentioner.id],
+      );
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+
+      expect((await engine.getBacklinks('notes/offsite', { sourceId: SOURCE })).map(l => l.from_slug)).toContain('notes/agenda');
+      expect((await engine.getBacklinks('notes/target', { sourceId: SOURCE })).map(l => l.from_slug)).toContain('notes/agenda-noext');
+      expect((await engine.getLinks('people/alex-example', { sourceId: SOURCE })).some(l => l.to_slug === 'notes/meeting-att' && l.link_type === 'attended')).toBe(true);
+
+      // Part 1: default managed sync (noExtract: false) — delete notes/offsite.md, then rename notes/offsite-v2.md -> notes/offsite.md.
+      await gitAsync(root, 'rm', '-q', 'notes/offsite.md');
+      await commitAll(root, 'delete offsite');
+      expect(await performManagedSync(engine, SYNC_EXTRACT)).toMatchObject({ status: 'synced', deleted: 1 });
+
+      await gitAsync(root, 'mv', 'notes/offsite-v2.md', 'notes/offsite.md');
+      await commitAll(root, 'rename offsite-v2 onto offsite');
+      expect(await performManagedSync(engine, SYNC_EXTRACT)).toMatchObject({ status: 'synced', renamed: 1 });
+
+      const offsiteLive = (await pageRow(engine, 'notes/offsite'))!;
+      expect(offsiteLive.id).toBe(offsiteV2.id);
+      expect((await pageRow(engine, `notes/offsite~purged-${offsiteOld.id}`))?.deleted_at).not.toBeNull();
+      // Backlink from unedited notes/agenda.md must immediately point at the renamed live page (offsiteV2).
+      expect((await engine.getBacklinks('notes/offsite', { sourceId: SOURCE })).map(l => l.from_slug)).toContain('notes/agenda');
+
+      // Part 2: --no-extract + remote=true rename sync followed by extract --stale --catch-up (plus origin_page_id & mentions).
+      await gitAsync(root, 'rm', '-q', 'notes/target.md', 'people/alex-example.md');
+      await commitAll(root, 'delete target and alex');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', deleted: 2 });
+
+      await gitAsync(root, 'mv', 'notes/target-v2.md', 'notes/target.md');
+      await gitAsync(root, 'mv', 'people/alex-v2.md', 'people/alex-example.md');
+      await commitAll(root, 'rename target-v2 and alex-v2 onto deleted slugs');
+
+      const remoteClient = `remote-${randomUUID()}`;
+      await engine.executeRaw(
+        `INSERT INTO oauth_clients (client_id, client_name, client_secret_hash, scope, source_id, allowed_operations)
+         VALUES ($1, 'example-remote', 'test-only', 'admin', $2, ARRAY['submit_job'])`,
+        [remoteClient, SOURCE],
+      );
+      const remoteCtx = {
+        engine, remote: true, sourceId: SOURCE,
+        auth: { clientId: remoteClient, principal: { kind: 'oauth_client', id: remoteClient }, scopes: ['admin'], sourceId: SOURCE, allowedOperations: ['submit_job'] },
+      } as unknown as OperationContext;
+      const remoteJob = await prepareRemoteJob(remoteCtx, 'sync', { noPull: true });
+      const remoteRes = await withSubmissionAuthority(remoteJob.authority, () => performManagedSync(engine, { ...(remoteJob.data as object), sourceId: SOURCE, noPull: true, noEmbed: true, noExtract: true }));
+      expect(remoteRes).toMatchObject({ renamed: 2, reason: 'reconcile_host_required' });
+      expect((await pageRow(engine, 'notes/target'))?.id).toBe(targetV2.id);
+      expect((await pageRow(engine, 'people/alex-example'))?.id).toBe(alexV2.id);
+
+      // Referencing pages must be marked stale (links_extracted_at IS NULL), mentioner mention_revision IS NULL, while unrelated stays stamped.
+      const staleFlags = await engine.executeRaw<{ slug: string; extracted: boolean }>(
+        `SELECT slug, links_extracted_at IS NOT NULL AS extracted FROM pages WHERE source_id=$1 AND slug = ANY($2::text[]) ORDER BY slug`,
+        [SOURCE, ['notes/agenda-noext', 'notes/meeting-att', 'notes/unrelated']],
+      );
+      expect(staleFlags).toEqual([
+        { slug: 'notes/agenda-noext', extracted: false },
+        { slug: 'notes/meeting-att', extracted: false },
+        { slug: 'notes/unrelated', extracted: true },
+      ]);
+      const mentionState = await engine.executeRaw<{ rev: string | null }>('SELECT mention_revision::text AS rev FROM page_mention_state WHERE page_id=$1', [mentioner.id]);
+      expect(mentionState).toEqual([{ rev: null }]);
+
+      // Running gbrain extract --stale --catch-up must restore backlinks and reversed attendance edges.
+      await runManagedStaleExtraction(engine, { sourceId: SOURCE, catchUp: true, mentions: false });
+      expect((await engine.getBacklinks('notes/target', { sourceId: SOURCE })).map(l => l.from_slug)).toContain('notes/agenda-noext');
+      expect((await engine.getLinks('people/alex-example', { sourceId: SOURCE })).some(l => l.to_slug === 'notes/meeting-att' && l.link_type === 'attended')).toBe(true);
+
+      // Consented purge of all vacated tombstones must leave every moved backlink intact.
+      const purged = await purgeDeletedPagesCoordinated(engine, 0);
+      expect(purged.slugs).toEqual(expect.arrayContaining([`notes/offsite~purged-${offsiteOld.id}`, `notes/target~purged-${targetOld.id}`, `people/alex-example~purged-${alexOld.id}`]));
+      expect(await pageRow(engine, `notes/offsite~purged-${offsiteOld.id}`)).toBeNull();
+      expect(await pageRow(engine, `notes/target~purged-${targetOld.id}`)).toBeNull();
+      expect(await pageRow(engine, `people/alex-example~purged-${alexOld.id}`)).toBeNull();
+      expect((await engine.getBacklinks('notes/offsite', { sourceId: SOURCE })).map(l => l.from_slug)).toContain('notes/agenda');
+      expect((await engine.getBacklinks('notes/target', { sourceId: SOURCE })).map(l => l.from_slug)).toContain('notes/agenda-noext');
+      expect((await engine.getLinks('people/alex-example', { sourceId: SOURCE })).some(l => l.to_slug === 'notes/meeting-att' && l.link_type === 'attended')).toBe(true);
     }, { setup: setupRepo, ...open() }), 240_000);
 
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {

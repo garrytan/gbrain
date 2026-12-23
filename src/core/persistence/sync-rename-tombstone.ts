@@ -154,6 +154,36 @@ async function moveTombstoneOwnedStores(
     { table: 'take_proposals', sql: 'UPDATE take_proposals SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', params: [sourceId, oldSlug, aside] },
     { table: 'open_loops', sql: 'UPDATE open_loops SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', params: [sourceId, oldSlug, aside] },
     { table: 'core_edit_notices', sql: 'UPDATE core_edit_notices SET slug = $3 WHERE source_id = $1 AND slug = $2 AND (page_id IS NULL OR page_id = $4)', params: [sourceId, oldSlug, aside, tombstoneId] },
+    {
+      table: ['pages', 'links'],
+      columns: ['links_extracted_at'],
+      sql: `WITH refs AS (
+        SELECT p.id FROM pages p
+        WHERE p.deleted_at IS NULL AND p.id <> $1 AND p.links_extracted_at IS NOT NULL
+          AND (
+            EXISTS (SELECT 1 FROM links l WHERE l.to_page_id = $1 AND l.from_page_id = p.id)
+            OR EXISTS (SELECT 1 FROM links l WHERE (l.to_page_id = $1 OR l.from_page_id = $1) AND l.origin_page_id = p.id)
+          )
+        ORDER BY p.id
+        FOR NO KEY UPDATE
+      )
+      UPDATE pages SET links_extracted_at = NULL FROM refs WHERE pages.id = refs.id`,
+      params: [tombstoneId],
+    },
+    {
+      table: ['page_mention_state', 'links'],
+      columns: ['mention_revision'],
+      sql: `WITH refs AS (
+        SELECT s.page_id FROM page_mention_state s
+        JOIN pages p ON p.id = s.page_id
+        WHERE p.deleted_at IS NULL AND p.id <> $1 AND s.mention_revision IS NOT NULL
+          AND EXISTS (SELECT 1 FROM links l WHERE l.to_page_id = $1 AND l.from_page_id = s.page_id AND l.link_source = 'mentions')
+        ORDER BY s.page_id
+        FOR NO KEY UPDATE OF s
+      )
+      UPDATE page_mention_state SET mention_revision = NULL FROM refs WHERE page_mention_state.page_id = refs.page_id`,
+      params: [tombstoneId],
+    },
   ];
   for (const step of steps) {
     try {
