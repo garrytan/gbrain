@@ -9,7 +9,8 @@ important: data-loss
 ### Fixed
 - `gbrain forget <id> --purge` deletes the timeline rows linked to the fact (detail `fact_id=<id>`). Before, those rows stayed readable. No later edit, import, rename or running extraction files them again.
 - A restore (`gbrain backup restore`, `gbrain beliefs replay-purges`) deletes them too, and finds the fact or page when its name or visibility changed after the backup. Before, such a restore brought it back.
-- A restore deletes only a fact or page whose recorded ID and text both match. If GBrain can't tell, it deletes nothing and leaves that to you.
+- A restore deletes only a fact or page it can prove to be the purged one, by its recorded ID, text and creation time, or by the page's own history. If GBrain can't tell, it deletes nothing and leaves that to you.
+- `gbrain beliefs replay-purges` keeps what a restored brain saved on its own since the backup, and its dry run names each page it would delete.
 - If a restore finds a fact it can't prove to be the purged one, or a page whose purge may not have finished, it closes that source until you open it again. Agents and other connections, your own remote logins included, can't read or change anything in it, and are told only that it is closed after a restore. Other sources stay open.
 - `gbrain beliefs open` shows you at a terminal what is undecided, asks once and opens the source. No agent can run it, and nothing else opens a source: no deletion, sync, restart, upgrade or later replay. `gbrain beliefs hidden` lists the same without the words, and `gbrain doctor` shows a closed source and the command.
 - The database keeps a source closed, also when an older version syncs the same Postgres brain. That sync finishes and loses nothing. An older version can't open the source.

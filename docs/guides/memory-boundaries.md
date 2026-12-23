@@ -771,10 +771,16 @@ after the run loses that mirror, so run every writer with `GBRAIN_HOME` set to
 one durable directory. `gbrain doctor --only purge_mirror` warns when a purge
 from the last 30 days has no line in the mirror this process uses.
 A replayed fact purge also deletes the fact's linked timeline entries. A replay
-deletes only what is proven to be the purged fact: the recorded id and the text
-both match, and it is older than the purge. A page needs its recorded id or
-lifetime and its content. Whoever has the old name now, or says the same, keeps
-theirs. The restore names what the text is still in, as a live purge does.
+deletes only what is proven to be the purged fact: the recorded id, the text and
+the time it was made all match. A page needs its recorded lifetime, or its id,
+content and the time it was made. So a brain that was used since its backup keeps
+what it saved on its own, also when that has the number and text of a purged page
+or fact. The purged page itself stays there and is named when its text was changed
+since the backup. If its text is unchanged, it goes with everything on it, newer
+timeline entries and takes included. Whoever has the old name now, or says the same, keeps theirs. The dry run
+of `gbrain beliefs replay-purges` names each page it would delete. An earlier
+version did not record when a page was made; for its purges, a replay by hand from
+the record file names a page it cannot match by lifetime and leaves it. The restore names what the text is still in, as a live purge does.
 `gbrain backup restore` and `gbrain beliefs replay-purges --apply` exit 0 when
 every known purge was applied again. They exit 19 when a person has to look:
 

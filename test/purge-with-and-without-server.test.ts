@@ -25,7 +25,7 @@ import { testBackends, type TestBackend } from './helpers/test-backends.ts';
 type Outcome = Record<string, any>;
 /** What differs between any two runs: ids of requests, times, revisions, the home, and whether a queued step was being tried just then. */
 const settled = (text: string, brain: FileBrain) => text.replaceAll(brain.home, '<home>').replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>')
-  .replace(/\b[0-9a-f]{40,64}\b/g, '<hash>').replace(/(expected[-_]revision"?:? "?)[0-9a-f]{16}/g, '$1<revision>').replaceAll('"state": "running"', '"state": "queued"').replaceAll(' is running or still recovering', ' is queued or still recovering').replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, '<time>');
+  .replace(/\b[0-9a-f]{40,64}\b/g, '<hash>').replace(/(expected[-_]revision"?:? "?)[0-9a-f]{16}/g, '$1<revision>').replaceAll('"state": "running"', '"state": "queued"').replaceAll(' is running or still recovering', ' is queued or still recovering').replace(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/g, '<time>');
 
 /** The page's revision, read as a user reads it. */
 function revisionOf(brain: FileBrain, name: string): string {

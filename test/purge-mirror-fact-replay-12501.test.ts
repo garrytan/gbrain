@@ -1119,7 +1119,7 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
           { kind: 'committed' as const, request: reqFactAfterPage, recorded_at: t3 },
         ];
 
-        const replayed = await replayPurges(opened.brain.engine, { lines: syntheticLines, archivedAt: new Date(0).toISOString(), apply: true });
+        const replayed = await replayPurges(opened.brain.engine, { lines: syntheticLines, archivedAt: new Date().toISOString(), apply: true });
         const takeSubjects = (await opened.brain.engine.executeRaw<{ subject: string }>(
           'SELECT subject FROM take_purges WHERE source_id = $1 AND request_id = $2::uuid ORDER BY subject',
           [SOURCE, reqMulti],

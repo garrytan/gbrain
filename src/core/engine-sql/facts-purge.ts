@@ -999,13 +999,40 @@ export async function readPageIdBySlug(raw: EngineRawRead, sourceId: string, slu
   return page ? Number(page.id) : null;
 }
 
-export const readPageName = async (raw: EngineRawRead, sourceId: string, pageId: number): Promise<string | null> =>
-  (await raw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND id = $2::int', [sourceId, pageId]))[0]?.slug ?? null;
+/** Those of a purged page's lifetimes that no page here has. */
+export const readGoneLifetimes = async (raw: EngineRawRead, sourceId: string, lifetimes: readonly string[]): Promise<string[]> =>
+  (await raw<{ lifetime: string }>(`SELECT t.lifetime FROM unnest($1::text[]) AS t(lifetime) WHERE NOT EXISTS (SELECT 1 FROM belief_page_lifetimes l JOIN pages p ON p.id = l.page_id
+    WHERE l.source_id = $2 AND l.page_lifetime::text = t.lifetime)`, [[...lifetimes], sourceId])).map(r => r.lifetime);
 
-/** A fact of a restored brain that says what a purge removed. `named`: it is about one of `names`, by the rule a purge plans with. `older`: it was there before `purgedAt`; a later one is not what that purge removed. */
-export interface SameStatement { id: number; older: boolean; fact: string; slug: string | null; entity_slug: string | null; visibility: string; named: boolean }
-export async function listSameStatements(raw: EngineRawRead, sourceId: string, factHashes: readonly string[], names: readonly string[], purgedAt: string): Promise<SameStatement[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT f.id, f.fact, f.source_markdown_slug AS slug, f.entity_slug, f.visibility, f.created_at <= ${purgedAt}::timestamptz AS older,
+/** When a row was made, in milliseconds: a move to another engine keeps no more than that. */
+export const CREATED_SQL = {
+  p: `to_char(date_trunc('milliseconds', p.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+  f: `to_char(date_trunc('milliseconds', f.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+  k: `to_char(date_trunc('milliseconds', k.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+} as const;
+/** When rows were made, by table and id. With the id and the text it tells a row from one that another brain gave the same id. */
+export type CreatedTimes = Partial<Record<'pages' | 'facts' | 'takes', Record<string, string>>>;
+export async function readCreatedTimes(raw: EngineRawRead, ids: Partial<Record<keyof CreatedTimes, readonly number[]>>): Promise<CreatedTimes> {
+  const { text, params } = renderFragment(sqlFragment`SELECT 'pages' AS of, p.id::text AS id, ${trustedSql(CREATED_SQL.p)} AS at FROM pages p WHERE p.id = ANY(${[...ids.pages ?? []]}::bigint[])
+    UNION ALL SELECT 'facts', f.id::text, ${trustedSql(CREATED_SQL.f)} FROM facts f WHERE f.id = ANY(${[...ids.facts ?? []]}::bigint[])
+    UNION ALL SELECT 'takes', k.id::text, ${trustedSql(CREATED_SQL.k)} FROM takes k WHERE k.id = ANY(${[...ids.takes ?? []]}::bigint[])`), out: CreatedTimes = {};
+  for (const { of, id, at } of await raw<{ of: keyof CreatedTimes; id: string; at: string }>(text, params)) (out[of] ??= {})[id] = at;
+  return out;
+}
+
+/** The page's name here; null when another page has its number, by the time it was made. */
+export async function readPageName(raw: EngineRawRead, sourceId: string, pageId: number, created?: string): Promise<string | null> {
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug FROM pages p WHERE p.source_id = ${sourceId} AND p.id = ${pageId}::int AND (${created ?? null}::text IS NULL OR ${trustedSql(CREATED_SQL.p)} = ${created ?? null}::text)`);
+  return (await raw<{ slug: string }>(text, params))[0]?.slug ?? null;
+}
+/** What tells the purged row from a later one with its number and text: the time it was made, or for a record without that, the time it was there by; null when that is not known. */
+export interface MadeWhen { created?: Record<string, string>; existedBy: string | null }
+
+/** A fact of a restored brain that says what a purge removed. `named`: it is about one of `names`, by the rule a purge plans with. `dated`: by `made` it can be the purged one. */
+export interface SameStatement { id: number; dated: boolean; fact: string; slug: string | null; entity_slug: string | null; visibility: string; named: boolean }
+export async function listSameStatements(raw: EngineRawRead, sourceId: string, factHashes: readonly string[], names: readonly string[], made: MadeWhen): Promise<SameStatement[]> {
+  const created = made.created ? JSON.stringify(made.created) : null;
+  const { text, params } = renderFragment(sqlFragment`SELECT f.id, f.fact, f.source_markdown_slug AS slug, f.entity_slug, f.visibility, CASE WHEN ${created}::text::jsonb IS NULL THEN COALESCE(f.created_at <= ${made.existedBy}::timestamptz, false) ELSE COALESCE(${created}::text::jsonb->>f.id::text = ${trustedSql(CREATED_SQL.f)}, false) END AS dated,
       ('*' = ANY(${[...names]}::text[]) OR COALESCE(f.entity_slug = ANY(${[...names]}::text[]), false)
         OR (${trustedSql(unbackedEntitySql('f'))} AND EXISTS (SELECT 1 FROM unnest(${[...names]}::text[]) AS n WHERE NOT ${trustedSql(ownedMemorySubjectSql('n'))}))
         OR COALESCE((${trustedSql(holdingSlugSql('f.source_markdown_slug'))} OR ${trustedSql(ownedMemoryPageRowSql('f'))}) AND f.source_markdown_slug = ANY(${[...names]}::text[]), false)) AS named
@@ -1013,9 +1040,10 @@ export async function listSameStatements(raw: EngineRawRead, sourceId: string, f
   return (await raw<SameStatement>(text, params)).map(r => ({ ...r, id: Number(r.id) }));
 }
 /** The takes that say what a purge removed, or that a restored copy of the purged fact (`factIds`) was made into. */
-export interface SameTake { id: number; older: boolean; claim: string; page_id: number; slug: string; row_num: number | null }
-export async function listSameTakes(raw: EngineRawRead, sourceId: string, factHashes: readonly string[], factIds: readonly number[], names: readonly string[], purgedAt: string): Promise<SameTake[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT k.id, k.claim, k.page_id, p.slug, k.row_num, k.created_at <= ${purgedAt}::timestamptz AS older FROM takes k JOIN pages p ON p.id = k.page_id
+export interface SameTake { id: number; dated: boolean; claim: string; page_id: number; slug: string; row_num: number | null }
+export async function listSameTakes(raw: EngineRawRead, sourceId: string, factHashes: readonly string[], factIds: readonly number[], names: readonly string[], made: MadeWhen): Promise<SameTake[]> {
+  const created = made.created ? JSON.stringify(made.created) : null;
+  const { text, params } = renderFragment(sqlFragment`SELECT k.id, k.claim, k.page_id, p.slug, k.row_num, CASE WHEN ${created}::text::jsonb IS NULL THEN COALESCE(k.created_at <= ${made.existedBy}::timestamptz, false) ELSE COALESCE(${created}::text::jsonb->>k.id::text = ${trustedSql(CREATED_SQL.k)}, false) END AS dated FROM takes k JOIN pages p ON p.id = k.page_id
     WHERE p.source_id = ${sourceId} AND (k.id IN (SELECT consolidated_into FROM facts WHERE id = ANY(${[...factIds]}::bigint[]))
       OR (gbrain_fact_fingerprint(k.claim) = ANY(${[...factHashes]}::text[]) AND ('*' = ANY(${[...names]}::text[]) OR p.slug = ANY(${[...names]}::text[])))) ORDER BY k.id`);
   return (await raw<SameTake>(text, params)).map(t => ({ ...t, id: Number(t.id), page_id: Number(t.page_id), row_num: t.row_num === null ? null : Number(t.row_num) }));

@@ -11,7 +11,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
+import { replayPurgesCli, type ReplayPurgesReport } from '../src/commands/beliefs-replay-purges.ts';
+import { readOwedReplay } from '../src/core/belief/purge-gate.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
@@ -64,8 +65,10 @@ const broughtBack = async (brain: CopyableBrain, more = ''): Promise<{ restored:
   return { restored, archivedAt };
 };
 
-for (const backend of testBackends()) {
-  const it = (name: string, run: (brain: CopyableBrain, replay: (engine: BrainEngine, archivedAt: string) => Promise<void>) => Promise<void>) => test(`${backend}: ${name}`, async () => {
+// The purges come from the record beside the brain, with the command gbrain prints, which does not know when the backup was
+// made; or, on Postgres, from the original database, with the backup's own time.
+for (const [backend, from] of testBackends().flatMap(kind => kind === 'postgres' ? [[kind, 'record'], [kind, 'database']] as const : [[kind, 'record']] as const)) {
+  const it = (name: string, run: (brain: CopyableBrain, replay: (engine: BrainEngine, archivedAt: string) => Promise<ReplayPurgesReport>) => Promise<void>) => test(`${backend}, ${from}: ${name}`, async () => {
     const root = mkdtempSync(join(tmpdir(), 'kept-replay-')), home = join(root, 'home');
     try {
       await withEnv({ GBRAIN_HOME: home, GBRAIN_CONSENT: undefined }, async () => {
@@ -73,8 +76,10 @@ for (const backend of testBackends()) {
         try {
           await registerLocalWriter(brain.engine, 'cli');
           await run(brain, async (engine, archivedAt) => {
-            const { value } = await replayPurgesCli(engine, ['--archived-at', archivedAt, '--purge-mirror', join(home, '.gbrain', 'purge-events.jsonl'), '--apply']);
+            const args = from === 'record' ? (await readOwedReplay(engine))!.argv.slice(3) : ['--archived-at', archivedAt, '--from-url-env', 'ORIGINAL_BRAIN'];
+            const { value } = await withEnv({ ORIGINAL_BRAIN: (brain.engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl }, () => replayPurgesCli(engine, [...args, '--apply']));
             expect(value.replays).toHaveLength(1);
+            return value;
           });
         } finally { await brain.close(); }
       });
@@ -136,14 +141,36 @@ for (const backend of testBackends()) {
     expect(await restored.executeRaw('SELECT slug FROM pages WHERE slug = $1', [PLAN])).toEqual([]);
   });
 
-  it('a page purge replayed after a restore drops the copy of the purged page when it was edited since', async (brain, replay) => {
+  it('a page purge replayed after a restore keeps the copy of the purged page when it was edited since, and says so', async (brain, replay) => {
     await put(brain.engine, PLAN, 'The old plan.');
     const archivedAt = new Date().toISOString(), restored = await brain.copy();
     await purgePage(brain.engine, PLAN);
     await put(restored, PLAN, 'The old plan, edited.');
     await night(restored, PLAN);
+    const [copy] = await listKeptPages(restored), { edited_copies, notes } = await replay(restored, archivedAt);
+    expect((await copies(restored)).map(({ rows }) => String(rows.pages![0]!.compiled_truth).trim())).toEqual(['The old plan, edited.']);
+    expect(edited_copies).toEqual([{ id: copy!.id, slug: PLAN, source_id: 'default' }]);
+    expect(notes!.join('\n')).toContain(`gbrain pages kept erase ${copy!.id}`);
+  });
+
+  it('a page purge replayed after a restore keeps a new link to another page now at that name in a copy made since', async (brain, replay) => {
+    await put(brain.engine, LIST, 'A list.');
+    await put(brain.engine, PLAN, 'The old plan.');
+    const link = async (engine: BrainEngine, context: string) => engine.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, context) VALUES ($1, $2, 'mentions', $3)", [await pageId(engine, LIST), await pageId(engine, PLAN), context]);
+    await link(brain.engine, 'See the old plan');
+    await night(brain.engine, LIST);
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await purgePage(brain.engine, PLAN);
+    expect((await copies(brain.engine))[0]!.rows.links ?? []).toEqual([]);
+
+    // The purged page has another name here, and a new one has its old name.
+    await restored.updateSlug(PLAN, 'notes/moved', { sourceId: 'default' });
+    await put(restored, PLAN, 'Another plan.');
+    await put(restored, LIST, 'A new list.');
+    await link(restored, 'See another plan');
+    await night(restored, LIST);
     await replay(restored, archivedAt);
-    expect((await copies(restored)).length).toBe(0);
+    expect((await copies(restored)).map(({ rows }) => (rows.links ?? []).map(row => row.context))).toEqual([['See another plan'], []]);
   });
 
   it('a page purge replayed after a restore drops the copy the purged page has under an earlier name', async (brain, replay) => {

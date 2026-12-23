@@ -7,7 +7,7 @@ import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, open
 import { dirname, join } from 'node:path';
 import { configDir } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
-import { holdsPurge, listRecordedPurges } from '../engine-sql/facts-purge.ts';
+import { type CreatedTimes, holdsPurge, listRecordedPurges } from '../engine-sql/facts-purge.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { opError } from '../ops/contract.ts';
 
@@ -20,6 +20,10 @@ export interface PurgeMirrorIntent {
   fact_ids?: number[]; take_ids?: number[];
   /** The page a page purge deleted. */
   page_id?: number;
+  /** When each row named by an id above was made: another brain can have given that number to a row of its own. */
+  created?: CreatedTimes;
+  /** The owner's copies of deleted pages that a page purge dropped or took rows from, as copyKeySql in persistence/kept-pages.ts names them. */
+  copies?: string[];
 }
 export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed'; request: string; recorded_at: string };
 
@@ -142,7 +146,7 @@ function wholeLine(text: string): { line?: PurgeMirrorLine; cut?: string } {
     try {
       const { sum, ...line } = JSON.parse(text.slice(at)) as PurgeMirrorLine & { sum?: string };
       if (sum !== undefined && sum !== sumOf(line)) continue;
-      if (sum === undefined && line.kind === 'intent') { delete line.fact_ids; delete line.take_ids; delete line.page_id; for (const fact of line.facts ?? []) delete fact.page_id; }
+      if (sum === undefined && line.kind === 'intent') { delete line.fact_ids; delete line.take_ids; delete line.page_id; delete line.created; delete line.copies; for (const fact of line.facts ?? []) delete fact.page_id; }
       if (typeof line === 'object' && typeof line.request === 'string' && (line.kind === 'committed' || line.kind === 'intent')) return { line, ...(at ? { cut: text.slice(0, at) } : {}) };
     } catch { /* not from here */ }
   }
