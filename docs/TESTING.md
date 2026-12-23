@@ -756,12 +756,8 @@ usage and flags are in its [README](../scripts/pglite-checkpoint-harness/README.
 
 `.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` (typecheck:
 `macos-26-intel`) nightly, on manual dispatch, and on pull requests that carry the
-`macos-validation` label. A dispatch runs both jobs only when its open pull
-request's (or PR-less `gbrain-train/*` shadow branch's) diff can change macOS
-behavior (`scripts/ci-macos-scope.sh`, the same
-filter as `test.yml`'s darwin cells) or when it sets the `macos` input
-(`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
-pure-TypeScript change leaves GitHub's five shared macOS runners to master. It
+`macos-validation` label; merge trains and pushes don't wait for it
+([why](ci-event-parity.md#macos-runners)). It
 uses no secrets; the validation job has a 90-minute cap and the typecheck job a
 30-minute one (`scripts/ci-typecheck.sh` bounds each `tsc` attempt to
 1500 seconds inside a 27-minute step timeout, since the runner has no
@@ -776,8 +772,7 @@ tag (#5286). It also runs the bash 3.2 parse guard under the
 runner's `/bin/bash`, then `bun run verify` (#5810), so a script or guard that
 only works under bash 4 or later fails there. Maintainers with triage or write access apply the label; an
 outside contributor whose change touches macOS-specific persistence, locking
-or release code asks for it in the pull request. Scheduled and dispatched runs
-use the default branch's workflow file, so the label is the way to get this
+or release code asks for it in the pull request. The label, or a dispatch on the branch, is the way to get this
 evidence for a change before it merges. `test.yml`'s security matrix,
 `release.yml`'s darwin build and `native-locks.yml`'s darwin cells pin
 `macos-26` / `macos-26-intel`, not `macos-latest`.
