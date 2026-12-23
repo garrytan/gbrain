@@ -762,8 +762,8 @@ filter as `test.yml`'s darwin cells) or when it sets the `macos` input
 (`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
 pure-TypeScript change leaves GitHub's five shared macOS runners to master. It
 uses no secrets; the validation job has a 90-minute cap and the typecheck job a
-15-minute one (`scripts/ci-typecheck.sh` bounds each `tsc` attempt to
-750 seconds inside a 13-minute step timeout, since the runner has no
+30-minute one (`scripts/ci-typecheck.sh` bounds each `tsc` attempt to
+1500 seconds inside a 27-minute step timeout, since the runner has no
 `timeout` binary, and retries once cold on a warm abort or exit-124 timeout). It checks
 the device-identity re-stamp (#5604) on real APFS (the step first asserts an
 APFS volume with a non-zero birth time and inode; the device-number change
