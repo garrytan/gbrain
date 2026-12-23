@@ -538,6 +538,7 @@ test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
 test/gbev267-fixes-gst6435.test.ts
+test/generation-release-held-owner-edits-13265.test.ts
 test/get-chunks-paging.test.ts
 test/get-page-timeline-privacy.test.ts
 test/get-versions-alias-10586.test.ts
@@ -746,6 +747,9 @@ test/learning-ledger.test.ts
 test/ledger-minutes-readback.test.ts
 test/legacy-page-view-digest.test.ts
 test/legacy-part5-refusal-secrets.test.ts
+test/libraries/access-recheck.test.ts
+test/libraries/saved-memory-guards.test.ts
+test/libraries/unattached-brain-cost.test.ts
 test/link-context-world-rows-2957.test.ts
 test/link-cross-source.test.ts
 test/link-dates-per-row-gst2228.test.ts
@@ -1321,6 +1325,7 @@ test/unbound-source-6536.test.ts
 test/unindexed-files-convergence-7149.test.ts
 test/unindexed-files.test.ts
 test/unsupported-write-previews.test.ts
+test/upgrade-foreign-libraries-table.test.ts
 test/upgrade-foreign-oauth-table.test.ts
 test/url-source-origin.test.ts
 test/utc-timezone-persistence-12465-11992.test.ts
