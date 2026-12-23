@@ -1449,7 +1449,7 @@ export async function importCodeFile(
   await maintenanceTransaction(engine, apply);
   const refused = graphRefusal as { error: unknown; unmarked?: boolean } | null;
   if (refused) {
-    console.warn(`[gbrain] ${slug} is saved without its call graph; ${refused.unmarked ? 'write it with: gbrain reindex --code --force --no-embed' : 'the next import of the file writes it'}`);
+    console.warn(`[gbrain] ${slug} is saved without its call graph; ${refused.unmarked ? 'write it with: gbrain reindex-code --force --no-embed' : 'the next import of the file writes it'}`);
     throw refused.error;
   }
 

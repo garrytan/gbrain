@@ -13,4 +13,4 @@ important: data-loss
 - A link that couldn't be saved while reading promises from email is logged and counted as `links_failed`. Entity extraction stops when the database refuses its links or timeline entries, instead of going on without them.
 
 ### For users of a shared Postgres pooler
-- If `gbrain doctor` or your log ever showed `cannot execute INSERT in a read-only transaction`, run `gbrain reindex --code --force --no-embed` once for sources with code. It rebuilds missing call graphs without paid embedding calls.
+- If `gbrain doctor` or your log ever showed `cannot execute INSERT in a read-only transaction`, run `gbrain reindex-code --force --no-embed` once for sources with code. It rebuilds missing call graphs and makes no embedding calls; a later embedding run may embed a few of those code chunks again.
