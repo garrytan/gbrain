@@ -13,6 +13,8 @@ import { claudeSetupPaths, readSetupReceipt, removeClaudeSetup } from '../core/s
 import { codexSetupPaths, readCodexSetupReceipt, removeCodexSetup } from '../core/setup/codex.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
+import { selectedBrainId } from '../core/brain-resolver.ts';
+import { GBrainError } from '../core/types.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import { teamBlocked } from './access-team.ts';
 import type { LayoutOutcome } from './setup-brain-layout.ts';
@@ -44,6 +46,17 @@ export interface TeamServerRun {
 
 /** Only the brain on this computer runs as the team server; a mount chosen with --brain or GBRAIN_BRAIN_ID keeps setup's other lane. */
 export const hostBrainChosen = (): boolean => { const b = getCliOptions().brain ?? process.env.GBRAIN_BRAIN_ID?.trim(); return !b || b === HOST_BRAIN_ID; };
+
+/** With no brain named, the directory's own brain would get the team and its keys while this computer's gets the wiring; refuse before either. */
+export function folderBrainRefusal(): OperationError | null {
+  let brain: string;
+  try { brain = selectedBrainId(); } catch (e) {
+    if (e instanceof GBrainError) return opError('invalid_params', `${e.problem}: ${e.cause_description}.`, `${e.fix}.`);
+    throw e;
+  }
+  return brain === HOST_BRAIN_ID ? null
+    : opError('invalid_params', `This directory uses brain ${brain}, and no brain was named for the team. Nothing was changed.`, `Add --brain host to set up this computer's own brain, or --brain ${brain} for that one.`);
+}
 
 /**
  * An earlier `gbrain setup` of this install under the same name: its stdio entry and hooks (transcript capture included)
@@ -88,7 +101,7 @@ export async function runTeamServerSetup(r: TeamServerRun, d: TeamServerDeps): P
     return d.refuse(opError('setup_team_unbound', `The team template sets this brain to serve several people, but a gbrain plugin serves this host's ${r.harness} connection and binds it to no member; the owner's own agent would then not read as the owner. Nothing was written.`,
       'Disable the gbrain plugin for this host, then run setup again.'));
   }
-  const wire = [r.launcher, 'bootstrap', 'harness', '--harness', r.harness, '--name', r.name, ...(r.source ? ['--source', r.source] : []), ...(r.hooks ? [] : ['--no-hooks']), ...(r.capture ? [] : ['--no-capture']), ...(r.noInstructions ? ['--no-instructions'] : [])];
+  const wire = [r.launcher, 'bootstrap', 'harness', '--harness', r.harness, '--name', r.name, ...(r.source ? ['--source', r.source] : []), ...(r.hooks ? [] : ['--no-hooks']), ...(r.capture ? [] : ['--no-capture']), ...(r.noInstructions ? ['--no-instructions'] : []), '--brain', HOST_BRAIN_ID];
   const shown = (keyPath: string) => ['gbrain', ...wire.slice(1), '--token-file', keyPath, '--yes'].join(' ');
   const notes = [
     ...r.consentNotes,

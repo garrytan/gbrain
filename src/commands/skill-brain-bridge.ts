@@ -169,6 +169,7 @@ export function openSkillBrain(opts: OpenSkillBrainOptions = {}): SkillBrainClie
       if (!externalEngine && !ownedEngine) {
         try {
           const delegated = await maybeDelegateLocalOperation(opName, { ...params }, effectiveCfg, {
+            brain: 'host',
             source: callOpts.source ?? (typeof params.source_id === 'string' ? params.source_id : undefined),
             timeoutMs: opts.timeoutMs ?? 60_000,
           });

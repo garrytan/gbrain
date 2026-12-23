@@ -13,8 +13,9 @@ const describeDb = hasDatabase() ? describe : describe.skip;
 
 describeDb('gbrain auth on a mounted PostgreSQL brain', () => {
   let b: Box;
-  const auth = (...args: string[]) => runCli(args, { cwd: b.root, timeoutMs: 120_000,
-    env: { ...CLEAN, HOME: b.home, GBRAIN_HOME: b.home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_MOUNTS_PATH: join(b.home, '.gbrain', 'mounts.json') } });
+  const auth = (...args: string[]) => authWith({}, ...args);
+  const authWith = (env: Record<string, string>, ...args: string[]) => runCli(args, { cwd: b.root, timeoutMs: 120_000,
+    env: { ...CLEAN, HOME: b.home, GBRAIN_HOME: b.home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_MOUNTS_PATH: join(b.home, '.gbrain', 'mounts.json'), ...env } });
   const accepted = async (engine: BrainEngine, secret: string) => {
     try { await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine) }).verifyAccessToken(secret); return true; } catch { return false; }
   };
@@ -34,6 +35,17 @@ describeDb('gbrain auth on a mounted PostgreSQL brain', () => {
     ] }), { mode: 0o600 });
   }, 300_000);
   afterAll(async () => { removeTempDirs(); await teardownDB(); }, 60_000);
+
+  test("an address in the environment that replaces this computer's own database is named", async () => {
+    const url = process.env.DATABASE_URL!;
+    for (const name of ['DATABASE_URL', 'GBRAIN_DATABASE_URL']) {
+      const r = await authWith({ [name]: url }, '--brain', 'host', 'auth', 'list');
+      expect(r.exitCode, r.stderr).toBe(0);
+      expect(r.stderr).toContain(`Brain: host (database from ${name})`);
+      expect((await authWith({ [name]: url }, '--brain', 'example-team', 'auth', 'list')).stderr).toMatch(/^Brain: example-team$/m);
+    }
+    expect((await auth('auth', 'list')).stderr).toMatch(/^Brain: host$/m);
+  }, 300_000);
 
   test('create and revoke use the named brain', async () => {
     const own = await auth('auth', 'create', 'member-alice-example', '--scopes', 'read');

@@ -15,6 +15,7 @@ import { managedSyncAuthority } from '../core/persistence/sync-authority.ts';
 import { readManagedMode } from '../core/persistence/ownership.ts';
 import { connectorCheckpointKey, connectorIdentity } from '../core/persistence/connector-identity.ts';
 import type { GoogleSourceState } from '../core/google/types.ts';
+import { GBrainError } from '../core/types.ts';
 import { isCredentialError } from '../core/creds/errors.ts';
 import { isHumanStdout } from '../core/interaction.ts';
 
@@ -140,11 +141,12 @@ export async function runGoogleAttachments(args: string[], connected?: BrainEngi
     if (parsed.yes && !complete) setCliExitVerdict(1);
   } catch (error) {
     const code = error instanceof OperationError || isCredentialError(error) ? error.code : 'repair_failed';
-    const failure = { ok: false, status: 'failed', writes: applyAttempted ? 'durable_partial_work_possible' : 'none', error: { code, problem: 'Attachment repair did not complete.', cause: code === 'repair_failed' ? 'unknown' : code,
+    const noBrain = error instanceof GBrainError && error.reason === 'invalid_brain_id' ? error : null;
+    const failure = noBrain ? { ok: false, status: 'failed', writes: 'none', error: { code: 'invalid_brain_id', problem: `${noBrain.problem}.`, cause: noBrain.cause_description, fix: `${noBrain.fix}.`, doc_url: 'docs/guides/google-connect.md#attachment-receipts-and-historical-repair' } } : { ok: false, status: 'failed', writes: applyAttempted ? 'durable_partial_work_possible' : 'none', error: { code, problem: 'Attachment repair did not complete.', cause: code === 'repair_failed' ? 'unknown' : code,
       fix: 'Inspect the selected canonical source and retained write receipt before retrying. Completed metadata and cursor checkpoints remain durable; no message body is replayed.',
       doc_url: 'docs/guides/google-connect.md#attachment-receipts-and-historical-repair' } };
     if (args.includes('--json')) await writeStdoutFinal(JSON.stringify(failure, null, 2) + '\n');
-    else process.stderr.write(`${failure.error.problem} ${failure.error.fix}\n${failure.error.doc_url}\n`);
-    setCliExitVerdict(code === 'invalid_params' ? 2 : 1);
+    else process.stderr.write(`${failure.error.problem} ${noBrain ? `${failure.error.cause}. ` : ''}${failure.error.fix}\n${failure.error.doc_url}\n`);
+    setCliExitVerdict(code === 'invalid_params' || noBrain ? 2 : 1);
   } finally { if (owned) await finishCliTeardown({ engine: owned, drainTimeoutMs: 1000 }); }
 }

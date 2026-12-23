@@ -132,7 +132,7 @@ describe('gbrain auth acts on the named brain', () => {
     const off = join(b.root, 'off-clone'), odd = join(b.root, 'odd'), pin = join(odd, '.gbrain-mount');
     mkdirSync(off);
     mkdirSync(odd);
-    const commands = [['auth', 'create', 'stray', '--scopes', 'read'], ['auth', 'local-writer', 'list'], ['access', 'member', 'add', 'stray'], ['google', 'setup', '--account', 'alice@example.com', '--services', 'gmail']];
+    const commands = [['auth', 'create', 'stray', '--scopes', 'read'], ['auth', 'local-writer', 'list'], ['access', 'member', 'add', 'stray'], ['google', 'setup', '--account', 'alice@example.com', '--services', 'gmail'], ['google', 'attachments', 'backfill', '--source', 'example-mail'], ['guests', 'init', '--source', 'example-guests', '--yes']];
     const refuses = async (cwd: string, why: string, list = commands) => {
       for (const args of list) {
         const r = await auth(args, {}, cwd);
@@ -187,6 +187,19 @@ describe('gbrain auth acts on the named brain', () => {
     }
     const rows = await open(hostDb, (e) => e.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id'));
     expect(rows.map((r) => r.id)).toEqual(['default']);
+  }, 600_000);
+
+  test("skills follow-dir with --brain host never asks the brain of the session's directory", async () => {
+    const own = box(), at = join(own.root, 'work');
+    mkdirSync(at);
+    const run = (...args: string[]) => auth(args, { HOME: own.home, GBRAIN_HOME: own.home, GBRAIN_MOUNTS_PATH: join(own.home, '.gbrain', 'mounts.json') }, at);
+    expect((await run('init', '--pglite', '--no-embedding', '--json')).exitCode).toBe(0);
+    writeFileSync(join(at, '.gbrain-mount'), 'example-missing\n');
+    for (const args of [['personal-source', '--enable', '--yes'], ['follow-dir', '--enroll', '--yes'], ['follow-dir', '--sync']]) {
+      const r = await run('--brain', 'host', 'skills', ...args);
+      expect(r.stdout + r.stderr, args.join(' ')).not.toContain('example-missing');
+      expect(r.exitCode, args.join(' ') + r.stdout + r.stderr).toBe(0);
+    }
   }, 600_000);
 
   test('access member disable, local-writer and connect --register act on the named brain, and bootstrap harness, uninstall and verify refuse one', async () => {
