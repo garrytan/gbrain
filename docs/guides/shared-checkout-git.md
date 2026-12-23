@@ -62,8 +62,10 @@ another writer has half-written.
    rejected.** It fetches, builds the merge without touching any working tree
    (`git merge-tree --write-tree` on git 2.38 and later, a three-way merge in a
    temporary index on older git) and pushes the merge commit. Local commits
-   whose patch the remote already has (a cherry-picked or rebased copy) are
-   left out of that merge: the local commits are replayed in memory onto the
+   the remote already has as a cherry-picked or rebased copy are left out of
+   that merge. A copy makes the same change in the same place; the same edit
+   elsewhere in the file is merged like any other, and one remote commit stands
+   for one local commit. The local commits are replayed in memory onto the
    remote tip without them, so a copy the remote edited since never conflicts
    and a copy the remote reverted is never put back. The merge commit's message
    lists the commits it left out. It makes up to
@@ -429,6 +431,32 @@ earlier `effect` line there whose sha is not in history and whose parent is the
 other commit's parent (`git log -1 --format=%P <sha>`). Ask the user which
 version to keep, then write the chosen content back as an ordinary page write
 (`gbrain put` or `put_page` with the page's current revision).
+
+<a id="edits-a-merge-left-out"></a>
+## Edits a merge left out
+
+From 0.60.383.0 until this was fixed (#14161), a push or pull that merged
+remote commits could drop a local edit. It happened when another computer had
+made the same edit elsewhere in the same file: the same box ticked under
+another day of a list, or the same line added under another heading. gbrain took
+the local commit for a copy of the remote one. The local commit is still in the
+history, and the merge commit's message names it. This lists each one with the
+files it changed, and changes nothing:
+
+```bash
+BRAIN=/path/to/brain-checkout
+git -C "$BRAIN" log --grep='^Left out [0-9]* local commit' --format=%B |
+  sed -n 's/^Left out .* already has: //p' | tr ' ' '\n' | grep -v '^\.\.\.$' |
+while read -r c; do git -C "$BRAIN" show --stat --format='%n%h (%an, %ci) %s' "$c"; done
+```
+
+Each one is a candidate, not proof: a real copy is listed too. A message names
+at most 20 commits, then ends with `...`; `git log <merge>^2..<merge>^1` shows
+all of that merge. Read the edit with `git show <commit>` and look for it in the
+file as it is now. If it's missing, ask the user whether they still want it,
+then make it again as an ordinary page write (`gbrain put` or `put_page` with
+the page's current revision), or in a checkout gbrain doesn't manage, in the
+file, and publish it with `gbrain git commit-push`.
 
 <a id="scripts-and-the-managed-checkout"></a>
 ## Scripts and the managed checkout

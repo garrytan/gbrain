@@ -40,6 +40,7 @@ import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesystemRootFor, type ManagedFilesystemRoot } from '../persistence/filesystem-guard.ts';
 import { acquireNativeLock, acquireNativeLockSync, type NativeLockSyncHandle } from '../persistence/native-lock.ts';
 import { pushableHead, recordCommit, recordIntent } from './commit-ledger.ts';
+import { copiesOnRemote, uncertainFiles } from './remote-copies.ts';
 import { isPidAlive } from '../autopilot-lock.ts';
 import { CREDENTIAL_STATE_NAME, credentialRefusal, pushCredentialRefusedError, readCredentialRefusalFile, recordCredentialRefusalFile, type CredentialRefusalState } from './push-credential.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -905,7 +906,7 @@ function mergeTrees(root: string, ours: string, theirs: string, base?: string): 
 const treeOf = (root: string, commit: string) => gitOk(root, ['rev-parse', `${commit}^{tree}`], 'rev-parse tree');
 
 interface Integration extends MergeTree {
-  /** Local commits left out because an upstream commit already carries the same patch (`git patch-id`). */
+  /** Local commits left out because the remote holds a copy of them (`copiesOnRemote`). */
   skipped: string[];
 }
 
@@ -915,8 +916,8 @@ const MAX_REPLAY = 500;
  * The tree a publish of `local` over `remote` should carry. A 3-way merge of the two tips
  * counts a local commit whose patch already reached the remote (cherry-picked or rebased there) as a new
  * change again: a remote that edited those lines since conflicts forever, and a remote that reverted it gets
- * the change back silently. So when any local commit is patch-equivalent to an upstream one, the local
- * commits are replayed in memory onto the remote tip instead, oldest first, leaving out the equivalent ones
+ * the change back silently. So when the remote holds a copy of any local commit (`copiesOnRemote`), the local
+ * commits are replayed in memory onto the remote tip instead, oldest first, leaving out the copied ones
  * and the clean merges (their content is their parents'). A merge that carries its own resolution, a root
  * commit, or more than MAX_REPLAY commits fall back to the tip merge.
  */
@@ -927,13 +928,15 @@ function integrate(root: string, local: string, remote: string): Integration {
       return { sha: head.slice(1), equivalent: head.startsWith('='), parents };
     });
   const tipMerge = (): Integration => ({ ...mergeTrees(root, local, remote), skipped: [] });
-  if (!commits.some(c => c.equivalent) || commits.length > MAX_REPLAY) return tipMerge();
+  if (commits.length > MAX_REPLAY) return tipMerge();
+  const copies = copiesOnRemote(root, local, remote, commits.filter(c => c.equivalent && c.parents.length < 2).map(c => c.sha));
+  if (!copies.size) return tipMerge();
   let acc = remote;
   const conflicts = new Set<string>();
   const structural = new Set<string>();
   const skipped: string[] = [];
   for (const c of commits) {
-    if (c.equivalent) { skipped.push(c.sha); continue; }
+    if (copies.has(c.sha)) { skipped.push(c.sha); continue; }
     if (c.parents.length !== 1) {
       if (c.parents.length !== 2) return tipMerge();
       const own = mergeTrees(root, c.parents[0], c.parents[1]);
@@ -941,7 +944,7 @@ function integrate(root: string, local: string, remote: string): Integration {
       continue;
     }
     const step = mergeTrees(root, acc, c.sha, c.parents[0]);
-    for (const p of step.conflicts) conflicts.add(p);
+    for (const p of [...step.conflicts, ...uncertainFiles(root, c.sha, c.parents[0], acc, step.tree!)]) conflicts.add(p);
     for (const p of step.structural) structural.add(p);
     acc = gitOk(root, ['commit-tree', '--no-gpg-sign', step.tree!, '-p', acc, '-m', 'gbrain: replay'], 'commit-tree');
     recordCommit(root, { sha: acc, writer: 'replay', ref: null });
