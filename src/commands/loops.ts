@@ -14,6 +14,7 @@
  *   gbrain loops drop sender <email> [--source <id>] [--note <text>] [--dry-run]
  *   gbrain loops mute <sender|thread> <value> [--source <id>] [--dry-run]
  *   gbrain loops unmute <sender|thread> <value> [--source <id>] [--dry-run]
+ *   gbrain loops hide <id> | share <id> [--json]
  *
  * All paths dispatch through the trusted-local op layer (handleToolCall,
  * remote:false) so CLI and MCP share one behavior. Reads default to the
@@ -46,6 +47,8 @@ export function printUsage(): void {
       '        stop new loops and close its open reply-owed loops',
       '  unmute sender <email> | thread <thread-id>  [--source <id>] [--dry-run]',
       '        undo a mute; loops it closed are re-checked on the next sync',
+      '  hide  <id>   keep a loop from other readers of this brain; you still see it here',
+      '  share <id>   undo hide',
       '',
       'The ranked digest lives at: gbrain waiting',
     ].join('\n') + '\n',
@@ -603,6 +606,34 @@ export async function runLoops(
       process.stdout.write(`#${String(l.id).padEnd(5)} [${String(l.loop_type)}]${due}  ${String(l.summary)}\n`);
     }
     if (result.truncated) process.stdout.write(`Showing the ${result.loops.length} most recently active of ${result.count}${result.count >= 500 ? '+' : ''} matching loops.\n`);
+    return;
+  }
+
+  if (sub === 'hide' || sub === 'share') {
+    const { positionals } = parseStrictLoopFlags(sub, rest, new Set(), new Set(['--json']), json);
+    const id = positionals.length === 1 && /^\d+$/.test(positionals[0]!) ? Number(positionals[0]) : NaN;
+    if (!Number.isSafeInteger(id) || id < 1) {
+      exitCliError(usageError(`gbrain loops ${sub} needs a loop id of 1 or more.`,
+        `Usage: gbrain loops ${sub} <id> [--json]. Example: gbrain loops ${sub} 42 (\`gbrain loops list\` prints ids).`), 'loops', { json });
+    }
+    if (thinClient) {
+      refuseThinClientLoops(sub, ['gbrain', 'loops', sub, String(id)],
+        `\`gbrain loops ${sub}\` requires a local engine (thin-client of ${opts?.remoteMcpUrl ?? 'remote'}); run it on the brain host.`,
+        `Ask the brain host operator to run \`gbrain loops ${sub} ${id}\` on the brain host.`,
+        'Who may read a loop is decided on the brain host; it has no remote MCP op.', json);
+    }
+    const { setLoopOwnerOnly } = await import('../core/loops/loops-store.ts');
+    const changed = await setLoopOwnerOnly(engine!, id, sub === 'hide');
+    if (changed === null) {
+      setCliExitVerdict(writeCliError(opError('not_found', `No loop ${id}.`, 'Run `gbrain loops list` to see loop ids.', {
+        why: 'No loop has this id.',
+        fix: { argv: ['gbrain', 'loops', 'list'], consent: [], actor: 'agent', why: 'Prints the loops this command can read, with their ids.', requires_exclusive: false },
+      }), 'loops', { json }));
+      return;
+    }
+    const undo = `gbrain loops ${sub === 'hide' ? 'share' : 'hide'} ${id}`;
+    if (json) process.stdout.write(JSON.stringify({ ok: true, status: sub === 'hide' ? 'hidden' : 'shared', id, changed, undo_command: undo }, null, 2) + '\n');
+    else process.stdout.write(`Loop ${id} is ${sub === 'hide' ? 'hidden from other readers of this brain' : 'shown to every reader of its source'}${changed ? '' : ' already'}. Undo: ${undo}\n`);
     return;
   }
 

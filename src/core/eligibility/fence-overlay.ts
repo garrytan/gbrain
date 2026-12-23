@@ -320,7 +320,7 @@ export async function heldRowsForCaller(engine: Pick<BrainEngine, 'readFenceOver
 }
 
 /** Link producers whose context is an excerpt of a page body (link-extraction.ts); a null source is a legacy row. */
-const BODY_EXCERPT_LINK_SOURCES: readonly string[] = MANAGED_LINK_SOURCES.filter(s => s !== 'frontmatter');
+const BODY_EXCERPT_LINK_SOURCES: readonly string[] = [...MANAGED_LINK_SOURCES.filter(s => s !== 'frontmatter'), 'google-loops'];
 
 /** The most origin pages whose bodies one worldLinkContexts call reads; contexts from pages past it come back empty. */
 export const LINK_CONTEXT_PAGE_BOUND = 200;

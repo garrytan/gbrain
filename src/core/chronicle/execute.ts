@@ -266,10 +266,10 @@ function classifyJudge(result: ChronicleJudgeResult | null, thrown: unknown): Ju
   return null;
 }
 
-/** The page as the judge reads it: a segmented page's window, else the page itself. */
+/** The page the judge's input is built from: a segmented page's window (`bodyTruncated` when it is cut), else the page itself. */
 async function judgePage(engine: BrainEngine, snapshot: PageSnapshot): Promise<{ page: Page; lastMessage?: Date | null; bodyTruncated: boolean }> {
   return isSegmentedPage(snapshot.page) ? segmentedJudgePage(engine, snapshot.page)
-    : { page: snapshot.page, lastMessage: undefined, bodyTruncated: (snapshot.page.compiled_truth ?? '').length > JUDGE_BODY_CHARS };
+    : { page: snapshot.page, lastMessage: undefined, bodyTruncated: false };
 }
 
 /** Run one claimed row. The caller claimed it (lease) and owns its outcome. */
@@ -305,7 +305,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     await finish(engine, row, row.attempts, { state: 'skipped', reason: 'no_extract', nextAttemptAt: null });
     return done('skipped', 'no_extract');
   }
-  const { page, lastMessage, bodyTruncated } = await judgePage(engine, snapshot);
+  const { page, lastMessage, bodyTruncated: leadCut } = await judgePage(engine, snapshot);
   const auto = row.trigger === 'auto';
   const eligible = isChronicleEligible({
     type: page.type, slug: page.slug, body: page.compiled_truth ?? '',
@@ -326,6 +326,8 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
 
   const judgeCtx = chronicleJudgeContext(page, lastMessage);
   const invite = endedInviteProposal(page, judgeCtx.attendees, now);
+  // An ended invite's event is built from the page's header, so a cut body hides nothing from it.
+  const bodyTruncated = leadCut || (judgeCtx.bodyTruncated && !invite);
   const inputOf = (input: typeof judgeCtx.input, of: ChronicleDepthPin) => chronicleJudgedInput(input,
     { visibility: of.visibility, incarnation: of.incarnation, tz: ctx.tz, maxEvents: settings.maxEventsPerPage });
   const judgedInput = inputOf(judgeCtx.input, pin);

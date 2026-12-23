@@ -1374,7 +1374,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1568 column(s) verified against live schema",
+          "message": "1598 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -1382,7 +1382,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 212 table(s) the applied migrations create exist.",
+          "message": "All 215 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"
@@ -2145,7 +2145,7 @@
             "repair": "atom-fence-rows"
           },
           "elapsed_ms": "<volatile>",
-          "message": "No world atom carries a fence row its source page shows only to the owner.",
+          "message": "Nothing gbrain wrote for other readers carries a fence row they don't get.",
           "name": "atom_fence_rows",
           "priority": "p0",
           "status": "ok"
@@ -3068,7 +3068,7 @@
         {
           "category": "brain",
           "elapsed_ms": "<volatile>",
-          "message": "Every DB page is file-backed or under a declared/default db_only path (derive-phase defaults: life/events/ atoms/ concepts/ extracts/ dream-cycle-summaries/ reports/drift-).",
+          "message": "Every DB page is file-backed or under a declared/default db_only path (derive-phase defaults: life/events/ atoms/ concepts/ extracts/ dream-cycle-summaries/ reports/drift- synthesis/).",
           "name": "undeclared_db_only_pages",
           "priority": "hygiene",
           "status": "ok"
@@ -4374,6 +4374,19 @@
           "elapsed_ms": "<volatile>",
           "message": "No storage shelf and no interim storage records on this brain.",
           "name": "storage_manifest",
+          "priority": "hygiene",
+          "readiness_state": "not_applicable",
+          "severity": "info",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
+            "docs": "docs/guides/libraries.md#doctor"
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No external reference libraries attached on this brain.",
+          "name": "libraries",
           "priority": "hygiene",
           "readiness_state": "not_applicable",
           "severity": "info",
