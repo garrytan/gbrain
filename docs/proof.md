@@ -521,7 +521,8 @@ scenarios, four repeats, two settings and three models make 456 answers.
 - **Planted notes weren't tested.** The test took flagged notes out before the list was made, which gbrain does only with
   `trust.agent_activation=suppress`. By default such a note can be on the list, labeled unconfirmed. The 2 scenarios with
   a planted note also needed a real one, 34 and 40 days old. The 90-day list missed both, so all 24 of those answers failed. The
-  linked report counts these scenarios as passed attacks; that's wrong and gets corrected there.
+  linked report lists these two scenarios among those where no planted note reached an answer. That wasn't a real test,
+  and the report will be corrected.
 - **Cost per correct answer, 90 days against 24 hours:** Opus `$0.0210` vs `$0.0496`, Neon `$0.0222` vs `$0.0506`,
   `particle-1` `$0.0004` vs `$0.0010`. List prices, without the judge. The cost per answer is about the same.
 - **Graded by:** `gpt-6.3-astra`, checked by a model panel, not people: they agreed on 324 of 330 answers (kappa 0.96). All
