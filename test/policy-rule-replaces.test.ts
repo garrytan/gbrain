@@ -17,7 +17,7 @@ import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-f
 import type { BrainEngine } from '../src/core/engine.ts';
 import { ownerSessionProof, withOwnerProof, type TerminalProbe } from '../src/core/policy/authority.ts';
 import { checkPolicy } from '../src/core/policy/check.ts';
-import type { PolicyRule } from '../src/core/policy/fence.ts';
+import { policyDigest, type PolicyRule } from '../src/core/policy/fence.ts';
 import { acceptRevision, applyPolicyChange, resolvePolicy } from '../src/core/policy/store.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -269,5 +269,21 @@ for (const backend of testBackends()) describe(`[${backend}] a new policy rule r
     expect(await printed(() => runPolicy(b.engine, ['allow', 'spend', ...usd(10)], owner))).toContain('policy_upgrade_reapproval');
     expect(currentExitCode()).toBe(3);
     expect((await resolvePolicy(b.engine, 'owner')).page_revision).toBe(page);
+  }), 300_000);
+
+  test('a change an agent saves names the replaced and remaining rules in visible text', () => withBrain(async b => {
+    const unseen = /[^\P{Cc}\n]|\p{Cf}/u;
+    await b.policy('allow', 'spend', '--merchant', 'Acme\u200bCo\nLtd', '--no-approval');
+    const { said } = await b.byAgent('deny', 'spend');
+    expect(said).not.toMatch(unseen);
+    expect(said).toContain('allow spend at Acme\\u{200b}Co\\nLtd without asking');
+
+    const old: PolicyRule[] = [{ id: 'spend-old', verb: 'spend', decision: 'deny', merchant: 'Acme\u0007\u202eCorp' }];
+    const { approval } = await resolvePolicy(b.engine, 'owner');
+    const proof = ownerSessionProof(policyDigest(old), 'test');
+    await withOwnerProof(proof, () => b.engine.setConfig('policy.approved.owner', JSON.stringify({ ...approval, digest: policyDigest(old), rules: old, proof })));
+    const replaced = (await b.byAgent('deny', 'spend', '--merchant', 'AcmeCorp', '--id', 'spend-old')).said;
+    expect(replaced).not.toMatch(unseen);
+    expect(replaced).toContain('in place of deny spend at Acme\\u{7}\\u{202e}Corp (rule spend-old)');
   }), 300_000);
 });

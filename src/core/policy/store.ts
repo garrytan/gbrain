@@ -23,7 +23,7 @@ import { ownerWriteAgentMarker } from '../interaction.ts';
 import { enforcementMode } from './enforcement.ts';
 import { isNarrowing } from './narrowing.ts';
 import { describeRule } from './restate.ts';
-import { unprintable } from './visible-text.ts';
+import { unprintable, visibleText } from './visible-text.ts';
 
 export { AGENT_POLICY_TYPE, isPolicySlug, POLICY_SCOPES, POLICY_SLUGS, POLICY_SOURCE, type PolicyScope } from './slugs.ts';
 /** How long a confirmed change is announced in the session-start pack. */
@@ -190,7 +190,7 @@ export async function applyPolicyChange(engine: BrainEngine, c: PolicyChange): P
   if (problem) {
     const revision = await writePage(engine, c.scope, c.rules, current.page_revision);
     throw confirmRequiredError(['gbrain', 'policy', 'accept', revision, ...(c.scope === 'company' ? ['--scope', 'company'] : [])], problem,
-      [`The change (${c.change}) was saved as pending revision ${revision}; agents keep getting the last approved policy until the owner accepts it.`, ...(c.details ?? [])].join(' '));
+      visibleText([`The change (${c.change}) was saved as pending revision ${revision}; agents keep getting the last approved policy until the owner accepts it.`, ...(c.details ?? [])].join(' ')));
   }
   const proof = await confirmOnTerminal({ argv: ['gbrain', 'policy', 'accept'], summary: [`Scope: ${c.scope}`, `Change: ${c.change}`, ...(c.details ?? []), `Rules after the change: ${c.rules.length}`,
     ...(current.allows_withheld ? ['Approving puts all of these rules in force again:', ...ruleRows(c.rules)] : [])], digest, probe: c.probe });
