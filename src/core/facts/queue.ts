@@ -258,6 +258,17 @@ export function getFactsQueue(opts?: FactsQueueOpts): FactsQueue {
   return _singleton;
 }
 
+/**
+ * #13122: a resident serve's last use of the queue, before it closes the database. Running extractions get `graceMs` to
+ * finish; the rest are aborted and get `settleMs` to record that this shutdown interrupted them, so each page is extracted
+ * once more instead of being held. Pages not started stay pending. The total stays well under the callers' 3 s and 5 s exit
+ * deadlines, because a process that exits before the database closes can leave a PGLite brain unable to start.
+ */
+export async function stopFactsQueueForExit(graceMs = 500, settleMs = 500): Promise<void> {
+  const queue = getFactsQueue();
+  if ((await queue.drainPending({ timeout: graceMs })).unfinished > 0) await Promise.race([queue.shutdown(), sleep(settleMs)]);
+}
+
 /** Test helper: reset the process-level singleton. */
 export function __resetFactsQueueForTests(): void {
   _singleton = null;
