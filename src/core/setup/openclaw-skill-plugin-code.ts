@@ -12,7 +12,8 @@ import { ROUTER_TIMEOUT_MS_MAX, ROUTER_TIMEOUT_MS_MIN } from '../skills/resolver
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 20; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=20 fixes bare-main agent lookup, omits fabricated agent_id on unprefixed keys, and caps lineage_keys at 9 with conflicting event.sessionKey first
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 21; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=21 no longer restarts a resolver worker that is still loading its library
+export const OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION = 20;
 export const OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
 export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
@@ -513,6 +514,7 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
   }
   w.unref();
   const catalogs = warmCatalogs ? activeCatalogsOf(s) : [];
+  const startBoundMs = STAGING_WARM_TEST_MS || (STAGING_WARM_BASE_MS + Math.min(catalogs.length, WARM_CATALOG_MAX) * STAGING_WARM_PER_CATALOG_MS);
   const slot = {
     w,
     sha: s.library_sha256,
@@ -520,6 +522,7 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
     waiters: new Map(),
     pendingCommits: new Set(),
     warmed: false,
+    startBy: performance.now() + startBoundMs,
     warmedCatalogs: new Set(catalogs),
     retiring: false,
     stagingTimer: null,
@@ -581,13 +584,12 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
     else if (isStg) recordStagingFailure(slot.fp);
   });
   if (isStaging) {
-    const stagingTimeoutMs = STAGING_WARM_TEST_MS || (STAGING_WARM_BASE_MS + Math.min(catalogs.length, WARM_CATALOG_MAX) * STAGING_WARM_PER_CATALOG_MS);
     slot.stagingTimer = setTimeout(() => {
       if (stagingSlot !== slot || slot.terminated) return;
       log({ outcome: 'error', code: 'skill_resolver_worker_stuck', detail: 'replacement worker warm-up timed out' });
       terminateSlot(slot);
       recordStagingFailure(slot.fp);
-    }, stagingTimeoutMs);
+    }, startBoundMs);
     if (slot.stagingTimer.unref) slot.stagingTimer.unref();
   }
   w.postMessage(catalogs.length ? { type: 'warm', catalogs } : { type: 'warm' });
@@ -1209,7 +1211,8 @@ async function resolveTurn(event, ctx, opts) {
     if (reset) resetSoon(resolverSession);
     const cold = workerSlot === slot ? !resolvedInWorker.has(a.catalog) : false;
     const workerWaitMs = Math.round(askMs * 10) / 10;
-    if (workerSlot === slot) {
+    // A worker still loading its library is slow, not stuck: replacing it would start that load over.
+    if (workerSlot === slot && (slot.warmed || performance.now() >= slot.startBy)) {
       timeouts += 1;
       if (timeouts >= STUCK_AFTER) { log({ outcome: 'error', code: 'skill_resolver_worker_stuck' }); timeouts = 0; dropWorker(); backoff(); }
     }
