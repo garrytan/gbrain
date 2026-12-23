@@ -64,7 +64,7 @@ export const readOverConnection = (excerpt: string, accessStamp?: string): strin
 const CONNECTION_QUOTE_SLUG_RE = /\[gbrain-library-quote\s+library=([a-z0-9][a-z0-9_-]{0,63})\b[^\]\n]*?(?:\saccess=([^\s\]]*))?\sreader=connection\]/g;
 /** The library of each such excerpt, with its access stamp as it arrived; a damaged one never holds. */
 export const connectionQuotesInText = (text: string): Array<{ slug: string; stamp?: string }> =>
-  [...text.matchAll(CONNECTION_QUOTE_SLUG_RE)].map((m) => ({ slug: m[1]!, ...(m[2] !== undefined ? { stamp: m[2] } : {}) }));
+  [...text.matchAll(CONNECTION_QUOTE_SLUG_RE)].map((m) => ({ slug: m[1]!, ...(/\saccess\b/.test(m[0]) ? { stamp: m[2] ?? '' } : {}) }));
 
 /** The same text with the quote marker of these libraries written so that it no longer counts as an excerpt. */
 export const withoutQuoteMarker = (text: string, slugs: readonly string[]): string =>

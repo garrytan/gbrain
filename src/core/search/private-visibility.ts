@@ -1398,13 +1398,10 @@ export interface RemotePolicy { privacyRelaxed: boolean; restricted: boolean; ow
 /** How long a credential bound to nobody keeps reading after the brain starts serving several people (requesterScopeGate). */
 export const REQUESTER_SCOPE_GRACE_DAYS = 14;
 
-/** What lets credentials bound to nobody read now, by requesterScopeGate's rules: any that existed before the brain served several people, and newer ones. */
-export function unboundReadFacts(serves: ServesPolicy, nowMs = Date.now()): string[] {
-  const graceEnds = serves.since === null ? null : serves.since + REQUESTER_SCOPE_GRACE_DAYS * 24 * 3600;
-  return [
-    ...(!serves.several || !serves.enforce || (graceEnds !== null && nowMs / 1000 < graceEnds) ? ['unbound:reads'] : []),
-    ...(serves.enforce ? [] : ['unbound:not-enforced']),
-  ];
+/** Which credentials bound to nobody may read now, by requesterScopeGate's rules: any of them, or those made before `madeBefore` (epoch seconds; null is none). */
+export function unboundReadRule(serves: ServesPolicy, nowMs = Date.now()): { any: boolean; madeBefore: number | null } {
+  const inGrace = serves.since !== null && Math.floor(nowMs / 1000) < serves.since + REQUESTER_SCOPE_GRACE_DAYS * 24 * 3600;
+  return { any: !serves.several || !serves.enforce, madeBefore: inGrace ? serves.since : null };
 }
 
 /** GST-363: an explicit access.serves wins over the trigger-kept member count; enforcement is on unless set to false. */

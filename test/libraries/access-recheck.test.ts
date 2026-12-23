@@ -137,11 +137,29 @@ for (const backend of testBackends()) {
         await engine.executeRaw("INSERT INTO access_member_links (system, external_id, member_id) VALUES ('qm', 'U0BOB', 'bob-example')");
         expect(await lost(() => engine.executeRaw("DELETE FROM access_member_links WHERE external_id = 'U0BOB'"))).toBe(true);
 
-        await engine.setConfig('access.serves', 'one');
-        expect(await lost(async () => { await engine.setConfig('access.serves_since', daysAgo(1)); await engine.setConfig('access.serves', 'several'); })).toBe(false);
-        expect(await lost(set('access.serves_since', daysAgo(15)))).toBe(true);
-        expect(await lost(set('access.requester_scope_enforce', 'false'))).toBe(false);
-        expect(await lost(set('access.requester_scope_enforce', 'true'))).toBe(true);
+        // A credential bound to nobody keeps reading for 14 days after the brain starts serving several people, if it is older than that.
+        const unbound: Array<[string, () => Promise<unknown>]> = [
+          ['digest-unbound', () => engine.executeRaw("INSERT INTO access_tokens (name, token_hash, created_at) VALUES ('digest-unbound', 'digest-unbound-hash', $1)", [daysAgo(20)])],
+          ['digest-client', () => engine.executeRaw("INSERT INTO oauth_clients (client_id, client_name, client_id_issued_at) VALUES ('digest-client', 'Digest client', $1)", [Math.floor(Date.now() / 1000) - 20 * 86_400])],
+        ];
+        for (const [name, create] of unbound) {
+          await engine.setConfig('access.serves', 'one');
+          await engine.setConfig('access.serves_since', daysAgo(1));
+          await create();
+          expect([name, await lost(set('access.serves', 'several'))]).toEqual([name, false]);
+          expect([name, await lost(set('access.serves_since', daysAgo(15)))]).toEqual([name, true]);
+          expect([name, await lost(set('access.requester_scope_enforce', 'false'))]).toEqual([name, false]);
+          expect([name, await lost(set('access.requester_scope_enforce', 'true'))]).toEqual([name, true]);
+
+          // Made after an earlier switch to several people, while the brain served one again: no grace.
+          await engine.setConfig('access.serves', 'one');
+          await engine.setConfig('access.serves_since', daysAgo(1));
+          await engine.executeRaw('UPDATE access_tokens SET created_at = now() WHERE name = $1', [name]);
+          await engine.executeRaw('UPDATE oauth_clients SET client_id_issued_at = extract(epoch FROM now())::bigint WHERE client_id = $1', [name]);
+          expect([name, await lost(set('access.serves', 'several'))]).toEqual([name, true]);
+          await engine.executeRaw('DELETE FROM access_tokens WHERE name = $1', [name]);
+          await engine.executeRaw('DELETE FROM oauth_clients WHERE client_id = $1', [name]);
+        }
 
         await engine.setConfig('access.owner_member', 'owner-example');
         expect(await lost(addSource('digest-one'))).toBe(false);
@@ -149,7 +167,8 @@ for (const backend of testBackends()) {
         expect(await lost(addSource('digest-two'))).toBe(true);
       } finally {
         for (const key of ['access.serves', 'access.serves_since', 'access.requester_scope_enforce', 'access.owner_member']) await engine.unsetConfig(key);
-        await engine.executeRaw("DELETE FROM access_tokens WHERE name = 'digest-key'");
+        await engine.executeRaw("DELETE FROM access_tokens WHERE name LIKE 'digest-%'");
+        await engine.executeRaw("DELETE FROM oauth_clients WHERE client_id = 'digest-client'");
         await engine.executeRaw("DELETE FROM sources WHERE id LIKE 'digest-%'");
         await engine.executeRaw("DELETE FROM access_member_links WHERE external_id = 'U0BOB'");
       }
