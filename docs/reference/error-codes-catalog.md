@@ -1642,7 +1642,7 @@ More: [docs/guides/write-refusals.md#credential_scope_required](../../docs/guide
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A credential already exists for this provider and account and --replace was not passed; nothing stored. | Overwriting a stored credential bumps grant_generation and invalidates synced device copies on next sync, so overwrite requires explicit --replace. | Re-run gbrain creds set <provider> --replace --from-env <VAR> (or --stdin) to overwrite the stored credential. | agent | `repeat the read that failed` | 2 | no |
+| A credential already exists for this provider and account and --replace was not passed; nothing stored. | Overwriting a stored credential bumps grant_generation and invalidates synced device copies on next sync, so overwrite requires explicit --replace. | To overwrite the stored credential, re-run the same command with --replace: gbrain creds set <provider> --account <account> --replace --from-env <VAR> (or --stdin). Without --account it writes the default account. | agent | `repeat the read that failed` | 2 | no |
 
 More: [docs/guides/credential-vault.md#creds_already_exists](../../docs/guides/credential-vault.md#creds_already_exists)
 
@@ -1651,7 +1651,7 @@ More: [docs/guides/credential-vault.md#creds_already_exists](../../docs/guides/c
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The environment variable named by gbrain creds set --from-env is unset; nothing stored. | gbrain creds set fails closed when the named environment variable is not set in the current process so missing values are never stored. | Export a non-empty value into the named environment variable and re-run gbrain creds set <provider> --from-env <VAR> (or pipe it via --stdin). | agent | `repeat the read that failed` | 2 | no |
+| The environment variable named by gbrain creds set --from-env is unset; nothing stored. | gbrain creds set fails closed when the named environment variable is not set in the current process so missing values are never stored. | Export a non-empty value into the named environment variable and re-run the same gbrain creds set command (or pipe the value via --stdin). | agent | `repeat the read that failed` | 2 | no |
 
 More: [docs/guides/credential-vault.md#creds_env_missing](../../docs/guides/credential-vault.md#creds_env_missing)
 
@@ -1678,7 +1678,7 @@ More: [docs/guides/credential-vault.md#creds_internal](../../docs/guides/credent
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The credential value provided via --from-env or --stdin was empty, whitespace-only, multi-line, or contained control characters; nothing stored. | gbrain creds set refuses blank, whitespace-only, and multi-line values so corrupted or truncated credentials are never stored. | Provide a single-line non-empty secret via --from-env <VAR> or piped --stdin and re-run gbrain creds set. | agent | `repeat the read that failed` | 2 | no |
+| The credential value provided via --from-env or --stdin was empty, whitespace-only, multi-line, or contained control characters; nothing stored. | gbrain creds set refuses blank, whitespace-only, and multi-line values so corrupted or truncated credentials are never stored. | Provide a single-line non-empty secret via --from-env <VAR> or piped --stdin and re-run the same gbrain creds set command. | agent | `repeat the read that failed` | 2 | no |
 
 More: [docs/guides/credential-vault.md#creds_secret_empty](../../docs/guides/credential-vault.md#creds_secret_empty)
 
@@ -1687,7 +1687,7 @@ More: [docs/guides/credential-vault.md#creds_secret_empty](../../docs/guides/cre
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| gbrain creds set --stdin was invoked on an interactive TTY and refused before blocking; nothing stored. | Reading secrets from a live TTY risks blocking unattended callers or echoing characters in terminal scrollback. | Pipe the secret on stdin (printf '%s' "$VAR" \| gbrain creds set <provider> --stdin) or pass --from-env <VAR>. | agent | `repeat the read that failed` | 2 | no |
+| gbrain creds set --stdin was invoked on an interactive TTY and refused before blocking; nothing stored. | Reading secrets from a live TTY risks blocking unattended callers or echoing characters in terminal scrollback. | Pipe the secret into the same command (printf '%s' "$VAR" \| gbrain creds set <provider> --account <account> --stdin) or pass --from-env <VAR>. | agent | `repeat the read that failed` | 2 | no |
 
 More: [docs/guides/credential-vault.md#creds_stdin_tty](../../docs/guides/credential-vault.md#creds_stdin_tty)
 
