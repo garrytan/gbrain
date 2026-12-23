@@ -218,6 +218,7 @@ export async function runJitOffStatement<T>(conn: Sql, nested: boolean, sql: str
  * tens of thousands of effects wait, and Postgres then compiled it for 5 s to run it for 8 ms. The three statements are sent
  * together, so the lane pays one round trip; the promise settles after `COMMIT`, which rolls a failed read back.
  */
+// engine-sql-ok: jit is a Postgres server setting; PGLite has no JIT provider
 export async function readReservedJitOff<T>(lane: ReservedConnection, sql: string, params: unknown[]): Promise<T[]> {
   const [open, read, close] = await Promise.allSettled([
     lane.executeRaw('BEGIN READ ONLY; SET LOCAL jit = off'), lane.executeRaw<T>(sql, params), lane.executeRaw('COMMIT'),
