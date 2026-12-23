@@ -122,7 +122,10 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
     if (uncovered(spans, entry.spans).length) {
       const all = [...spans, ...uncovered(entry.spans, spans)].sort((a, b) => a[0] - b[0]);
       const weak = all.some(([from, to]) => to - from < 20 || !/^\S*\d\S*$/.test(text.slice(from, to))) || undefined;
-      Object.assign(entry, { spans: all, around: hashOf(m.role, outside(text, all)), whole: wholeOf(m.role, text, weak), weak });
+      entry.spans = all;
+      entry.around = hashOf(m.role, outside(text, all));
+      entry.whole = wholeOf(m.role, text, weak);
+      entry.weak = weak;
     }
     if (!entry.shown.includes(shown)) entry.shown = [...entry.shown, shown];
     if (i === session.messages.length - 1) entry.last = true;
