@@ -175,6 +175,7 @@ src/core/persistence/sync-pass.ts	kind_compare	8
 src/core/persistence/sync-run.ts	kind_compare	1
 src/core/persistence/unbound-source.ts	kind_compare	1
 src/core/persistence/worktree-refresh.ts	kind_compare	1
+src/core/pglite-durability.ts	kind_compare	1	#13537: only PGLite runs Postgres inside this process, so only there may an import hold back its commit syncs; every other engine kind runs unchanged
 src/core/pglite-leftovers-check.ts	kind_compare	1
 src/core/pglite-repair-consent.ts	kind_compare	1
 src/core/planner-stats.ts	kind_compare	6

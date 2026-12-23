@@ -1555,6 +1555,8 @@ src/core/persistence/worktree-refresh.ts#reachedTargetSince	catch_empty	1
 src/core/persistence/worktree-refresh.ts#underMemberLeases>held	promise_catch_empty	1
 src/core/pg-type-cache.ts#SharedParameterTypes.save	catch_empty	1
 src/core/pg-type-cache.ts#readStore	catch_empty	1
+src/core/pglite-durability.ts#markDataDirSynced	catch_empty	1	#13537: without the marker the next open syncs every file, the safe answer
+src/core/pglite-durability.ts#syncDataDir	catch_empty	1	#13537: an unreadable marker means every file is synced, the safe answer
 src/core/pglite-embedded-assets.ts#resolvePgliteDistDir	catch_empty	2
 src/core/pglite-engine.ts#PGLiteEngine.initSchema	catch_empty	1
 src/core/pglite-engine.ts#computeSnapshotSchemaHash	catch_empty	1
