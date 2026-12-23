@@ -105,7 +105,7 @@ async function memberRead<T>(read: () => Promise<T | null>): Promise<T | null> {
       throw error;
     }
     const code = (error as { code?: unknown } | null)?.code;
-    if (typeof code !== 'string' || !SQLSTATE_RE.test(code)) throw error;
+    if (typeof code !== 'string' || !SQLSTATE_RE.test(code) || code === '25P02') throw error; // an earlier statement of the transaction failed; pipelined() reports that one
     throw identityUnavailable();
   }
 }

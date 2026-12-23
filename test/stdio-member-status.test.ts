@@ -13,7 +13,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { runAccess } from '../src/commands/access.ts';
-import { remoteCallerAccess, STDIO_MEMBER_KEY } from '../src/core/access/caller.ts';
+import { remoteCallerAccess, requireStdioMember, STDIO_MEMBER_KEY } from '../src/core/access/caller.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -22,6 +22,7 @@ import { authorizeStoredRequest, submissionAuthority } from '../src/core/persist
 import { readFactsBackstopJobPage } from '../src/core/persistence/effect-facts.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { admitWrite } from '../src/core/persistence/journal.ts';
+import { pipelined } from '../src/core/page-state/transactions.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
@@ -42,6 +43,13 @@ async function access(engine: BrainEngine, ...args: string[]): Promise<void> {
   const spy = spyOn(console, 'log').mockImplementation(() => {});
   try { await runAccess(engine, [...args, '--json']); } finally { spy.mockRestore(); }
 }
+
+test('a statement that fails beside the member check in one transaction is the error reported, so its caller can retry it', async () => {
+  const aborted = Object.assign(new Error('current transaction is aborted'), { code: '25P02' });
+  const engine = { kind: 'postgres', getConfig: async () => CAROL, readLiveMember: () => Promise.reject(aborted), readAccessMembers: () => Promise.reject(aborted) };
+  const locked = Object.assign(new Error('lock timeout'), { code: '55P03' });
+  await expect(pipelined(engine, [() => requireStdioMember(engine as never), () => Promise.reject(locked)])).rejects.toMatchObject({ code: '55P03' });
+});
 
 for (const kind of testBackends()) {
   describe(`the member a stdio server names (${kind})`, () => {
