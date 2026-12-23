@@ -20,7 +20,7 @@ import {
   readConnectorState,
   sourceIdKey,
 } from '../../core/connectors/config-keys.ts';
-import { fullSyncArgv, readFailedLedger } from '../../core/connectors/failed-ledger.ts';
+import { fullSyncArgv, readFailedLedger, toolResultsNote } from '../../core/connectors/failed-ledger.ts';
 
 export async function runConnectorStatus(engine: BrainEngine, args: string[]): Promise<void> {
   const json = args.includes('--json');
@@ -47,7 +47,8 @@ export async function runConnectorStatus(engine: BrainEngine, args: string[]): P
   for (const prov of providers) {
     if (!prov) continue;
     const resolved = resolveCredential(prov.name);
-    const unresolved = Object.entries(await readFailedLedger(engine, prov.name, sourceId)).map(([id, e]) => ({
+    const ledger = await readFailedLedger(engine, prov.name, sourceId);
+    const unresolved = Object.entries(ledger).map(([id, e]) => ({
       id,
       attempts: e.attempts,
       updated_at: e.updatedAt,
@@ -69,6 +70,7 @@ export async function runConnectorStatus(engine: BrainEngine, args: string[]): P
       auth_error_at: (await engine.getConfig(authErrorAtKey(prov.name))) || null,
       watermark_iso: await readConnectorState(engine, prov.name, sourceId, 'watermark_iso'),
       unresolved,
+      tool_results_note: toolResultsNote(Object.values(ledger)),
     });
   }
 
@@ -88,6 +90,7 @@ export async function runConnectorStatus(engine: BrainEngine, args: string[]): P
     const needsFull = r.unresolved.filter((u) => u.needs_full_sync).length;
     console.log(
       `  ⚠ archive incomplete: ${r.unresolved.length} conversation(s) not archived yet; sync retries them automatically` +
+        (r.tool_results_note ? `; ${r.tool_results_note}` : '') +
         (needsFull ? `; ${needsFull} need one full re-sync (re-downloads the whole history; ask first): ${fullSyncArgv(r.provider, r.source_id).join(' ')}` : ''),
     );
   }
