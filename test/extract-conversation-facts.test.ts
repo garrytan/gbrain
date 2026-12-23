@@ -909,23 +909,26 @@ describe('runExtractConversationFactsCore', () => {
   });
 
   test('the LLM fallback runs without being turned on, and a saved false keeps it off', async () => {
+    const run = () => runExtractConversationFactsCore(engine, { sourceId: 'default', slug: 'conversations/novel-format-example', sleepMs: 0 });
+    await withEnv({ ANTHROPIC_API_KEY: 'sk-test' }, async () => {
+      const off = await run();
+      expect(off.pages_llm_fallback).toBe(0);
+      expect(off.pages_skipped).toBe(1);
+      expect(fallbackCalls).toBe(0);
+      await engine.unsetConfig('conversation_parser.llm_fallback_enabled');
+      expect((await run()).pages_llm_fallback).toBe(1);
+      expect(fallbackCalls).toBe(1);
+    });
+  });
+
+  test('without the setting, a meeting page that reads as prose settles as prose and is not sent', async () => {
     await engine.unsetConfig('conversation_parser.llm_fallback_enabled');
-    const byDefault = await runExtractConversationFactsCore(engine, {
-      sourceId: 'default',
-      slug: 'conversations/novel-format-example',
-      sleepMs: 0,
+    await engine.putPage('conversations/prose-meeting-example', { type: 'meeting', title: 'Planning', timeline: '', frontmatter: { date: '2026-06-02' },
+      compiled_truth: '## Summary\n\nThe team agreed on the harbor walk plan.\n\n## Action items\n\n- Alice books the room\n- Bob sends the notes\n' });
+    await withEnv({ ANTHROPIC_API_KEY: 'sk-test' }, async () => {
+      const result = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: 'conversations/prose-meeting-example', sleepMs: 0 });
+      expect(result.pages_marked_non_extractable).toBe(1);
     });
-    expect(byDefault.pages_llm_fallback).toBe(1);
-    expect(fallbackCalls).toBeGreaterThan(0);
-    fallbackCalls = 0;
-    await engine.setConfig('conversation_parser.llm_fallback_enabled', 'false');
-    const result = await runExtractConversationFactsCore(engine, {
-      sourceId: 'default',
-      slug: 'conversations/novel-format-example',
-      sleepMs: 0,
-    });
-    expect(result.pages_llm_fallback).toBe(0);
-    expect(result.pages_skipped).toBe(1);
     expect(fallbackCalls).toBe(0);
   });
 
