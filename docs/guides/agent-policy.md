@@ -178,6 +178,8 @@ A remote caller tried to write, move or retype the policy page. Change it with `
 
 The policy fence does not parse; the message names the line and column. While it is malformed, agents get the last approved revision, or ask for every verb when nothing was ever approved. `gbrain policy show --check` shows the problem and `gbrain policy edit` fixes it.
 
+A rule cannot hold an unprintable character (tabs and line breaks are fine). If a policy you approved in an earlier version holds one, its deny and ask rules and its budgets stay in force, and everything it allowed asks you first, until you remove the character with `gbrain policy edit` and approve the rules again.
+
 ### policy_denied
 
 In `enforced` mode, the policy denies this action, so it did not run. The answer names the rule. Change the rule with `gbrain policy allow` or `ask` if you want it to run, or have the agent do something else.
