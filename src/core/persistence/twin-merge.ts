@@ -92,15 +92,22 @@ export async function hideMergedHashes(tx: Pick<BrainEngine, 'executeRaw'>, sour
 /**
  * In a transaction that hides the live page `slug` again by reverting it to a version it was hidden in (undoing a write,
  * a restore or a file import on a merged page): the page has a new delete time, so its merge record gets that too and the
- * automatic purge keeps it. The kept page comes from the record, or from the alias when an older version merged the page or
- * dropped the record. Not from the `origin_twin` mark, because an import clears that. Does nothing for a page that no merge hid.
+ * automatic purge keeps it. Without a record (an older version merged the page, or dropped the record) the kept page comes
+ * from the alias or the rename history the merge wrote, which name a page that already existed; a rename of the merged page
+ * since then replaces the alias, but not the history. Not from the `origin_twin` mark, because an import clears that. Does
+ * nothing for a page that no merge hid.
  */
 export async function keepRevertedTwin(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<void> {
   const rows = await tx.executeRaw<{ id: number | string }>(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys)
     SELECT '${SYNC_DELETE_TOMBSTONE_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'page_id', p.id, 'slug', p.slug, 'kept_page_id', kept.id, 'deleted_at', p.deleted_at))
-    FROM pages p CROSS JOIN LATERAL (SELECT k.id FROM pages k LEFT JOIN op_checkpoints r ON r.op='${SYNC_DELETE_TOMBSTONE_OP}' AND r.fingerprint=p.id::text AND r.completed_keys->0->>'kept_page_id'=k.id::text
-      LEFT JOIN slug_aliases a ON a.source_id=p.source_id AND a.alias_slug=p.slug AND a.canonical_slug=k.slug
-      WHERE k.source_id=p.source_id AND k.id<>p.id AND (r.op IS NOT NULL OR a.alias_slug IS NOT NULL) ORDER BY r.op IS NULL LIMIT 1) kept
+    FROM pages p CROSS JOIN LATERAL (SELECT k.id FROM pages k JOIN (
+        SELECT r.completed_keys->0->>'kept_page_id' AS id, NULL AS slug, NULL::timestamptz AS merged_at, NULL::timestamptz AS left_at FROM op_checkpoints r WHERE r.op='${SYNC_DELETE_TOMBSTONE_OP}' AND r.fingerprint=p.id::text
+        UNION ALL SELECT NULL, a.canonical_slug, a.created_at, NULL FROM slug_aliases a WHERE a.source_id=p.source_id AND a.alias_slug=p.slug
+        UNION ALL SELECT NULL, h.new_slug, h.created_at, NULL FROM slug_rename_history h WHERE h.source_id=p.source_id AND h.old_slug=p.slug
+        UNION ALL SELECT NULL, h.new_slug, h.created_at, own.created_at FROM slug_rename_history own JOIN slug_rename_history h ON h.source_id=own.source_id AND h.old_slug=own.old_slug
+          WHERE own.source_id=p.source_id AND own.new_slug=p.slug) said
+        ON k.id::text=said.id OR (k.slug=said.slug AND p.created_at<said.merged_at AND k.created_at<COALESCE(said.left_at, said.merged_at))
+      WHERE k.source_id=p.source_id AND k.id<>p.id ORDER BY said.id IS NULL, said.merged_at DESC LIMIT 1) kept
     WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NOT NULL
     ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at=now(), completed_keys=EXCLUDED.completed_keys RETURNING fingerprint AS id`, [sourceId, slug]);
   if (rows.length) await hideMergedHashes(tx, sourceId, rows.map(row => Number(row.id)));

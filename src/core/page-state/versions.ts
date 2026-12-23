@@ -35,13 +35,10 @@ async function stampableReason(tx: BrainEngine, sourceId: string, history: Versi
  * Version the same canonical view an API reader receives, including withdrawals.
  * `preimage` (#5984) is the caller's own read of the page under its page guard
  * in this transaction; it is versioned as read, without a second read.
- * A hidden page is versioned just before a write or restore shows it again, so a merged one gets its merge record here
- * while its row still proves the merge (#13156): one an older version merged has none, and undoing the write needs it.
  */
 export async function createPageVersion(engine: BrainEngine, slug: string, sourceId: string, preimage?: PageSnapshot, history: VersionHistory = {}): Promise<PageVersion> {
   const insert = async (tx: BrainEngine, snapshot: PageSnapshot) => {
     const { page, tags, revision } = snapshot;
-    if (page.deleted_at != null) await (await import('../persistence/twin-merge.ts')).recordMergedTwins(tx, [Number(page.id)]);
     if (history.historyGap) await tx.executeRaw('UPDATE pages SET version_history_gap_at = now() WHERE id = $1', [page.id]);
     const reason = await stampableReason(tx, sourceId, history);
     if (isSegmentedPage(page)) return insertSegmentedVersion(tx, snapshot, reason);

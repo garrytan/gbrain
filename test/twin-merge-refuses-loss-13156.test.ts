@@ -152,6 +152,22 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     expect((await readMergedTwinIds(engine, [t.twin.page_id])).size).toBe(0);
   });
 
+  for (const first of ['the other page had the name first', 'the page had the name first'] as const) test(`a page that shared a name with another page and was never merged expires as usual after an undone restore: ${first}`, async () => {
+    const tag = randomUUID().slice(0, 8), name = `notes/shared-${tag}`, moved = `${name}-moved`;
+    const rename = async (to: string) => { expect(await renamePageOntoSlug(engine, { sourceId, oldSlug: name, newSlug: to, to: `${to}.md` })).toBe('renamed'); };
+    let page: { page_id: number; slug: string };
+    if (first === 'the other page had the name first') { await put(name, 'Another page.', `${name}.md`); await rename(moved); page = await put(name, 'A page of its own.'); }
+    else { page = await put(name, 'A page of its own.', `${name}.md`); await rename(moved); page.slug = moved; await put(name, 'Another page.', `${name}.md`); await rename(`${name}-other`); }
+    const ctx = { engine, sourceId, remote: true, transport: 'http', dryRun: false, config: { engine: engine.kind, embedding_disabled: true }, takesHoldersAllowList: ['world'], logger: { info() {}, warn() {}, error() {} } } as never;
+    const call = (operation: string, more: Record<string, unknown>) => operationsByName[operation]!.handler(ctx, { slug: page.slug, source_id: sourceId, request_id: randomUUID(), ...more });
+    await write(tx => tx.softDeletePage(page.slug, { sourceId }));
+    await call('restore_page', { force: true });
+    const [hidden] = await engine.executeRaw<{ id: number }>('SELECT id FROM page_versions WHERE page_id=$1 AND is_deleted ORDER BY id DESC LIMIT 1', [page.page_id]);
+    await call('revert_version', { version_id: Number(hidden!.id), expected_revision: (await engine.readPageSnapshot(page.slug, { sourceId, includeDeleted: true }))!.revision });
+    expect((await engine.executeRaw<{ hidden: boolean }>('SELECT deleted_at IS NOT NULL AS hidden FROM pages WHERE id=$1', [page.page_id]))[0]).toEqual({ hidden: true });
+    expect((await readMergedTwinIds(engine, [page.page_id])).size).toBe(0);
+  });
+
   test('a duplicate whose takes, facts and links the survivor holds too is still merged, whatever the row numbers', async () => {
     const t = await trio();
     await take(t.survivor.page_id, 1, 'Acme Example will grow'); await take(t.twin.page_id, 4, 'Acme Example will grow');
