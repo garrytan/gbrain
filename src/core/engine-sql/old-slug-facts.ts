@@ -58,8 +58,9 @@ const ONLY_ONE_PAGE_HAD_SLUG = sqlFragment`NOT EXISTS (SELECT 1 FROM slug_rename
   AND NOT EXISTS (SELECT 1 FROM pages t JOIN page_versions v ON v.page_id = t.id WHERE t.source_id = a.source_id AND t.slug = a.canonical_slug AND v.is_deleted AND v.snapshot_at >= a.created_at)`;
 
 /**
- * A page deleted for good leaves nothing that says it had its slug. If a renamed page had that slug before, a rename row
- * from the slug to itself records that another page held it too, so ONLY_ONE_PAGE_HAD_SLUG is false from then on.
+ * A page deleted for good leaves nothing that says it had its slug or the slugs it left. Where such a slug redirects to
+ * another page, a rename row from the slug to itself records that a second page had it, so ONLY_ONE_PAGE_HAD_SLUG is
+ * false from then on.
  */
 export async function markSlugsHeldAgain(raw: Raw, sourceId: string, slugs: readonly string[]): Promise<void> {
   const mark = renderFragment(sqlFragment`INSERT INTO slug_rename_history (source_id, old_slug, new_slug)

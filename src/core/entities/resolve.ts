@@ -368,7 +368,8 @@ async function tryOrgDirVariant(engine: BrainEngine, source_id: string, raw: str
  * #13121: the live page a path-shaped slug was renamed or merged into, when no other page ever had that slug (readRenamedPage).
  * A live page that holds the slug now wins, also when the reference spells it in another case, and one the caller may
  * not read hides the record: the slug names that page, not the one that left it. Null for a bare name, a slug with no
- * record, and a page gone or outside the caller's read policy.
+ * record, a page gone or outside the caller's read policy, and a renamed page that names another page as its
+ * replacement: facts under the old slug would then be read as, or filed on, a page that never had it.
  */
 async function followSlugAliasWithCtx(engine: BrainEngine, source_id: string, trimmed: string, ctx: NormalizedResolveCtx): Promise<{ slug: string; type: string | null } | null> {
   if (!trimmed.includes('/')) return null;
@@ -377,7 +378,7 @@ async function followSlugAliasWithCtx(engine: BrainEngine, source_id: string, tr
   const target = held ? slug : await readRenamedPage(engine, source_id, slug);
   if (!target) return null;
   const [page] = await canonicalPages(engine, source_id, [target], ctx.retirementPrivacy, ctx);
-  return page && (held || !ctx.acceptRename || ctx.acceptRename(page.slug)) ? page : null;
+  return page && (held || page.slug === target && (!ctx.acceptRename || ctx.acceptRename(page.slug))) ? page : null;
 }
 
 const NAME_NOISE_TOKENS = new Set(['the', 'inc', 'llc', 'ltd', 'co', 'corp', 'corporation', 'plc', 'gmbh']);

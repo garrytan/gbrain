@@ -308,6 +308,43 @@ for (const backend of testBackends()) describe(`[${backend}] a remembered fact i
     }
   }), 240_000);
 
+  for (const how of ['purged', 'expired'] as const) test(`two pages had the slug: once the first is ${how}, a fact under it still does not go to the second`, () => managed(async ({ engine, ctx, root }) => {
+    await renamedPage(engine, root);
+    await call(ctx, 'put_page', { slug: OLD, content: ROBERT });
+    await settleManagedGitEffects(engine);
+    await sync(engine, root);
+    git(root, 'mv', `${OLD}.md`, 'people/rob-example.md'); git(root, 'commit', '-qm', 'rename the second page');
+    expect((await sync(engine, root)).renamed).toBe(1);
+    await remove(ctx, NEW, how === 'purged');
+    if (how === 'expired') {
+      await seed(engine, `UPDATE pages SET deleted_at = deleted_at - interval '100 hours' WHERE slug = $1 RETURNING id`, [NEW]);
+      expect((await purgeDeletedPagesForCycle(engine, 72)).count).toBe(1);
+    }
+    const claim = 'Is allergic to peanuts.';
+    expect((await remember(ctx, claim, OLD)).entity_slug).toBe(OLD);
+    await upkeep(engine);
+    expect(head(root, 'people/rob-example')).toContain('dentist');
+    expect(head(root, 'people/rob-example')).not.toContain(claim);
+    expect(await recalls(ctx, OLD)).toContain(claim);
+  }), 240_000);
+
+  test('an old slug is not followed through a page that another page replaced: its facts stay findable under it', () => managed(async ({ engine, ctx, root }) => {
+    await renamedPage(engine, root);
+    const claim = 'Bob Example plays the cello.';
+    await legacyFact(engine, claim, OLD);
+    await call(ctx, 'put_page', { slug: 'people/robin-example', content: person('Robin Example', 'Runs a studio in Lagos.') });
+    await call(ctx, 'put_page', { slug: NEW, content: person('Bob Example', ABOUT, 'superseded_by: people/robin-example\n'),
+      expected_revision: (await engine.readPageSnapshot(NEW, { sourceId: 'default' }))!.revision });
+    expect(await recalls(ctx, OLD)).toContain(claim);
+    expect(JSON.stringify(await call(ctx, 'recall', { entity: OLD, question: 'Who plays the cello?' }))).toContain(claim);
+    const later = 'Bob Example sold the cello.';
+    expect((await remember(ctx, later, OLD)).entity_slug).toBe(OLD);
+    expect(await recalls(ctx, OLD)).toContain(later);
+    await upkeep(engine);
+    expect(head(root, 'people/robin-example')).not.toContain(later);
+    expect((await rehomePreview(engine)).find(e => e.item === `default:${OLD}`)).toMatchObject({ class: 'old_slug_reused', detail: expect.stringContaining(NEW) });
+  }), 240_000);
+
   test('a fact under the old slug does not go to someone else who was given the new slug', () => managed(async ({ engine, ctx, root }) => {
     await renamedPage(engine, root);
     await remove(ctx, NEW);
