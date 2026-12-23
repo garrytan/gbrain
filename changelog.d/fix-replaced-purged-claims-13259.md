@@ -2,7 +2,7 @@
 
 ### Fixed
 - Automatic extraction leaves out a claim that `remember` with `replaces` corrected when it reads the same note again, on managed and unmanaged brains. The rest of the note is still saved, another note can still state the claim, and `remember` still brings it back on purpose. The old words typed into the same note again without a later date stay out, for example "Alice is the finance lead" after you corrected it (#13259).
-- On a managed brain, a claim that went with a deleted note in the 72-hour purge is refused alone. Before, it refused every new fact about the same person found in the same note. The other facts are kept until they are saved, also when gbrain stops in between. The purge that `gbrain forget <id> --purge` runs still refuses the whole group (#13259).
+- On a managed brain, a claim that went with a deleted note in the 72-hour purge is refused alone. Before, it refused every new fact about the same person found in the same note. The other facts are saved, also when gbrain stops in between. If they stay unsaved for 30 days, their transcript is kept instead of deleted. The purge that `gbrain forget <id> --purge` runs still refuses the whole group (#13259).
 
 ### Added
 - Extraction results name both kinds of claim under `skipped_claims`, with the entity, the claim and the reason (`claim_replaced` or `purged_content`).

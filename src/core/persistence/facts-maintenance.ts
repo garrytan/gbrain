@@ -172,6 +172,8 @@ export interface ManagedFactsSession {
   reportRefusals?: boolean;
   /** #13259: the claims the retention purge took, left out of this batch and its follow-ups by name; one list for the whole run. */
   leftOut?: SkippedClaim[];
+  /** #13259: a sweep's part whose earlier read found facts that were never saved (resumeSweepPart). */
+  reread?: boolean;
   derivation?: DerivationDeclaration;
   /**
    * #6778: the publish wait, one budget per session: 30 s bounded by the job's deadline
@@ -570,6 +572,10 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
   }
   const uncommittedEntities = [...failedEntities, ...refused];
   for (const row of [failed, pending]) if (row) throwAttributedWriteResponse(row, session, uncommittedEntities);
+  // #13259: the earlier read's facts are gone, so nothing shows that this one found them all. The purge kept such a text before, too.
+  if (session.reread && session.leftOut?.length) throw opError('purged_content', 'A text whose earlier facts were never saved was read again, and a claim in it was purged.',
+    `What this read found is saved, except the purged claim. An earlier read of the same text in source ${session.authority.sourceId} found facts that were not saved and are no longer kept, so the text stays unfinished and is not deleted.`,
+    { fix: receiptFix(session.completionRequestId) });
   // #7602: the refusal stands after every follow-up walk, so a retry replays the same stored receipt.
   if (refused.length) {
     const refusals = await describeRefusals(engine, refused);
@@ -607,7 +613,8 @@ async function followedBatch(engine: BrainEngine, session: ManagedFactsSession):
  * #13438: a part of a transcript is read once and its facts are kept with the refused requests, for as long as receipts
  * are (persistence.receipt_retention_days). Once they expired, or no follow-up can re-admit them, the part is read again
  * (null: the caller pays for one extraction) under the next read's own batch key, moved onto `session`. Never while a
- * refused page's table still cannot be read, or in a run that just re-admitted them.
+ * refused page's table still cannot be read, or in a run that just re-admitted them. #13259: a later read that meets a
+ * purged claim saves the rest and leaves the part unfinished (`reread`, collectManagedFacts).
  */
 async function resumeSweepPart(engine: BrainEngine, session: ManagedFactsSession): Promise<ManagedFactsResult | null> {
   const root = session.batchKey;
@@ -616,14 +623,14 @@ async function resumeSweepPart(engine: BrainEngine, session: ManagedFactsSession
     return { batchKey, completionRequestId: managedFactRequestId(batchKey, '__managed_facts_complete__') };
   };
   let next = 1;
-  while (await getWriteRequest(engine, session.authority.principal, read(next).completionRequestId)) Object.assign(session, read(next++));
+  while (await getWriteRequest(engine, session.authority.principal, read(next).completionRequestId)) Object.assign(session, read(next++), { reread: true });
   try {
     const rows = await followedBatch(engine, session);
     if (!rows || !await needsReading(engine, session, rows)) return rows && await collectManagedFacts(engine, session, rows);
   } catch (error) {
     if (!(error instanceof OperationError) || error.code !== 'facts_payload_expired') throw error;
   }
-  Object.assign(session, read(next), { leftOut: undefined });
+  Object.assign(session, read(next), { leftOut: undefined, reread: true });
   return null;
 }
 

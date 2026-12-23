@@ -26,7 +26,7 @@ import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
-import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactReceipt, compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { gcCorpusTurnFiles } from '../src/core/context/corpus-segments.ts';
+import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactReceipt, compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { CORPUS_FAILURE_SUFFIX, gcCorpusTurnFiles, listCorpusFailures } from '../src/core/context/corpus-segments.ts';
 import { openAppendBrain } from './helpers/append-brain.ts'; import { spoolPath } from './helpers/corpus-spool.ts';
 import { ALICE, BOB, noteFactsBrain, type NoteFactsBrain, type NoteRead } from './helpers/note-facts-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -539,17 +539,19 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     expect(await holding(b, JUNE)).toEqual([]);
   });
 
-  part('a part read again because its page is another page now names a purged claim once', async b => {
+  part('a part read again because its page is another page now saves the rest and stays unfinished when a claim was purged', async b => {
     await b.tombstone(OLD, null, 'retention purge');
     await refusedOnce(b, 'page_identity_changed');
-    const read = await sweep(b);
+    // Whether this read found everything the first one did cannot be shown, so the part stays unfinished.
+    for (let i = 0; i < 2; i++) await expect(sweep(b)).rejects.toMatchObject({ code: 'purged_content' });
     expect(await b.recalled()).toEqual([TRIP]);
-    expect(read).toMatchObject({ inserted: 1, withdrawn_skipped: 1 });
-    expect(read.skipped_claims).toEqual([purged()]);
+    expect(await b.engine.executeRaw("SELECT intent->'left_out' AS out FROM persistence_requests WHERE slug='__managed_facts_complete__' AND state='committed'")).toEqual([{ out: [{ entity_slug: ALICE, reason: 'purged_content' }] }]);
   });
 
-  for (const forgotten of [false, true]) for (const wait of ['a day', '40 days']) part(`a transcript whose save stopped at that purge keeps its other fact, also when it is read no better and cleaned up (${forgotten ? 'a forgotten' : 'an unknown'} claim, ${wait} later)`, async b => {
-    if (forgotten) { await b.remember(OLD); await b.forget(OLD); }
+  const WAYS = { 'an unknown claim, purged while saving': 'stop', 'a forgotten claim, purged while saving': 'stop',
+    'a claim purged before, and a page edited by hand': 'edit', 'a claim purged while saving to a page edited by hand': 'edit' } as const;
+  for (const [way, kind] of Object.entries(WAYS)) for (const wait of ['a day later', '40 days later', '40 days later, saved by an older version'] as const) part(`a transcript whose facts were refused is not deleted before they are saved, also when it is read again with less (${way}, ${wait})`, async b => {
+    if (way.startsWith('a forgotten')) { await b.remember(OLD); await b.forget(OLD); }
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-13259-corpus-'));
     let found = said, calls = 0;
     __setChatTransportForTests((async (): Promise<ChatResult> => {
@@ -559,41 +561,78 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
         usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } } as unknown as ChatResult;
     }) as never);
     const { readPageSnapshot } = b.engine;
+    const protocol = (sql: string) => b.engine.transaction(async tx => {
+      await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+      await tx.executeRaw(sql);
+    });
+    const expire = async () => {
+      await protocol("UPDATE persistence_requests SET completed_at=completed_at-interval '40 days' WHERE operation='extract_facts'");
+      await compactWriteReceipts(b.engine, 30);
+      for (const row of await b.engine.executeRaw<Parameters<typeof compactReceipt>[1]>("SELECT id,principal_kind,principal_id FROM persistence_requests WHERE operation='extract_facts' AND NOT compacted")) await compactReceipt(b.engine, row);
+      expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND intent IS NOT NULL")).toEqual([]);
+    };
     try {
       await b.engine.setConfig('dream.synthesize.session_corpus_dir', dir);
       const file = spoolPath(dir, 'example-session.txt', 'default');
       writeFileSync(file, toCorpusText([{ role: 'user', text: `${said.join('. ')}. ${'Planning notes for the example roadmap. '.repeat(40)}` }, { role: 'assistant', text: 'Noted. '.repeat(40) }]));
-      const run = () => runMaintenanceSweep(b.engine, { sourceId: 'default', budgetMs: 60_000, log() {},
-        capabilities: { embeddings: { available: false }, extraction: { available: true, provider: 'anthropic' }, search: 'keyword-only', mode: 'keyed' } });
-      let stopped = false;
-      b.engine.readPageSnapshot = async function (this: typeof b.engine, slug, opts) {
+      const run = async () => {
+        for (const { full, record } of listCorpusFailures(dirname(file))) writeFileSync(full + CORPUS_FAILURE_SUFFIX, JSON.stringify({ ...record, last_at: 0 }));
+        const { corpusIngested } = await runMaintenanceSweep(b.engine, { sourceId: 'default', budgetMs: 60_000, log() {},
+          capabilities: { embeddings: { available: false }, extraction: { available: true, provider: 'anthropic' }, search: 'keyword-only', mode: 'keyed' } });
+        gcCorpusTurnFiles(dirname(file), 0, Date.now() + 1000);
+        return corpusIngested;
+      };
+      const page = join((await b.engine.executeRaw<{ local_path: string }>("SELECT local_path FROM sources WHERE id='default'"))[0]!.local_path, `${ALICE}.md`), before = readFileSync(page, 'utf8');
+      let stopped = false, reads = 0;
+      if (kind === 'stop') b.engine.readPageSnapshot = async function (this: typeof b.engine, slug, opts) {
         if (!stopped && slug === ALICE && opts?.includeDeleted === undefined && (await this.executeRaw("SELECT 1 FROM persistence_requests WHERE error_code='purged_content'")).length) {
           stopped = true;
           throw new Error('synthetic stop');
         }
         return readPageSnapshot.call(this, slug, opts);
       } as typeof readPageSnapshot;
-      expect((await b.purgedWhileSaving(OLD, run)).corpusIngested).toBe(0);
-      expect(stopped).toBe(true);
-      if (wait === '40 days') {
-        await b.engine.transaction(async tx => {
-          await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
-          await tx.executeRaw("UPDATE persistence_requests SET completed_at=completed_at-interval '40 days' WHERE operation='extract_facts'");
-        });
-        await compactWriteReceipts(b.engine, 30);
-        const refused = await b.engine.executeRaw<Parameters<typeof compactReceipt>[1]>("SELECT id,principal_kind,principal_id FROM persistence_requests WHERE operation='extract_facts' AND state<>'committed'");
-        for (const row of refused) expect(await compactReceipt(b.engine, row)).toEqual({ skipped: 'unsaved_facts' });
+      else {
+        appendFileSync(page, '\nA line by hand.\n');
+        if (way.startsWith('a claim purged before')) await b.tombstone(OLD, null, 'retention purge');
+        else b.engine.readPageSnapshot = async function (this: typeof b.engine, slug, opts) {
+          if (slug === ALICE && opts?.includeDeleted && ++reads === 2) await b.tombstone(OLD, null, 'retention purge');
+          return readPageSnapshot.call(this, slug, opts);
+        } as typeof readPageSnapshot;
+      }
+      expect(await (kind === 'stop' ? b.purgedWhileSaving(OLD, run) : run())).toBe(0);
+      expect(await b.engine.executeRaw('SELECT 1 FROM fact_purges')).toHaveLength(1);
+      expect(stopped).toBe(kind === 'stop');
+      writeFileSync(page, before);
+      expect(await b.recalled()).toEqual([]);
+      // The version before this one dropped the text of the whole refused group.
+      if (wait.endsWith('older version')) await protocol("UPDATE persistence_requests SET intent=NULL,error_code='purged_content' WHERE operation='extract_facts' AND slug<>'__managed_facts_complete__' AND state<>'committed'");
+      if (wait !== 'a day later') await expire();
+      if (wait === 'a day later' && way.startsWith('a claim purged while')) {
+        // Two causes at once: the follow-up of the purge met the edited page. Its fact waits until the requests expire, then the text is read again.
+        expect(await run()).toBe(0);
+        expect(calls).toBe(1);
+        await expire();
+        expect(await run()).toBe(0);
+        expect(await b.recalled()).toEqual([TRIP]);
+        expect(existsSync(file)).toBe(true);
+        return;
       }
       found = [OLD];
-      expect((await run()).corpusIngested).toBe(1);
-      gcCorpusTurnFiles(dirname(file), 0, Date.now() + 1000);
-      expect(existsSync(file)).toBe(false);
-      expect(await b.recalled()).toEqual([TRIP]);
-      expect(calls).toBe(1);
-      expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND intent::text LIKE '%'||$1::text||'%'", [OLD])).toEqual([]);
-      // The kept facts expire like any receipt once they are saved.
-      await compactWriteReceipts(b.engine, 0);
-      expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND state<>'committed' AND NOT compacted")).toEqual([]);
+      if (wait === 'a day later') {
+        expect(await run()).toBe(1);
+        expect(existsSync(file)).toBe(false);
+        expect(await b.recalled()).toEqual([TRIP]);
+        expect(calls).toBe(1);
+        expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND intent::text LIKE '%'||$1::text||'%'", [OLD])).toEqual([]);
+        return;
+      }
+      for (let i = 0; i < 4; i++) {
+        if (i === 2) await expire();
+        expect(await run()).toBe(0);
+        expect(existsSync(file)).toBe(true);
+      }
+      // Read once more, not on every run, and never as finished.
+      expect(calls).toBe(2);
     } finally { b.engine.readPageSnapshot = readPageSnapshot; rmSync(dir, { recursive: true, force: true }); }
   });
 });

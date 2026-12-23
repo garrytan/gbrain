@@ -55,16 +55,6 @@ export async function keepUnpurgedFacts(tx: BrainEngine, row: Pick<WriteRequest,
   return trimmed ?? null;
 }
 
-/**
- * #13259: a refused request of an extraction whose facts keepUnpurgedFacts kept after a purge and no later request has saved
- * yet. Compaction leaves it (compactReceipt, whoever asks): a transcript read again without them could be marked done, then deleted.
- */
-export const UNSAVED_KEPT_FACTS_SQL = (r: string) => `(${r}.operation='extract_facts' AND ${r}.state<>'committed' AND EXISTS (SELECT 1 FROM persistence_requests k
-  WHERE k.principal_kind=${r}.principal_kind AND k.principal_id=${r}.principal_id AND k.source_id=${r}.source_id AND k.operation='extract_facts' AND k.error_code='purged_content'
-  AND k.intent->>'inputDigest'=${r}.intent->>'inputDigest' AND k.intent ? 'left_out' AND k.intent->'facts'<>'[]'::jsonb
-  AND NOT EXISTS (SELECT 1 FROM persistence_requests c WHERE c.principal_kind=k.principal_kind AND c.principal_id=k.principal_id AND c.sequence>k.sequence
-    AND c.operation='extract_facts' AND c.state='committed' AND c.source_id=k.source_id AND c.slug=k.slug AND c.outcome->>'input_digest'=k.intent->>'inputDigest')))`;
-
 /** Selected by completeWrite's terminal statement (#6007: no extra round trip): does the source hold any fact or page tombstone? */
 export const PURGE_PRESENCE_COLUMNS = `EXISTS (SELECT 1 FROM fact_purges WHERE source_id=done.source_id) AS purge_has_facts,
     EXISTS (SELECT 1 FROM page_purges WHERE source_id=done.source_id) AS purge_has_pages`;
