@@ -7,6 +7,7 @@
  */
 const SIGNS = /(?<=[\p{L}\p{N}])(\++(?![+\p{L}\p{N}])|#(?![\p{L}\p{N}]))/gu;
 const SIGNED_WORD = /[\p{L}\p{N}]+(?:\++(?![+\p{L}\p{N}])|#(?![\p{L}\p{N}]))/gu;
+const WORD = new RegExp(`${SIGNED_WORD.source}|[\\p{L}\\p{N}]+`, 'gu');
 const WRITTEN_SIGN = /--(plus|sharp)(?=[-./]|$)/g;
 
 /** A name with the signs of a key as characters again: `c--plus--plus-example` -> `c++-example`. Any other name is unchanged. */
@@ -34,6 +35,5 @@ export function slugWithSigns(text: string, slug: (part: string) => string): str
   }, '');
 }
 
-/** The name with each sign as part of its word, so a comparison by words tells `C++`, `C#`, `C` and "C Plus" apart. */
-export const joinSigns = (name: string): string => isSignedName(name)
-  ? signed(name).replace(SIGNS, signs => `${[...signs].map(sign => sign === '+' ? 'plus' : 'sharp').join('')} `) : name;
+/** The words of a folded name, a sign staying a character of its word: `C++`, `C#`, `C`, "C Plus" and "Cplusplus" all differ. */
+export const wordsWithSigns = (folded: string): string[] => folded.match(WORD) ?? [];

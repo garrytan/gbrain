@@ -318,6 +318,23 @@ for (const backend of testBackends()) for (const strict of [true, false]) descri
     expect(await resolveEntityForSave(engine, 'default', 'projects/legacy--plus')).toMatchObject({ slug: 'projects/legacy--plus', source: 'exact_page' });
   }), 300_000);
 
+  test('a page that spells a sign out in letters is not the one a signed name means', () => brain(async ({ engine, ctx, remote, upkeep }) => {
+    const cases: Array<[name: string, slug: string, title: string]> = [['Example+ Tools', 'projects/exampleplus-tools', 'Exampleplus Tools'], ['Muster# Kit', 'projects/mustersharp-kit', 'Mustersharp Kit']];
+    for (const [name] of cases) await remember(ctx, `${name} had a first draft.`, name);
+    for (const [, slug, title] of cases) await put(ctx, slug, title, 'project');
+    await upkeep();
+    for (const [name, slug, title] of cases) {
+      for (const [who, caller] of [['local', ctx], ['remote', remote]] as const) expect(await remember(caller, `${name} was shown (${who}).`, name)).toMatchObject({ entity_slug: nameKey(name) });
+      const connector = `${name} was read by the connector.`;
+      expect(await writeSingleFact(engine, 'default', { fact: connector, entity: name, provenance: 'connector 2026-12-01', visibility: 'world', remote: false })).toMatchObject({ entity_slug: nameKey(name) });
+      for (const fact of [`${name} had a first draft.`, `${name} was shown (local).`, connector]) {
+        expect({ fact, on: await recalls(ctx, slug, fact) }).toEqual({ fact, on: false });
+        expect({ fact, by: await recalls(ctx, name, fact) }).toEqual({ fact, by: true });
+      }
+      expect(await remember(ctx, `${title} has a page.`, title)).toMatchObject({ entity_slug: slug });
+    }
+  }), 300_000);
+
   test('a claim forgotten under an old key stays forgotten, and an old fact can be replaced by its name', () => brain(async ({ engine, ctx }) => {
     for (const [name, key] of [['CLAUDE.md', 'claude-md'], ['C++', 'c']] as const) {
       const [forgotten, replaced] = [`${name} was slow in May.`, `${name} has 200 lines.`];

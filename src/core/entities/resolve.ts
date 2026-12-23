@@ -41,7 +41,7 @@ import { isMissingSchemaObject, normalizeSlug } from '../utils.ts';
 import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
-import { isSignedName, joinSigns, keyToName, signedWords, slugWithSigns } from './name-signs.ts';
+import { isSignedName, keyToName, signedWords, slugWithSigns, wordsWithSigns } from './name-signs.ts';
 import { BASENAME_DIRS, NAME_KEY_PAGE_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
 
 /** Cutoff and read-policy options for shared entity resolution (B2). */
@@ -398,9 +398,9 @@ export function isFactEntityPage(slug: string, type: string | null): boolean {
     && TYPED_FACT_ENTITY_DIRS.some(dir => slug.startsWith(dir) && !slug.slice(dir.length).includes('/'));
 }
 
-function nameTokens(value: string): string {
+function nameTokens(value: string, signs = false): string {
   const folded = foldNonDecomposingLatin(value).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-  const tokens = folded.split(/[^\p{L}\p{N}]+/u).filter(token => token && !NAME_NOISE_TOKENS.has(token));
+  const tokens = (signs ? wordsWithSigns(folded) : folded.split(/[^\p{L}\p{N}]+/u)).filter(token => token && !NAME_NOISE_TOKENS.has(token));
   return [...new Set(tokens)].sort().join(' ');
 }
 
@@ -412,7 +412,7 @@ function nameTokens(value: string): string {
  * different entity. With `keepSigns`, neither do "C" and "C++".
  */
 export function sameEntityName(reference: string, candidateTitle: string | null | undefined, candidateSlug: string, keepSigns = false): boolean {
-  const words = (name: string) => nameTokens(keepSigns ? joinSigns(name) : name);
+  const words = (name: string) => keepSigns && isSignedName(name) ? nameTokens(keyToName(name), true) : nameTokens(name);
   const wanted = words(reference);
   return wanted !== '' && (wanted === words(candidateTitle ?? '') || wanted === nameTokens(candidateSlug.split('/').pop() ?? ''));
 }
