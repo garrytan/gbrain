@@ -8,8 +8,9 @@
  *   - Takes, facts and timeline entries on other pages carry no label: they get the `needs_rederive` mark a purge gives
  *     them, which hides them and changes no row.
  * A config key of the deleted page records the labels each page had, so its restore puts them back. An entry stays `pending`
- * until its label is written, so an interrupted run and a refused write (`writing`) and a page that is itself deleted (`waiting`)
- * are tried again. A new page saved under the deleted name is another page: the record is never used to open anything for it.
+ * until its label is known to be written, so an interrupted run, a refused write and a page that is itself deleted are tried again.
+ * A restore opens no `pending` page: its label may be the owner's own by then, so it stays closed until the owner opens it. A new
+ * page saved under the deleted name is another page, and the record is never used to open anything for it.
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
@@ -30,20 +31,11 @@ const markReason = (pageId: number, hash: string | null) => `closed page deleted
 const closedSql = (alias: string) => `(NOT ${privacyPartSql(alias)} OR ${readerLimitedSql(alias)})`;
 const deletedUs = (alias: string) => `floor(extract(epoch FROM ${alias}.deleted_at)*1000000)::bigint`;
 
-interface ClosedPage { id: number; readers: boolean; pending?: 'writing' | 'waiting'; visibility?: unknown; readable_by?: unknown }
+interface ClosedPage { id: number; readers: boolean; pending?: true; visibility?: unknown; readable_by?: unknown }
 /** `hash`: the deleted page's content hash, which tells its restore from a new page saved under its name. */
 interface ClosedRecord { hash: string | null; pages: ClosedPage[] }
 interface Deletion extends Origin { limited: boolean; hash: string | null }
 const parsed = <T>(saved: string | null | undefined, empty: T): T => saved ? JSON.parse(saved) as T : empty;
-
-/** The entries whose page is closed by this module: written, or `writing` with the closing labels on the page now, because the run stopped after the write. */
-async function closedEntries(engine: BrainEngine, pages: ClosedPage[]): Promise<ClosedPage[]> {
-  const cut = pages.filter(entry => entry.pending === 'writing');
-  const landed = new Set(cut.length ? (await engine.executeRaw<{ id: number; nobody: boolean }>(`SELECT p.id, p.frontmatter->'readable_by' = '[]'::jsonb AS nobody FROM pages p
-    WHERE p.id = ANY($1::int[]) AND p.frontmatter->>'visibility' = 'private'`, [cut.map(entry => entry.id)], bounded))
-    .filter(row => row.nobody === true || !cut.find(entry => entry.id === Number(row.id))!.readers).map(row => Number(row.id)) : []);
-  return pages.filter(entry => !entry.pending || (entry.pending === 'writing' && landed.has(entry.id))).map(({ pending: _, ...entry }) => entry);
-}
 
 /** Closes what was made from one deleted page, and the pages in `lineage` that only name it; false when something is left to do. */
 async function closeMadeFrom(engine: BrainEngine, page: Deletion, lineage: Dependent[], batch: string): Promise<boolean> {
@@ -57,7 +49,7 @@ async function closeMadeFrom(engine: BrainEngine, page: Deletion, lineage: Depen
   if (!made.length && !named.size) return complete;
   const save = (pages: ClosedPage[]) => engine.setConfig(`${CLOSED_PREFIX}${page.id}`, JSON.stringify({ hash: page.hash, pages } satisfies ClosedRecord));
   const record = parsed<ClosedRecord>(await engine.getConfig(`${CLOSED_PREFIX}${page.id}`), { hash: page.hash, pages: [] });
-  const before = await closedEntries(engine, record.hash === page.hash ? record.pages : []);
+  const before = record.hash === page.hash ? record.pages.filter(entry => !entry.pending) : [];
   const once = new Set(before.map(entry => entry.id));
   const ids = [...new Set([...made.filter(row => row.table === 'pages').map(row => Number(row.id)), ...named.keys()])].filter(id => !once.has(id));
   const readers = (id: number) => page.limited || named.get(id)?.closes_readers === true;
@@ -67,7 +59,7 @@ async function closeMadeFrom(engine: BrainEngine, page: Deletion, lineage: Depen
   [ids, page.limited, [...named.keys()]], bounded) : [])
     // Another deletion closed it already in this run: it is that one's to open again, and the run after that closes it for this one.
     .filter(row => row.visibility !== 'private' || (readers(Number(row.id)) && !(Array.isArray(row.readable_by) && row.readable_by.length === 0)));
-  const entries = open.map((row): ClosedPage => ({ id: Number(row.id), readers: readers(Number(row.id)), pending: 'writing',
+  const entries = open.map((row): ClosedPage => ({ id: Number(row.id), readers: readers(Number(row.id)), pending: true,
     ...(row.visibility != null ? { visibility: row.visibility } : {}), ...(row.readable_by != null ? { readable_by: row.readable_by } : {}) }));
   await save([...before, ...entries]);
   for (const table of new Set(made.map(row => row.table))) if (table !== 'pages') {
@@ -78,7 +70,7 @@ async function closeMadeFrom(engine: BrainEngine, page: Deletion, lineage: Depen
   if (!open.length) return complete;
   const waiting = new Set(open.filter(row => row.deleted).map(row => Number(row.id)));
   const failed = await stampLabels(engine, open.flatMap((row, i) => waiting.has(Number(row.id)) ? [] : [{ id: Number(row.id), source_id: row.source_id, slug: row.slug, edit: closingEdit(entries[i]!.readers) }]), batch);
-  await save([...before, ...entries.map(({ pending: _, ...entry }) => waiting.has(entry.id) ? { ...entry, pending: 'waiting' as const } : failed.has(entry.id) ? { ...entry, pending: 'writing' as const } : entry)]);
+  await save([...before, ...entries.map(({ pending, ...entry }) => waiting.has(entry.id) || failed.has(entry.id) ? { ...entry, pending } : entry)]);
   return complete && !failed.size;
 }
 
@@ -143,7 +135,7 @@ export async function reopenMadeFrom(engine: BrainEngine, sourceId: string, slug
     if (!record) return;
     if (record.hash === null || record.hash !== page.hash) { await engine.unsetConfig(key); return; }
     await engine.executeRaw('DELETE FROM needs_rederive WHERE reason = $1', [markReason(Number(page.id), page.hash)]);
-    const closed = await closedEntries(engine, record.pages);
+    const closed = record.pages.filter(entry => !entry.pending);
     const rows = closed.length ? await engine.executeRaw<{ id: number; source_id: string; slug: string; visibility: unknown; nobody: boolean }>(`SELECT p.id, p.source_id, p.slug, p.frontmatter->'visibility' AS visibility,
       p.frontmatter->'readable_by' = '[]'::jsonb AS nobody FROM pages p WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NULL`, [closed.map(entry => entry.id)], bounded) : [];
     const pages = rows.flatMap(row => {

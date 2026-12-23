@@ -247,11 +247,47 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect({ page: await at.reads(REPORT), hidden: await hidden() }).toEqual({ page: false, hidden: 1 });
   }), 240_000);
 
-  for (const nights of [1, 2]) test(`${on}: a run that stopped right after it wrote a label loses nothing: a restore ${nights === 1 ? 'before' : 'after'} the next night opens the page again`, () => brainWith(async at => {
+  test(`${on}: a page the owner closed after the night could not label it stays closed when the deleted page is restored`, () => brainWith(async at => {
     const { engine } = at;
-    await call(at, 'put_page', { slug: REPORT, content: '---\ntitle: One\ntype: note\nreadable_by: [bob-example, owner-example]\n---\ncanaryreport' });
+    await call(at, 'put_page', { slug: REPORT, content: note('One', 'open', 'canaryreport') });
     await madeFrom(engine, REPORT, BOARD);
-    await gone(at, 'readers');
+    await gone(at, 'private');
+    await at.age();
+    const failed = failNextRead(engine, REPORT);
+    await night(at, managed);
+    expect(failed()).toBe(true);
+    await call(at, 'put_page', { slug: REPORT, content: note('One', 'private', 'canaryreport') });
+    await unmanagedWhile(engine, !managed, () => call(at, 'restore_page', { slug: BOARD }));
+    await night(at, managed);
+    expect((await at.labels(REPORT)).visibility).toBe('private');
+    expect(await at.reads(REPORT)).toBe(false);
+  }), 240_000);
+
+  test(`${on}: a page made from two deleted ones stays closed when one is restored whose own label write had failed`, () => brainWith(async at => {
+    const { engine } = at, OTHER = 'meetings/other';
+    await call(at, 'put_page', { slug: OTHER, content: note('Other', 'private', 'The other board.') });
+    await call(at, 'put_page', { slug: REPORT, content: note('One', 'open', 'canaryreport') });
+    await madeFrom(engine, REPORT, BOARD);
+    await madeFrom(engine, REPORT, OTHER);
+    await gone(at, 'private');
+    await unmanagedWhile(engine, true, () => engine.softDeletePages([OTHER], { sourceId: 'default' }));
+    await at.age();
+    await age(engine, OTHER, 90);
+    const failed = failNextRead(engine, REPORT);
+    await night(at, managed);
+    expect(failed()).toBe(true);
+    expect(await at.reads(REPORT)).toBe(false);
+    await unmanagedWhile(engine, !managed, () => call(at, 'restore_page', { slug: BOARD }));
+    expect(await at.reads(REPORT)).toBe(false);
+    await night(at, managed);
+    expect(await at.reads(REPORT)).toBe(false);
+  }), 240_000);
+
+  test(`${on}: a page whose label was written by a run that then stopped stays closed when the deleted page is restored`, () => brainWith(async at => {
+    const { engine } = at;
+    await call(at, 'put_page', { slug: REPORT, content: note('One', 'open', 'canaryreport') });
+    await madeFrom(engine, REPORT, BOARD);
+    await gone(at, 'private');
     await at.age();
     const set = engine.setConfig;
     let saves = 0;
@@ -261,11 +297,9 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     } as typeof engine.setConfig;
     try { await night(at, managed); } finally { engine.setConfig = set; }
     expect(saves).toBe(2);
-    expect(await at.labels(REPORT)).toEqual({ visibility: 'private', readable_by: [] });
-    if (nights === 2) await night(at, managed);
     await unmanagedWhile(engine, !managed, () => call(at, 'restore_page', { slug: BOARD }));
-    expect(await at.labels(REPORT)).toEqual({ visibility: undefined, readable_by: ['bob-example', 'owner-example'] });
-    expect(await at.reads(REPORT)).toBe(true);
+    await night(at, managed);
+    expect(await at.reads(REPORT)).toBe(false);
   }), 240_000);
 
   test(`${on}: a page that names a deleted page and a private one is closed once only the deleted one hides it`, () => brainWith(async at => {
