@@ -323,6 +323,8 @@ export interface RenderedPart {
   /** The keys this collector renders (and so owns on re-ingest), and the body. */
   frontmatter: Record<string, unknown>;
   body: string;
+  /** The revision of the page this part replaces, once its added text was read (saved-page.ts). */
+  revision?: string;
 }
 
 export function renderPartContent(frontmatter: Record<string, unknown>, body: string): string {

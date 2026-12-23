@@ -255,7 +255,7 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
     const { pending: { hash, complete, requests }, ...rest } = before;
     if (states.length === requests.length && states.every(s => s === 'committed')) before = { ...rest, hash, complete };
   }
-  const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1)) : null;
+  const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1), input.slice.messages) : null;
   if (!saved) return { ...write, before, state: lost && before.hash ? 'kept' : 'write' };
   // A file without message times (Grok) dates its last message by the chat's last activity, so that one was saved under the page's last time.
   // After a refused write the ledger can name messages that were never saved.

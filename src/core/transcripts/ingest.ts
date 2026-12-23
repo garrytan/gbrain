@@ -72,6 +72,7 @@ import {
   type TranscriptLayout,
 } from './render.ts';
 import { redactAgain } from './known-secrets.ts';
+import { keepAddedText } from './saved-page.ts';
 import { keepSavedTurns, readSavedTurns } from './saved-turns.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -370,10 +371,10 @@ export async function runTranscriptsIngest(
           const stored = opts.dryRun
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, savedSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
-          const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1)) : null;
           const secrets = opts.dryRun ? null : await redactAgain(engine, { lane: 'import', sourceId: opts.sourceId ?? 'default', harness: opts.provider ?? session.meta.harness, id: transcriptFullId(session.meta.sessionId, opts.provider) },
             session, redact, { write: true });
           let redacted = secrets?.redacted ?? redact(session);
+          const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), redacted.session.messages) : null;
           outcome.redactions = redacted.redactionCount;
           const kept = saved && secrets && keepSavedTurns(saved, session, redacted, redact, { explains: secrets.explains });
           if (kept) {
@@ -463,6 +464,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   // every re-run aborts on a nonexistent slug. The caller adopted the
   // stored slug (storedTranscriptLayout read it).
   let resolvedBaseSlug = rendered.baseSlug;
+  await keepAddedText(engine, opts.sourceId ?? 'default', rendered.baseSlug, rendered.parts);
   for (const part of rendered.parts) {
     let r: { slug: string; status: 'imported' | 'skipped' | 'error' };
     try {
@@ -595,7 +597,7 @@ export async function submitTranscriptPart(
 ): Promise<{ slug: string; status: 'imported' | 'skipped' | 'error' }> {
   const snapshot = await engine.readPageSnapshot(part.slug, { sourceId, includeDeleted: true });
   const params = { slug: part.slug, content: part.content, source_id: sourceId, ...provenance,
-    ...(snapshot?.revision ? { expected_revision: snapshot.revision } : {}) };
+    ...(part.revision ?? snapshot?.revision ? { expected_revision: part.revision ?? snapshot!.revision } : {}) };
   if (await unchangedPutPage(ctx, params, snapshot)) return { slug: part.slug, status: 'skipped' };
   const { requestId, prior } = await transcriptPartRequest(ctx, sourceId, part.slug, params);
   const receipt = prior

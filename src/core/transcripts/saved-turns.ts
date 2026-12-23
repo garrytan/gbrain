@@ -15,18 +15,12 @@
  * (known-secrets.ts, and `keepMarks` for a page of an older version).
  */
 import type { BrainEngine } from '../engine.ts';
-import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
-import { TRUSTED_IMPORTER_VIAS } from '../persistence/content-author-schema.ts';
-import { bodyLines } from '../page-body/segment-lines.ts';
-import { inlineRegions } from '../page-body/tail-digest.ts';
-import { isDatedTimelineLine } from '../timeline-citations.ts';
-import { MESSAGE_ANCHOR_RE, neutralizeOutsideText } from '../outside-content.ts';
-import { importerWroteLiveTextSql } from './importer-provenance.ts';
+import { neutralizeOutsideText } from '../outside-content.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
+import { pageTurns, readSavedParts, withoutAddedText, type SavedTurn } from './saved-page.ts';
 import { fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
 
-export interface SavedTurn { label: string; timestamp: string; text: string }
 export interface SavedTurns {
   turns: SavedTurn[];
   /** Every page's text is an importer's own and names the owner's speaker label; otherwise a kept turn proves no speaker. */
@@ -39,39 +33,12 @@ export interface SavedTurns {
   readableBy?: string[];
 }
 
-function anchorIso(m: RegExpExecArray): string {
-  const hour = (Number(m[3]) % 12) + (m[5]?.toUpperCase() === 'PM' ? 12 : 0);
-  return `${m[2]}T${String(m[5] ? hour : Number(m[3])).padStart(2, '0')}:${m[4]}:00.000Z`;
-}
-
 const same = (a: SavedTurn | undefined, b: SavedTurn | undefined) => !!a && !!b && a.label === b.label && a.timestamp === b.timestamp && a.text === b.text;
 
-/** The page's lines without the fences gbrain itself added (`## Facts`, `## Takes`, `## Links`). A turn's text never has a live marker (`neutralizeOutsideText`). */
-function withoutFences(lines: readonly string[]): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const kind = /^<!--- gbrain:([a-z-]+):begin -->/.exec(lines[i]!)?.[1];
-    const end = kind ? lines.indexOf(`<!--- gbrain:${kind}:end -->`, i) : -1;
-    if (end < 0) { out.push(lines[i]!); continue; }
-    let heading = out.length - 1;
-    while (heading >= 0 && !out[heading]!.trim()) heading--;
-    if (/^## (Facts|Takes|Links)\s*$/.test(out[heading] ?? '')) out.length = heading;
-    i = end;
-  }
-  return out;
-}
-
 /** The turns of a session's part pages, in order; the messages a part repeats from the one before it count once. */
-export function parseSavedTurns(pages: ReadonlyArray<readonly string[]>): SavedTurn[] {
+export function joinParts(pages: ReadonlyArray<readonly SavedTurn[]>): SavedTurn[] {
   const out: SavedTurn[] = [];
-  for (const lines of pages) {
-    const own: Array<SavedTurn & { lines: string[] }> = [];
-    for (const line of withoutFences(lines)) {
-      const m = MESSAGE_ANCHOR_RE.exec(line);
-      if (m) own.push({ label: m[1]!, timestamp: anchorIso(m), text: '', lines: [m[6]!] });
-      else own[own.length - 1]?.lines.push(line);
-    }
-    const turns = own.map(({ lines: text, ...turn }): SavedTurn => ({ ...turn, text: text.join('\n').trimEnd() }));
+  for (const turns of pages) {
     let repeated = Math.min(OVERLAP_MESSAGES, turns.length, out.length);
     while (repeated && !turns.slice(0, repeated).every((turn, i) => same(turn, out[out.length - repeated + i]))) repeated--;
     // A continued message is never repeated, so the one before it can be.
@@ -81,37 +48,22 @@ export function parseSavedTurns(pages: ReadonlyArray<readonly string[]>): SavedT
   return out;
 }
 
-/** The saved turns of the session or day whose part pages are `baseSlug`, `baseSlug-p2`, ... and carry the ids `${idPrefix}1`, ...; null when none is live. */
-export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string): Promise<SavedTurns | null> {
-  const trusted = TRUSTED_IMPORTER_VIAS.map((_, i) => importerWroteLiveTextSql('p', `$${i + 4}`, { legacy: true })).join(' OR ');
-  const rows = await engine.executeRaw<{ id: number; slug: string; fid: string; segmented: boolean; owner_known: boolean; last_ts: string | null; readable_by: unknown }>(
-    `SELECT p.id, p.slug, p.frontmatter->>'id' AS fid, p.body_storage = 'segmented' AS segmented,
-            (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AND (${trusted}) AS owner_known, p.frontmatter->'transcript_archive'->>'last_ts' AS last_ts, p.frontmatter->'readable_by' AS readable_by
-       FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND (p.slug = $2 OR starts_with(p.slug, $3))`,
-    [sourceId, baseSlug, `${baseSlug}-p`, ...TRUSTED_IMPORTER_VIAS]);
-  const partOf = (row: { fid: string }) => (row.fid?.startsWith(idPrefix) ? Number(row.fid.slice(idPrefix.length)) : NaN);
-  const parts = rows.filter(row => Number.isSafeInteger(partOf(row))).sort((a, b) => partOf(a) - partOf(b));
-  if (!parts.length) return null;
-  const pages: string[][] = [];
-  for (const row of parts) {
-    const [lines, timeline]: [string[], string[]] = [[], []];
-    if (row.segmented) {
-      const page = { id: Number(row.id), slug: row.slug, source_id: sourceId };
-      for await (const block of bodyLines(engine, page, { regions: ['truth'] })) for (const line of block) lines.push(line);
-      for await (const block of bodyLines(engine, page, { regions: ['timeline'] })) for (const line of block) timeline.push(line);
-    } else {
-      const regions = await inlineRegions(engine, Number(row.id));
-      lines.push(...regions.truth.split('\n'));
-      timeline.push(...regions.timeline.split('\n'));
-    }
-    // A `## Timeline` line in the text put what follows it into the page's timeline; dated rows alone are a timeline of the page's own.
-    const text = timeline.some(line => MESSAGE_ANCHOR_RE.test(line)) || !timeline.some(isDatedTimelineLine);
-    pages.push(text ? [...lines, ...timeline] : lines);
-  }
-  const [first] = parts as [typeof parts[number]];
+export const parseSavedTurns = (pages: ReadonlyArray<readonly string[]>): SavedTurn[] => joinParts(pages.map(lines => pageTurns(lines).turns));
+
+/**
+ * The saved turns of the session or day whose part pages are `baseSlug`, `baseSlug-p2`, ... and carry the ids
+ * `${idPrefix}1`, ..., without what someone added under them; null when none is live. `now`: the messages the file has.
+ */
+export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, now: readonly TranscriptMessage[]): Promise<SavedTurns | null> {
+  const parts = await readSavedParts(engine, sourceId, baseSlug, idPrefix);
+  const [first] = parts;
+  if (!first) return null;
+  const said = now.map((m): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(m.text) }));
+  const pages: SavedTurn[][] = [];
+  for (const part of parts) pages.push(await withoutAddedText(engine, sourceId, part, said));
   return {
-    turns: parseSavedTurns(pages), ownerKnown: parts.every(row => row.owner_known === true), parts: partOf(parts[parts.length - 1]!),
-    ...(first.last_ts ? { lastTime: first.last_ts } : {}), ...(Array.isArray(first.readable_by) ? { readableBy: first.readable_by.map(String) } : {}),
+    turns: joinParts(pages), ownerKnown: parts.every(part => part.ownerKnown), parts: parts[parts.length - 1]!.part,
+    ...(first.lastTime ? { lastTime: first.lastTime } : {}), ...(first.readableBy ? { readableBy: first.readableBy } : {}),
   };
 }
 

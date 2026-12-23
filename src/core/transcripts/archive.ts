@@ -74,6 +74,7 @@ import {
   addDays, assertTimeZone, keepSavedDay, localDay, pendingStates, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
+import { keepAddedText } from './saved-page.ts';
 
 export type { ArchiveChannel } from './archive-day.ts';
 
@@ -1051,6 +1052,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const renamed = before?.slug && before.slug !== rendered.baseSlug
         ? [before.slug, ...Array.from({ length: Math.max(0, (before.parts ?? 1) - 1) }, (_, i) => before.slug + '-p' + (i + 2))]
         : [];
+      await keepAddedText(engine, sourceId, before?.slug ?? rendered.baseSlug, rendered.parts);
       batch.push({
         outcome,
         parts: rendered.parts,
