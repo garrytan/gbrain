@@ -2810,9 +2810,8 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
   // delivers it per MCP channel; `doctor` reads it without marking it shown.
   if (dispatchedCommand !== 'serve' && dispatchedCommand !== 'doctor') {
     try {
-      const { takeLocalBehaviorNotice } = await import('../core/behavior-change-notice.ts');
-      const notice = await takeLocalBehaviorNotice(engine, 'cli', { cfg: MERGED_CONFIG_BY_ENGINE.get(engine) ?? config });
-      if (notice) writeCliNotice(notice);
+      const { emitCliStartupNotices } = await import('./retired-feature-warnings-delivery.ts');
+      await emitCliStartupNotices(engine, MERGED_CONFIG_BY_ENGINE.get(engine) ?? config, writeCliNotice);
     } catch { /* a disclosure never breaks a command */ }
   }
 }
