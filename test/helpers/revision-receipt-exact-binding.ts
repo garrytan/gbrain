@@ -201,7 +201,7 @@ export async function proveReceiptEvidenceIdentity(engine: BrainEngine, sourceId
        WHERE p.source_id = $1 AND ${holdAppliesToPageSql('h', 'p.id', 'p.slug')}`,
       [sourceId],
     );
-    const seen = (await readSourceHoldsSql(engine, sourceId, src!.incarnation)).flatMap((h) => h.page_ids);
+    const seen = (await readSourceHoldsSql(engine, sourceId, src!.incarnation, false)).flatMap((h) => h.page_ids);
     expect([...new Set(seen)].sort()).toEqual(shared.map((r) => r.id).sort());
   };
   await addHold('notes/old-name', null, 'fp-unbound-rename');

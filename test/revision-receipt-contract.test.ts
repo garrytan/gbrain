@@ -1548,7 +1548,7 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
           ? [9007199254740992n, 9007199254740993n].map((page_id) => ({ slug: '', reason_families: ['secret_scan'], page_id, page_candidates: null }))
           : [],
     } as unknown as PGLiteEngine;
-    const holds = await readSourceHoldsSql(stub, 'default', randomUUID());
+    const holds = await readSourceHoldsSql(stub, 'default', randomUUID(), false);
     expect(holds.map((h) => h.page_ids)).toEqual([['9007199254740992'], ['9007199254740993']]);
   });
 });

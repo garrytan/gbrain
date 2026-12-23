@@ -327,8 +327,7 @@ export async function runConnectorSync(
   // conversation it no longer contains cannot be archived any more.
   if (opts.full && !listErrored && !opts.dryRun) {
     base.gone = dropUnlisted(failed, stubs);
-    dropUnlisted(pending, stubs);
-    if (base.gone.length) await saveLedgers();
+    if (dropUnlisted(pending, stubs).length + base.gone.length) await saveLedgers();
   }
 
   if (stubs.length === 0 && !listErrored && Object.keys(failed).length === 0) {

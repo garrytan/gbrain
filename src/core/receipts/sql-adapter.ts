@@ -51,6 +51,7 @@ import {
   type RevisionReceiptRequest,
 } from './types.ts';
 import { readConnectorHolds } from './connector-holds.ts';
+import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { PlainFolder, RevisionFiles, type FileMismatch } from './revision-files.ts';
 import { checkStoredChunks, type StoredChunksCheck } from './stored-chunks.ts';
 import { judgeEvidence } from './verdict.ts';
@@ -1011,7 +1012,7 @@ async function buildReceiptInSnapshot(
 
   const [genClock, holdsRaw, hasLoops, wreqLookup, pagesQuery] = await Promise.all([
     readGenerationClockSql(engine, req.source_id, pageClock.seq),
-    Promise.all([readSourceHoldsSql(engine, req.source_id, sourceMeta.incarnation), readConnectorHolds(engine, sourceMeta)]).then((holds) => holds.flat()),
+    Promise.all([readSourceHoldsSql(engine, req.source_id, sourceMeta.incarnation, isConnectorSourceKind(sourceMeta.config?.kind)), readConnectorHolds(engine, sourceMeta)]).then((holds) => holds.flat()),
     hasSourceOpenLoopsSql(engine, req.source_id),
     readWriteRequestAndEffectsSql(engine, req.source_id, req.write_request_id ?? req.expected_write_request_id ?? null),
     readSourcePagesForReceiptSql(engine, req.source_id, {

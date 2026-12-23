@@ -8,6 +8,7 @@ import { runConnectorSync } from '../src/core/connectors/sync.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { compactWriteReceipts } from '../src/core/persistence/journal.ts';
 import { admitPageMutation, submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { drainProjections } from '../src/core/page-state/projections.ts';
@@ -374,14 +375,25 @@ for (const backend of testBackends()) {
         await journal(engine, "UPDATE persistence_requests SET intent = jsonb_set(intent, '{kind}', to_jsonb($2::text)) WHERE source_id = $1 AND state = 'failed'", [f.id, kind]);
         expect(await receipt(engine, f.id, [issue(1)])).toEqual(unsaved as never);
       }
-      await journal(engine, 'DELETE FROM persistence_requests WHERE id = $1::uuid', [other]);
+      // Compaction takes out what kind of job it was, and with an empty list nothing says that it was not an import.
+      await journal(engine, "UPDATE persistence_requests SET completed_at = now() - interval '40 days' WHERE source_id = $1 AND state = 'failed'", [f.id]);
+      await compactWriteReceipts(engine);
+      expect(await engine.executeRaw("SELECT intent, compacted FROM persistence_requests WHERE source_id = $1 AND state = 'failed'", [f.id])).toEqual([{ intent: null, compacted: true }]);
+      expect(await receipt(engine, f.id, [issue(1)])).toEqual({ verdict: 'incomplete', paths: [[issue(1), 'held', 'failed_write_not_identified']], holds: [[issue(1), 'failed_write_not_identified']] } as never);
       await list(state!.keys);
-      // Compaction takes the write's intent out of the journal, and the connector still waits for that write.
-      await journal(engine, "UPDATE persistence_requests SET intent = NULL, compacted = true WHERE source_id = $1 AND state = 'failed'", [f.id]);
-      expect(await receipt(engine, f.id, [issue(1)])).toEqual({ verdict: 'incomplete', paths: [[issue(1), 'held', 'import_not_saved']], holds: [[issue(1), 'import_not_saved']] } as never);
+      // The list holds the page on its own as well.
+      const failedRow = (slug: string) => journal(engine, "UPDATE persistence_requests SET slug = $2, page_id = (SELECT id FROM pages WHERE source_id = $1 AND slug = $2) WHERE source_id = $1 AND state = 'failed'", [f.id, slug]);
+      await failedRow(issue(9));
+      expect(await receipt(engine, f.id, [issue(1)])).toEqual(unsaved as never);
+      await failedRow(issue(1));
       expect(await receipt(engine, f.id, [issue(2)])).toEqual(passes(2) as never);
       await run();
       await drainProjections(engine, {});
+      expect(await receipt(engine, f.id, [issue(1)])).toEqual(passes(1) as never);
+      // The saved import still counts once it is compacted itself.
+      await journal(engine, "UPDATE persistence_requests SET completed_at = now() - interval '40 days' WHERE source_id = $1", [f.id]);
+      await compactWriteReceipts(engine);
+      expect(await engine.executeRaw("SELECT count(*)::int AS n FROM persistence_requests WHERE source_id = $1 AND slug = $2 AND intent IS NOT NULL", [f.id, issue(1)])).toEqual([{ n: 0 }]);
       expect(await receipt(engine, f.id, [issue(1)])).toEqual(passes(1) as never);
     }), 180_000);
 }
