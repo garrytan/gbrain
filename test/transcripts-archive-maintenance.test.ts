@@ -9,7 +9,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { CycleReport } from '../src/core/cycle.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { ARCHIVE_ENABLED_KEY, ARCHIVE_TIMEZONE_KEY, type ArchiveReader } from '../src/core/transcripts/archive.ts';
-import { ARCHIVE_BACKFILL_STATE_KEY, ARCHIVE_MAINTENANCE_BUDGET_MS, readArchiveMaintenance, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
+import { ARCHIVE_MAINTENANCE_BUDGET_MS, readArchiveMaintenance, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { tryAcquireDbLock } from '../src/core/db-lock.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { runUnattendedMaintenance, type SafePhaseProviders } from '../src/core/maintenance/run.ts';
@@ -105,22 +105,6 @@ describe('one pass is bounded by a count and a time limit', () => {
     const old = ['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05'].map((day, i) => conversation('codex', 'codex-old-' + i, [['user', day + 'T08:00:00.000Z', 'old day ' + day]]));
     const outcome = await runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers: [staticReader('codex', old)] });
     expect(outcome.record!.backfill).toMatchObject({ written: 2, deferred: 3, done: false });
-  }, 60_000);
-
-  test('a backfill that an earlier release finished runs once more, over as many passes as it needs, and then never again', async () => {
-    await engine.setConfig('brain.audience', 'personal');
-    await engine.setConfig('transcripts.archive.backfill_days_per_run', '2');
-    const old = [1, 2, 3, 4, 5].map(n => conversation('codex', 'codex-old-' + n, [['user', `2026-10-0${n}T08:00:00.000Z`, 'old day ' + n]]));
-    await engine.setConfig('transcripts.archive.maintenance_floor_min', '1');
-    let passes = 0;
-    const pass = async () => (await runArchiveMaintenance(engine, { runner: 'test', now: new Date(NOW.getTime() + passes++ * 600_000), readers: [staticReader('codex', old)] })).record!.backfill;
-    while (!(await pass())!.done);
-    expect(await pass()).toBeUndefined();
-    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: NOW.toISOString() }));
-    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'conversation')::text WHERE key LIKE 'transcripts.archive.ledger.%'");
-    expect(await pass()).toEqual({ written: 0, deferred: 1, done: false });
-    expect(await pass()).toEqual({ written: 0, deferred: 0, done: true });
-    expect(await pass()).toBeUndefined();
   }, 60_000);
 
   test('a pass stops starting conversations at its time budget (ARCHIVE_MAINTENANCE_BUDGET_MS) and leaves the rest for the next pass', async () => {

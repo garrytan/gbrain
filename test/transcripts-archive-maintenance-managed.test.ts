@@ -23,7 +23,6 @@ import { makeContext } from '../src/cli/main.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_MAINTENANCE_FLOOR_KEY, readArchiveMaintenance, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { redactSession } from '../src/core/transcripts/render.ts';
 import { OTHER_AGENT_SPEAKER } from '../src/core/transcripts/types.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { waitFor } from './helpers/wait-for.ts';
@@ -158,32 +157,6 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     const submitted = (await requests()).length;
     expect(await run(true)).toMatchObject({ written: 0, unchanged: 1, errors: [] });
     expect((await requests()).length).toBe(submitted);
-  }, 240_000);
-
-  test('an older day the normal run writes again is written once more when the coordinator cancels the write', async () => {
-    const run = (turns: Parameters<typeof conversation>[2], deadline?: number) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined },
-      () => runTranscriptArchive(engine, { mode: 'run', now: new Date(turns.length > 1 ? '2026-10-20T12:00:00Z' : '2026-10-02T12:00:00Z'), readers: [staticReader('codex', [conversation('codex', 'older-cancelled', turns)])],
-        redact: s => redactSession(s.messages.length > 1 ? { ...s, messages: s.messages.map(m => ({ ...m, text: m.text.replace('paper', 'glass') })) } : s),
-        makeContext: source => makeContext(engine, { source, dry_run: false }), ...(deadline ? { deadlineAtMs: deadline } : {}) }));
-    const old: Parameters<typeof conversation>[2] = [['user', '2026-10-01T10:00:00.000Z', 'Order the paper cups.']];
-    const grown: typeof old = [...old, ['user', '2026-10-19T10:00:00.000Z', 'They arrived.']];
-    const body = async () => (await archivedPages(engine)).find(p => p.slug.startsWith('conversations/codex/2026-10-01/'))!.body;
-    expect((await run(old)).written).toBe(1);
-    const hold = stallCoordinator();
-    try { expect((await run(grown, Date.now() + 1_500)).accepted).toBe(1); } finally { hold(); }
-    await waitFor(async () => (await requests()).every(r => r.state === 'committed'), { timeoutMs: 30_000, label: 'the new day publishes' });
-
-    const stall = stallCoordinator();
-    try {
-      expect((await run(grown, Date.now() + 1_500)).days.filter(d => d.day === '2026-10-01').map(d => d.status)).toEqual(['accepted']);
-      const cli = await withEnv({ GBRAIN_HOME: dir }, () => readLocalWriter(engine, 'cli'));
-      const queued = await engine.executeRaw<{ request_id: string }>("SELECT request_id FROM persistence_requests WHERE state NOT IN ('committed','failed','cancelled')");
-      expect(queued.length).toBeGreaterThan(0);
-      for (const q of queued) await cancelWriteRequest(engine, { kind: 'local_cli', id: cli.id }, q.request_id);
-    } finally { stall(); }
-    expect(await body()).toContain('paper cups');
-    expect((await run(grown)).errors).toEqual([]);
-    expect(await body()).toContain('glass cups');
   }, 240_000);
 
   test('a purged day stays purged under the new speakers too (#12768)', async () => {

@@ -19,6 +19,7 @@ import { readPgDatabaseIdentity } from '../src/core/engine-sql/pg-database-ident
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import { runBackupCli } from '../src/commands/backup.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
@@ -421,6 +422,36 @@ describe('belief ledger restore (pglite archive)', () => {
       }
     }));
     expect(r).toEqual({ threw: 'purge_replay_incomplete', names: true });
+  }, 300_000);
+
+  test('a page purge is replayed into a backup made before the purge record held the item, and the upgrade afterwards keeps the item', async () => {
+    const r = await collect<Record<string, unknown>>(resolve => withFileBeliefBrain(SOURCE, async fb => {
+      const slug = 'people/alice-example';
+      const card = (prose: string) => beliefPage({ type: 'person', title: 'Alice Example', prose, frontmatter: { google_contact_id: 'people/c1' } });
+      await fb.open(async b => {
+        await b.put(slug, card('Alice, first text.'));
+        await b.engine.executeRaw('DROP TRIGGER page_purges_keep_item_keys ON page_purges');
+        for (const fn of ['gbrain_keep_purged_item_keys()', 'gbrain_page_is_purged(text, text, text[], jsonb)', 'gbrain_page_item_keys(jsonb)', 'gbrain_slug_item_keys(text)']) await b.engine.executeRaw(`DROP FUNCTION IF EXISTS ${fn}`);
+        await b.engine.executeRaw('ALTER TABLE page_purges DROP COLUMN item_keys, DROP COLUMN item_messages, DROP COLUMN unsaved_messages, DROP COLUMN unsaved_at');
+        await b.engine.setConfig('version', '359');
+      });
+      const restored = await backupAndRestore(fb, () => fb.open(async b => {
+        await b.engine.initSchema();
+        const snapshot = await b.engine.readPageSnapshot(slug, { sourceId: SOURCE, includeDeleted: true });
+        await deleteOp.handler(b.ctx, { slug, purge: true, expected_revision: snapshot!.revision, request_id: randomUUID() });
+      }));
+      const { engine } = restored.restored;
+      const item = async () => (await engine.executeRaw<{ item_keys: string[] }>('SELECT item_keys FROM page_purges')).map(row => row.item_keys);
+      const out: Record<string, unknown> = { outcomes: restored.result.purge_replay.replays.map(x => [x.scope, x.outcome]), version: await engine.getConfig('version'), before: await item() };
+      await engine.initSchema();
+      out.after = await item();
+      out.renamed = await importFromContent(engine, 'people/alice-smith-example', card('Alice, edited text.'), { sourceId: SOURCE, noEmbed: true }).then(x => x.status, error => String((error as Error).message).split(':')[0]);
+      await restored.close();
+      resolve(out);
+    }));
+    expect(r).toMatchObject({ outcomes: [['page', 'partial']], version: '359', renamed: 'purged_content' });
+    expect((r.before as string[][])[0]!.length).toBeGreaterThan(0);
+    expect(r.after).toEqual(r.before);
   }, 300_000);
 
   test('#33: a page-scope replay never deletes an unrelated page that held the slug in the archive', async () => {

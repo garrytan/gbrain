@@ -150,7 +150,7 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         record.held += forward.held;
         record.errors.push(...resultErrors(forward));
         const state = await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null);
-        const done = !!state && (JSON.parse(state) as { rechecked?: boolean }).rechecked === true; // a backfill that finished before days were checked again runs once more
+        const done = !!state && (JSON.parse(state) as { done?: boolean }).done === true;
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
         if (!done && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
           const backfill = await run(engine, { mode: 'backfill', from: ARCHIVE_BACKFILL_EARLIEST, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
@@ -161,7 +161,7 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
           record.held += backfill.held;
           record.errors.push(...errors);
           record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
-          if (record.backfill.done) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, rechecked: true, at }));
+          if (record.backfill.done) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at }));
         }
         if (record.errors.length) {
           record.status = 'partial';

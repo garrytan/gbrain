@@ -10,8 +10,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
-import { redactSession } from '../src/core/transcripts/render.ts';
-import type { ParsedSession } from '../src/core/transcripts/types.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
 
@@ -173,27 +171,4 @@ test('a file of something else under the name of a day removed in the checkout i
     expect((await run(at, [...first, ['user', '2026-11-25T10:00:00.000Z', 'the second half']])).days.map(d => d.status)).toEqual(['deleted']);
     expect(readFileSync(join(root, `${slug}.md`), 'utf8')).toBe(note);
   }
-}, 180_000);
-
-test('a finished day whose file somebody is editing is left alone, and one an earlier run could not commit is not', async () => {
-  await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
-  await setArchiveEnabled(engine, true);
-  const env = { ...identity, GBRAIN_JOB_CHILD_CLI: cli, GBRAIN_HOME: join(dir, 'home') };
-  const redact = (s: ParsedSession) => redactSession(s.messages.length > 1 ? { ...s, messages: s.messages.map(m => ({ ...m, text: m.text.replace('paper', 'glass') })) } : s);
-  const run = (turns: Parameters<typeof conversation>[2], commitPaths?: () => Promise<void>) => withEnv(env, () => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-10-01', to: '2026-10-09', now: new Date('2026-11-26T00:00:00Z'), redact, ...(commitPaths ? { commitPaths } : {}),
-    readers: [staticReader('codex', [conversation('codex', 'codex-repo-editing', turns)])] }));
-  const first: Parameters<typeof conversation>[2] = [['user', '2026-10-05T08:00:00.000Z', 'order the paper cups']];
-  const later: Parameters<typeof conversation>[2] = [...first, ['user', '2026-10-07T08:00:00.000Z', 'they arrived']];
-  const slug = (await run(first)).days[0]!.slug!;
-  const file = join(root, `${slug}.md`);
-  const saved = readFileSync(file, 'utf8');
-  const statuses = async (...args: Parameters<typeof run>) => Object.fromEntries((await run(...args)).days.map(d => [d.day, d.status]));
-  writeFileSync(file, `${saved}\nmy own line\n`);
-  expect(await statuses(later)).toEqual({ '2026-10-05': 'kept', '2026-10-07': 'written' });
-  expect(readFileSync(file, 'utf8')).toBe(`${saved}\nmy own line\n`);
-  writeFileSync(file, saved);
-  expect(await statuses(later, async () => { throw new Error('no commit now'); })).toEqual({ '2026-10-05': 'error' });
-  expect(readFileSync(file, 'utf8')).toContain('glass cups');
-  expect(await statuses(later)).toEqual({ '2026-10-05': 'written' });
-  expect(git(root, 'show', `HEAD:${slug}.md`)).toContain('glass cups');
 }, 180_000);

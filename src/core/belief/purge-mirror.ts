@@ -39,6 +39,7 @@ import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons, redactGitEffectReasons } from '../facts/purge-reasons.ts';
 import { reasonNeedle } from '../facts/purge-verify.ts';
 import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from '../facts/withdrawal-discovery.ts';
+import { PAGE_PURGE_ITEMS_STATEMENTS } from '../facts/purge-schema.ts';
 import { ownedMemoryPageRowSql, ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { scrubGenerationLedger } from '../generations/ledger-scrub.ts';
@@ -719,6 +720,10 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   const replays: ReplayRecord[] = [];
   let resumedState: PurgeReplayState | null = null;
   if (input.lines) {
+    // A backup from before migration v360 is replayed before it migrates, so the record of a page purge gets its item columns here; the migration runs the same statements again.
+    const [items] = await tx.executeRaw<{ missing: boolean }>(`SELECT to_regclass('page_purges') IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('page_purges') AND attname = 'item_keys' AND NOT attisdropped) AS missing`);
+    if (items?.missing) for (const statement of PAGE_PURGE_ITEMS_STATEMENTS) await tx.executeRaw(statement);
     const committed = new Set(input.lines.filter(l => l.kind === 'committed').map(l => l.request));
     const seen = new Set<string>();
     const newer = input.lines.filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && (input.allTimes || l.recorded_at > input.archivedAt)

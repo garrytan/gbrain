@@ -14,7 +14,6 @@ import { detectAdapter, harnessRoots, type HarnessRoot } from './detect.ts';
 import { discoverTranscriptFiles } from './discover.ts';
 import { openclawGatewayReader } from './openclaw-gateway.ts';
 import { archiveMessageId, type ArchiveConversation, type ArchiveReader } from './archive.ts';
-import { daysOfMessages } from './archive-day.ts';
 import { addScanOnlyTurn, scanOnlyTurns, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
 import { effectiveArchiveMaxBytes, isSqliteTranscriptFormat } from './byte-cap.ts';
 import type { HermesSnapshotPool } from './hermes-snapshot.ts';
@@ -47,13 +46,12 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
             const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
             found.set(key, seen);
             if (!seen.paths.includes(file.path)) seen.paths.push(file.path);
-            for (const [day, messages] of daysOfMessages(session.messages, dayOf)) {
+            for (const m of session.messages) {
+              if (!m.timestamp) continue;
+              const day = dayOf(m.timestamp);
               const ids = seen.dayIds.get(day) ?? new Set<string>();
-              for (const m of messages) {
-                ids.add(archiveMessageId(m));
-                if (m.timestamp && (!seen.newest || m.timestamp > seen.newest)) seen.newest = m.timestamp;
-              }
-              seen.dayIds.set(day, ids);
+              seen.dayIds.set(day, ids.add(archiveMessageId(m)));
+              if (!seen.newest || m.timestamp > seen.newest) seen.newest = m.timestamp;
             }
           }
         } catch (err) {
