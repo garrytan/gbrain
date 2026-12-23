@@ -71,7 +71,24 @@ export interface HeldDerivedPagesNotice {
   auto_deleted_after_72h: false;
   count: number;
   pages: Array<Omit<HeldDerivedPage, 'id'>>;
+  omitted?: number;
 }
+
+/** Compact durable form stored in `write_requests.result` so large purges stay well inside the 128 KiB reservation. */
+export interface CompactHeldDerivedPage {
+  s: string;
+  p: string;
+  t: string;
+  d?: 1;
+}
+
+export interface CompactHeldDerivedPagesNotice {
+  count: number;
+  pages: CompactHeldDerivedPage[];
+  omitted?: number;
+}
+
+export const COMPACT_HELD_DERIVED_MAX_BYTES = 48 * 1024;
 
 function shellArg(value: string): string {
   return /^[A-Za-z0-9_./:@+-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
@@ -110,34 +127,90 @@ export async function readHeldDerivedPages(
       ORDER BY p.source_id ASC, p.slug ASC`,
     [unique],
   );
-  return rows.map(row => {
-    const slugArg = shellArg(row.slug);
-    const deleteScope = sourceFlag(row.source_id, '--source-id');
-    const repairScope = sourceFlag(row.source_id, '--source');
-    const previewRestore = `gbrain repair hidden-derived-pages${repairScope} --slug ${slugArg}`;
-    return {
-      id: Number(row.id),
-      source_id: row.source_id,
-      slug: row.slug,
-      type: row.type,
-      soft_deleted: row.soft_deleted === true,
-      delete_preview_command: `gbrain delete ${slugArg} --purge${deleteScope} --dry-run`,
-      delete_command: `gbrain delete ${slugArg} --purge${deleteScope} --force`,
-      restore_preview_command: previewRestore,
-      restore_apply_command: `${previewRestore} --apply --expect <preview_hash>`,
+  return rows.map(row => hydrateHeldDerivedPage({
+    id: Number(row.id),
+    source_id: row.source_id,
+    slug: row.slug,
+    type: row.type,
+    soft_deleted: row.soft_deleted === true,
+  }));
+}
+
+function hydrateHeldDerivedPage(row: { id: number; source_id: string; slug: string; type: string; soft_deleted: boolean }): HeldDerivedPage {
+  const slugArg = shellArg(row.slug);
+  const deleteScope = sourceFlag(row.source_id, '--source-id');
+  const repairScope = sourceFlag(row.source_id, '--source');
+  const previewRestore = `gbrain repair hidden-derived-pages${repairScope} --slug ${slugArg}`;
+  return {
+    id: row.id,
+    source_id: row.source_id,
+    slug: row.slug,
+    type: row.type,
+    soft_deleted: row.soft_deleted,
+    delete_preview_command: `gbrain delete ${slugArg} --purge${deleteScope} --dry-run`,
+    delete_command: `gbrain delete ${slugArg} --purge${deleteScope} --force`,
+    restore_preview_command: previewRestore,
+    restore_apply_command: `${previewRestore} --apply --expect <preview_hash>`,
+  };
+}
+
+/** Pack held derived pages into a strictly byte-bounded JSON structure for durable write_requests storage. */
+export function packCompactHeldDerivedPages(
+  pages: readonly HeldDerivedPage[],
+  maxBytes = COMPACT_HELD_DERIVED_MAX_BYTES,
+): CompactHeldDerivedPagesNotice | null {
+  if (!pages.length) return null;
+  const packed: CompactHeldDerivedPage[] = [];
+  let bytes = 64;
+  for (const page of pages) {
+    const item: CompactHeldDerivedPage = {
+      s: page.source_id,
+      p: page.slug,
+      t: page.type,
+      ...(page.soft_deleted ? { d: 1 } : {}),
     };
-  });
+    const itemBytes = Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (packed.length > 0 && bytes + itemBytes > maxBytes) break;
+    packed.push(item);
+    bytes += itemBytes;
+  }
+  const omitted = pages.length - packed.length;
+  return {
+    count: pages.length,
+    pages: packed,
+    ...(omitted > 0 ? { omitted } : {}),
+  };
+}
+
+/** Rehydrate a compact durable receipt into the full plain Condition 1 notice after commit or on replay. */
+export function unpackCompactHeldDerivedPages(compact: CompactHeldDerivedPagesNotice | null | undefined): HeldDerivedPagesNotice | null {
+  if (!compact || !compact.count) return null;
+  const hydrated = compact.pages.map((item, idx) => hydrateHeldDerivedPage({
+    id: idx + 1,
+    source_id: item.s,
+    slug: item.p,
+    type: item.t,
+    soft_deleted: item.d === 1,
+  }));
+  const omitted = Math.max(0, compact.count - hydrated.length, compact.omitted ?? 0);
+  return formatHeldDerivedPagesNotice(hydrated, omitted);
 }
 
 /** Build the plain explicit-purge receipt notice for held derived pages. */
-export function formatHeldDerivedPagesNotice(pages: readonly HeldDerivedPage[]): HeldDerivedPagesNotice | null {
-  if (!pages.length) return null;
-  const list = pages.map(p => (p.source_id === 'default' ? p.slug : `${p.source_id}:${p.slug}`)).join(', ');
+export function formatHeldDerivedPagesNotice(pages: readonly HeldDerivedPage[], omitted = 0): HeldDerivedPagesNotice | null {
+  const total = pages.length + Math.max(0, omitted);
+  if (!total) return null;
+  const listed = pages.map(p => (p.source_id === 'default' ? p.slug : `${p.source_id}:${p.slug}`));
+  const summaryNames = listed.length <= 20
+    ? listed.join(', ')
+    : `${listed.slice(0, 20).join(', ')}, and ${total - 20} more`;
+  const omittedNote = omitted > 0 ? ` (${omitted} more omitted from stored receipt; run gbrain repair hidden-derived-pages to inspect all ${total})` : '';
   return {
-    summary: `${pages.length} derived page(s) were hidden because they were derived from the purged page and may still hold purged text (${list}). Nobody can read them (blocked from get_page, search, exports, include_deleted, and model steps), and automatic 72h retention purges will not delete them on their own. Preview before deleting a page for good or bringing one back.`,
+    summary: `${total} derived page(s) were hidden because they were derived from the purged page and may still hold purged text (${summaryNames})${omittedNote}. Nobody can read them (blocked from get_page, search, exports, include_deleted, and model steps), and automatic 72h retention purges will not delete them on their own. Preview before deleting a page for good or bringing one back.`,
     readable: false,
     auto_deleted_after_72h: false,
-    count: pages.length,
+    count: total,
     pages: pages.map(({ id: _id, ...rest }) => rest),
+    ...(omitted > 0 ? { omitted } : {}),
   };
 }

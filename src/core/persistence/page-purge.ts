@@ -51,7 +51,7 @@ import { carryingNeedles, findRequestsCarrying, findRequestsForSlugs, JOURNAL_SW
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { derivedRowsFrom, hideDerivedRows } from '../facts/derivation-inputs.ts';
-import { formatHeldDerivedPagesNotice, readHeldDerivedPages, type HeldDerivedPagesNotice } from '../engine-sql/derived-purge-filter.ts';
+import { formatHeldDerivedPagesNotice, packCompactHeldDerivedPages, readHeldDerivedPages, unpackCompactHeldDerivedPages, type CompactHeldDerivedPagesNotice, type HeldDerivedPagesNotice } from '../engine-sql/derived-purge-filter.ts';
 import { assertDerivedPurgeEffectsFit, assertDerivedPurgeGitConsumers, DERIVED_PURGE_NEEDLE_CAP, listDerivedFactTargetSlugs, mirrorScrubbedDerivedPagesToDisk, queueDerivedPurgeEffects, readDerivedPurgeClaims, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, scrubDerivedPurgeSecondaryStores, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { continueDerivationPurges } from '../page-body/segment-derive.ts';
@@ -589,9 +589,10 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const derivedPageIds = !retention
     ? derivedRows.filter(r => r.table === 'pages' && /^\d+$/.test(r.id)).map(r => Number(r.id))
     : [];
-  const hiddenDerivedNotice = derivedPageIds.length
-    ? formatHeldDerivedPagesNotice(await readHeldDerivedPages(tx, derivedPageIds))
-    : null;
+  const heldDerivedPages = derivedPageIds.length
+    ? await readHeldDerivedPages(tx, derivedPageIds)
+    : [];
+  const hiddenDerivedCompact = packCompactHeldDerivedPages(heldDerivedPages);
   const derivedScrub = await lookup('ledger_redaction', () => scrubDerivedPageFacts(tx, {
     sourceId,
     excludeSlugs: new Set([slug]),
@@ -681,7 +682,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   if (derivedScrub.tombstonedFacts.length) removed.derived_fact_tombstones = derivedScrub.tombstonedFacts.length;
   const outcome: Record<string, unknown> = { status: 'purged', slug, source_id: sourceId, residuals: PURGE_RESIDUALS, journal_sweep: journalSweep, ...(retention ? { retention: true } : {}),
     purge: { content_hash8: storedHash?.slice(0, 8) ?? null, tombstoned: hashes.size > 0, content_hashes_tombstoned: hashes.size, removed,
-      ...(hiddenDerivedNotice ? { hidden_derived_pages: hiddenDerivedNotice } : {}),
+      ...(hiddenDerivedCompact ? { hidden_derived_pages_compact: hiddenDerivedCompact } : {}),
       ...(missingCaches.length ? { missing_caches: missingCaches } : {}),
       ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}),
       derived: { ...derived, truncated: derivedFrom.truncated },
@@ -706,7 +707,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const key = `${sourceId}:${row.request_id}`;
   purgeContext.delete(key);
   const allVerifiedFactIds = derivedScrub.tombstonedFactIds.length ? [...new Set([...factIds, ...derivedScrub.tombstonedFactIds])] : factIds;
-  purgeContext.set(key, { needles, reasons, factIds: allVerifiedFactIds, pageId: page.id, paths, segmentShas: shas.slice(0, 4096), segmentClaims, ledgerClaims: inventory.claims, ledger });
+  purgeContext.set(key, { needles, reasons, factIds: allVerifiedFactIds, pageId: page.id, paths, segmentShas: shas.slice(0, 4096), segmentClaims, ledgerClaims: inventory.claims, ledger, ...(heldDerivedPages.length ? { heldDerivedPages } : {}) });
   while (purgeContext.size > PURGE_CONTEXT_LIMIT) purgeContext.delete(purgeContext.keys().next().value!);
   return outcome;
 }
@@ -721,7 +722,7 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
   // A same-id replay in this process returns what the purge call returned (blobs and verification are not re-run).
   const finished = purgeReceipts.get(key);
   if (finished) return { ...result, ...finished };
-  const purge = (result.purge ?? {}) as { blobs?: string[]; removed?: Record<string, number>; hidden_derived_pages?: HeldDerivedPagesNotice };
+  const purge = (result.purge ?? {}) as { blobs?: string[]; removed?: Record<string, number>; hidden_derived_pages?: HeldDerivedPagesNotice; hidden_derived_pages_compact?: CompactHeldDerivedPagesNotice };
   const remaining: string[] = [];
   if (purge.blobs?.length) {
     try {
@@ -738,12 +739,17 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
       }
     } catch { remaining.push(...purge.blobs); }
   }
+  const context = purgeContext.get(key) ?? null;
+  const hiddenDerivedNotice = context?.heldDerivedPages?.length
+    ? formatHeldDerivedPagesNotice(context.heldDerivedPages)
+    : unpackCompactHeldDerivedPages(purge.hidden_derived_pages_compact) ?? purge.hidden_derived_pages ?? null;
   const { verifyPagePurge } = await import('../facts/purge-verify.ts');
   const receipt = await verifyPagePurge(ctx.engine, { sourceId, slug, requestId: String(result.request_id), removed: purge.removed ?? {},
-    blobsRemaining: remaining, context: purgeContext.get(key) ?? null, hiddenDerivedPages: purge.hidden_derived_pages ?? null });
+    blobsRemaining: remaining, context, hiddenDerivedPages: hiddenDerivedNotice });
   purgeContext.delete(key);
+  const { hidden_derived_pages_compact: _compact, ...purgeRest } = purge;
   // `residuals` stays the delete_page prose string; the store-by-store receipt (same shape as purge_fact's) rides as `receipt`.
-  const extra = { receipt, purge: { ...purge, blobs_deleted: (purge.blobs?.length ?? 0) - remaining.length, blobs_remaining: remaining } };
+  const extra = { receipt, purge: { ...purgeRest, ...(hiddenDerivedNotice ? { hidden_derived_pages: hiddenDerivedNotice } : {}), blobs_deleted: (purge.blobs?.length ?? 0) - remaining.length, blobs_remaining: remaining } };
   purgeReceipts.set(key, extra);
   while (purgeReceipts.size > PURGE_CONTEXT_LIMIT) purgeReceipts.delete(purgeReceipts.keys().next().value!);
   return { ...result, ...extra };

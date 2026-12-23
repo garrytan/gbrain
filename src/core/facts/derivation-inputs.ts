@@ -133,12 +133,44 @@ export const KEEP_HIDDEN_AT = `CASE WHEN needs_rederive.derived_table='pages' AN
   WHERE hp.id::text=needs_rederive.derived_id AND hp.deleted_at=needs_rederive.marked_at) THEN needs_rederive.marked_at ELSE now() END`;
 
 /**
+ * Sticky priority lattice for `needs_rederive` on `pages`:
+ *   explicit page purge% > legacy 'page purge' > retention purge% > fact purge / restore replay / input_lowered
+ * Never lets a later fact purge, restore replay, or trust lowering drop an explicit, pre-upgrade legacy, or retention
+ * page-purge hold, while an explicit page purge always upgrades any lower-priority hold.
+ */
+export const PRESERVE_PAGE_HOLD_REASON_SQL = `CASE
+          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'explicit page purge%' THEN
+            CASE WHEN EXCLUDED.reason LIKE '%:scrubbed' AND needs_rederive.reason NOT LIKE '%:scrubbed'
+                 THEN needs_rederive.reason || ':scrubbed'
+                 ELSE needs_rederive.reason END
+          WHEN needs_rederive.derived_table='pages' AND EXCLUDED.reason LIKE 'explicit page purge%' THEN EXCLUDED.reason
+          WHEN needs_rederive.derived_table='pages' AND (needs_rederive.reason='page purge' OR needs_rederive.reason LIKE 'page purge:%') THEN
+            CASE WHEN EXCLUDED.reason LIKE '%:scrubbed' AND needs_rederive.reason NOT LIKE '%:scrubbed'
+                 THEN needs_rederive.reason || ':scrubbed'
+                 ELSE needs_rederive.reason END
+          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'retention purge%' AND EXCLUDED.reason NOT LIKE 'retention purge%' THEN
+            CASE WHEN EXCLUDED.reason LIKE '%:scrubbed' AND needs_rederive.reason NOT LIKE '%:scrubbed'
+                 THEN needs_rederive.reason || ':scrubbed'
+                 ELSE needs_rederive.reason END
+          WHEN EXCLUDED.reason<>'input_lowered' AND needs_rederive.reason LIKE '%:scrubbed' AND EXCLUDED.reason NOT LIKE '%:scrubbed' THEN EXCLUDED.reason || ':scrubbed'
+          ELSE EXCLUDED.reason
+        END`;
+
+export const PRESERVE_PAGE_HOLD_REQUEST_ID_SQL = `CASE
+          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'explicit page purge%' THEN needs_rederive.request_id
+          WHEN needs_rederive.derived_table='pages' AND EXCLUDED.reason LIKE 'explicit page purge%' THEN EXCLUDED.request_id
+          WHEN needs_rederive.derived_table='pages' AND (needs_rederive.reason='page purge' OR needs_rederive.reason LIKE 'page purge:%') THEN needs_rederive.request_id
+          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'retention purge%' AND EXCLUDED.reason NOT LIKE 'retention purge%' THEN needs_rederive.request_id
+          ELSE EXCLUDED.request_id
+        END`;
+
+/**
  * The mark's whole statement (the engine-sql member markNeedsRederive sends it as it is): constant text plus KEEP_HIDDEN_AT, no
  * value in the text. $1 table, $2 ids, $3 source, $4 request, $5 reason, $6 the pages this transaction just hid (used twice).
  */
 export const MARK_NEEDS_REDERIVE_SQL = `INSERT INTO needs_rederive(derived_table,derived_id,source_id,request_id,reason,marked_at)
       SELECT $1,d.id,$3,$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id::text=d.id),now()) FROM unnest($2::text[]) AS d(id)
-      ON CONFLICT (derived_table,derived_id) DO UPDATE SET reason=EXCLUDED.reason,request_id=EXCLUDED.request_id,
+      ON CONFLICT (derived_table,derived_id) DO UPDATE SET reason=${PRESERVE_PAGE_HOLD_REASON_SQL},request_id=${PRESERVE_PAGE_HOLD_REQUEST_ID_SQL},
         marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END`;
 
 /** #9653: a delete of a page already hidden this way (a person's or a sync's) ends the automatic purge's hold on it. */
@@ -188,18 +220,8 @@ export async function hideDerivedRows(
         END,$3),$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id=d.row_id),now())
       FROM unnest($2::text[],$7::bigint[]) AS d(id,row_id)
       ON CONFLICT (derived_table,derived_id) DO UPDATE SET source_id=EXCLUDED.source_id,
-        reason=CASE
-          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'explicit page purge%' THEN
-            CASE WHEN EXCLUDED.reason LIKE '%:scrubbed' AND needs_rederive.reason NOT LIKE '%:scrubbed'
-                 THEN needs_rederive.reason || ':scrubbed'
-                 ELSE needs_rederive.reason END
-          WHEN EXCLUDED.reason<>'input_lowered' AND needs_rederive.reason LIKE '%:scrubbed' AND EXCLUDED.reason NOT LIKE '%:scrubbed' THEN EXCLUDED.reason || ':scrubbed'
-          ELSE EXCLUDED.reason
-        END,
-        request_id=CASE
-          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'explicit page purge%' THEN needs_rederive.request_id
-          ELSE EXCLUDED.request_id
-        END,
+        reason=${PRESERVE_PAGE_HOLD_REASON_SQL},
+        request_id=${PRESERVE_PAGE_HOLD_REQUEST_ID_SQL},
         marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END
       RETURNING derived_table, derived_id
     )

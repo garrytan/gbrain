@@ -1678,5 +1678,130 @@ describe('#13501 legacy hold and repair fail-closed regression tests (pglite + p
       }, { databaseUrl });
     }, 300_000);
 
+    test(`[${backend}] Pass 11 regression: explicit purge with 360 derived standalone pages stays under 128 KiB reservation and returns full Condition 1 receipt`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/fanout-root', 'Private source with many derived notes.');
+        const rootId = await pageIdOf(engine, 'notes/fanout-root');
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          const count = 360;
+          const slugs: string[] = [];
+          for (let i = 1; i <= count; i++) slugs.push(`notes/fanout-derived-${String(i).padStart(4, '0')}`);
+          const inserted = await engine.executeRaw<{ id: number }>(
+            `INSERT INTO pages(source_id, slug, type, title, compiled_truth, frontmatter)
+             SELECT 'default', s, 'note', s, 'Derived note body.', '{}'::jsonb
+               FROM unnest($1::text[]) AS s
+             RETURNING id`,
+            [slugs],
+          );
+          expect(inserted.length).toBe(count);
+          await engine.executeRaw(
+            `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
+             SELECT 'pages', id::text, 'pages', $2::text, 'default' FROM unnest($1::int[]) AS id`,
+            [inserted.map(r => r.id), rootId],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        const snap = await engine.readPageSnapshot('notes/fanout-root', { sourceId: 'default' });
+        const requestId = randomUUID();
+        const result = await operationsByName.delete_page.handler(ctx, {
+          slug: 'notes/fanout-root',
+          expected_revision: snap!.revision,
+          purge: true,
+          request_id: requestId,
+        }) as {
+          status: string;
+          purge: {
+            hidden_derived_pages?: {
+              count: number;
+              readable: boolean;
+              auto_deleted_after_72h: boolean;
+              summary: string;
+              pages: Array<{ slug: string; delete_preview_command: string; restore_preview_command: string }>;
+            };
+          };
+        };
+        await settleManagedGitEffects(engine);
+
+        expect(result.status).toBe('purged');
+        expect(result.purge.hidden_derived_pages?.count).toBe(360);
+        expect(result.purge.hidden_derived_pages?.readable).toBe(false);
+        expect(result.purge.hidden_derived_pages?.auto_deleted_after_72h).toBe(false);
+        expect(result.purge.hidden_derived_pages?.pages.length).toBe(360);
+        expect(result.purge.hidden_derived_pages?.pages[0]?.delete_preview_command).toContain('--dry-run');
+        expect(result.purge.hidden_derived_pages?.pages[0]?.restore_preview_command).toContain('gbrain repair hidden-derived-pages');
+
+        const [stored] = await engine.executeRaw<{ bytes: number; has_compact: boolean }>(
+          `SELECT octet_length(outcome::text) AS bytes, (outcome->'purge' ? 'hidden_derived_pages_compact') AS has_compact
+             FROM persistence_requests WHERE request_id = $1::uuid`,
+          [requestId],
+        );
+        expect(stored?.has_compact).toBe(true);
+        expect(Number(stored?.bytes ?? 0)).toBeLessThan(64 * 1024);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] Pass 11 regression: legacy pre-upgrade page purge hold survives later purge_fact, restore replay, and cross-source trust lowering`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'people/legacy-held', 'Pre-upgrade hidden page.');
+        await put(ctx, 'people/explicit-held', 'New-format explicit purge hidden page.');
+        const legacyId = await pageIdOf(engine, 'people/legacy-held');
+        const explicitId = await pageIdOf(engine, 'people/explicit-held');
+
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.executeRaw(
+            `UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id = ANY($1::int[])`,
+            [[legacyId, explicitId]],
+          );
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
+             SELECT 'pages', p.id::text, 'default',
+                    CASE WHEN p.id = $1 THEN 'page purge' ELSE 'explicit page purge' END,
+                    p.deleted_at
+               FROM pages p WHERE p.id = ANY($2::int[])`,
+            [legacyId, [legacyId, explicitId]],
+          );
+          // Later fact purge and restore replay marks must NOT downgrade legacy 'page purge' or 'explicit page purge'.
+          await hideDerivedRows(engine, [
+            { table: 'pages', id: String(legacyId), depth: 1 },
+            { table: 'pages', id: String(explicitId), depth: 1 },
+          ], { sourceId: 'default', requestId: randomUUID(), reason: 'purge:deadbeef' });
+          await hideDerivedRows(engine, [
+            { table: 'pages', id: String(legacyId), depth: 1 },
+            { table: 'pages', id: String(explicitId), depth: 1 },
+          ], { sourceId: 'default', requestId: randomUUID(), reason: 'restore replay' });
+          // Trust lowering ON CONFLICT path (input_lowered) must also preserve both page-purge holds.
+          const { PRESERVE_PAGE_HOLD_REASON_SQL, KEEP_HIDDEN_AT } = await import('../src/core/facts/derivation-inputs.ts');
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason)
+             SELECT 'pages', id::text, 'default', 'input_lowered' FROM unnest($1::int[]) AS id
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason = ${PRESERVE_PAGE_HOLD_REASON_SQL}, marked_at = ${KEEP_HIDDEN_AT}`,
+            [[legacyId, explicitId]],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        const reasons = await engine.executeRaw<{ id: string; reason: string }>(
+          `SELECT derived_id AS id, reason FROM needs_rederive WHERE derived_table = 'pages' AND derived_id = ANY($1::text[])`,
+          [[String(legacyId), String(explicitId)]],
+        );
+        expect(reasons.find(r => r.id === String(legacyId))?.reason).toBe('page purge');
+        expect(reasons.find(r => r.id === String(explicitId))?.reason).toBe('explicit page purge');
+
+        const held = await readRederiveHeldPages(engine);
+        expect(held).toContain(legacyId);
+        expect(held).toContain(explicitId);
+
+        const expired = await runAutomaticPurge(engine);
+        expect(expired).not.toContain('people/legacy-held');
+        expect(expired).not.toContain('people/explicit-held');
+      }, { databaseUrl });
+    }, 300_000);
   }
 });
