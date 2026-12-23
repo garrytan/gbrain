@@ -150,7 +150,7 @@ export function readCursor(sourceId: string, variant: CursorVariant = 'briefing'
     process.stderr.write(`[recall] cursor timestamp unparseable at ${path}; falling back to default window\n`);
     return null;
   }
-  if (ms > Date.now() + (pagedPoint(rec, ms) ? 3_600_000 : 60_000)) {
+  if (ms > Date.now() + (pagedPoint(rec, ms) ? MAX_HOST_CLOCK_LEAD_MS : 60_000)) {
     process.stderr.write(`[recall] cursor timestamp is in the future at ${path}; falling back to default window\n`);
     return null;
   }
@@ -177,6 +177,9 @@ export function readRecallCursor(sourceId: string, variant: CursorVariant = 'bri
   }
   return { since, resumeAfter: pagedPoint(rec, since.getTime()) };
 }
+
+/** How far a paged position, a save time on the brain host's clock, may be ahead of this machine's. */
+export const MAX_HOST_CLOCK_LEAD_MS = 3_600_000;
 
 /** The record's keyset when it is well formed and names the millisecond of its last_run_iso, else null. */
 function pagedPoint(rec: Partial<CursorRecord>, lastRunMs: number): RecallResumePoint | null {

@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { MAX_SEARCH_LIMIT, type BrainEngine, type FactRow } from '../core/engine.ts';
-import { readRecallCursor, writeCursor, writePagedCursor, type CursorVariant, type RecallCursor, type RecallResumePoint } from '../core/recall-cursor-state.ts';
+import { MAX_HOST_CLOCK_LEAD_MS, readRecallCursor, writeCursor, writePagedCursor, type CursorVariant, type RecallCursor, type RecallResumePoint } from '../core/recall-cursor-state.ts';
 import { RemoteMcpError } from '../core/remote-mcp-error.ts';
 import type { EntityCandidate } from '../core/facts/question-recall.ts';
 import { listRowsLocalFederated, readFederatedRecallCursor, recallCursorKey, type RecallLocalHelpers } from './recall-local-federated.ts';
@@ -173,7 +173,7 @@ export function advanceCursor(
   }
   const caughtUp = end.readAt && end.readAt < tStart ? end.readAt : tStart;
   // A paged position is on the host's clock; one ahead of this machine's stays, so its page is not printed again.
-  if (cursor.resumeAfter && cursor.since > caughtUp) return keepCursor(key, variant, cursor, write);
+  if (cursor.resumeAfter && cursor.since > caughtUp && cursor.since.getTime() <= Date.now() + MAX_HOST_CLOCK_LEAD_MS) return keepCursor(key, variant, cursor, write);
   writeCursor(key, caughtUp, variant, write);
   return wallClockCursor(caughtUp);
 }

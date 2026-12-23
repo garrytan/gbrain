@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runRecall } from '../src/commands/recall.ts';
-import { askWithoutRefusedParams } from '../src/commands/recall-window.ts';
+import { advanceCursor, askWithoutRefusedParams } from '../src/commands/recall-window.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
@@ -282,6 +282,16 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
     const run = await recall('--since-last-run');
     expect(run.texts).toContain('bob note');
     expect(run.err).toContain('in the future');
+    // --watch carries its position from tick to tick without reading the file.
+    const startedAt = new Date();
+    const next = (lead: number) => {
+      const at = new Date(startedAt.getTime() + lead);
+      return advanceCursor('watch-example', 'watch', { since: at, resumeAfter: { createdAt: at.toISOString(), id: 1 } }, { resumeAfter: null, shown: 0, full: false }, 50, { pinned: false, startedAt });
+    };
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      expect(next(365 * DAY)).toEqual({ since: startedAt, resumeAfter: null });
+      expect(next(300_000).since).toEqual(new Date(startedAt.getTime() + 300_000));
+    });
   }, 60_000);
 
   test('a save-time page reaches an agent whole, also when it is long', async () => {
