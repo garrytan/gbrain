@@ -64,7 +64,6 @@ for (const backend of testBackends()) {
     beforeEach(async () => {
       await engine.executeRaw('DELETE FROM facts');
       await engine.executeRaw('DELETE FROM takes');
-      await engine.executeRaw("DELETE FROM config WHERE key = 'facts.dedup_veto'");
       await engine.executeRaw(`INSERT INTO pages(slug,type,title) VALUES('${SLUG}','company','Chain Example') ON CONFLICT DO NOTHING`);
     });
 
@@ -117,7 +116,6 @@ for (const backend of testBackends()) {
         return [Number((await insert('Chain Example ships from a warehouse in Ohio.'))[0]!.id), Number((await insert('Chain Example ships orders from Ohio.'))[0]!.id)];
       });
       expect((await state(engine, ids[0]!)).created_at).toBe((await state(engine, ids[1]!)).created_at);
-      await engine.setConfig('facts.dedup_veto', 'off'); // two texts that share a cluster (#13216)
       const result = await runPhaseConsolidate(engine, { sourceId: 'default', minOldestAgeMs: 0, minFactsPerBucket: 2 });
       expect(result.details.facts_consolidated).toBe(2);
       for (const id of ids) expect(await state(engine, id)).toMatchObject({ valid_until: null, consolidated: true });

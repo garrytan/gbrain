@@ -25,14 +25,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { withTrustKeep } from '../persistence/context.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
-import type { GBrainConfig } from '../config.ts';
-import { parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence } from '../facts-fence.ts';
-import { assertFenceRewritable } from '../fence-shared.ts';
-import { withFactValidUntil } from '../fence-repair/raw-rows.ts';
-import { serializePageToMarkdown } from '../markdown.ts';
-import type { PageSnapshot } from '../page-state/types.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { digest, stableJson } from '../persistence/digest.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
@@ -45,7 +38,6 @@ import { RELEASABLE_HELD_REASONS, type GenerationAdapter, type GenerationKey, ty
 import { listOrphanCandidates, listPendingMembers, planManagedGeneration, requestUuid } from './managed.ts';
 import { admitInPlaceGeneration } from './managed-retire.ts';
 import { TRANSCRIPT_KEY_PREFIX } from './adapters/atoms.ts';
-import { CONSOLIDATION_KIND } from './adapters/fact-rows.ts';
 import { SYNTHESIS_CLEANUP_RETIRED_BY, SYNTHESIS_KIND } from './adapters/synthesis.ts';
 import { deleteOrphanedFenceHoldRow, listOrphanedFenceHoldRows, lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { deleteOrphanedOriginHoldRow, listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORIGIN_KINDS, readHeldProposalsByIds, type HeldGenerationInspectRow } from '../engine-sql/generation-holds.ts';
@@ -153,10 +145,9 @@ async function planRestore(db: BrainEngine, adapter: GenerationAdapter<unknown>,
     if (adapter.releaseKeepsEdited && row?.live && record?.action === 'kept' && record.identity_hash === identity) { untouched.add(itemKey); continue; }
     const expectedNow = record?.action === 'retired' ? (row ? !row.live : false) : (row?.live === true && row.identityHash === record?.identity_hash);
     if (!record?.preimage || adapter.preimageIdentity(record.preimage) !== identity) { refused.push(`${itemKey}: no_preimage`); continue; }
-    if (!expectedNow || 'visibility' in record.preimage && row?.preimage().json?.visibility !== record.preimage.visibility) { refused.push(`${itemKey}: edited_since`); continue; }
+    if (!expectedNow) { refused.push(`${itemKey}: edited_since`); continue; }
     revive.push(itemKey); preimages.set(itemKey, record.preimage);
   }
-  if (revive.length) for (const [itemKey, why] of await adapter.refuseRestore?.(db, key, revive) ?? []) refused.push(`${itemKey}: ${why}`);
   for (const [itemKey, identity] of current) {
     if (target.has(itemKey)) continue;
     const row = rows.get(itemKey);
@@ -584,63 +575,24 @@ async function restoreGeneration(tx: BrainEngine, adapter: GenerationAdapter<unk
 export const GENERATION_RESTORE_INTENT = 'managed_generation_restore';
 
 /**
- * A managed consolidate closes a fact of the entity's Facts table in its row there (`valid_until`), and the next write of
- * that page reads the date back into the database. The page with those cells as they were before the close, or null when
- * the table already says so.
- */
-async function pageWithReopenedFacts(engine: BrainEngine, adapter: GenerationAdapter<unknown>, key: GenerationKey, approved: RestoreEntry, input: PageSnapshot): Promise<string | null> {
-  const { preimages } = await planRestore(engine, adapter, key, approved.id, approved.restore_to_id);
-  const rows = await engine.executeRaw<{ id: number; row_num: number }>('SELECT id, row_num FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND id=ANY($3::bigint[])',
-    [key.sourceId, input.page.slug, [...preimages.values()].map(fact => Number(fact.id))]);
-  const until = new Map(rows.map(row => [Number(row.row_num), (preimages.get(`fact:${row.id}`)?.valid_until ?? null) as string | null]));
-  const { materializedPage } = await import('../persistence/segmented-apply.ts');
-  const { fenceCloseInstant } = await import('../persistence/prepared-maintenance.ts');
-  const base = await materializedPage(engine, input.page);
-  let changed = false;
-  const reopen = (body: string): string => {
-    const fence = parseFactsFenceFor(body, { slug: input.page.slug });
-    const cells = new Map(fence.facts.filter(fact => fact.active && until.has(fact.rowNum))
-      .map(fact => [fact.rowNum, until.get(fact.rowNum) == null ? undefined : fenceCloseInstant(until.get(fact.rowNum)!)] as const)
-      .filter(([rowNum, cell]) => { const now = fence.facts.find(fact => fact.rowNum === rowNum)!.validUntil; return (now ? Date.parse(now) : null) !== (cell ? Date.parse(cell) : null); }));
-    if (!cells.size) return body;
-    const reopened = withFactValidUntil(body, cells);
-    // Only rendering the table again would lose a person's own line in it.
-    if (reopened === null || fence.warnings.length) assertFenceRewritable('facts', fence);
-    changed = true;
-    return reopened ?? replaceOrInsertFactsFence(body, renderFactsTable(fence.facts.map(fact => cells.has(fact.rowNum) ? { ...fact, validUntil: cells.get(fact.rowNum) } : fact)));
-  };
-  const page = { ...base, compiled_truth: reopen(base.compiled_truth), timeline: reopen(base.timeline ?? '') };
-  return changed ? serializePageToMarkdown(page, input.tags) : null;
-}
-
-/**
- * GBRA-161 PR 3: a managed source restores a database-only kind (chronicle events, consolidation chains) in one
- * coordinated request, journaled on the key's input page and bound to its current revision: the request runs
- * `restoreGeneration` under the item locks. A chain with facts in the page's Facts table publishes that page with it.
+ * GBRA-161 PR 3: a managed source restores a database-only kind (chronicle events) in one coordinated request, journaled
+ * on the key's input page and bound to its current revision: the request runs `restoreGeneration` under the item locks.
  */
 async function submitManagedRestore(engine: BrainEngine, adapter: GenerationAdapter<unknown>, key: GenerationKey, approved: RestoreEntry): Promise<'changed' | string[] | { generation: number }> {
-  const { maintenancePreflight, submitDatabaseMaintenanceIntent, submitMaintenanceIntent } = await import('../persistence/prepared-maintenance.ts');
+  const { maintenancePreflight, submitDatabaseMaintenanceIntent } = await import('../persistence/prepared-maintenance.ts');
   const authority = await maintenancePreflight(engine, key.sourceId);
   if (!authority) return [`${approved.owner_key}: the source is no longer managed; preview again`];
   const slug = adapter.lockKeys(key, [])[0]!.slug;
   const input = await engine.readPageSnapshot(slug, { sourceId: key.sourceId, includeDeleted: true });
-  const content = key.kind === CONSOLIDATION_KIND && input && !input.page.deleted_at ? await pageWithReopenedFacts(engine, adapter, key, approved, input) : null;
-  const intent = { kind: GENERATION_RESTORE_INTENT, key, approved, expected_revision: input?.revision ?? null, ...(input?.page.deleted_at ? { deleted_page: true } : {}), ...(content === null ? {} : { content }) };
-  const requestId = requestUuid(digest(['generation-restore-v1', key, approved.id, approved.restore_to_id, input?.revision ?? null]));
-  let receipt: Record<string, unknown>;
-  try {
-    receipt = await (content === null ? submitDatabaseMaintenanceIntent : submitMaintenanceIntent)(engine, authority, slug, intent, requestId);
-  } catch (error) {
-    if (content !== null && error instanceof OperationError && error.code === 'revision_conflict') return 'changed';
-    throw error;
-  }
+  const intent = { kind: GENERATION_RESTORE_INTENT, key, approved, expected_revision: input?.revision ?? null, ...(input?.page.deleted_at ? { deleted_page: true } : {}) };
+  const receipt = await submitDatabaseMaintenanceIntent(engine, authority, slug, intent, requestUuid(digest(['generation-restore-v1', key, approved.id, approved.restore_to_id, input?.revision ?? null])));
   const result = receipt.restore as 'changed' | string[] | { generation: number } | undefined;
   return result ?? 'changed';
 }
 
-/** Preparer of `managed_generation_restore` (trusted local only): the restore of a database-only kind, with the page of a chain whose close is in its Facts table. */
-export async function prepareGenerationRestore(engine: BrainEngine, row: WriteRequest, config: GBrainConfig): Promise<PreparedMutation> {
-  const p = row.intent as { kind?: string; key?: GenerationKey; approved?: RestoreEntry; expected_revision?: string | null; content?: string } | null;
+/** Preparer of `managed_generation_restore` (trusted local only): the restore of a database-only kind, writing no file. */
+export async function prepareGenerationRestore(engine: BrainEngine, row: WriteRequest): Promise<PreparedMutation> {
+  const p = row.intent as { kind?: string; key?: GenerationKey; approved?: RestoreEntry; expected_revision?: string | null } | null;
   const adapter = p?.key ? generationAdapter(p.key.kind) : undefined;
   if (!p || p.kind !== GENERATION_RESTORE_INTENT || row.authority.remote || !adapter?.databaseOnly || !p.approved || p.key!.sourceId !== row.source_id) {
     throw opError('permission_denied', 'Unsupported generation restore request.',
@@ -648,18 +600,8 @@ export async function prepareGenerationRestore(engine: BrainEngine, row: WriteRe
   }
   const key = p.key!;
   const approved = p.approved;
-  const additionalPageKeys = adapter.lockKeys(key, [...approved.revive, ...approved.retire]);
-  if (p.content === undefined) return { observedRevision: p.expected_revision ?? null, noop: true, additionalPageKeys,
+  return { observedRevision: p.expected_revision ?? null, noop: true, additionalPageKeys: adapter.lockKeys(key, [...approved.revive, ...approved.retire]),
     apply: async tx => ({ restore: await restoreGeneration(tx, adapter, key, approved) }) };
-  const { preparePageMutation } = await import('../persistence/page-prepare.ts');
-  // As the other page rewrites of the trusted local writer: this kind keeps a quarantine marker, which any other intent strips.
-  const page = await preparePageMutation(engine, { ...row, intent: { kind: 'managed_maintenance_page', content: p.content, expected_revision: p.expected_revision } }, config);
-  return { ...page, additionalPageKeys: [...page.additionalPageKeys ?? [], ...additionalPageKeys], apply: async (tx, preimage) => {
-    const restore = await restoreGeneration(tx, adapter, key, approved);
-    if (restore === 'changed' || Array.isArray(restore)) throw opError('revision_conflict', 'The merged facts changed before their restore published.',
-      `Request ${row.request_id} on ${row.slug} in ${row.source_id} wrote nothing. Preview the restore again with gbrain repair generations.`);
-    return { ...await withTrustKeep(tx, ['pages', 'facts'], () => page.apply(tx, preimage)), restore };
-  } };
 }
 
 /** #9842/#13086: the managed release rule, shared by doctor, release-held preview, and apply so they never disagree. */

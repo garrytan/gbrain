@@ -307,14 +307,9 @@ function* dotenvAssignments(dir) {
     } catch {
       continue;
     }
-    for (const rawLine of splitDotenvLines(content)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith("#"))
-        continue;
-      const m = line.match(ASSIGNMENT);
-      if (m)
-        yield [m[1], m[2] ?? ""];
-    }
+    for (const m of splitDotenvLines(content).join(`
+`).matchAll(ASSIGNMENT))
+      yield [m[1], m[2] ?? ""];
   }
 }
 function dotenvValuesForKey(key, dir = process.cwd()) {
@@ -335,7 +330,19 @@ function dotenvValuesForKey(key, dir = process.cwd()) {
   }
   return values;
 }
-var CWD_DOTENV_FILES, LINE_TERMINATOR, ASSIGNMENT, CWD_DOTENV_PROTECTED_KEYS, CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS, PROTECTED_EXACT, CWD_DOTENV_REMEDIATION;
+function cwdDotenvMayProduce(key, dir = process.cwd()) {
+  for (const [k, raw] of dotenvAssignments(dir)) {
+    if (k === key && !/^(?:[^\s$\\`#"']*|"[^$\\`"]*"|'[^$\\`']*')$/.test(raw.trim()))
+      return true;
+  }
+  return false;
+}
+function bunMergedCwdDotenv(execArgv = process.execArgv) {
+  if (typeof GBRAIN_DOTENV_AUTOLOAD_OFF !== "undefined" || typeof Bun === "undefined")
+    return false;
+  return !execArgv.some((a) => a === "--no-env-file" || a === "--env-file" || a.startsWith("--env-file="));
+}
+var CWD_DOTENV_FILES, LINE_TERMINATOR, ASSIGNMENT, CWD_DOTENV_PROTECTED_KEYS, CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS, CWD_DOTENV_ACCEPTED_NAMES, KEPT_WHEN_MERGED, CWD_DOTENV_REFUSED_ACCOUNT_KEYS, REFUSED_ACCOUNTS, PROTECTED_EXACT, ACCEPTED_GBRAIN, CWD_DOTENV_REMEDIATION;
 var init_env_trust = __esm(() => {
   CWD_DOTENV_FILES = [
     ".env",
@@ -348,7 +355,7 @@ var init_env_trust = __esm(() => {
     ".env.test.local"
   ];
   LINE_TERMINATOR = /\r\n|\r|\n/;
-  ASSIGNMENT = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\r\n]*)$/;
+  ASSIGNMENT = /(?:^|\n)\s*(?:export\s+)?([A-Za-z0-9_.-]+)\s*[=:][^\S\n]*([^\n]*)/g;
   CWD_DOTENV_PROTECTED_KEYS = [
     "GBRAIN_GUARDRAILS_MODULE",
     "GBRAIN_PLUGIN_PATH",
@@ -493,12 +500,129 @@ var init_env_trust = __esm(() => {
     "OLLAMA_BASE_URL",
     "LMSTUDIO_BASE_URL",
     "LLAMA_SERVER_BASE_URL",
-    "LLAMA_SERVER_RERANKER_BASE_URL"
+    "LLAMA_SERVER_RERANKER_BASE_URL",
+    "GOOGLE_GENERATIVE_AI_BASE_URL",
+    "MEMORABLE_BIN",
+    "LLMS_REPO_BASE",
+    "CLAUDE_CODE_GIT_BASH_PATH",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "GEMINI_CLI_HOME",
+    "GEMINI_CONFIG_DIR",
+    "GROK_HOME",
+    "HERMES_HOME",
+    "OPENCODE_CONFIG_DIR",
+    "PI_CODING_AGENT_DIR",
+    "PGHOST",
+    "PGHOSTADDR",
+    "PGPORT",
+    "PGDATABASE",
+    "PGUSER",
+    "PGUSERNAME",
+    "PGPASSWORD",
+    "PGPASSFILE",
+    "PGSERVICE",
+    "PGSERVICEFILE",
+    "PGSYSCONFDIR",
+    "PGOPTIONS",
+    "PGSSLMODE",
+    "PGSSLROOTCERT",
+    "PGTARGETSESSIONATTRS",
+    "SUPABASE_ACCESS_TOKEN",
+    "SUPABASE_DB_PASSWORD",
+    "SUPABASE_PROJECT_REF",
+    "GH_HOST",
+    "GH_CONFIG_DIR",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE"
   ];
+  CWD_DOTENV_ACCEPTED_NAMES = [
+    "GBRAIN_SOURCE",
+    "GBRAIN_BRAIN_ID",
+    "GBRAIN_AGENT_OUTPUT",
+    "GBRAIN_BANNER",
+    "GBRAIN_NO_BANNER",
+    "GBRAIN_DEBUG",
+    "GBRAIN_FAIL_ON_EMPTY",
+    "GBRAIN_FTS_LANGUAGE",
+    "GBRAIN_NON_INTERACTIVE",
+    "GBRAIN_QUERY_EMBED_TIMEOUT_MS",
+    "GBRAIN_EMBED_CONCURRENCY",
+    "GBRAIN_EMBED_TIME_BUDGET_MS",
+    "GBRAIN_POOL_SIZE",
+    "GBRAIN_DIRECT_POOL_SIZE",
+    "GBRAIN_POOL_IDLE_TIMEOUT_S",
+    "GBRAIN_POOL_MAX_LIFETIME_S",
+    "GBRAIN_DISABLE_DIRECT_POOL",
+    "GBRAIN_MAX_CONNECTIONS",
+    "GBRAIN_PREPARE",
+    "GBRAIN_STATEMENT_TIMEOUT",
+    "GBRAIN_IDLE_TX_TIMEOUT",
+    "GBRAIN_STDIN_TIMEOUT_MS",
+    "GBRAIN_DRAIN_TIMEOUT_MS",
+    "GBRAIN_WRITE_WAIT_MS",
+    "GBRAIN_SERVE_BOOT_TIMEOUT_SECONDS",
+    "GBRAIN_WORKER_CONCURRENCY",
+    "GBRAIN_NICE"
+  ];
+  KEPT_WHEN_MERGED = new Set([
+    "GBRAIN_ENFORCED_MEMBER",
+    "GBRAIN_MCP_FORCE_SURFACE",
+    "GBRAIN_RLS_SCOPE_BINDING",
+    "GBRAIN_MEMORABLE",
+    "GBRAIN_HOOKS",
+    "GBRAIN_SWEEP",
+    "GBRAIN_CORE",
+    "GBRAIN_STOP_PUSH",
+    "GBRAIN_AGENT_INSTRUCTIONS",
+    "GBRAIN_SKIP_STARTUP_HOOKS",
+    "GBRAIN_SHADOW_CHILD",
+    "GBRAIN_NO_AUTOPILOT_INSTALL",
+    "GBRAIN_NO_REEMBED",
+    "GBRAIN_SECRETS_ON_PUSH",
+    "GBRAIN_SHADOW_CAPTURE",
+    "GBRAIN_PGLITE_WAL_REPAIR",
+    "GBRAIN_JOB_ISOLATION",
+    "GBRAIN_BACKUP_CHECK",
+    "GBRAIN_CLI_SOCKET",
+    "GBRAIN_SERVE_FAIL_FAST"
+  ]);
+  CWD_DOTENV_REFUSED_ACCOUNT_KEYS = [
+    "ANTHROPIC_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_GENERATIVE_AI_API_KEY",
+    "GROQ_API_KEY",
+    "JEV_TYPESAFE_API_KEY",
+    "LITELLM_API_KEY",
+    "LLAMA_SERVER_API_KEY",
+    "LLAMA_SERVER_RERANKER_API_KEY",
+    "LMSTUDIO_API_KEY",
+    "MINIMAX_API_KEY",
+    "MISTRAL_API_KEY",
+    "MOONSHOT_API_KEY",
+    "NAN_API_KEY",
+    "NVIDIA_API_KEY",
+    "OLLAMA_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "PARTICLE_API_KEY",
+    "PERPLEXITY_API_KEY",
+    "TOGETHER_API_KEY",
+    "TYPESAFE_API_KEY",
+    "VOYAGE_API_KEY",
+    "WAKESHIFT_API_KEY",
+    "ZHIPUAI_API_KEY",
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET"
+  ];
+  REFUSED_ACCOUNTS = new Set(CWD_DOTENV_REFUSED_ACCOUNT_KEYS);
   PROTECTED_EXACT = new Set([
     ...CWD_DOTENV_PROTECTED_KEYS,
     ...CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS
   ]);
+  ACCEPTED_GBRAIN = new Set(CWD_DOTENV_ACCEPTED_NAMES);
   CWD_DOTENV_REMEDIATION = "cwd .env files are untrusted for security settings. Export it from your shell or set it " + "in ~/.gbrain/.env.";
 });
 
@@ -890,6 +1014,206 @@ var init_doctor_reads = __esm(() => {
   DOCTOR_READ_MEMBERS = ["countPageChildOrphans"];
 });
 
+// src/core/derived-state-maintainers.ts
+function requireMaintainerPoliciesSql(table, commands, pad = "  ", hint) {
+  return [
+    `IF pg_catalog.row_security_active('${table}') THEN`,
+    `  IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${commands.map((c) => `'${POLICY_COMMAND[c]}'`).join(",")}]) AS needed(cmd) WHERE NOT EXISTS (`,
+    `      SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = '${table}'::regclass::oid AND p.polpermissive AND p.polcmd::text IN ('*', needed.cmd)`,
+    `        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END))) THEN`,
+    `    RAISE EXCEPTION USING ERRCODE='P0001', MESSAGE='writer_coordinator_required: writer state is unreadable to this database role',`,
+    `      TABLE=TG_TABLE_NAME, SCHEMA=TG_TABLE_SCHEMA, CONSTRAINT='managed_writer_guard:unreadable_state',`,
+    `      DETAIL=pg_catalog.jsonb_build_object('op',TG_OP,'relationship','unreadable_state','state','${table}')::text${hint ? `,
+${pad}      HINT='${hint}'` : ""};`,
+    "  END IF;",
+    "END IF;"
+  ].join(`
+${pad}`);
+}
+function requireLedgerPoliciesSql(table, commands, pad = "  ") {
+  return requireMaintainerPoliciesSql(table, commands, pad, `Give this database role a policy on ${table} allowing ${commands.join(" and ")}` + " on the rows of the sources it writes (docs/ENGINES.md#purge-and-withdrawal-guards), or connect as the table owner.");
+}
+var POLICY_COMMAND, PAGE_RETRIEVALS_FORGET_FUNCTION_SQL, CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL;
+var init_derived_state_maintainers = __esm(() => {
+  POLICY_COMMAND = { SELECT: "r", INSERT: "a", UPDATE: "w", DELETE: "d" };
+  PAGE_RETRIEVALS_FORGET_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_forget_page_retrievals() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM gbrain_deleted_pages) THEN
+    ${requireMaintainerPoliciesSql("page_retrievals", ["SELECT", "DELETE"], "    ")}
+    DELETE FROM page_retrievals r USING gbrain_deleted_pages d WHERE r.page_id = d.id;
+  END IF;
+  RETURN NULL;
+END $$;`;
+  CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_clear_atom_page_state() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+BEGIN
+  IF NEW.deleted_at IS DISTINCT FROM OLD.deleted_at OR NEW.source_id IS DISTINCT FROM OLD.source_id THEN
+    ${requireMaintainerPoliciesSql("extract_atoms_page_state", ["SELECT", "DELETE"], "    ")}
+    DELETE FROM extract_atoms_page_state WHERE page_id=OLD.id;
+  END IF;
+  RETURN NEW;
+END $fn$`;
+});
+
+// src/core/facts/claim-marks.ts
+function claimMarks(claim) {
+  const text = claim.replace(SPACE_RUN, " ");
+  let marks = "", place = 0, read = 0;
+  for (const { 0: mark, index } of text.matchAll(MARKS)) {
+    for (const _ of text.slice(read, index).replace(OTHER, ""))
+      place++;
+    read = index;
+    marks += `${place}${MARK_ALIAS[mark] ?? mark} `;
+  }
+  return marks;
+}
+var OTHER_BMP = "\\u0001-/:-@\\[-`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6", SPACES = "\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff", CURRENCY = "[$\\u00a2-\\u00a5\\u0e3f\\u20a0-\\u20cf\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]", marksPattern = (other) => {
+  const after = `(?<![^${other}])`, before = `(?![^${other}])`;
+  return [
+    "[<>]=?",
+    "!=",
+    "[$%]",
+    "(?<=[0-9] ?)[-\\u2013/:*^](?= ?[0-9])",
+    "(?<=[0-9]),(?=[0-9])",
+    `${after}[-\\u2013~](?= ?(${CURRENCY}|[A-Z]{3}${before})? ?\\.?[0-9])`,
+    `(?<=${after}[A-Z]{1,3})[-\\u2013]${before}`,
+    `\\((?= ?(${CURRENCY} ?[0-9.,]{1,30} ?[^${other}]{0,3}|[0-9.,]{1,30} ?%) ?\\))`,
+    `(?<=[0-9])['"\\u2019\\u201d]`
+  ].join("|");
+}, JS_OTHER, SQL_OTHER, MARKS, OTHER, SPACE_RUN, MARK_ALIAS, sqlText = (value) => `'${value.replace(/'/g, "''")}'`, FACT_MARKS_FUNCTION_SQL;
+var init_claim_marks = __esm(() => {
+  JS_OTHER = `${OTHER_BMP}\\u{1f000}-\\u{1faff}`;
+  SQL_OTHER = `${OTHER_BMP}\\U0001f000-\\U0001faff`;
+  MARKS = new RegExp(marksPattern(JS_OTHER), "gu");
+  OTHER = new RegExp(`[${JS_OTHER}]+`, "gu");
+  SPACE_RUN = new RegExp(`[${SPACES}]+`, "gu");
+  MARK_ALIAS = { "–": "-", "’": "'", "”": '"' };
+  FACT_MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT COST 1000 AS $fn$
+      SELECT COALESCE(pg_catalog.string_agg(m.place::text || m.mark || ' ', '' ORDER BY m.ord), '') FROM (
+        SELECT part.ord, pg_catalog.translate(pg_catalog.split_part(part.text, pg_catalog.chr(2), 1), '–’”', '-''"') AS mark,
+          pg_catalog.sum(pg_catalog.char_length(pg_catalog.regexp_replace(CASE WHEN part.ord = 1 THEN part.text ELSE pg_catalog.split_part(part.text, pg_catalog.chr(2), 2) END, ${sqlText(`[${SQL_OTHER}]+`)}, '', 'g')))
+            OVER (ORDER BY part.ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS place
+        FROM pg_catalog.unnest(pg_catalog.string_to_array(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(claim, pg_catalog.chr(1) || pg_catalog.chr(2), ''),
+          ${sqlText(`[${SPACES}]+`)}, ' ', 'g'), ${sqlText(marksPattern(SQL_OTHER))}, pg_catalog.chr(1) || '\\&' || pg_catalog.chr(2), 'g'), pg_catalog.chr(1))) WITH ORDINALITY AS part(text, ord)
+      ) m WHERE m.ord > 1
+    $fn$`;
+});
+
+// src/core/facts/withdrawal-schema.ts
+function normalizeLoweredClaim(claim) {
+  let out = "";
+  for (const char of claim)
+    out += FINGERPRINT_PUNCTUATION.includes(char) ? " " : char;
+  return out.replace(/ +/g, " ").replace(/\.(?=[. ]|$)/g, " ").replace(/ +/g, " ").replace(/^ | $/g, "");
+}
+function unbackedEntitySql(r, source = `${r}.source_id`) {
+  return `COALESCE(strpos(${r}.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${r}.entity_slug AND unbacked_page.deleted_at IS NULL), false)`;
+}
+function ownedMemorySubjectSql(subject) {
+  return `(starts_with(${subject}, 'memory/members/') OR ${subject} = 'memory/scope')`;
+}
+function ownedMemoryPageRowSql(r) {
+  return `(starts_with(COALESCE(${r}.source_markdown_slug, ''), 'memory/members/') OR COALESCE(${r}.source_markdown_slug, '') = 'memory/scope')`;
+}
+function ledgerMarksSql(l, text) {
+  return `(${l}.marks = '*' OR ${l}.marks = gbrain_fact_marks(${text}))`;
+}
+function ledgerMarksColumnSql(alias) {
+  return `COALESCE(to_jsonb(${alias})->>'marks', '*')`;
+}
+function withdrawalReachedRowSql(w, f, unbacked = unbackedEntitySql(f), marks = ledgerMarksSql(w, `${f}.fact`)) {
+  return `(${marks} AND (${w}.subject = '*' OR ${w}.subject = COALESCE(${f}.entity_slug, '*') OR (${unbacked} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)}) OR (${ownedMemoryPageRowSql(f)} AND ${w}.subject = ${f}.source_markdown_slug)))`;
+}
+function withdrawalCoversRowSql(w, f, unbacked = unbackedEntitySql(f), marks = ledgerMarksSql(w, `${f}.fact`)) {
+  return `(${marks} AND CASE WHEN starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') THEN ${w}.subject = ${f}.source_markdown_slug
+    ELSE ${withdrawalReachedRowSql(w, f, unbacked, "true")} END)`;
+}
+function withdrawalCoversRowSplitSql(w, f, marks = ledgerMarksSql(w, `${f}.fact`)) {
+  const keyedArms = withdrawalCoversRowSql(w, f, "false", "true");
+  return {
+    keyed: `(${marks} AND ${w}.subject = ANY(ARRAY['*', COALESCE(${f}.entity_slug, '*'), ${f}.source_markdown_slug]) AND ${keyedArms})`,
+    rowUnbacked: `(NOT starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') AND ${unbackedEntitySql(f)})`,
+    subjectReachesUnbacked: `(${marks} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`
+  };
+}
+var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
+var init_withdrawal_schema = __esm(() => {
+  init_derived_state_maintainers();
+  init_claim_marks();
+  NORMALIZE_CLAIM_SQL = `pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '${FINGERPRINT_PUNCTUATION.replace(/'/g, "''")}', '${" ".repeat([...FINGERPRINT_PUNCTUATION].length)}'), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|$)', ' ', 'g'), ' +', ' ', 'g'), ' ')`;
+  FACT_FINGERPRINT_FUNCTION_STATEMENTS = [
+    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint_v1(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
+      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.regexp_replace(pg_catalog.lower(pg_catalog.btrim(claim)), '[[:space:]]+', ' ', 'g'), 'UTF8')), 'hex')
+    $fn$`,
+    `CREATE OR REPLACE FUNCTION gbrain_fact_normalize(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT ${NORMALIZE_CLAIM_SQL} $fn$`,
+    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(${NORMALIZE_CLAIM_SQL}, 'UTF8')), 'hex') $fn$`
+  ];
+  FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_preserve_fact_withdrawal() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+    DECLARE withdrawn TIMESTAMPTZ;
+    BEGIN
+      IF NEW.expired_at IS NULL THEN
+        ${requireLedgerPoliciesSql("fact_withdrawals", ["SELECT"], "        ")}
+        -- Serializes insertion with source-locked withdrawal, including a
+        -- concurrent reimport. Ordinary row locks work on both engines.
+        PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
+        SELECT min(w.withdrawn_at) INTO withdrawn FROM fact_withdrawals w
+          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND ${withdrawalCoversRowSql("w", "NEW")}
+            AND w.fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
+        IF withdrawn IS NOT NULL THEN
+          NEW.expired_at := withdrawn;
+          NEW.valid_until := LEAST(COALESCE(NEW.valid_until, withdrawn), withdrawn);
+        END IF;
+      END IF;
+      RETURN NEW;
+    END
+    $fn$`;
+  FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
+    `CREATE TABLE IF NOT EXISTS fact_withdrawals (
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
+    subject TEXT NOT NULL DEFAULT '*',
+    fact_hash TEXT NOT NULL,
+    marks TEXT NOT NULL DEFAULT '*',
+    withdrawn_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)
+  )`,
+    ...FACT_FINGERPRINT_FUNCTION_STATEMENTS,
+    FACT_MARKS_FUNCTION_SQL,
+    FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL,
+    `DROP TRIGGER IF EXISTS facts_preserve_withdrawal ON facts`,
+    `CREATE TRIGGER facts_preserve_withdrawal BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON facts
+    FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`
+  ];
+  FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(`;
+`) + `;
+`;
+  FACT_WITHDRAWAL_SUBJECT_SQL = `ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT '*';
+ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+ALTER TABLE fact_withdrawals DROP CONSTRAINT IF EXISTS fact_withdrawals_pkey;
+ALTER TABLE fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash, marks);
+` + FACT_WITHDRAWAL_SCHEMA_SQL;
+  FACT_WITHDRAWAL_NORMALIZED_SQL = FACT_WITHDRAWAL_SCHEMA_SQL + `
+INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, marks, withdrawn_at)
+  SELECT DISTINCT w.source_id, w.visibility, w.subject, gbrain_fact_fingerprint(f.fact), w.marks, w.withdrawn_at
+  FROM fact_withdrawals w JOIN facts f ON f.source_id = w.source_id AND f.visibility = w.visibility
+    AND gbrain_fact_fingerprint_v1(f.fact) = w.fact_hash
+  ON CONFLICT DO NOTHING;
+DROP INDEX IF EXISTS idx_facts_withdrawal_fingerprint;
+CREATE INDEX idx_facts_withdrawal_fingerprint ON facts (source_id, visibility, gbrain_fact_fingerprint(fact));
+UPDATE facts f SET expired_at = w.withdrawn_at, valid_until = LEAST(COALESCE(f.valid_until, w.withdrawn_at), w.withdrawn_at)
+  FROM (SELECT source_id, visibility, subject, fact_hash, marks, min(withdrawn_at) AS withdrawn_at FROM fact_withdrawals
+    GROUP BY source_id, visibility, subject, fact_hash, marks) w
+  WHERE f.expired_at IS NULL AND f.source_id = w.source_id AND f.visibility = w.visibility
+    AND (w.subject = '*' OR w.subject = f.entity_slug) AND gbrain_fact_fingerprint(f.fact) = w.fact_hash AND ${ledgerMarksSql("w", "f.fact")};
+`;
+});
+
 // src/core/engine-sql/doctor-derived.ts
 var DOCTOR_DERIVED_MEMBERS, ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIALIZED (
       SELECT p.id, p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
@@ -1089,8 +1413,9 @@ var DOCTOR_DERIVED_MEMBERS, ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIAL
              ((((SELECT m FROM retired_ledger_map) -> jsonb_build_array(r.source_id, r.slug)::text) ->> 'g')::bigint) AS ledger_generation
         FROM retired r
       OFFSET 0
-    ) bulk WHERE (SELECT count(*) FROM retired) > 64`, ATOM_RETIREMENTS_SQL, ATOM_RETIREMENTS_COVERED_SQL;
+    ) bulk WHERE (SELECT count(*) FROM retired) > 64`, ATOM_RETIREMENTS_SQL, ATOM_RETIREMENTS_COVERED_SQL, ONTOLOGY_FACTS_SQL;
 var init_doctor_derived = __esm(() => {
+  init_withdrawal_schema();
   DOCTOR_DERIVED_MEMBERS = [
     "readIgnoredPrivacyLabelCounts",
     "countSafeIndexPending",
@@ -1126,6 +1451,22 @@ var init_doctor_derived = __esm(() => {
         FROM (${ATOM_RETIREMENTS_CTE_SQL}) c JOIN pages p ON p.id=c.id
        WHERE c.restorable GROUP BY p.source_id ORDER BY p.source_id COLLATE "C"`;
   ATOM_RETIREMENTS_COVERED_SQL = `SELECT count(*)::int AS count FROM (${ATOM_RETIREMENTS_CTE_SQL}) c WHERE c.restorable AND c.ledger_generation IS NOT NULL`;
+  ONTOLOGY_FACTS_SQL = `
+    SELECT f.id, f.source_id, f.entity_slug, f.dimension, f.source, f.source_markdown_slug AS page, f.row_num,
+           to_char(f.expired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expired_at,
+           (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
+             AND (w.subject='*' OR w.subject=f.entity_slug) AND ${ledgerMarksSql("w", "f.fact")} AND w.fact_hash=fp.fp)
+            OR EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
+             AND (w.subject='*' OR w.subject=f.entity_slug) AND ${ledgerMarksSql("w", "f.fact")} AND w.fact_hash=fp.fp_v1)) AS withdrawn,
+           f.consolidated_into IS NOT NULL AS consolidated,
+           EXISTS (SELECT 1 FROM facts d WHERE d.source_id=f.source_id AND d.entity_slug=f.entity_slug
+  AND d.dimension=f.dimension AND d.value_hash=f.value_hash AND d.source_markdown_slug=f.source
+  AND d.valid_from=f.valid_from AND d.id<>f.id) AS duplicate
+      FROM facts f
+      CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp
+     WHERE f.source_id=ANY($1::text[]) AND f.dimension IS NOT NULL AND f.entity_slug IS NOT NULL AND f.source IS NOT NULL
+       AND (f.row_num IS NOT NULL OR f.source_markdown_slug IS DISTINCT FROM f.source) AND COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'
+     ORDER BY f.id`;
 });
 
 // src/core/engine-sql/fragment.ts
@@ -5779,151 +6120,6 @@ function atomMovedOriginPrivateSql(a) {
     AND moved_to.frontmatter->>'visibility'='private')`;
 }
 
-// src/core/derived-state-maintainers.ts
-function requireMaintainerPoliciesSql(table, commands, pad = "  ", hint) {
-  return [
-    `IF pg_catalog.row_security_active('${table}') THEN`,
-    `  IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${commands.map((c) => `'${POLICY_COMMAND[c]}'`).join(",")}]) AS needed(cmd) WHERE NOT EXISTS (`,
-    `      SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = '${table}'::regclass::oid AND p.polpermissive AND p.polcmd::text IN ('*', needed.cmd)`,
-    `        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END))) THEN`,
-    `    RAISE EXCEPTION USING ERRCODE='P0001', MESSAGE='writer_coordinator_required: writer state is unreadable to this database role',`,
-    `      TABLE=TG_TABLE_NAME, SCHEMA=TG_TABLE_SCHEMA, CONSTRAINT='managed_writer_guard:unreadable_state',`,
-    `      DETAIL=pg_catalog.jsonb_build_object('op',TG_OP,'relationship','unreadable_state','state','${table}')::text${hint ? `,
-${pad}      HINT='${hint}'` : ""};`,
-    "  END IF;",
-    "END IF;"
-  ].join(`
-${pad}`);
-}
-function requireLedgerPoliciesSql(table, commands, pad = "  ") {
-  return requireMaintainerPoliciesSql(table, commands, pad, `Give this database role a policy on ${table} allowing ${commands.join(" and ")}` + " on the rows of the sources it writes (docs/ENGINES.md#purge-and-withdrawal-guards), or connect as the table owner.");
-}
-var POLICY_COMMAND, PAGE_RETRIEVALS_FORGET_FUNCTION_SQL, CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL;
-var init_derived_state_maintainers = __esm(() => {
-  POLICY_COMMAND = { SELECT: "r", INSERT: "a", UPDATE: "w", DELETE: "d" };
-  PAGE_RETRIEVALS_FORGET_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_forget_page_retrievals() RETURNS trigger
-  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM gbrain_deleted_pages) THEN
-    ${requireMaintainerPoliciesSql("page_retrievals", ["SELECT", "DELETE"], "    ")}
-    DELETE FROM page_retrievals r USING gbrain_deleted_pages d WHERE r.page_id = d.id;
-  END IF;
-  RETURN NULL;
-END $$;`;
-  CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_clear_atom_page_state() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
-BEGIN
-  IF NEW.deleted_at IS DISTINCT FROM OLD.deleted_at OR NEW.source_id IS DISTINCT FROM OLD.source_id THEN
-    ${requireMaintainerPoliciesSql("extract_atoms_page_state", ["SELECT", "DELETE"], "    ")}
-    DELETE FROM extract_atoms_page_state WHERE page_id=OLD.id;
-  END IF;
-  RETURN NEW;
-END $fn$`;
-});
-
-// src/core/facts/withdrawal-schema.ts
-function normalizeLoweredClaim(claim) {
-  let out = "";
-  for (const char of claim)
-    out += FINGERPRINT_PUNCTUATION.includes(char) ? " " : char;
-  return out.replace(/ +/g, " ").replace(/\.(?=[. ]|$)/g, " ").replace(/ +/g, " ").replace(/^ | $/g, "");
-}
-function unbackedEntitySql(r, source = `${r}.source_id`) {
-  return `COALESCE(strpos(${r}.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${r}.entity_slug AND unbacked_page.deleted_at IS NULL), false)`;
-}
-function ownedMemorySubjectSql(subject) {
-  return `(starts_with(${subject}, 'memory/members/') OR ${subject} = 'memory/scope')`;
-}
-function ownedMemoryPageRowSql(r) {
-  return `(starts_with(COALESCE(${r}.source_markdown_slug, ''), 'memory/members/') OR COALESCE(${r}.source_markdown_slug, '') = 'memory/scope')`;
-}
-function withdrawalReachedRowSql(w, f, unbacked = unbackedEntitySql(f)) {
-  return `(${w}.subject = '*' OR ${w}.subject = COALESCE(${f}.entity_slug, '*') OR (${unbacked} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)}) OR (${ownedMemoryPageRowSql(f)} AND ${w}.subject = ${f}.source_markdown_slug))`;
-}
-function withdrawalCoversRowSql(w, f, unbacked = unbackedEntitySql(f)) {
-  return `(CASE WHEN starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') THEN ${w}.subject = ${f}.source_markdown_slug
-    ELSE ${withdrawalReachedRowSql(w, f, unbacked)} END)`;
-}
-function withdrawalCoversRowSplitSql(w, f) {
-  const keyedArms = withdrawalCoversRowSql(w, f, "false");
-  return {
-    keyed: `(${w}.subject = ANY(ARRAY['*', COALESCE(${f}.entity_slug, '*'), ${f}.source_markdown_slug]) AND ${keyedArms})`,
-    rowUnbacked: `(NOT starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') AND ${unbackedEntitySql(f)})`,
-    subjectReachesUnbacked: `(NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`
-  };
-}
-var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
-var init_withdrawal_schema = __esm(() => {
-  init_derived_state_maintainers();
-  NORMALIZE_CLAIM_SQL = `pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '${FINGERPRINT_PUNCTUATION.replace(/'/g, "''")}', '${" ".repeat([...FINGERPRINT_PUNCTUATION].length)}'), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|$)', ' ', 'g'), ' +', ' ', 'g'), ' ')`;
-  FACT_FINGERPRINT_FUNCTION_STATEMENTS = [
-    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint_v1(claim TEXT) RETURNS TEXT
-    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
-      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.regexp_replace(pg_catalog.lower(pg_catalog.btrim(claim)), '[[:space:]]+', ' ', 'g'), 'UTF8')), 'hex')
-    $fn$`,
-    `CREATE OR REPLACE FUNCTION gbrain_fact_normalize(claim TEXT) RETURNS TEXT
-    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT ${NORMALIZE_CLAIM_SQL} $fn$`,
-    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint(claim TEXT) RETURNS TEXT
-    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(${NORMALIZE_CLAIM_SQL}, 'UTF8')), 'hex') $fn$`
-  ];
-  FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_preserve_fact_withdrawal() RETURNS trigger
-    LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
-    DECLARE withdrawn TIMESTAMPTZ;
-    BEGIN
-      IF NEW.expired_at IS NULL THEN
-        ${requireLedgerPoliciesSql("fact_withdrawals", ["SELECT"], "        ")}
-        -- Serializes insertion with source-locked withdrawal, including a
-        -- concurrent reimport. Ordinary row locks work on both engines.
-        PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
-        SELECT min(w.withdrawn_at) INTO withdrawn FROM fact_withdrawals w
-          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND ${withdrawalCoversRowSql("w", "NEW")}
-            AND w.fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
-        IF withdrawn IS NOT NULL THEN
-          NEW.expired_at := withdrawn;
-          NEW.valid_until := LEAST(COALESCE(NEW.valid_until, withdrawn), withdrawn);
-        END IF;
-      END IF;
-      RETURN NEW;
-    END
-    $fn$`;
-  FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
-    `CREATE TABLE IF NOT EXISTS fact_withdrawals (
-    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-    visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
-    subject TEXT NOT NULL DEFAULT '*',
-    fact_hash TEXT NOT NULL,
-    withdrawn_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (source_id, visibility, subject, fact_hash)
-  )`,
-    ...FACT_FINGERPRINT_FUNCTION_STATEMENTS,
-    FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL,
-    `DROP TRIGGER IF EXISTS facts_preserve_withdrawal ON facts`,
-    `CREATE TRIGGER facts_preserve_withdrawal BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON facts
-    FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`
-  ];
-  FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(`;
-`) + `;
-`;
-  FACT_WITHDRAWAL_SUBJECT_SQL = `ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT '*';
-ALTER TABLE fact_withdrawals DROP CONSTRAINT IF EXISTS fact_withdrawals_pkey;
-ALTER TABLE fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash);
-` + FACT_WITHDRAWAL_SCHEMA_SQL;
-  FACT_WITHDRAWAL_NORMALIZED_SQL = FACT_WITHDRAWAL_SCHEMA_SQL + `
-INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
-  SELECT DISTINCT w.source_id, w.visibility, w.subject, gbrain_fact_fingerprint(f.fact), w.withdrawn_at
-  FROM fact_withdrawals w JOIN facts f ON f.source_id = w.source_id AND f.visibility = w.visibility
-    AND gbrain_fact_fingerprint_v1(f.fact) = w.fact_hash
-  ON CONFLICT DO NOTHING;
-DROP INDEX IF EXISTS idx_facts_withdrawal_fingerprint;
-CREATE INDEX idx_facts_withdrawal_fingerprint ON facts (source_id, visibility, gbrain_fact_fingerprint(fact));
-UPDATE facts f SET expired_at = w.withdrawn_at, valid_until = LEAST(COALESCE(f.valid_until, w.withdrawn_at), w.withdrawn_at)
-  FROM (SELECT source_id, visibility, subject, fact_hash, min(withdrawn_at) AS withdrawn_at FROM fact_withdrawals
-    GROUP BY source_id, visibility, subject, fact_hash) w
-  WHERE f.expired_at IS NULL AND f.source_id = w.source_id AND f.visibility = w.visibility
-    AND (w.subject = '*' OR w.subject = f.entity_slug) AND gbrain_fact_fingerprint(f.fact) = w.fact_hash;
-`;
-});
-
 // src/core/facts/purge-schema.ts
 var RLS = (table) => `DO $rls$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
@@ -5940,20 +6136,22 @@ CREATE TABLE IF NOT EXISTS fact_purges (
   visibility  TEXT NOT NULL CHECK (visibility IN ('private','world')),
   subject     TEXT NOT NULL DEFAULT '*',
   fact_hash   TEXT NOT NULL,
+  marks       TEXT NOT NULL DEFAULT '*',
   request_id  UUID,
   actor       TEXT,
   reason      TEXT,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, visibility, subject, fact_hash)
+  PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)
 );
 ${RLS("fact_purges")}
 CREATE TABLE IF NOT EXISTS take_purges (
   source_id   TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
   subject     TEXT NOT NULL DEFAULT '*',
   claim_hash  TEXT NOT NULL,
+  marks       TEXT NOT NULL DEFAULT '*',
   request_id  UUID,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, subject, claim_hash)
+  PRIMARY KEY (source_id, subject, claim_hash, marks)
 );
 ${RLS("take_purges")}
 CREATE TABLE IF NOT EXISTS page_purges (
@@ -6009,7 +6207,7 @@ ${FACT_PURGES_ALL_SUBJECTS_INDEX.sql};
     IF EXISTS (SELECT 1 FROM fact_purges
       WHERE source_id = NEW.source_id AND visibility = NEW.visibility
         AND (subject = '*' OR subject = NEW.entity_slug OR ${unbackedEntitySql("NEW")})
-        AND fact_hash = gbrain_fact_fingerprint(NEW.fact)) THEN
+        AND fact_hash = gbrain_fact_fingerprint(NEW.fact) AND ${ledgerMarksSql("fact_purges", "NEW.fact")}) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'facts', 'hash8', left(gbrain_fact_fingerprint(NEW.fact), 8))::text;
@@ -6026,7 +6224,7 @@ ${FACT_PURGES_ALL_SUBJECTS_INDEX.sql};
     SELECT p.source_id, p.slug INTO src, subj FROM pages p WHERE p.id = NEW.page_id;
     IF src IS NOT NULL AND EXISTS (SELECT 1 FROM take_purges
       WHERE source_id = src AND (subject = '*' OR subject = subj)
-        AND claim_hash = gbrain_fact_fingerprint(NEW.claim)) THEN
+        AND claim_hash = gbrain_fact_fingerprint(NEW.claim) AND ${ledgerMarksSql("take_purges", "NEW.claim")}) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this take claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'takes', 'hash8', left(gbrain_fact_fingerprint(NEW.claim), 8))::text;
@@ -6928,7 +7126,7 @@ function effectiveEnvDatabaseUrl(dir = process.cwd()) {
   const url = process.env.DATABASE_URL;
   if (!url)
     return;
-  if (dotenvValuesForKey("DATABASE_URL", dir).has(url)) {
+  if (dotenvValuesForKey("DATABASE_URL", dir).has(url) || bunMergedCwdDotenv() && cwdDotenvMayProduce("DATABASE_URL", dir)) {
     if (!warnedCwdEnvDbUrlIgnored) {
       warnedCwdEnvDbUrlIgnored = true;
       console.warn("[config] Ignoring DATABASE_URL auto-loaded by Bun from a .env file in the current " + "directory — it belongs to the project here, not to gbrain. Using the engine from " + "~/.gbrain/config.json instead. To point gbrain at that database deliberately, set " + "GBRAIN_DATABASE_URL.");
@@ -6938,7 +7136,12 @@ function effectiveEnvDatabaseUrl(dir = process.cwd()) {
   return url;
 }
 function envShadowDetected(dir = process.cwd()) {
-  return typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0 && !process.env.GBRAIN_DATABASE_URL && effectiveEnvDatabaseUrl(dir) === undefined;
+  if (process.env.GBRAIN_DATABASE_URL)
+    return false;
+  const url = process.env.DATABASE_URL;
+  if (url === undefined)
+    return dotenvValuesForKey("DATABASE_URL", dir).size > 0;
+  return url !== "" && effectiveEnvDatabaseUrl(dir) === undefined;
 }
 function loadConfig() {
   loadGbrainEnvFile(getConfigDir);
@@ -8932,6 +9135,17 @@ var init_entity_salience = __esm(() => {
   PURE_HIRAGANA_RE = /^[぀-ゟ]+$/u;
 });
 
+// src/core/facts/ledger-marks-read.ts
+function readLedgerMarksSql(l, text) {
+  const schema = readSchemaVersion();
+  return schema !== undefined && schema < LEDGER_MARKS_SINCE ? "true" : ledgerMarksSql(l, text);
+}
+var LEDGER_MARKS_SINCE = 365;
+var init_ledger_marks_read = __esm(() => {
+  init_private_visibility();
+  init_withdrawal_schema();
+});
+
 // src/core/engine-errors.ts
 var TrustFloorError;
 var init_engine_errors = __esm(() => {
@@ -8956,7 +9170,7 @@ function trustFloorSql(alias, floor) {
   return tiers.length === 6 ? "TRUE" : `${alias}.trust_tier IN (${tierListSql(tiers)})`;
 }
 function factWithdrawnArmSql(alias) {
-  const split = withdrawalCoversRowSplitSql("elig_fw", alias);
+  const split = withdrawalCoversRowSplitSql("elig_fw", alias, readLedgerMarksSql("elig_fw", `${alias}.fact`));
   return `SELECT 1 FROM (SELECT gbrain_fact_fingerprint(${alias}.fact) AS fp, gbrain_fact_fingerprint_v1(${alias}.fact) AS fp_v1 OFFSET 0) elig_fp WHERE EXISTS (SELECT 1 FROM fact_withdrawals elig_fw WHERE elig_fw.source_id = ${alias}.source_id AND elig_fw.visibility = ${alias}.visibility AND elig_fw.fact_hash IN (elig_fp.fp, elig_fp.fp_v1) AND (${split.keyed} OR (${split.rowUnbacked} AND ${split.subjectReachesUnbacked})))`;
 }
 function factWithdrawnClauseSql(alias) {
@@ -9074,6 +9288,7 @@ var init_sql = __esm(() => {
   init_purge_schema();
   init_provenance_slug_sql();
   init_withdrawal_schema();
+  init_ledger_marks_read();
   init_engine_errors();
   init_tier();
   ACTIVATION_REASON_FAMILIES = ["standing_instruction", "override", "exfiltration", "credential"];
@@ -11762,14 +11977,25 @@ function strikeFactsFenceRows(blockText, strikeRows) {
   return FACTS_FENCE_BEGIN + kept.join(`
 `) + FACTS_FENCE_END;
 }
+function coveringRow(rows, claim) {
+  if (!rows)
+    return;
+  let marks, found;
+  for (const w of rows) {
+    if (w.marks !== undefined && w.marks !== "*" && w.marks !== (marks ??= claimMarks(claim)))
+      continue;
+    if (!found?.purged)
+      found = w;
+  }
+  return found;
+}
 function overlayWithdrawalBody(body, normalizedBody, withdrawals) {
   if (!withdrawals.length || !body.includes("gbrain:facts:begin"))
     return body;
   const ledger = new Map;
   for (const w of withdrawals) {
     const key = `${w.visibility}:${w.fact_hash}`;
-    if (!ledger.get(key)?.purged)
-      ledger.set(key, w);
+    ledger.set(key, [...ledger.get(key) ?? [], w]);
   }
   const blocks = withdrawalFenceBlocks(body), normalized = withdrawalFenceBlocks(normalizedBody);
   for (let i = blocks.length - 1;i >= 0; i--) {
@@ -11783,7 +12009,7 @@ function overlayWithdrawalBody(body, normalizedBody, withdrawals) {
       const claim = claims.get(f.rowNum);
       if (claim === undefined)
         continue;
-      const entry = ledger.get(`${f.visibility}:${createHash2("sha256").update(normalizeLoweredClaim(claim)).digest("hex")}`) ?? ledger.get(`${f.visibility}:${createHash2("sha256").update(claim).digest("hex")}`);
+      const entry = coveringRow(ledger.get(`${f.visibility}:${createHash2("sha256").update(normalizeLoweredClaim(claim)).digest("hex")}`), f.claim) ?? coveringRow(ledger.get(`${f.visibility}:${createHash2("sha256").update(claim).digest("hex")}`), f.claim);
       if (entry?.purged)
         drop.add(f.rowNum);
       else if (entry)
@@ -11806,6 +12032,7 @@ var init_withdrawal_overlay = __esm(() => {
   init_fence_shared();
   init_contract();
   init_withdrawal_schema();
+  init_claim_marks();
   WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 1e4, batch: 128, matchRows: 16384, matchBytes: 8 * 1024 * 1024 };
   READER = { reader: true };
 });
@@ -11815,6 +12042,7 @@ var init_purge_overlay = __esm(() => {
   init_fence_scan();
   init_fence_shared();
   init_takes_fence();
+  init_withdrawal_schema();
   init_withdrawal_overlay();
 });
 
@@ -11917,6 +12145,7 @@ var init_lifetimes = () => {};
 var init_append = __esm(() => {
   init_tier();
   init_keys();
+  init_withdrawal_schema();
 });
 
 // src/core/belief/preimages.ts
@@ -14266,6 +14495,7 @@ var init_member_facts = __esm(() => {
   init_private_fact_pages();
   init_basename_dirs();
   init_provenance_slug_sql();
+  init_ledger_marks_read();
   init_withdrawal_schema();
   init_principals();
   init_contract();
@@ -14279,17 +14509,6 @@ var init_links_fence = __esm(() => {
   init_fence_scan();
   MANAGED_LINK_SOURCES = ["markdown", "frontmatter", "mentions", "wikilink-resolved", "mcp-remote-mention"];
 });
-
-// src/core/write-gate-binding.ts
-function holdAppliesToPageSql(h, pageId, slug) {
-  const reached = `EXISTS (${holdReachCte(h)} SELECT 1 FROM reach WHERE reach.s = ${slug})`;
-  return `(${h}.page_id = ${pageId} OR (${h}.page_id IS NULL AND (${h}.slug = ${slug} OR ${pageId} = ANY(COALESCE(${h}.page_candidates, '{}'::bigint[])) OR ${reached})))`;
-}
-function holdReachCte(h) {
-  return `WITH RECURSIVE reach(s) AS (SELECT ${h}.slug UNION SELECT n.t FROM reach x JOIN LATERAL (
-      SELECT a.canonical_slug AS t FROM slug_aliases a WHERE a.source_id = ${h}.source_id AND a.alias_slug = x.s
-      UNION SELECT r.new_slug FROM slug_rename_history r WHERE r.source_id = ${h}.source_id AND r.old_slug = x.s) n ON true)`;
-}
 
 // src/core/eligibility/fence-overlay.ts
 import { AsyncLocalStorage as AsyncLocalStorage10 } from "node:async_hooks";
@@ -14307,19 +14526,8 @@ function fenceRowHoldTexts(row) {
 function heldNarrowerAdmitExclusionSql(alias) {
   return `${alias}.visibility <> 'world' AND NOT ${memberFactAdmitSql(alias)} AND NOT ${grantedPrivateFactSql(alias)}`;
 }
-function heldNarrowerByRowSql(sourceId, slug, rowNum) {
-  return `EXISTS (SELECT 1 FROM facts hr WHERE ${heldNarrowerSql("hr", sourceId, slug)} AND hr.row_num = ${rowNum})`;
-}
-function heldNarrowerByClaimSql(sourceId, slug, claim, partial = "false") {
-  return `EXISTS (SELECT 1 FROM facts hc WHERE ${heldNarrowerSql("hc", sourceId, slug)} AND ${heldStatesSql("hc", claim, partial)})`;
-}
 function heldWorldEligibleClaimSql(sourceId, slug, claim, partial = "false") {
   return `EXISTS (SELECT 1 FROM facts hw WHERE ${heldPageSql("hw", sourceId, slug)} AND hw.visibility = 'world' AND (hw.valid_until IS NULL OR hw.valid_until > now()) AND ${projectionEligibleSql("facts", "hw", undefined)} AND ${factOriginAllowedInSourceSql("hw", { requireUnrestrictedEntity: true })} AND ${heldStatesSql("hw", claim, partial)})`;
-}
-function heldRowSql(sourceId, slug, rowNum, claim, partial = "false") {
-  return `(${heldNarrowerByRowSql(sourceId, slug, rowNum)}
-    OR (${heldNarrowerByClaimSql(sourceId, slug, claim, partial)}
-      AND NOT ${heldWorldEligibleClaimSql(sourceId, slug, claim, partial)}))`;
 }
 async function loadFenceChunkOverlay(engine, page, opts = {}) {
   const rows = [...worldFenceRows(page.compiled_truth), ...worldFenceRows(page.timeline)];
@@ -14362,20 +14570,7 @@ async function loadFenceChunkOverlay(engine, page, opts = {}) {
 async function heldRowsForCaller(engine, remote, page) {
   return worldOnlyFacts(remote) ? (await loadFenceChunkOverlay(engine, page, { hideHeld: true }))?.held : undefined;
 }
-var FENCE_TRUST_ORIGIN = "facts-fence", MARKERS, pendingRows, gateHoldFingerprint = (texts) => holdFingerprint("fact", texts), factHoldFingerprint, heldPageSql = (a, sourceId, slug) => `${a}.source_id = ${sourceId} AND ${a}.source_markdown_slug = ${slug} AND ${a}.expired_at IS NULL`, heldNarrowerSql = (a, sourceId, slug) => `${heldPageSql(a, sourceId, slug)} AND ${heldNarrowerAdmitExclusionSql(a)}`, heldStatesSql = (a, claim, partial = "false") => `(CASE WHEN ${partial} THEN strpos(${a}.fact, ${claim}) > 0 ELSE ${a}.fact = ${claim} END)`, OVERLAY_SQL = (held, hideHeld = false) => `WITH incoming AS MATERIALIZED (
-    SELECT i.row_num, i.claim, i.visibility, i.fp FROM jsonb_to_recordset($3::text::jsonb) AS i(row_num integer, claim text, visibility text, fp text))
-  SELECT incoming.row_num,
-    (SELECT p.trust_tier FROM pages p WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL LIMIT 1) AS page_tier,
-    (SELECT f.trust_tier FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.row_num=incoming.row_num
-      ORDER BY f.id DESC LIMIT 1) AS row_tier,
-    (SELECT ${activationSuppressedSql("facts", "f")} FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.row_num=incoming.row_num
-      ORDER BY f.id DESC LIMIT 1) AS row_flagged,
-    EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.source_id=$1 AND fp.visibility=incoming.visibility
-      AND fp.fact_hash=gbrain_fact_fingerprint(incoming.claim) AND (fp.subject='*' OR fp.subject=$2)) AS purged,
-    ${held ? `EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.kind='fact' AND h.source_id=$1
-      AND h.status='held' AND h.fingerprint=incoming.fp AND ${holdAppliesToPageSql("h", "(SELECT p.id FROM pages p WHERE p.source_id=$1 AND p.slug=$2)", "$2")})` : "false"} AS held,
-    ${hideHeld ? heldRowSql("$1", "$2", "incoming.row_num", "incoming.claim") : "false"} AS narrower
-  FROM incoming`, OVERLAY_SQL_WITH_HOLDS, OVERLAY_SQL_WITHOUT_HOLDS, BODY_EXCERPT_LINK_SOURCES;
+var FENCE_TRUST_ORIGIN = "facts-fence", MARKERS, pendingRows, gateHoldFingerprint = (texts) => holdFingerprint("fact", texts), factHoldFingerprint, heldPageSql = (a, sourceId, slug) => `${a}.source_id = ${sourceId} AND ${a}.source_markdown_slug = ${slug} AND ${a}.expired_at IS NULL`, heldStatesSql = (a, claim, partial = "false") => `(CASE WHEN ${partial} THEN strpos(${a}.fact, ${claim}) > 0 ELSE ${a}.fact = ${claim} END)`, BODY_EXCERPT_LINK_SOURCES;
 var init_fence_overlay = __esm(() => {
   init_facts_fence();
   init_purge_overlay();
@@ -14391,8 +14586,6 @@ var init_fence_overlay = __esm(() => {
   MARKERS = new Map(TRUST_TIERS.flatMap((tier) => [false, true].map((unconfirmed) => [fenceTrustMarker(tier, unconfirmed), { tier, unconfirmed }])));
   pendingRows = new AsyncLocalStorage10;
   factHoldFingerprint = gateHoldFingerprint;
-  OVERLAY_SQL_WITH_HOLDS = OVERLAY_SQL(true);
-  OVERLAY_SQL_WITHOUT_HOLDS = OVERLAY_SQL(false);
   BODY_EXCERPT_LINK_SOURCES = [...MANAGED_LINK_SOURCES.filter((s) => s !== "frontmatter"), "google-loops"];
 });
 // src/core/page-window/document.ts
@@ -14432,10 +14625,9 @@ async function resolveGlobalPurges(query, sourceId, marker, normalizedTexts) {
   const hashes = fenceClaimHashes(normalizedTexts);
   if (!hashes.length)
     return [];
-  const rows = await query(`SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,
-      'withdrawn_at',min(purged_at),'purged',true) AS w
-    FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[]) ${marker.world_only ? "AND visibility='world'" : ""}
-    GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`, [sourceId, hashes]);
+  const rows = await query(`SELECT ${ledgerRowSql("'purged',true")} AS w
+    FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_purges")} AS marks,min(purged_at) AS at FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[]) ${marker.world_only ? "AND visibility='world'" : ""}
+      GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks`, [sourceId, hashes]);
   return rows.map((r) => typeof r.w === "string" ? JSON.parse(r.w) : r.w);
 }
 async function resolveGlobalWithdrawals(query, sourceId, marker, normalizedTexts) {
@@ -14444,11 +14636,10 @@ async function resolveGlobalWithdrawals(query, sourceId, marker, normalizedTexts
   const hashes = fenceClaimHashes(normalizedTexts);
   if (!hashes.length)
     return [];
-  const rows = await query(`SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,
-      'withdrawn_at',min(withdrawn_at)) AS w
-    FROM fact_withdrawals WHERE source_id=$1 AND visibility IN (${marker.world_only ? "'world'" : "'private','world'"})
+  const rows = await query(`SELECT ${ledgerRowSql()} AS w
+    FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_withdrawals")} AS marks,min(withdrawn_at) AS at FROM fact_withdrawals WHERE source_id=$1 AND visibility IN (${marker.world_only ? "'world'" : "'private','world'"})
       AND subject='*' AND fact_hash=ANY($2::text[])
-    GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`, [sourceId, hashes]);
+      GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks`, [sourceId, hashes]);
   return rows.map((r) => typeof r.w === "string" ? JSON.parse(r.w) : r.w);
 }
 function earlierTimestamp(a, b) {
@@ -14467,14 +14658,14 @@ function mergeResolvedWithdrawals(own, globalWithdrawals, globalPurges) {
       ownPurged.push(w);
       continue;
     }
-    byKey.set(`${w.visibility}\x00${w.fact_hash}`, w);
+    byKey.set(`${w.visibility}\x00${w.fact_hash}\x00${w.marks ?? "*"}`, w);
   }
   for (const gw of globalWithdrawals) {
-    const key = `${gw.visibility}\x00${gw.fact_hash}`;
+    const key = `${gw.visibility}\x00${gw.fact_hash}\x00${gw.marks ?? "*"}`;
     const prev = byKey.get(key);
     byKey.set(key, prev ? { ...prev, withdrawn_at: earlierTimestamp(prev.withdrawn_at, gw.withdrawn_at) } : gw);
   }
-  const merged = [...byKey.values()].sort((a, b) => a.visibility < b.visibility ? -1 : a.visibility > b.visibility ? 1 : a.fact_hash < b.fact_hash ? -1 : a.fact_hash > b.fact_hash ? 1 : 0);
+  const merged = [...byKey.values()].sort((a, b) => a.visibility < b.visibility ? -1 : a.visibility > b.visibility ? 1 : a.fact_hash < b.fact_hash ? -1 : a.fact_hash > b.fact_hash ? 1 : (a.marks ?? "*") < (b.marks ?? "*") ? -1 : (a.marks ?? "*") > (b.marks ?? "*") ? 1 : 0);
   return [...merged, ...ownPurged, ...globalPurges];
 }
 function parseGlobalMarker(raw, worldOnly) {
@@ -14552,14 +14743,14 @@ async function readSnapshotStatement(query, slug, opts) {
       THEN (SELECT string_agg(regexp_replace(lower(line), '[[:space:]]+', ' ', 'g'), chr(10) ORDER BY ord)
         FROM unnest(string_to_array(p.timeline,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_timeline
     FROM chosen p
-    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',w.visibility,'fact_hash',w.fact_hash,'withdrawn_at',w.withdrawn_at)
-      ORDER BY w.visibility,w.fact_hash) FROM (SELECT visibility,fact_hash,min(withdrawn_at) AS withdrawn_at
+    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(${ledgerRowSql()}
+      ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_withdrawals")} AS marks,min(withdrawn_at) AS at
         FROM fact_withdrawals WHERE source_id=p.source_id AND visibility IN (${opts?.excludePrivate ? "'world'" : "'private','world'"}) AND subject=p.slug
-        GROUP BY visibility,fact_hash) w), '[]'::jsonb)
-      || COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',x.visibility,'fact_hash',x.fact_hash,'withdrawn_at',x.purged_at,'purged',true)
-        ORDER BY x.visibility,x.fact_hash) FROM (SELECT visibility,fact_hash,min(purged_at) AS purged_at
+        GROUP BY 1,2,3) l), '[]'::jsonb)
+      || COALESCE((SELECT jsonb_agg(${ledgerRowSql("'purged',true")}
+        ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_purges")} AS marks,min(purged_at) AS at
           FROM fact_purges WHERE source_id=p.source_id AND subject=p.slug
-          ${opts?.excludePrivate ? "AND visibility='world'" : ""} GROUP BY visibility,fact_hash) x), '[]'::jsonb) AS snapshot_withdrawals,
+          ${opts?.excludePrivate ? "AND visibility='world'" : ""} GROUP BY 1,2,3) l), '[]'::jsonb) AS snapshot_withdrawals,
       (SELECT jsonb_build_object('count',count(*),'latest',max(gw.withdrawn_at)) FROM fact_withdrawals gw WHERE gw.source_id=p.source_id
         AND gw.visibility IN (${opts?.excludePrivate ? "'world'" : "'private','world'"}) AND gw.subject='*') AS snapshot_global_withdrawals,
       (SELECT jsonb_build_object('count',count(*),'latest',max(g.purged_at)) FROM fact_purges g WHERE g.source_id=p.source_id AND g.subject='*'
@@ -14595,8 +14786,10 @@ async function readSnapshotStatement(query, slug, opts) {
     ...isSegmentedPage(page) ? { bodyGeneration: Number(row.body_generation) } : {}
   };
 }
+var ledgerRowSql = (extra = "") => `(jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'withdrawn_at',at${extra && `,${extra}`}) || CASE WHEN marks='*' THEN '{}'::jsonb ELSE jsonb_build_object('marks',marks) END)`;
 var init_snapshot = __esm(() => {
   init_withdrawal_overlay();
+  init_withdrawal_schema();
   init_private_visibility();
   init_page_shape();
   init_sql();
@@ -14610,11 +14803,11 @@ async function resolveBatchGlobalRows(query, table, hashesBySource) {
   for (const [sourceId, hashes] of hashesBySource) {
     if (!hashes.size)
       continue;
-    const sql = table === "fact_withdrawals" ? `SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'withdrawn_at',min(withdrawn_at)) AS w
-          FROM fact_withdrawals WHERE source_id=$1 AND visibility IN ('private','world') AND subject='*' AND fact_hash=ANY($2::text[])
-          GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash` : `SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'withdrawn_at',min(purged_at),'purged',true) AS w
-          FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[])
-          GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`;
+    const sql = table === "fact_withdrawals" ? `SELECT ${ledgerRowSql()} AS w
+          FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_withdrawals")} AS marks,min(withdrawn_at) AS at FROM fact_withdrawals WHERE source_id=$1 AND visibility IN ('private','world') AND subject='*' AND fact_hash=ANY($2::text[])
+          GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks` : `SELECT ${ledgerRowSql("'purged',true")} AS w
+          FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_purges")} AS marks,min(purged_at) AS at FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[])
+          GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks`;
     const rows = await query(sql, [sourceId, [...hashes]]);
     out.set(sourceId, rows.map((r) => typeof r.w === "string" ? JSON.parse(r.w) : r.w));
   }
@@ -14654,14 +14847,14 @@ async function readPageSnapshotsBatch(query, refs, opts = {}) {
         FROM unnest(string_to_array(p.timeline,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_timeline
     FROM chosen p
     LEFT JOIN source_markers sm ON sm.source_id = p.source_id
-    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',w.visibility,'fact_hash',w.fact_hash,'withdrawn_at',w.withdrawn_at)
-      ORDER BY w.visibility,w.fact_hash) FROM (SELECT visibility,fact_hash,min(withdrawn_at) AS withdrawn_at
+    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(${ledgerRowSql()}
+      ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_withdrawals")} AS marks,min(withdrawn_at) AS at
         FROM fact_withdrawals WHERE source_id=p.source_id AND visibility IN ('private','world') AND subject=p.slug
-        GROUP BY visibility,fact_hash) w), '[]'::jsonb)
-      || COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',x.visibility,'fact_hash',x.fact_hash,'withdrawn_at',x.purged_at,'purged',true)
-        ORDER BY x.visibility,x.fact_hash) FROM (SELECT visibility,fact_hash,min(purged_at) AS purged_at
+        GROUP BY 1,2,3) l), '[]'::jsonb)
+      || COALESCE((SELECT jsonb_agg(${ledgerRowSql("'purged',true")}
+        ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_purges")} AS marks,min(purged_at) AS at
           FROM fact_purges WHERE source_id=p.source_id AND subject=p.slug
-          GROUP BY visibility,fact_hash) x), '[]'::jsonb) AS snapshot_withdrawals) wd
+          GROUP BY 1,2,3) l), '[]'::jsonb) AS snapshot_withdrawals) wd
     ORDER BY p.batch_n`, [refs.map((r) => r.slug), refs.map((r) => r.sourceId), opts.maxBytes ?? PAGE_SNAPSHOT_BATCH_MAX_BYTES, opts.includeDeleted === true]);
   const weighedIds = rows.filter((r) => r.id != null && (Number(r.emotional_weight ?? 0) !== 0 || r.salience_touched_at != null)).map((r) => Number(r.id));
   let maskedIds = null;
@@ -14748,6 +14941,7 @@ async function readPageSnapshotsBatch(query, refs, opts = {}) {
 var PAGE_SNAPSHOT_BATCH_MAX_BYTES, pageSnapshotKey = (sourceId, slug) => `${sourceId}\x00${slug}`;
 var init_page_snapshot_batch = __esm(() => {
   init_withdrawal_overlay();
+  init_withdrawal_schema();
   init_snapshot();
   init_types4();
   init_page_shape();
@@ -16378,6 +16572,39 @@ var init_git_env = __esm(() => {
   DROPPED = new Set([...GIT_LOCAL_ENV_VARS, ...GIT_PATHSPEC_ENV_VARS]);
 });
 
+// src/core/bun-start-flags.ts
+import { dirname as dirname5, isAbsolute as isAbsolute5, normalize, resolve as resolve3, sep as sep3 } from "path";
+import { fileURLToPath } from "node:url";
+function isOwnScript(file) {
+  if (typeof file !== "string" || !isAbsolute5(file))
+    return false;
+  if (file === process.argv[1])
+    return isGbrainCli(file);
+  return /\.[cm]?[jt]s$/.test(file) && normalize(file).startsWith(srcRoot() + sep3);
+}
+function missingBunStartFlags(execArgv) {
+  return BUN_START_FLAGS.filter((flag) => {
+    const name = flag.split("=")[0];
+    return !execArgv.some((a) => a.split("=")[0] === name || name === "--no-env-file" && a.split("=")[0] === "--env-file" || name === "--config" && a === "-c");
+  });
+}
+function withBunStartFlags(argv) {
+  const at = argv.findIndex(isBun);
+  if (at === -1)
+    return [...argv];
+  let script = at + 1;
+  while (typeof argv[script] === "string" && /^(?:run$|-)/.test(argv[script]))
+    script++;
+  if (!isOwnScript(argv[script]))
+    return [...argv];
+  const missing = missingBunStartFlags(argv.slice(at + 1, script));
+  return [...argv.slice(0, at + 1), ...missing, ...argv.slice(at + 1)];
+}
+var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file);
+var init_bun_start_flags = __esm(() => {
+  BUN_START_FLAGS = process.platform === "win32" ? ["--no-env-file"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
+});
+
 // src/core/spawn.ts
 import * as childProcess from "node:child_process";
 import { promisify } from "node:util";
@@ -16388,26 +16615,29 @@ function hidden(options) {
   const given = options;
   return { ...given, windowsHide: given?.windowsHide ?? true };
 }
-function argsAndOptions(rest) {
+function command(file, rest) {
   const [first, second] = rest;
-  return Array.isArray(first) || first == null ? [first ?? [], hidden(second)] : [[], hidden(first)];
+  const [args, options] = Array.isArray(first) || first == null ? [first ?? [], second] : [[], first];
+  const [program, ...args2] = withBunStartFlags([file, ...args]);
+  return [program, args2, hidden(options)];
 }
 function takeCallback(rest) {
   return typeof rest[rest.length - 1] === "function" ? [rest.pop()] : [];
 }
-var spawn2 = (command, ...rest) => launch(childProcess.spawn, command, ...argsAndOptions(rest)), spawnSync2 = (command, ...rest) => launch(childProcess.spawnSync, command, ...argsAndOptions(rest)), execFileSync2 = (file, ...rest) => launch(childProcess.execFileSync, file, ...argsAndOptions(rest)), execFile2 = (file, ...rest) => {
+var spawn2 = (file, ...rest) => launch(childProcess.spawn, ...command(file, rest)), spawnSync2 = (file, ...rest) => launch(childProcess.spawnSync, ...command(file, rest)), execFileSync2 = (file, ...rest) => launch(childProcess.execFileSync, ...command(file, rest)), execFile2 = (file, ...rest) => {
   const callback = takeCallback(rest);
-  return launch(childProcess.execFile, file, ...argsAndOptions(rest), ...callback);
-}, exec2 = (command, ...rest) => {
+  return launch(childProcess.execFile, ...command(file, rest), ...callback);
+}, exec2 = (line, ...rest) => {
   const callback = takeCallback(rest);
-  return launch(childProcess.exec, command, hidden(rest[0]), ...callback);
+  return launch(childProcess.exec, line, hidden(rest[0]), ...callback);
 }, CLAUDE_BINARY_NAMES;
 var init_spawn = __esm(() => {
+  init_bun_start_flags();
   Object.defineProperty(execFile2, promisify.custom, {
-    value: (file, ...rest) => launch(promisify(childProcess.execFile), file, ...argsAndOptions(rest))
+    value: (file, ...rest) => launch(promisify(childProcess.execFile), ...command(file, rest))
   });
   Object.defineProperty(exec2, promisify.custom, {
-    value: (command, options) => launch(promisify(childProcess.exec), command, hidden(options))
+    value: (line, options) => launch(promisify(childProcess.exec), line, hidden(options))
   });
   CLAUDE_BINARY_NAMES = new Set(["claude", "claude.exe", "claude.cmd"]);
 });
@@ -16556,7 +16786,7 @@ var init_hardened_git = __esm(() => {
 // src/core/persistence/root-registry.ts
 import { createHash as createHash6, randomUUID } from "node:crypto";
 import { chmodSync as chmodSync4, closeSync, constants as constants2, existsSync as existsSync11, fstatSync, fsyncSync, lstatSync as lstatSync3, mkdirSync as mkdirSync4, openSync, readdirSync, readFileSync as readFileSync10, readSync, realpathSync as realpathSync4, renameSync as renameSync2, statSync as statSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename as basename4, dirname as dirname5, isAbsolute as isAbsolute5, join as join12, posix as posix2, relative as relative3, resolve as resolve3, sep as sep3 } from "node:path";
+import { basename as basename4, dirname as dirname6, isAbsolute as isAbsolute6, join as join12, posix as posix2, relative as relative3, resolve as resolve4, sep as sep4 } from "node:path";
 function registryDirectory() {
   return join12(configDir(), "persistence", "managed-roots");
 }
@@ -16567,7 +16797,7 @@ function gitMetadataDirectory(root) {
   if (statSync3(git).isDirectory())
     return git;
   const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync10(git, "utf8"));
-  return match ? resolve3(root, match[1]) : null;
+  return match ? resolve4(root, match[1]) : null;
 }
 function enclosingGitMetadata(root) {
   let current = root;
@@ -16575,7 +16805,7 @@ function enclosingGitMetadata(root) {
     const metadata = gitMetadataDirectory(current);
     if (metadata)
       return metadata;
-    const parent = dirname5(current);
+    const parent = dirname6(current);
     if (parent === current)
       return null;
     current = parent;
@@ -16585,7 +16815,7 @@ function checkoutGitMetadata(root) {
   const own = gitMetadataDirectory(root);
   if (own && isGitDirectory(own))
     return own;
-  const enclosing = enclosingGitMetadata(dirname5(root));
+  const enclosing = enclosingGitMetadata(dirname6(root));
   if (!enclosing)
     return null;
   try {
@@ -16613,7 +16843,7 @@ function isLinkedGitWorktree(top) {
     const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync10(dotGit, "utf8"));
     if (!match)
       return false;
-    const gitDir = resolve3(top, match[1].trim());
+    const gitDir = resolve4(top, match[1].trim());
     return existsSync11(join12(gitDir, "commondir"));
   } catch {
     return false;
@@ -16624,7 +16854,7 @@ function isGitDirectory(metadata) {
     return false;
   let common = metadata;
   try {
-    common = resolve3(metadata, readFileSync10(join12(metadata, "commondir"), "utf8").trim());
+    common = resolve4(metadata, readFileSync10(join12(metadata, "commondir"), "utf8").trim());
   } catch {}
   return existsSync11(join12(common, "objects")) && existsSync11(join12(common, "refs"));
 }
@@ -16645,7 +16875,7 @@ function managedRootMarkerFor(path) {
 function* coveringRootMarkers(path) {
   let current = canonicalFilesystemPath(path);
   for (;; ) {
-    const reservation = join12(dirname5(current), `.gbrain-owner-${createHash6("sha256").update(current).digest("hex")}.json`);
+    const reservation = join12(dirname6(current), `.gbrain-owner-${createHash6("sha256").update(current).digest("hex")}.json`);
     if (markerExists(reservation))
       yield { root: current, marker: reservation, kind: "reservation" };
     if (existsSync11(current) && statSync3(current).isDirectory()) {
@@ -16658,7 +16888,7 @@ function* coveringRootMarkers(path) {
       if (metadata && markerExists(join12(metadata, "gbrain-managed.json")))
         yield { root: current, marker: join12(metadata, "gbrain-managed.json"), kind: "managed" };
     }
-    const parent = dirname5(current);
+    const parent = dirname6(current);
     if (parent === current)
       return;
     current = parent;
@@ -16693,15 +16923,15 @@ function canonicalFilesystemPath(path) {
   return resolveFilesystemPath(path, realpathSync4);
 }
 function resolveFilesystemPath(path, realpath) {
-  let current = resolve3(path);
+  let current = resolve4(path);
   const missing = [];
   for (;; ) {
     try {
-      return resolve3(realpath(current), ...missing.reverse());
+      return resolve4(realpath(current), ...missing.reverse());
     } catch (error) {
       if (error.code !== "ENOENT")
         throw error;
-      const parent = dirname5(current);
+      const parent = dirname6(current);
       if (parent === current)
         throw error;
       missing.push(basename4(current));
@@ -16715,7 +16945,7 @@ function recordedRootPath(root) {
   } catch (error) {
     const code = error.code;
     if (code === "EACCES" || code === "EPERM")
-      return resolve3(root);
+      return resolve4(root);
     throw error;
   }
 }
@@ -16735,7 +16965,7 @@ function registeredManagedRootRecords(verifyOwners = false, includeBrainId = ver
     try {
       const path = join12(directory, file);
       const value = verifyOwners ? readVerifiedRecord(path, false) : JSON.parse(readFileSync10(path, "utf8"));
-      if (value.version !== 1 || typeof value.root !== "string" || !isAbsolute5(value.root))
+      if (value.version !== 1 || typeof value.root !== "string" || !isAbsolute6(value.root))
         throw new Error("invalid record");
       const rec = {
         root: recordedRootPath(value.root),
@@ -16842,9 +17072,9 @@ var init_git_run = __esm(() => {
 });
 
 // src/core/git/remote-origin.ts
-import { isAbsolute as isAbsolute6, posix as posix3, relative as relative4, resolve as resolve4, sep as sep4 } from "node:path";
+import { isAbsolute as isAbsolute7, posix as posix3, relative as relative4, resolve as resolve5, sep as sep5 } from "node:path";
 function canonicalLocalRemote(pathLike, repoRoot) {
-  const abs = isAbsolute6(pathLike) ? pathLike : repoRoot ? resolve4(repoRoot, pathLike) : resolve4(pathLike);
+  const abs = isAbsolute7(pathLike) ? pathLike : repoRoot ? resolve5(repoRoot, pathLike) : resolve5(pathLike);
   let canonical = abs;
   try {
     canonical = canonicalFilesystemPath(abs);
@@ -16989,7 +17219,7 @@ function canonicalPathOrResolve(path) {
   try {
     return canonicalFilesystemPath(path);
   } catch {
-    return resolve4(path);
+    return resolve5(path);
   }
 }
 function canonicalGitDir(root) {
@@ -17117,7 +17347,7 @@ async function findCanonicalDuplicateOriginAsync(candidateRoot, registered) {
 }
 var PROBE_TIMEOUT_MS = 5000, ASYNC_PROBE_TIMEOUT_MS = 2000, TRANSPARENT_HELPER_RE, REMOTE_HELPER_RE, SCHEME_RE, SCP_AFTER_AT_RE, SCP_NO_AT_RE, SAFE_HOST_RE, BRAIN_CONFIG_RE = "^gbrain\\.(sourceroot|clipath)$", within = (root, path) => {
   const rel = relative4(root, path);
-  return !isAbsolute6(rel) && rel !== ".." && !rel.startsWith(`..${sep4}`);
+  return !isAbsolute7(rel) && rel !== ".." && !rel.startsWith(`..${sep5}`);
 };
 var init_remote_origin = __esm(() => {
   init_root_registry();
@@ -17170,12 +17400,12 @@ __export(exports_source_resolver, {
   sourceGuardBlocksWrite: () => sourceGuardBlocksWrite
 });
 import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync4 } from "fs";
-import { join as join13, dirname as dirname6, isAbsolute as isAbsolute7, resolve as resolve5 } from "path";
+import { join as join13, dirname as dirname7, isAbsolute as isAbsolute8, resolve as resolve6 } from "path";
 function ambientSourceEnv(opts) {
   return Object.hasOwn(opts, "env") ? opts.env : process.env.GBRAIN_SOURCE;
 }
 function readDotfileWalk(startDir) {
-  let dir = resolve5(startDir);
+  let dir = resolve6(startDir);
   for (let i = 0;i < 50; i++) {
     const candidate = join13(dir, DOTFILE);
     let st = null;
@@ -17192,7 +17422,7 @@ function readDotfileWalk(startDir) {
           return content;
       } catch {}
     }
-    const parent = dirname6(dir);
+    const parent = dirname7(dir);
     if (parent === dir)
       break;
     dir = parent;
@@ -17200,7 +17430,7 @@ function readDotfileWalk(startDir) {
   return null;
 }
 async function resolveRegisteredPathMatch(registered, cwd) {
-  registered = registered.filter((r) => isAbsolute7(r.local_path));
+  registered = registered.filter((r) => isAbsolute8(r.local_path));
   if (registered.length === 0)
     return null;
   const [cwdResolved, resolvedPaths] = await Promise.all([
@@ -17507,7 +17737,7 @@ async function resolveSourceForRepoPath(engine, dir) {
   const dirResolved = realpathOrResolve(dir);
   let best = null;
   for (const r of registered) {
-    if (!isAbsolute7(r.local_path))
+    if (!isAbsolute8(r.local_path))
       continue;
     const p = realpathOrResolve(r.local_path);
     if (dirResolved === p || dirResolved.startsWith(p + "/")) {
@@ -17687,7 +17917,7 @@ function hasGitAncestor(startDir) {
   for (;; ) {
     if (existsSync12(join13(cur, ".git")))
       return true;
-    const parent = dirname6(cur);
+    const parent = dirname7(cur);
     if (parent === cur)
       return false;
     cur = parent;
@@ -17723,7 +17953,7 @@ async function detectNonCanonicalDuplicateCheckout(engine, cwd = hookSessionCwd(
   const mode = opts.mode ?? "ambient_cwd";
   let registered;
   try {
-    registered = (await listLocalPathSourcesWithConfig(engine)).filter((r) => r.archived !== true && isAbsolute7(r.local_path));
+    registered = (await listLocalPathSourcesWithConfig(engine)).filter((r) => r.archived !== true && isAbsolute8(r.local_path));
   } catch (err) {
     rethrowCapabilityRefusal(err);
     if (isAbortOrDeadlineError(err))
@@ -17735,7 +17965,7 @@ async function detectNonCanonicalDuplicateCheckout(engine, cwd = hookSessionCwd(
   const candidates = registered.filter((r) => allowSource(r.id) && existsSync12(r.local_path) && (mode === "explicit_checkout" || !isNonWritableCodeOrMirrorSource(r.config))).map((r) => ({ root: r.local_path, source_id: r.id, isManagedClone: Boolean(r.config && parseSourceConfig(r.config).managed_clone === true) }));
   try {
     const legacyRoot = await engine.getConfig("sync.repo_path");
-    if (legacyRoot && isAbsolute7(legacyRoot) && allowSource("default") && existsSync12(legacyRoot)) {
+    if (legacyRoot && isAbsolute8(legacyRoot) && allowSource("default") && existsSync12(legacyRoot)) {
       const canonicalLegacy = realpathOrResolve(legacyRoot);
       const existing = candidates.find((c) => realpathOrResolve(c.root) === canonicalLegacy);
       if (existing)
@@ -17786,7 +18016,7 @@ async function detectNonCanonicalDuplicateCheckout(engine, cwd = hookSessionCwd(
             try {
               return canonicalFilesystemPath(r.root) === match.root;
             } catch {
-              return resolve5(r.root) === match.root;
+              return resolve6(r.root) === match.root;
             }
           });
         } catch (err) {
@@ -20905,6 +21135,17 @@ var init_exact_scan = __esm(() => {
   init_retry_matcher();
   init_safe_chunks();
 });
+
+// src/core/write-gate-binding.ts
+function holdAppliesToPageSql(h, pageId, slug) {
+  const reached = `EXISTS (${holdReachCte(h)} SELECT 1 FROM reach WHERE reach.s = ${slug})`;
+  return `(${h}.page_id = ${pageId} OR (${h}.page_id IS NULL AND (${h}.slug = ${slug} OR ${pageId} = ANY(COALESCE(${h}.page_candidates, '{}'::bigint[])) OR ${reached})))`;
+}
+function holdReachCte(h) {
+  return `WITH RECURSIVE reach(s) AS (SELECT ${h}.slug UNION SELECT n.t FROM reach x JOIN LATERAL (
+      SELECT a.canonical_slug AS t FROM slug_aliases a WHERE a.source_id = ${h}.source_id AND a.alias_slug = x.s
+      UNION SELECT r.new_slug FROM slug_rename_history r WHERE r.source_id = ${h}.source_id AND r.old_slug = x.s) n ON true)`;
+}
 // src/core/search/read-policy-sql.ts
 function pageReadFilter(alias, scope, params, live = false) {
   const clauses = [];
@@ -21021,7 +21262,7 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
     (SELECT ${flagged} FROM facts f WHERE f.source_id = v.source_id AND f.source_markdown_slug = v.slug AND f.row_num = i.row_num
       ORDER BY f.id DESC LIMIT 1) AS row_flagged,
     EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.source_id = v.source_id AND fp.visibility = i.visibility
-      AND fp.fact_hash = gbrain_fact_fingerprint(i.claim) AND (fp.subject = '*' OR fp.subject = v.slug)) AS purged,
+      AND fp.fact_hash = gbrain_fact_fingerprint(i.claim) AND (fp.subject = '*' OR fp.subject = v.slug) AND ${trustedSql(readLedgerMarksSql("fp", "i.claim"))}) AS purged,
     EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.kind = 'fact' AND h.source_id = v.source_id
       AND h.status = 'held' AND h.fingerprint = i.fp
       AND ${trustedSql(holdAppliesToPageSql("h", "(SELECT p.id FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug)", "v.slug"))}) AS held,
@@ -21078,6 +21319,7 @@ var init_cli_reads_ops = __esm(() => {
   init_sql();
   init_sql();
   init_fence_overlay();
+  init_ledger_marks_read();
   init_safe_chunks();
   init_private_visibility();
   init_fragment();
@@ -21096,6 +21338,7 @@ var init_export_reads = __esm(() => {
   init_utils();
   init_sql();
   init_fragment();
+  init_withdrawal_schema();
 });
 
 // src/core/page-body/limits.ts
@@ -22391,7 +22634,7 @@ async function buildReflexAdditionWithMeta(params) {
       const remaining = TIMEOUT_MS - (Date.now() - startedAt);
       if (remaining > MIN_VOLUNTEER_BUDGET_MS) {
         try {
-          const v = await withTimeoutSentinel(volunteerStage((cands, ropts) => resolve6(params, cfg, cands, ropts), windowCandidates, windowSlice.length, {
+          const v = await withTimeoutSentinel(volunteerStage((cands, ropts) => resolve7(params, cfg, cands, ropts), windowCandidates, windowSlice.length, {
             excludeSlugs: new Set(pointers.map((p) => p.slug)),
             priorContextText: params.priorContextText,
             lexicalArms: opts.lexicalArms,
@@ -22474,7 +22717,7 @@ async function resolveWithStatus(params, cfg, candidates, opts) {
   }
   return { block: null, degraded: false };
 }
-async function resolve6(params, cfg, candidates, opts) {
+async function resolve7(params, cfg, candidates, opts) {
   return (await resolveWithStatus(params, cfg, candidates, opts)).block;
 }
 function isPostgres(cfg) {
@@ -24116,7 +24359,7 @@ var init_pasted_content = __esm(() => {
 });
 
 // src/core/bootstrap/host-specs.ts
-import { basename as basename5, dirname as dirname8, join as join19 } from "node:path";
+import { basename as basename5, dirname as dirname9, join as join19 } from "node:path";
 var CLAUDE_CODE_SPEC_ID = "claude-code-2026-08", CODEX_SPEC_ID = "codex-2026-08", OPENCODE_SPEC_ID = "opencode-2026-08", TARGETS, CLAUDE_SETTINGS_FILE_RELPATH, CLAUDE_COMMITTED_SETTINGS_FILE_RELPATH, GBRAIN_HARNESS_MARKER_VALUE = "bootstrap-harness-v1", CODEX_TOML_BLOCK_BEGIN, CODEX_TOML_BLOCK_END;
 var init_host_specs = __esm(() => {
   TARGETS = {
@@ -26032,7 +26275,7 @@ var init_corpus_source = __esm(() => {
 import { createHash as createHash17 } from "node:crypto";
 import { readFileSync as readFileSync19, realpathSync as realpathSync6, renameSync as renameSync7, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { basename as basename7, dirname as dirname9, join as join22, resolve as resolve8 } from "node:path";
+import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
 function seatReasonHint(reason) {
   return reason !== undefined && Object.hasOwn(SEAT_REASON_HINTS, reason) ? SEAT_REASON_HINTS[reason] : undefined;
 }
@@ -26043,11 +26286,11 @@ function normalizeSeatLabel(raw) {
   return SEAT_LABEL_RE.test(label) ? label : null;
 }
 function parentOfNearestAncestor(path, name) {
-  let dir = dirname9(resolve8(path));
+  let dir = dirname10(resolve9(path));
   for (;; ) {
     if (basename7(dir) === name)
-      return dirname9(dir);
-    const up = dirname9(dir);
+      return dirname10(dir);
+    const up = dirname10(dir);
     if (up === dir)
       return null;
     dir = up;
@@ -26068,7 +26311,7 @@ function homeSeat(dir) {
   try {
     real = realpathSync6(dir);
   } catch {
-    real = resolve8(dir);
+    real = resolve9(dir);
   }
   return `home-${createHash17("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
 }
@@ -26811,7 +27054,7 @@ __export(exports_session_speaker, {
   speakerOf: () => speakerOf
 });
 import { closeSync as closeSync5, constants as constants4, existsSync as existsSync18, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync21, readSync as readSync5, renameSync as renameSync9, writeFileSync as writeFileSync11 } from "node:fs";
-import { basename as basename8, dirname as dirname10, join as join24 } from "node:path";
+import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
     const parsed = JSON.parse(readFileSync21(join24(dir, speakerFileName(sessionId)), "utf8"));
@@ -26831,7 +27074,7 @@ function writeSpeakerSidecar(dir, sessionId, speaker, harness) {
   renameSync9(tmp, file);
 }
 function corpusFileSpeaker(full) {
-  const sidecar = readSpeakerSidecar(dirname10(full), corpusFileSessionId(basename8(full)));
+  const sidecar = readSpeakerSidecar(dirname11(full), corpusFileSessionId(basename8(full)));
   return sidecar ? { principal: sidecar.principal } : undefined;
 }
 function speakerOf(full) {
@@ -27202,7 +27445,7 @@ var deferInlineExtraction = true, CORPUS_CLAIM_SUFFIX = ".in-progress", CORPUS_I
 // src/openclaw-context-engine.ts
 import { lstatSync as lstatSync7 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
-import { isAbsolute as isAbsolute9, join as join26 } from "node:path";
+import { isAbsolute as isAbsolute10, join as join26 } from "node:path";
 
 // src/core/context-engine.ts
 import { readFileSync as readFileSync23, existsSync as existsSync19, lstatSync as lstatSync6, statSync as statSync10 } from "fs";
@@ -28552,7 +28795,7 @@ init_session_mark();
 
 // src/core/context/folding-format.ts
 import { createHash as createHash13 } from "node:crypto";
-import { isAbsolute as isAbsolute8 } from "node:path";
+import { isAbsolute as isAbsolute9 } from "node:path";
 var FOLD_INDEX_VERSION = 1;
 var FOLD_ID_RE = /^f([1-9]\d{0,7})$/;
 var PENDING_FOLD_TTL_MS = 5 * 60000;
@@ -28578,7 +28821,7 @@ function safeAbsoluteDir(value) {
   if (typeof value !== "string")
     return;
   const trimmed = value.trim();
-  return trimmed && isAbsolute8(trimmed) ? trimmed : undefined;
+  return trimmed && isAbsolute9(trimmed) ? trimmed : undefined;
 }
 function foldingOptionsFromPluginConfig(pluginConfig) {
   if (!pluginConfig || typeof pluginConfig !== "object")
@@ -32224,13 +32467,13 @@ async function assembleTurn(input) {
   return buildLegacy(0);
 }
 // src/core/continuity/turn1-reader.ts
-import { dirname as dirname7, join as join18, resolve as resolve7 } from "node:path";
+import { dirname as dirname8, join as join18, resolve as resolve8 } from "node:path";
 var CONTINUITY_TURN1_LEAF_SCHEMA = "gbrain.continuity.turn1.v1";
 var DOTFILE_SOURCE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 function resolveDotfileSourceIdFromFs(startDir, io) {
   if (!startDir || typeof startDir !== "string" || !startDir.trim())
     return null;
-  let dir = resolve7(startDir);
+  let dir = resolve8(startDir);
   for (let depth = 0;depth < 64; depth++) {
     const candidate = join18(dir, ".gbrain-source");
     try {
@@ -32242,7 +32485,7 @@ function resolveDotfileSourceIdFromFs(startDir, io) {
           return line;
       }
     } catch {}
-    const parent = dirname7(dir);
+    const parent = dirname8(dir);
     if (parent === dir)
       break;
     dir = parent;
@@ -33998,7 +34241,7 @@ function extractAgentIdsFromRecords(records) {
   return ids;
 }
 function hasDisabledSentinel(workspaceDir) {
-  if (typeof workspaceDir !== "string" || !workspaceDir.trim() || !isAbsolute9(workspaceDir)) {
+  if (typeof workspaceDir !== "string" || !workspaceDir.trim() || !isAbsolute10(workspaceDir)) {
     return false;
   }
   try {
@@ -34221,7 +34464,7 @@ function register(api) {
       if (typeof rec.sessionId === "string" && rec.sessionId.trim())
         sessionTokens.push(rec.sessionId.trim());
     }
-    const hasExplicitWs = typeof explicitWorkspace === "string" && explicitWorkspace.trim().length > 0 && isAbsolute9(explicitWorkspace);
+    const hasExplicitWs = typeof explicitWorkspace === "string" && explicitWorkspace.trim().length > 0 && isAbsolute10(explicitWorkspace);
     if (hasExplicitWs) {
       if (hasDisabledSentinel(explicitWorkspace)) {
         for (const id of agentIds)
@@ -34239,7 +34482,7 @@ function register(api) {
     if (agentIds.some((id) => sentinelDisabledAgents.has(id)) || sessionTokens.some((tok) => sentinelDisabledSessions.has(tok))) {
       return true;
     }
-    return typeof configuredWorkspace === "string" && isAbsolute9(configuredWorkspace) && hasDisabledSentinel(configuredWorkspace);
+    return typeof configuredWorkspace === "string" && isAbsolute10(configuredWorkspace) && hasDisabledSentinel(configuredWorkspace);
   };
   const sessionScopePolicy = sessionScopePolicyFromPluginConfig(api.pluginConfig);
   const resolvedCacheMode = resolvePromptCacheModeWithSource({ pluginMode: api.pluginConfig?.promptCacheMode });
@@ -34255,7 +34498,7 @@ function register(api) {
     if (isExcluded([ctx], workspaceDir)) {
       return createPassThroughContextEngine();
     }
-    if (typeof workspaceDir !== "string" || !workspaceDir.trim() || !isAbsolute9(workspaceDir)) {
+    if (typeof workspaceDir !== "string" || !workspaceDir.trim() || !isAbsolute10(workspaceDir)) {
       const reason = "GBrain context unavailable: the host must supply an absolute workspaceDir (or configure plugins.entries.gbrain-context-engine.config.workspaceDir). No brain source was selected.";
       let warned = false;
       const warnUnavailableOnce = () => {

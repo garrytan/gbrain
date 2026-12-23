@@ -1,7 +1,6 @@
 /**
- * #13216, #13167: a page save and the nightly consolidate merged two different facts whose embeddings were close, and one
- * was lost: "leaves before breakfast" and "leaves after breakfast", or two people swapped, in every language. They now
- * merge only the same text. The cost is that rewordings stay as two facts; a last test records how many.
+ * #13216, #13167: a page save merged two different facts whose embeddings were close, and one was lost: "leaves before
+ * breakfast" and "leaves after breakfast", or two people swapped, in every language. It now merges only the same text. The cost is that rewordings stay as two facts; a last test records how many.
  *
  * Seam: the embedding transport puts every claim at cosine 0.99 of the others, as voyage-4 does for these pairs.
  * `test/fixtures/facts/close-pairs.tsv` is made up.
@@ -11,7 +10,6 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
-import { runPhaseConsolidate } from '../../src/core/cycle/phases/consolidate.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { checkFactAgainstSaved, runFactsBackstop } from '../../src/core/facts/backstop.ts';
 import { sameClaimText } from '../../src/core/facts-fence.ts';
@@ -30,8 +28,6 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { TEST_WRITE_ATTRIBUTION } from '../helpers/write-attribution.ts';
 
 const DIMS = 1536, MODEL = 'openai:text-embedding-3-large', ENTITY = 'companies/acme-example';
-/** Consolidate leaves an entity with fewer than three facts alone. */
-const UNRELATED = 'Harbor tea is green.';
 const PAIRS = readFileSync(join(import.meta.dir, '..', 'fixtures', 'facts', 'close-pairs.tsv'), 'utf8').split('\n')
   .filter(line => line && !line.startsWith('#')).map(line => line.split('\t') as [string, 'different' | 'reworded', string, string]);
 
@@ -94,7 +90,6 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
   const vectors = new Map<string, number[]>();
   /** Unit vectors at cosine 0.99 of each other. */
   function vectorOf(claim: string): number[] {
-    if (claim === UNRELATED) return [0, 1, ...new Array<number>(DIMS - 2).fill(0)];
     let vector = vectors.get(claim);
     if (!vector) {
       vector = new Array<number>(DIMS).fill(0);
@@ -141,14 +136,9 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
   const active = async () => (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE expired_at IS NULL AND valid_until IS NULL ORDER BY id')).map(row => row.fact);
 
   for (const [name, claims] of DIFFERENT) for (const order of [claims, [...claims].reverse()]) {
-    test(`page saves and consolidate keep every fact: ${name}, "${order[0]}" first`, async () => {
+    test(`page saves keep every fact: ${name}, "${order[0]}" first`, async () => {
       for (const claim of order) await savePage(claim);
       expect(await active()).toEqual([...order]);
-      await engine.executeRaw('DELETE FROM facts');
-      await insert(UNRELATED, 96);
-      for (const [i, claim] of order.entries()) await insert(claim, 72 - i);
-      await runPhaseConsolidate(engine, {});
-      expect(await active()).toEqual([UNRELATED, ...order]);
     }, 60_000);
   }
 
@@ -167,12 +157,6 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
     await savePage(a);
     await savePage(b);
     expect(await active()).toEqual([a]);
-    await engine.executeRaw('DELETE FROM facts');
-    await insert(UNRELATED, 96);
-    await insert(a, 48);
-    await insert(b, 24);
-    expect((await runPhaseConsolidate(engine, {})).details).toMatchObject({ facts_consolidated: 2, takes_written: 1 });
-    expect(await active()).toEqual([UNRELATED, a, b]);
   }, 60_000);
 
   // Three claims in a row where the outer two are close to the middle one and not to each other: keeping the middle one
@@ -187,39 +171,6 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
     for (const [i, claim] of claims.entries()) vectors.set(claim, near(angles[i]!));
     for (const claim of claims) await savePage(claim);
     expect(await active()).toEqual([...claims]);
-    await engine.executeRaw('DELETE FROM facts');
-    for (const [i, claim] of claims.entries()) await insert(claim, 72 - i);
-    await runPhaseConsolidate(engine, {});
-    expect(await active()).toEqual([...claims]);
-  }, 60_000);
-
-  test('consolidate keeps two facts with the same text and different recorded values, with no metric named', async () => {
-    await insert(UNRELATED, 96);
-    for (const [hoursAgo, value] of [[72, 5], [48, 7], [24, 7]] as const) {
-      const { id } = await insert('Acme Example quoted the price.', hoursAgo);
-      await engine.executeRaw('UPDATE facts SET claim_value = $2 WHERE id = $1', [id, value]);
-    }
-    expect((await runPhaseConsolidate(engine, {})).details).toMatchObject({ facts_consolidated: 2 });
-    expect((await active()).length).toBe(4);
-  }, 60_000);
-
-  test('consolidate ends no fact whose recorded value was edited after it read the group', async () => {
-    await insert(UNRELATED, 96);
-    const ids: number[] = [];
-    for (const hoursAgo of [72, 48]) ids.push((await insert('Acme Example quoted the price.', hoursAgo)).id);
-    await engine.executeRaw('UPDATE facts SET claim_value = 5 WHERE id = ANY($1::bigint[])', [ids]);
-    const real = engine.executeRaw;
-    let edits = 0;
-    engine.executeRaw = (async function (this: BrainEngine, sql: string, params?: unknown[]) {
-      const rows = await real.call(this, sql, params);
-      if (edits === 0 && sql.startsWith('SELECT id, claim_value, claim_metric')) { edits++; await real.call(this, 'UPDATE facts SET claim_value = 7 WHERE id = $1', [ids[1]]); }
-      return rows;
-    }) as typeof engine.executeRaw;
-    try { expect((await runPhaseConsolidate(engine, {})).details).toMatchObject({ facts_consolidated: 0, takes_written: 0, buckets_failed: 1 }); }
-    finally { engine.executeRaw = real; }
-    expect(edits).toBe(1);
-    expect((await active()).length).toBe(3);
-    expect(await engine.executeRaw('SELECT id FROM takes')).toEqual([]);
   }, 60_000);
 
   test('a save drops the same text even when an older fact shares its fingerprint', async () => {
