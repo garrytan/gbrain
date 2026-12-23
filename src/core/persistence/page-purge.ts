@@ -711,6 +711,8 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
     try {
       const { createStorage, settingsStorage } = await import('../storage.ts');
       const embedded = isEmbeddedEngine(ctx.engine);
+      const mountRefusal = embedded ? null : (await import('../brain-storage.ts')).mountStorageRefusal('purge');
+      if (mountRefusal) throw mountRefusal;
       const storage = embedded ? await settingsStorage(ctx.engine)
         : await createStorage((ctx.config as { storage?: unknown } | undefined)?.storage as never);
       if (!storage) throw new Error('This engine was opened with no settings.storage.');
