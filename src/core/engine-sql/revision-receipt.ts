@@ -3,8 +3,9 @@
  * Zero schema migrations: probes existing pages, sources, content_chunks,
  * timeline_entries, links, takes, facts, raw_data, page_purges, op_checkpoints,
  * write_gate_holds, persistence_requests, persistence_effects, page_generation_clock,
- * derived_generations, needs_rederive, and open_loops tables.
+ * derived_generations, needs_rederive, open_loops, and config tables.
  */
+import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import type { DerivedViewsCleared } from '../receipts/types.ts';
@@ -552,6 +553,42 @@ export async function readHeldSlugReachSql(engine: BrainEngine, sourceId: string
   return new Map(rows.map((row) => [row.slug, row]));
 }
 
+/**
+ * What the chat-history connectors and the conversation archive keep, as config rows, about the conversations they could not
+ * bring into a source. A row that says nothing about a failure is left out, unless its text does not look like a record at all.
+ */
+export async function readConversationLedgersSql(engine: BrainEngine, sourceId: string): Promise<{ connector: string[]; archive: Array<{ key: string; value: string }> }> {
+  const failed = `.source.${sourceId}.failed`;
+  const archive = `${BULK_CONFIG_EXCLUDED_PREFIX}${sourceId}.`;
+  const rows = await engine.executeRaw<{ key: string; value: string; archive: boolean }>(
+    `SELECT key, value, starts_with(key, $2) AS archive FROM config
+     WHERE (starts_with(key, 'connectors.') AND right(key, length($1)) = $1 AND value <> '')
+        OR (starts_with(key, $2) AND (value LIKE '%"held"%' OR value NOT LIKE '{%}'))`,
+    [failed, archive],
+  );
+  return {
+    connector: rows.filter((row) => !row.archive).map((row) => row.value),
+    archive: rows.filter((row) => row.archive).map((row) => ({ key: row.key.slice(archive.length), value: row.value })),
+  };
+}
+
+/** The source's conversation pages by what their import recorded of the conversation: its id, that id's hash, and the page id without its part number. */
+export async function readConversationPagesSql(
+  engine: BrainEngine,
+  sourceId: string,
+  named: { sessions: string[]; hashes: string[]; stems: string[] },
+): Promise<Array<{ page_id: string; slug: string; session: string | null; hash: string | null; stem: string | null }>> {
+  return engine.executeRaw(
+    `SELECT * FROM (
+       SELECT id::text AS page_id, slug, frontmatter->'transcript_import'->>'session_id' AS session,
+              substring(frontmatter->>'id' from '-([0-9a-f]{16})-p[0-9]+$') AS hash,
+              substring(frontmatter->>'id' from '^(.*)-p[0-9]+$') AS stem
+       FROM pages WHERE source_id = $1) p
+     WHERE session = ANY($2::text[]) OR hash = ANY($3::text[]) OR stem = ANY($4::text[])`,
+    [sourceId, named.sessions, named.hashes, named.stems],
+  );
+}
+
 export async function readSourceHoldsSql(
   engine: BrainEngine,
   sourceId: string,
@@ -566,7 +603,7 @@ export async function readSourceHoldsSql(
             CASE WHEN h.page_id IS NULL THEN ARRAY(${trustedSql(holdReachCte('h'))} SELECT s FROM reach WHERE s <> '') END AS reached_slugs
      FROM write_gate_holds h
      WHERE h.source_id = ${sourceId} AND h.status = 'held'`);
-  const [syncHolds, gateHoldRows] = await Promise.all([
+  const [syncHolds, gateHoldRows, unpublished] = await Promise.all([
     engine.executeRaw<{ record: Record<string, unknown>; page_id: string | null }>(
       `SELECT completed_keys->0 AS record,
               COALESCE(completed_keys->0->>'page_id', completed_keys->0->'meta'->>'page_id') AS page_id
@@ -584,6 +621,12 @@ export async function readSourceHoldsSql(
       reached_ids: string[] | null;
       reached_slugs: string[] | null;
     }>(gateHolds.text, gateHolds.params),
+    engine.executeRaw<{ slug: string; page_id: string | null }>(
+      `SELECT DISTINCT slug, page_id::text AS page_id
+       FROM persistence_requests
+       WHERE source_id = $1 AND source_incarnation = $2::uuid AND state IN ('queued','running','recovering')`,
+      [sourceId, sourceIncarnation],
+    ),
   ]);
 
   for (const row of syncHolds) {
@@ -650,6 +693,23 @@ export async function readSourceHoldsSql(
       unidentified: rawIds.some((id) => canonicalPageId(id) === null) || (pageIds.length === 0 && normSlug === null),
       kind: 'held',
       reason_code: g.reason_families?.[0] ? `write_gate_${g.reason_families[0]}` : 'write_gate_hold',
+      recoverable: true,
+    });
+  }
+
+  // A write gbrain accepted and has not published: the page still shows the text from before it.
+  for (const { slug, page_id } of unpublished) {
+    const id = canonicalPageId(page_id);
+    out.push({
+      path: slug ? `${normalizeSlug(slug)}.md` : UNBOUND_HOLD_PATH,
+      other_paths: [],
+      slug: slug ? normalizeSlug(slug) : null,
+      page_ids: id ? [id] : [],
+      match_name: 'always',
+      reached_slugs: [],
+      unidentified: page_id !== null && id === null,
+      kind: 'held',
+      reason_code: 'write_not_published',
       recoverable: true,
     });
   }
