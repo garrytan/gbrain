@@ -12,6 +12,7 @@
  * v0.22.13 — extracted as part of the parallel-sync hardening (PR #490).
  */
 import type { BrainEngine } from './engine.ts';
+import { isEmbeddedEngine } from './embedded-engine.ts';
 
 /** Threshold above which auto-concurrency fires for incremental sync paths. */
 export const AUTO_CONCURRENCY_FILE_THRESHOLD = 100;
@@ -320,4 +321,16 @@ export function resolveWorkersWithClamp(
   else if (fileCount > AUTO_CONCURRENCY_FILE_THRESHOLD) reason = 'auto';
   else reason = 'default';
   return { workers, wasClamped: false, requested: override, reason };
+}
+
+/**
+ * The address a parallel import opens its worker connections with: the one
+ * `engine` itself connected with, never this computer's configured brain.
+ * `undefined` (PGLite, an engine an embedding host opened, or one that does not
+ * say where it is connected) means the caller imports one file at a time
+ * through `engine`.
+ */
+export function workerDatabaseUrl(engine: BrainEngine): string | undefined {
+  if (isEmbeddedEngine(engine)) return undefined;
+  return (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl || undefined;
 }

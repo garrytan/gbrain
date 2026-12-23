@@ -161,6 +161,8 @@ export interface ResolveOwnerDirectRulesInput {
   skip_tenancy_when_no_rules?: boolean;
   /** Maximum active rules returned (clamped 1..500; defaults to MAX_INJECTED_RULES = 12 for prompt injection). */
   max_rules?: number;
+  /** Every rule in force, with no result limit or scan cap and whomever the brain serves: only for the reserved copies (policy/saved-rules.ts), whose text never reaches an answer. */
+  every_rule?: boolean;
   now?: string | Date;
   signal?: AbortSignal;
 }
@@ -169,6 +171,8 @@ export interface ResolveOwnerDirectRulesResult {
   wire: ActiveRulesWireEnvelope | ConstantSilentWireEnvelope;
   internal_diagnostic: string | null;
   active_rule_count: number;
+  /** When each returned rule stops applying, by fact id; a rule with no end is absent. */
+  valid_until?: ReadonlyMap<number, string>;
 }
 
 export interface WithdrawScopedCorrectionInput {
@@ -366,7 +370,7 @@ function flattenSingleLine(text: string): string {
     .trim();
 }
 
-function sanitizeRuleText(raw: string): string {
+export function sanitizeRuleText(raw: string): string {
   const normalized = normalizeForGate(raw);
   const preHits = detectInstructionLike([['claim', normalized]]);
   if (preHits.some((h) => REFUSED_INSTRUCTION_FAMILIES.has(h.family))) {
@@ -1248,7 +1252,7 @@ export async function resolveOwnerDirectRules(
 
   const sourceId = input.source_id ?? 'default';
   let preScanned: { rows: FactRow[]; truncated: boolean } | null = null;
-  if (input.skip_tenancy_when_no_rules === true) {
+  if (input.skip_tenancy_when_no_rules === true && input.every_rule !== true) {
     const pre = await preCheckAndScanRules(engine, sourceId, input.signal);
     if (pre.kind === 'short_circuit') {
       return { wire: CONSTANT_SILENT_WIRE_ENVELOPE, internal_diagnostic: pre.diagnostic, active_rule_count: 0 };
@@ -1256,7 +1260,7 @@ export async function resolveOwnerDirectRules(
     preScanned = { rows: pre.rows, truncated: pre.truncated };
   }
 
-  const tenancyErr = await verifyPersonalBrainTenancy(engine);
+  const tenancyErr = input.every_rule === true ? null : await verifyPersonalBrainTenancy(engine);
   if (tenancyErr !== null) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
@@ -1295,7 +1299,7 @@ export async function resolveOwnerDirectRules(
     scanTruncated = preScanned.truncated;
   } else {
     try {
-      const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, ruleMetaOnly: true, signal: input.signal });
+      const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, ruleMetaOnly: true, signal: input.signal, unbounded: input.every_rule === true });
       if (scan.aborted || input.signal?.aborted) {
         return {
           wire: CONSTANT_SILENT_WIRE_ENVELOPE,
@@ -1414,7 +1418,7 @@ export async function resolveOwnerDirectRules(
     const sb = DISPOSITION_STRICTNESS[pb?.disposition ?? ''] ?? 0;
     return sb - sa || b.id - a.id;
   });
-  const maxRules = input.max_rules !== undefined && Number.isFinite(input.max_rules)
+  const maxRules = input.every_rule === true ? Infinity : input.max_rules !== undefined && Number.isFinite(input.max_rules)
     ? Math.max(1, Math.min(500, Math.floor(input.max_rules)))
     : MAX_INJECTED_RULES;
   const rulesTruncated = activeRows.length > maxRules;
@@ -1491,5 +1495,6 @@ export async function resolveOwnerDirectRules(
         ? 'active_rules_truncated'
         : null,
     active_rule_count: activeRows.length,
+    valid_until: new Map(bounded.flatMap(r => r.valid_until ? [[r.id, r.valid_until.toISOString()] as const] : [])),
   };
 }
