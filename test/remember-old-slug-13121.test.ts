@@ -294,6 +294,11 @@ for (const backend of testBackends()) describe(`[${backend}] a remembered fact i
     const hisId = await legacyFact(engine, his, OLD), theirsId = await legacyFact(engine, theirs, OLD);
     await call(ctx, 'put_page', { slug: OLD, content: ROBERT });
     await upkeep(engine);
+    const doctor = await fenceIntegrityResult(engine) as { message: string; fix?: unknown };
+    for (const advice of [doctor.message, JSON.stringify(doctor.fix)]) {
+      expect(advice).toContain('save it there again with remember --replaces <fact id>, reworded');
+      expect(advice).toContain('check that the reply gives another fact id, then forget');
+    }
     // About the page it is listed under: the same text is a duplicate, so the reworded fact replaces it in one write.
     expect(Number((await call(ctx, 'remember', { fact: his, entity: OLD, visibility: 'private', provenance: 'chat 2026-12-22' })).id)).toBe(hisId);
     await call(ctx, 'remember', { fact: 'Robert Example is allergic to peanuts.', entity: OLD, replaces: String(hisId), visibility: 'private', provenance: 'chat 2026-12-22' });
