@@ -35,9 +35,15 @@ export function moveClaims(files: readonly ShadowPath[], pages: readonly ShadowP
     const first = added.reduce((oldest, at) => Math.max(oldest, at));
     return removed.length > 0 && removed.every(at => added.includes(at) || at > first);
   };
-  const filesAt = new Map<string, ShadowPath[]>(), pagesAt = new Map<string, number>(), renamedTo = new Map<string, ShadowPath>();
+  const filesAt = new Map<string, ShadowPath[]>(), pagesAt = new Map<string, number>(), renamedTo = new Map<string, ShadowPath>(), movedTo = new Map<string, ShadowPath>();
+  // Read one by one, the commits show where a file came from, whatever it or a copy of it was made to say later. It is that page's alone.
+  const leaving = new Set(pages.map(({ path }) => path)), origin = (file: ShadowPath) => {
+    const from = file.state.level === file.state.tree ? moves.get(file.path)?.from : undefined;
+    return from && leaving.has(from.path) ? from : undefined;
+  };
   for (const file of files) {
-    const now = file.state.level, pair = git?.get(file.path);
+    const now = file.state.level, pair = git?.get(file.path), from = origin(file);
+    if (from?.exact) movedTo.set(from.path, file);
     if (now !== null) filesAt.set(now, [...(filesAt.get(now) ?? []).slice(0, SAME_BYTES_MAX), file]);
     // A committed rename says nothing about a file changed on disk since.
     if (pair && (pair.at === 'disk' || now === file.state.tree)) renamedTo.set(pair.from, file);
@@ -47,11 +53,12 @@ export function moveClaims(files: readonly ShadowPath[], pages: readonly ShadowP
   return page => {
     const known = claims.get(page);
     if (known) return known;
-    const oid = committed(page), same = (oid !== undefined && filesAt.get(oid)) || [], to = renamedTo.get(page.path);
-    const bytes = same.length > SAME_BYTES_MAX ? [] : same.filter(file => after(page, file)).map(file => file.path);
+    const oid = committed(page), same = (oid !== undefined && filesAt.get(oid)) || [], to = renamedTo.get(page.path), moved = movedTo.get(page.path);
+    const open = (file: ShadowPath) => (origin(file)?.path ?? page.path) === page.path && after(page, file);
+    const bytes = same.length > SAME_BYTES_MAX ? [] : same.filter(open).map(file => file.path);
     // Nor does Git's pair count when it rests on bytes the page's file no longer had when it left.
     const stale = to && to.state.level === baseline.get(page.path) && to.state.level !== oid;
-    const claim = { ...(to && !stale && after(page, to) ? { git: to.path } : {}), bytes, unsure: bytes.length > (pagesAt.get(oid ?? '') ?? 0) };
+    const claim = { ...(moved ? { git: moved.path } : to && !stale && open(to) ? { git: to.path } : {}), bytes, unsure: bytes.length > (pagesAt.get(oid ?? '') ?? 0) };
     claims.set(page, claim);
     return claim;
   };

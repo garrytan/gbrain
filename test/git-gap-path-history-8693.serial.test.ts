@@ -156,6 +156,9 @@ describe('hardened history log shape', () => {
     expect(hardened.HISTORY_LOG_OPTIONS).toContain('--topo-order');
     expect(() => hardened.assertHardenedGitArgs(['log', ...hardened.HISTORY_LOG_OPTIONS, ...tail])).not.toThrow();
     expect(() => hardened.assertHardenedGitArgs(['log', ...hardened.HISTORY_LOG_OPTIONS, '--stdin', ...tail])).not.toThrow();
+    expect(() => hardened.assertHardenedGitArgs(['log', ...hardened.RENAME_LOG_OPTIONS, ...tail])).not.toThrow();
+    expect(() => hardened.assertHardenedGitArgs(['log', ...hardened.RENAME_LOG_OPTIONS, '--stdin', ...tail])).toThrow(/hardened git refuses/);
+    expect(() => hardened.assertHardenedGitArgs(['log', ...hardened.HISTORY_LOG_OPTIONS, '--find-renames', ...tail])).toThrow(/hardened git refuses/);
     expect(() => hardened.assertHardenedGitArgs(['log', ...hardened.HISTORY_LOG_OPTIONS.filter(arg => arg !== '--topo-order'), ...tail])).toThrow(/hardened git refuses/);
     expect(() => hardened.assertHardenedGitArgs(['log', ...hardened.REASON_LOG_OPTIONS, '--stdin', ...tail])).toThrow(/hardened git refuses/);
     expect(() => hardened.assertHardenedGitArgs(['log', '--raw', '--stdin', ...tail])).toThrow(/hardened git refuses/);
