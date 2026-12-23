@@ -21,7 +21,10 @@ import { RECIPES } from '../../src/core/ai/recipes/index.ts';
 import { detectCapabilities } from '../../src/core/capability.ts';
 import { createGBrainContextEngine, __resetSdkLoadStateForTests } from '../../src/core/context-engine.ts';
 import { disposeReflex } from '../../src/core/context/reflex.ts';
+import { upsertFactRow } from '../../src/core/facts-fence.ts';
+import { importFromContent } from '../../src/core/import-file.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { readCorpusFailure } from '../../src/core/context/corpus-segments.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 
 const skip = !hasDatabase();
@@ -141,7 +144,7 @@ describeE2E('context engine compact() rung 3 — DB-plane extraction model (#573
     expect(calls).toBe(segments.length);
     for (const segment of segments) {
       expect(existsSync(segment + '.ingested')).toBe(false);
-      expect(JSON.parse(readFileSync(segment + '.failures.json', 'utf8')).count).toBe(1);
+      expect(readCorpusFailure(segment)?.count).toBe(1);
     }
     expect(results.at(-1)).toMatchObject({ status: 'banked', reason: 'corpus_window_backoff' });
   }, 60_000);
@@ -172,6 +175,41 @@ describeE2E('context engine compact() rung 3 — DB-plane extraction model (#573
       expect(segmentFiles(f.home).some((p) => existsSync(p + '.ingested'))).toBe(false);
     } finally {
       await release();
+    }
+  }, 60_000);
+
+  test("#13277: facts a page's unreadable table refused hold the segment, and no later compact pays for it again", async () => {
+    const f = rung3Fixture('oc-rung3-refused');
+    const slug = 'people/alice-example';
+    const text = `---\ntype: person\ntitle: Alice Example\n---\n\n# Alice Example\n\n## Facts\n\n${upsertFactRow('', { claim: 'Alice likes tea', kind: 'fact', confidence: 1, visibility: 'world', notability: 'low' }).body.split('## Facts')[1]!.trim()
+      .replace('| 1 | Alice likes tea | fact |', '| 1 | Alice likes tea | hunch |')}\n`;
+    const root = mkdtempSync(join(tmpdir(), 'gb-ce-rung3-refused-'));
+    dirs.push(root);
+    mkdirSync(join(root, 'people'));
+    writeFileSync(join(root, `${slug}.md`), text);
+    await getEngine().setConfig('facts.extraction_model', 'ollama:qwen2.5-coder:14b');
+    let calls = 0;
+    __setChatTransportForTests(async (): Promise<ChatResult> => {
+      calls++;
+      return { text: JSON.stringify({ facts: [{ fact: 'Alice moved to Paris', kind: 'fact', entity: slug, confidence: 1, notability: 'high' }] }), blocks: [], stopReason: 'end',
+        usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'ollama:qwen2.5-coder:14b', providerId: 'ollama' };
+    });
+    try {
+      await getEngine().executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [root]);
+      await importFromContent(getEngine(), slug, text, { noEmbed: true, sourceId: 'default', sourcePath: `${slug}.md` });
+      expect(await compactOnce(f, 'oc-rung3-refused')).toMatchObject({ status: 'banked', reason: 'facts_refused' });
+      const paid = calls;
+      expect(await compactOnce(f, 'oc-rung3-refused')).toMatchObject({ status: 'banked', reason: 'corpus_window_dead_lettered' });
+      expect(calls).toBe(paid);
+      const segments = segmentFiles(f.home);
+      expect(segments.length).toBeGreaterThan(0);
+      for (const segment of segments) {
+        expect(existsSync(segment + '.ingested')).toBe(false);
+        expect(JSON.parse(readFileSync(segment + '.failures.json', 'utf8'))).toMatchObject({ last_code: 'facts_refused', held: true });
+      }
+      expect(readFileSync(join(root, `${slug}.md`), 'utf8')).toBe(text);
+    } finally {
+      await getEngine().executeRaw(`UPDATE sources SET local_path = NULL WHERE id = 'default'`);
     }
   }, 60_000);
 });

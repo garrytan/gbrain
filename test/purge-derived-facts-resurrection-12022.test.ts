@@ -1605,6 +1605,7 @@ for (const backend of testBackends()) {
       const res = await submitPageMutation(ctx, {
         operation: 'delete_page',
         params: { slug: SOURCE_A, source_id: 'default', purge: true, request_id: refusedReqId, expected_revision: snapA!.revision },
+        waitMs: 60_000,
       }).catch((e: unknown) => e);
       const code = (res as { code?: string; error?: string; write_error?: string })?.code ?? (res as { error?: string })?.error ?? (res as { write_error?: string })?.write_error;
       expect(code).toBe('withdrawal_capacity');

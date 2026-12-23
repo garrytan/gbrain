@@ -43,6 +43,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
 import { parseMarkdown } from '../markdown.ts';
+import { stoppedKeysNote } from '../ai/saved-provider-keys.ts';
 import { FENCE_REPAIR_MEASURED_MODELS } from '../fence-repair/measured.ts';
 import { FENCE_REPAIR_MODEL_KEY, resolveFenceRepairModel } from '../fence-repair/model.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
@@ -124,7 +125,7 @@ const ROTATION_OP = 'fence-repair-rotation';
 /** Held because no measured model has a key: the exact choice the user makes. */
 function noMeasuredModel(rows: readonly number[]): string {
   return `No model measured accurate enough for fence repair has a provider key here (${FENCE_REPAIR_MEASURED_MODELS.join(', ')}) and ${FENCE_REPAIR_MODEL_KEY} is unset, `
-    + `so row(s) ${rows.join(', ') || '?'} stay held. Fix them by hand, or ask the user which model to trust, then: gbrain config set ${FENCE_REPAIR_MODEL_KEY} <provider:model>.`;
+    + `so row(s) ${rows.join(', ') || '?'} stay held. Fix them by hand, or ask the user which model to trust, then: gbrain config set ${FENCE_REPAIR_MODEL_KEY} <provider:model>.${stoppedKeysNote()}`;
 }
 
 function previewArgv(scope: RepairScope, selection: Selection): string[] {
