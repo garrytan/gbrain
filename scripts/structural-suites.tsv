@@ -366,8 +366,8 @@ test/scripts/check-master-preserved.test.ts	(file-level)	82	readFileSync
 test/scripts/check-public-surface.test.ts	dropped manifest entries	7	bun-file
 test/scripts/check-public-surface.test.ts	the base it compares with	10	bun-file
 test/scripts/check-public-surface.test.ts	the committed manifest	3	bun-file
-test/scripts/check-shown-mixed.test.ts	mixed checks	11	readFileSync
-test/scripts/check-shown-mixed.test.ts	public-surface	3	readFileSync
+test/scripts/check-shown-mixed.test.ts	mixed checks	13	readFileSync
+test/scripts/check-shown-mixed.test.ts	public-surface	5	readFileSync
 test/scripts/check-shown.test.ts	checks with a guard fixture	2	readFileSync
 test/scripts/check-shown.test.ts	generated docs	4	readFileSync
 test/scripts/check-shown.test.ts	inputs a check could not judge stop, also beside a finding	16	exec-scan,readFileSync
