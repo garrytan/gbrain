@@ -1,4 +1,5 @@
 import { withAIAttribution } from '../ai/invocation-guard.ts';
+import { isSpendHookStop, readSpendHook, SPEND_HOOK_RETRY_MS, withSpendRun } from '../spend-hook/setting.ts';
 import { isEmbedSkipped } from '../embed-skip.ts';
 import { trueUpRequests } from './receipt-true-up.ts';
 import { randomUUID } from 'node:crypto';
@@ -862,6 +863,14 @@ function embeddingStorageFailure(error: unknown): unknown {
       { fix: readFix('Checks the brain database connection and schema health, read-only.', { argv: ['gbrain', 'doctor', '--json'] }) }) : error;
 }
 
+/** The run the spending hook sees for one effect: who wrote the page it works on. */
+async function effectSpendRun(engine: BrainEngine, effect: PersistenceEffect): Promise<Parameters<typeof withSpendRun>[0]> {
+  const [writer] = readSpendHook() ? await engine.executeRaw<{ principal_kind: string; principal_id: string }>(
+    'SELECT principal_kind, principal_id FROM persistence_requests WHERE id=$1::uuid', [effect.request_id]) : [];
+  const remote = writer !== undefined && !['local_cli', 'application'].includes(writer.principal_kind);
+  return { id: `effect:${effect.id}`, source: effect.source_id, engine, remote, client: remote && writer.principal_kind !== 'local_stdio' ? writer.principal_id : null };
+}
+
 async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean): Promise<void> {
   const code = error instanceof OperationError ? error.code : isLockOpenFailure(error) ? error.code : 'effect_unavailable';
   // Source replacement is final only without recovery. Unknown physical bytes
@@ -870,6 +879,12 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
     const [current] = await engine.executeRaw<{ recovering: boolean }>('SELECT recovery IS NOT NULL AS recovering FROM persistence_effects WHERE id=$1', [effect.id]);
     const [source] = await engine.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1', [effect.source_id]);
     if (!current?.recovering && (!source || source.archived || source.incarnation !== effect.source_incarnation)) { await failEffect(engine, effect, code); return; }
+  }
+  // The user's spending hook said stop: the work waits an hour, and the wait uses up none of its attempts.
+  if (isSpendHookStop(error)) {
+    const base = effect.data.embedding_retry_base !== undefined ? 'embedding_retry_base' : 'embedding_attempt_base';
+    await requeueEffect(engine, effect, { ...effect.data, ...(effect.kind === 'embedding' ? { [base]: effect.attempts } : {}) }, 'spend_hook_stop', SPEND_HOOK_RETRY_MS);
+    return;
   }
   if (effect.kind === 'embedding') {
     if (error instanceof EmbeddingDisabledError || error instanceof EmbeddingCredentialError || code === 'embedding_unconfigured') {
@@ -1132,10 +1147,10 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
       if (effect.kind === 'git' || effect.kind === 'embedding') attempt.gate = (await mirrorGates(engine, [effect.request_id])).get(effect.request_id);
       if (effect.kind === 'withdrawal-mirror') await mirrorPage(engine, effect, binding, opts, attempt);
       else if (effect.kind === 'git') await gitPage(engine, effect, binding, opts, attempt, hardened, lock);
-      else await withAIAttribution({ request_id: effect.request_id, effect: effect.kind }, () => effect.kind === 'facts-backstop'
+      else await withSpendRun(await effectSpendRun(engine, effect), () => withAIAttribution({ request_id: effect.request_id, effect: effect.kind }, () => effect.kind === 'facts-backstop'
         ? dispatchFactsBackstopEffect(engine, effect, opts.hostId)
         : effect.kind === 'links' ? runLinksEffect(engine, effect, opts.hostId)
-          : embedPage(engine, config, effect, opts, attempt));
+          : embedPage(engine, config, effect, opts, attempt)));
       if (DERIVED_KINDS.includes(effect.kind)) derived.run.succeed();
     } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived, attempt.deletedTarget); }
     finally { await lock?.release(); }

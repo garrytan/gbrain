@@ -21,6 +21,7 @@
  * (segmentedJudgePage).
  */
 import type { BrainEngine } from '../engine.ts';
+import { isSpendHookStop, SPEND_HOOK_RETRY_MS } from '../spend-hook/setting.ts';
 import { BudgetTracker, type PricingOverrides } from '../budget/budget-tracker.ts';
 import { recordOnTracker } from '../ai/budget-record.ts';
 import { getCurrentBudgetTracker, withBudgetTracker } from '../ai/gateway.ts';
@@ -349,6 +350,12 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     result = await withBudgetTracker(tracker, () => (invite ? Promise.resolve({ events: [invite] }) : judge(judgeCtx.input, { signal: ctx.signal })));
   } catch (error) {
     if (ctx.signal?.aborted || (error as Error)?.name === 'AbortError') throw error;
+    if (isSpendHookStop(error)) {
+      // A pause: the attempt is given back and the row waits, instead of counting as the page's failure.
+      await engine.executeRaw(`UPDATE chronicle_page_state SET attempts=GREATEST(attempts-1, 0), next_attempt_at=now() + ($5::int * interval '1 millisecond')
+        WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4`, [...key(row), SPEND_HOOK_RETRY_MS]);
+      throw error;
+    }
     thrown = error ?? new Error('judge failed');
   } finally {
     propagateSpend(parent, tracker);

@@ -361,7 +361,7 @@ src/core/calibration/think-ab.ts	execute_raw	2
 src/core/calibration/undo-wave.ts	execute_raw	9
 src/core/chronicle/campaign.ts	execute_raw	3
 src/core/chronicle/event-identity.ts	execute_raw	1
-src/core/chronicle/execute.ts	execute_raw	10	#12521: fenced abort lease release on chronicle_page_state alongside claimChronicleRow; no typed engine method for chronicle_page_state exists yet
+src/core/chronicle/execute.ts	execute_raw	11	+1 spend.hook: a stopped extraction gives its attempt back, beside the claim of the same row; #12521: fenced abort lease release on chronicle_page_state alongside claimChronicleRow; no typed engine method for chronicle_page_state exists yet
 src/core/chronicle/ledger-stats.ts	execute_raw	5
 src/core/chronicle/ledger.ts	execute_raw	10	#9636: add_link carries a still-pending automatic decision to its revision, read from chronicle_page_state by page; no typed engine method for the ledger exists yet
 src/core/chronicle/publish.ts	execute_raw	4
@@ -818,7 +818,7 @@ src/core/persistence/effect-recovery.ts	execute_raw	16
 src/core/persistence/effect-retry.ts	execute_raw	14
 src/core/persistence/effect-settle.ts	execute_raw	7
 src/core/persistence/effect-targets.ts	execute_raw	8
-src/core/persistence/effects.ts	execute_raw	18	#10357: skill_bundle newer-effect supersession and earlier-effect manifest ordering queries until persistence effects move to typed engine members; +1 #12022: mark deleted_target_done on upgraded v2 purge git effect
+src/core/persistence/effects.ts	execute_raw	19	+1 spend.hook: who wrote the page an effect works on; #10357: skill_bundle newer-effect supersession and earlier-effect manifest ordering queries until persistence effects move to typed engine members; +1 #12022: mark deleted_target_done on upgraded v2 purge git effect
 src/core/persistence/embedding-settlement.ts	execute_raw	7
 src/core/persistence/engine-graduation.ts	execute_raw	18
 src/core/persistence/facts-maintenance.ts	execute_raw	4
@@ -1188,6 +1188,7 @@ src/core/source-health.ts	execute_raw	6
 src/core/sources-load.ts	execute_raw	4
 src/core/sources-not-readable.ts	execute_raw	1
 src/core/sources-ops.ts	execute_raw	16	#9634, pre-ratchet: +1 is the INSERT that registers a database-only api source row (imessage); no typed engine method exists yet
+src/core/spend-hook/move-caps.ts	execute_raw	1	the brain's id and its guests' daily budgets, read when a command starts; oauth_clients reads are still raw SQL
 src/core/spend-log.ts	sql_template	2
 src/core/sql-query.ts	execute_raw	2
 src/core/storage-manifest/adopt.ts	execute_raw	4

@@ -8,6 +8,7 @@
 
 import { settleSavedKeyModels } from '../core/ai/gateway.ts';
 import { remoteAccessRefusal } from './engine-access-refusal.ts'; import { continuityWorkerRefusal } from './continuity-guard.ts';
+import { randomUUID } from 'node:crypto';
 import { formatLibraryEvidenceBlock } from '../core/libraries/render.ts';
 import { savedFactsNoticeBlock, wholeItemsWithin, type SavedFactNotice } from './saved-facts-notice.ts';
 import { writeReceiptCapacityNotices } from '../core/persistence/capacity-snapshot.ts';
@@ -77,6 +78,7 @@ import { fitRefusalNotices, frameOverCap, resultTooLargeError } from '../core/eg
 import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanResponseMeta, resolveDispatchMetaMode, stripResponseMetaParams } from '../core/lean-meta.ts';
 import { withRemoteCaller } from '../core/remote-caller.ts';
 import { paidCallerId, paidCallsOffFor, paidCallsOffNotice, withPaidCallsOff, type PaidCallsOffScope } from '../core/paid-calls-off.ts';
+import { withSpendRun } from '../core/spend-hook/setting.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
@@ -1048,7 +1050,9 @@ export async function dispatchToolCall(
   const resolved: DispatchOpts = { ...opts, includeMeta: fullMeta, ...(opts.metaHook && !wantHotMemory ? { metaHook: undefined } : {}) };
   // GBRA-218: a remote call also carries its credential's member identity, which every caller-aware read checks page readers against.
   // GBRA-231: or the audience a shared agent's harness asserts, resolved (and refused) on every call before any work.
-  const run = async () => {
+  const run = () => withSpendRun({ id: `call:${randomUUID()}`, command: name, source: opts.sourceId ?? null, engine,
+    remote: opts.remote !== false, client: opts.auth ? paidCallerId(opts.auth) : null }, runCall);
+  const runCall = async () => {
     if (opts.remote === false) return qmMemoryToolResult(name, await withCallerAccess({ privateReadableSources: [], privateFactSources: [] }, () => withRequestIdentityMemo(() => dispatchResolvedCall(engine, name, params, resolved))));
     // GST-359 C1: or the person a trusted system attests (x-qm-actor), decided here too, before any work (access/actor.ts).
     let audience: AudiencePrincipal[] | null = null;

@@ -1,5 +1,6 @@
 /** `gbrain jobs submit` (dispatched by runJobs in src/commands/jobs.ts). */
 import { hasFlag, parseFlag, parseMaxWaitingFlag, type JobsCommandContext } from './shared.ts';
+import { isPausedBySpendHook, isTerminalJobStatus } from '../../core/minions/wait-for-completion.ts';
 import { isProtectedJobName } from '../../core/minions/protected-names.ts';
 import { assertEmbedBackfillQueueAdmission } from '../../core/minions/embed-backfill-admission.ts';
 import { clampLockDurationMs } from '../../core/minions/handler-timeouts.ts';
@@ -254,7 +255,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     // Poll until this job completes
     const pollInterval = setInterval(async () => {
       const updated = await queue.getJob(job.id);
-      if (updated && ['completed', 'failed', 'dead', 'cancelled'].includes(updated.status)) {
+      if (updated && (isTerminalJobStatus(updated.status) || isPausedBySpendHook(updated))) {
         worker.stop();
         clearInterval(pollInterval);
       }

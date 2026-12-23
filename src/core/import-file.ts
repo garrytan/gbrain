@@ -13,6 +13,7 @@ import { readSourceFileSync } from './minions/source-filesystem.ts';
 import { readFileSync, statSync, lstatSync } from 'fs';
 import { basename, extname, resolve } from 'path';
 import { pathToFileURL } from 'node:url';
+import { withAIAttribution } from './ai/invocation-guard.ts';
 import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check.ts';
 import { realpathOrResolve } from './path-confine.ts';
 import { createHash } from 'crypto';
@@ -1786,7 +1787,7 @@ async function maybeOcrGated(
       await bump('ocr_failed_no_key');
       return '';
     }
-    const text = await generateOcrText(imgBuf, mime);
+    const text = await withAIAttribution({ effect: 'image_text' }, () => generateOcrText(imgBuf, mime));
     await bump('ocr_succeeded');
     onSuccess?.();
     return text;

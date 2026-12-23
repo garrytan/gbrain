@@ -17,6 +17,8 @@
  * Database reads and writes only, so a repo-less brain works the same way.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { isPausedBySpendHook } from '../core/minions/wait-for-completion.ts';
+import { SPEND_HOOK_ENDED } from '../core/spend-hook/setting.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import type { MinionJob } from '../core/minions/types.ts';
 import {
@@ -200,7 +202,8 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
         try {
           while (!settled) {
             await new Promise(resolve => setTimeout(resolve, pollMs));
-            const rows = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id = ANY($1::int[])', [pendingIds]);
+            const rows = await engine.executeRaw<{ status: string }>(`SELECT status FROM minion_jobs WHERE id = ANY($1::int[])
+              AND NOT (status = 'delayed' AND starts_with(COALESCE(error_text, ''), 'deferred (spend_hook)'))`, [pendingIds]);
             if (rows.every(r => TERMINAL.has(r.status))) { settled = true; worker.stop(); }
           }
         } catch (error) { watchError = error; worker.stop(); }
@@ -229,7 +232,8 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
   }
   const coverageAfter = await readSynopsisCoverage(engine, { config: plan.config, ...(sourceId ? { sourceIds: [sourceId] } : {}) });
   say(`  Done: ${run.synopsis} page(s) on the synopsis tier, ${run.title} on the title tier (synopsis refused), ${run.skipped} skipped, ${run.failed} failed.`);
-  if (run.failed) say(`  Failed jobs keep their reason: gbrain jobs list --status dead. Run the same command again to resume.`);
+  if (finished.some(isPausedBySpendHook)) say(`  ${SPEND_HOOK_ENDED}`);
+  else if (run.failed) say(`  Failed jobs keep their reason: gbrain jobs list --status dead. Run the same command again to resume.`);
   say(`  ${formatSynopsisCoverageLine(coverageAfter)}`);
   if (run.failed) setCliExitVerdict(1);
   return emit({ mode: 'run', plan, coverage, run, coverage_after: coverageAfter });

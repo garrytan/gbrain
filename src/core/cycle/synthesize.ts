@@ -1,4 +1,5 @@
 import { observationDateLine, observationDateRule } from '../ai/date-grounding.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { reportFileHolds, reverseWriteDreamRefs, writeDreamPageFile } from './derived-write-through.ts';
@@ -1057,7 +1058,7 @@ async function runPhaseSynthesizeInner(
       effectiveConcurrency = 1;
     }
     const drainStartedAt = Date.now();
-    await runSubagentsInline(
+    const stopped = await runSubagentsInline(
       engine, queue, childQueueName, renewPrivateQueueLease,
       undefined, undefined, effectiveConcurrency, opts.deadlineAtMs ?? null,
       opts.signal ?? null,
@@ -1129,6 +1130,7 @@ async function runPhaseSynthesizeInner(
     }
     const childIds = childOutcomes.map(outcome => outcome.jobId);
     if (childIds.length === 0) return noSynthesisResult();
+    if (stopped && !childOutcomes.some(o => o.status === 'completed')) return skipped('spend_hook', stopped.message);
 
     // Collect slugs from put_page tool executions across the children
     // (codex finding #2: deterministic provenance, NOT pages.updated_at).
@@ -1436,6 +1438,7 @@ async function runPhaseSynthesizeInner(
       },
     }), postprocessDeferral)), fileHolds, 'page');
   } catch (e) {
+    if (isSpendHookStop(e)) throw e;
     return failed(makeError('InternalError', 'SYNTH_PHASE_FAIL', e instanceof Error ? (e.message || 'synthesize phase threw') : String(e),
       e instanceof OperationError ? e.suggestion : undefined), e instanceof OperationError ? { error_code: e.code } : {});
   } finally {

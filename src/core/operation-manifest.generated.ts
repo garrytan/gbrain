@@ -7514,7 +7514,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "max_usd": {
         "type": "number",
-        "description": "Hard spend bound in USD for everything this run queues, retries included; pages beyond it are not queued (cap_reached)."
+        "description": "Hard spend bound in USD for everything this run queues, retries included; pages beyond it are not queued (cap_reached). From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none."
       }
     },
     "cliHints": {
@@ -9290,7 +9290,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "max_usd": {
         "type": "number",
-        "description": "USD cap for autopilot path (required for auto modes)"
+        "description": "USD cap for the auto modes, which need it. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none."
       }
     },
     "mutating": true,
@@ -9330,7 +9330,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "max_cost_usd": {
         "type": "number",
-        "description": "Default 5.00 (an unpriced model then warns and runs). When set, an unpriced model is refused with no_pricing. Remote callers must pass a positive value; 0 (uncapped) is host-only."
+        "description": "Default 5.00 (an unpriced model then warns and runs). When set, an unpriced model is refused with no_pricing. Remote callers must pass a positive value; 0 (uncapped) is host-only. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none."
       },
       "reflect_max_tokens": {
         "type": "number",

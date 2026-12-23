@@ -2,6 +2,7 @@
  * `facts-absorb` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
 import { withAIAttribution } from '../../ai/invocation-guard.ts';
+import { isSpendHookStop, SPEND_HOOK_RETRY_MS } from '../../spend-hook/setting.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import { loadConfig, loadConfigWithEngine } from '../../config.ts';
@@ -193,6 +194,12 @@ async function recordFactsAbsorbCatchCoverage(
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
       errorCode: deferred.reason || 'deferred', retryDelayMs: deferred.retryInMs,
       ...(llmDispatched ? { preserveDispatchedAt: true } : {}),
+    }).catch(() => undefined);
+  } else if (findErrorInChain(err, e => e instanceof Error && (e as { tag?: unknown }).tag === 'BUDGET_EXHAUSTED')) {
+    // gbrain#13441: a spending limit, or the user's spending hook, says nothing about the page, so it uses up none of its attempts.
+    await recordCoverageSafe({
+      pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
+      errorCode: isSpendHookStop(err) ? 'spend_hook' : 'budget_exhausted_defer', retryDelayMs: llmDispatched ? SPEND_HOOK_RETRY_MS : 5_000,
     }).catch(() => undefined);
   } else if (findErrorInChain(err, e => e instanceof JobRefusedError || e instanceof UnrecoverableError)) {
     const isWriteRefused = findErrorInChain(

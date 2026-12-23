@@ -3,6 +3,8 @@
  * coverage (page_extraction_state, v358).
  */
 import type { BrainEngine } from '../engine.ts';
+import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
+import { renderFragment, sourceScopeFragment, sqlFragment, trustedSql } from './fragment.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import {
   DERIVED_COVERAGE_PIPELINE_VERSION,
@@ -711,6 +713,29 @@ export async function resetHeldDerivedCoverageForRetrySql(
     );
     return rows.length;
   });
+}
+
+/** `last_error_code` of a page whose attempts ran out because a spending limit ended them, not because of the page (gbrain#13441). */
+const LIMIT_ERROR_CODES = ['cost', 'no_pricing', 'runtime', 'budget_exhausted', 'BudgetExhausted'];
+const LIMIT_STOPPED = sqlFragment`s.pipeline = 'facts_backstop' AND s.outcome = 'budget_exhausted' AND s.last_error_code = ANY(${LIMIT_ERROR_CODES}::text[])
+  AND p.id = s.page_id AND p.deleted_at IS NULL AND s.last_attempted_revision = p.knowledge_revision::text
+  AND NOT COALESCE((SELECT src.archived FROM sources src WHERE src.id = p.source_id), false)`;
+
+/** How much text would be read (a page stored in one piece: its first `lead` characters) of every page given up after a spending limit ended its fact extraction too often. */
+export async function readLimitStoppedFactsPagesSql(engine: BrainEngine, lead: number, sourceIds: readonly string[] | null): Promise<number[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT COALESCE(CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE LEAST(length(${trustedSql(boundedBodyPrefixSql('p'))}), ${lead}::integer) END, 0) AS bytes
+    FROM page_extraction_state s, pages p WHERE ${LIMIT_STOPPED}${sourceScopeFragment('p.source_id', { sourceIds: sourceIds ?? undefined })}`);
+  const rows = await engine.executeRaw<{ bytes: string | number }>(text, params);
+  return rows.map(r => Number(r.bytes));
+}
+
+/** Gives those pages their attempts back; the next maintenance pass queues them. */
+export async function releaseLimitStoppedFactsPagesSql(engine: BrainEngine): Promise<number> {
+  const { text, params } = renderFragment(sqlFragment`UPDATE page_extraction_state s SET outcome = 'pending', failure_budget_spent = 0,
+      consecutive_failures = 0, last_error_code = NULL, next_retry_at = NULL, first_pending_at = now(), dispatched_at = NULL, updated_at = now()
+    FROM pages p WHERE ${LIMIT_STOPPED} AND s.provider_batch_ref IS NULL RETURNING s.page_id`);
+  const rows = await engine.executeRaw<{ page_id: number }>(text, params);
+  return rows.length;
 }
 
 export async function hasLiveFactsWorkForRevisionSql(

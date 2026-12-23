@@ -3891,6 +3891,7 @@
     "source_writeback_required": 1,
     "source_writer_restricted": 1,
     "sources_not_readable": 1,
+    "spend_hook_stop": 1,
     "split_bad_ratio": 1,
     "split_unparseable": 1,
     "stable_channel_unresolved": 1,

@@ -40,6 +40,7 @@
  */
 
 import { createHash } from 'crypto';
+import { isSpendHookStop } from './spend-hook/setting.ts';
 import * as fs from 'node:fs';
 import { embedBatch } from './embedding.ts';
 import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.ts';
@@ -955,7 +956,7 @@ function sameProjection(prepared: ProjectionSnapshot, current: ProjectionSnapsho
 }
 
 function classifyEmbedError(err: unknown, detail: string): Phase1Transient | Phase1Permanent {
-  if (err instanceof EmbeddingSendBlocked) throw err;
+  if (err instanceof EmbeddingSendBlocked || isSpendHookStop(err)) throw err;
   const e = err as { status?: number; code?: string; name?: string };
   if (e.status === 401 || e.status === 403) {
     return { kind: 'permanent', cause: 'embed', detail };

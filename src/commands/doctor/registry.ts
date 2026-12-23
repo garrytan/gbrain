@@ -37,6 +37,7 @@ import {
   homeDirInWorktreeEntry,
   defaultSourcePathEntry,
 } from './checks/local-audits.ts';
+import { spendHookEntry } from './checks/spend-hook.ts';
 import { mountPathBoundaryEntry } from './checks/mount-path-boundary.ts';
 import { relayParentCardsEntry } from './checks/relay-parent-cards.ts';
 import {
@@ -256,6 +257,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   extractionBacklogsEntry,
   homeDirInWorktreeEntry,
   mountPathBoundaryEntry,
+  spendHookEntry,
   relayParentCardsEntry,
   defaultSourcePathEntry,
   embeddingKeySourceEntry,

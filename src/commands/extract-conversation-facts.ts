@@ -65,6 +65,7 @@
  */
 
 import { extractExitCode, extractRunStatus, listRunPage, recordFailedPage, unparsedCause, type UnparsedReason } from '../core/facts/conversation-run-status.ts';
+import { SPEND_HOOK_ENDED } from '../core/spend-hook/setting.ts';
 import type { BrainEngine, NewFact } from '../core/engine.ts';
 import type { Page } from '../core/types.ts';
 import {
@@ -1785,6 +1786,7 @@ export async function runExtractConversationFacts(
   const aggregate = emptyExtractConversationFactsResult();
   let totalSpent = 0;
   let anyBudgetExhausted = false;
+  let stoppedByHook = false;
   const unpricedModels = new Set<string>();
   const pricingGuidance = new Map<string, NoPricingGuidance>();
 
@@ -1850,6 +1852,7 @@ export async function runExtractConversationFacts(
       mergeNoiseResultCounts(aggregate, perSource);
       mergeBudgetCutResultCounts(aggregate, perSource, sourceId);
       if (perSource.budget_exhausted) anyBudgetExhausted = true;
+      if (perSource.budget_reason === 'hook') stoppedByHook = true;
       if (perSource.budget_reason === 'no_pricing') unpricedModels.add(perSource.budget_model ?? 'unknown model');
       if (perSource.budget_pricing) pricingGuidance.set(perSource.budget_pricing.model, perSource.budget_pricing);
       if (perSource.spent_usd) totalSpent += perSource.spent_usd;
@@ -1940,7 +1943,7 @@ export async function runExtractConversationFacts(
     if (aggregate.slot_tagging_failed) console.log(`  Kept the facts of ${aggregate.slot_tagging_failed} window(s) without slots after slot tagging failed; --force tags them again.`);
     for (const line of formatBudgetCutSummaryLines(aggregate)) console.log(line);
     if (anyBudgetExhausted) {
-      console.log(unpricedModels.size > 0
+      console.log(stoppedByHook ? `  ${SPEND_HOOK_ENDED}` : unpricedModels.size > 0
         ? `  no_pricing: ${[...unpricedModels].join(', ')}. Raising --max-cost-usd cannot resolve missing pricing.`
         : aggregate.pages_partial
           ? `  Budget cap reached. Re-run to resume saved progress, or raise --max-cost-usd.`

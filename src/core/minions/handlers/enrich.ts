@@ -43,7 +43,7 @@ export function makeEnrichHandler(engine: BrainEngine): MinionHandler {
       force: !!job.data.force,
     }, job.signal);
     rethrowIfAborted(job.signal, 'enrich aborted');
-    if (job.spend && result.budget_exhausted) {
+    if (job.spend && result.budget_exhausted && result.budget_exhausted_reason !== 'hook') {
       const { spendRefusal } = await import('../spend-authorization.ts');
       throw await spendRefusal(engine, job, job.spend.record, result.budget_exhausted_reason === 'no_pricing' && result.budget_exhausted_model
         ? { kind: 'no_pricing', model: result.budget_exhausted_model }

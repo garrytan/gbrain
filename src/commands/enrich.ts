@@ -30,6 +30,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { SPEND_HOOK_ENDED } from '../core/spend-hook/setting.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EnrichCandidate, PageType } from '../core/types.ts';
 import { operations, OperationError } from '../core/operations.ts';
@@ -1074,6 +1075,7 @@ export function budgetExhaustedMessage(reason?: BudgetReason, modelId?: string, 
       : `Look up the model's per-token price and register it with \`gbrain pricing set\` (see ${ERROR_CATALOGUE.no_pricing.docs}), then retry.`;
     return `  No pricing${m} — the cost cap cannot be enforced. ${steps} Or re-run uncapped (--max-usd off).`;
   }
+  if (reason === 'hook') return `  ${SPEND_HOOK_ENDED}`;
   return '  Budget cap reached. Re-run with a higher --max-usd to continue.';
 }
 

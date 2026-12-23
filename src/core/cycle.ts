@@ -44,6 +44,7 @@
  */
 
 import { withAdmissionOrigin } from './persistence/admission-origin.ts';
+import { currentSpendRun, withSpendRun } from './spend-hook/setting.ts';
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, statSync, realpathSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { randomUUID } from 'node:crypto';
@@ -1922,7 +1923,8 @@ export async function runCycle(
   opts: CycleOpts,
 ): Promise<CycleReport> {
   // #6696 (A5): every cycle phase is background work, even under an operator's command.
-  const report = await withAdmissionOrigin('background', () => runCycleUnscoped(engine, opts));
+  const report = await withAdmissionOrigin('background', () => currentSpendRun() ? runCycleUnscoped(engine, opts)
+    : withSpendRun({ id: `cycle:${randomUUID()}`, job: 'cycle', source: opts.sourceId ?? null, engine }, () => runCycleUnscoped(engine, opts)));
   if (!engine || report.status === 'skipped' || opts.dryRun) return report;
   const notices = await (await import('./persistence/capacity-snapshot.ts')).capacityNotices(engine, { throttle: false, muted: (await import('./notice-ledger.ts')).mutedNoticeCodes() }).catch(() => []);
   return notices.length ? { ...report, notices } : report;

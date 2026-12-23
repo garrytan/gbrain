@@ -200,6 +200,90 @@ cycle reads a listed client's pages like any other, and
 [its own switches](#turning-a-paid-step-off) stop it. A value nobody can read
 counts as `all`.
 
+## Your own spending hook
+
+`spend.hook` names one program of yours. GBrain runs it before and after every paid model call, on the command line, in
+`gbrain serve`, in background jobs and for guests. Without the setting nothing runs. GBrain controls when the program
+is asked and does what it answers; what the program counts, and whether its limit is right, is yours.
+
+```bash
+gbrain config set spend.hook '["/full/path/my-hook"]'   # runs it once with a "test" event, and refuses a program that fails
+gbrain config unset spend.hook
+```
+
+The value is a JSON list: the full path of the program, then its arguments. No shell reads it. It is saved in this
+machine's `~/.gbrain/config.json` and can't be set over MCP or from the database. If several machines share a brain,
+**each machine that makes paid calls needs its own setting and sees only its own calls.**
+
+The program gets one line of JSON on standard input:
+
+```json
+{"v":1,"event":"before","id":"c81f","feature":"propose_takes","kind":"chat","model":"anthropic:claude-sonnet-5-5","input_tokens":2500,"max_output_tokens":2048,"estimate_usd":0.025,"run":{"id":"job:4411","command":null,"job":"autopilot-cycle","source":"default","limit_usd":null},"caller":{"remote":false,"client":null}}
+{"v":1,"event":"after","id":"c81f","feature":"propose_takes","kind":"chat","model":"anthropic:claude-sonnet-5-5","input_tokens":2500,"max_output_tokens":2048,"estimate_usd":0.025,"run":{"id":"job:4411","command":null,"job":"autopilot-cycle","source":"default","limit_usd":null},"caller":{"remote":false,"client":null},"outcome":"ok","usage":{"input_tokens":2391,"output_tokens":412,"cache_read_tokens":null,"cache_write_tokens":null},"cost_usd":0.0089,"ms":5120}
+```
+
+- To let a call through, print nothing and exit 0. To stop it, print `{"stop":true,"reason":"..."}`.
+- Whatever GBrain doesn't know is `null`, never 0. `estimate_usd` and `cost_usd` are list prices (with your
+  `pricing.overrides`), not your bill. `limit_usd` is the amount typed as `--max-usd`.
+- `kind` is `chat`, `embedding`, `multimodal`, `rerank`, `decide`, `transcription` or `web_search`. `client` is the
+  connection's id, as in `mcp.paid_calls_off`.
+- The program never gets page text, a question or a prompt, and no API keys in its environment.
+- Local models that cost nothing don't ask it.
+
+**After "stop"** the same feature makes no more paid calls in that run (one command, job, cycle or tool call), without
+asking again. Calls already sent finish, and their answers are saved.
+
+| Where | What happens |
+|---|---|
+| A command | It says why, keeps what is done and exits; run it again later |
+| Saving a page | Always works; its embedding and facts wait and are tried again after an hour |
+| Search | Keyword results, with a notice (`spend_hook`) |
+| A background job | Goes back into the queue for an hour, or a day if this attempt had already paid for a call; no attempt is used up |
+| The nightly cycle | That phase is skipped, the others run |
+| A guest | Reads that the owner's rule stopped it, not your reason |
+
+**If the program fails,** is missing, prints something else or takes longer than 2 seconds, GBrain tries it once more.
+If that fails too, it counts as "stop" and the message names the program and how to remove it. An "after" event that
+fails is only reported. `gbrain doctor` (check `spend_hook`) lists what waits because of the hook, and since when.
+
+The built-in limits below work as before, next to the hook, until they are removed.
+
+### The built-in limits end
+
+A release on or after January 12, 2027 removes them. Every limit you set works until then; setting or typing one says when it ends. Limits GBrain sets by itself can end sooner, each with its own notice.
+
+| Today | After the removal |
+|---|---|
+| A dollar setting, such as `cycle.propose_takes.budget_usd` | Has no effect; your `spend.hook` program decides. The amounts you had set were copied into the example program |
+| A saved amount of 0 | Still keeps its step off |
+| The limit GBrain applies when you set none | Gone |
+| `--max-usd <n>` | The amount goes to your program; without one, the command refuses before it spends anything |
+| A guest's daily budget | Your program can limit each guest. 0 still means off |
+
+Limits that aren't dollars, such as tokens, pages or calls a day, stay.
+
+### An example program, and limits you had set
+
+[examples/spend-limits](../../examples/spend-limits/README.md) is one small script with limits per call, run, day,
+feature, source and guest. It is unsupported: change it, or write your own.
+
+If you had set dollar limits in GBrain, or a daily budget for a guest, the first command on each machine copies them into
+that script's `~/.gbrain/spend-limits.json`, installs the script as `spend.hook` and says once which amounts it copied.
+
+- **Each machine counts for itself, so $10 on three machines can become $30.**
+- Your settings and GBrain's own limits stay as they are until [the built-in limits end](#the-built-in-limits-end).
+- The copy only adds what is missing: whatever you change in the file stays. A later `gbrain config set` of such a
+  setting changes its amount there too, and `unset` removes that entry, on this machine only. Turning a step off and on
+  again leaves the entry as it is.
+- A program you had already set as `spend.hook` stays, and so does another file at `~/.gbrain/spend-limits.mjs`. The notice
+  then only lists the amounts.
+- A setting at 0 isn't copied: it turns its step off, which GBrain does itself.
+- `cycle.skillopt.per_skill_cap_usd`, `embed.max_usd_per_page`, `derive.max_usd_per_page`,
+  `skills.resolver.router_max_usd_per_day` and `decide.budget.remote_share` can't be copied.
+- `gbrain config unset spend.hook` removes the script from use, and it isn't installed again for that brain.
+- The setting holds full paths. If two machines or containers share one `~/.gbrain` under different paths, the script isn't
+  found on one of them and its paid calls stop: give each its own `GBRAIN_HOME`, or unset the hook.
+
 ## Off switches (`off` / `unlimited` / `none`)
 
 The USD-limit knobs accept `off`, `unlimited`, or `none` (case-insensitive) to mean

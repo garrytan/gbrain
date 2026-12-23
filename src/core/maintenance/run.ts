@@ -328,7 +328,7 @@ async function runEmbedStep(engine: BrainEngine, now: Date, signal: AbortSignal 
     return await withRefreshingLock(engine, MAINTENANCE_EMBED_LOCK_ID, async (lockSignal) => {
       const merged = anyAbortSignal(signal ? [lockSignal, signal] : [lockSignal]);
       try {
-        return await embedWithinDailyCap(engine, now, merged.signal, lockSignal);
+        return await (await import('../ai/invocation-guard.ts')).withAIAttribution({ effect: 'maintenance_embed' }, () => embedWithinDailyCap(engine, now, merged.signal, lockSignal));
       } finally {
         merged.dispose();
       }

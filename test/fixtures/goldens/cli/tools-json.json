@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366180,
-    "stdoutSha256": "5c0b210d743adbd77c18efc78d6b6b19ab6bc01b6174a8ab21c2af964b377035",
+    "stdoutBytes": 367174,
+    "stdoutSha256": "dcdf849d9fa41a7b1f2415f100179abfc5cfec892aba5ca1a6cc03b484ebb8f4",
     "toolNames": [
       "remember",
       "entity",
@@ -8210,7 +8210,7 @@
               "type": "number"
             },
             "max_usd": {
-              "description": "Hard spend bound in USD for everything this run queues, retries included; pages beyond it are not queued (cap_reached).",
+              "description": "Hard spend bound in USD for everything this run queues, retries included; pages beyond it are not queued (cap_reached). From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
               "type": "number"
             },
             "recent": {
@@ -10109,7 +10109,7 @@
         "schema": {
           "properties": {
             "max_usd": {
-              "description": "USD cap for autopilot path (required for auto modes)",
+              "description": "USD cap for the auto modes. Auto modes need this or yes=true. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
               "type": "number"
             },
             "mode": {
@@ -10188,7 +10188,7 @@
               "type": "number"
             },
             "max_cost_usd": {
-              "description": "Default 5.00 (an unpriced model then warns and runs). When set, an unpriced model is refused with no_pricing. Remote callers must pass a positive value; 0 (uncapped) is host-only.",
+              "description": "Default 5.00 (an unpriced model then warns and runs). When set, an unpriced model is refused with no_pricing. Remote callers must pass a positive value; 0 (uncapped) is host-only. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
               "type": "number"
             },
             "no_mutate": {

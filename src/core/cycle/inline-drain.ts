@@ -34,6 +34,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { spendHookStopIn } from '../spend-hook/setting.ts';
 import type { BrainEngine } from '../engine.ts';
 import { MinionQueue } from '../minions/queue.ts';
 import type { MinionHandler, MinionJob, MinionJobContext } from '../minions/types.ts';
@@ -132,24 +133,29 @@ export async function runSubagentsInline(
    *  handler stops too; the current child is cancelled (truthful 'cancelled',
    *  not dead or a burned delayed retry) before the drain unwinds. */
   signal: AbortSignal | null = null,
-): Promise<void> {
+): Promise<Error | undefined> {
+  const outcome: DrainOutcome = {};
   const n = Math.max(1, Math.floor(concurrency));
   if (n === 1) {
     // Serial fast path: identical semantics to the pre-#4194 drain.
-    await drainLoop(engine, queue, queueName, yieldDuringPhase, handler, lockMs, 0, null, deadlineAtMs, signal);
-    return;
+    await drainLoop(engine, queue, queueName, yieldDuringPhase, handler, lockMs, 0, null, deadlineAtMs, signal, outcome);
+    return outcome.stopped;
   }
   const poolAbort = new AbortController();
   const settled = await Promise.allSettled(
     Array.from({ length: n }, (_, loopIdx) =>
-      drainLoop(engine, queue, queueName, yieldDuringPhase, handler, lockMs, loopIdx, poolAbort, deadlineAtMs, signal)),
+      drainLoop(engine, queue, queueName, yieldDuringPhase, handler, lockMs, loopIdx, poolAbort, deadlineAtMs, signal, outcome)),
   );
   // allSettled (not all): a rejecting loop must not strand siblings'
   // in-flight children mid-record. The first non-retryable rejection is
   // rethrown after every loop has wound down.
   const firstRejection = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected');
   if (firstRejection) throw firstRejection.reason;
+  return outcome.stopped;
 }
+
+/** `stopped`: the user's spending hook refused a child's paid call. Its children are cancelled, and the next cycle queues them again. */
+interface DrainOutcome { stopped?: Error }
 
 async function drainLoop(
   engine: BrainEngine,
@@ -162,6 +168,7 @@ async function drainLoop(
   poolAbort: AbortController | null,
   deadlineAtMs: number | null = null,
   signal: AbortSignal | null = null,
+  outcome: DrainOutcome = {},
 ): Promise<void> {
   // #3555 interaction: the drain's queue ops used to be bare awaits, so a
   // transient pooler reap mid-drain threw out of the loop and stranded the
@@ -397,6 +404,12 @@ async function drainLoop(
           if (released) return;
           // Lock-token mismatch (stall sweep won) — fall through to failJob,
           // which no-ops under the same fence.
+        }
+        const stop = spendHookStopIn(handlerErr);
+        if (stop) {
+          outcome.stopped ??= stop;
+          await queue.cancelJob(job.id);
+          return;
         }
         await failChild(queue, job, lockToken, handlerErr, abort.signal.aborted);
       };

@@ -50,6 +50,7 @@ import {
   loadPricingOverrides,
 } from '../budget/budget-tracker.ts';
 import { withBudgetTracker } from '../ai/gateway.ts';
+import { withAIAttribution } from '../ai/invocation-guard.ts';
 import { listSources } from '../sources-ops.ts';
 import {
   runExtractConversationFactsCore,
@@ -294,7 +295,7 @@ export async function runPhaseConversationFactsBackfill(
       let interrupted: ExtractConversationFactsResult | null = null;
       const committed = () => interrupted ?? zeroResult();
       try {
-        const result = await withBudgetTracker(tracker, () =>
+        const result = await withAIAttribution({ source_id: src.id }, () => withBudgetTracker(tracker, () =>
           runExtractConversationFactsCore(engine, {
             sourceId: src.id,
             types: cfg.types,
@@ -307,7 +308,7 @@ export async function runPhaseConversationFactsBackfill(
             workers: cfg.workers,
             onInterrupted: partial => { interrupted = partial; },
           }, controller.signal),
-        );
+        ));
         perSourceResults[src.id] = result;
         // #3627: per-source exhaustion (cost or the tracker's runtime cap)
         // is recorded and the loop CONTINUES — the next source gets its own

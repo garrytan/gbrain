@@ -447,6 +447,7 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'google_oauth',
   'home_dir_in_worktree',
   'mount_path_boundary',
+  'spend_hook',
   // #13791: child safety alerts and requests the relay never got to the parent (doctor/checks/relay-parent-cards.ts).
   'relay_parent_cards',
   // GBRA-108: cron commands that run gbrain without GBRAIN_HOME (doctor/checks/cron-gbrain-home.ts).

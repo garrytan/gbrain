@@ -895,6 +895,7 @@
     "source_writeback_required",
     "source_writer_restricted",
     "sources_not_readable",
+    "spend_hook_stop",
     "split_bad_ratio",
     "split_unparseable",
     "stable_channel_unresolved",

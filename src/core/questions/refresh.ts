@@ -21,6 +21,7 @@
  *    the cycle phase does not retry that pin until the cap is raised.
  */
 import { randomUUID } from 'node:crypto';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { BudgetMeter } from '../cycle/budget-meter.ts';
 import { normalizeModelId } from '../model-id.ts';
@@ -524,6 +525,10 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
     if (opts.signal?.aborted) {
       await releaseLease(engine, pin.id, token, { error: leased.last_error, spendUsd: spend });
       return { status: 'timeout', cost_usd: spend };
+    }
+    if (isSpendHookStop(e)) {
+      await releaseLease(engine, pin.id, token, { error: leased.last_error, spendUsd: spend });
+      return { status: 'failed', error: 'spend_hook_stop', cost_usd: spend };
     }
     const message = e instanceof Error ? e.message : String(e);
     const code = e instanceof AnswerTooLong || (stage === 'model' && OUTPUT_CAP_ERROR.test(message)) ? `${ANSWER_TOO_LONG_ERROR}:${maxTokens}`

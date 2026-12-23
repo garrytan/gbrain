@@ -22,6 +22,7 @@
  */
 
 import { previewCap } from '../core/embed-consent.ts';
+import { SPEND_HOOK_ENDED } from '../core/spend-hook/setting.ts';
 import { estimateReindexSpend, requireReindexConsent } from '../core/reindex-consent.ts';
 import { formatUsdAmount } from '../core/budget/format-usd.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -593,7 +594,8 @@ async function reportBudgetStop(engine: BrainEngine, e: BudgetExhausted, r: { pe
   if (r.reindexed > 0) await refreshProjectionStatistics(engine, r.reindexed);
   const pendingAfter = await countPending(engine, r.type, false);
   setCliExitVerdict(1);
-  const message = `stopped at the ${formatUsdAmount(e.cap)} cost cap after spending ${formatUsdAmount(e.spent)} (${e.message}). ${pendingAfter} page(s) still pending, and pages re-chunked after the cap wait for gbrain embed --stale; ask the user before running again with a higher --max-usd.`;
+  const message = e.reason === 'hook' ? `${SPEND_HOOK_ENDED} ${pendingAfter} page(s) still pending.`
+    : `stopped at the ${formatUsdAmount(e.cap)} cost cap after spending ${formatUsdAmount(e.spent)} (${e.message}). ${pendingAfter} page(s) still pending, and pages re-chunked after the cap wait for gbrain embed --stale; ask the user before running again with a higher --max-usd.`;
   if (r.json) {
     process.stdout.write(JSON.stringify({ pending: r.pending, pending_after: pendingAfter, reindexed: r.reindexed, skipped: r.skipped, failed: r.failed,
       chunker_version: MARKDOWN_CHUNKER_VERSION, type: r.type, budget_exhausted: { cap_usd: e.cap, spent_usd: e.spent, reason: e.reason } }) + '\n');
