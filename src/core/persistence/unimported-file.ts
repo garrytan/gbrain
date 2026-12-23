@@ -15,15 +15,20 @@
  * neither does who made the commit.
  */
 import type { BrainEngine } from '../engine.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { renderFactsFences } from '../facts/withdrawal-overlay.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
+import { preserveDbOnlyBodyFences } from '../page-state/db-only-fences.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 import { digest, gitBlobOid } from './digest.ts';
+import { storedLabelsToKeep } from './label-edit.ts';
 import type { ReconcileDecision } from './reconcile-merge.ts';
 import type { AutoDecision } from './reconcile-additive.ts';
 import { ABSENT_FILE_HASH, type ReconcileState } from './reconcile-state.ts';
+import { sourceDbOnlyVerdict } from './source-storage.ts';
 import { readSyncImportProvenance } from './sync-holds.ts';
-import { headBlob, lastCommitOf } from './pending-import.ts';
+import { committedBlob, headBlob, lastCommitOf } from './pending-import.ts';
 
 /** A canonical file whose bytes gbrain never imported or wrote, and what Git says about them. */
 export interface UnimportedFile {
@@ -79,6 +84,29 @@ export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<Recon
       AND (e.revision=p.knowledge_revision OR EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id=p.id AND v.knowledge_revision=e.revision))
     LIMIT 1`, [pins.source_id, pins.slug, pins.raw_file_hash, Number(pins.page_id)]);
   return rows.length > 0;
+}
+
+/**
+ * #13300: whether sync stored the page's live revision from a file with exactly these bytes, and they are what HEAD holds.
+ * An import can store another form than the file holds (a normalized fence, a kept tag) and leave a foreign checkout as it
+ * is, so such a file is the one the page came from, not a local edit. The write replaces it whole, so bytes Git does not
+ * hold are refused: nothing could bring back what the page left out. `disk_sha256` and `disk_blob_oid` outlive an adopted
+ * revision, so HEAD has to hold the record's own blob. A `storage.db_only` import also keeps takes, facts and privacy labels
+ * out of the file on purpose, so a page there, or one that holds any its file does not, is refused: the write would put them
+ * into Git. `file` is the file's text, null when the page's body was not read or the file is too large for an inline page:
+ * those cannot be compared, so they are refused too.
+ */
+export async function pageCameFromBytes(engine: BrainEngine, snapshot: PageSnapshot, file: string | null, hash: string, root: string, path: string): Promise<boolean> {
+  const { page, revision } = snapshot;
+  if (file === null || sourceDbOnlyVerdict(root, page.slug) !== false) return false;
+  const parsed = parseMarkdown(file, `${page.slug}.md`);
+  if (storedLabelsToKeep(page.frontmatter as Record<string, unknown>, parsed.frontmatter).length
+    || preserveDbOnlyBodyFences({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: page.compiled_truth, tail: page.timeline ?? '' }).preserved) return false;
+  const source = await engine.readSourceIncarnation(page.source_id);
+  const record = source && await readSyncImportProvenance(engine, page.source_id, source.incarnation, Number(page.id));
+  if (!record || record.revision !== revision || record.disk_sha256 !== hash) return false;
+  const head = await committedBlob(root, path);
+  return head !== null && head === (record.blob_oid ?? record.disk_blob_oid);
 }
 
 type PagePins = Pick<ReconcileState['pins'], 'source_id' | 'slug' | 'raw_file_hash' | 'page_id'>;

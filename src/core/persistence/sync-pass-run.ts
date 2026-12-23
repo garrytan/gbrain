@@ -475,9 +475,10 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   // GST-2201: `sync_deleted_restore` marks the classifier that imports a file restored over its sync-made tombstone, so the first
   // pass after the upgrade reads the whole level once and brings back pages an older pass left deleted beside their file.
   // LC-1: `restored_file_hold` does the same for the classifier that holds a restored file: a stamp from before it carries no
-  // `removal_pending`, so its idle check would never see a file restored after its delete settled.
+  // `removal_pending`, so its idle check would never see a file restored after its delete settled. #13300: `undone_write_hold` does
+  // it for the classifier that holds an undone write, whose stamps also record the uncommitted writes.
   const selectionFp = digest({ ...selection, ...(metafilePages === 'off' ? {} : { metafile_pages: metafilePages }), ...(heldDeletions ? { apply_held_deletions: true } : {}), ...(strict ? { canonical: 'git' } : {}),
-    sync_deleted_restore: 1, restored_file_hold: 1 }), parserFp = parserFingerprint();
+    sync_deleted_restore: 1, restored_file_hold: 1, undone_write_hold: 1 }), parserFp = parserFingerprint();
   const obligations: ManagedSyncPassValue['obligations'] = prior ? structuredClone(prior.value.obligations)
     : { baseline_commit: context.source.last_commit, mismatch: {}, not_converged_streak: 0, faults: {} };
   obligations.mismatch ??= {}; obligations.faults ??= {}; obligations.not_converged_streak ??= 0;
@@ -509,7 +510,7 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   // Working mode (design §2.2): the stat cache this process kept from the round its last stamp used; a cold process has none.
   const cacheKey = passFingerprint(sourceId, incarnation);
   const kindStarted = performance.now();
-  // LC-1: committed mode re-stats the paths the stamp settled on a delete's uncommitted removal (sync-removal-pending.ts).
+  // LC-1, #13300: committed mode re-stats the paths the stamp settled on a delete's or a write's uncommitted file (sync-removal-pending.ts).
   const working = mode === 'working' && converged ? await workingIdleChange(context, recallWorkingStatCache(cacheKey))
     : { changed: mode === 'working' || removalPendingChanged(converged?.removal_pending, path => workingFileStat(context.gitRoot, path)), cache: null };
   // A configured stamp writes last_commit = converged.target: a source whose last_commit moved since (a topology re-clone

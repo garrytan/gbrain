@@ -18,6 +18,8 @@ import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-
 import { readCanonicalAsImported } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
+import { pageCameFromBytes } from './unimported-file.ts';
+import { assertCommentsCommitted } from './file-comments.ts';
 import { committedBlob, committedPendingImport, headBlob, isHeadPathAbsent, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
 import { sourceCanonicalGit } from './git-door.ts';
 import { assertLfsTarget, ignoredTarget, isNeverFiledDerivedPage, isPrivacyClass, renderedPageForClass, strictPageClass } from './git-declared.ts';
@@ -30,6 +32,7 @@ import { contentRefusalError, PAGE_OVER_LIMIT_SUGGESTION, TAG_TOO_LONG_SUGGESTIO
 import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
 import { assertPageRevision, type PageSnapshot } from '../page-state/types.ts';
+import { tagsLeftByEdit } from '../page-state/tags.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint, gitHoldFix, readGitHold } from './sync-holds.ts';
 import { clearDeletedPageHolds } from './sync-hold-delete.ts';
 import { hostOperatorFix, recordRoute } from './held-reads.ts';
@@ -480,9 +483,8 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   // #5409: a read-only mirror's checkout belongs to its Git remote; nothing is written or removed there.
   if (await sourceMirrorReadOnly(engine, row.source_id)) return undefined;
   if (snapshot && !snapshot.page.source_path && await isMirrorOnlyPage(engine, row.source_id, row.slug)) return undefined;
-  // #5254: a page written while its source was unbound stays database-only in
-  // every state (live, tombstone, restore, revert, delete, purge); any file at
-  // its derived path is not its canonical file and is neither written nor removed.
+  // #5254: a page written while its source was unbound stays database-only in every state (live, tombstone, restore, revert,
+  // delete, purge); any file at its derived path is not its canonical file and is neither written nor removed.
   if (snapshot && !snapshot.page.source_path && await isUnboundSourcePage(engine, row.source_id, row.slug)) return undefined;
   // #6948: a page that gave its file up to a duplicate it was merged into never writes or removes a file again (restore,
   // edit, purge); any file at its slug path is another page's.
@@ -573,13 +575,11 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
   const withheld = !snapshot?.page.source_path && (Boolean(snapshot?.page.withheld_source_path) || (!before && !!snapshot && !snapshot.page.source_uri
     && isPrivacyClass((await engine.executeRaw<{ reason: string | null }>('SELECT database_only_reason AS reason FROM pages WHERE id=$1', [snapshot.page.id]))[0]?.reason)));
   if (!before && snapshot && !snapshot.page.deleted_at && !options.allowMissing && !withheld) {
-    // A declared db_only page has no canonical file by design and publishes to
-    // the database only. gbrain.yml is consulted only here, where the write
-    // would otherwise refuse, so an invalid config can only change the refusal.
-    // Derive-phase output (atoms/, concepts/, ...) is database-only by design and
-    // deliberately never declared in gbrain.yml. A page there that never recorded a
-    // canonical file publishes to the database only; a recorded file that went
-    // missing still refuses below.
+    // A declared db_only page has no canonical file by design and publishes to the database only. gbrain.yml is consulted
+    // only here, where the write would otherwise refuse, so an invalid config can only change the refusal. Derive-phase
+    // output (atoms/, concepts/, ...) is database-only by design and deliberately never declared in gbrain.yml. A page there
+    // that never recorded a canonical file publishes to the database only; a recorded file that went missing still refuses
+    // below.
     if (publishesDatabaseOnly(root, row.slug, snapshot)) return undefined;
     if (options.deleting === true && content === null && !snapshot.page.source_path && !capturedPath) return undefined;
     // G2: on a strict source a removal Git already holds (a replay after the door commit landed) completes in the database;
@@ -604,7 +604,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       : beforeUtf8 !== null && (await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped)
         || (ledgerApplies(snapshot) && await fileIsOldRendering(engine, { source_id: row.source_id, slug: row.slug, raw_file_hash: beforeHash(), page_id: snapshot.page.id }, beforeUtf8) && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped, true))))
       // #13398: exactly the file an import left without a tag of the page is no local edit.
-      || beforeUtf8 !== null && await keptWithoutTag(engine, row, beforeUtf8, beforeHash(), snapshot, importPath, options.activePack, stripped);
+      || beforeUtf8 !== null && await keptWithoutTag(engine, row, beforeUtf8, beforeHash(), snapshot, importPath, options.activePack, stripped)
+      || await pageCameFromBytes(engine, snapshot, beforeUtf8, beforeHash(), root, path);
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
     // version), left behind by a writer that skipped it, is refreshed by this write under the bytes compared; a cache
@@ -653,6 +654,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (matches && options.labelEdit && typeof content === 'string') {
       return { path, root, content: labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack), expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
     }
+    if (matches && content !== null) await assertCommentsCommitted({ root, path, slug: row.slug, sourceId: row.source_id }, before);
     return { path, root, content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
@@ -810,9 +812,8 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   // Always-loaded core pages: a remote caller cannot delete one (owner-only).
   if (!noop) { enterClaimStep(clock, 'core_guard', undefined, 'db'); await prepareCoreGuard(engine, { row, snapshot, incoming: null }); }
   enterClaimStep(clock, 'file_target', undefined, 'fs');
-  // Tombstones still own their recorded artifact. Purge always attempts its
-  // removal before the guarded hard-delete and receipt commit; failure rolls
-  // back to the prior row, and replay survives the eventual absence of that row.
+  // Tombstones still own their recorded artifact. Purge always attempts its removal before the guarded hard-delete
+  // and receipt commit; failure rolls back to the prior row, and replay survives the eventual absence of that row.
   const { file, excludedPath, shared, verifyAbsentOverlong } = await prepareDeleteFileTarget(engine, row, snapshot, purge, { allowMissing: purge || options.allowMissingFile, deleting: true, activePack: options.activePack, remote: row.authority.remote });
   // #6517: an owner purge tombstones content hashes source-wide, so a page whose file another live page records is only
   // soft-deleted. #7311: the retention purge of such a tombstone tombstones nothing, so it removes the row database-only.
@@ -1176,9 +1177,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   let content = edited?.content ?? preparedIntent?.content ?? p.content as string;
   const privateRequest = authoredRequests(row, p.kind, content, activePack);
   if (privateRequest) assertPrivateRequestAllowed(row, content as string, privateRequest.frontmatter);
-  let versionTags: string[] | undefined = replacesTombstone && typeof content === 'string' ? parseMarkdown(content, row.slug, { activePack }).tags : preparedIntent?.tags;
-  // A replacement/restore publishes a live page. Only a recorded version may
-  // explicitly restore a tombstone; legacy versions leave this state unchanged.
+  let versionTags: string[] | undefined = replacesTombstone && typeof content === 'string' ? parseMarkdown(content, row.slug, { activePack }).tags : preparedIntent?.tags ?? (edited && snapshot && !guest.write ? tagsLeftByEdit(snapshot.tags, parseMarkdown(edited.content, row.slug, { activePack }).tags) : undefined);
+  // A replacement/restore publishes a live page. Only a recorded version may explicitly restore a tombstone; legacy versions leave this state unchanged.
   let targetDeleted = false;
   if (row.operation === 'restore_page' || row.operation === 'revert_version') {
     if (!snapshot) throw pageRefusal('page_not_found', 'Page not found.', row,
