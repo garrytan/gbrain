@@ -857,6 +857,7 @@ src/core/persistence/import-reads.ts	execute_raw	7
 src/core/persistence/intent-redaction.ts	execute_raw	10
 src/core/persistence/journal.ts	execute_raw	55	#10357: assertSkillBundleGitConsumers checks active owner-host persistence_consumers capabilities until persistence journal moves to typed engine members
 src/core/persistence/kept-claims.ts	execute_raw	11	takes purged claims out of the owner's copies of deleted pages, in the purge's own transaction, next to the purge SQL it follows (facts/purge.ts, page-purge.ts)
+src/core/persistence/kept-orders.ts	execute_raw	7	what the nightly cleanup notes in a kept copy, and the copies an ordered purge that came too late drops, next to the kept_page_rows SQL it follows (kept-pages.ts)
 src/core/persistence/kept-pages.ts	execute_raw	23	the owner's copies of deleted pages (kept_pages, kept_page_rows): written, redacted, dropped and put back inside the purge's or restore's own transaction, next to the purge SQL it follows (page-purge.ts, purge-deleted.ts)
 src/core/persistence/landing-gaps.ts	execute_raw	3
 src/core/persistence/legacy-locks.ts	execute_raw	1
@@ -907,7 +908,6 @@ src/core/persistence/provider.ts	execute_raw	1
 src/core/persistence/publication-deadline.ts	execute_raw	1
 src/core/persistence/purge-deleted.ts	execute_raw	12	#9653: the automatic purge's read of concepts hidden by an input purge, beside the sync-tombstone hold it mirrors; +1 GST-4183 3c-B: the microsecond deleted_at of the unmanaged preview pages, so a purge approval binds the exact soft-delete; +3 #12022: pre-lock doomed candidate discovery and FOR UPDATE eligibility check for unmanaged retention derived-fact scrub in expireRecordedTombstones and purgeExpired
 src/core/persistence/purge-name-stores.ts	execute_raw	1
-src/core/persistence/purge-orders.ts	execute_raw	6	the op_checkpoints record of which deleted pages an ordered purge is about to take, and the row locks around it, next to the purge SQL it follows (purge-deleted.ts, derived-origin-hold.ts)
 src/core/persistence/purge-parks.ts	execute_raw	6
 src/core/persistence/purge-slug-stores.ts	execute_raw	7	GST-2988 PR 3 and GST-3074: on an archive restore older than the secret store, checks that secret_store_occurrence exists before the purge cascade, as it does for the slug stores; checks that write_gate_hold_rechecks exists before the hold sweep notes kept holds (a brain before v337 still purges; raised from 6); reads a page's secret occurrences by page id before the page row is deleted (an occurrence under a slug from before a rename)
 src/core/persistence/purged-intent.ts	execute_raw	2

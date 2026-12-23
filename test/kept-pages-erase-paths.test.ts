@@ -25,7 +25,9 @@ import { SYNC_DELETE_TOMBSTONE_OP } from '../src/core/persistence/sync-delete-to
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { beliefPage, openFileBeliefBrain, withFileBeliefBrain } from './helpers/belief-ledger.ts';
-import { CONCEPT, heldConcept, NEW, OLD, state, synthesize } from './helpers/concept-rebuild-9653.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { makePurgeHandler } from '../src/core/minions/handlers/purge.ts';
+import { CONCEPT, heldConcept, NEW, OLD, state, synthesize, unmanagedWhile } from './helpers/concept-rebuild-9653.ts';
 import { CLAIM, fill, keptBrain, note, PAGE, PERSON, type KeptBrain } from './helpers/kept-brain.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { createSegmentedPage } from './helpers/segmented-page.ts';
@@ -104,9 +106,17 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
 
-  for (const unmanaged of [true, false]) test(`${backend}, managed writing ${unmanaged ? 'off' : 'on'}: the rebuild of a hidden concept keeps the old page`, () => managedBrain(async ({ engine, ctx, root }) => {
-    const id = await heldConcept(engine, ctx, root);
-    expect((await synthesize(engine, root, [1, 2, 3, 4, 5], { text: NEW, unmanaged })).rebuilt).toEqual([CONCEPT]);
+  for (const unmanaged of [true, false]) for (const job of ['alone', 'after a purge job', 'during a purge job']) test(`${backend}, managed writing ${unmanaged ? 'off' : 'on'}: the rebuild of a hidden concept keeps the old page, ${job}`, () => managedBrain(async ({ engine, ctx, root }) => {
+    const id = await heldConcept(engine, ctx, root), wait = "interval '100 hours'";
+    await unmanagedWhile(engine, true, () => engine.executeRaw(`WITH mark AS (UPDATE needs_rederive SET marked_at = marked_at - ${wait} WHERE derived_table = 'pages' AND derived_id = $1::text) UPDATE pages SET deleted_at = deleted_at - ${wait} WHERE id = $1::int`, [id]));
+    let rebuilt: unknown;
+    const rebuild = async () => { rebuilt = (await synthesize(engine, root, [1, 2, 3, 4, 5], { text: NEW, unmanaged })).rebuilt; };
+    if (job === 'during a purge job') installFaultHook(async point => { if (point === 'purge:after_carry' && !rebuilt) { rebuilt = []; await rebuild(); } });
+    try {
+      if (job !== 'alone') await unmanagedWhile(engine, unmanaged, () => makePurgeHandler(engine)({ id: 1, name: 'purge', data: { scope: 'pages', olderThanHours: 72 }, signal: new AbortController().signal } as never));
+    } finally { installFaultHook(undefined); }
+    if (job !== 'during a purge job') await rebuild();
+    expect(rebuilt).toEqual([CONCEPT]);
     expect((await state(engine)).body).toContain(NEW);
     const [copy] = await listKeptPages(engine, { slug: CONCEPT });
     expect(copy).toMatchObject({ page_id: id, closed: true, limited: true });

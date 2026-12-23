@@ -18,6 +18,7 @@ const TEXT_FIELDS: Readonly<Record<string, readonly string[]>> = {
   takes: ['claim', 'source', 'resolved_source', 'write_origin'],
   facts: ['fact', 'context', 'source', 'source_session', 'value', 'claim_metric', 'write_origin', 'source_window'],
   links: ['context'], page_aliases: ['alias_text', 'alias_norm'], slug_aliases: ['notes'], guest_marks: ['sender_label'],
+  erased_claims: ['claim'],
   page_body_manifest: ['entry_state', 'protected_regions', 'facts_slots', 'outline'],
 };
 /** A shorter claim ("yes", "2024") would cut words out of unrelated text; its facts, takes and fence rows still go. */
@@ -90,7 +91,7 @@ async function cutSegments(tx: Sql, keptId: number, needles: readonly string[]):
 export async function redactKeptClaims(tx: BrainEngine, sourceId: string, claims: readonly string[]): Promise<number> {
   if (!claims.length || !(await tx.executeRaw('SELECT 1 FROM kept_pages WHERE source_id = $1 LIMIT 1', [sourceId])).length) return 0;
   const needles = needleForms(claims);
-  const removed = await tx.executeRaw<{ kept_id: number }>(`DELETE FROM kept_page_rows r USING kept_pages k WHERE k.id = r.kept_id AND k.source_id = $1 AND r.tbl IN ('facts', 'takes')
+  const removed = await tx.executeRaw<{ kept_id: number }>(`DELETE FROM kept_page_rows r USING kept_pages k WHERE k.id = r.kept_id AND k.source_id = $1 AND r.tbl IN ('facts', 'takes', 'erased_claims')
     AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) IN (SELECT gbrain_fact_fingerprint(c) FROM unnest($2::text[]) AS c) RETURNING r.kept_id`, [sourceId, [...claims]]);
   let changed = removed.length;
   const targets = await tx.executeRaw<{ id: number }>(`SELECT r.id FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE k.source_id = $1 AND r.tbl <> 'page_segment_texts'
@@ -120,14 +121,14 @@ export async function redactKeptClaims(tx: BrainEngine, sourceId: string, claims
 export async function keptClaimTexts(tx: Sql, sourceId: string, hashes: readonly string[]): Promise<string[]> {
   if (!hashes.length) return [];
   return (await tx.executeRaw<{ claim: string }>(`SELECT DISTINCT COALESCE(r.data->>'fact', r.data->>'claim') AS claim FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id
-    WHERE k.source_id = $1 AND r.tbl IN ('facts', 'takes') AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) = ANY($2::text[])`, [sourceId, [...hashes]])).map(row => row.claim);
+    WHERE k.source_id = $1 AND r.tbl IN ('facts', 'takes', 'erased_claims') AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) = ANY($2::text[])`, [sourceId, [...hashes]])).map(row => row.claim);
 }
 
 /** One row for each copied row, or long page's text, of the source that still states one of the claims. */
 export function keptClaimsSql(claims: readonly string[]): { sql: string; params: (sourceId: string) => unknown[] } {
   const needles = needleForms(claims);
   return { sql: `SELECT 1 FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE k.source_id = $1 AND r.tbl <> 'page_segment_texts'
-    AND ((r.tbl IN ('facts', 'takes') AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) IN (SELECT gbrain_fact_fingerprint(c) FROM unnest($2::text[]) AS c))
+    AND ((r.tbl IN ('facts', 'takes', 'erased_claims') AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) IN (SELECT gbrain_fact_fingerprint(c) FROM unnest($2::text[]) AS c))
       OR EXISTS (SELECT 1 FROM unnest($3::text[]) AS n WHERE strpos(lower(r.data::text), n) > 0))
     UNION ALL SELECT 1 FROM kept_pages k WHERE k.source_id = $1 AND ${segmentedClaimSql('$4')}`,
   params: sourceId => [sourceId, [...claims], [...new Set(needles.map(likeJson))], needles.map(needle => needle.toLowerCase())] };

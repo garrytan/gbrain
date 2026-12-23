@@ -5,7 +5,8 @@
  *   - kept_pages: one row per erased page: where it was, when it was deleted, and whether anything besides its own labels
  *     kept it from other readers (`closed`, `limited`), because a restore must never open it further.
  *   - kept_page_rows: the page's rows as JSON, one per row of `tbl`, without vectors, search indexes and
- *     proposals about its links (link_edge_proposals).
+ *     proposals about its links (link_edge_proposals). The rows `erased_refs` and `erased_claims` note what the erase
+ *     withdrew elsewhere, for an ordered purge that comes too late (kept-orders.ts).
  *
  * Only the local owner's commands read these tables (gbrain pages kept). They go with their source.
  */

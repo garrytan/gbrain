@@ -164,14 +164,50 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(JSON.stringify(copies)).not.toContain('7731');
   });
 
-  it('a purge that stops before it purges anything leaves no order behind', async at => {
+  it('a refused purge of an older revision leaves the copy of the page as it was deleted', async at => {
+    await at.put(PAGE, note('The old draft.'));
+    const { revision } = (await at.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!;
+    await at.put(PAGE, note('The new draft.'));
+    await at.remove(PAGE);
+    const order = () => at.call('delete_page', { slug: PAGE, purge: true, expected_revision: revision }).then(() => 'purged', (error: { code?: string }) => String(error.code));
+    expect(await order()).toBe('revision_conflict');
+    await at.night();
+    expect(['page_not_found', 'revision_conflict']).toContain(await order());
+    expect(JSON.stringify(await at.copies(PAGE))).toContain('The new draft.');
+  });
+
+  it('a bulk purge the breaker refuses leaves the copy a nightly cleanup made meanwhile', async at => {
+    const { engine } = at;
     await fill(at);
     await at.remove(PAGE);
-    let asked = 0;
-    const only = () => { if (asked++) throw new Error('refused'); return true; };
-    await expect(at.raw(() => purgeDeletedPagesCoordinated(at.engine, 72, { byOrder: true, only }))).rejects.toThrow('refused');
-    await at.night();
+    await at.raw(() => engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, deleted_at)
+      SELECT 'default', 'notes/draft-' || n, 'note', 'Draft', 'Draft.', CASE WHEN n <= 8 THEN now() - interval '2 hours' END FROM generate_series(1, 11) n`));
+    const read = engine.executeRaw;
+    let chosen = false;
+    engine.executeRaw = (async function (this: typeof engine, sql: string, ...rest: never[]) {
+      const rows = await read.call(this, sql, ...rest);
+      if (!chosen && sql.includes('AS store_pages')) { chosen = true; await at.night(); }
+      return rows;
+    }) as typeof read;
+    const order = async () => expect(purgeDeletedPagesCoordinated(engine, 1, { byOrder: true })).rejects.toMatchObject({ code: 'bulk_purge_aborted' });
+    try { await (managed ? order() : at.raw(order)); } finally { engine.executeRaw = read; }
+    expect(chosen).toBe(true);
+    expect((await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1', [PAGE])).length).toBe(0);
     expect(await at.copies(PAGE)).toHaveLength(1);
+  });
+
+  for (const [name, order] of Object.entries(orders)) it(`${name} takes a claim out of the copy that notes it was withdrawn with its page`, async at => {
+    await at.put(PAGE, note('The plan.'));
+    await at.put(PERSON, beliefPage({ title: 'Alice', type: 'person', facts: [CLAIM] }));
+    const [fact] = await at.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact = $1', [CLAIM]);
+    await made(at, { table: 'facts', id: Number(fact!.id) }, { table: 'pages', id: await at.id(PAGE) });
+    await at.remove(PAGE);
+    await at.night();
+    expect(JSON.stringify(await at.copies(PAGE))).toContain('7731');
+    await order(at, PERSON);
+    const copies = await at.copies();
+    expect(copies).toMatchObject([{ slug: PAGE }]);
+    expect(JSON.stringify(copies)).not.toContain('7731');
   });
 
   it('a source deleted for good takes its sentences out of the copies of other sources', async at => {

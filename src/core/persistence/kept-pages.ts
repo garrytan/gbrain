@@ -28,6 +28,7 @@ const PAGE_FACTS = `(t.source_markdown_slug = k.slug OR ${extractedFromPageSql('
 /** Columns of copied rows that name another page. A purge of that page removes the row, as it does live. */
 const OTHER_PAGES: Readonly<Record<string, readonly string[]>> = {
   links: ['from_page_id', 'to_page_id', 'origin_page_id'], link_transitions: ['from_page_id', 'to_page_id', 'origin_page_id'], timeline_entries: ['event_page_id'],
+  erased_claims: ['page'],
 };
 /** Those pages as source/slug: ids change when the brain moves to another engine. */
 const named = (tbl: string) => `jsonb_build_object('named', jsonb_build_object(${OTHER_PAGES[tbl]!.map(column => `'${column}', (SELECT n.source_id || '/' || n.slug FROM pages n WHERE n.id = t.${column})`).join(', ')}))`;
