@@ -6,7 +6,8 @@
  * - without the confirmation nothing is deleted, and the refusal tells the agent to ask the user and what would be lost;
  * - memory proposals, take proposals, open loops and stored secrets count as well, here and for `gbrain sources remove`;
  * - the preview and the receipt count facts and attachments; on a managed brain `gbrain sources remove` and `purge` count them
- *   too, in the preview and in the refusal, and say that the files don't hold the values of stored secrets;
+ *   too, in the preview and in the refusal, say that the files may not hold the values of stored secrets, name contact facts
+ *   on people's pages as retired and not deleted, and still ask for the confirmation when the count fails;
  * - a fact saved while the removal runs is not lost, nor is a source that takes the place of the one being removed;
  * - the refusal's next step keeps `keep_storage`, and files the source committed to its folder count too.
  * Controls: a source with pages still refuses, a confirmed removal and an empty source still go.
@@ -192,7 +193,7 @@ for (const backend of backends) describe(`[${backend}] sources_remove on a sourc
     try {
       const { body } = await call(false);
       expect(body).toMatchObject({ code: 'confirmation_required' });
-      expect(body.message).toContain("1 contact facts on people's pages");
+      expect(body.message).toContain("1 contact facts on people's pages (retired, not erased)");
       const [fact] = await engine().executeRaw<{ active: boolean }>('SELECT expired_at IS NULL AS active FROM facts WHERE id = $1', [id]);
       expect([await count('sources'), fact!.active]).toEqual([1, true]);
       const remote = (await call(true)).body;
@@ -283,11 +284,60 @@ for (const backend of backends) describe(`[${backend}] sources_remove on a sourc
         const refusal = await runManagedSourceLifecycle(engine(), { operation, sourceId: SOURCE }).then(() => null, (error: unknown) => error as { suggestion: string; fix: { user_message: string } });
         for (const text of [refusal!.suggestion, refusal!.fix.user_message]) {
           expect(text).toContain('1 pages, 2 facts, 1 files, 1 stored secrets');
-          expect(text).toContain('whose values are deleted too');
+          expect(text).toContain('its files may hold only <REDACTED:…> markers');
         }
         expect([await count('sources'), await count('pages'), await count('facts')]).toEqual([1, 1, 2]);
       });
     } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  const managed = async (run: () => Promise<void>) => {
+    const home = mkdtempSync(join(tmpdir(), 'sources-remove-13493-'));
+    try {
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        await registerLocalWriter(engine(), 'cli');
+        await engine().executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+        await run();
+      });
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  };
+
+  test('a managed brain still asks for the confirmation when the count fails', async () => {
+    await addFacts();
+    let failed = 0;
+    const failing = (inner: BrainEngine): BrainEngine => new Proxy(inner, { get: (target, key) => {
+      const value = Reflect.get(target, key, target) as unknown;
+      if (key === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>) => target.transaction(tx => fn(failing(tx)));
+      if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
+        if (/SELECT COUNT\(\*\)::int AS n FROM facts /.test(sql)) { failed++; throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }); }
+        return target.executeRaw(sql, params);
+      };
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    await managed(async () => {
+      const refusal = await runManagedSourceLifecycle(failing(engine()), { operation: 'remove', sourceId: SOURCE }).then(() => null, (error: unknown) => error as { fix?: { consent?: string[]; user_message: string } });
+      expect(refusal).toMatchObject({ code: 'invalid_params', fix: { consent: ['destructive'] } });
+      expect(refusal!.fix!.user_message).toContain('with everything saved in it');
+      expect(failed).toBe(1);
+      expect([await count('sources'), await count('facts')]).toEqual([1, 2]);
+    });
+  });
+
+  test("a managed brain names contact facts on people's pages as retired, not as deleted", async () => {
+    await engine().executeRaw(`UPDATE sources SET config = '{"kind":"apple-contacts"}'::jsonb WHERE id = $1`, [SOURCE]);
+    const { id } = await engine().insertFact({ fact: 'Works at widget-co.', kind: 'fact', entity_slug: 'people/bob-example', source: `apple-contacts:${SOURCE}`, visibility: 'world' }, { source_id: 'default' });
+    try {
+      await managed(async () => {
+        const preview = await runManagedSourceLifecycle(engine(), { operation: 'remove', sourceId: SOURCE, dryRun: true });
+        expect(preview).toMatchObject({ pages_deleted: 0, deletes: 'no saved data', contact_facts_retired: 1 });
+        const refusal = await runManagedSourceLifecycle(engine(), { operation: 'remove', sourceId: SOURCE }).then(() => null, (error: unknown) => error as { fix: { user_message: string } });
+        expect(refusal!.fix.user_message).toContain('with no saved data.');
+        expect(refusal!.fix.user_message).toContain("It also retires 1 contact facts on people's pages, which are not erased.");
+      });
+    } finally {
+      await engine().executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+      await engine().executeRaw('DELETE FROM facts WHERE id = $1', [id]);
+    }
   });
 
   test('the note about stored secrets is in the preview without managed writes, and only when there are some', async () => {

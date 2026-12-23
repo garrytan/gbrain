@@ -9,7 +9,8 @@ important: data-loss
 - Files a source keeps in its own folder in the brain repository, and contact facts it wrote on people's pages, need the confirmation too. `keep_storage: true` still leaves the files.
 - Memory proposals, take proposals, open loops and stored secrets count too, for the tool and for `gbrain sources remove`. Before, a source that held only those was called empty and deleted without a question.
 - On a brain with managed writes, as every new one is, `gbrain sources remove` and `gbrain sources purge` now say how many pages, facts, attachments and other saved rows would go, in the dry run and in the question for the user. Before, they named the pages only, without a count, and the tool's dry run always said 0 pages.
-- If the source has stored secrets, gbrain also says that its files hold only `<REDACTED:…>` markers for them, and how to read the values first.
+- Contact facts on people's pages are named apart (`contact_facts_retired`), because they are retired and not erased.
+- If the source has stored secrets, gbrain also says that their values are deleted, that its files may hold only `<REDACTED:…>` markers for them, and how to read the values first.
 - The refusal is now `confirmation_required` with a question for the user, instead of `internal_error`, also for a source with pages. An agent can see that it has to ask first.
 
 Thanks to @DaCal90 for the report.

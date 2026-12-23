@@ -91,7 +91,7 @@ export const describeOtherSaved = (counts: OtherSavedCounts): string[] =>
 
 /** #13493: said wherever a removal is previewed or refused, because "the files stay" reads as if nothing were lost. */
 export const storedSecretsNote = (sourceId: string): string =>
-  `Its files hold only <REDACTED:…> markers for the stored secrets, whose values are deleted too. To keep one, run gbrain secrets list --source ${sourceId}, then gbrain secrets reveal <id>.`;
+  `The values of its stored secrets are deleted too, and its files may hold only <REDACTED:…> markers for them. To keep one, run gbrain secrets list --source ${sourceId}, then gbrain secrets reveal <id>.`;
 
 /** An OAuth client row that references a source via oauth_clients.source_id.
  * `deleted` marks soft-deleted (revoked-but-retained) rows — the FK is

@@ -1028,17 +1028,23 @@ async function countRemoval(engine: BrainEngine, id: string): Promise<{ pages: n
  */
 async function countRemovalElsewhere(engine: BrainEngine, id: string, opts: { keepStorage?: boolean; remote?: boolean }): Promise<string | null> {
   const files = opts.keepStorage ? 0 : await (await import('./owned-folder/remove.ts')).countOwnedFiles(engine, id);
+  const facts = await countContactFacts(engine, id);
+  return [files && `${files} files in its folder`, facts && `${opts.remote === false ? `${facts} ` : ''}contact facts on people's pages (retired, not erased)`].filter(Boolean).join(', ') || null;
+}
+
+/** Contact facts an apple-contacts source wrote on people's pages: its removal expires those rows and strikes their lines, it doesn't delete them. */
+async function countContactFacts(engine: BrainEngine, id: string): Promise<number> {
   const [src] = await engine.executeRaw<{ kind: string | null }>("SELECT config->>'kind' AS kind FROM sources WHERE id = $1", [id]);
-  const facts = src?.kind === 'apple-contacts' ? await (await import('./apple-contacts/person-facts.ts')).countPersonFacts(engine, id) : 0;
-  return [files && `${files} files in its folder`, facts && `${opts.remote === false ? `${facts} ` : ''}contact facts on people's pages`].filter(Boolean).join(', ') || null;
+  return src?.kind === 'apple-contacts' ? (await import('./apple-contacts/person-facts.ts')).countPersonFacts(engine, id) : 0;
 }
 
 /** What `sources remove` or `purge` deletes on a managed brain, for its preview (`counts`) and its refusal (`deletes`, `note`). Files on disk stay. */
 export async function previewManagedRemoval(engine: BrainEngine, id: string): Promise<{ counts: Record<string, unknown>; deletes: string; note: string }> {
   const { pages, counts, holds } = await countRemoval(engine, id);
-  const deletes = [holds, await countRemovalElsewhere(engine, id, { keepStorage: true, remote: false })].filter(Boolean).join(', ') || 'no saved data';
-  const note = counts.other_deleted?.secret_store ? (await import('./destructive-guard.ts')).storedSecretsNote(id) : '';
-  return { counts: { pages_deleted: pages, ...counts, deletes, ...(note ? { stored_secrets_note: note } : {}) }, deletes, note };
+  const deletes = holds ?? 'no saved data', retired = await countContactFacts(engine, id);
+  const secrets = counts.other_deleted?.secret_store ? (await import('./destructive-guard.ts')).storedSecretsNote(id) : '';
+  return { counts: { pages_deleted: pages, ...counts, deletes, ...(retired ? { contact_facts_retired: retired } : {}), ...(secrets ? { stored_secrets_note: secrets } : {}) }, deletes,
+    note: [retired && `It also retires ${retired} contact facts on people's pages, which are not erased.`, secrets].filter(Boolean).join(' ') };
 }
 
 /**

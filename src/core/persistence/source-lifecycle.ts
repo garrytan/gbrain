@@ -300,6 +300,9 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
   }
   const rootOptions = { relocation: input.operation === 'rebind', operation: input.operation, requestedPath: root?.source, automaticClaim: input.automaticClaim };
   if(input.dryRun) return runManagedSourceDryRun(engine,input,root,before,manifestRequired,duplicateImport);
+  // #13493: counted before the locks, so a slow or failed count can't turn the question for the user into another error.
+  const {deletes,note}=before&&!input.confirmDestructive&&['remove','purge'].includes(input.operation)
+    ?await (await import('../sources-ops.ts')).previewManagedRemoval(engine,input.sourceId).catch(()=>({deletes:'everything saved in it',note:''})):{deletes:'no saved data',note:''};
   const cleanupClaim = await acquireManagedEpisodeCleanupClaim(engine, input, requestId, before);
   try {
   if(input.confirmDestructive&&(input.operation==='remove'||input.operation==='purge'&&(input.expiredOnly||before?.archived))&&parseSourceConfig(before?.config).kind==='apple-contacts')
@@ -393,15 +396,12 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       `A source named '${input.sourceId}' already exists; nothing was added. Pick a different ID, or inspect the existing source with the command in fix.`,{fix:sourcesListFix()});
     if(input.operation==='purge'&&!input.expiredOnly&&!source?.archived) throw opError('invalid_params','Only an archived source can be purged.',
       `Source '${input.sourceId}' is active. Purge only follows an archive: gbrain sources archive ${input.sourceId} first, and confirm the purge with the user because it deletes the source's pages.`,{fix:sourcesListFix()});
-    if(['remove','purge'].includes(input.operation)&&!input.confirmDestructive) {
-      const {deletes,note}=source?await (await import('../sources-ops.ts')).previewManagedRemoval(tx,input.sourceId):{deletes:'no saved data',note:''};
-      throw opError('invalid_params','Source removal requires explicit destructive confirmation.',
+    if(['remove','purge'].includes(input.operation)&&!input.confirmDestructive) throw opError('invalid_params','Source removal requires explicit destructive confirmation.',
       `Nothing was changed. ${input.operation} permanently deletes source '${input.sourceId}' from the brain, with ${deletes}. Its files on disk stay.${note&&` ${note}`} Ask the user, and only with their agreement run the command in fix.`,
       {fix:{argv:['gbrain','sources',input.operation,input.sourceId,'--confirm-destructive'],preview_argv:['gbrain','sources',input.operation,input.sourceId,'--dry-run'],
         consent:['destructive'],actor:'agent',requires_exclusive:false,
         why:`Deletes source '${input.sourceId}' and everything saved in it from the brain database; local storage is retained.`,
         user_message:`Removing source '${input.sourceId}' permanently deletes it from the brain, with ${deletes}. Its files on disk stay.${note&&` ${note}`} Do you want to go ahead?`}});
-    }
     if(missingCheckout) await assertRetirableWithoutCheckout(tx,input.sourceId,missingCheckout);
     const worktrees=bindings.map(binding=>binding.worktree_id);
     if(input.operation==='claim'&&currentBinding&&!sameBinding)
