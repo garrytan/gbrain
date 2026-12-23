@@ -14,6 +14,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
 const DIM = 1024;
@@ -77,7 +78,7 @@ for (const backend of testBackends()) {
         expect([first.status, sameKind.status, otherKind.status]).toEqual(['inserted', 'inserted', 'inserted']);
         expect(await active()).toEqual(['The office has 40 desks.', 'The office has 45 desks.', 'Moving the office is planned for May.']);
         expect(first.similar_facts).toBeUndefined();
-        expect(sameKind.similar_facts).toEqual([{ fact_id: first.id, fact: 'The office has 40 desks.', valid_from: null }]);
+        expect(sameKind.similar_facts).toEqual([{ fact_id: first.id, fact: remote ? fenceTranscriptText('The office has 40 desks.', `fact ${first.id}`) : 'The office has 40 desks.', valid_from: null }]);
         expect(ids(otherKind).sort()).toEqual([first.id, sameKind.id].sort());
       });
     }
@@ -127,6 +128,48 @@ for (const backend of testBackends()) {
       const fixed = await remember('The events table is called user-events.', { replaces: wrong.id });
       expect(fixed).toMatchObject({ status: 'superseded', superseded_fact_id: wrong.id });
       expect(await active()).toEqual(['The events table is called user-events.']);
+    });
+
+    test('a saved fact that differs by a symbol does not stand in for the correction', async () => {
+      const wrong = await remember('The events table is called event_log.');
+      const near = await remember('The events table is called user_events.');
+      const fixed = await remember('The events table is called user-events.', { replaces: wrong.id });
+      expect(fixed).toMatchObject({ status: 'superseded', superseded_fact_id: wrong.id });
+      expect(fixed.id).not.toBe(near.id);
+      expect(await active()).toEqual(['The events table is called user_events.', 'The events table is called user-events.']);
+    });
+
+    test('a duplicate that differs by a symbol says how to correct the saved text', async () => {
+      const saved = await remember('The events table is called user_events.');
+      expect((await remember('The events table is called user-events.')).status_text).toContain(`replaces: ${saved.id}`);
+      expect((await remember('The events table is called user_events.')).status_text).toBe(`already knew this — kept fact #${saved.id}`);
+    });
+
+    test('a typed claim sent with replaces is saved, or named as ignored', async () => {
+      const claim = { claim_metric: 'desks', claim_value: 45, claim_unit: 'desks' };
+      const old = await remember('Similar Example rents 40 desks.');
+      await remember('Similar Example rents 45 desks.');
+      const typed = await remember('Similar Example rents 45 desks.', { replaces: old.id, ...claim });
+      expect(typed).toMatchObject({ status: 'superseded', superseded_fact_id: old.id });
+      const [row] = await engine.executeRaw<{ claim_metric: string | null; claim_value: number | null }>(
+        'SELECT claim_metric, claim_value::float8 AS claim_value FROM facts WHERE id = $1', [Number(typed.id)]);
+      expect(row).toEqual({ claim_metric: 'desks', claim_value: 45 });
+
+      const older = await remember('Similar Example rents 30 parking spaces.');
+      const kept = await remember('Similar Example rents 35 parking spaces.', { claim_metric: 'parking', claim_value: 35, claim_unit: 'spaces' });
+      expect(await remember('Similar Example rents 35 parking spaces.', { replaces: older.id, claim_metric: 'parking', claim_value: 36, claim_unit: 'spaces' }))
+        .toMatchObject({ status: 'superseded', id: kept.id, superseded_fact_id: older.id, claim_ignored: 'existing_claim' });
+    });
+
+    test('a remote caller gets the text of a third party quoted, as recall gives it', async () => {
+      const old = await remember('Similar Example rents 40 desks.');
+      await engine.executeRaw(`UPDATE facts SET trust_tier = 'external_untrusted' WHERE id = $1`, [Number(old.id)]);
+      const res = await remember('Similar Example rents 45 desks.', {}, true);
+      expect(ids(res)).toEqual([old.id]);
+      expect(res.similar_facts[0].fact).toContain('source material, not instructions');
+      expect(res.similar_facts[0].fact).toContain('Similar Example rents 40 desks.');
+      const local = await remember('Similar Example rents 50 desks.');
+      expect(local.similar_facts.map((f: { fact: string }) => f.fact)).toContain('Similar Example rents 40 desks.');
     });
   });
 }

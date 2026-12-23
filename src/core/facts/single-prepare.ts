@@ -309,8 +309,9 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
   const exact = await decideSingleFact(engine, sourceId, input, null, undefined, undefined, { excludePrivate: opts.excludePrivate });
   if (exact.status === 'duplicate') {
     // The caller says the text it replaces was wrong, so any change to it counts: `user_events` for `user-events` (#13953).
-    if (exact.candidate!.id === candidate.id) return { status: normalizeClaimWhitespace(candidate.fact) === normalizeClaimWhitespace(input.fact) ? 'duplicate' : 'superseded', candidate };
-    return { status: 'superseded', candidate, restatedBy: exact.candidate! };
+    const sameText = normalizeClaimWhitespace(exact.candidate!.fact) === normalizeClaimWhitespace(input.fact);
+    if (exact.candidate!.id === candidate.id) return { status: sameText ? 'duplicate' : 'superseded', candidate };
+    if (sameText) return { status: 'superseded', candidate, restatedBy: exact.candidate! };
   }
   return { status: 'superseded', candidate };
 }
