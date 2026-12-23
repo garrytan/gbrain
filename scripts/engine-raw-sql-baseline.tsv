@@ -311,11 +311,12 @@ src/core/advisor/collect-mcp-client-fit.ts	execute_raw	1
 src/core/advisor/collect-stalled-jobs.ts	execute_raw	1
 src/core/agent-install/setup.ts	execute_raw	2
 src/core/agent-install/shared-skills.ts	execute_raw	1
-src/core/ai/batch/ledger.ts	execute_raw	30	#9820 opt-in Anthropic batch route: the model-batch ledger over the four new v346 tables (model_batches, model_batch_items, model_batch_attempts, model_batch_source_grants) plus the live-slug lookup for stored answers; every batch-lane statement lives in this one file so it converts to engine-sql/model-batches.ts in one step
+src/core/ai/batch/ledger.ts	execute_raw	32	#9820 opt-in Anthropic batch route: the model-batch ledger over the four new v346 tables (model_batches, model_batch_items, model_batch_attempts, model_batch_source_grants) plus the live-slug lookup for stored answers; every batch-lane statement lives in this one file so it converts to engine-sql/model-batches.ts in one step; GST-7217: discards the stored answers of a deleted page or a purged claim, beside the other ledger statements
 src/core/ai/chat-usage.ts	execute_raw	1
 src/core/ai/decide/egress.ts	execute_raw	1
 src/core/ai/decide/proposals-store.ts	execute_raw	6
 src/core/ai/decide/review-lane.ts	execute_raw	6
+src/core/ai/paid-call.ts	execute_raw	13	GST-7217: the paid calls and stored answers in model_batch_items, written inside the callers' own transactions; it converts together with ai/batch/ledger.ts
 src/core/analyze-lock.ts	execute_raw	1
 src/core/apple-contacts/apple-contacts-source.ts	execute_raw	5	GST-3256, pre-ratchet like imessage-source.ts (#9634): reads the source row, finds the page a contact id owns and the ids the source owns, rereads a contact page for its review, stamps sources.last_sync_at; no typed engine method exists yet
 src/core/apple-contacts/enrich.ts	execute_raw	7	GST-3278 PR 2, like the rest of apple-contacts (pre-ratchet, #9634): reads this source's contact pages, the one person page each is linked to through entity_identities, that page's facts (text, trust tier and origin), the Google Contacts pages and a matched person page's frontmatter, and reads/writes the enrichment op_checkpoints row; no typed engine method exists yet
@@ -359,7 +360,7 @@ src/core/calibration/think-ab.ts	execute_raw	2
 src/core/calibration/undo-wave.ts	execute_raw	9
 src/core/chronicle/campaign.ts	execute_raw	3
 src/core/chronicle/event-identity.ts	execute_raw	1
-src/core/chronicle/execute.ts	execute_raw	10	#12521: fenced abort lease release on chronicle_page_state alongside claimChronicleRow; no typed engine method for chronicle_page_state exists yet
+src/core/chronicle/execute.ts	execute_raw	12	#12521: fenced abort lease release on chronicle_page_state alongside claimChronicleRow; no typed engine method for chronicle_page_state exists yet; GST-7217: the fenced claim before a paid call and the outcome of a call whose answer is unknown sit in the transactions that own chronicle_page_state
 src/core/chronicle/ledger-stats.ts	execute_raw	5
 src/core/chronicle/ledger.ts	execute_raw	10	#9636: add_link carries a still-pending automatic decision to its revision, read from chronicle_page_state by page; no typed engine method for the ledger exists yet
 src/core/chronicle/publish.ts	execute_raw	4
@@ -1311,6 +1312,8 @@ src/shadow/write-capture.ts	execute_raw	7	the write-comparison preimage copies t
 src/shadow/writer-hooks.ts	execute_raw	21	the maintainer-approved writer hooks on a Postgres primary while a Rust shadow runs: catalog reads of the brain's tables and triggers, CREATE/DROP TRIGGER, the hooks advisory lock and lock timeout inside each install, repair and removal transaction, the gap rows (a repair's, and the one a removal records), and the one-transaction replace of every hook with its server-version and effectiveness checks; trigger DDL has no typed engine method and Rust never holds these hooks
 src/shadow/writer-observations.ts	execute_raw	4	swap eligibility's writer observations live in the primary only while a Rust shadow follows it (Rust never holds them): one upsert per writing process after commit under a SET LOCAL lock timeout and statement timeout (two statements), and the eligibility read; the primary's own table by design
 src/core/foreign-database-guard.ts	execute_raw	1	#12629 foreign-database guard queries pg_class/pg_namespace/pg_depend via executeRaw before schema init
+src/core/minions/handlers/enrich.ts	execute_raw	1	GST-7217: reads when a forced job was queued, to tell its own answer from an older one
+src/core/settled-transaction.ts	execute_raw	2	GST-7217: reads the transaction id inside the caller's transaction and its status after a lost connection
 src/libraries/cache.ts	driver_call	3	GBLIB-289767: local disposable bun:sqlite catalog sidecar LRU cache bookkeeping (not brain DB)
 src/libraries/catalog.ts	driver_call	8	GBLIB-289767: local disposable bun:sqlite catalog sidecar for snapshot pointer & pin records (not brain DB)
 src/libraries/indexer.ts	driver_call	3	GBLIB-289767: local disposable bun:sqlite staging index fragment checkpointing (not brain DB)

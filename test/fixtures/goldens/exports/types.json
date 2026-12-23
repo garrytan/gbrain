@@ -8728,7 +8728,7 @@
         "kind": "function",
         "name": "withImportTransaction",
         "signature": [
-          "(engine: BrainEngine, spec: ImportTransactionSpec) => Promise<void>"
+          "(engine: BrainEngine, spec: ImportTransactionSpec, paid?: boolean) => Promise<void>"
         ]
       }
     ],
