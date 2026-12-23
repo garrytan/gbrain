@@ -10,12 +10,13 @@
  *   - `bobochang.ask_dad.note.v1` is scrubbed to inert plain text (<=280 chars)
  *     and NEVER concatenated into any prompt or shell string.
  *   - Card writes use mode-0700 directories and atomic mode-0600 temp+rename.
- *   - Any optional binary trigger uses `execFileSync` from `src/core/spawn.ts`
- *     with an explicit argv array (never `shell: true`).
+ *   - Any optional binary trigger uses `spawn` from `src/core/spawn.ts` with an
+ *     explicit argv array (never `shell: true`). It never blocks the listener:
+ *     a slow program keeps running until it answers or reaches the hang limit.
  */
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, renameSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { execFileSync } from '../../core/spawn.ts';
+import { spawn } from '../../core/spawn.ts';
 import { sanitizePlainText } from '../sanitize.ts';
 import type { RelayAnyIntentName, RelayUpstreamWorkItem } from '../types.ts';
 import type { VideoPermissionPolicyVerdict } from '../video-permission-policy.ts';
@@ -27,6 +28,9 @@ import type {
   TriageSubmitResult,
   UpstreamHarnessAdapter,
 } from './types.ts';
+
+/** A program still running after this long is hung: it is killed and the card is handed over again later. */
+export const HANDOFF_HANG_LIMIT_MS = 120_000;
 
 const HEX_OP_ID_RE = /^[0-9a-f]{32}$/;
 
@@ -304,10 +308,12 @@ export interface OpenClawAdapterOptions {
   ghomeDir: string;
   resolvedPath?: string;
   triageInboxDir?: string;
-  /** Optional trusted local CLI binary invoked via execFileSync with argv (never shell). */
+  /** Optional trusted local CLI binary invoked with argv (never shell). */
   openclawBin?: string;
   /** Extra fixed argv flags passed before the card file path when invoking openclawBin. */
   submitArgs?: string[];
+  /** Override HANDOFF_HANG_LIMIT_MS in tests. */
+  hangLimitMs?: number;
   /** Override uid check in tests when needed (default: true). */
   checkUid?: boolean;
 }
@@ -322,6 +328,8 @@ export class OpenClawAdapter implements UpstreamHarnessAdapter {
   private readonly openclawBin?: string;
   private readonly submitArgs: string[];
   private readonly checkUid: boolean;
+  private readonly hangLimitMs: number;
+  private readonly runningPrograms = new Set<(reason: string) => void>();
 
   constructor(opts: OpenClawAdapterOptions) {
     this.ghomeDir = opts.ghomeDir;
@@ -330,6 +338,7 @@ export class OpenClawAdapter implements UpstreamHarnessAdapter {
     this.openclawBin = opts.openclawBin;
     this.submitArgs = opts.submitArgs ?? ['triage', 'enqueue', '--file'];
     this.checkUid = opts.checkUid ?? true;
+    this.hangLimitMs = opts.hangLimitMs ?? HANDOFF_HANG_LIMIT_MS;
   }
 
   async probeHealth(): Promise<HarnessHealth> {
@@ -356,13 +365,44 @@ export class OpenClawAdapter implements UpstreamHarnessAdapter {
     }
 
     if (this.openclawBin) {
-      execFileSync(this.openclawBin, [...this.submitArgs, cardPath], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 10_000,
-      });
+      await this.runProgram(this.openclawBin, [...this.submitArgs, cardPath]);
     }
 
     return { accepted: true, external_id: card.queue_id };
+  }
+
+  /** Resolves only on exit 0. The program leads its own process group, so killing a hung wrapper script also kills what it started. */
+  private runProgram(bin: string, args: string[]): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const ownGroup = process.platform !== 'win32';
+      const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: ownGroup });
+      let stderrTail = '';
+      child.stderr?.on('data', (chunk) => {
+        stderrTail = `${stderrTail}${String(chunk)}`.slice(-1000);
+      });
+      const finish = (err?: Error): void => {
+        clearTimeout(hangTimer);
+        this.runningPrograms.delete(kill);
+        child.stderr?.destroy();
+        if (err) reject(err);
+        else resolve();
+      };
+      const kill = (reason: string): void => {
+        try {
+          if (ownGroup && child.pid) process.kill(-child.pid, 'SIGKILL');
+          else child.kill('SIGKILL');
+        } catch { // silent-read-ok: the program exited between the decision to kill it and the signal
+        }
+        finish(new Error(reason));
+      };
+      const hangTimer = setTimeout(() => kill(`triage program did not finish within ${this.hangLimitMs} ms`), this.hangLimitMs);
+      this.runningPrograms.add(kill);
+      child.once('error', finish);
+      child.once('exit', (code, signal) => {
+        if (code === 0) finish();
+        else setTimeout(() => finish(new Error(`triage program ended with ${code ?? signal}: ${stderrTail.trim()}`)), 50);
+      });
+    });
   }
 
   async notifyCrisisAlert(card: RelayTriageCard): Promise<TriageSubmitResult> {
@@ -387,6 +427,6 @@ export class OpenClawAdapter implements UpstreamHarnessAdapter {
   }
 
   async close(): Promise<void> {
-    // Stateless filesystem/argv adapter: nothing to tear down.
+    for (const kill of [...this.runningPrograms]) kill('relay listener stopped');
   }
 }
