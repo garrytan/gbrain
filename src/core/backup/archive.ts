@@ -6,7 +6,8 @@ import { AgentInstallError, assertNoSymlinks, checkedRelativePath, confinedPath,
 import { protectNewBackupPath } from './private-path.ts';
 
 const MAGIC = Buffer.from('GBRAIN-BACKUP-1\n');
-export const BACKUP_ARCHIVE_MAX_MANIFEST = 8 * 1024 * 1024;
+/** Holds the paths of 100,000 files. Up to v0.60.882.0 it was 8 MiB, so an older gbrain refuses an archive of about 40,000 files or more. */
+export const BACKUP_ARCHIVE_MAX_MANIFEST = 64 * 1024 * 1024;
 const MAX_MANIFEST = BACKUP_ARCHIVE_MAX_MANIFEST;
 /** The archive's total payload cap (8 GiB); `gbrain backup create` checks it up front (#6649). */
 export const BACKUP_ARCHIVE_MAX_BYTES = 8 * 1024 * 1024 * 1024;

@@ -23,8 +23,8 @@ const RESTORED_NAMES = 'restored-names';
 const UNNAMED = new Set(['.git', 'node_modules', '.ds_store']);
 const REBUILT_FOLDERS = new Set(['.cache', 'browser-profile', 'browser-profiles', 'chrome-profile', 'chromium-profile', '.mozilla']);
 const NAMED_MAX = 20;
-/** The manifest's room for the names of files left out, and for everything else in it but the files. */
-const LEFT_OUT_ROOM = 1024 * 1024, MANIFEST_ROOM = 2 * 1024 * 1024;
+/** The manifest's room for the names of files left out, and for everything in it but the files. */
+const LEFT_OUT_ROOM = 16 * 1024 * 1024, MANIFEST_ROOM = 24 * 1024 * 1024;
 /** Disk space left free beside the archive, and what the archived configuration may grow by. */
 const DISK_ROOM = 64 * 1024 * 1024, CONFIG_ROOM = 4096;
 const CONNECT_DOCS = 'docs/guides/in-agent-setup.md#connect-the-restored-files';
@@ -65,10 +65,10 @@ export function collectOutsideFiles(options: {
     }
   };
 
-  const visited = new Map<string, string>();
+  const visited = new Map(managedPaths.map(path => [join(root, path), path]));
   const found: Found[] = [], folders: Folder[] = [];
-  /** Returns where the folder's files are in the archive, or null when it cannot be read. */
-  const add = (label: string, path: string, first: string, name?: string): string | null => {
+  /** Returns where the folder's files are in the archive, or null when it cannot be read. `onlyTheRest` skips the folders in it that are archived already. */
+  const add = (label: string, path: string, first: string, name?: string, onlyTheRest = false): string | null => {
     let real: string;
     try {
       real = realpathSync(path);
@@ -81,9 +81,10 @@ export function collectOutsideFiles(options: {
     const inside = visited.get(real);
     if (inside !== undefined) return inside;
     const folder: Folder = { label, real, to: freePath(first, name), left: new Map() };
+    const before = found.length;
     folders.push(folder);
-    result.managed.push(folder.to);
-    walk(folder, real, '', { found, visited, home: join(root, '.gbrain'), work });
+    walk(folder, real, '', { found, visited, onlyTheRest, home: join(root, '.gbrain'), work });
+    if (!onlyTheRest || found.length > before) result.managed.push(folder.to);
     return folder.to;
   };
 
@@ -98,20 +99,17 @@ export function collectOutsideFiles(options: {
     const to = managed ?? add(`External source ${id}`, path, RESTORED_SOURCES, folderName(id));
     if (to) result.sources[id] = to;
   }
-  // Whatever else an earlier restore put here stays in the next backup, whether or not a source still points at it.
-  for (const first of readdirSync(root).filter(name => /^restored-sources(?:-\d+)?$/.test(name)).sort()) {
-    if (!isFolder(join(root, first)) || visited.has(join(root, first))) continue;
-    for (const name of readdirSync(join(root, first)).sort()) {
-      const rel = `${first}/${name}`;
-      if (isFolder(join(root, rel)) && !managedPaths.some(p => under(rel, p))) add(`Restored folder ${rel}`, join(root, rel), RESTORED_SOURCES, folderName(name));
-    }
-  }
   const storage = config.storage as { backend?: string; localPath?: string } | undefined;
   const storagePath = storage?.backend === 'local' ? storage.localPath || '/tmp/gbrain-storage' : null;
   if (storagePath && existsSync(storagePath)) {
     const rel = relativeBackupPath(root, storagePath);
     const to = rel && managedPaths.some(p => under(rel, p)) ? null : add('Local attachment storage', storagePath, RESTORED_ATTACHMENTS);
     if (to) result.config = { ...config, storage: { ...storage, localPath: join(root, to) } } as GBrainConfig;
+  }
+  // Whatever else an earlier restore put here stays in the next backup, whether or not anything still points at it.
+  for (const name of readdirSync(root).sort()) {
+    const first = /^(restored-(?:sources|attachments|names))(?:-\d+)?$/.exec(name)?.[1];
+    if (first && !visited.has(join(root, name)) && lstatSync(join(root, name)).isDirectory()) add(`Restored folder ${name}`, join(root, name), first, undefined, true);
   }
 
   const namesFolder = freePath(RESTORED_NAMES);
@@ -124,8 +122,9 @@ export function collectOutsideFiles(options: {
   let room = LEFT_OUT_ROOM;
   for (const { label, real, left } of folders) {
     for (const [why, names] of left) {
-      result.omitted.push(`${label}: ${names.length} not in this backup from ${real}, ${why}: ${names.slice(0, NAMED_MAX).join(', ')}${names.length > NAMED_MAX ? ` and ${names.length - NAMED_MAX} more, listed in source_files_left_out in the backup file` : ''}.`);
-      result.leftOut[`${label}, ${why}`] = names.filter(name => (room -= Buffer.byteLength(JSON.stringify(name)) + 1) > 0);
+      const listed = result.leftOut[`${label}, ${why}`] = names.filter(name => (room -= Buffer.byteLength(JSON.stringify(name)) + 1) > 0);
+      result.omitted.push(`${label}: ${names.length} not in this backup from ${real}, ${why}: ${names.slice(0, NAMED_MAX).join(', ')}${names.length > NAMED_MAX
+        ? ` and ${names.length - NAMED_MAX} more; source_files_left_out in the backup file lists ${listed.length === names.length ? 'all' : `the first ${listed.length}`} of them` : ''}.`);
     }
   }
   return result;
@@ -133,13 +132,12 @@ export function collectOutsideFiles(options: {
 
 const shortHash = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 16);
 const folderName = (id: string): string => /^[A-Za-z0-9_-]{1,64}$/.test(id) && isArchivePath(id) ? id : `source-${shortHash(id)}`;
-const isFolder = (path: string): boolean => lstatSync(path).isDirectory();
 function leave(folder: Folder, why: string, rel: string): void {
   const names = folder.left.get(why);
   if (names) names.push(rel); else folder.left.set(why, [rel]);
 }
 
-function walk(folder: Folder, dir: string, rel: string, state: { found: Found[]; visited: Map<string, string>; home: string; work: string }): void {
+function walk(folder: Folder, dir: string, rel: string, state: { found: Found[]; visited: Map<string, string>; onlyTheRest: boolean; home: string; work: string }): void {
   const unreadable = (at: string, error: unknown): void => leave(folder, 'unreadable', `${at} (${(error as NodeJS.ErrnoException).code ?? 'error'})`);
   let names: string[];
   try { names = readdirSync(dir).sort(); } catch (error) { unreadable(rel, error); return; }
@@ -149,13 +147,13 @@ function walk(folder: Folder, dir: string, rel: string, state: { found: Found[];
   for (const name of names) {
     const file = join(dir, name), at = rel ? `${rel}/${name}` : name;
     // The brain itself and this backup's own work folder.
-    if (file === state.home || file === state.work || isPhysicalRootMetadata(name)) continue;
+    if (file === state.home || file === state.work || isPhysicalRootMetadata(name) || (state.onlyTheRest && state.visited.has(file))) continue;
     try {
       const stat = lstatSync(file), lower = name.toLowerCase();
       if (UNNAMED.has(lower)) continue;
       if (stat.isDirectory()) {
         if (REBUILT_FOLDERS.has(lower)) leave(folder, 'cache or browser profile', at);
-        else if (/^\.gbrain-backup-[A-Za-z0-9]{6}$/.test(name) && existsSync(join(file, 'config.json'))) leave(folder, 'work folder of an unfinished backup', at);
+        else if (/^\.gbrain-backup-[A-Za-z0-9]{6}$/.test(name) && ['database.tar', 'snapshot-1', 'source-files', 'config.json'].some(made => existsSync(join(file, made)))) leave(folder, 'work folder of an unfinished backup', at);
         else walk(folder, file, at, state);
       } else if (!stat.isFile()) leave(folder, 'links and special files', at);
       else if (lower.endsWith('.gbrain-backup') || isBackupArchiveFile(file)) leave(folder, 'previous GBrain backup archive', at);
@@ -166,7 +164,7 @@ function walk(folder: Folder, dir: string, rel: string, state: { found: Found[];
 
 /** Copies the files beside the database dump, so one that changes later cannot spoil the archive. Notes first, then the smallest. */
 function copy(found: Found[], used: ReadonlyArray<{ path: string; size: number }>, work: string, namesFolder: string, result: OutsideFiles): void {
-  const inventoryBytes = (path: string, own = ''): number => Buffer.byteLength(JSON.stringify([path, path, own])) + 100;
+  const inventoryBytes = (path: string, own = ''): number => Buffer.byteLength(JSON.stringify(own ? [path, path, own] : path)) + 150;
   const usedBytes = used.reduce((sum, f) => sum + f.size, 0);
   let bytes = BACKUP_ARCHIVE_MAX_BYTES - usedBytes, files = BACKUP_ARCHIVE_MAX_FILES - used.length;
   let manifest = BACKUP_ARCHIVE_MAX_MANIFEST - MANIFEST_ROOM - used.reduce((sum, f) => sum + inventoryBytes(f.path), 0);
@@ -240,7 +238,8 @@ export function giveBackNames(files: string, paths: readonly string[], managed: 
   const result = paths.map(path => {
     const own = Object.hasOwn(names, path) ? names[path]! : undefined;
     if (own === undefined) return path;
-    const folder = managed.find(p => own.startsWith(`${p}/`));
+    // Only a file straight in the names folder may move, so no folder is left empty for Git to take as part of a repository.
+    const folder = /^restored-names(?:-\d+)?\/[^/]+$/.test(path) ? managed.find(p => own.startsWith(`${p}/`)) : undefined;
     const parts = own.split('/'), target = resolve(files, ...parts);
     const missing = parts.map((_, i) => join(files, ...parts.slice(0, i + 1))).slice(0, -1).find(at => !existsSync(at));
     try {
@@ -250,7 +249,7 @@ export function giveBackNames(files: string, paths: readonly string[], managed: 
       return own;
     } catch {
       // An empty folder left behind could turn the folder around it into a Git repository (restored-files.ts).
-      if (missing?.startsWith(resolve(files) + sep)) rmSync(missing, { recursive: true, force: true });
+      if (missing?.startsWith(resolve(files) + sep) && existsSync(missing)) rmSync(missing, { recursive: true, force: true });
       notices.push(`Restored ${path} under this name: this machine cannot hold its own name, ${JSON.stringify(own)}.`);
       return path;
     }

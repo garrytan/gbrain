@@ -10,7 +10,7 @@
  *    original home is gone before the restore. The Rust arm needs the addon.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -55,17 +55,21 @@ function tree(folder: string, at = ''): Record<string, string> {
   }));
 }
 
+async function withEngine<T>(root: string, fn: (engine: PGLiteEngine) => Promise<T>): Promise<T> {
+  const engine = new PGLiteEngine();
+  await engine.connect({ engine: 'pglite', database_path: join(root, '.gbrain', 'brain.pglite') });
+  try { return await fn(engine); } finally { await engine.disconnect(); }
+}
+
 type Tables = Record<string, Array<Record<string, unknown>>>;
 /** Every row of every table, in a fixed order. */
 async function tables(root: string): Promise<Tables> {
-  const engine = new PGLiteEngine();
-  await engine.connect({ engine: 'pglite', database_path: join(root, '.gbrain', 'brain.pglite') });
-  try {
+  return withEngine(root, async engine => {
     const names = await engine.executeRaw<{ name: string }>(`SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' ORDER BY 1`);
     const result: Tables = {};
     for (const { name } of names) result[name] = (await engine.executeRaw<{ row: string }>(`SELECT to_jsonb(t)::text AS row FROM "${name}" t ORDER BY 1`)).map(r => JSON.parse(r.row));
     return result;
-  } finally { await engine.disconnect(); }
+  });
 }
 
 /** The only tables a restore changes, on purpose: it detaches the sources, gives the brain a new id and stops old writers and unfinished work. */
@@ -178,7 +182,7 @@ describe('which files are collected', () => {
     const { paths, omitted, leftOut } = collect(root, [{ id: 'v', local_path: join(root, 'v') }], { used: CAP - 8500 });
     // On a disk with less than 8 GiB free nothing fits, and everything is named instead.
     if (room(root)) expect(paths).toEqual(['restored-sources/v/note.md', 'restored-sources/v/small.bin']);
-    expect(omitted.join()).toContain('more, listed in source_files_left_out in the backup file');
+    expect(omitted.join()).toContain('source_files_left_out in the backup file lists all of them');
     expect(Object.values(leftOut).flat()).toEqual(expect.arrayContaining(videos));
   });
 
@@ -204,19 +208,29 @@ describe('which files are collected', () => {
     expect(collect(root, [{ id: 'all', local_path: join(root, 'restored-sources') }])).toMatchObject({ paths: ['restored-sources-2/all/v/a.md'], managed: ['restored-sources-2/all'] });
   });
 
-  test('a restored folder that no source points at is archived', () => {
+  test('whatever an earlier restore left here is archived, and once', () => {
     const root = mkdtempSync(join(temporary, 'left-'));
     put(root, { 'restored-sources-2/v/a.md': 'a' });
-    expect(collect(root, [{ id: 'v', local_path: null }]).paths).toEqual(['restored-sources/v/a.md']);
+    expect(collect(root, [{ id: 'v', local_path: join(root, 'restored-sources-2/v') }])).toMatchObject({ paths: ['restored-sources/v/a.md'], managed: ['restored-sources/v'] });
+    put(root, { 'restored-names/1-What_now_.md': 'odd', 'restored-attachments/b.png': 'b' });
+    expect(collect(root, [{ id: 'v', local_path: null }]).paths).toEqual(['restored-attachments/b.png', 'restored-names/1-What_now_.md', 'restored-sources/v/a.md']);
+    rmSync(join(root, 'restored-names'), { recursive: true }); rmSync(join(root, 'restored-attachments'), { recursive: true });
     expect(collect(root, [{ id: 'v', local_path: null }], { managedPaths: ['restored-sources-2/v'] }).paths).toEqual([]);
   });
 
   test('ordinary files that look like the work of a backup are archived; an unfinished backup is named', () => {
     const root = mkdtempSync(join(temporary, 'plans-'));
-    put(root, { 'v/.gbrain-backup-plan.md': 'plan', 'v/.gbrain-backup-plans/a.md': 'a', 'v/restored-names': 'mine', 'v/.gbrain-backup-aB3dE6/config.json': '{}', 'v/.gbrain-backup-aB3dE6/database.tar': 'x' });
+    put(root, { 'v/.gbrain-backup-plan.md': 'plan', 'v/.gbrain-backup-plans/a.md': 'a', 'v/restored-names': 'mine', 'v/.gbrain-backup-aB3dE6/database.tar': 'x' });
     const { paths, omitted } = collect(root, [{ id: 'v', local_path: join(root, 'v') }]);
     expect(paths).toEqual(['restored-sources/v/.gbrain-backup-plan.md', 'restored-sources/v/.gbrain-backup-plans/a.md', 'restored-sources/v/restored-names']);
     expect(omitted.join()).toContain('work folder of an unfinished backup: .gbrain-backup-aB3dE6.');
+  });
+
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder of an earlier restore that cannot be read is named', () => {
+    const root = mkdtempSync(join(temporary, 'closed-'));
+    put(root, { 'restored-sources/v/a.md': 'a' });
+    chmodSync(join(root, 'restored-sources'), 0);
+    try { expect(collect(root, []).omitted.join()).toContain('EACCES'); } finally { chmodSync(join(root, 'restored-sources'), 0o700); }
   });
 
   test.skipIf(process.platform === 'win32')('names and ids that an archive refuses come back', () => {
@@ -255,6 +269,24 @@ describe('which files are collected', () => {
     expect(readdirSync(unpacked).sort()).toEqual(['restored-names', 'restored-sources']);
   });
 
+  test('an archive cannot use a name to empty folders Git would open', () => {
+    for (const inside of ['restored-sources/v', 'restored-names']) {
+      const unpacked = mkdtempSync(join(temporary, 'emptied-'));
+      const archived = ['HEAD', 'config', 'objects/1', 'refs/1'].map(name => `${inside}/${name}`), managed = ['restored-sources/v', 'restored-names'];
+      put(unpacked, Object.fromEntries(archived.map(path => [path, 'x'])));
+      const got = giveBackNames(unpacked, archived, managed, { [`${inside}/objects/1`]: 'restored-sources/v/f1.md', [`${inside}/refs/1`]: 'restored-sources/v/f2.md' });
+      leaveOutActingFiles(unpacked, got.paths, got.managed);
+      expect(existsSync(join(unpacked, inside))).toBe(false);
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('a file where a name needs a folder keeps the archived name', () => {
+    const unpacked = mkdtempSync(join(temporary, 'file-'));
+    put(unpacked, { 'restored-sources/v/Foo': 'file', 'restored-names/1-x.md': 'x' });
+    const paths = ['restored-sources/v/Foo', 'restored-names/1-x.md'];
+    expect(giveBackNames(unpacked, paths, ['restored-sources/v', 'restored-names'], { 'restored-names/1-x.md': 'restored-sources/v/Foo/bar/x.md' }).paths).toEqual(paths);
+  });
+
   test('a disk that refuses the larger archive still gets the database, and the backup says so', async () => {
     const root = mkdtempSync(join(temporary, 'limit-'));
     put(root, { 'v/a.md': 'a' });
@@ -274,12 +306,10 @@ describe('backup after backup on PGLite', () => {
   async function brain(root: string, folder: string, installed: boolean): Promise<void> {
     mkdirSync(join(root, '.gbrain'), { recursive: true });
     const database = join(root, '.gbrain', 'brain.pglite');
-    const engine = new PGLiteEngine();
-    await engine.connect({ engine: 'pglite', database_path: database });
-    await engine.initSchema();
-    await engine.executeRaw(`SELECT set_config('gbrain.topology_change','on',true)`);
-    await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('notes', 'notes', $1, '{}')`, [folder]);
-    await engine.disconnect();
+    await withEngine(root, async engine => {
+      await engine.initSchema();
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('notes', 'notes', $1, '{}')`, [folder]);
+    });
     writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: database, embedding_disabled: true }));
     if (!installed) return;
     put(root, { 'memory/a.md': 'managed' });
@@ -300,10 +330,7 @@ describe('backup after backup on PGLite', () => {
     await createBackup({ output: `${second}.bak`, root: second });
     expect(archived(`${second}.bak`)).toEqual(archived(`${first}.bak`));
     // Connected to the restored folder, then restored again.
-    const engine = new PGLiteEngine();
-    await engine.connect({ engine: 'pglite', database_path: join(second, '.gbrain', 'brain.pglite') });
-    await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'notes'`, [join(second, 'restored-sources', 'notes')]);
-    await engine.disconnect();
+    await withEngine(second, engine => engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'notes'`, [join(second, 'restored-sources', 'notes')]));
     await createBackup({ output: `${second}-connected.bak`, root: second });
     await restoreBackup({ archive: `${second}-connected.bak`, into: third });
     expect(tree(join(third, 'restored-sources-2', 'notes'))).toEqual(files);
