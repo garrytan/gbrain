@@ -27,6 +27,8 @@ interface Item {
   sync(): Promise<{ deleted: number; status: string }>;
   gone(): void;
   back?(): void;
+  /** The provider changes the item's text. */
+  change?(): void;
 }
 
 const kinds: Record<string, (engine: BrainEngine, source: string, dir: string, body?: string) => { config: Record<string, unknown>; item: Item }> = {
@@ -43,19 +45,20 @@ const kinds: Record<string, (engine: BrainEngine, source: string, dir: string, b
     return { config, item: { gone: () => { gone = true; }, back: () => { gone = false; back = true; },
       sync: () => runGoogleSync(engine, source, parseGoogleSourceConfig(config, dir), { ...options, sourceId: source }, fetcher) } };
   },
-  'an event cancelled in Google Calendar': (engine, source, dir) => {
+  'an event cancelled in Google Calendar': (engine, source, dir, body) => {
     const config = google('calendar');
     const start = Date.now() + 86_400_000;
-    let gone = false;
+    let gone = false, changed = false;
+    const event = () => ({ id: 'planning1', status: 'confirmed', summary: body ?? 'Planning call', organizer: { email: ACCOUNT }, ...(changed ? { description: 'Bring the plan.' } : {}),
+      start: { dateTime: new Date(start).toISOString() }, end: { dateTime: new Date(start + 3_600_000).toISOString() },
+      attendees: [{ email: ACCOUNT, self: true, responseStatus: 'accepted' }] });
     const fetcher = withGoogleAccount(async (url: string) => {
       const u = new URL(url);
       if (!/\/calendars\/[^/]+\/events$/.test(u.pathname)) throw new Error(`Unexpected Google fixture route: ${url}`);
-      if (u.searchParams.get('syncToken')) return json({ items: gone ? [{ id: 'planning1', status: 'cancelled' }] : [], nextSyncToken: 'cal-2' });
-      return json({ nextSyncToken: 'cal-1', items: [{ id: 'planning1', status: 'confirmed', summary: 'Planning call', organizer: { email: ACCOUNT },
-        start: { dateTime: new Date(start).toISOString() }, end: { dateTime: new Date(start + 3_600_000).toISOString() },
-        attendees: [{ email: ACCOUNT, self: true, responseStatus: 'accepted' }] }] });
+      if (u.searchParams.get('syncToken')) return json({ items: gone ? [{ id: 'planning1', status: 'cancelled' }] : changed ? [event()] : [], nextSyncToken: 'cal-2' });
+      return json({ nextSyncToken: 'cal-1', items: [event()] });
     }, ACCOUNT);
-    return { config, item: { gone: () => { gone = true; },
+    return { config, item: { gone: () => { gone = true; }, change: () => { changed = true; },
       sync: () => runGoogleSync(engine, source, parseGoogleSourceConfig(config, dir), { ...options, sourceId: source }, fetcher) } };
   },
   'a mail thread moved to the trash (`gbrain sync --full`)': (engine, source, dir) => {
@@ -116,7 +119,7 @@ async function withBrain(kind: string, databaseUrl: string | undefined, run: (b:
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-const CONTACT = 'a contact deleted in Google', ISSUE = 'an issue deleted on GitHub';
+const CONTACT = 'a contact deleted in Google', EVENT = 'an event cancelled in Google Calendar', ISSUE = 'an issue deleted on GitHub';
 const FACT = 'Alice will send the signed deck by Friday';
 const op = (name: string) => operations.find(o => o.name === name)!;
 const local = (b: Brain) => ({ engine: b.engine, config: { engine: b.engine.kind, embedding_disabled: true }, sourceId: b.source, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } }) as never;
@@ -227,6 +230,15 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
       writeFileSync(b.file, readFileSync(b.file, 'utf8').replace(/^(title: .*)$/m, '$1 # Bob\'s "budget"'));
       await stays(b);
     });
+    on('a comment behind an unquoted value with quotes in it counts as a note', kind, async b => {
+      writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', `\nmood: Bob's "a # call Al's" b\n`));
+      await b.engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"mood":"Bob''s \\"a"}'::jsonb WHERE source_id=$1 AND slug=$2`, [b.source, b.slug]);
+      await stays(b);
+    });
+    for (const key of ['slug', '"slug"', "'slug'"]) on(`a ${key} line with something else in it counts as a note`, kind, async b => {
+      writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', `\n${key}: "ask Bob before Friday"\n`));
+      await stays(b);
+    });
     on('a file gbrain cannot parse stays', kind, async b => { writeFileSync(b.file, `---ruby\n${readFileSync(b.file, 'utf8')}`); await stays(b); });
     on('a link at the path stays, and so does what it leads to', kind, async b => {
       const real = `${b.file}.real`;
@@ -280,6 +292,35 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
   on('a file whose page is already gone stays, and the sync does not claim it was edited', CONTACT, async b => {
     await b.engine.deletePages([b.slug], { sourceId: b.source });
     await stays(b, 'the brain has no page left to compare it with');
+  });
+
+  on('notes in a page that someone created with gbrain stay', ISSUE, async b => {
+    await b.engine.deletePages([b.slug], { sourceId: b.source });
+    appendFileSync(b.file, NOTE);
+    await op('put_page').handler(local(b), { slug: b.slug, content: readFileSync(b.file, 'utf8') });
+    await stays(b, CHANGED);
+  });
+  on('notes stay when the page got another name after they were saved into it', ISSUE, async b => {
+    appendFileSync(b.file, NOTE);
+    await put(b);
+    await op('add_tag').handler(local(b), { slug: b.slug, tag: 'x' });
+    await op('remove_tag').handler(local(b), { slug: b.slug, tag: 'x' });
+    await b.engine.executeRaw("UPDATE persistence_requests SET slug = 'gh/acme-example/app/old-name' WHERE slug = $1", [b.slug]);
+    await stays(b, CHANGED);
+  });
+  on('a file goes after a saved fact and a change at the provider, also with a `#` in the title', EVENT, async b => {
+    await saveFact(b);
+    b.item.change!();
+    await b.item.sync();
+    expect(readFileSync(b.file, 'utf8')).toContain('Bring the plan.');
+    await goes(b);
+  }, 'Planning call #2: prep');
+  on('a file goes after a tag and a change at the provider', EVENT, async b => {
+    await op('add_tag').handler(local(b), { slug: b.slug, tag: 'follow-up' });
+    b.item.change!();
+    await b.item.sync();
+    expect(readFileSync(b.file, 'utf8')).toContain('Bring the plan.');
+    await goes(b);
   });
 
   on('a contact that comes back finds the kept file, does not touch it, and the sync says what to do', CONTACT, async b => {

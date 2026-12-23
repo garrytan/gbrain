@@ -9,7 +9,7 @@ import { lstatSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { firstTextWrite, replaceableFile } from '../facts/file-body-guard.ts';
-import { parseMarkdown } from '../markdown.ts';
+import { parseMarkdown, parseMarkdownHead, serializeMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -18,13 +18,19 @@ import { withStoredFactsFence } from './fence-carry.ts';
 export interface PageFileSource { engine: BrainEngine; sourceId: string; dir: string; tag: string; log: (line: string) => void }
 
 /**
- * Whether the frontmatter is as a connector or gbrain writes it: it opens the file with a bare `---`, and it has no
- * `# comment` and no `slug:` line. The parser takes other openings too and drops those lines, so no comparison with a
- * stored page would show them. The connectors quote every free text.
+ * Whether the frontmatter is as a connector or gbrain writes it: it opens the file with a bare `---`, it has no
+ * `# comment`, and it names no other page as its `slug`. The parser takes other openings too and drops the other two, so
+ * no comparison with a stored page would show them. A `#` inside a quoted value is no comment, and neither is one in a
+ * block that is exactly what gbrain's own serializer makes of its values.
  */
-function plainFrontmatter(text: string): boolean {
+function plainFrontmatter(text: string, slug: string): boolean {
   const head = /^---\r?\n([^]*?)\r?\n---\s*(?:\r?\n|$)/.exec(text)?.[1];
-  return head !== undefined && !head.split('\n').some(line => /(?:^|\s)#|^\s*["']?slug["']?\s*:/.test(line.replace(/"(?:[^"\\]|\\.)*"/g, '""')));
+  if (head === undefined) return false;
+  const { type, title, tags, ...rest } = parseMarkdownHead(text).frontmatter;
+  if (rest.slug !== undefined && rest.slug !== slug) return false;
+  const value = /((?:^|:|-|\[|,)\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?=\s*(?:$|[\],:]|\s#))/g;
+  if (!head.split(/\r?\n/).some(line => /(?:^|\s)#/.test(line.replace(value, '$1""')))) return true;
+  return serializeMarkdown(rest, '', '', { type: String(type), title: String(title), tags: Array.isArray(tags) ? tags.map(String) : [] }).startsWith(`---\n${head}\n---\n`);
 }
 
 const FOREIGN = 'it holds text that did not come from the sync';
@@ -35,8 +41,10 @@ async function reasonToKeep(source: PageFileSource, slug: string, file: string, 
   const text = bytes.toString('utf8');
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot) return 'the brain has no page left to compare it with';
-  if (!plainFrontmatter(text)) return FOREIGN;
-  try { parseMarkdown(text, `${slug}.md`); } catch { return FOREIGN; }
+  try {
+    parseMarkdown(text, `${slug}.md`);
+    if (!plainFrontmatter(text, slug)) return FOREIGN;
+  } catch { return FOREIGN; }
   const before = await firstTextWrite(engine, sourceId, slug);
   const kept = before === null ? FOREIGN : 'someone changed the text of the page with gbrain, and the file may hold their words';
   if (isSegmentedPage(snapshot.page)) {
@@ -44,7 +52,7 @@ async function reasonToKeep(source: PageFileSource, slug: string, file: string, 
     const { segmentedFileMatches } = await import('../persistence/page-prepare.ts');
     return await segmentedFileMatches(engine, slug, bytes, snapshot, async () => `${slug}.md`) ? null : kept;
   }
-  const check = await replaceableFile(engine, sourceId, slug, file, withStoredFactsFence, { before: before ?? undefined });
+  const check = await replaceableFile(engine, sourceId, slug, file, withStoredFactsFence, { leaving: { textWrite: before } });
   return check.ok && check.expectedFileBytes === text ? null : kept;
 }
 

@@ -511,8 +511,9 @@ Two limits:
   or a timeline entry, the file stays unless it is still exactly what the sync
   wrote before that. The reason is then `someone changed the text of the page
   with gbrain, and the file may hold their words`.
-- Notes you brought into the brain with `gbrain import` look like the sync's own
-  text, so such a file is still deleted with its page. Copy those notes to a
+- Notes that a command read from the file into the brain look like the sync's
+  own text, so such a file is still deleted with its page. `gbrain import` does
+  that, and so does `gbrain reindex --markdown --repo`. Copy those notes to a
   page of your own.
 
 ### What runs on synced mail and calendar pages
