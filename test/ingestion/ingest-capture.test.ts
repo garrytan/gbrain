@@ -4,7 +4,7 @@
  * and the importFromContent integration against an in-memory PGLite.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -82,10 +82,10 @@ function makeJob(data: Record<string, unknown>): MinionJobContext {
 }
 
 describe('defaultSlugForEvent', () => {
-  test('builds inbox/YYYY-MM-DD-<hash6> slug', () => {
+  test('builds inbox/YYYY-MM-DD-<hash16> slug', () => {
     const ev = makeEvent({ content_hash: 'abcdef1234567890'.padEnd(64, '0') });
     const slug = defaultSlugForEvent(ev, new Date('2026-05-20T00:00:00Z'));
-    expect(slug).toBe('inbox/2026-05-20-abcdef');
+    expect(slug).toBe('inbox/2026-05-20-abcdef1234567890');
   });
 
   test('stable for same content (deterministic hash)', () => {
@@ -117,11 +117,27 @@ describe('ingest_capture handler — slug resolution', () => {
     expect(result.slug).toBe('inbox/custom-from-meta');
   });
 
-  test('falls back to inbox/YYYY-MM-DD-<hash6> when no slug provided', async () => {
+  test('falls back to inbox/YYYY-MM-DD-<hash16> when no slug provided', async () => {
     const handler = makeIngestCaptureHandler(engine);
     const ev = makeEvent({ content: 'fallback slug' });
     const result = await handler(makeJob({ event: ev }));
-    expect(result.slug).toMatch(/^inbox\/\d{4}-\d{2}-\d{2}-[a-f0-9]{6}$/);
+    expect(result.slug).toMatch(/^inbox\/\d{4}-\d{2}-\d{2}-[a-f0-9]{16}$/);
+  });
+
+  test('two captures of one day whose hashes start alike each get their own page, and a repeated one gets no second page', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const [first, second] = [2430, 2859].map(n => `Meeting note number ${n}: call the plumber about unit ${n}.`);
+    expect(computeContentHash(first!).slice(0, 6)).toBe(computeContentHash(second!).slice(0, 6));
+    const slugs: string[] = [];
+    setSystemTime(new Date('2026-05-20T12:00:00Z'));
+    try {
+      for (const content of [first!, second!, first!]) slugs.push((await handler(makeJob({ event: makeEvent({ content, content_type: 'text/plain' }) }))).slug);
+    } finally {
+      setSystemTime();
+    }
+    const pages = await engine.executeRaw<{ compiled_truth: string }>('SELECT compiled_truth FROM pages WHERE deleted_at IS NULL ORDER BY compiled_truth');
+    expect(pages.map(p => p.compiled_truth)).toEqual([first!, second!]);
+    expect(slugs[2]).toBe(slugs[0]!);
   });
 });
 
