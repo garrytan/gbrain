@@ -12,6 +12,7 @@ import { runBrainstormCommand, runLsdCommand } from '../src/commands/brainstorm.
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { isFactsBackstopEligible } from '../src/core/facts/eligibility.ts';
+import { _resetCliOptionsForTest, getCliOptions, setCliOptions } from '../src/core/cli-options.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -94,7 +95,7 @@ for (const backend of testBackends()) describe(`saved ideas and facts (${backend
   }, 60_000);
 
   test('gbrain facts leftovers lists the facts saved from ideas with their forget line, and changes nothing', async () => {
-    const { findLeftoverFacts } = await import('../src/core/facts/leftover-facts.ts');
+    const { findLeftoverFacts, forgetCommand } = await import('../src/core/facts/leftover-facts.ts');
     const { runFactsCommand } = await import('../src/commands/facts.ts');
     const { savedIdeaPageSql } = await import('../src/core/facts/idea-pages.ts');
     const [idea] = await engine.executeRaw<{ id: number; slug: string }>("SELECT id, slug FROM pages WHERE slug LIKE 'wiki/ideas/%-brainstorm-what-%'");
@@ -118,7 +119,10 @@ for (const backend of testBackends()) describe(`saved ideas and facts (${backend
     const lines: string[] = [];
     const log = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
     try { expect(await runFactsCommand(engine, ['leftovers'], { engine: engine.kind } as never, 'default')).toBe(0); } finally { log.mockRestore(); }
-    for (const id of [named, edged, gone]) expect(lines.join('\n')).toContain(`  gbrain forget ${id}\n`);
+    for (const id of [named, edged, gone]) expect(lines.join('\n')).toContain(`  gbrain forget ${id} --brain host --source default\n`);
+    // The line names the brain and source it read, so it withdraws the same fact when it is run somewhere else.
+    setCliOptions({ ...getCliOptions(), brain: 'archive-example' });
+    try { expect(forgetCommand({ id: named, source_id: 'default' })).toBe(`gbrain forget ${named} --brain archive-example --source default`); } finally { _resetCliOptionsForTest(); }
     expect(lines.join('\n')).not.toContain('purge');
     expect(await factRows()).toEqual(before);
 

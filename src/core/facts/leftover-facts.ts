@@ -4,6 +4,8 @@
  *     edge or, for a row without one, by the page its context names. A page that is gone counts by its generated name.
  *   - `own_page`: how many active facts are filed on the page they were read from. Counted only.
  */
+import { shellQuote } from '../agent-output.ts';
+import { brainRoutingArgs } from '../brain-resolver.ts';
 import type { BrainEngine } from '../engine.ts';
 import { contextHeadSql, PAGE_EXTRACTION_SOURCE_LIST } from './gone-page-facts.ts';
 import { savedIdeaNameSql, savedIdeaPageSql } from './idea-pages.ts';
@@ -28,7 +30,10 @@ export async function findLeftoverFacts(engine: BrainEngine, sourceId: string | 
   return { ideas: ideas.map(row => ({ ...row, id: Number(row.id) })), own_page: Number(own?.n ?? 0) };
 }
 
-/** The reversible withdrawal of one fact: it leaves active memory and stays in history. Never a purge. */
+/**
+ * The withdrawal of one fact: it leaves active memory and stays in history. Never a purge. It names this brain and the
+ * fact's source, because the same id in another brain is another fact.
+ */
 export function forgetCommand(fact: Pick<IdeaFact, 'id' | 'source_id'>): string {
-  return `gbrain forget ${fact.id}${fact.source_id === 'default' ? '' : ` --source ${fact.source_id}`}`;
+  return shellQuote(['gbrain', 'forget', String(fact.id), ...brainRoutingArgs(), '--source', fact.source_id]);
 }
