@@ -831,13 +831,12 @@ async function repoPhaseComplete(root: string): Promise<boolean> {
     if (realpathOrResolve(receipt.workspace_dir) !== realpathOrResolve(root)) return false;
     const want = githubOwnerName(receipt.repo_url);
     const fetchUrl = await tryExecAsync('git', ['-C', root, 'remote', 'get-url', 'origin']);
-    // Push URL (remote.origin.pushurl) via the config key directly (no dash-flag):
-    // unset → `git push` uses the fetch URL (already matched). Only a configured
-    // push URL that points elsewhere blocks the push.
-    const pushUrl = await tryExecAsync('git', ['-C', root, 'config', 'remote.origin.pushurl']);
+    // `git push` sends to every push URL, so one that points elsewhere blocks the push. For GitHub that is what Git
+    // resolves (`pushInsteadOf` too); below, the config key itself. Unset means the fetch URL (already matched).
+    const pushUrls = async (...args: string[]) => (await tryExecAsync('git', ['-C', root, ...args]) ?? '').split('\n').map(u => u.trim()).filter(Boolean);
     if (want) {
       if (githubOwnerName(fetchUrl ?? '') !== want) return false;
-      return !pushUrl || githubOwnerName(pushUrl) === want;
+      return (await pushUrls('remote', 'get-url', '--push', '--all', 'origin')).every(u => githubOwnerName(u) === want);
     }
     // Non-github repo_url (self-hosted / explicitly-trusted transports): bind
     // by EXACT URL equality — the recorded url is what the repo phase (or the
@@ -845,7 +844,7 @@ async function repoPhaseComplete(root: string): Promise<boolean> {
     // push. Without this branch, every non-github install's no-daemon push
     // deferred forever (post-#4024 regression).
     if ((fetchUrl ?? '').trim() !== receipt.repo_url) return false;
-    return !pushUrl || pushUrl.trim() === receipt.repo_url;
+    return (await pushUrls('config', '--get-all', 'remote.origin.pushurl')).every(u => u === receipt.repo_url);
   } catch {
     return false;
   }

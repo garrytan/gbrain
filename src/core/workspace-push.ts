@@ -1223,7 +1223,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
 
     // 7. push — even with no new commit (a prior failure may have left local ahead).
     const failed = pushScannedHead(root, branch, log, opts.scanTimeoutMs);
-    if (failed) return finish({ ok: false, ...failed, repoRoot: root, branch, committed, ahead: aheadCount(root, branch) });
+    if (failed) return finish({ ok: false, ...failed, repoRoot: root, branch, committed, ahead: aheadCount(root, branch), ...(notice ? { notice } : {}) });
 
     const ahead = aheadCount(root, branch) ?? 0;
     log(`pushed ${root} → origin/${branch}${committed ? ' (new commit)' : ''}`);

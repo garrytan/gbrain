@@ -42,6 +42,7 @@ import { ensureGbrainHome } from './gbrain-home.ts';
 import { durableSsrfFlags } from './git-remote.ts';
 import { isCredentialInjectingProxy } from './execution-env.ts';
 import { gitChildEnv } from './git-env.ts';
+import { stripUrlSecrets } from './url-redact.ts';
 import { bunSpawn, isClaudeBinary } from './spawn.ts';
 
 // ── Subprocess seam (canonical home; bootstrap/repo.ts re-exports) ─────────
@@ -119,6 +120,11 @@ export function parseGithubOwnerRepo(url: string): { owner: string; repo: string
   return m ? { owner: m[1]!, repo: m[2]! } : null;
 }
 
+/** The GitHub repo a URL reaches, also in the spellings the bootstrap doesn't adopt: a login in the URL, a port, SSH over 443. */
+const githubRepoAt = (url: string) => parseGithubOwnerRepo(url.trim()
+  .replace(/^https:\/\/[^/?#@]*@github\.com\//i, 'https://github.com/')
+  .replace(/^ssh:\/\/git@(?:ssh\.)?github\.com(?::\d+)?\//i, 'ssh://git@github.com/'));
+
 /** Convenience: the combined `owner/repo` string, or null. */
 export function githubOwnerRepoString(url: string): string | null {
   const p = parseGithubOwnerRepo(url);
@@ -133,7 +139,7 @@ export function githubOwnerRepoString(url: string): string | null {
  * the "anonymous" probe authenticated, misreading a private repo as public.
  */
 export function anonProbeUrl(originUrl: string): string | null {
-  const gh = parseGithubOwnerRepo(originUrl);
+  const gh = githubRepoAt(originUrl);
   if (gh) return `https://github.com/${gh.owner}/${gh.repo}.git/info/refs?service=git-upload-pack`;
   const s = originUrl.trim().replace(/\/+$/, '');
   if (!/^https:\/\//.test(s)) return null;
@@ -141,6 +147,8 @@ export function anonProbeUrl(originUrl: string): string | null {
     const u = new URL(s);
     u.username = '';
     u.password = '';
+    u.search = '';
+    u.hash = '';
     return `${u.toString().replace(/\/+$/, '')}/info/refs?service=git-upload-pack`;
   } catch {
     return null; // unparseable https-looking string — no probe surface
@@ -230,7 +238,7 @@ export async function verifyRepoVisibility(opts: VerifyRepoVisibilityOpts): Prom
   const timeoutMs = opts.timeoutMs ?? 15_000;
   const rungs: RungResult[] = [];
   const url = opts.originUrl.trim();
-  const gh = parseGithubOwnerRepo(url);
+  const gh = githubRepoAt(url);
 
   // Rung 1 — REST (github.com origins only). NEVER GraphQL: `gh repo view`
   // rides GraphQL, which cloud proxies pin to a fixed operation set.
@@ -278,7 +286,7 @@ export async function verifyRepoVisibility(opts: VerifyRepoVisibilityOpts): Prom
   ];
   const ls = await runWithTimeout(runner, lsArgv, timeoutMs);
   if (ls.code !== 0) {
-    rungs.push({ rung: 'authed-ls-remote', outcome: `failed (${(ls.stderr.trim() || `exit ${ls.code}`).slice(0, 120)})` });
+    rungs.push({ rung: 'authed-ls-remote', outcome: `failed (${(stripUrlSecrets(ls.stderr.trim()) || `exit ${ls.code}`).slice(0, 120)})` });
     return {
       verdict: 'unverifiable',
       detail: `origin not readable with current credentials — a push would fail anyway (${rungLog(rungs)})`,
@@ -380,17 +388,10 @@ export async function verifyRepoVisibility(opts: VerifyRepoVisibilityOpts): Prom
 
 export const VISIBILITY_CACHE_TTL_MS = 60 * 60 * 1000;
 
-/** Cache key = origin URL with any userinfo (`user:pat@`) stripped — a PAT in
- * an https remote must never be persisted into the on-disk cache file. */
+/** Cache key = origin URL without its userinfo (`user:pat@`), query and fragment — a PAT in
+ * a remote must never be persisted into the on-disk files or printed in the warning. */
 function cacheKey(originUrl: string): string {
-  try {
-    const u = new URL(originUrl);
-    u.username = '';
-    u.password = '';
-    return u.toString();
-  } catch {
-    return originUrl; // scp/ssh/file forms carry no URL userinfo
-  }
+  return stripUrlSecrets(originUrl.trim()).replace(/^[^@/:]*:[^@/]*@/, ''); // the scp form's plain `git@` stays
 }
 
 interface VisibilityCacheEntry {
@@ -427,14 +428,14 @@ export function readCachedPrivateVerdict(
   }
 }
 
-/** Record a PRIVATE verdict (no-op for any other verdict). Prunes expired
+/** Record a PRIVATE verdict; "public" drops the origin's entry and "unverifiable" changes nothing. Prunes expired
  * entries; tolerant of a corrupt existing file (starts fresh). */
 export function writeVisibilityCache(
   originUrl: string,
   verdict: RepoVisibilityVerdict,
   opts: { now?: number; path?: string } = {},
 ): void {
-  if (verdict.verdict !== 'private') return;
+  if (verdict.verdict === 'unverifiable') return;
   const now = opts.now ?? Date.now();
   let path: string;
   try { path = opts.path ?? visibilityCachePath(); } catch { /* silent-read-ok: best-effort visibility cache skips write on invalid GBRAIN_HOME */ return; }
@@ -448,7 +449,10 @@ export function writeVisibilityCache(
   } catch {
     map = {};
   }
-  map[cacheKey(originUrl)] = { verdict: 'private', via: verdict.via, verified_at: new Date(now).toISOString() };
+  const key = cacheKey(originUrl);
+  if (verdict.verdict === 'private') map[key] = { verdict: 'private', via: verdict.via, verified_at: new Date(now).toISOString() };
+  else if (map[key]) delete map[key];
+  else return;
   try {
     mkdirSync(dirname(path), { recursive: true });
     const tmp = `${path}.tmp-${process.pid}`;
@@ -485,8 +489,8 @@ function readPublicRemotes(): Record<string, PublicRemoteEntry> {
   try {
     const parsed: unknown = JSON.parse(readFileSync(publicRemotesPath(), 'utf8'));
     return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, PublicRemoteEntry> : {};
-  } catch {
-    return {}; // silent-read-ok: a missing or damaged file means no warning was given yet, so it is given again
+  } catch { // silent-read-ok: a missing or damaged file means no warning was given yet, so it is given again
+    return {};
   }
 }
 
@@ -504,8 +508,8 @@ function writePublicRemotes(map: Record<string, PublicRemoteEntry>): void {
 
 function publicRemoteText(key: string, entry: Pick<PublicRemoteEntry, 'verdict' | 'detail'>): string {
   return entry.verdict === 'public'
-    ? `${key} is a public repository, so anyone can read what gbrain backs up there. The backup goes on; make the repository private if you don't want that.`
-    : `gbrain could not tell whether ${key} is private (${entry.detail}). If it is public, anyone can read what gbrain backs up there. The backup goes on.`;
+    ? `${key} is a public repository, so anyone can read what gbrain backs up there. Make the repository private if you don't want that.`
+    : `gbrain could not tell whether ${key} is private (${entry.detail}). If it is public, anyone can read what gbrain backs up there.`;
 }
 
 /** Keep a verdict for an origin; a check that found nothing out never replaces "public". */
@@ -513,8 +517,8 @@ function recordRemoteVerdict(originUrl: string, verdict: RepoVisibilityVerdict, 
   const key = cacheKey(originUrl);
   const map = readPublicRemotes();
   const prior = map[key];
+  writeVisibilityCache(originUrl, verdict, { now });
   if (verdict.verdict === 'private') {
-    writeVisibilityCache(originUrl, verdict, { now });
     if (prior) { delete map[key]; writePublicRemotes(map); }
     return map;
   }

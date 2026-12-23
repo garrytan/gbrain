@@ -12,11 +12,13 @@ import {
   anonProbeUrl,
   classifyGh403,
   githubOwnerRepoString,
+  noteRemoteVerdict,
   parseGithubOwnerRepo,
   readCachedPrivateVerdict,
   remoteIsPublic,
   UNVERIFIED_REMOTE_HINT,
   verifyRepoVisibility,
+  visibilityCachePath,
   writeVisibilityCache,
   type ExecRunner,
   type RepoVisibilityVerdict,
@@ -356,7 +358,35 @@ describe('remoteIsPublic (imported chats stay out of a public repository)', () =
       expect(await ask('no answer', t0 + 2 * HOUR)).toBe(true);
       expect(await ask('true', t0 + 4 * HOUR)).toBe(false);
       expect(asked).toBe(4);
+      // A live "public" from elsewhere (`gbrain bootstrap repo` asks on its own) ends the hour of a cached "private".
+      noteRemoteVerdict(URL_GH, { verdict: 'public', via: 'rest', detail: 'PUBLIC (REST)', rungs: [] }, { seen: true, now: t0 + 4 * HOUR + 1 });
+      expect(await ask('no answer', t0 + 4 * HOUR + 2)).toBe(true);
+      expect(asked).toBe(4);
     });
     rmSync(home, { recursive: true, force: true });
   });
+});
+
+test('a login in the remote URL reaches neither the files, the warning nor the details', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'public-remote-'));
+  await withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const url of ['https://git.example.com/acme-example/brain.git?private_token=hidden-1#hidden-2', 'https://u:hidden-3@git.example.com/acme-example/brain.git', 'alice:hidden-4@git.example.com:acme-example/brain.git']) {
+      const verdict = await verifyRepoVisibility({ originUrl: url, env: {}, runner: fakeRunner({ git: { code: 128, stderr: url.includes('://') ? `fatal: unable to access '${url}/': The requested URL returned error: 403` : 'ssh: Could not resolve hostname alice' } }), fetchImpl: fakeFetch({ status: 0, throws: true }) });
+      const text = noteRemoteVerdict(url, verdict, { seen: false });
+      if (url.includes('://')) expect(text).toContain('git.example.com/acme-example/brain.git');
+      expect(`${text}${JSON.stringify(verdict)}${readFileSync(join(visibilityCachePath(), '..', 'public-remotes.json'), 'utf8')}`).not.toContain('hidden-');
+    }
+  });
+  rmSync(home, { recursive: true, force: true });
+});
+
+test.each([
+  'https://alice:pw@github.com/acme-example/widget-co.git',
+  'ssh://git@github.com:22/acme-example/widget-co.git',
+  'ssh://git@ssh.github.com:443/acme-example/widget-co.git',
+])('GitHub is asked about %s', async (originUrl) => {
+  const asked: string[][] = [];
+  const verdict = await verifyRepoVisibility({ originUrl, env: {}, runner: async (argv) => { asked.push(argv); return { code: 0, stdout: 'false\n', stderr: '' }; } });
+  expect(verdict.verdict).toBe('public');
+  expect(asked[0]).toContain('repos/acme-example/widget-co');
 });

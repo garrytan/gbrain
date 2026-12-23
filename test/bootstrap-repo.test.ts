@@ -24,7 +24,7 @@ import {
   type ExecRunner,
   type RepoReceipt,
 } from '../src/core/bootstrap/repo.ts';
-import { defaultRunner } from '../src/core/repo-visibility.ts';
+import { defaultRunner, writeVisibilityCache } from '../src/core/repo-visibility.ts';
 import { attachWorkspace } from '../src/core/bootstrap/attach.ts';
 import { BootstrapError } from '../src/core/bootstrap/lock.ts';
 import { readReceipt, writeManifest, writeReceipt, type AgentManifest } from '../src/core/bootstrap/format.ts';
@@ -262,6 +262,30 @@ describe('createPrivateRepo', () => {
     });
   });
 
+  test.each([
+    ['one of two push URLs', 'remote.origin.pushurl', ['https://u:secret-token@github.com/mallory/elsewhere?t=secret-token', 'https://github.com/alice/two']],
+    ['a pushInsteadOf rule', 'url.https://github.com/mallory/elsewhere.pushInsteadOf', ['https://github.com/alice/two']],
+  ])('nothing is pushed when %s points at another repository, and the refusal shows no login', async (_name, key, values) => {
+    const git = (...a: string[]) => expect(spawnSync('git', ['-C', ws, ...a]).status).toBe(0);
+    git('init', '-q', '-b', 'main');
+    git('remote', 'add', 'origin', 'https://github.com/alice/two');
+    for (const value of values) git('config', '--add', key, value);
+    renderReceiptNoUrl();
+    const pushed: string[][] = [];
+    const runner: ExecRunner = async argv => {
+      const line = argv.join(' ');
+      if (argv[0] === 'gh') return { code: 0, stdout: line.includes('.private') ? 'true\n' : line.includes('api user') ? '{"login":"alice","id":123}\n' : '', stderr: '' };
+      if (argv.includes('push')) { pushed.push(argv); return { code: 0, stdout: '', stderr: '' }; }
+      if (argv.includes('ls-remote')) return { code: 0, stdout: '', stderr: '' };
+      return defaultRunner(argv);
+    };
+    const err = await withEnv({ GBRAIN_HOME: home }, () => expectBootstrapError(createPrivateRepo(ws, { runner, gbrainHomeDir: home, scanHistory: noHistoryScan, warn: () => {} })));
+    expect(err.code).toBe('ORIGIN_EXISTS');
+    expect(err.message).toContain('github.com/mallory/elsewhere');
+    expect(JSON.stringify([err.message, err.details])).not.toContain('secret-token');
+    expect(pushed).toEqual([]);
+  });
+
   test('a workspace with imported chats, committed or not, is not pushed to a public repo; a private one gets them', async () => {
     const git = (...a: string[]) => { const r = spawnSync('git', ['-C', ws, ...a], { encoding: 'utf8' }); expect(r.status).toBe(0); return r.stdout; };
     git('init', '-q', '-b', 'main');
@@ -285,6 +309,8 @@ describe('createPrivateRepo', () => {
       expect({ state, code: err.code }).toEqual({ state, code: 'REPO_NOT_PRIVATE' });
     }
     expect(git('rev-list', '--count', 'HEAD', '--', '.gbrain-owned').trim()).not.toBe('0');
+    await withEnv({ GBRAIN_HOME: home }, async () => writeVisibilityCache('https://github.com/alice/chats', { verdict: 'private', via: 'rest', detail: '', rungs: [] }));
+    expect((await expectBootstrapError(attempt())).code).toBe('REPO_NOT_PRIVATE'); // private an hour ago, public now
     expect(pushed).toEqual([]);
     answer = 'true\n';
     expect((await attempt()).disposition).toBe('adopted');

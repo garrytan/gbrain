@@ -34,6 +34,7 @@ import { loadConfigFileOnly } from '../config.ts';
 import { binaryOnPath, detectExecutionEnvironment, type ExecutionEnvironment } from '../execution-env.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
 import { githubOwnerRepoString, isProxyBlocked403 } from '../repo-visibility.ts';
+import { stripUrlSecrets } from '../url-redact.ts';
 
 import { CODEX_PROJECT_CONFIG, adoptedConnectionState } from './adopted-connections.ts';
 import { BOOTSTRAP_TEMPLATES } from './assets.ts';
@@ -551,7 +552,7 @@ export async function statusReport(ws: string, opts: StatusReportOpts = {}): Pro
     if (origin) {
       const probe = probeOriginVisibility(origin);
       if (probe.verdict !== 'private') {
-        privacyGate = { verdict: probe.verdict, origin, detail: probe.detail };
+        privacyGate = { verdict: probe.verdict, origin: stripUrlSecrets(origin), detail: probe.detail };
       }
     }
   }

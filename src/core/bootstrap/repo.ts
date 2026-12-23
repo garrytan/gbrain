@@ -40,6 +40,7 @@ import { detectExecutionEnvironment } from '../execution-env.ts';
 import { scanAllowProblems, stagedScanPublishRefusal } from '../git/range-secret-scan.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { loadWorkspaceAllowlist, scanFiles, SCAN_ALLOW_FILENAME, type SecretFinding } from '../secret-scan.ts';
+import { stripUrlSecrets } from '../url-redact.ts';
 import { OWNED_FOLDER_PATHSPEC, PUBLIC_CHATS_REASON, SECRET_SCAN_REFUSAL_DOCS } from '../workspace-push.ts';
 import { shellQuote } from '../mcp-registration.ts';
 import { GITHUB_URL_PLACEHOLDER } from './assets.ts';
@@ -491,14 +492,14 @@ async function currentBranch(runner: ExecRunner, workspaceDir: string): Promise<
  * to the owner/name we verified. Checks BOTH the fetch URL and the push
  * URL (`remote.origin.pushurl`) — `git push` uses the push URL when set, so a
  * verified fetch URL paired with a foreign push URL would send the workspace
- * to someone else's repo. Returns the fetch URL.
+ * to someone else's repo. Returns every URL involved.
  */
 async function assertOriginMatches(
   runner: ExecRunner,
   workspaceDir: string,
   owner: string,
   name: string,
-): Promise<string> {
+): Promise<string[]> {
   // Fetch URL: must resolve to the verified owner/name (the primary bind).
   const fetchRes = await runner(['git', '-C', workspaceDir, 'remote', 'get-url', 'origin']);
   const fetchUrl = fetchRes.code === 0 ? fetchRes.stdout.trim() : '';
@@ -506,31 +507,29 @@ async function assertOriginMatches(
   if (!fetchParsed || fetchParsed.owner !== owner || fetchParsed.name !== name) {
     throw new BootstrapError(
       'ORIGIN_EXISTS',
-      `origin now resolves to ${fetchUrl || '(unset)'}, not ${owner}/${name} — refusing to push. ` +
+      `origin now resolves to ${stripUrlSecrets(fetchUrl) || '(unset)'}, not ${owner}/${name} — refusing to push. ` +
         'The remote changed while this command ran; restore it (git remote set-url origin <the created repo>) ' +
         'and re-run `gbrain bootstrap repo`.',
-      { details: { which: 'fetch', expected: `${owner}/${name}`, actual: fetchUrl } },
+      { details: { which: 'fetch', expected: `${owner}/${name}`, actual: stripUrlSecrets(fetchUrl) } },
     );
   }
-  // Push URL: `git push` uses `remote.origin.pushurl` when set, so a verified
-  // fetch URL + a foreign push URL would leak. Read the config key directly (no
-  // dash-flag): unset → exit != 0 → `git push` falls back to the fetch URL
-  // (already validated). Only a DISTINCT, configured push URL is a refusal.
-  const pushRes = await runner(['git', '-C', workspaceDir, 'config', 'remote.origin.pushurl']);
-  const pushUrl = pushRes.code === 0 ? pushRes.stdout.trim() : '';
-  if (pushUrl) {
+  // Push URLs: `git push` sends to every `remote.origin.pushurl`, after `pushInsteadOf`, so a verified fetch URL and
+  // one foreign push URL would leak. Git answers with the fetch URL when none is set.
+  const pushRes = await runner(['git', '-C', workspaceDir, 'remote', 'get-url', '--push', '--all', 'origin']);
+  const pushUrls = pushRes.code === 0 ? pushRes.stdout.split('\n').map(u => u.trim()).filter(Boolean) : [];
+  for (const pushUrl of pushUrls) {
     const pushParsed = parseGithubRemote(pushUrl);
     if (!pushParsed || pushParsed.owner !== owner || pushParsed.name !== name) {
       throw new BootstrapError(
         'ORIGIN_EXISTS',
-        `origin push URL resolves to ${pushUrl}, not ${owner}/${name} — refusing to push. ` +
-          'A separate push URL (remote.origin.pushurl) points elsewhere; clear that config key ' +
+        `origin push URL resolves to ${stripUrlSecrets(pushUrl)}, not ${owner}/${name} — refusing to push. ` +
+          'A separate push URL (remote.origin.pushurl, or a url.<base>.pushInsteadOf rule) points elsewhere; clear that config key ' +
           'and re-run `gbrain bootstrap repo`.',
-        { details: { which: 'push', expected: `${owner}/${name}`, actual: pushUrl } },
+        { details: { which: 'push', expected: `${owner}/${name}`, actual: stripUrlSecrets(pushUrl) } },
       );
     }
   }
-  return fetchUrl;
+  return [fetchUrl, ...pushUrls];
 }
 
 /**
@@ -588,10 +587,13 @@ const scanWholeHistory = (timeoutMs?: number): HistoryScan => (workspaceDir, tar
   { timeoutMs, progress: line => process.stderr.write(`[gbrain] ${line}\n`), retryArgv: ['gbrain', 'bootstrap', 'repo'] });
 
 /** Imported chats never go to a public repo. Runs after the commit, on exactly what the push would send; what Git cannot tell counts as chats. */
-async function assertNoChatsToPublic(runner: ExecRunner, workspaceDir: string, owner: string, name: string, url: string): Promise<void> {
+async function assertNoChatsToPublic(runner: ExecRunner, workspaceDir: string, owner: string, name: string, urls: string[]): Promise<void> {
   const chats = await runner(['git', '-C', workspaceDir, 'rev-list', '--count', 'HEAD', '--', OWNED_FOLDER_PATHSPEC]);
-  if ((chats.code === 0 && chats.stdout.trim() === '0') || !await remoteIsPublic({ originUrl: url, repoDir: workspaceDir, runner })) return;
-  throw new BootstrapError('REPO_NOT_PRIVATE', `${owner}/${name}: ${PUBLIC_CHATS_REASON} with \`gbrain bootstrap repo\`.`, { details: { owner, name } });
+  if (chats.code === 0 && chats.stdout.trim() === '0') return;
+  for (const originUrl of urls) {
+    if (!await remoteIsPublic({ originUrl, repoDir: workspaceDir, runner })) continue;
+    throw new BootstrapError('REPO_NOT_PRIVATE', `${owner}/${name}: ${PUBLIC_CHATS_REASON} with \`gbrain bootstrap repo\`.`, { details: { owner, name } });
+  }
 }
 
 /**

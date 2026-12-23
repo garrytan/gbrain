@@ -553,6 +553,13 @@ describe('a remote that is, or might be, public gets the backup and one warning'
     expect(await run()).toBeNull();
   }, T);
 
+  test('a push that fails still carries the warning it used up', async () => {
+    hostedOrigin(ON_GITHUB, 'false');
+    writeFileSync(join(bare, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    writeFileSync(join(work, 'note.md'), 'n\n');
+    expect(await push({ allowUnverifiedRemote: false, seen: true })).toMatchObject({ ok: false, status: 'push_failed', notice: expect.stringContaining('is a public repository') });
+  }, T);
+
   describe('imported chats stay out of a repository known to be public', () => {
     const addChat = (day = '2026-12-01') => {
       const dir = join(work, 'brain', '.gbrain-owned', 'phone', 'imessage', 'chat');
