@@ -93,6 +93,16 @@ for (const backend of testBackends()) describe(`the purge window on ${backend}`,
     expect(await restorable()).toBe(false);
   });
 
+  test('a setting far beyond what a date can hold keeps every deleted page and breaks nothing', async () => {
+    await engine.setConfig('purge.retention_hours', '999999999999');
+    await age(100_000);
+    expect(await doctor()).toMatchObject({ details: { deleted_page_chunks: { within_window: 1, past_window: 0 } } });
+    expect(await pages<{ rows: unknown[] }>('unsearchable', '--state', 'deleted_page_chunks')).toMatchObject({ rows: [{ slug: DELETED, reason: 'within_purge_window' }] });
+    expect(await pages('purge-deleted', '--yes')).toMatchObject({ count: 0 });
+    expect(await op({ yes: true })).toMatchObject({ count: 0 });
+    expect(await restorable()).toBe(true);
+  });
+
   test('without the setting the window stays 72 hours', async () => {
     expect(await doctor()).toMatchObject({ status: 'warn', details: { deleted_page_chunks: { purgeable: 1, window_hours: 72 } } });
     expect(await op({}, true)).toMatchObject({ older_than_hours: 72 });
