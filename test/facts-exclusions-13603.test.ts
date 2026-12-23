@@ -61,6 +61,7 @@ const record = async (w: World, slug: string, pipeline: 'facts_backstop' | 'conv
   const row = await readDerivedCoverageRowSql(w.engine, Number((await w.engine.getPage(slug, { sourceId: 'default' }))!.id), pipeline);
   return row && { outcome: row.outcome, reason: row.last_error_code };
 };
+const forget = (w: World, slug: string) => w.engine.executeRaw('DELETE FROM page_extraction_state WHERE page_id = (SELECT id FROM pages WHERE slug = $1)', [slug]);
 const backstop = (w: World, slug: string, mode: 'inline' | 'queue' = 'inline') => w.engine.getPage(slug, { sourceId: 'default' }).then(p =>
   runFactsBackstop({ slug, type: p!.type, frontmatter: p!.frontmatter, ...(isSegmentedPage(p!) ? { compiled_truth: body('lead'), segmentedPageId: Number(p!.id) } : { compiled_truth: p!.compiled_truth }) }, { engine: w.engine, sourceId: 'default', sessionId: null, source: 'sync:import', mode }));
 const renamePage = async (w: World, from: string, to: string) => { await w.engine.updateSlug(from, to, { sourceId: 'default' }); };
@@ -518,11 +519,13 @@ for (const backend of testBackends()) {
         }
         await put(w, 'conversations/a', 'conversation', speakers('ordinary'));
         await put(w, 'conversations/x', 'conversation', speakers('medical'));
+        await put(w, 'conversations/old', 'conversation', speakers('older'));
+        await forget(w, 'conversations/old'); // saved by a version that kept no record
         const since = new Date(Date.now() - DAY);
 
-        expect(await runFactsCatchUp(w.engine, { sourceId: 'default' })).toMatchObject({ applied: false, pages: 2, conversations: 0, excluded: 1, by_reason: { extraction_disabled: 2 } });
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default' })).toMatchObject({ applied: false, pages: 2, conversations: 1, excluded: 2, by_reason: { extraction_disabled: 3 } });
         const preview = await runFactsCatchUp(w.engine, { sourceId: 'default', since });
-        expect(preview).toMatchObject({ pages: 2, conversations: 1, excluded: 2, by_reason: { extraction_disabled: 2, changed_since: 1 } });
+        expect(preview).toMatchObject({ pages: 2, conversations: 2, excluded: 2, by_reason: { extraction_disabled: 3, changed_since: 1 } });
         expect(preview.estimated_usd).toBeGreaterThan(0);
         await expect(runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd: 1 })).rejects.toThrow('switched off');
         expect(w.sent).toEqual([]);
@@ -530,13 +533,13 @@ for (const backend of testBackends()) {
         await factsOn(w);
         for (const maxUsd of [NaN, 0, -1, Infinity]) await expect(runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd })).rejects.toThrow('spending limit');
         const run = await runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd: 5 });
-        expect(run).toMatchObject({ done: 3, failed: [], stopped: null, excluded: 2, origin_not_recorded: 1 });
+        expect(run).toMatchObject({ done: 4, failed: [], stopped: null, excluded: 2, origin_not_recorded: 1 });
         expect(run.spent_usd).toBeGreaterThan(0);
-        expect(w.sent.sort()).toEqual(['medical', 'ordinary', 'weekly']); // the note is not a conversation
+        expect(w.sent.sort()).toEqual(['medical', 'older', 'ordinary', 'weekly']); // the note is not a conversation
         expect(await record(w, 'meetings/x')).toEqual({ outcome: 'skipped_policy', reason: 'excluded_conversation' });
 
         w.sent.length = 0;
-        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd: 5 })).toMatchObject({ pages: 0, done: 0 });
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd: 5 })).toMatchObject({ pages: 0, conversations: 0, done: 0 });
         expect(w.sent).toEqual([]);
         await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical"]');
         await runFactsCatchUp(w.engine, { sourceId: 'default', apply: true, maxUsd: 5 });
@@ -557,14 +560,33 @@ for (const backend of testBackends()) {
       });
     }, 180_000);
 
-    test('facts catch-up: a conversation page both pipelines could read is paid for once', async () => {
+    test('facts catch-up: a page both pipelines could read is paid for once, whichever of them skipped it', async () => {
       await world(async w => {
-        await put(w, 'personal/chat', 'conversation', speakers('ordinary'));
         const since = new Date(Date.now() - DAY);
+        const catchUp = async (expected: string[], extra = {}) => {
+          w.sent.length = 0;
+          const run = await runFactsCatchUp(w.engine, { sourceId: 'default', apply: true, ...extra });
+          expect(run.failed).toEqual([]);
+          expect(w.sent.sort()).toEqual(expected);
+          return run;
+        };
+        await put(w, 'personal/dated', 'conversation', speakers('dated'));
+        await forget(w, 'personal/dated');
+        await put(w, 'personal/off', 'conversation', speakers('off')); // facts are off: recorded by the page write
+        await put(w, 'personal/both', 'conversation', speakers('medical'));
+        await forget(w, 'personal/both');
         await factsOn(w);
-        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', since })).toMatchObject({ pages: 1, conversations: 0 });
-        for (const done of [1, 0]) expect(await runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true })).toMatchObject({ done, failed: [] });
-        expect(w.sent).toEqual(['ordinary']);
+        await conversations(w, { slug: 'personal/both' }); // excluded: recorded by the conversation extractor
+        expect(await record(w, 'personal/both', 'conversation_facts')).toEqual({ outcome: 'skipped_policy', reason: 'excluded_conversation' });
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["therapy"]');
+        expect(await catchUp(['medical', 'off'])).toMatchObject({ pages: 0, conversations: 2, done: 2 });
+        expect(await catchUp(['dated'], { since })).toMatchObject({ pages: 0, conversations: 1, done: 1 });
+        // A meeting the conversation extractor has read is not read again as a page.
+        await put(w, 'meetings/read', 'meeting', speakers('read'));
+        await forget(w, 'meetings/read');
+        await conversations(w, { slug: 'meetings/read' });
+        await catchUp([], { since });
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', since })).toMatchObject({ pages: 0, conversations: 0, has_more: false });
       });
     }, 180_000);
 

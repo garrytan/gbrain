@@ -12,7 +12,7 @@
 
 ### Added
 
-- `gbrain facts catch-up` makes the facts of pages that were skipped because extraction was off, a conversation was excluded or a write had no authority. It shows the pages, the reasons and the highest cost first, and makes them only with `--apply`. `--max-usd` stops the run at an amount. The cost is for the model that will run, and names it. `--since <date>` also takes pages changed since then that have no record. Excluded conversations are always left out. (#13603)
+- `gbrain facts catch-up` makes the facts of pages that were skipped because extraction was off, a conversation was excluded or a write had no authority. It shows the pages, the reasons and the highest cost first, and makes them only with `--apply`. `--max-usd` stops the run at an amount. The cost is for the model that will run, and names it. `--since <date>` also takes pages changed since then that have no record. Excluded conversations are always left out, and each page is read by one step only, so nothing is paid for twice. (#13603)
 - Each page skipped for one of these reasons now has a record of why. Before, a new page saved while extraction was off had none. (#13603)
 
 Text you hand over yourself, for example with `extract_facts`, is still sent. Facts made earlier from excluded conversations stay until you remove them.

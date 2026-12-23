@@ -68,19 +68,29 @@ export interface CatchUpReport {
 }
 
 interface Picked { row: CatchUpRow; page: Page }
-type Lane = { pipeline: 'facts_backstop' | 'conversation_facts'; types: readonly string[] | null; takes: (page: Page) => boolean | Promise<boolean> };
+type Lane = { pipeline: 'facts_backstop' | 'conversation_facts'; alsoSkippedIn?: 'facts_backstop'; types: readonly string[] | null; takes: (page: Page) => Promise<boolean> };
 
-const NOTES = { pipeline: 'facts_backstop', types: null,
-  // A body stored in segments is never too short; the other rules still apply to it.
-  takes: page => isFactsBackstopEligible(page.slug, isSegmentedPage(page) ? { type: page.type, frontmatter: page.frontmatter ?? {}, compiled_truth: 'x'.repeat(1000) } : page).ok } satisfies Lane;
-
-/** The conversations the extractor would read: not a page of the other lane, which would be paid for twice, and not one already done as it is now, which would fill the limit on every run. */
-async function conversationLane(engine: BrainEngine, sourceId: string): Promise<Lane> {
+/**
+ * The two ways a page is read. Each page takes one of them, so nothing is paid
+ * for twice: a conversation goes to the conversation extractor, whichever step
+ * skipped it, and everything else (and a conversation without readable speaker
+ * lines) to the page-write pipeline, if that would read it. A page the
+ * extractor has done as it is now takes neither.
+ */
+async function catchUpLanes(engine: BrainEngine, sourceId: string): Promise<{ notes: Lane; conversations: Lane }> {
   const policy = await resolveConversationNoisePolicy(engine);
   const strict = await requireParseableConversationFlag(engine);
-  return { pipeline: 'conversation_facts', types: CONVERSATION_PIPELINE_TYPES,
-    takes: async page => !NOTES.takes(page) && isConversationFactsEligiblePage(page, CONVERSATION_PIPELINE_TYPES, strict) && !detectExcludedCronPage(page, policy).excluded
-      && !(await findFreshExtractionOutcomes(engine, sourceId, [page], { scrubberMode: policy.scrubberMode })).has(page.slug) };
+  const isTalk = (page: Page) => isConversationFactsEligiblePage(page, CONVERSATION_PIPELINE_TYPES, strict) && !detectExcludedCronPage(page, policy).excluded;
+  const outcomeOf = async (page: Page) => (await findFreshExtractionOutcomes(engine, sourceId, [page], { scrubberMode: policy.scrubberMode })).get(page.slug);
+  return {
+    notes: { pipeline: 'facts_backstop', types: null, takes: async page => {
+      // A body stored in segments is never too short; the other rules still apply to it.
+      if (!isFactsBackstopEligible(page.slug, isSegmentedPage(page) ? { type: page.type, frontmatter: page.frontmatter ?? {}, compiled_truth: 'x'.repeat(1000) } : page).ok) return false;
+      const outcome = await outcomeOf(page);
+      return outcome === 'non_extractable' || (outcome === undefined && !isTalk(page));
+    } },
+    conversations: { pipeline: 'conversation_facts', alsoSkippedIn: 'facts_backstop', types: CONVERSATION_PIPELINE_TYPES, takes: async page => isTalk(page) && await outcomeOf(page) === undefined },
+  };
 }
 
 /** Up to `limit` pages of one lane that may be sent, with the excluded ones counted beside them. */
@@ -88,7 +98,7 @@ async function pick(engine: BrainEngine, opts: CatchUpOptions, lane: Lane, limit
   const picked: Picked[] = [];
   const excluded: string[] = [];
   for (let afterId = 0; ;) {
-    const rows = await listCatchUpPagesSql(engine, { sourceId: opts.sourceId, pipeline: lane.pipeline, reasons: CATCH_UP_REASONS, since: opts.since ?? null, types: lane.types, afterId, limit: BATCH });
+    const rows = await listCatchUpPagesSql(engine, { sourceId: opts.sourceId, pipeline: lane.pipeline, alsoSkippedIn: lane.alsoSkippedIn, reasons: CATCH_UP_REASONS, since: opts.since ?? null, types: lane.types, afterId, limit: BATCH });
     for (const row of rows) {
       afterId = Number(row.page_id);
       const page = await engine.getPage(row.slug, { sourceId: opts.sourceId });
@@ -165,9 +175,9 @@ export async function runFactsCatchUp(engine: BrainEngine, opts: CatchUpOptions)
     throw opError('config_error', 'Fact extraction is switched off, so nothing was sent.', 'Switch it on first: gbrain config set facts.extraction_enabled true. New pages and saved sessions then give facts again, too.');
   }
   const limit = opts.limit ?? CATCH_UP_DEFAULT_LIMIT;
-  const notes = await pick(engine, opts, NOTES, limit);
-  const conversations = await conversationLane(engine, opts.sourceId);
-  const talks = await pick(engine, opts, conversations, limit - notes.picked.length);
+  const lanes = await catchUpLanes(engine, opts.sourceId);
+  const notes = await pick(engine, opts, lanes.notes, limit);
+  const talks = await pick(engine, opts, lanes.conversations, limit - notes.picked.length);
   const model = await getFactsExtractionModel(engine);
   const slugs = talks.picked.map(({ page }) => page.slug);
   const preview = slugs.length ? await runExtractConversationFactsCore(engine, { sourceId: opts.sourceId, slugs, dryRun: true, overrideDisabled: true, sleepMs: 0 }) : null;
@@ -181,7 +191,7 @@ export async function runFactsCatchUp(engine: BrainEngine, opts: CatchUpOptions)
   if (!opts.apply) return report;
   if (maxUsd !== undefined && report.estimated_usd === null) throw opError('no_pricing', `No price is known for ${model}, so the limit of $${maxUsd} can't be kept and nothing was sent.`, `Register its price first: ${pricingSetCommand(model, 'chat')}. Without --max-usd the run needs no price.`);
 
-  for (const [lane, list] of [[NOTES, notes.excluded], [conversations, talks.excluded]] as const) for (const slug of list) await recordFactsSkip(engine, opts.sourceId, slug, 'excluded_conversation', lane.pipeline);
+  for (const [lane, list] of [[lanes.notes, notes.excluded], [lanes.conversations, talks.excluded]] as const) for (const slug of list) await recordFactsSkip(engine, opts.sourceId, slug, 'excluded_conversation', lane.pipeline);
   const tracker = new BudgetTracker({ maxCostUsd: maxUsd, worstCaseInput: true, label: 'facts-catch-up', pricingOverrides: await loadPricingOverrides(engine) });
   await withBudgetTracker(tracker, async () => {
     for (const picked of notes.picked) {
