@@ -441,8 +441,9 @@ async function pageFilePaths(engine: BrainEngine, sourceId: string, pageIds: num
 
 /** The canonical files, their .tmp evidence and the failure log; the .tmp copy carrying the claim is deleted. */
 function onDiskReports({ files, paths }: { files: string[]; paths: string[] }, claim: string, dryRun: boolean): StoreReport[] {
-  const needle = claim.toLowerCase();
-  const carrying = (path: string) => { try { return existsSync(path) && readFileSync(path, 'utf8').toLowerCase().includes(needle); } catch { return false; } };
+  // As prose, and as a table cell writes it (`<br>` for a line break, `\|` for a bar).
+  const needles = [claim.toLowerCase(), escapeFenceCell(claim).toLowerCase()];
+  const carrying = (path: string) => { try { const text = existsSync(path) ? readFileSync(path, 'utf8').toLowerCase() : ''; return needles.some(needle => text.includes(needle)); } catch { return false; } };
   const stale = files.filter(carrying);
   const tmp = files.map(f => `${f}.tmp`).filter(carrying);
   if (!dryRun) for (const path of tmp) { try { unlinkSync(path); } catch { /* reported below */ } }
