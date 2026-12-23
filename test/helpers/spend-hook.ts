@@ -18,6 +18,11 @@ export function installSpendHook() {
     /** Prints `text` for every "before" from now on; '' lets everything through. */
     answer: (text: string) => writeFileSync(at('answer'), text),
     stop: (reason = 'the day is full') => writeFileSync(at('answer'), JSON.stringify({ stop: true, reason })),
+    /** Lets `calls` through from now on, then stops. */
+    allow: (calls: number) => {
+      writeFileSync(at('left'), 'x'.repeat(calls));
+      write(`read -r line\ncase "$line" in *'"event":"before"'*) left=$(cat '${at('left')}'); if [ -n "$left" ]; then printf '%s' "\${left#x}" > '${at('left')}'; else echo '{"stop":true,"reason":"the day is full"}'; fi;; esac`);
+    },
     events: (): SpendHookEvent[] => existsSync(at('log')) ? readFileSync(at('log'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [],
     reset() { rmSync(at('log'), { force: true }); rmSync(at('.gbrain/spend-hook-stops'), { recursive: true, force: true }); write(normal); set([script]); hook.answer(''); },
     dispose: () => rmSync(home, { recursive: true, force: true }),

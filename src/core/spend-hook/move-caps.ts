@@ -209,7 +209,7 @@ const usesExample = (): boolean => {
 };
 
 /** config.json as it is now; null when there is none. One nobody can read throws, so it's never replaced. */
-const readConfigNow = () => readJson<GBrainConfig>(configPath());
+export const readConfigNow = () => readJson<GBrainConfig>(configPath());
 
 /**
  * The one-time move at startup. Returns the notice to show, or null when there is nothing to say. A brain without limits

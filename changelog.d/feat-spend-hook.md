@@ -1,7 +1,7 @@
 **You can plug in your own spending limit.** GBrain asks a program of yours before every paid model call and tells it afterwards what was used.
 
 ### Added
-- **`gbrain config set spend.hook '["/full/path/my-hook"]'`** runs that program before and after each paid call, for commands, `gbrain serve`, background jobs and guests. It gets one line of JSON: the feature, the model, the size, a price estimate and who asked, never your text. If it answers `{"stop":true,"reason":"..."}`, the call isn't made and the work waits: pages are still saved, search matches words, jobs try again later without using up an attempt. A program that fails twice counts as "stop". Each machine needs its own setting. See [spend controls](docs/operations/spend-controls.md#your-own-spending-hook).
+- **`gbrain config set spend.hook '["/full/path/my-hook"]'`** runs that program before and after each paid call, for commands, `gbrain serve`, background jobs and guests. It gets one line of JSON: the feature, the model, the size, a price estimate and who asked, never your text. If it answers `{"stop":true,"reason":"..."}`, the call isn't made and the work waits: pages are still saved, search matches words, jobs try again later without using up an attempt. Chunk summaries already paid for are kept for the next try. A program that fails twice counts as "stop". Each machine needs its own setting. See [spend controls](docs/operations/spend-controls.md#your-own-spending-hook).
 - `gbrain doctor` shows what is waiting because of the hook, and since when.
 
 ### Fixed

@@ -8,13 +8,15 @@
  * Real seams: a real child process, the real setting file, `invokeAI` and the gateway with stub transports.
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { invokeAI, isAIInvocationPolicyError, withAIAttribution, withAIInvocationGuard, type AIInvocation } from '../src/core/ai/invocation-guard.ts';
 import { chat, configureGateway, resetGateway, __setGenerateTextTransportForTests } from '../src/core/ai/gateway.ts';
 import { toAgentError } from '../src/core/agent-output.ts';
 import { cliRenderContext } from '../src/core/agent-output.ts';
 import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
+import { setSpendHookConfig } from '../src/commands/config/spend-hook.ts';
+import { saveConfig } from '../src/core/config.ts';
 import { readSpendHookWaits, testSpendHook } from '../src/core/spend-hook/hook.ts';
 import { isSpendHookStop, parseSpendHook, typedLimitUsd, withSpendRun } from '../src/core/spend-hook/setting.ts';
 import type { Check } from '../src/commands/doctor.ts';
@@ -185,6 +187,14 @@ describe('spend.hook', () => {
     expect((await doctor())[0]!.message).toContain("doesn't work");
     hook.set(undefined);
     expect(await doctor()).toEqual([]);
+  }));
+
+  test('a setting another command saves while the program is tried stays', () => inHome(async () => {
+    const file = join(hook.home, '.gbrain', 'config.json');
+    const cfg = JSON.parse(readFileSync(file, 'utf8'));
+    hook.write(`read -r line\nprintf '%s' '{"engine":"pglite","chat_model":"example:saved-meanwhile"}' > '${file}'`);
+    await setSpendHookConfig(cfg, JSON.stringify([hook.script]), saveConfig);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ chat_model: 'example:saved-meanwhile', spend: { hook: [hook.script] } });
   }));
 
   test('config set runs the program once and refuses one that fails', () => inHome(async () => {

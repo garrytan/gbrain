@@ -24,6 +24,8 @@ import { LIMIT_STOPPED_ASK_ABOVE, readLimitStoppedFactsPages, releaseFewLimitSto
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { waitForCompletion } from '../src/core/minions/wait-for-completion.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
+import { reembedPageWithContextualRetrieval } from '../src/core/contextual-retrieval-service.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { generatePerChunkSynopsis } from '../src/core/page-summary.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
@@ -167,6 +169,30 @@ for (const kind of testBackends()) {
       const summary = generatePerChunkSynopsis({ documentText: BODY, chunkText: BODY, pageTitle: 'T', pageSlug: 'meetings/x', sourceId: 'default', chunkIndex: 0, model: CHAT } as never);
       await expect(summary).rejects.toMatchObject({ code: 'spend_hook_stop' });
     }));
+
+    test('chunk summaries paid for before a stop are used by the next run, not paid for again', () => withEnv(ENV, async () => {
+      const slug = 'notes/summarized';
+      const sections = Array.from({ length: 6 }, (_, i) => `## Topic ${i}\n\n${`Topic ${i} covers the roadmap of acme-example in plain sentences. `.repeat(40)}`).join('\n\n');
+      await importFromContent(engine, slug, `---\ntitle: Summarized\ncontextual_retrieval: per_chunk_synopsis\n---\n\n${sections}\n`, { sourceId: 'default', noEmbed: true });
+      const chunks = (await engine.getChunks(slug, { sourceId: 'default' })).length;
+      expect(chunks).toBeGreaterThan(3);
+      let summaries = 0;
+      __setChatTransportForTests(async () => { summaries++; return { text: `Summary ${summaries} of the example topic.`, blocks: [{ type: 'text', text: `Summary ${summaries} of the example topic.` }], stopReason: 'end',
+        usage: { input_tokens: 40, output_tokens: 4, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: CHAT, providerId: 'anthropic' } as never; });
+      const reembed = () => withSpendRun({ id: randomUUID(), job: 'contextual_reindex_per_chunk' }, () =>
+        reembedPageWithContextualRetrieval({ engine, pageSlug: slug, sourceId: 'default', globalMode: 'title', synopsisModel: CHAT, chunkConcurrency: 1 } as never));
+      const kept = async () => (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM page_segment_derivations d JOIN pages p ON p.id=d.page_id WHERE p.slug=$1", [slug]))[0]!.n;
+
+      hook.allow(2);
+      await expect(reembed()).rejects.toMatchObject({ code: 'spend_hook_stop' });
+      expect({ summaries, kept: await kept() }).toEqual({ summaries: 2, kept: 1 });
+      hook.allow(chunks - 2); // every summary is paid for, and the embedding after them is stopped
+      await expect(reembed()).rejects.toMatchObject({ code: 'spend_hook_stop' });
+      expect(summaries).toBe(chunks);
+      hook.reset();
+      expect(await reembed()).toMatchObject({ kind: 'success', mode_applied: 'per_chunk_synopsis', chunks_embedded: chunks });
+      expect({ summaries, kept: await kept() }).toEqual({ summaries: chunks, kept: 0 });
+    }), 60_000);
 
     test('a stopped cycle phase is skipped and the next one still runs', () => withEnv(ENV, () => withSpendRun({ id: 'cycle:1' }, async () => {
       const ask = async () => { await chat({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 }); return { phase: 'synthesize', status: 'ok', duration_ms: 0, summary: 'done', details: {} } as never; };

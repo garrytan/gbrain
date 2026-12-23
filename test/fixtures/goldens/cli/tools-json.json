@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 367174,
-    "stdoutSha256": "dcdf849d9fa41a7b1f2415f100179abfc5cfec892aba5ca1a6cc03b484ebb8f4",
+    "stdoutBytes": 366623,
+    "stdoutSha256": "2efbf795fcab76cf7b1b6e25c496bb5a69762d5f243ce872ea91b8bf40d30acf",
     "toolNames": [
       "remember",
       "entity",
@@ -10109,7 +10109,7 @@
         "schema": {
           "properties": {
             "max_usd": {
-              "description": "USD cap for the auto modes. Auto modes need this or yes=true. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
+              "description": "USD cap for the auto modes, which need it. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
               "type": "number"
             },
             "mode": {

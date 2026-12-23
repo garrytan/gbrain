@@ -78,6 +78,7 @@ import { embeddingInputHash, synopsisDocumentHash, type EmbeddingTier } from './
 import { currentEmbeddingSignature } from './embedding.ts';
 import { estimatePageEmbedUsd, meterPaidCall } from './page-embedding-budget.ts';
 import { segmentSynopsisLead } from './page-body/segment-synopsis.ts';
+import { keepingPaidSynopses, type PaidSynopses } from './paid-synopses.ts';
 
 /**
  * v3 = chunks embed with optional contextual retrieval wrapper. The
@@ -463,6 +464,7 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
       // ── PHASE 2: single DB transaction ───────────────────────────
       const failure = await publish(attemptMode, corpus_generation, phase1.embeddedChunks);
       if (failure) return failure;
+      if (resolution.mode === 'per_chunk_synopsis') await args.engine.retireSegmentDerivations(page.id, [], { kind: 'synopsis' });
 
       if (fallbackReason != null) {
         return {
@@ -597,8 +599,8 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
       const estimateUsd = todo.reduce((usd, c) => usd
         + (c.chunk_source === 'fenced_code' ? 0 : estimateSynopsisCallUsd(synopsisModel, window.document, c.chunk_text, synopsisMaxTokens)), 0)
         + estimatePageEmbedUsd(todo.reduce((n, c) => n + wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source).length + SYNOPSIS_WRAPPER_CHARS, 0), embedSignature);
-      const metered = await meterPaidCall(engine, page, `synopsis:${synopsisModel}`, estimateUsd, async () => {
-        const synopsized = await synopsisWrappedTexts({ chunks: todo, sourceText: window.document, title: page.title, args, synopsisModel, synopsisMaxTokens });
+      const metered = await keepingPaidSynopses(engine, page.id, SYNOPSIS_DERIVATION_VERSION, paid => meterPaidCall(engine, page, `synopsis:${synopsisModel}`, estimateUsd, async () => {
+        const synopsized = await synopsisWrappedTexts({ paid, chunks: todo, sourceText: window.document, title: page.title, args, synopsisModel, synopsisMaxTokens });
         if (!Array.isArray(synopsized) && synopsized.kind !== 'page_level_fallback_requested') return synopsized;
         const tier: EmbeddingTier = Array.isArray(synopsized) ? 'per_chunk_synopsis' : 'title';
         const inputTexts = Array.isArray(synopsized) ? synopsized : todo.map(c => wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source));
@@ -607,7 +609,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
         } catch (err) {
           return classifyEmbedError(err, err instanceof Error ? err.message : String(err));
         }
-      });
+      }));
       unpricedModel = metered.unpricedModel ?? unpricedModel;
       if ('refused' in metered) {
         await derivation(segment, 'partial', anchors, { reason: unpricedModel ? 'unpriced_model' : metered.refused.reason === 'purge_sweep_pending' ? 'purge_sweep_pending' : 'budget_limited', ...(unpricedModel ? { model: unpricedModel } : {}),
@@ -725,25 +727,27 @@ async function tryBuildPhase1(opts: {
   // generate synopsis per chunk through a bounded sliding pool, then
   // batch embed at the end (D27 P2-2).
   const sourceText = readSourceTextWithFallback(page, chunks);
-  const wrappedTexts = await synopsisWrappedTexts({ chunks, sourceText, title, args, synopsisModel, synopsisMaxTokens });
-  if (!Array.isArray(wrappedTexts)) return wrappedTexts;
+  return keepingPaidSynopses(args.engine, page.id, SYNOPSIS_DERIVATION_VERSION, async paid => {
+    const wrappedTexts = await synopsisWrappedTexts({ paid, chunks, sourceText, title, args, synopsisModel, synopsisMaxTokens });
+    if (!Array.isArray(wrappedTexts)) return wrappedTexts;
 
-  // All chunks synthesized successfully. Single batch embed (D27 P2-2).
-  try {
-    const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
-    return {
-      kind: 'success',
-      embeddedChunks: chunks.map((c, i) => ({
-        ...c,
-        chunk_text: c.chunk_text, // canonical (D20-T1)
-        embedding: embeddings[i],
-        token_count: Math.ceil(wrappedTexts[i].length / 4),
-      })),
-    };
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    return classifyEmbedError(err, detail);
-  }
+    // All chunks synthesized successfully. Single batch embed (D27 P2-2).
+    try {
+      const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
+      return {
+        kind: 'success',
+        embeddedChunks: chunks.map((c, i) => ({
+          ...c,
+          chunk_text: c.chunk_text, // canonical (D20-T1)
+          embedding: embeddings[i],
+          token_count: Math.ceil(wrappedTexts[i].length / 4),
+        })),
+      };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return classifyEmbedError(err, detail);
+    }
+  });
 }
 
 type SynopsisChunk = Pick<ChunkInput, 'chunk_index' | 'chunk_text' | 'chunk_source'>;
@@ -753,6 +757,7 @@ type SynopsisChunk = Pick<ChunkInput, 'chunk_index' | 'chunk_text' | 'chunk_sour
  * sliding pool (fenced code passes through raw), or the first failing chunk's Phase 1 result.
  */
 async function synopsisWrappedTexts(opts: {
+  paid: PaidSynopses;
   chunks: readonly SynopsisChunk[];
   sourceText: string;
   title: string;
@@ -794,6 +799,7 @@ class ChunkSynopsisPhase1Error extends Error {
 }
 
 async function buildWrappedChunkText(opts: {
+  paid: PaidSynopses;
   chunk: SynopsisChunk;
   sourceText: string;
   title: string;
@@ -831,7 +837,7 @@ async function buildWrappedChunkText(opts: {
       leaseAcquired = true;
     }
     await assertEmbeddingSendAllowed(args.engine);
-    synopsisResult = await (args.generateSynopsis ?? generatePerChunkSynopsis)({
+    synopsisResult = await opts.paid.get([SYNOPSIS_PROMPT_VERSION, synopsisModel, synopsisMaxTokens ?? null, title, sourceText, c.chunk_text], () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
       documentText: sourceText,
       chunkText: c.chunk_text,
       pageTitle: title,
@@ -841,7 +847,7 @@ async function buildWrappedChunkText(opts: {
       model: synopsisModel,
       abortSignal: args.abortSignal,
       maxTokens: synopsisMaxTokens,
-    });
+    }));
   } finally {
     if (leaseAcquired && args.releaseSynopsisLease) {
       try {
