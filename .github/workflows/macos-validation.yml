@@ -269,7 +269,7 @@ jobs:
     # minutes, no log). The script now bounds each attempt itself, reports the
     # runner's memory and swap when it ends one.
     # The attempt bound is 1500 s, from 145 runs of 2026-12-18 to 12-22:
-    # median 550 s, fastest 246 s, and 10 cut off at the old 750 s bound while
+    # median 583 s, fastest 246 s, and 10 cut off at the old 750 s bound while
     # tsc was still working (no swap, 74% or more memory free; these machines
     # differ up to threefold in speed). A log-normal fit puts 1 run in 7 past
     # 750 s and 1 in 2,000 past 1500 s. One attempt fits the 27-minute step and
