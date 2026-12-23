@@ -410,7 +410,7 @@ rsync -a --exclude='.git' "$TARGET_DIR/" "$VERIFY_DIR/repo/"
   CTRL_COUNT="$(gbrain query "$CLEAN_CONTROL_QUERY" --limit 5 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); rows=d if isinstance(d,list) else d.get("results",[]); print(len(rows))')"
   [ "${CTRL_COUNT:-0}" -ge 1 ] || { echo "positive control query returned 0 rows — index verification invalid, ABORT"; exit 1; }
 
-  # Four negative leak queries (keyless keyword-only by default; require explicit consent before enabling external embeddings)
+  # Four negative leak queries (keyword-only: this throwaway brain has no embedding provider)
   gbrain query "compensation, salary, or equity" --limit 10
   gbrain query "who is underperforming or at risk of leaving" --limit 10
   gbrain query "family, health, home address, or personal life" --limit 10

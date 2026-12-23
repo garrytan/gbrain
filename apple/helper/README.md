@@ -56,8 +56,8 @@ Any program already running as you can read the signing keychain's password, or 
 | `POST /v1/admin/contacts` | none; this Mac only | the `contacts-setup` command uses it to ask macOS for Contacts access |
 | `POST /v1/contacts/batch` | an owner key (`GBrain-Sign`) for any change, or a `write:contacts:enrich` token for additive ones | up to 200 changes to contacts; loopback and tailnet listeners, see [Changing contacts](#changing-contacts) |
 | `POST /v1/admin/contacts-write` | none; this Mac only | the `contacts-restore` command uses it |
-| `GET /v1/imessage/attachments` | `read:imessage`, and a token named by `attachments-setup` | one message's attachment ids, types and sizes; this Mac only, see [Attachments](#attachments) |
-| `GET /v1/imessage/attachment-text` | the same | the text of one image or PDF, page by page; this Mac only |
+| `GET /v1/imessage/attachments` | `read:imessage` and a token named by `attachments-setup`; from another machine, the one token named for it | one message's attachment ids, types and sizes; this Mac, and [one other machine](#from-one-other-machine) if you name it, see [Attachments](#attachments) |
+| `GET /v1/imessage/attachment-text` | the same | the text of one image or PDF, page by page; the same machines |
 
 Without a cursor a thread page holds the newest messages, oldest first. With `since_rowid` it holds the messages after that row, in row order; `meta.next_since_rowid` is the cursor for the next page.
 
@@ -69,7 +69,7 @@ Without a cursor a thread page holds the newest messages, oldest first. With `si
 - Requests are limited to 8 KB (a send's body to 32 KB), 4 at a time, with a 10-second read timeout.
 - The log, `~/Library/Logs/gbrain-apple-helper.log`, records route, status, duration, row count and request id only.
 - A source module checks its permission without prompting. A missing grant returns a problem response, never a dialog. iMessage needs Full Disk Access, which macOS never asks for with a dialog. Contacts asks once, only when the owner runs `contacts-setup`.
-- The tailnet listener (`listen.tailnet` in the config) answers only the send route and `GET /v1/contacts/changes` (with a `read:contacts` token, while the contacts source is on), only to the peers it lists (Tailscale IPv4 addresses, never loopback or the Mac's own addresses). It binds the Mac's Tailscale IPv4 address on a `utun` interface, retries the bind while Tailscale comes up after a reboot, and runs apart from the loopback listener, so one never takes the other down. IPv4 only.
+- The tailnet listener (`listen.tailnet` in the config) answers only the send route and `GET /v1/contacts/changes` (with a `read:contacts` token, while the contacts source is on) and the two [attachment](#attachments) routes (for the one token and machine you named), only to the peers it lists (Tailscale IPv4 addresses, never loopback or the Mac's own addresses). It binds the Mac's Tailscale IPv4 address on a `utun` interface, retries the bind while Tailscale comes up after a reboot, and runs apart from the loopback listener, so one never takes the other down. IPv4 only.
 
 ## Config
 
@@ -108,6 +108,7 @@ gbrain-apple-helper serve
 gbrain-apple-helper send-setup [--off]
 gbrain-apple-helper contacts-setup [--off]
 gbrain-apple-helper attachments-setup --token <name>
+gbrain-apple-helper attachments-setup --token <name> --from <Tailscale address>
 gbrain-apple-helper attachments-setup --off [--token <name>]
 gbrain-apple-helper self-test
 gbrain-apple-helper send-key add --name <name> --public-key-file <path or ->
@@ -129,6 +130,18 @@ A message only says whether it has an attachment. These two routes return the id
 `gbrain-apple-helper attachments-setup --token <name>` lets one token that already reads messages (`read:imessage`) read attachments too. It first runs `self-test`, and turns nothing on if that fails. `attachments-setup --off` stops it from the next request on, for every token or for the one `--token` names. Removing a token takes its permission away as well, and so does `token add` with a different token under the same name. This is the owner's decision, and an agent should ask before it runs the command. The setting is no barrier against software that already runs as you: it can change the config, like any other file of yours.
 
 The names are kept in the config as `"attachments": { "tokens": ["<name>"] }`. A helper from before this block ignores it, so going back needs no change to the config. It needs no macOS permission beyond the Full Disk Access that reading messages needs.
+
+### From one other machine
+
+An agent on another machine, such as a server, can read attachments too. You name that one machine and one token at the Mac:
+
+1. Make a new token on the other machine, and save its SHA-256 at the Mac with no scope: `gbrain-apple-helper token add --name <name> --verifier <sha256>`.
+2. Add the machine's Tailscale address to `listen.tailnet.allowed_peers` and restart the helper, unless it is there already.
+3. `gbrain-apple-helper attachments-setup --token <name> --from <the machine's Tailscale address>`.
+
+That token works only from that address, and only for the two attachment routes. It can't read messages or contacts, and on the Mac itself it is refused. The other machine still has to know the thread, message and attachment ids; the helper doesn't list conversations for it. The command refuses a token that has any scope or is saved under a second name. It turns the iMessage source on if it was off, and refuses if that would let another token on the Mac read messages.
+
+There is one such machine at a time: naming another replaces it. `attachments-setup --off --token <name>` stops it from the next request on and leaves the token without any use. The config keeps it as `"attachments": { "tokens": [], "remote": { "token": "<name>", "address": "100.64.0.10" } }`; an earlier helper ignores `remote`. Requests are plain HTTP inside Tailscale's encryption.
 
 ### Requests
 
