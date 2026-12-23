@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { BackupStillOn } from '../src/core/backup-still-on.ts';
@@ -234,6 +234,13 @@ describe('#13111 backup that stays on', () => {
     copyFileSync(hookOf(top), `${hookOf(top)}.bak`);
     chmodSync(`${hookOf(top)}.bak`, 0o755);
     expect((await off(top)).backup?.still_pushing).toBe(true);
+
+    // Hooks in a tracked folder: the copy goes into .git, so nobody commits it by accident.
+    const tracked = makeWorkspaceRepo('tracked', ['wiki']).work;
+    runGit(tracked, 'config', 'core.hooksPath', '.githooks');
+    await hardenLocal(join(tracked, 'wiki'), 'wiki-13111');
+    sh((await off(join(tracked, 'wiki'))).backup!.commands[0]!.command);
+    expect([existsSync(join(tracked, '.githooks', 'post-commit')), existsSync(join(tracked, '.git', 'post-commit.gbrain-off'))]).toEqual([false, true]);
   }), T * 2);
 
   test('a source that was never backed up, and one another source backs up, are not reported', () => withDurabilityEnv('quiet', async () => {

@@ -1257,7 +1257,7 @@ export function probeBackup(path: string): BackupProbe {
     if (list(CRED_MANAGED_KEY).at(-1) === 'true') probe.credential = list('credential.helper').find(v => v.startsWith('store --file ')) ?? null;
     let body = '';
     try { body = readFileSync(probe.hookPath, 'utf-8'); } catch (err) { if (!isMissing(err)) throw err; }
-    if (body.includes(HOOK_BANNER)) Object.assign(probe, { hook: 'on', hookCopy: freeName(`${probe.hookPath}.gbrain-off`) });
+    if (body.includes(HOOK_BANNER)) Object.assign(probe, { hook: 'on', hookCopy: freeName(`${pathContains(common, dir) ? dir : common}/post-commit.gbrain-off`) });
     else if (/^[^#\n]*\bpush\b/m.test(body)) Object.assign(probe, { hook: 'unknown', why: `${probe.hookPath} is not marked as gbrain's, but it mentions a push.` });
   } catch (err) {
     Object.assign(probe, { hook: 'unknown', why: `The repository could not be read (${asErrorCode(err)}).` });
@@ -1301,7 +1301,10 @@ export function backupStillOn(folder: string | null | undefined, sourceId: strin
 /** What removing this source would leave on. Changes nothing. */
 export async function backupAfterRemoval(sourceId: string, repoPath: string | null | undefined, knownSources: readonly KnownSource[]): Promise<BackupStillOn | null> {
   let backup: BackupStillOn | null = null;
-  if (repoPath) await unhardenBrainRepo({ repoPath, sourceId, knownSources, dryRun: true, verifyCronOwnership: true, onBackup: (b) => { backup = b; } });
+  try {
+    if (repoPath) await unhardenBrainRepo({ repoPath, sourceId, knownSources, dryRun: true, verifyCronOwnership: true, onBackup: (b) => { backup = b; } });
+  } catch { // silent-read-ok: only the early notice; the removal itself reports the same failure
+  }
   return backup;
 }
 
@@ -1309,22 +1312,25 @@ const rememberedDir = () => join(gbrainHome(), 'backup-still-on');
 
 /** Keeps the folder on this machine, so doctor can go on showing it after the source itself is gone. */
 export function rememberBackup(b: BackupStillOn): void {
-  mkdirSync(rememberedDir(), { recursive: true });
-  writeFileSync(join(rememberedDir(), `${createHash('sha256').update(`${b.source_id}\n${b.folder}`).digest('hex').slice(0, 24)}.json`), JSON.stringify({ source_id: b.source_id, folder: b.folder }));
+  try {
+    mkdirSync(rememberedDir(), { recursive: true });
+    writeFileSync(join(rememberedDir(), `${createHash('sha256').update(`${b.source_id}\n${b.folder}`).digest('hex').slice(0, 24)}.json`), JSON.stringify({ source_id: b.source_id, folder: b.folder }));
+  } catch (err) { console.error(`[gbrain] Doctor won't show this later, because it could not be saved: ${(err as Error).message}`); }
 }
+
+function rememberedFiles(): { file: string; source_id: string; folder: string }[] {
+  if (!existsSync(rememberedDir())) return [];
+  return readdirSync(rememberedDir()).sort().flatMap((f) => {
+    const file = join(rememberedDir(), f);
+    try { return [{ file, ...JSON.parse(readFileSync(file, 'utf-8')) as { source_id: string; folder: string } }]; } catch { return []; } // silent-read-ok: a half-written note names no folder
+  });
+}
+
+export const rememberedBackups = (): { source_id: string; folder: string }[] => rememberedFiles().map(({ source_id, folder }) => ({ source_id, folder }));
 
 /** Hardening a folder again makes its backup wanted, so doctor stops asking about it. */
 function forgetBackup(folder: string): void {
-  if (!existsSync(rememberedDir())) return;
-  for (const f of readdirSync(rememberedDir())) {
-    const file = join(rememberedDir(), f);
-    if (canonicalComparePath((JSON.parse(readFileSync(file, 'utf-8')) as { folder: string }).folder) === canonicalComparePath(folder)) rmSync(file);
-  }
-}
-
-export function rememberedBackups(): { source_id: string; folder: string }[] {
-  if (!existsSync(rememberedDir())) return [];
-  return readdirSync(rememberedDir()).sort().map(f => JSON.parse(readFileSync(join(rememberedDir(), f), 'utf-8')) as { source_id: string; folder: string });
+  for (const r of rememberedFiles()) if (canonicalComparePath(r.folder) === canonicalComparePath(folder)) rmSync(r.file, { force: true });
 }
 
 /**

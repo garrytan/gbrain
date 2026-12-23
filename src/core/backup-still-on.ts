@@ -121,7 +121,7 @@ export function formatBackup(b: BackupStillOn): string {
   return [
     b.message,
     ...(b.commands.length > 0 ? ['To turn it off, ask the user, then run:', ...b.commands.flatMap(c => [`  ${c.command}`, `    ${c.effect}`])] : []),
-    'gbrain changed nothing here. gbrain doctor shows this until it is off.',
+    'gbrain left the hook and the credential as they are. gbrain doctor shows this until they are off.',
     'Next: ask_user',
   ].join('\n');
 }
