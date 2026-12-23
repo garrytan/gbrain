@@ -122,7 +122,7 @@ describe('#5876 discovery and filters (D6/E10)', () => {
     const judge: ChronicleJudge = async () => { calls++; return { events: [] }; };
     for (const flag of ['dated_since', 'since']) {
       const name = `--${flag.replace('_', '-')}`;
-      for (const bad of ['last week', 'week 3', 'last week 2026', '2026-13-45', '2026-02-30', '', '  ']) {
+      for (const bad of ['last week', 'week 3', 'March 1', '2026-13-45', '2026-02-30', 'infinity', '', '  ']) {
         for (const mode of [{ yes: true }, { yes: true, max_usd: 5 }, { dry_run: true }]) {
           const error = await run({ [flag]: bad, ...mode }).then((r) => ({ accepted: r.queued }), (e) => e);
           expect({ flag, bad, mode, error: error instanceof Error ? error : null, accepted: error.accepted }).toMatchObject({
@@ -139,11 +139,13 @@ describe('#5876 discovery and filters (D6/E10)', () => {
     const now = new Date('2026-03-10T12:00:00Z');
     await engine.putPage('meetings/old', { type: 'meeting', title: 'old', compiled_truth: LONG, frontmatter: { date: '2024-01-05' } });
     await engine.putPage('meetings/new', { type: 'meeting', title: 'new', compiled_truth: LONG, frontmatter: { date: '2026-03-05' } });
-    for (const datedSince of ['2026-03-01', '2026-03-01T00:00:00Z', '9d']) {
+    for (const datedSince of ['2026-03-01', '2026-03-01T00:00:00Z', '9d', 'March 1, 2026', '3/1/26', '2026-03', '20260301']) {
       expect(await runChronicleBackfill(engine, { dryRun: true, datedSince, now })).toMatchObject({ queued: 1, skipped: { before_dated_since: 1 } });
     }
     const r = await runChronicleBackfill(engine, { dryRun: true, sourceId: 'default', since: '7d', datedSince: '2026-03-01', now });
     expect(r.next_command).toContain('--since 2026-03-03 --dated-since 2026-03-01 ');
+    for (const since of ['yesterday', 'March 1, 2026']) expect((await run({ dry_run: true, since })).queued).toBe(2); // both were updated today
+    expect((await run({ dry_run: true, since: 'tomorrow' })).queued).toBe(0);
     expect((await run({ yes: true, dated_since: '2026-03-01' })).queued).toBe(1);
     expect(await queued()).toEqual(['default:meetings/new']);
   });

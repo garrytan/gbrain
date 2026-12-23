@@ -32,7 +32,8 @@ import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, RUN_NOW_COMMAND } from
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_TYPES, RESCUE_SLUG_PREFIXES, chroniclePageDate, isChronicleEligible } from './eligibility.ts';
 import { upsertChronicleRow } from './ledger.ts';
-import { parseSince } from '../since.ts';
+import { dateRefusal, readDateFilter } from '../date-filter.ts';
+import { isDatetimeInputError } from '../utils.ts';
 
 export interface ChronicleBackfillOpts {
   /** Only pages updated on/after this date (YYYY-MM-DD). */
@@ -99,28 +100,28 @@ function quote(value: string): string {
   return /^[\w.:/@+=-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-/**
- * The instant a date filter names (the shared `--since` grammar), or none when the flag is absent. An unreadable date used
- * to compare false with every page, and a blank one (an unset shell variable) read as no filter: both queued every page (#13482).
- */
-function filterDate(flag: string, value: string | undefined, now: Date): string | undefined {
+/** The date a filter names; what only the database reads (`yesterday`, `20260301`) is read there. */
+async function filterDate(engine: BrainEngine, flag: string, value: string | undefined, now: Date): Promise<string | undefined> {
   if (value === undefined) return undefined;
-  const refusal = (why: string) => opError('invalid_params', `${flag} ${why}. Nothing was queued.`,
-    `Pass a date like ${flag} 2026-03-01, or an age like ${flag} 7d.`);
-  if (!value.trim()) throw refusal('needs a date');
+  if (!value.trim()) throw dateRefusal(flag, value);
+  const at = readDateFilter(value, now.getTime());
+  if (at !== null) return at;
+  let day = '';
   try {
-    return parseSince(value, flag, now.getTime());
-  } catch {
-    throw refusal(`"${value}" is not a date gbrain can read`);
+    day = (await engine.executeRaw<{ day: string }>('SELECT $1::text::date::text AS day', [value]))[0].day;
+  } catch (e) { // capability-refusal-ok: only the error for an unreadable date stays here
+    if (!isDatetimeInputError(e)) throw e;
   }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw dateRefusal(flag, value); // `infinity` is a date to Postgres, but no Date
+  return day;
 }
 
 export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleBackfillOpts): Promise<ChronicleBackfillResult> {
   const dryRun = opts.dryRun === true;
   const limit = opts.limit && opts.limit > 0 ? Math.floor(opts.limit) : DEFAULT_LIMIT;
   const now = opts.now ?? new Date();
-  const since = filterDate('--since', opts.since, now)?.slice(0, 10); // pages are matched by update day
-  const datedSince = filterDate('--dated-since', opts.datedSince, now);
+  const since = (await filterDate(engine, '--since', opts.since, now))?.replace(/T.*/, ''); // pages are matched by update day
+  const datedSince = await filterDate(engine, '--dated-since', opts.datedSince, now);
   const settings = await chronicleSettings(engine);
   const overrides = await loadPricingOverrides(engine);
   const maxUsd = opts.maxUsd ?? null;
@@ -197,7 +198,7 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   const emitSourceFlag = Boolean(singleSource) && (singleSource !== 'default' || hasNamedSources);
   const selectionFlags = [
     since ? `--since ${since}` : '',
-    datedSince ? `--dated-since ${datedSince.replace('T00:00:00.000Z', '')}` : '',
+    datedSince ? `--dated-since ${datedSince}` : '',
     opts.recent ? '--recent' : '',
     `--limit ${limit}`,
   ].filter(Boolean).join(' ');

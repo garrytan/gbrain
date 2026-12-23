@@ -104,6 +104,7 @@ import { writeReceipt, shortRunId } from '../core/extract/receipt-writer.ts';
 import { upsertExtractRollup, classifyRunStop } from '../core/extract/rollup-writer.ts';
 import { ALLOWED_TYPES, ALLOWED_TYPE_ALIASES, isConversationFactsEligiblePage, pageTypesForAllowed, requireParseableConversationFlag, type AllowedType } from '../core/facts/conversation-types.ts';
 import { TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE } from '../core/facts/audit-sources.ts';
+import { dateFilter } from '../core/date-filter.ts';
 import { resolveDefaultVisibility, tightenToStoredPage, type FactVisibility } from '../core/facts/visibility.ts';
 import { formatSaveTimeResolutionCounts } from '../core/entities/resolve-on-save.ts';
 import { conversationEntityHints } from '../core/facts/conversation-entity-hints.ts';
@@ -1588,7 +1589,7 @@ export function parseArgs(args: string[]): ParsedArgs {
       continue;
     }
     if (a === '--source-id') { out.sourceId = args[++i]; continue; }
-    if (a === '--since') { out.sinceIso = args[++i]; continue; }
+    if (a === '--since') { out.sinceIso = dateFilter('--since', args[++i]); continue; }
     if (a === '--types') {
       const v = args[++i] ?? '';
       const parts = v.split(',').map((s) => s.trim()).filter(Boolean);
@@ -1628,12 +1629,6 @@ export function parseArgs(args: string[]): ParsedArgs {
     }
   }
   if (out.grammar !== undefined && (!out.slug || out.slugs?.length)) out.error = '--grammar chooses the format of one page: pass it with --slug <slug>';
-  if (out.sinceIso) {
-    const ms = Date.parse(out.sinceIso);
-    if (!Number.isFinite(ms)) {
-      out.error = `Invalid --since: ${out.sinceIso}`;
-    }
-  }
   return out;
 }
 

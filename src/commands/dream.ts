@@ -39,6 +39,8 @@ import { usageError, writeCliError, writeCliRefusal } from '../cli/cli-error.ts'
 import { printHelpText } from '../cli/help/render.ts';
 import { cliRenderContext, renderAction, shellQuote, type Action } from '../core/agent-output.ts';
 import { codeEntry } from '../core/error-catalogue.ts';
+import { dateRefusal } from '../core/date-filter.ts';
+import { isCalendarDay } from '../core/since.ts';
 import { fetchSource } from '../core/sources-load.ts';
 import { completedFullCycle, recordDreamFullCycle } from '../core/dream-last-cycle.ts';
 import { existsSync } from 'fs';
@@ -179,19 +181,22 @@ function parseArgs(args: string[]): DreamArgs {
   const inputFile = inputIdx !== -1 ? args[inputIdx + 1] ?? null : null;
 
   const dateIdx = args.indexOf('--date');
-  const date = dateIdx !== -1 ? args[dateIdx + 1] ?? null : null;
+  const date = dateIdx !== -1 ? args[dateIdx + 1] ?? '' : null;
+  if (date !== null && (!date.trim() || (ISO_DATE_RE.test(date) && !isCalendarDay(date)))) dreamExit(dateRefusal('--date', date), json);
   if (date && !ISO_DATE_RE.test(date)) {
     dreamExit(usageError(`--date must be YYYY-MM-DD; got "${date}"`, 'Example: gbrain dream --phase synthesize --date 2026-01-31'), json);
   }
 
   const fromIdx = args.indexOf('--from');
-  const from = fromIdx !== -1 ? args[fromIdx + 1] ?? null : null;
+  const from = fromIdx !== -1 ? args[fromIdx + 1] ?? '' : null;
+  if (from !== null && (!from.trim() || (ISO_DATE_RE.test(from) && !isCalendarDay(from)))) dreamExit(dateRefusal('--from', from), json);
   if (from && !ISO_DATE_RE.test(from)) {
     dreamExit(usageError(`--from must be YYYY-MM-DD; got "${from}"`, 'Example: gbrain dream --phase synthesize --from 2026-01-01 --to 2026-01-31'), json);
   }
 
   const toIdx = args.indexOf('--to');
-  const to = toIdx !== -1 ? args[toIdx + 1] ?? null : null;
+  const to = toIdx !== -1 ? args[toIdx + 1] ?? '' : null;
+  if (to !== null && (!to.trim() || (ISO_DATE_RE.test(to) && !isCalendarDay(to)))) dreamExit(dateRefusal('--to', to), json);
   if (to && !ISO_DATE_RE.test(to)) {
     dreamExit(usageError(`--to must be YYYY-MM-DD; got "${to}"`, 'Example: gbrain dream --phase synthesize --from 2026-01-01 --to 2026-01-31'), json);
   }
