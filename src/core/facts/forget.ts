@@ -175,7 +175,7 @@ async function expiryHeld(engine: BrainEngine, row: FactDbRow): Promise<string |
 }
 
 const readFactRow = (db: BrainEngine, factId: number, lock = false) => db.executeRaw<FactDbRow>(
-  `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, valid_until::text AS valid_until, visibility, fact, source
+  `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility, fact, source, valid_until::text AS valid_until
      FROM facts WHERE id = $1${lock ? ' FOR UPDATE' : ''}`,
   [factId],
 );
