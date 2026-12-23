@@ -518,6 +518,7 @@ describe('writeback lane (ambient memory backstop)', () => {
 
   test('#13603: an excluded conversation is sent from neither lane and stays pending; unreadable exclusions send nothing', async () => {
     await engine.setConfig('memory.auto_writeback', 'salient');
+    await engine.setConfig('dream.synthesize.exclude_patterns', '["medical","therapy"]');
     let calls = 0;
     __setChatTransportForTests(async (): Promise<ChatResult> => { calls++; throw new Error('sent'); });
     const reasons = async (lane: 'writeback' | undefined, sessionId: string, file: string) => {

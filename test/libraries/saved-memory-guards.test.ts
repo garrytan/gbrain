@@ -8,6 +8,7 @@ import { __setChatTransportForTests, configureGateway, resetGateway, type ChatRe
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { awaitPendingEvalCaptures, captureEvalCandidate } from '../../src/core/eval-capture.ts';
 import { extractFactsFromTurnWithOutcome } from '../../src/core/facts/extract.ts';
+import { REQUESTED_TEXT } from '../../src/core/facts/exclusions.ts';
 import { insertLibraryRow } from '../../src/core/engine-sql/libraries.ts';
 import { withoutLibraryText } from '../../src/core/libraries/envelope-markers.ts';
 import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
@@ -114,7 +115,7 @@ describe('facts taken from saved text', () => {
   });
 
   test('the model that extracts facts never sees an excerpt or a line that cites one', async () => {
-    const outcome = await extractFactsFromTurnWithOutcome({ turnText: `Alice Example moved to Lisbon.\n\n${EXCERPT}\n\n${OWN_NOTE}\nShe likes window seats.`, source: 'test:libraries' });
+    const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT, turnText: `Alice Example moved to Lisbon.\n\n${EXCERPT}\n\n${OWN_NOTE}\nShe likes window seats.`, source: 'test:libraries' });
     expect(outcome.ok).toBe(true);
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain('Alice Example moved to Lisbon.');
@@ -124,7 +125,7 @@ describe('facts taken from saved text', () => {
 
   test('text that is only an excerpt is not sent at all', async () => {
     seen.length = 0;
-    expect(await extractFactsFromTurnWithOutcome({ turnText: EXCERPT, source: 'test:libraries' })).toEqual({ ok: true, facts: [] });
+    expect(await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT, turnText: EXCERPT, source: 'test:libraries' })).toEqual({ ok: true, facts: [] });
     expect(seen).toEqual([]);
   });
 
