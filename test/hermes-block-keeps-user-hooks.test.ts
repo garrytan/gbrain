@@ -284,10 +284,11 @@ describe('a hook of the user\'s that resembles gbrain\'s is theirs', () => {
   const fewerTools = hermesTurnHookCommand(mcp).replace(', `mcp__example__get_page`', '');
   const ownLauncher = rule.replaceAll('gbrain search', 'gbrain-calendar search').replaceAll('gbrain query', 'gbrain-calendar query');
   const namedAlike = resolver.replace('/opt/gbrain/bin/gbrain', '/opt/example/gbrain-calendar-wrapper');
+  const ownScript = resolver.replace('/opt/gbrain/hook-launcher/gbrain-hook', '/opt/example/personal/gbrain-hook');
   const oneWord = resolver.replace('hook user-prompt --harness hermes', "hook 'user-prompt --harness hermes'");
   const outer = `/opt/example/log ${resolver.slice('/usr/bin/env '.length)}`;
   const entry = (command: string) => `    - command: ${JSON.stringify(command)}\n      timeout: 9\n`;
-  for (const [what, command] of Object.entries({ extended, longer, live, wrapper, wrapped, otherServer, fewerTools, ownLauncher, namedAlike, oneWord, outer })) {
+  for (const [what, command] of Object.entries({ extended, longer, live, wrapper, wrapped, otherServer, fewerTools, ownLauncher, namedAlike, ownScript, oneWord, outer })) {
     for (const [place, edit] of [['inside', (t: string) => t.replace(END, entry(command) + END)], ['under', (t: string) => t + entry(command)]] as const) {
       test(`${what}, ${place} the block: kept with its approval by setup, both removals and a hermes command`, () => {
         const d = hermes('model: x\n', edit, [guardApproval, { event: 'pre_llm_call', command }]);
@@ -408,6 +409,14 @@ describe('whatever hermes makes of the file, the guard is in it afterwards and i
       expect(remove(d).action).toBe('remove');
       expect(config(d)).toEqual({ base: { timeout: 5 }, hooks: { pre_tool_call: [guardEntry] } });
     }
+  });
+
+  test('a guard hermes wrote out itself, with a note on it, stays as hermes left it', () => {
+    const d = hermes('base: &x {timeout: 5}\n', (t) => inside(t).replace(`"${GUARD}"\n      timeout: 5\n`, `"${GUARD}" # asks before rm\n      <<: *x\n`));
+    withHermesHookBlockSetAside(d, () => writeFileSync(at(d), text(d).replace('&x ', '').replace('<<: *x', 'timeout: 5')));
+    expect(text(d)).toContain('# asks before rm\n      timeout: 5\n');
+    expect(config(d).hooks.pre_tool_call).toEqual([guardEntry]);
+    expect(sync(d)).toMatchObject({ action: 'print', snippet: expect.stringContaining('pre_llm_call') });
   });
 
   test('comments stay when hermes leaves nothing else', () => {

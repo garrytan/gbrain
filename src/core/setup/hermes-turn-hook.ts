@@ -36,7 +36,7 @@ import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { probeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
 import { renderBrainFirstTurnRule, writeUnlessChanged, type BrainFirstAccess } from './brain-first.ts';
 import { hasUserHooks, ownCommands, ownEntries, readHermesConfig, removeBlockEntries, setBlockAside, setBlockEntry, type HookBlock } from './hermes-hook-block.ts';
-import { HOOK_LAUNCHER_NAME, shellWords } from './hook-launcher.ts';
+import { isHookLauncherPath, shellWords } from './hook-launcher.ts';
 import { isSkillResolverCommand, SKILL_RESOLVER_LANE_TOKEN } from './skill-resolver-lane.ts';
 
 const MARKERS: BlockMarkers = { begin: '# gbrain:turn-rule:begin', end: '# gbrain:turn-rule:end', label: 'turn-rule', rerun: 'gbrain setup hermes --instructions-only' };
@@ -178,7 +178,7 @@ const LANES: Record<HermesHookLane, { timeout: number; what: string }> = {
 function isResolverEntryCommand(command: string): boolean {
   const words = shellWords(command) ?? [];
   const [launcher, bin, ...args] = words.slice(words[2]?.startsWith('GBRAIN_HOME=') ? 3 : 2);
-  return words[0] === '/usr/bin/env' && words[1] === SKILL_RESOLVER_LANE_TOKEN && basename(launcher ?? '') === HOOK_LAUNCHER_NAME
+  return words[0] === '/usr/bin/env' && words[1] === SKILL_RESOLVER_LANE_TOKEN && isHookLauncherPath(launcher ?? '')
     && isGbrainFile(bin) && isDeepStrictEqual(args, ['hook', 'user-prompt', '--harness', 'hermes']);
 }
 

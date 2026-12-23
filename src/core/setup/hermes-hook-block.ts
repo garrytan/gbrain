@@ -243,8 +243,8 @@ const isEmptyHooks = (hooks: unknown) => hooks === undefined || hooks === null |
 /**
  * `now`, which Hermes wrote from `aside`, with the hooks: section of `text` in place of its own (at the end when it
  * has none). In order: the block and all it holds, only its hooks: section, only the user's own hooks, and last the
- * hooks written out anew, for lines that no longer read the same without something Hermes dropped (a YAML anchor). The
- * first that reads as `now` with those hooks and nothing else changed is the answer; null when none does.
+ * hooks written out anew, for lines that no longer read the same without something Hermes dropped (a YAML anchor), only
+ * when Hermes left no hooks whose notes that would lose. The first that reads as `now` with those hooks and nothing else changed is the answer; null when none does.
  */
 function withHooksBack<L extends string>(b: HookBlock<L>, text: string, aside: string, now: string): string | null {
   const bom = now.startsWith('\uFEFF') ? '\uFEFF' : '';
@@ -264,7 +264,7 @@ function withHooksBack<L extends string>(b: HookBlock<L>, text: string, aside: s
   };
   const keys = [...body.split('\n').entries()].filter(([, l]) => HOOKS_KEY.test(l)).map(([i]) => i);
   const anew = () => dump({ hooks: readHermesConfig(text)?.hooks }, { lineWidth: -1, noRefs: true, forceQuotes: true, quotingType: '"' }).trimEnd().split('\n');
-  for (const [from, candidates] of [[text, section(text, true)], [aside, section(aside, false)], [text, [[b.markers.begin, ...anew(), b.markers.end]]]] as const) {
+  for (const [from, candidates] of [[text, section(text, true)], [aside, section(aside, false)], [text, isEmptyHooks(during.hooks) ? [[b.markers.begin, ...anew(), b.markers.end]] : []]] as const) {
     const expected = { ...during, hooks: readHermesConfig(from)?.hooks };
     for (const candidate of candidates) {
       const added = candidate.map((l) => l.replace(/\r$/, '') + cr);
