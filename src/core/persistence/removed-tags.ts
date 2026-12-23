@@ -47,9 +47,11 @@ export async function tagsFileLost(engine: BrainEngine, input: {
   return { lost: missing.filter(tag => had.has(tag)), checked };
 }
 
-/** The file's blobs in the commits since the page exists, the one before each included: an older file at the path is no version of this page. */
+/** The file's blobs since the page exists, back to the commit that added the file, the one before each commit included: an older, deleted file at the path is no version of this page. */
 async function versionsSince(root: string, path: string, commit: string, created: Date): Promise<string[]> {
   const log = await gitBytes(root, ['log', '--format=', '--raw', '--no-abbrev', '--no-renames', `--max-count=${HISTORY_DEPTH}`, `--since=${created.toISOString().slice(0, 19)}Z`,
     '--end-of-options', commit, '--', `:(literal)${path.split('\\').join('/')}`], AbortSignal.timeout(HISTORY_MS));
-  return [...log.toString('utf8').matchAll(/^:\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) /gm)].flatMap(([, before, after]) => [after!, before!]).filter(oid => /[^0]/.test(oid));
+  const changes = [...log.toString('utf8').matchAll(/^:\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) /gm)].map(([, before, after]) => ({ before: before!, after: after! }));
+  const added = changes.findIndex(change => /^0+$/.test(change.before));
+  return (added < 0 ? changes : changes.slice(0, added + 1)).flatMap(change => [change.after, change.before]).filter(oid => /[^0]/.test(oid));
 }

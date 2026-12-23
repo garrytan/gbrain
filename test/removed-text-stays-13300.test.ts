@@ -40,25 +40,27 @@ for (const backend of testBackends()) {
     }), 120_000);
     afterAll(async () => { await disposePersistenceConsumer(engine); await close(); rmSync(home, { recursive: true, force: true }); });
 
-    async function source(files: Record<string, string>, opts: { durable?: boolean; retired?: Record<string, string> } = {}) {
+    async function source(files: Record<string, string>, opts: { durable?: boolean; retired?: Record<string, string>; retiredAt?: string; canonical?: boolean; dbOnly?: string; segmented?: boolean } = {}) {
       const id = `notes-${randomUUID().slice(0, 8)}`, root = join(home, id);
       const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
       mkdirSync(root);
       git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Example'); git('config', 'user.email', 'example@example.invalid');
       if (opts.durable) { writeFileSync(join(root, '.git/hooks/post-commit'), '#!/bin/sh\n# gbrain brain-durability post-commit hook (v0.42.44+)\nexit 0\n'); chmodSync(join(root, '.git/hooks/post-commit'), 0o755); }
       const file = (slug: string) => join(root, `${slug}.md`), read = (slug: string) => readFileSync(file(slug), 'utf8');
+      const old = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { stdio: 'ignore', env: { ...process.env, GIT_COMMITTER_DATE: opts.retiredAt ?? '2026-01-01T00:00:00Z' } });
       if (opts.retired) {
-        const old = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { stdio: 'ignore', env: { ...process.env, GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' } });
         for (const [slug, text] of Object.entries(opts.retired)) writeFileSync(file(slug), text);
         old('add', '-A'); old('commit', '-qm', 'old notes'); old('rm', '-q', '--', '*.md'); old('commit', '-qm', 'retired');
       }
+      if (opts.dbOnly) { mkdirSync(join(root, opts.dbOnly)); writeFileSync(join(root, 'gbrain.yml'), `storage:\n  db_only:\n    - ${opts.dbOnly}\n`); }
       for (const [slug, text] of Object.entries(files)) writeFileSync(file(slug), text);
-      git('add', '-A'); git('commit', '-qm', 'notes');
+      git('add', '-A'); (opts.retiredAt ? old : git)('commit', '-qm', 'notes');
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-      await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [id, root]);
+      await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [id, root, JSON.stringify(opts.canonical ? { canonical: 'git' } : {})]);
       await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_name, scope, source_id) VALUES ($1, $1, 'read write', $1)`, [id]);
       await registerLocalWriter(engine, 'cli');
       await claimWorktree(engine, id, root);
+      await engine.setConfig('pages.segmented_storage', opts.segmented ? 'on' : 'off');
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       const auth = { token: 't', clientId: id, principal: { kind: 'oauth_client', id }, scopes: ['read', 'write'], sourceId: id, allowedSources: [id] };
       const call = async (tool: string, args: Record<string, unknown>, remote = true) => {
@@ -192,8 +194,8 @@ for (const backend of testBackends()) {
         expect(await s.tags('topic')).toEqual(['enriched', 'house']);
       }), 120_000);
 
-      test('control: a tag only an older, unrelated note at the same path had stays', () => env(async () => {
-        const s = await source({ reused: note(['house']) }, { retired: { reused: note(['priority'], 'Another note.') } });
+      for (const [when, retiredAt] of [['', undefined], [', also when its commits are dated after the page', '2099-01-01T00:00:00Z']] as const) test(`control: a tag only an older, unrelated note at the same path had stays${when}`, () => env(async () => {
+        const s = await source({ reused: note(['house']) }, { retired: { reused: note(['priority'], 'Another note.') }, ...(retiredAt ? { retiredAt } : {}) });
         await s.change('reused', note(['house'], 'Changed.'));
         await lock(s, 'reused', 'priority');
         await s.sync(true);
@@ -299,6 +301,45 @@ for (const backend of testBackends()) {
         expect(await addEntry(s, slug), slug).toBe('source_changed');
         expect(s.read(slug), slug).toBe(mine);
       }
+    }), 120_000);
+
+    test('control: nor over a revert committed to a git-canonical source, and it does not delete that file', () => env(async () => {
+      const text = note(['house']), s = await source({ written: text, deleted: text }, { durable: true, canonical: true });
+      for (const slug of ['written', 'deleted']) expect(await s.append(slug)).toBe('written');
+      expect((await s.sync()).status).toBe('synced');
+      for (const slug of ['written', 'deleted']) writeFileSync(s.file(slug), text);
+      s.git('commit', '-qam', 'undo both'); const head = s.git('rev-parse', 'HEAD');
+      const answers = [await s.call('add_timeline_entry', { slug: 'written', date: '2026-12-17', summary: 'Called the builder', request_id: randomUUID() }),
+        await s.call('delete_page', { slug: 'deleted', expected_revision: await s.revision('deleted') })];
+      expect(answers.map(answer => answer.code)).toEqual(['source_changed', 'source_changed']);
+      expect([s.read('written'), s.read('deleted'), s.git('rev-parse', 'HEAD')]).toEqual([text, text, head]);
+    }), 120_000);
+
+    test('control: a note committed after a sync imported it uncommitted takes writes', () => env(async () => {
+      const s = await source({ later: note(['house']), tag: note(['draft', 'house']) });
+      writeFileSync(s.file('later'), note(['house'], FACTS)); writeFileSync(s.file('tag'), note(['house']));
+      await performManagedSync(engine, { sourceId: s.id, noPull: true, noEmbed: true, noExtract: true, workingTree: true, full: true });
+      s.git('commit', '-qam', 'keep them');
+      for (const slug of ['later', 'tag']) expect(await s.entry(slug), slug).toBe('written');
+    }), 120_000);
+
+    test('a tag removed from a note over 1 MiB leaves its page, which takes writes', () => env(async () => {
+      const big = (tags: string[]) => note(tags, 'A line about the fence.\n'.repeat(60_000));
+      const s = await source({ big: big(['draft', 'house']) }, { segmented: true });
+      await s.change('big', big(['house']));
+      expect(await s.tags('big')).toEqual(['house']);
+      expect(s.written(await s.call('add_tag', { slug: 'big', tag: 'garden' }))).toBe('written');
+      expect(s.read('big')).not.toContain('draft');
+    }), 120_000);
+
+    test('control: a tag added to a page over 1 MiB puts no privacy label a storage.db_only import kept back into its file', () => env(async () => {
+      const big = (label: string) => `---\ntype: note\ntitle: Garden\n${label}tags:\n  - house\n---\n# Garden\n\n${'A line about the fence.\n'.repeat(60_000)}`;
+      const s = await source({ 'atoms/big': big('visibility: private\n') }, { durable: true, dbOnly: 'atoms/', segmented: true });
+      expect(await engine.executeRaw('SELECT body_storage FROM pages WHERE source_id=$1', [s.id])).toEqual([{ body_storage: 'segmented' }]);
+      const open = big('source: garden\n'); await s.change('atoms/big', open);
+      s.git('rm', '-q', 'gbrain.yml'); s.git('commit', '-qm', 'no database-only folder');
+      expect((await s.call('add_tag', { slug: 'atoms/big', tag: 'reviewed' }, false)).code).toBe('source_changed');
+      expect(s.read('atoms/big') === open).toBe(true);
     }), 120_000);
 
     describe("an agent's edit the user undid in the file", () => {

@@ -18,7 +18,6 @@ import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { bodyUnread } from '../page-body/page-shape.ts';
 import { preserveDbOnlyBodyFences } from '../page-state/db-only-fences.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { digest, gitBlobOid } from './digest.ts';
@@ -90,25 +89,23 @@ export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<Recon
  * #13300: whether sync stored the page's live revision from a file with exactly these bytes, and they are what HEAD holds.
  * An import can store another form than the file holds (a normalized fence, a kept tag) and leave a foreign checkout as it
  * is, so such a file is the one the page came from, not a local edit. The write replaces it whole, so bytes Git does not
- * hold are refused: nothing could bring back what the page left out. `disk_sha256` outlives an adopted revision, so the
- * blob has to be the record's too. A `storage.db_only` import also keeps takes, facts and privacy labels out of the file on
- * purpose, so a page there, or one that holds any its file does not, is refused: the write would put them into Git.
- * `file` is the file's text, null when it is over the size an inline page can have.
+ * hold are refused: nothing could bring back what the page left out. `disk_sha256` and `disk_blob_oid` outlive an adopted
+ * revision, so HEAD has to hold the record's own blob. A `storage.db_only` import also keeps takes, facts and privacy labels
+ * out of the file on purpose, so a page there, or one that holds any its file does not, is refused: the write would put them
+ * into Git. `file` is the file's text, null when the page's body was not read or the file is too large for an inline page:
+ * those cannot be compared, so they are refused too.
  */
 export async function pageCameFromBytes(engine: BrainEngine, snapshot: PageSnapshot, file: string | null, hash: string, root: string, path: string): Promise<boolean> {
   const { page, revision } = snapshot;
-  if (sourceDbOnlyVerdict(root, page.slug) !== false) return false;
-  if (!bodyUnread(page)) {
-    if (file === null) return false;
-    const parsed = parseMarkdown(file, `${page.slug}.md`);
-    if (storedLabelsToKeep(page.frontmatter as Record<string, unknown>, parsed.frontmatter).length
-      || preserveDbOnlyBodyFences({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: page.compiled_truth, tail: page.timeline ?? '' }).preserved) return false;
-  }
+  if (file === null || sourceDbOnlyVerdict(root, page.slug) !== false) return false;
+  const parsed = parseMarkdown(file, `${page.slug}.md`);
+  if (storedLabelsToKeep(page.frontmatter as Record<string, unknown>, parsed.frontmatter).length
+    || preserveDbOnlyBodyFences({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: page.compiled_truth, tail: page.timeline ?? '' }).preserved) return false;
   const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [page.source_id]);
   const record = source && await readSyncImportProvenance(engine, page.source_id, source.incarnation, Number(page.id));
   if (!record || record.revision !== revision || record.disk_sha256 !== hash) return false;
   const head = await committedBlob(root, path);
-  return head !== null && (head === record.blob_oid || head === record.disk_blob_oid);
+  return head !== null && head === (record.blob_oid ?? record.disk_blob_oid);
 }
 
 /** The canonical file of a reconcile state when its bytes are not ones gbrain imported or wrote; null when they are, or when the file is absent. */
