@@ -358,10 +358,16 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   if (lost.length) {
     await step.pause();
     assertActive?.();
-    const committed = level.baselineCommit ? readTreeBlobs(level.gitRoot, level.baselineCommit, [...leaving.keys()]) : null;
-    // A committed rename says nothing about a file that was changed on disk since.
-    const git = await gitRenames(), renamedTo = new Map(arrivals.flatMap(([entry]) => { const pair = git?.get(entry.path); return pair && (pair.at === 'disk' || entry.state.level === entry.state.tree) ? [[pair.from, entry.path] as const] : []; }));
-    keepMovedPages(arrivals.map(([entry]) => entry), lost, pageOf, gone => committed?.get(gone.path)?.oid, renamedTo);
+    const git = await gitRenames(), baseline = level.baselineCommit, paths = [...leaving.keys()], unread = new Set<string>();
+    const last = baseline ? new Map([...readTreeBlobs(level.gitRoot, baseline, paths)].map(([path, { oid }]) => [path, oid])) : new Map<string, string>(), first = new Map(last);
+    if (baseline && baseline !== level.head) for (const [path, [oid]] of await pathBlobHistories(level.gitRoot, level.head, paths, 1, undefined, { after: baseline, partial: unread, ...(signal ? { signal } : {}) })) if (oid) last.set(path, oid);
+    for (const path of unread) last.delete(path);
+    // A committed rename says nothing about a file changed on disk since, nor does one of bytes its file no longer had when it left.
+    const renamedTo = new Map(arrivals.flatMap(([entry]) => {
+      const pair = git?.get(entry.path), { level: now, tree } = entry.state;
+      return pair && (pair.at === 'disk' || (now === tree && (first.get(pair.from) !== now || last.get(pair.from) === now))) ? [[pair.from, entry.path] as const] : [];
+    }));
+    keepMovedPages(arrivals.map(([entry]) => entry), lost, pageOf, gone => last.get(gone.path), renamedTo);
   }
   const pairs = await (renames as ReturnType<typeof gitRenames> | null);
   for (const [entry, base] of arrivals) {

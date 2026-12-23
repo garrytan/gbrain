@@ -92,7 +92,9 @@ for (const backend of testBackends()) describe(`[${backend}] a note that only mo
     expect(await pages(engine)).toEqual(both(before));
   });
 
-  moved('one note moved and one removed, which had the text of the moved one: the removed one loses its page', files, { 'notes/b.md': Z, 'notes/c.md': Y }, async ({ engine, root, before }) => {
+  for (const how of ['committed before the move', 'kept until the move']) moved(`a note moved with its new text, ${how}, which another note had that was changed and removed: the moved note keeps its page`, files, { 'notes/b.md': X, 'notes/c.md': Z }, async ({ engine, root, before }) => {
+    write(root, 'notes/b.md', X);
+    if (how === 'committed before the move') { write(root, 'notes/c.md', Z); commit(root, 'edit both'); }
     git(root, 'mv', 'notes/b.md', 'notes/f.md');
     git(root, 'rm', '-q', 'notes/c.md');
     commit(root, 'move b, remove c');

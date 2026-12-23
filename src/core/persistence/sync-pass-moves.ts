@@ -3,16 +3,17 @@
  * leaving pages one at a time (sync-pass-run.ts `batchEntries`), first by the bytes each page was last synced with. Those
  * can be an uncommitted edit that was undone since, so a file can go to the wrong page and leave its own without one.
  *
- * What the files show counts for more: Git pairs the page's file with the new one, or the new one has the bytes the page's
- * file had at the last synced commit. A page that would be deleted takes such a file when no page has it, or from a page
- * that has it by its last synced bytes alone; that page then looks for a file of its own the same way. Nothing else
- * changes: a round that deletes no page keeps its pairs, and so does every page whose pair the files show.
+ * Here a page that would be deleted gets a file the commits show it moved to: Git pairs the two, or the file has the bytes
+ * the page's own file had when it was last committed. A file another page has by its last synced bytes alone changes hands
+ * only when that page gets a file the same way too. So no page that had a file is left without one, and a round that
+ * deletes no page keeps its pairs. Where one note moved and another was removed, and the file fits the one by its commits
+ * and the other by its last synced bytes, nothing tells which of them moved, and the pair stays.
  */
 import type { ShadowPath } from './sync-pass.ts';
 
 /**
  * `pageOf` holds the round's pairs by the path of the new file, and is corrected in place. `committed` is the blob a page's
- * file had at the last synced commit, and `renamedTo` where Git moved a file. When more new files have a blob than leaving
+ * file had when it was last committed, and `renamedTo` where Git moved a file. When more new files have a blob than leaving
  * pages had it, only Git's pair says which file is the moved one.
  */
 export function keepMovedPages(files: readonly ShadowPath[], lost: readonly ShadowPath[], pageOf: Map<string, ShadowPath>,
@@ -24,33 +25,42 @@ export function keepMovedPages(files: readonly ShadowPath[], lost: readonly Shad
     if (at) at.push(path); else filesAt.set(level, [path]);
   }
   for (const page of [...lost, ...pageOf.values()]) { const oid = committed(page); if (oid !== undefined) pagesAt.set(oid, (pagesAt.get(oid) ?? 0) + 1); }
-  const shown = (page: ShadowPath, path: string) => renamedTo.get(page.path) === path || (levelOf.get(path) ?? undefined) === committed(page);
-  const free = (path: string) => !pageOf.has(path);
-  const open = (path: string) => free(path) || !shown(pageOf.get(path)!, path);
-  // A file never becomes free or open again, so each list of same-byte files is walked once for either question.
-  const first = (test: (path: string) => boolean) => {
-    const cursor = new Map<string, number>();
-    return (oid: string) => {
+  for (const [oid, at] of filesAt) if (at.length > (pagesAt.get(oid) ?? 0)) filesAt.delete(oid);
+  const shown = (page: ShadowPath, path: string) => { const oid = committed(page); return renamedTo.get(page.path) === path || (oid !== undefined && levelOf.get(path) === oid); };
+  // Git's pairs first, then the files with the same bytes: those are only told apart by their names.
+  for (const bytes of [false, true]) {
+    const cursor = new Map<string, number>(), dead = new Set<string>(), spent = new Set<string>();
+    const freeAt = (oid: string) => {
       const at = filesAt.get(oid) ?? [];
-      let i = at.length > pagesAt.get(oid)! ? at.length : cursor.get(oid) ?? 0;
-      while (i < at.length && !test(at[i]!)) i++;
+      let i = cursor.get(oid) ?? 0;
+      while (i < at.length && pageOf.has(at[i]!)) i++;
       cursor.set(oid, i);
       return at[i];
     };
-  };
-  const firstFree = first(free), firstOpen = first(open);
-  const shownFile = (page: ShadowPath) => {
-    const to = renamedTo.get(page.path), oid = committed(page);
-    if (to !== undefined && levelOf.has(to) && open(to)) return to;
-    return oid === undefined ? undefined : firstFree(oid) ?? firstOpen(oid);
-  };
-  for (const page of lost) {
-    for (let next: ShadowPath | undefined = page; next;) {
-      const path = shownFile(next);
-      if (path === undefined) break;
-      const holder = pageOf.get(path);
-      pageOf.set(path, next);
-      next = holder;
+    const placed = new Set(pageOf.values());
+    for (const page of lost) {
+      if (placed.has(page)) continue;
+      const queue = [page], wantedBy = new Map<string, ShadowPath>(), fileOf = new Map<ShadowPath, string>(), asked = new Set<string>();
+      let free: string | undefined;
+      for (const next of queue) {
+        const to = renamedTo.get(next.path), oid = committed(next), wanted: string[] = [];
+        if (to !== undefined && levelOf.has(to)) wanted.push(to);
+        if (oid !== undefined && (bytes || !wanted.length) && !asked.has(oid) && !spent.has(oid)) { asked.add(oid); const at = freeAt(oid); wanted.push(...at === undefined ? filesAt.get(oid) ?? [] : [at]); }
+        free = wanted.find(path => !pageOf.has(path));
+        if (free !== undefined) { wantedBy.set(free, next); break; }
+        for (const path of wanted) {
+          const holder = pageOf.get(path)!;
+          if (dead.has(path) || wantedBy.has(path) || shown(holder, path)) continue;
+          wantedBy.set(path, next); fileOf.set(holder, path); queue.push(holder);
+        }
+      }
+      // What a failed search went through leads to no free file, and later searches leave it out.
+      if (free === undefined) { for (const path of wantedBy.keys()) dead.add(path); for (const oid of asked) spent.add(oid); continue; }
+      for (let path: string | undefined = free; path !== undefined;) {
+        const taker: ShadowPath = wantedBy.get(path)!;
+        pageOf.set(path, taker);
+        path = taker === page ? undefined : fileOf.get(taker);
+      }
     }
   }
 }
