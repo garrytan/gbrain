@@ -46,6 +46,7 @@ import { runAppleContactsEnrichment, type EnrichDeps } from './enrich.ts';
 import { withConnectorSync, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { abortsManagedRun, ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
+import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { afterConnectorPublish, connectorDryRunResult, deleteConnectorPage, publishConnectorPage, runScoped, type ConnectorPublishCtx, type PublishSummary } from '../connectors/api-source.ts';
@@ -144,6 +145,9 @@ async function storedContact(engine: BrainEngine, sourceId: string, id: string):
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
   return { slug: page.slug, emails: list(fm.emails), phones: list(fm.phones) };
 }
+
+/** The refusal of a page the owner purged: typed by the write path, or raised by the pages guard in the database. */
+const purgedContent = (error: unknown) => classifyConnectorError(error).code === 'purged_content' || (error instanceof Error && error.message.startsWith('purged_content: '));
 
 /** Every contact, page by page while `meta.more`; nothing is written. A read that ended complete is timed in state.full_read. */
 async function readAllContacts(helper: AppleContactsHelper, sourceId: string, state: AppleContactsState, run: { signal?: AbortSignal; now: () => number; log: (line: string) => void }) {
@@ -294,7 +298,8 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       summary.failedFiles++;
       await holds.fail(key, error, { version, slug: null });
       log(`[apple-contacts] contact ${JSON.stringify(change.id)} failed: ${error instanceof Error ? error.message : String(error)}`);
-      if (!wasHeld) blocked = true;
+      // A purged page is the owner's decision: it stays away and holds back nothing but its own contact.
+      if (!wasHeld && !purgedContent(error)) blocked = true;
     }
   };
 

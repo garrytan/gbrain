@@ -388,6 +388,20 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(state!.v).not.toContain('Harbor Club');
   }, 60_000);
 
+  for (const full of [false, true]) test(`a purged contact page holds back no other person's facts (${full ? 'full' : 'changes'})`, async () => {
+    const gone = `odd-${full}`, other = `ola-${full}`;
+    await person(gone, `${gone}@example.invalid`);
+    await person(other, `${other}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${gone}`, worker(gone));
+    await run();
+    const [page] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND frontmatter->>'apple_contact_id'=$2", [id, `c-${gone}`]);
+    await operationsByName.delete_page!.handler({ ...(ctxOf() as object), sourceId: id } as never, { slug: page!.slug, source_id: id, purge: true, expected_revision: (await engine.readPageSnapshot(page!.slug, { sourceId: id }))!.revision });
+    stub.upsert(`c-${other}`, worker(other));
+    await run({ full });
+    expect(await activeOn(`people/${other}-example`)).toEqual(FACTS);
+  }, 60_000);
+
   /** Everything a remote caller can read about one person page, and every stored copy of its text. */
   const readable = async (slug: string, words: string) => {
     const remote = { ...(ctxOf() as object), remote: true } as never;
