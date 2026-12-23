@@ -13,6 +13,8 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import { gbrainPath, isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
+import { capabilitiesForEngineKind } from '../core/engine-capabilities.ts';
+import { isSqlEngineKind } from '../core/sql-engine-kind.ts';
 import { opError } from '../core/ops/contract.ts';
 import type { Action } from '../core/agent-output.ts';
 import { writeCliError } from '../cli/cli-error.ts';
@@ -406,7 +408,8 @@ const MCP_EXIT_TIMEOUT_MS = 20_000;
  */
 export async function stopMcpForMigrations(): Promise<void> {
   const config = loadConfig();
-  if (!config || isThinClient(config) || toEngineConfig(config).engine !== 'pglite') return;
+  const kind = config && !isThinClient(config) ? toEngineConfig(config).engine : undefined;
+  if (!isSqlEngineKind(kind) || !capabilitiesForEngineKind(kind).has('single_owner')) return;
   const { sources, close, pidFile } = await hostSources(false);
   try {
     const plan = planRestart((await collectHostProcesses(sources)).filter(p => p.role === 'mcp' && !p.home_unread), { expected: PENDING_BUILD, serveService: null, autopilotService: null, stopMcp: true, ownInstallRoot: null });

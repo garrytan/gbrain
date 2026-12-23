@@ -77,12 +77,12 @@ export async function channelTarget(args: readonly string[], oldVersion: string,
 }
 
 /** `gbrain upgrade --dry-run` (without --restart-only): the effective channel, where it came from and what would install. */
-export async function runUpgradeDryRun(args: readonly string[], json: boolean): Promise<boolean> {
+export async function runUpgradeDryRun(args: readonly string[], json: boolean, unfinishedFrom?: string): Promise<boolean> {
   if (!args.includes('--dry-run')) return false;
   const plan = await planChannelUpgrade(args);
   if (plan.kind === 'invalid' || plan.kind === 'stable_failure') { refuse(plan, VERSION, json); return true; }
   const target = plan.kind === 'stable_install' ? plan.target.version : plan.kind === 'alpha' ? null : plan.version;
-  const action = plan.kind === 'alpha' ? 'install_method_update' : plan.kind === 'stable_install' ? (plan.withdrawn ? 'install_withdrawn_replacement' : 'install') : 'none';
+  const action = plan.kind === 'alpha' ? 'install_method_update' : plan.kind === 'stable_install' ? (plan.withdrawn ? 'install_withdrawn_replacement' : 'install') : unfinishedFrom ? 'finish_clone_upgrade' : 'none';
   const removableVolumeRisk = await checkUpgradeMacOsRemovableVolumeRisk(detectRuntimeInstallMethod()).catch(() => null);
   if (json) {
     await writeJsonDocument(JSON.stringify({
@@ -95,6 +95,7 @@ export async function runUpgradeDryRun(args: readonly string[], json: boolean): 
   console.log(plan.kind === 'alpha'
     ? 'Would update through the install method to the newest published release.'
     : plan.kind === 'stable_install' ? `Would install gbrain ${target}${plan.withdrawn ? `, replacing the withdrawn ${VERSION}` : ''}.`
+    : unfinishedFrom ? `Would finish the upgrade of this clone from gbrain ${unfinishedFrom}, which did not get to its end.`
     : plan.kind === 'stable_current' ? `Already on the stable release, gbrain ${VERSION}.`
     : `gbrain ${VERSION} is ahead of stable (${target}); nothing would change.`);
   if (removableVolumeRisk) console.warn(`Warning: ${removableVolumeRisk.message}`);

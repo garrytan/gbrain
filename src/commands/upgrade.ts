@@ -71,13 +71,13 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
   const stopMcp = args.includes('--stop-mcp');
   const restartOpts = { stopMcp, json, rerunArgv: ['gbrain', 'upgrade', ...args.filter(a => a !== '--json')] };
   if (await handleRestartOnly(args, restartOpts)) return;
-  if (await runUpgradeDryRun(args, json)) return;
+  const clone = detectBunLink();
+  const unfinished = clone ? unfinishedCloneUpgrade(clone.repoRoot) : null;
+  if (await runUpgradeDryRun(args, json, unfinished?.from_version)) return;
   const noRestart = args.includes('--no-restart');
   // Capture old version BEFORE upgrading (Codex finding: old binary runs this code)
   let oldVersion: string = VERSION;
   const method = detectInstallMethod();
-  const clone = method === 'bun-link' ? detectBunLink() : null;
-  const unfinished = clone ? unfinishedCloneUpgrade(clone.repoRoot) : null;
 
   console.log(`Detected install method: ${method}`);
 

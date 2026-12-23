@@ -53,7 +53,8 @@ if (args[0] === 'post-upgrade') process.exit(Number(readFileSync(${JSON.stringif
     writeFileSync(join(dir, 'src', 'driver.ts'), `const stable = await Bun.file(${JSON.stringify(join(root, 'stable.json'))}).text();
 globalThis.fetch = (async (url: unknown) => String(url).endsWith('/stable-record/stable.json') ? new Response(stable) : new Response('', { status: 404 })) as typeof fetch;
 const { runUpgrade } = await import(${JSON.stringify(join(REPO, 'src/commands/upgrade.ts'))});
-const { currentExitCode } = await import(${JSON.stringify(join(REPO, 'src/core/cli-force-exit.ts'))});
+const { currentExitCode, _resetCliExitVerdictForTests } = await import(${JSON.stringify(join(REPO, 'src/core/cli-force-exit.ts'))});
+_resetCliExitVerdictForTests();
 await runUpgrade(process.argv.slice(2));
 process.exit(currentExitCode());
 `);
@@ -77,11 +78,8 @@ process.exit(currentExitCode());
   const errors = () => existsSync(join(root, '.gbrain', 'upgrade-errors.jsonl')) ? readFileSync(join(root, '.gbrain', 'upgrade-errors.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
   /** doctor's upgrade_errors as the clone at the release would say it: its root and version, a current schema. */
   const doctor = () => {
-    const code = `import { mock } from 'bun:test';
-const build = { ...await import(${JSON.stringify(join(REPO, 'src/core/runtime-build.ts'))}) };
-mock.module(${JSON.stringify(join(REPO, 'src/core/runtime-build.ts'))}, () => ({ ...build, runtimeInstallRoot: () => ${JSON.stringify(clone)} }));
-const { checkUpgradeErrors } = await import(${JSON.stringify(join(REPO, 'src/commands/doctor/checks/upgrade-health.ts'))});
-console.log(JSON.stringify(await checkUpgradeErrors({ getConfig: async () => '999999' })));
+    const code = `const { checkUpgradeErrors } = await import(${JSON.stringify(join(REPO, 'src/commands/doctor/checks/upgrade-health.ts'))});
+console.log(JSON.stringify(await checkUpgradeErrors({ getConfig: async () => '999999' }, ${JSON.stringify(clone)})));
 process.exit(0);`;
     const r = Bun.spawnSync([process.execPath, '--no-env-file', '-e', code], { cwd: root, env, stdin: 'ignore' });
     return JSON.parse(r.stdout.toString() || JSON.stringify({ error: r.stderr.toString() }));
@@ -126,6 +124,10 @@ test.each([['at', VERSION], ['behind', OLDER]])('with the stable release %s the 
   const fx = fixture();
   fx.upgrade();
   fx.stable(release);
+  const preview = fx.upgrade('--dry-run', '--json');
+  expect(JSON.parse(preview.out)).toMatchObject({ dry_run: true, action: 'finish_clone_upgrade' });
+  expect(fx.upgrade('--dry-run').out).toContain(`Would finish the upgrade of this clone from gbrain ${VERSION}`);
+  expect(preview.calls).toEqual([]);
   const again = fx.upgrade();
   expect(again.calls).toEqual(['bun install']);
   expect(again.code, again.out).toBe(1);
@@ -143,6 +145,7 @@ test.each([['at', VERSION], ['behind', OLDER]])('with the stable release %s the 
   expect(done.code, done.out).toBe(0);
   expect(done.out).toContain('Migrations: complete');
 
+  expect(JSON.parse(fx.upgrade('--dry-run', '--json').out)).toMatchObject({ action: 'none' });
   const none = fx.upgrade();
   expect(none.calls).toEqual([]);
   expect(none.code, none.out).toBe(0);

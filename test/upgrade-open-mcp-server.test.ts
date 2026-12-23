@@ -29,7 +29,7 @@ function fixture() {
   const bin = join(home, 'bin'), pkg = join(home, 'node_modules', 'gbrain');
   for (const d of [bin, join(pkg, 'src'), join(home, '.bun', 'install', 'global')]) mkdirSync(d, { recursive: true });
   writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'gbrain', repository: { url: 'https://github.com/garrytan/gbrain' } }));
-  writeFileSync(join(pkg, 'src', 'cli.ts'), `const { runUpgrade } = await import(${JSON.stringify(join(REPO, 'src/commands/upgrade.ts'))});\nconst { currentExitCode } = await import(${JSON.stringify(join(REPO, 'src/core/cli-force-exit.ts'))});\nawait runUpgrade(process.argv.slice(2));\nprocess.exit(currentExitCode());\n`);
+  writeFileSync(join(pkg, 'src', 'cli.ts'), `const { runUpgrade } = await import(${JSON.stringify(join(REPO, 'src/commands/upgrade.ts'))});\nconst { currentExitCode, _resetCliExitVerdictForTests } = await import(${JSON.stringify(join(REPO, 'src/core/cli-force-exit.ts'))});\n_resetCliExitVerdictForTests();\nawait runUpgrade(process.argv.slice(2));\nprocess.exit(currentExitCode());\n`);
   writeFileSync(join(bin, 'bun'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   writeFileSync(join(bin, 'gbrain'), `#!/bin/sh\ncase "$1" in\n  --version) echo 'gbrain ${NEWER}' ;;\n  post-upgrade) exec '${process.execPath}' --no-env-file '${CLI}' "$@" ;;\nesac\n`, { mode: 0o755 });
   const env = { HOME: home, GBRAIN_HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${bin}:/usr/bin:/bin`, GBRAIN_RELEASE_CHANNEL: 'alpha', GBRAIN_NO_AUTOPILOT_INSTALL: '1', GBRAIN_SKIP_REFERENCE_SWEEP: '1' };
@@ -73,7 +73,8 @@ else if (args[0] === 'post-upgrade') process.exit(Bun.spawnSync([process.execPat
 else if (args[0] === '--no-bun-floor-check') {
   globalThis.fetch = (async () => new Response(${JSON.stringify(JSON.stringify({ schema: 1, channel: 'stable', version: VERSION, commit, tree: 'f'.repeat(40), soak_run: 'https://github.com/garrytan/gbrain/actions/runs/123456', known_bad: [] }))})) as unknown as typeof fetch;
   const { runUpgrade } = await import(${JSON.stringify(join(REPO, 'src/commands/upgrade.ts'))});
-  const { currentExitCode } = await import(${JSON.stringify(join(REPO, 'src/core/cli-force-exit.ts'))});
+  const { currentExitCode, _resetCliExitVerdictForTests } = await import(${JSON.stringify(join(REPO, 'src/core/cli-force-exit.ts'))});
+  _resetCliExitVerdictForTests();
   await runUpgrade(args);
   process.exit(currentExitCode());
 }

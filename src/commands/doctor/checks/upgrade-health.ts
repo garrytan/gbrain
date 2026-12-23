@@ -283,10 +283,10 @@ export function checkSelfUpgradeHealth(
  */
 export async function checkUpgradeErrors(
   engine: Pick<BrainEngine, 'getConfig'> | null,
+  root: string | null = runtimeInstallRoot(),
 ): Promise<Check | null> {
   try {
     // #13327: a clone runs the new version before its packages are installed, so neither the version nor the schema resolves this.
-    const root = runtimeInstallRoot();
     const unfinished = root ? unfinishedCloneUpgrade(root) : null;
     if (unfinished) return { name: 'upgrade_errors', status: 'warn', message: `The upgrade of the clone at ${root} from gbrain ${unfinished.from_version} did not get to its end. Recovery: ${cloneRecovery(root!)}` };
     const errPath = gbrainPath('upgrade-errors.jsonl');
