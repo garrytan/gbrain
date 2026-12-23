@@ -19,7 +19,7 @@ import { matchWriteHealthFacts, writeHealth, type WriteHealthFacts, type WriteHe
 import { OWNER_READ_BUDGET_MS, startOwnerRead } from './owner-activity.ts';
 import { assertBackgroundOwner } from './owner-verification.ts';
 import { writerStamp } from './writer-versions.ts';
-import { intentCarriesContent, intentCarriesPurgedContent, keepUnpurgedFacts, PURGE_PRESENCE_COLUMNS } from './purged-intent.ts';
+import { intentCarriesContent, intentCarriesPurgedContent, keepUnpurgedFacts, PURGE_PRESENCE_COLUMNS, UNSAVED_KEPT_FACTS_SQL } from './purged-intent.ts';
 import { hostname } from 'node:os';
 import { claimOwner, claimOwnerKind, claimPhaseStamp, startClaimPhase } from './claim-phase.ts';
 import { CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, RESIDENT_CONSUMER_KINDS } from './consumer-heartbeat.ts';
@@ -1356,7 +1356,7 @@ export async function compactWriteReceiptsDetailed(engine: BrainEngine, retentio
     AND completed_at < now()-($1::double precision*interval '1 day')
     AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
     ${UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL('r')}
-    AND NOT COALESCE(${UNRESOLVED_CALLER_REFUSAL_SQL('r')}, false)
+    AND NOT COALESCE(${UNRESOLVED_CALLER_REFUSAL_SQL('r')}, false) AND NOT COALESCE(${UNSAVED_KEPT_FACTS_SQL('r')}, false)
     ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
     ${NEWEST_SYNC_RECEIPT_EXCLUSION('r')}
     ORDER BY completed_at, sequence LIMIT 100`, [retentionDays]);

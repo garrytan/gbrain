@@ -55,6 +55,15 @@ export async function keepUnpurgedFacts(tx: BrainEngine, row: Pick<WriteRequest,
   return trimmed ?? null;
 }
 
+/**
+ * #13259: a request of a batch with facts that keepUnpurgedFacts kept and no later batch has saved yet. The retention pass
+ * keeps its intent until then: a transcript read again after they expired could be marked done without them, then deleted.
+ */
+export const UNSAVED_KEPT_FACTS_SQL = (r: string) => `(${r}.operation='extract_facts' AND ${r}.state<>'committed' AND EXISTS (SELECT 1 FROM persistence_requests k
+  WHERE k.operation='extract_facts' AND k.error_code='purged_content' AND k.source_id=${r}.source_id AND k.intent ? 'left_out' AND k.intent->>'batchKey'=${r}.intent->>'batchKey'
+  AND NOT EXISTS (SELECT 1 FROM persistence_requests c WHERE c.operation='extract_facts' AND c.state='committed' AND c.source_id=k.source_id AND c.slug=k.slug
+    AND c.sequence>k.sequence AND c.outcome->>'input_digest'=k.intent->>'inputDigest')))`;
+
 /** Selected by completeWrite's terminal statement (#6007: no extra round trip): does the source hold any fact or page tombstone? */
 export const PURGE_PRESENCE_COLUMNS = `EXISTS (SELECT 1 FROM fact_purges WHERE source_id=done.source_id) AS purge_has_facts,
     EXISTS (SELECT 1 FROM page_purges WHERE source_id=done.source_id) AS purge_has_pages`;

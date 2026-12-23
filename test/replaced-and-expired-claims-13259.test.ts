@@ -26,7 +26,7 @@ import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
-import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { gcCorpusTurnFiles } from '../src/core/context/corpus-segments.ts';
+import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { gcCorpusTurnFiles } from '../src/core/context/corpus-segments.ts';
 import { openAppendBrain } from './helpers/append-brain.ts'; import { spoolPath } from './helpers/corpus-spool.ts';
 import { ALICE, BOB, noteFactsBrain, type NoteFactsBrain, type NoteRead } from './helpers/note-facts-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -548,7 +548,7 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     expect(read.skipped_claims).toEqual([purged()]);
   });
 
-  for (const forgotten of [false, true]) part(`a transcript whose save stopped at that purge keeps its other fact, also when it is read no better and cleaned up (${forgotten ? 'a forgotten' : 'an unknown'} claim)`, async b => {
+  for (const forgotten of [false, true]) for (const wait of ['a day', '40 days']) part(`a transcript whose save stopped at that purge keeps its other fact, also when it is read no better and cleaned up (${forgotten ? 'a forgotten' : 'an unknown'} claim, ${wait} later)`, async b => {
     if (forgotten) { await b.remember(OLD); await b.forget(OLD); }
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-13259-corpus-'));
     let found = said, calls = 0;
@@ -575,6 +575,13 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
       } as typeof readPageSnapshot;
       expect((await b.purgedWhileSaving(OLD, run)).corpusIngested).toBe(0);
       expect(stopped).toBe(true);
+      if (wait === '40 days') {
+        await b.engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+          await tx.executeRaw("UPDATE persistence_requests SET completed_at=completed_at-interval '40 days' WHERE operation='extract_facts'");
+        });
+        await compactWriteReceipts(b.engine, 30);
+      }
       found = [OLD];
       expect((await run()).corpusIngested).toBe(1);
       gcCorpusTurnFiles(dirname(file), 0, Date.now() + 1000);
@@ -582,6 +589,9 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
       expect(await b.recalled()).toEqual([TRIP]);
       expect(calls).toBe(1);
       expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND intent::text LIKE '%'||$1::text||'%'", [OLD])).toEqual([]);
+      // The kept facts expire like any receipt once they are saved.
+      await compactWriteReceipts(b.engine, 0);
+      expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND state<>'committed' AND NOT compacted")).toEqual([]);
     } finally { b.engine.readPageSnapshot = readPageSnapshot; rmSync(dir, { recursive: true, force: true }); }
   });
 });
