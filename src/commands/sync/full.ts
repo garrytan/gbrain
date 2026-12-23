@@ -543,7 +543,7 @@ async function openFullSyncWorkingTreePaths(engine: BrainEngine, opts: SyncOpts,
   const scopeRel = (path: string) => scope && inScope(path) ? path.slice(scope.length + 1) : path;
   const metafilePage = metafilePagePredicate(metafilePages, firstMetafileHead(diskMetafileHeads(gitContextRoot), gitMetafileHeads(gitContextRoot, commits).read), scopeRel);
   const syncable = { strategy: opts.strategy, includeHidden: opts.includeHidden, metafilePage, ...(scope ? { scopeRel } : {}) };
-  return openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot, sourceRoot: syncScopeRoot, manifest, pagePath: slugRoot ? path => path : scopeRel,
+  return openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot, sourceRoot: syncScopeRoot, manifest, lastCommit: commits[1] ?? null, pagePath: slugRoot ? path => path : scopeRel,
     selected: path => inScope(path) && !(opts.exclude?.length && matchesAnyGlob(scopeRel(path), opts.exclude)) && isSyncable(path, syncable) });
 }
 
@@ -705,8 +705,8 @@ async function reconcileFullSyncDeletes(
       const pathBySlug = new Map(rows.map(r => [r.slug, r.source_path]));
       let deletableSlugs = plan.staleSlugs;
       const dbOnlySlugs: string[] = [];
-      // #12483: the page of a moved file whose import at the new path did not land stays as it is.
-      const movedFrom = new Set([...workingTreePaths?.moved.values() ?? []].map(path => workingTreePaths!.pagePath(path)));
+      // #12483: the page of a removed file that was or may have been moved, and whose import at the new path did not take it, stays as it is.
+      const movedFrom = new Set(workingTreePaths?.waiting.map(workingTreePaths.pagePath));
       const toGitPath = (p: string): string => {
         const norm = p.replace(/\\/g, '/');
         return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;

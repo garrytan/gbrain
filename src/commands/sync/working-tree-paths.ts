@@ -29,6 +29,7 @@ import { parseMarkdown } from '../../core/markdown.ts';
 import { discoverGitRootAsync, gitAsync } from '../../core/sync-git.ts';
 import { assertOriginUnclaimed } from '../../core/persistence/origin-guard.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
+import { spliceLabelLines } from '../../core/persistence/label-edit.ts';
 import { sourceDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTrip } from '../../core/sync-reconcile.ts';
 import type { ImportResult, OnStored } from '../../core/import-file.ts';
@@ -38,8 +39,8 @@ import { isConfirmedMissingError } from './uncheckable.ts';
 
 const recordKey = (sourceId: string) => `sync.working_tree_paths.${sourceId}`;
 
-/** What a sync's write of an uncommitted file left: a page at a revision, which it may have created, or its tombstone. `file`, `head`: the bytes of the untracked file and the commit checked out then. */
-interface Receipt { page: number; revision: string; created?: true; deleted?: true; file?: string; head?: string }
+/** What a sync's write of an uncommitted file left: a page at a revision, which it may have created, or its tombstone. `file`: the bytes of the untracked file. `stays`: that file is gone and its page stays, because where the file went is not clear or already has a page. */
+interface Receipt { page: number; revision: string; created?: true; deleted?: true; file?: string; stays?: true }
 type CheckoutRecord = Record<string, Receipt>;
 type PathRecord = Record<string, CheckoutRecord>;
 interface PageRow { id: number | string; slug: string; revision: string; deleted: boolean; source_path: string | null; source_kind: string | null; title: string; external_id: string | null }
@@ -50,8 +51,10 @@ export interface WorkingTreePaths {
   /** Recorded paths (Git-root relative) to undo: the committed file is there to import, or the file is gone and its page goes. */
   readonly present: readonly string[];
   readonly gone: readonly string[];
-  /** By page path of a file the source has no page for: the removed untracked file it was moved from. */
-  readonly moved: ReadonlyMap<string, string>;
+  /** By page path of a file the source has no page for: the removed untracked file it was moved from, or, not `sure`, those that fit. */
+  readonly moved: ReadonlyMap<string, MovedFile>;
+  /** The removed files whose pages no run deletes or writes back: those in `moved`, and those that stay. */
+  readonly waiting: readonly string[];
   /** Recorded paths to forget as they are: their page is not what the write left. */
   readonly kept: readonly string[];
   /** The selected paths with uncommitted changes now, and those that are part of a staged rename. */
@@ -63,7 +66,7 @@ export interface WorkingTreePaths {
   /** Git-root path to the path the source's pages record. */
   readonly pagePath: (path: string) => string;
   /** By page path: the writes this run leaves receipts for, and the undos it re-checks. */
-  readonly tracked: Map<string, { path: string; inHead: boolean; head?: string }>;
+  readonly tracked: Map<string, { path: string; inHead: boolean }>;
   readonly undo: Map<string, { path: string; receipt: Receipt }>;
   /** This run's receipts by path (null: the write cannot be undone), and the page paths it wrote. */
   readonly receipts: Map<string, Receipt | null>;
@@ -93,8 +96,8 @@ function checkoutId(gitRoot: string): string {
   return createHash('sha256').update(`${entry}\0${stat.ino}\0${stat.birthtimeMs}`).digest('hex').slice(0, 16);
 }
 
-const headPaths = async (gitRoot: string): Promise<ReadonlySet<string>> =>
-  new Set((await gitAsync(gitRoot, ['ls-tree', '-r', '-z', '--name-only', 'HEAD'], { raw: true })).split('\0'));
+const headPaths = async (gitRoot: string, commit = 'HEAD'): Promise<ReadonlySet<string>> =>
+  new Set((await gitAsync(gitRoot, ['ls-tree', '-r', '-z', '--name-only', commit], { raw: true })).split('\0'));
 
 /** Null: behind a symlink, or it cannot be read. */
 function onDisk(gitRoot: string, path: string): boolean | null {
@@ -124,11 +127,11 @@ function dbOnlyFile(roots: ReadonlySet<string>, gitRoot: string, path: string): 
 
 const fileDigest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
-const headBlock = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 /** An `id:` as `frontmatter->>'id'` reads it back: a YAML number or date is text there. */
 const idText = (id: unknown): string | undefined => typeof id === 'string' ? id : JSON.stringify(id)?.replace(/^"|"$/g, '');
 
 type RemovedFile = { path: string; receipt: Receipt; page: PageRow };
+interface MovedFile { from: readonly string[]; sure: boolean }
 interface PagelessFile { path: string; digest: string; id?: string; title?: string }
 
 /** From the surest sign to the weakest: the file's bytes under its own name, the page's `id:` with its file name or its title, the bytes alone. */
@@ -140,15 +143,13 @@ const MOVE_SIGNS: ReadonlyArray<(was: RemovedFile, now: PagelessFile) => boolean
 ];
 
 /**
- * Which of `gone` were moved to a file that has no page (`files`, those with a receipt left out: they have a page of their
- * own to restore), by page path. An `id:` counts as an import counts it (import-identity.ts). A committed file that was
- * already there when the untracked one was imported is not where it went. `unclear`: one file fits several of them, so none
- * gets it and none is deleted.
+ * Which of `gone` were moved to a file that has no page, by page path. An `id:` counts as an import counts it
+ * (import-identity.ts). Only one removed file and one new file that fit each other are a move for `sure`;
+ * of several new files with its `id:` the first gets the page, as in any import.
  */
 async function movedFiles(engine: BrainEngine, at: { sourceId: string; gitRoot: string; pagePath: (path: string) => string },
-  gone: readonly RemovedFile[], files: Iterable<string>): Promise<{ moved: Map<string, string>; unclear: Set<string> }> {
-  const moved = new Map<string, string>(), unclear = new Set<string>();
-  if (!gone.length) return { moved, unclear };
+  gone: readonly RemovedFile[], files: Iterable<string>): Promise<Map<string, MovedFile>> {
+  const moved = new Map<string, MovedFile>();
   const paged = new Set((await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL', [at.sourceId])).map(row => row.source_path));
   const byId = gone.some(({ page }) => page.external_id), free: PagelessFile[] = [];
   for (const path of files) {
@@ -163,33 +164,31 @@ async function movedFiles(engine: BrainEngine, at: { sourceId: string; gitRoot: 
     if (byId && isMarkdownFilePath(path)) {
       const text = bytes.toString('utf8'), { frontmatter, title } = parseMarkdown(text, at.pagePath(path));
       // Frontmatter that does not parse still shows its id line: the import fails, and the page waits until the file is mended.
-      Object.assign(file, { title, id: idText(frontmatter.id) ?? /^id:[ \t]*["']?(.+?)["']?[ \t]*\r?$/m.exec(headBlock.exec(text)?.[0] ?? '')?.[1] });
+      Object.assign(file, { title, id: idText(frontmatter.id) ?? /^id:[ \t]*["']?(.+?)["']?[ \t]*\r?$/m.exec(spliceLabelLines(text, { set: {}, remove: [] })?.head ?? '')?.[1] });
     }
     if (gone.some(was => MOVE_SIGNS.some(fits => fits(was, file)))) free.push(file);
   }
-  const taken = new Set<string>(), wasThere = async (was: RemovedFile, now: PagelessFile) => !!was.receipt.head
-    && await gitAsync(at.gitRoot, ['ls-tree', '--name-only', was.receipt.head, '--', now.path]).then(found => !!found.trim(), () => false);
-  for (const fits of MOVE_SIGNS) for (const now of free) {
-    if (moved.has(at.pagePath(now.path))) continue;
-    const from: RemovedFile[] = [];
-    for (const was of gone) if (!taken.has(was.path) && fits(was, now) && !await wasThere(was, now)) from.push(was);
-    for (const was of from) taken.add(was.path);
-    if (from.length === 1) moved.set(at.pagePath(now.path), from[0]!.path);
-    else for (const was of from) unclear.add(was.path);
+  const left = new Set(gone);
+  for (const fits of MOVE_SIGNS) {
+    const found = free.filter(now => !moved.has(at.pagePath(now.path))).map(now => ({ now, from: [...left].filter(was => fits(was, now)) })).filter(({ from }) => from.length);
+    for (const { now, from } of found) {
+      moved.set(at.pagePath(now.path), { from: from.map(was => was.path), sure: from.length === 1 && (!!from[0]!.page.external_id || found.filter(other => other.from.includes(from[0]!)).length === 1) });
+      for (const was of from) left.delete(was);
+    }
   }
-  return { moved, unclear };
+  return moved;
 }
 
 /** `manifest` is the working tree against HEAD, null when it could not be read: then nothing is undone and nothing is recorded. */
 export async function openWorkingTreePaths(engine: BrainEngine, input: {
-  sourceId: string; gitRoot: string; sourceRoot: string; manifest: SyncManifest | null; selected: (path: string) => boolean; pagePath: (path: string) => string;
+  sourceId: string; gitRoot: string; sourceRoot: string; manifest: SyncManifest | null; lastCommit: string | null; selected: (path: string) => boolean; pagePath: (path: string) => string;
 }): Promise<WorkingTreePaths> {
-  const { sourceId, gitRoot, sourceRoot, manifest, selected, pagePath } = input;
+  const { sourceId, gitRoot, sourceRoot, manifest, lastCommit, selected, pagePath } = input;
   const roots = new Set([gitRoot, sourceRoot]), dbOnly = (path: string) => dbOnlyFile(roots, gitRoot, path);
   const checkout = checkoutId(gitRoot), record = await readRecord(engine, sourceId);
   const dirty = new Set(manifest ? manifestPaths(manifest) : []);
-  const present: string[] = [], kept: string[] = [], removed: RemovedFile[] = [];
-  let moved: ReadonlyMap<string, string> = new Map();
+  const present: string[] = [], kept: string[] = [], removed: RemovedFile[] = [], waiting: string[] = [];
+  let moved: ReadonlyMap<string, MovedFile> = new Map();
   const settled = manifest ? Object.entries(record[checkout] ?? {}).filter(([path]) => !dirty.has(path) && selected(path)) : [];
   if (settled.length) {
     const inHead = await headPaths(gitRoot);
@@ -200,17 +199,21 @@ export async function openWorkingTreePaths(engine: BrainEngine, input: {
       else if (there === false && !inHead.has(path)) {
         const ours = receipt.created && isLeft(receipt, page) && page!.source_path === pagePath(path) && (!page!.source_kind || page!.source_kind === 'code');
         const only = ours && dbOnly(path);
-        if (ours && only === false) removed.push({ path, receipt, page: page! });
+        if (ours && only === false && receipt.stays) waiting.push(path);
+        else if (ours && only === false) removed.push({ path, receipt, page: page! });
         else if (only !== 'unknown') kept.push(path);
       }
     }
-    const found = await movedFiles(engine, { sourceId, gitRoot, pagePath }, removed, new Set([...dirty, ...inHead].filter(path => selected(path) && !record[checkout]?.[path])));
-    moved = found.moved;
-    kept.push(...found.unclear);
-    if (found.unclear.size) serr(`  Kept the pages of ${[...found.unclear].join(', ')}: a new file has the same text or id, so it is not clear which of them was moved. Delete the pages you no longer need with gbrain delete.`);
+    if (removed.length) {
+      // A committed file the last sync already had is not new, and one with a receipt has a page of its own to restore.
+      const before = lastCommit ? await headPaths(gitRoot, lastCommit).catch(() => new Set<string>()) : new Set<string>();
+      moved = await movedFiles(engine, { sourceId, gitRoot, pagePath }, removed,
+        new Set([...dirty, ...inHead].filter(path => selected(path) && !record[checkout]?.[path] && !(inHead.has(path) && before.has(path)))));
+    }
   }
-  const waiting = new Set([...moved.values(), ...kept]), gone = removed.map(({ path }) => path).filter(path => !waiting.has(path));
-  return { sourceId, gitRoot, present, gone, moved, kept, uncommitted: [...dirty].filter(selected), renamed: new Set(manifest?.renamed.flatMap(rename => [rename.from, rename.to])),
+  waiting.push(...new Set([...moved.values()].flatMap(({ from }) => from)));
+  const gone = removed.map(({ path }) => path).filter(path => !waiting.includes(path));
+  return { sourceId, gitRoot, present, gone, moved, waiting, kept, uncommitted: [...dirty].filter(selected), renamed: new Set(manifest?.renamed.flatMap(rename => [rename.from, rename.to])),
     checkout, record, dbOnly, pagePath, tracked: new Map(), undo: new Map(), receipts: new Map(), written: new Set() };
 }
 
@@ -279,8 +282,8 @@ async function contentFiltered(gitRoot: string, paths: readonly string[]): Promi
 export async function trackWorkingTreePaths(paths: WorkingTreePaths, writing: readonly string[], moved: readonly string[] = []): Promise<void> {
   for (const path of moved) paths.receipts.set(path, null);
   if (!writing.length) return;
-  const [filtered, inHead, head] = await Promise.all([contentFiltered(paths.gitRoot, writing), headPaths(paths.gitRoot), gitAsync(paths.gitRoot, ['rev-parse', 'HEAD'])]);
-  for (const path of writing) if (!filtered.has(path)) paths.tracked.set(paths.pagePath(path), { path, inHead: inHead.has(path), head: head.trim() });
+  const [filtered, inHead] = await Promise.all([contentFiltered(paths.gitRoot, writing), headPaths(paths.gitRoot)]);
+  for (const path of writing) if (!filtered.has(path)) paths.tracked.set(paths.pagePath(path), { path, inHead: inHead.has(path) });
 }
 
 /** The page changed between the plan and its undo: the undo's transaction rolls back and the page stays. */
@@ -288,10 +291,16 @@ class PageChangedSinceImport extends Error {
   constructor(pagePath: string) { super(`The page of ${pagePath} changed since sync imported its uncommitted file, so it stays as it is.`); }
 }
 
-/** Before the import of a moved file: its page goes to the new path as it is, unless it changed since. When that slug has a page, both stay. */
+/** Before the import of a moved file: its page goes to the new path as it is, unless it changed since. When that is not clear or the slug has a page, the old page stays. */
 async function carryMovedPage(engine: BrainEngine, paths: WorkingTreePaths, pagePath: string): Promise<void> {
-  const from = paths.moved.get(pagePath), slug = resolveSlugForPath(pagePath), { sourceId } = paths;
-  const receipt = from === undefined ? undefined : paths.record[paths.checkout]?.[from];
+  const { from: [from, ...others], sure } = paths.moved.get(pagePath)!, slug = resolveSlugForPath(pagePath), { sourceId } = paths;
+  const stay = (files: readonly string[], why: string) => {
+    const news = files.filter(path => !paths.receipts.has(path));
+    if (news.length) serr(`  Kept the page of ${news.join(', ')}: ${why}. Delete it with gbrain delete if you no longer need it.`);
+    for (const path of news) paths.receipts.set(path, { ...paths.record[paths.checkout]![path]!, stays: true });
+  };
+  if (!sure) return stay([from!, ...others], `the file is gone, and it is not clear if it was moved to ${pagePath}`);
+  const receipt = paths.record[paths.checkout]?.[from!];
   const [page] = receipt ? await pageRows(engine, sourceId, { ids: [receipt.page] }) : [];
   if (!page || !isLeft(receipt!, page)) return;
   const slugs = [...new Set([page.slug, slug])].filter(Boolean).sort();
@@ -306,11 +315,7 @@ async function carryMovedPage(engine: BrainEngine, paths: WorkingTreePaths, page
     return (await pageRows(tx, sourceId, { slug }))[0]!;
   });
   if (!carried) return;
-  if (carried === 'occupied') {
-    if (slug) serr(`  Kept page ${page.slug} of ${from}, which was moved to ${pagePath}: ${slug} already has a page, so its history stays under the old name.`);
-    paths.receipts.set(from!, null);
-    return;
-  }
+  if (carried === 'occupied') return stay([from!], `it was moved to ${pagePath}, which already has a page or gives no page name`);
   if (page.slug !== slug) serr(`  ${from} was moved to ${pagePath} before its first commit: its page ${page.slug} is now ${slug}.`);
   paths.receipts.set(from!, null);
   const tracked = paths.tracked.get(pagePath);
@@ -337,7 +342,7 @@ export async function importWithReceipt(engine: BrainEngine, paths: WorkingTreeP
       if (!tracked || !page || page.revision === before?.revision) return;
       const prior = paths.receipts.get(tracked.path) ?? paths.record[paths.checkout]?.[tracked.path];
       const created = (tracked.inHead || paths.dbOnly(tracked.path) === false) && (!base || !!base.deleted_at || (!!prior?.created && isLeft(prior, before)));
-      paths.receipts.set(tracked.path, tracked.inHead || created ? { page: Number(page.id), revision: page.revision, ...(created ? { created: true as const } : {}), ...(tracked.inHead ? {} : { file: await readFile(join(paths.gitRoot, tracked.path)).then(fileDigest), head: tracked.head }) } : null);
+      paths.receipts.set(tracked.path, tracked.inHead || created ? { page: Number(page.id), revision: page.revision, ...(created ? { created: true as const } : {}), ...(tracked.inHead ? {} : { file: await readFile(join(paths.gitRoot, tracked.path)).then(fileDigest) }) } : null);
     });
   } catch (error) {
     if (!(error instanceof PageChangedSinceImport)) throw error;

@@ -605,25 +605,28 @@ for (const backend of testBackends()) {
         const [same, forms] = [idea('The same text.', ''), ['--working-tree', '--full']];
         const extra = (how: string) => how === '--full' ? { full: true } : { workingTree: true };
 
-        for (const how of forms) test(`one that only quotes its id in the text (${how})`, async () => {
+        for (const [why, head] of [['', 'title: Template\n'], [', under an empty frontmatter block', '']] as const) for (const how of forms) test(`one that only quotes its id in the text (${how}${why})`, async () => {
           await sync(); const made = await draft();
           unlinkSync(at('notes/idea.md'));
-          writeFileSync(at('projects/idea.md'), '---\ntitle: Template\n---\n\nStart a note with:\n\n```\nid: idea-1\n```\n');
+          writeFileSync(at('projects/idea.md'), `---\n${head}---\n\nStart a note with:\n\nid: idea-1\n\n---\n\nThen write.\n`);
           await sync(extra(how));
           expect(await page('projects/idea')).not.toBe(made);
           expect(await timeline('projects/idea')).toEqual([]);
           expect(await page('notes/idea')).toBeUndefined();
         }, 120_000);
 
-        for (const how of ['plain', ...forms]) test(`a committed one that was there before it (${how})`, async () => {
-          mkdirSync(at('projects')); writeFileSync(at('projects/old.md'), same); commit(); await sync();
-          await engine.executeRaw("DELETE FROM pages WHERE source_id='notes' AND slug='projects/old'");
+        for (const when of ['before it', 'after it']) for (const how of ['plain', ...forms]) test(`a committed one that came ${when} and lost its page (${how})`, async () => {
+          const old = async () => {
+            mkdirSync(at('projects')); writeFileSync(at('projects/old.md'), same); git('add', 'projects'); git('commit', '-qm', 'old'); await sync();
+            await engine.executeRaw("DELETE FROM pages WHERE source_id='notes' AND slug='projects/old'");
+          };
+          await sync(); if (when === 'before it') await old();
           writeFileSync(at('notes/draft.md'), same); await sync({ workingTree: true });
-          const made = await page2('notes/draft', 'From the draft');
+          const made = await page2('notes/draft', 'From the draft'); if (when === 'after it') await old();
           unlinkSync(at('notes/draft.md')); await sync(how === 'plain' ? {} : extra(how));
           expect(await page('notes/draft')).toBeUndefined();
           expect(await page('projects/old')).not.toBe(made);
-          expect(await engine.executeRaw("SELECT 1 FROM pages WHERE id=$1 AND deleted_at IS NOT NULL", [made])).toHaveLength(1);
+          expect(await engine.executeRaw('SELECT 1 FROM pages WHERE id=$1 AND deleted_at IS NOT NULL', [made])).toHaveLength(1);
         }, 120_000);
 
         for (const how of forms) for (const [kept, gone] of [['a', 'b'], ['b', 'a']] as const) test(`one of two with the same text that was moved gets its own page (${kept}, ${how})`, async () => {
@@ -638,14 +641,42 @@ for (const backend of testBackends()) {
         }, 120_000);
 
         for (const how of forms) test(`when two fit it both pages stay, and so does their history (${how})`, async () => {
-          await sync(); mkdirSync(at('projects'));
+          writeFileSync(at('notes/a.md'), '# Old\n\nA note that was committed once.\n'); commit(); await sync();
+          git('rm', '-q', 'notes/a.md'); git('commit', '-qm', 'drop it'); await sync();
+          await engine.executeRaw("DELETE FROM pages WHERE source_id='notes' AND slug='notes/a'");
+          mkdirSync(at('projects'));
           for (const name of ['a', 'b']) writeFileSync(at(`notes/${name}.md`), same);
           await sync({ workingTree: true });
           const made = [await page2('notes/a', 'From a'), await page2('notes/b', 'From b')];
           unlinkSync(at('notes/a.md')); renameSync(at('notes/b.md'), at('projects/new.md'));
-          await sync(extra(how)); await sync();
-          expect([await page('notes/a'), await page('notes/b')]).toEqual(made);
+          for (const run of [extra(how), {}, { full: true }, {}]) {
+            await sync(run);
+            expect([await page('notes/a'), await page('notes/b')]).toEqual(made);
+            expect([existsSync(at('notes/a.md')), existsSync(at('notes/b.md'))]).toEqual([false, false]);
+          }
           expect([await timeline('notes/a'), await timeline('notes/b'), await timeline('projects/new')]).toEqual([['From a'], ['From b'], []]);
+        }, 120_000);
+
+        for (const how of forms) test(`when it fits two new files its page stays, and so does its history (${how})`, async () => {
+          await sync(); const made = await draft('');
+          unlinkSync(at('notes/idea.md'));
+          for (const name of ['first', 'second']) writeFileSync(at(`projects/${name}.md`), idea('Second text.', ''));
+          await sync(); expect(await page('notes/idea')).toBe(made);
+          for (const run of [extra(how), {}, { full: true }]) { await sync(run); expect(await page('notes/idea')).toBe(made); }
+          expect([await timeline('notes/idea'), await timeline('projects/first'), await timeline('projects/second')]).toEqual([['Shown to the team'], [], []]);
+          expect(existsSync(at('notes/idea.md'))).toBe(false);
+        }, 120_000);
+
+        for (const how of forms) test(`of two new files with its id one gets the page, with all of it (${how})`, async () => {
+          await sync(); const made = await draft();
+          unlinkSync(at('notes/idea.md'));
+          for (const name of ['first', 'second']) writeFileSync(at(`projects/${name}.md`), idea(`The ${name} text.`));
+          await sync(extra(how)); await sync();
+          const [first, second] = [await page('projects/first'), await page('projects/second')];
+          expect([first, second].filter(id => id === made)).toHaveLength(1);
+          expect(await timeline(first === made ? 'projects/first' : 'projects/second')).toEqual(['Shown to the team']);
+          expect(await timeline(first === made ? 'projects/second' : 'projects/first')).toEqual([]);
+          expect(await page('notes/idea')).toBeUndefined();
         }, 120_000);
 
         for (const how of forms) test(`a page deleted at the new name stays deleted there, and the moved note's page stays (${how})`, async () => {
@@ -653,8 +684,9 @@ for (const backend of testBackends()) {
           const old = (await page('projects/idea'))!;
           git('rm', '-q', 'projects/idea.md'); git('commit', '-qm', 'drop it'); await sync();
           const made = await draft();
-          move(); await sync(extra(how)); await sync();
-          expect(await page('notes/idea')).toBe(made);
+          move();
+          for (const run of [extra(how), {}, { full: true }]) { await sync(run); expect(await page('notes/idea')).toBe(made); }
+          expect(existsSync(at('notes/idea.md'))).toBe(false);
           expect(await timeline('notes/idea')).toEqual(['Shown to the team']);
           expect(made).not.toBe(old);
         }, 120_000);
