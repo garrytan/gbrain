@@ -14,7 +14,8 @@
  *
  * #13325: a decision keeps the names its pages had when it was made, and its id is a hash of them. Every read here finds
  * the page through slug_rename_history, by the first rename away from the recorded name since the decision (MEMBER_SLUG).
- * An earlier rename moved another page, so a page that takes the freed name later is never taken for the member.
+ * An earlier rename moved another page, so a page that takes the freed name later is never taken for the member. Two
+ * decisions made under different names can turn out to be about the same pages and disagree: one of them is overruled.
  *
  * The company sweep's links ('dedupe:auto', core/entities/company-auto-link.ts) are written here too, so they change in the
  * same locked transaction as the decisions they depend on. A planned automatic group is written only when every member
@@ -27,7 +28,7 @@
  */
 import { jsonbParam, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
-import { sqlFragment, trustedSql } from './fragment.ts';
+import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { CONNECTOR_SOURCE_KINDS } from '../persistence/connector-kinds.ts';
 
@@ -42,6 +43,8 @@ export interface IdentityDecision {
   members: IdentityMemberRef[];
   /** Set when a page was renamed since: `members` in the same order, by the names the pages have now. */
   members_now?: IdentityMemberRef[];
+  /** Set when a decision about the same pages, made under other names, counts instead (overruledDecisions). */
+  overruled?: true;
   /** The preview group id the owner decided on, when it came from one. */
   group_id: string | null;
   /** The identity group a "same" decision materializes into; null for "different". */
@@ -67,7 +70,7 @@ export interface IdentityDecisionsRead { decisions: IdentityDecision[]; pending:
 
 export interface ApplyIdentityDecisionsInput {
   /** Decisions written as given (decided_at defaults to now). */
-  upsert?: Array<Omit<IdentityDecision, 'decided_at' | 'evidence' | 'git_export' | 'members_now'> & { decided_at?: string; evidence?: string[] | null; git_export?: 'never' | null }>;
+  upsert?: Array<Omit<IdentityDecision, 'decided_at' | 'evidence' | 'git_export' | 'members_now' | 'overruled'> & { decided_at?: string; evidence?: string[] | null; git_export?: 'never' | null }>;
   /** Decision ids removed. */
   remove?: string[];
   /** decisionsRevision of the rows the caller read; when the rows changed since, nothing is written and the result is stale. */
@@ -88,13 +91,15 @@ export interface ApplyIdentityDecisionsResult {
   auto?: { linked: number; unlinked: number; skipped: number };
 }
 
-/** A revision of the decision rows: every row's id, verdict, entity, origin and blob, in id order. */
-function decisionsRevision(decisions: ReadonlyArray<Pick<IdentityDecision, 'decision_id' | 'verdict' | 'entity_id' | 'origin' | 'git_blob'>>): string {
+type RevisionRow = Pick<IdentityDecision, 'decision_id' | 'verdict' | 'entity_id' | 'origin' | 'git_blob'> & { stamp: string };
+
+/** A revision of the decision rows: every row's id, verdict, entity, origin, blob and decided_at, in id order. */
+function decisionsRevision(decisions: readonly RevisionRow[]): string {
   return [...decisions].sort((a, b) => (a.decision_id < b.decision_id ? -1 : a.decision_id > b.decision_id ? 1 : 0))
-    .map(d => [d.decision_id, d.verdict, d.entity_id ?? '', d.origin, d.git_blob ?? ''].join(':')).join(',');
+    .map(d => [d.decision_id, d.verdict, d.entity_id ?? '', d.origin, d.git_blob ?? '', d.stamp].join(':')).join(',');
 }
 
-interface DecisionRow {
+interface DecisionRow extends RevisionRow {
   decision_id: string; verdict: IdentityVerdict; members: unknown; members_now: unknown; group_id: string | null; entity_id: string | null;
   canonical_source_id: string | null; canonical_slug: string | null; decided_by: string; decided_at: string | Date;
   origin: 'database' | 'git'; home_source_id: string | null; git_blob: string | null; evidence: unknown; git_export: 'never' | null;
@@ -105,13 +110,14 @@ const MEMBER_SLUG = `COALESCE((SELECT h.new_slug FROM slug_rename_history h
     WHERE h.source_id = m.member->>'source_id' AND h.old_slug = m.member->>'slug' AND h.created_at >= r.decided_at
     ORDER BY h.created_at, h.new_slug LIMIT 1), m.member->>'slug')`;
 
-const MEMBER_PAGES = `entity_identity_reviews r
+/** `r` joined to its members' pages, for the decisions that count. */
+const memberPagesFragment = (overruled: readonly string[]) => sqlFragment`(SELECT * FROM entity_identity_reviews WHERE decision_id <> ALL(${[...overruled]}::text[])) r
   CROSS JOIN LATERAL jsonb_array_elements(r.members) m(member)
-  CROSS JOIN LATERAL (SELECT ${MEMBER_SLUG} AS slug) n
+  CROSS JOIN LATERAL (SELECT ${trustedSql(MEMBER_SLUG)} AS slug) n
   LEFT JOIN pages p ON p.source_id = m.member->>'source_id' AND p.slug = n.slug AND p.deleted_at IS NULL`;
 
-const desiredCanonicalFragment = () => sqlFragment`SELECT DISTINCT ON (r.entity_id) r.entity_id, p.source_id, p.id AS page_id
-  FROM ${trustedSql(MEMBER_PAGES)}
+const desiredCanonicalFragment = (memberPages: SqlFragment) => sqlFragment`SELECT DISTINCT ON (r.entity_id) r.entity_id, p.source_id, p.id AS page_id
+  FROM ${memberPages}
   JOIN entity_identities ei ON ei.entity_id = r.entity_id AND ei.source_id = p.source_id AND ei.page_id = p.id
    AND ei.established_by IN ('dedupe:confirm', 'manual')
   LEFT JOIN sources s ON s.id = p.source_id
@@ -123,38 +129,71 @@ const desiredCanonicalFragment = () => sqlFragment`SELECT DISTINCT ON (r.entity_
           r.decided_at DESC,
           r.decision_id`;
 
-export async function listIdentityDecisions(exec: LegacyUnscopedRead): Promise<IdentityDecisionsRead> {
+const refKey = (m: IdentityMemberRef) => `${m.source_id}\t${m.slug}`;
+const AUTOMATIC = 'dedupe:auto:';
+
+/**
+ * The decisions that stopped counting because a rename showed another one to be about the same pages (#13325): a "same"
+ * two of whose pages a "different" keeps apart, and a "different" whose pages all sit in one "same". The owner's decision
+ * beats an automatic link; otherwise the newer one counts, and "different" on a tie. Decisions whose pages kept their
+ * names are left as they are.
+ */
+export function overruledDecisions(decisions: ReadonlyArray<Pick<IdentityDecision, 'decision_id' | 'verdict' | 'members' | 'members_now' | 'decided_by' | 'decided_at'>>): Set<string> {
+  const overruled = new Set<string>();
+  if (!decisions.some(d => d.members_now)) return overruled;
+  const automatic = (d: { decided_by: string }) => Number(d.decided_by.startsWith(AUTOMATIC));
+  const order = [...decisions].sort((a, b) => automatic(a) - automatic(b) || Date.parse(b.decided_at) - Date.parse(a.decided_at)
+    || Number(b.verdict === 'different') - Number(a.verdict === 'different'));
+  const counting = new Map<string, Array<{ verdict: IdentityVerdict; renamed: boolean; pages: Set<string> }>>();
+  for (const d of order) {
+    const pages = new Set((d.members_now ?? d.members).map(refKey));
+    const held = { verdict: d.verdict, renamed: !!d.members_now, pages };
+    const others = new Set([...pages].flatMap(k => counting.get(k) ?? []));
+    if (pages.size > 1 && [...others].some(o => {
+      if (o.verdict === d.verdict || !(o.renamed || held.renamed)) return false;
+      const shared = [...pages].filter(k => o.pages.has(k)).length;
+      return d.verdict === 'same' ? shared > 1 : shared === pages.size;
+    })) { overruled.add(d.decision_id); continue; }
+    for (const k of pages) counting.set(k, [...counting.get(k) ?? [], held]);
+  }
+  return overruled;
+}
+
+async function readDecisions(exec: Pick<SqlExecutor, 'run'>): Promise<{ decisions: IdentityDecision[]; overruled: string[]; revision: string }> {
   const { rows } = await exec.run<DecisionRow>(sqlFragment`
     SELECT r.decision_id, r.verdict, r.members, r.group_id, r.entity_id, r.canonical_source_id, r.canonical_slug, r.decided_by,
-           r.decided_at::text AS decided_at, r.origin, r.home_source_id, r.git_blob, r.evidence, r.git_export,
+           r.decided_at::text AS decided_at, extract(epoch FROM r.decided_at)::text AS stamp, r.origin, r.home_source_id, r.git_blob, r.evidence, r.git_export,
            (SELECT jsonb_agg(jsonb_build_object('source_id', m.member->>'source_id', 'slug', ${trustedSql(MEMBER_SLUG)}) ORDER BY m.ord)
               FROM jsonb_array_elements(r.members) WITH ORDINALITY m(member, ord)) AS members_now
       FROM entity_identity_reviews r
      ORDER BY r.decision_id`);
-  const { rows: pending } = await exec.query<PendingIdentityMember>(`
-    SELECT r.decision_id, m.member->>'source_id' AS source_id, n.slug,
-           CASE WHEN p.id IS NULL THEN 'page_missing' WHEN x.entity_id IS NULL THEN 'unlinked' ELSE 'other_group' END AS reason
-      FROM ${MEMBER_PAGES}
-      LEFT JOIN entity_identities x ON x.source_id = p.source_id AND x.page_id = p.id
-     WHERE r.verdict = 'same' AND (p.id IS NULL OR x.entity_id IS DISTINCT FROM r.entity_id)
-     ORDER BY r.decision_id, 2, 3`);
   const refs = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : v) as IdentityMemberRef[];
   const movedTo = (r: DecisionRow) => {
     const [members, now] = [refs(r.members), refs(r.members_now)];
     return members.some((m, i) => m.slug !== now[i]!.slug) ? { members_now: now } : {};
   };
-  return {
-    decisions: rows.map(r => ({
-      decision_id: r.decision_id, verdict: r.verdict, members: refs(r.members), ...movedTo(r),
-      group_id: r.group_id, entity_id: r.entity_id,
-      canonical: r.canonical_source_id && r.canonical_slug ? { source_id: r.canonical_source_id, slug: r.canonical_slug } : null,
-      decided_by: r.decided_by, decided_at: String(r.decided_at), origin: r.origin, home_source_id: r.home_source_id, git_blob: r.git_blob,
-      evidence: (typeof r.evidence === 'string' ? JSON.parse(r.evidence) : r.evidence ?? null) as string[] | null,
-      git_export: r.git_export ?? null,
-    })),
-    pending: pending.map(p => ({ decision_id: p.decision_id, source_id: p.source_id, slug: p.slug, reason: p.reason })),
-    revision: decisionsRevision(rows),
-  };
+  const decisions: IdentityDecision[] = rows.map(r => ({
+    decision_id: r.decision_id, verdict: r.verdict, members: refs(r.members), ...movedTo(r),
+    group_id: r.group_id, entity_id: r.entity_id,
+    canonical: r.canonical_source_id && r.canonical_slug ? { source_id: r.canonical_source_id, slug: r.canonical_slug } : null,
+    decided_by: r.decided_by, decided_at: String(r.decided_at), origin: r.origin, home_source_id: r.home_source_id, git_blob: r.git_blob,
+    evidence: (typeof r.evidence === 'string' ? JSON.parse(r.evidence) : r.evidence ?? null) as string[] | null,
+    git_export: r.git_export ?? null,
+  }));
+  const overruled = overruledDecisions(decisions);
+  return { decisions: decisions.map(d => (overruled.has(d.decision_id) ? { ...d, overruled: true as const } : d)), overruled: [...overruled], revision: decisionsRevision(rows) };
+}
+
+export async function listIdentityDecisions(exec: LegacyUnscopedRead): Promise<IdentityDecisionsRead> {
+  const { decisions, overruled, revision } = await readDecisions(exec);
+  const { rows: pending } = await exec.run<PendingIdentityMember>(sqlFragment`
+    SELECT r.decision_id, m.member->>'source_id' AS source_id, n.slug,
+           CASE WHEN p.id IS NULL THEN 'page_missing' WHEN x.entity_id IS NULL THEN 'unlinked' ELSE 'other_group' END AS reason
+      FROM ${memberPagesFragment(overruled)}
+      LEFT JOIN entity_identities x ON x.source_id = p.source_id AND x.page_id = p.id
+     WHERE r.verdict = 'same' AND (p.id IS NULL OR x.entity_id IS DISTINCT FROM r.entity_id)
+     ORDER BY r.decision_id, 2, 3`);
+  return { decisions, pending: pending.map(p => ({ decision_id: p.decision_id, source_id: p.source_id, slug: p.slug, reason: p.reason })), revision };
 }
 
 /** The members whose page names readers, sits under a folder rule or carries a private label: not every reader may read them. */
@@ -171,8 +210,8 @@ export async function listRestrictedIdentityMembers(exec: LegacyUnscopedRead, me
 export async function applyIdentityDecisions(exec: SqlExecutor, input: ApplyIdentityDecisionsInput): Promise<ApplyIdentityDecisionsResult> {
   if (exec.capabilities.transactionAdvisoryLocks) await exec.run(sqlFragment`SELECT pg_advisory_xact_lock(hashtextextended('gbrain:identity-decisions', 0))`);
   if (input.expectRevision !== undefined) {
-    const { rows } = await exec.run<Pick<IdentityDecision, 'decision_id' | 'verdict' | 'entity_id' | 'origin' | 'git_blob'>>(sqlFragment`
-      SELECT decision_id, verdict, entity_id, origin, git_blob FROM entity_identity_reviews`);
+    const { rows } = await exec.run<RevisionRow>(sqlFragment`
+      SELECT decision_id, verdict, entity_id, origin, git_blob, extract(epoch FROM decided_at)::text AS stamp FROM entity_identity_reviews`);
     if (decisionsRevision(rows) !== input.expectRevision) return { upserted: 0, removed: 0, linked: 0, unlinked: 0, stale: true };
   }
   let removed = 0;
@@ -192,12 +231,13 @@ export async function applyIdentityDecisions(exec: SqlExecutor, input: ApplyIden
         decided_by = EXCLUDED.decided_by, decided_at = EXCLUDED.decided_at, origin = EXCLUDED.origin,
         home_source_id = EXCLUDED.home_source_id, git_blob = EXCLUDED.git_blob, evidence = EXCLUDED.evidence, git_export = EXCLUDED.git_export`);
   }
+  const memberPages = memberPagesFragment((await readDecisions(exec)).overruled);
   let autoUnlinked = input.auto?.unlink.length
     ? Number((await exec.run<{ n: number | string }>(sqlFragment`
         WITH gone AS (DELETE FROM entity_identities WHERE established_by = 'dedupe:auto' AND entity_id = ANY(${input.auto.unlink}::text[]) RETURNING entity_id)
         SELECT count(DISTINCT entity_id) AS n FROM gone`)).rows[0]?.n ?? 0) : 0;
-  autoUnlinked += Number((await exec.query<{ n: number | string }>(`
-    WITH decided AS (SELECT r.decision_id, r.verdict, p.id AS page_id FROM ${MEMBER_PAGES} WHERE p.id IS NOT NULL),
+  autoUnlinked += Number((await exec.run<{ n: number | string }>(sqlFragment`
+    WITH decided AS (SELECT r.decision_id, r.verdict, p.id AS page_id FROM ${memberPages} WHERE p.id IS NOT NULL),
      gone AS (DELETE FROM entity_identities ei
      WHERE ei.established_by = 'dedupe:auto'
        AND ei.entity_id IN (
@@ -242,23 +282,23 @@ export async function applyIdentityDecisions(exec: SqlExecutor, input: ApplyIden
          HAVING count(*) < 2 OR NOT bool_or(o.canonical) OR bool_or(p.id IS NULL OR p.deleted_at IS NOT NULL))
      RETURNING ei.entity_id)
     SELECT count(DISTINCT entity_id) AS n FROM gone`)).rows[0]?.n ?? 0);
-  const unlinked = (await exec.query(`
+  const unlinked = (await exec.run(sqlFragment`
     DELETE FROM entity_identities ei
      WHERE ei.established_by = 'dedupe:confirm'
        AND NOT EXISTS (
-         SELECT 1 FROM ${MEMBER_PAGES}
+         SELECT 1 FROM ${memberPages}
           WHERE r.verdict = 'same' AND r.entity_id = ei.entity_id AND p.id = ei.page_id AND p.source_id = ei.source_id)
     RETURNING 1`)).rows.length;
-  const linked = (await exec.query(`
+  const linked = (await exec.run(sqlFragment`
     INSERT INTO entity_identities (entity_id, source_id, page_id, confidence, established_by, canonical)
     SELECT DISTINCT ON (p.source_id, p.id) r.entity_id, p.source_id, p.id, 1.0, 'dedupe:confirm', false
-      FROM ${MEMBER_PAGES}
+      FROM ${memberPages}
      WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
        AND NOT EXISTS (SELECT 1 FROM entity_identities x WHERE x.source_id = p.source_id AND x.page_id = p.id)
      ORDER BY p.source_id, p.id, r.decided_at DESC, r.decision_id
     ON CONFLICT (source_id, page_id) DO NOTHING
     RETURNING 1`)).rows.length;
-  const desiredCanonical = desiredCanonicalFragment();
+  const desiredCanonical = desiredCanonicalFragment(memberPages);
   await exec.run(sqlFragment`
     UPDATE entity_identities ei SET canonical = false
       FROM (${desiredCanonical}) c

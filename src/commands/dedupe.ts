@@ -24,7 +24,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { DUPLICATE_KINDS, entityPagesOf, findTypedDuplicateGroups, type DuplicateEvidence, type DuplicateGroup, type DuplicateKind, type DuplicateResult, type EntityKind, type EntityPage } from '../core/entities/duplicates.ts';
 import { autoLinkCompanies } from '../core/entities/company-auto-link.ts';
-import { canonicalOf, decidedSets, decisionId, fillDecisionEvidence, forgetDecisions, identityHome, membersNow, reconcileDecisions, recordDecisions, unpublishableMembers, type DecisionInput, type RecordResult } from '../core/entities/identity-decisions.ts';
+import { apartNow, canonicalOf, decidedSets, decisionId, fillDecisionEvidence, forgetDecisions, identityHome, membersNow, reconcileDecisions, recordDecisions, unpublishableMembers, type DecisionInput, type RecordResult } from '../core/entities/identity-decisions.ts';
 import type { IdentityDecisionsRead, IdentityMemberRef } from '../core/engine-sql/identity-decisions.ts';
 import { identityIdsForPages, isEntityId, listEntityIdentities, validateEntityId } from '../core/entity-identity.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
@@ -425,7 +425,7 @@ async function runConfirm(engine: BrainEngine, args: string[]): Promise<void> {
     }
     if (f.join && chosen.length) {
       const joined = [...(await listEntityIdentities(engine, { entityId: f.join })).map(m => memberText(m)), ...chosen.flatMap(g => g.members.map(memberText))];
-      const rejected = read.decisions.find(d => d.verdict === 'different' && membersNow(d).filter(m => joined.includes(memberText(m))).length > 1);
+      const rejected = read.decisions.find(d => d.verdict === 'different' && !d.overruled && membersNow(d).filter(m => joined.includes(memberText(m))).length > 1);
       if (rejected) {
         const pair = membersNow(rejected).filter(m => joined.includes(memberText(m))).slice(0, 2).map(memberText);
         throw notConfirmable(chosen[0]!, 'rejected_pair', `with --join ${f.join} would put ${pair.join(' and ')} in one identity, but they are recorded as different people or companies (decision ${rejected.decision_id})`);
@@ -461,7 +461,7 @@ async function runReject(engine: BrainEngine, args: string[]): Promise<void> {
   if (!f) return;
   if (!f.ids.length) { console.error(`gbrain dedupe reject: name at least one group id.\n\n${HELP}`); setCliExitVerdict(2); return; }
   const { result, read } = await scan(engine);
-  const same = read.decisions.filter(d => d.verdict === 'same');
+  const same = read.decisions.filter(d => d.verdict === 'same' && !d.overruled);
   const decisions: DecisionInput[] = [];
   const collapsed = new Map((await listCollapses(engine)).map(c => [c.collapse, c]));
   const uncollapse = [...new Set(f.ids)].filter(id => collapsed.has(id)).map(id => collapsed.get(id)!);
@@ -476,9 +476,9 @@ async function runReject(engine: BrainEngine, args: string[]): Promise<void> {
     const person = linked.find(m => m.canonical) ?? linked.find(m => !contacts.includes(m));
     const auto = (linked.some(m => m.established_by === 'dedupe:auto') ? linked.filter(m => m.established_by === 'dedupe:auto')
       : contacts.length && person ? [person, ...contacts] : []).map(m => ({ source_id: m.source_id, slug: m.slug }));
-    const members = confirmed.length ? confirmed.map(d => ({ members: membersNow(d), group_id: d.group_id ?? id,
+    const members = confirmed.length ? confirmed.map(d => ({ members: apartNow(d), group_id: d.group_id ?? id,
       decided_by: d.decided_by.startsWith(AUTO_DECIDED_BY) ? `${CORRECTS_PREFIX}${d.decided_by}` : DECIDED_BY }))
-      : [result.groups.find(g => g.id === id)?.members ?? read.decisions.filter(d => d.group_id === id).map(membersNow)[0] ?? (auto.length > 1 ? auto : undefined)]
+      : [result.groups.find(g => g.id === id)?.members ?? read.decisions.filter(d => d.group_id === id).map(apartNow)[0] ?? (auto.length > 1 ? auto : undefined)]
         .filter((m): m is IdentityMemberRef[] => !!m).map(m => ({ members: m, group_id: id, decided_by: DECIDED_BY }));
     if (!members.length) throw unknownGroup(id);
     for (const m of members) decisions.push({ verdict: 'different', members: m.members, group_id: m.group_id, entity_id: null, canonical: null, decided_by: m.decided_by });
@@ -489,7 +489,7 @@ async function runReject(engine: BrainEngine, args: string[]): Promise<void> {
   const undone = new Set(decisions.map(d => decisionId(d.members)));
   for (const d of decisions) {
     const keys = new Set(d.members.map(memberText));
-    const other = same.find(s => !undone.has(decisionId(membersNow(s))) && membersNow(s).some(m => keys.has(memberText(m))));
+    const other = same.find(s => !undone.has(decisionId(apartNow(s))) && membersNow(s).some(m => keys.has(memberText(m))));
     if (!other) continue;
     const member = membersNow(other).find(m => keys.has(memberText(m)))!;
     const both = [...new Set([...f.ids, other.entity_id!])];

@@ -27,7 +27,7 @@ import { join } from 'node:path';
 import { dump } from 'js-yaml';
 import type { BrainEngine } from '../core/engine.ts';
 import type { IdentityMemberRef } from '../core/engine-sql/identity-decisions.ts';
-import { decidedSets, decisionId, identityHome, memberKey, recordDecisions, storeMismatch, unpublishableMembers, type DecisionInput, type RecordResult } from '../core/entities/identity-decisions.ts';
+import { decidedSets, decisionId, freeEntityId, identityHome, memberKey, recordDecisions, storeMismatch, unpublishableMembers, type DecisionInput, type RecordResult } from '../core/entities/identity-decisions.ts';
 import { listEntityIdentities } from '../core/entity-identity.ts';
 import { exactPersonMatches, mirrorSets } from '../core/apple-contacts/identity-match.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../core/phone-key.ts';
@@ -69,7 +69,7 @@ const parseRef = (v: unknown): IdentityMemberRef | null => {
   const m = typeof v === 'string' ? /^([^:\s]+):(\S.*)$/.exec(v.trim()) : null;
   return m ? { source_id: m[1]!, slug: m[2]! } : null;
 };
-const entityFor = (m: IdentityMemberRef) => `person-${createHash('sha256').update(memberKey(m)).digest('hex').slice(0, 16)}`;
+const entityFor = (engine: BrainEngine, m: IdentityMemberRef, people: IdentityMemberRef[]) => freeEntityId(engine, `person-${createHash('sha256').update(memberKey(m)).digest('hex').slice(0, 16)}`, people);
 
 interface Planned { line: DecideLine; decisions: DecisionInput[]; contact: IdentityMemberRef; newPage?: { ref: IdentityMemberRef; title: string }; unlinkFirst: boolean }
 
@@ -146,7 +146,7 @@ export async function decideContacts(engine: BrainEngine, sourceId: string, choi
         for (const m of [cand, ...people]) {
           held ??= (await listEntityIdentities(engine, { slug: m.slug, slugSourceId: m.source_id })).find(x => x.slug === m.slug && x.source_id === m.source_id)?.entity_id;
         }
-        entityId = held ?? entityFor(person);
+        entityId = held ?? await entityFor(engine, person, people);
       } else {
         if (!row.title?.trim()) { refuse('no_title', `${line.contact_slug} has no name to give a new person page.`); continue; }
         const named = slugifyEntity(row.title, 'person');
@@ -158,7 +158,7 @@ export async function decideContacts(engine: BrainEngine, sourceId: string, choi
         person = { source_id: DEFAULT_SOURCE_ID, slug };
         people = [person];
         p.newPage = { ref: person, title: row.title.trim() };
-        entityId = entityFor(person);
+        entityId = await entityFor(engine, person, people);
         line.page = text(person);
       }
       if (otherGroup && otherGroup !== entityId) { refuse('contact_in_other_group', `${line.contact_slug} is in identity group ${otherGroup}, which another writer made; remove it from that group first.`); continue; }

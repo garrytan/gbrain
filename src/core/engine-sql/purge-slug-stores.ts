@@ -19,6 +19,20 @@ export interface PurgedSlugStoreRows {
   secretStore: boolean;
 }
 
+/**
+ * A duplicate decision still finds the page it was made about through the rename that moved it (engine-sql/identity-decisions.ts,
+ * #13325). When that page is purged, the rename stays without the page's name, so the decision has a page that is gone and
+ * never falls on a page that took the old name later.
+ */
+export async function keepDecisionRenames(tx: Raw, sourceId: string, slugs: readonly string[]): Promise<void> {
+  const [table] = await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('entity_identity_reviews') IS NOT NULL AS present");
+  if (!table?.present) return;
+  await tx.executeRaw(`UPDATE slug_rename_history h SET new_slug = '~purged/' || extract(epoch FROM h.created_at)::text
+    WHERE h.source_id = $1 AND h.new_slug = ANY($2::text[]) AND EXISTS (
+      SELECT 1 FROM entity_identity_reviews r CROSS JOIN LATERAL jsonb_array_elements(r.members) m(member)
+       WHERE m.member->>'source_id' = h.source_id AND m.member->>'slug' = h.old_slug)`, [sourceId, [...slugs]]);
+}
+
 export async function deletePurgedSlugStoreRows(
   tx: Raw, sourceId: string, slugs: readonly string[], opts: { ifPresent?: boolean } = {},
 ): Promise<PurgedSlugStoreRows> {
@@ -28,6 +42,7 @@ export async function deletePurgedSlugStoreRows(
   if (!slugs.length) return { removed, secretStore: await present('secret_store_occurrence') };
   for (const table of SLUG_STORES) {
     if (!await present(table)) continue;
+    if (table === 'slug_rename_history') await keepDecisionRenames(tx, sourceId, slugs);
     removed[table] = (await tx.executeRaw(SLUG_STORE_DELETES[table], [sourceId, [...slugs]])).length;
   }
   return { removed, secretStore: await present('secret_store_occurrence') };

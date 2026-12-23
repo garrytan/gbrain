@@ -4,11 +4,13 @@
  *
  * Fails when: a rejected pair is planned, collapsed or linked again after a rename; a confirmed page leaves its group; a
  * newcomer at the freed name inherits a decision; a new decision writes over an older one that shares its id; a contact
- * is linked to a person it was rejected for, or an ignored contact comes back, after either page moved.
+ * is linked to a person it was rejected for, or an ignored contact comes back, after either page moved; a decision about
+ * a newcomer reaches the page that had the name before it; two decisions recorded at once, a purge, or a second host
+ * lose or misplace one.
  * Real seams: both engines (Postgres with DATABASE_URL), real git repositories, `git mv` with performSync, the CLI module.
  * Made-up names and .invalid addresses only.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,9 +21,13 @@ import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { hasPendingMigrations } from '../src/core/migrate-pending.ts';
+import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { runDedupe } from '../src/commands/dedupe.ts';
+import { decideContacts } from '../src/commands/dedupe-decide.ts';
 import { performSync } from '../src/commands/sync.ts';
-import { decidedSets, decisionId, IDENTITY_DIR, recordDecisions } from '../src/core/entities/identity-decisions.ts';
+import { decidedSets, decisionId, IDENTITY_DIR, recordDecisions, syncIdentityDecisions } from '../src/core/entities/identity-decisions.ts';
+import { autoLinkCompanies } from '../src/core/entities/company-auto-link.ts';
+import { applyAutoLinks, planAutoLinks } from '../src/core/entities/evidence/auto.ts';
 import { recordContactMove } from '../src/core/contact-page-apply.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -62,7 +68,7 @@ beforeEach(async () => {
   await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-b', 'source-b') ON CONFLICT DO NOTHING");
   await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('gc', 'gc', '{"kind":"google"}'::jsonb) ON CONFLICT DO NOTHING`);
 }, 60_000);
-afterEach(async () => { await disposePersistenceConsumer(engine); rmSync(dir, { recursive: true, force: true }); });
+afterEach(async () => { _resetCliExitVerdictForTests(); process.exitCode = 0; await disposePersistenceConsumer(engine); rmSync(dir, { recursive: true, force: true }); });
 
 async function cli(args: string[]): Promise<string> {
   const lines: string[] = [];
@@ -79,6 +85,16 @@ const linked = async () => (await engine.executeRaw<{ source_id: string; slug: s
   "SELECT p.source_id, p.slug FROM entity_identities ei JOIN pages p ON p.id = ei.page_id WHERE p.deleted_at IS NULL ORDER BY 1, 2")).map(r => `${r.source_id}:${r.slug}`);
 const verdicts = async () => Object.fromEntries((await engine.listIdentityDecisions()).decisions.map(d => [d.decision_id, d.verdict]));
 const rename = (from: string, to: string, sourceId = 'default') => engine.updateSlug(from, to, { sourceId });
+const both = (slug: string) => [ref(slug), ref(slug, 'source-b')];
+const twins = async (slug: string, title: string, email: string) => { for (const m of both(slug)) await page(slug, title, { email }, m.source_id); };
+const renameTwins = async (from: string, to: string) => { for (const m of both(from)) await rename(from, to, m.source_id); };
+const identities = async () => {
+  const rows = await engine.executeRaw<{ entity_id: string; slug: string }>('SELECT ei.entity_id, p.slug FROM entity_identities ei JOIN pages p ON p.id = ei.page_id WHERE p.deleted_at IS NULL ORDER BY p.slug, p.source_id');
+  return Object.values(Object.groupBy(rows, x => x.entity_id)).map(g => g!.map(x => x.slug)).sort();
+};
+const apart = async () => decidedSets(await engine.listIdentityDecisions()).apart.map(set => [...new Set(set.map(m => m.slug))].join()).sort();
+const different = (members: Array<{ source_id: string; slug: string }>) => ({ verdict: 'different' as const, members, group_id: null, entity_id: null, canonical: null, decided_by: 'owner' });
+const row = (d: Record<string, unknown> & { members: Array<{ source_id: string; slug: string }> }) => ({ ...d, decision_id: decisionId(d.members), origin: 'database', home_source_id: null, git_blob: null }) as never;
 
 describe('without a repository', () => {
   const father = 'people/john-example', son = 'people/john-example-2', junior = 'people/john-example-junior';
@@ -184,6 +200,120 @@ describe('without a repository', () => {
     expect(decidedSets(await engine.listIdentityDecisions()).apart).toEqual([[ref(father), ref(son)]]);
   });
 
+  test.each(['confirm', 'reject'])('two newcomers at the freed names get their own group id, so %s leaves the pair that moved alone', async action => {
+    await twins('people/alex-example', 'Alex Example', 'alex@example.invalid');
+    const first = (await groupOf('people/alex-example', 'people/alex-example'))!;
+    await cli(['confirm', first]);
+    await renameTwins('people/alex-example', 'people/alex-senior');
+    await twins('people/alex-example', 'Sam Example', 'sam@example.invalid');
+    const second = (await groupOf('people/alex-example', 'people/alex-example'))!;
+    expect(second).not.toBe(first);
+    await cli([action, second]);
+    const senior = ['people/alex-senior', 'people/alex-senior'];
+    expect(await identities()).toEqual(action === 'confirm' ? [['people/alex-example', 'people/alex-example'], senior] : [senior]);
+    expect(await apart()).toEqual(action === 'confirm' ? [] : ['people/alex-example']);
+    expect(await groupOf('people/alex-example', 'people/alex-example')).toBeUndefined();
+  });
+
+  test('a new decision moves every older one along a chain of renames, and each keeps its date', async () => {
+    await twins('people/z', 'Sam Example', 'sam@example.invalid');
+    const original = (await groupOf('people/z', 'people/z'))!;
+    await cli(['confirm', original]);
+    await twins('people/b', 'Chris Example', 'chris@example.invalid');
+    await cli(['reject', (await groupOf('people/b', 'people/b'))!]);
+    await renameTwins('people/b', 'people/c');
+    await twins('people/a', 'Alex Example', 'alex@example.invalid');
+    await cli(['reject', (await groupOf('people/a', 'people/a'))!]);
+    await engine.executeRaw("UPDATE entity_identity_reviews SET decided_at = decided_at - interval '30 days' WHERE decision_id = $1", [decisionId(both('people/b'))]);
+    await engine.executeRaw("UPDATE slug_rename_history SET created_at = created_at - interval '20 days'");
+    await renameTwins('people/a', 'people/b');
+    await renameTwins('people/z', 'people/a');
+    await cli(['reject', original]);
+    expect(await apart()).toEqual(['people/a', 'people/b', 'people/c']);
+    const moved = (await engine.listIdentityDecisions()).decisions.find(d => d.decision_id === decisionId(both('people/c')))!;
+    expect(Date.now() - Date.parse(moved.decided_at)).toBeGreaterThan(29 * 86_400_000);
+  });
+
+  test('two decisions recorded at the same moment are both kept', async () => {
+    const contact = (id: string) => page('people/original', 'Example', { google_contact_id: id, emails: [`${id}@example.invalid`] }, 'gc');
+    const ignore = async (contact_slug: string) =>
+      expect((await decideContacts(engine, 'gc', [{ contact_slug, action: 'ignore' }], { dryRun: false })).lines[0]!.status).toBe('recorded');
+    await contact('first');
+    await ignore('people/original');
+    await rename('people/original', 'people/moved', 'gc');
+    await contact('second');
+    const apply = engine.applyIdentityDecisions.bind(engine);
+    const spy = spyOn(engine, 'applyIdentityDecisions').mockImplementationOnce(async input => { await ignore('people/original'); return apply(input); });
+    await ignore('people/moved');
+    spy.mockRestore();
+    expect(await apart()).toEqual(['people/moved', 'people/original']);
+  });
+
+  test('of two older decisions about the same pages the newer one counts, and the owner beats an automatic link', async () => {
+    await twins('people/a', 'Alex Example', 'alex@example.invalid');
+    await cli(['confirm', (await groupOf('people/a', 'people/a'))!]);
+    await renameTwins('people/a', 'people/b');
+    await engine.executeRaw('DELETE FROM entity_identities');
+    await engine.applyIdentityDecisions({ upsert: [row(different(both('people/b')))] });
+    expect(await identities()).toEqual([]);
+    expect((await engine.listIdentityDecisions()).pending).toEqual([]);
+
+    await twins('people/k', 'Kim Example', 'kim@example.invalid');
+    await engine.applyIdentityDecisions({ upsert: [row(different(both('people/k')))] });
+    await renameTwins('people/k', 'people/l');
+    const same = (decided_by: string) => row({ verdict: 'same', members: both('people/l'), group_id: null, entity_id: 'person-l', canonical: ref('people/l'), decided_by });
+    await engine.applyIdentityDecisions({ upsert: [same('dedupe:auto:C2')] });
+    expect(await identities()).toEqual([]);
+    expect(await apart()).toEqual(['people/b', 'people/l']);
+    await engine.applyIdentityDecisions({ upsert: [same('owner')] });
+    expect(await identities()).toEqual([['people/l', 'people/l']]);
+    expect(await apart()).toEqual(['people/b']);
+  });
+
+  test('a purged page takes its decision with it: a newcomer at its old name does not inherit it, renamed or not', async () => {
+    for (const name of ['ann', 'eve']) {
+      await twins(`people/${name}`, `${name} Example`, `${name}@example.invalid`);
+      await cli(['confirm', (await groupOf(`people/${name}`, `people/${name}`))!]);
+      await rename(`people/${name}`, `people/${name}-old`);
+      await page(`people/${name}`, `${name} Other`, { email: `${name}-other@example.invalid` });
+    }
+    await rename('people/ann', 'people/ann-new');
+    await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE source_id = 'default' AND slug = ANY($1::text[])", [['people/ann-old', 'people/eve-old']]);
+    expect((await engine.purgeDeletedPages(72)).slugs.sort()).toEqual(['people/ann-old', 'people/eve-old']);
+    await engine.applyIdentityDecisions({});
+    expect(await linked()).toEqual(['source-b:people/ann', 'source-b:people/eve']);
+    expect(await engine.executeRaw("SELECT 1 FROM slug_rename_history WHERE new_slug LIKE '%-old'")).toEqual([]);
+  });
+
+  test('rejecting a group again after its pages were merged does not mark the page that is left as not a person', async () => {
+    await page(father, 'John Example', phone);
+    await page(son, 'John Example', phone);
+    const id = (await groupOf(father, son))!;
+    await recordDecisions(engine, [{ ...different([ref(father), ref(son)]), group_id: id }], 'test');
+    await engine.deletePage(son, { sourceId: 'default' } as never);
+    await recordRenameAlias(engine, 'default', son, father);
+    await cli(['reject', id]).catch(() => undefined);
+    expect((await engine.listIdentityDecisions()).decisions.map(d => d.members.length)).toEqual([2]);
+  });
+
+  test('a company that takes the name of a confirmed one is still linked by its shared id', async () => {
+    const company = (slug: string, domain: string, source: string) => page(slug, 'Acme Example', { domain, linkedin: `https://www.linkedin.com/company/${domain.split('.')[0]}` }, source, 'company');
+    for (const m of both('companies/acme')) await company(m.slug, 'acme.invalid', m.source_id);
+    await cli(['confirm', (await groupOf('companies/acme', 'companies/acme'))!]);
+    await renameTwins('companies/acme', 'companies/acme-old');
+    for (const m of both('companies/acme')) await company(m.slug, 'widget.invalid', m.source_id);
+    expect(await autoLinkCompanies(engine)).toMatchObject({ linked: 1 });
+  });
+
+  if (backend === 'postgres') test('a host whose clock is ahead of the database still has its decision followed', async () => {
+    await page(father, 'John Example', phone);
+    await page(son, 'John Example', phone);
+    setSystemTime(new Date(Date.now() + 3_600_000));
+    try { await recordDecisions(engine, [different([ref(father), ref(son)])], 'test'); } finally { setSystemTime(); }
+    await rename(son, junior);
+    expect((await json(['auto'])).collapses).toEqual([]);
+  });
+
   describe('address book contacts', () => {
     const contact = (slug: string, title: string, email: string) => page(slug, title, { google_contact_id: `people/${email}`, emails: [email] }, 'gc');
     let n = 0;
@@ -225,6 +355,18 @@ describe('without a repository', () => {
       }
       expect(await linkAll()).toMatchObject({ ignored: 1 });
       expect(await linked()).toEqual(['gc:people/c-gina-new', 'source-b:people/gina-b']);
+    });
+
+    test.each(['link-contacts', 'decide'])('a newcomer and her contact get their own identity from %s, not the one of the person who had the name', async how => {
+      await page('people/alice', 'Alice Example', { email: 'alice@example.invalid' });
+      await contact('people/c-alice', 'Alice Example', 'alice@example.invalid');
+      await decide({ contact_slug: 'people/c-alice', action: 'link', candidate: 'default:people/alice' });
+      await rename('people/alice', 'people/alice-old');
+      await page('people/alice', 'Alice Example', { email: 'other@example.invalid' });
+      await contact('people/c-other', 'Alice Example', 'other@example.invalid');
+      if (how === 'decide') await decide({ contact_slug: 'people/c-other', action: 'link', candidate: 'default:people/alice' });
+      else await linkAll();
+      expect(await identities()).toEqual([['people/alice', 'people/c-other'], ['people/alice-old', 'people/c-alice']]);
     });
   });
 });
@@ -288,6 +430,95 @@ describe('with a repository', () => {
     expect(files()).toEqual([first, second].sort());
     expect(await verdicts()).toEqual({ [first]: 'different', [second]: 'same' });
     expect(await linked()).toEqual(['default:people/alice-new', 'source-b:people/alice-example']);
+  });
+
+  test('a rename a second host learns of after a decision about the newcomer does not move that decision', async () => {
+    await page('people/alice-example', 'Alice Example', { email: 'other@example.invalid' }, 'source-b');
+    await rename('people/alice-example', 'people/alice-b', 'source-b');
+    await page('people/alice-example', 'Alice Example', { email: 'new@example.invalid' }, 'source-b');
+    await move('people/alice-example', 'people/alice-old');
+    write('people/alice-example', 'Alice Example', 'email: new@example.invalid');
+    commit('newcomer');
+    await sync();
+    await cli(['confirm', (await groupOf('people/alice-example', 'people/alice-example'))!]);
+    const newcomers = ['default:people/alice-example', 'source-b:people/alice-example'];
+    expect(await linked()).toEqual(newcomers);
+
+    await engine.executeRaw('DELETE FROM entity_identities');
+    await engine.executeRaw('DELETE FROM entity_identity_reviews');
+    await engine.executeRaw("UPDATE slug_rename_history SET created_at = now() + interval '1 second' WHERE source_id = 'default'");
+    await engine.executeRaw("DELETE FROM slug_rename_history WHERE source_id = 'source-b'");
+    await syncIdentityDecisions(engine, 'default');
+    expect(await linked()).toEqual(newcomers);
+    await engine.executeRaw("INSERT INTO slug_rename_history (source_id, old_slug, new_slug, created_at) VALUES ('source-b', 'people/alice-example', 'people/alice-b', now() + interval '2 seconds')");
+    await syncIdentityDecisions(engine, 'default');
+    await engine.applyIdentityDecisions({});
+    expect(await linked()).toEqual(newcomers);
+    await engine.executeRaw("INSERT INTO slug_rename_history (source_id, old_slug, new_slug, created_at) VALUES ('source-b', 'people/alice-example', 'people/alice-later', now() + interval '3 seconds')");
+    await engine.executeRaw("UPDATE pages SET slug = 'people/alice-later' WHERE source_id = 'source-b' AND slug = 'people/alice-example'");
+    await syncIdentityDecisions(engine, 'default');
+    await engine.applyIdentityDecisions({});
+    expect(await linked()).toEqual(['default:people/alice-example', 'source-b:people/alice-later']);
+  });
+
+  test('a decision committed by another run between the plan and the write is kept', async () => {
+    const pair = both('people/alice-example');
+    await recordDecisions(engine, [different(pair)], 'test');
+    await renameTwins('people/alice-example', 'people/alice-old');
+    await twins('people/alice-example', 'Alice Example', 'other@example.invalid');
+    const list = engine.listAllSources.bind(engine);
+    const spy = spyOn(engine, 'listAllSources').mockImplementationOnce(async opts => { await recordDecisions(engine, [different(pair)], 'test: the newcomers'); return list(opts); });
+    await recordDecisions(engine, [different(both('people/alice-old'))], 'test: the pages that moved');
+    spy.mockRestore();
+    expect(await apart()).toEqual(['people/alice-example', 'people/alice-old']);
+    expect(files()).toEqual([decisionId(pair), decisionId(both('people/alice-old'))].sort());
+  });
+
+  test('a rejection that is committed but not read back yet still stops a collapse', async () => {
+    const [a, b, c] = ['people/example', 'people/example-2', 'people/junior'] as const;
+    const put = (slug: string) => page(slug, 'Pat Example', { phones: ['+1 555-555-0130'] }, 'source-b');
+    const pair = [ref(a, 'source-b'), ref(b, 'source-b')];
+    await put(a);
+    await put(b);
+    await recordDecisions(engine, [different(pair)], 'test');
+    await rename(b, c, 'source-b');
+    await engine.deletePage(c, { sourceId: 'source-b' } as never);
+    await put(b);
+    const plan = await planAutoLinks(engine);
+    expect(plan.collapses.map(x => x.collapse)).toContain(decisionId(pair));
+    const spy = spyOn(engine, 'applyIdentityDecisions').mockImplementation(async () => { throw new Error('projection interrupted'); });
+    await expect(recordDecisions(engine, [different(pair)], 'test')).rejects.toThrow('projection interrupted');
+    spy.mockRestore();
+    expect((await applyAutoLinks(engine, plan)).collapses.find(x => x.collapse === decisionId(pair))!.status).toBe('skipped');
+  });
+
+  test('a page that became private keeps its new name out of the repository when its decision moves', async () => {
+    const pair = both('people/alice-example');
+    await recordDecisions(engine, [different(pair)], 'test');
+    await rename('people/alice-example', 'people/alice-hidden', 'source-b');
+    await page('people/alice-hidden', 'Alice Example', { email: 'alice@example.invalid', readable_by: ['person:owner'] }, 'source-b');
+    await page('people/alice-example', 'Alice Example', { email: 'alice@example.invalid' }, 'source-b');
+    __resetPrivateVisibilityCacheForTests();
+    await recordDecisions(engine, [different(pair)], 'test: the newcomer');
+    expect(files()).toEqual([decisionId(pair)]);
+    expect(await apart()).toEqual(['people/alice-example', 'people/alice-example,people/alice-hidden']);
+    expect(git(dir, 'log', '-p', '--', IDENTITY_DIR)).not.toContain('alice-hidden');
+  });
+
+  test('a decision that moves to the database keeps its place when an older decision file had that id', async () => {
+    const pair = both('people/alice-example');
+    const taken = [ref('people/alice-example'), ref('people/alice-q', 'source-b')];
+    await page('people/alice-q', 'Alice Q', {}, 'source-b');
+    await recordDecisions(engine, [different(pair), different(taken)], 'test');
+    await rename('people/alice-q', 'people/alice-r', 'source-b');
+    await rename('people/alice-example', 'people/alice-q', 'source-b');
+    await page('people/alice-q', 'Alice Example', { email: 'alice@example.invalid', readable_by: ['person:owner'] }, 'source-b');
+    await page('people/alice-example', 'Alice Example', { email: 'alice@example.invalid' }, 'source-b');
+    __resetPrivateVisibilityCacheForTests();
+    await recordDecisions(engine, [different(pair)], 'test: the newcomer');
+    await syncIdentityDecisions(engine, 'default');
+    expect(await apart()).toEqual(['people/alice-example', 'people/alice-example,people/alice-q', 'people/alice-example,people/alice-r']);
+    expect(files()).toEqual([decisionId(pair), decisionId([ref('people/alice-example'), ref('people/alice-r', 'source-b')])].sort());
   });
 
   test('rejecting a confirmed group after git mv removes the old decision file in the same commit', async () => {

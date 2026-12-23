@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { dropPurgedCandidates, holdOwnedByDeletedPageSql, noteKeptHoldsCte } from '../write-gate-binding.ts';
+import { keepDecisionRenames } from '../engine-sql/purge-slug-stores.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
 import { scrubCapturedPages } from './capture-scrub.ts';
 
@@ -34,6 +35,7 @@ export async function scrubPurgedSlugStores(
       const [present] = await engine.executeRaw<{ present: boolean }>('SELECT to_regclass($1) IS NOT NULL AS present', [table]);
       if (!present?.present) continue;
     }
+    if (table === 'slug_rename_history') await keepDecisionRenames(engine, sourceId, slugs);
     removed[table] = (await engine.executeRaw(`DELETE FROM ${table} WHERE source_id = $1 AND ${column} = ANY($2::text[]) RETURNING 1`, [sourceId, [...slugs]])).length;
   }
   for (const [table, n] of Object.entries(await sweepPeopleStores(engine, sourceId, { slugs }))) if (n) removed[table] = n;

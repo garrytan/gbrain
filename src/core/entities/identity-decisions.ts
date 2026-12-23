@@ -22,6 +22,7 @@
 import { createHash } from 'node:crypto';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { withEngineScope } from '../engine-scope.ts';
+import { listEntityIdentities } from '../entity-identity.ts';
 import { DEFAULT_SOURCE_ID } from '../sync-failure-ledger.ts';
 import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
@@ -45,6 +46,9 @@ const DECISION_ID = /^[0-9a-f]{16}$/;
 /** A decision before it is stored: who, what and when, without where it lives. */
 export type DecisionInput = Pick<IdentityDecision, 'verdict' | 'members' | 'group_id' | 'entity_id' | 'canonical' | 'decided_by'> & { evidence?: string[] | null };
 
+/** A decision as its file has it. renamed_before: see renamesBefore. */
+type FiledDecision = DecisionInput & { decided_at: string; renamed_before?: string[] };
+
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export const memberKey = (m: IdentityMemberRef) => `${m.source_id}\t${m.slug}`;
 
@@ -63,7 +67,7 @@ export const membersNow = (d: Pick<IdentityDecision, 'members' | 'members_now'>)
 
 export const decisionPath = (id: string) => `${IDENTITY_DIR}/${id}.md`;
 
-export function serializeDecision(d: DecisionInput & { decided_at: string }): string {
+export function serializeDecision(d: FiledDecision): string {
   const fm: Record<string, unknown> = { verdict: d.verdict, members: sortMembers(d.members) };
   if (d.group_id) fm.group_id = d.group_id;
   if (d.entity_id) fm.entity_id = d.entity_id;
@@ -71,6 +75,7 @@ export function serializeDecision(d: DecisionInput & { decided_at: string }): st
   if (d.verdict === 'different' && d.evidence?.length) fm.evidence = [...d.evidence].sort();
   fm.decided_by = d.decided_by;
   fm.decided_at = d.decided_at;
+  if (d.renamed_before?.length) fm.renamed_before = d.renamed_before;
   return `---\n${dump(fm, { lineWidth: -1, noRefs: true })}---\n`;
 }
 
@@ -78,7 +83,7 @@ const isRef = (v: unknown): v is IdentityMemberRef => !!v && typeof v === 'objec
   && typeof (v as IdentityMemberRef).source_id === 'string' && typeof (v as IdentityMemberRef).slug === 'string';
 
 /** A decision file's content, or null when it does not validate (wrong shape, or its name is not its members' id). */
-export function parseDecisionFile(text: string, id: string): (DecisionInput & { decided_at: string }) | null {
+export function parseDecisionFile(text: string, id: string): FiledDecision | null {
   const m = /^---\r?\n([\s\S]*?)\r?\n?---\s*$/.exec(text);
   if (!m) return null;
   let fm: unknown;
@@ -96,13 +101,47 @@ export function parseDecisionFile(text: string, id: string): (DecisionInput & { 
   const decidedAt = typeof f.decided_at === 'string' ? Date.parse(f.decided_at) : 0;
   if (Number.isNaN(decidedAt)) return null;
   const evidence = Array.isArray(f.evidence) ? f.evidence.filter((e): e is string => typeof e === 'string' && /^[0-9a-f]{32}$/.test(e)).sort() : [];
+  const before = Array.isArray(f.renamed_before) ? f.renamed_before.filter((x): x is string => typeof x === 'string' && DECISION_ID.test(x)) : [];
   return {
+    ...(before.length ? { renamed_before: before } : {}),
     verdict: verdict as IdentityVerdict, members, group_id: typeof f.group_id === 'string' ? f.group_id : null,
     entity_id: verdict === 'same' ? entityId : null, canonical: verdict === 'same' ? canonical : null,
     decided_by: typeof f.decided_by === 'string' ? f.decided_by : 'unknown', decided_at: new Date(decidedAt).toISOString(),
     evidence: verdict === 'different' && evidence.length ? evidence : null,
   };
 }
+
+const NAMES = 'JOIN unnest($1::text[], $2::text[]) AS n(source_id, slug) ON h.source_id = n.source_id AND h.old_slug = n.slug';
+const namesOf = (members: readonly IdentityMemberRef[]) => [members.map(m => m.source_id), members.map(m => m.slug)];
+
+/**
+ * The renames away from a decision's names that were known when it was made, as the id of each page's new name: those moved
+ * other pages. Its file carries them, because a second database that reads the same repository learns of a rename only
+ * when it syncs, which can be after decided_at. A page whose name must stay out of the repository is left out.
+ */
+async function renamesBefore(engine: BrainEngine, home: IdentityHome, d: FiledDecision): Promise<string[]> {
+  const rows = await engine.executeRaw<IdentityMemberRef>(`SELECT DISTINCT h.source_id, h.new_slug AS slug FROM slug_rename_history h ${NAMES}
+    WHERE h.created_at < $3::timestamptz AND h.new_slug <> h.old_slug`, [...namesOf(d.members), d.decided_at]);
+  const hidden = await unpublishableMembers(engine, home.sourceId, rows.map(m => ({ members: [m] })));
+  return rows.filter((_, i) => hidden[i] === null).map(m => decisionId([m])).sort();
+}
+
+const decisionFile = async (engine: BrainEngine, home: IdentityHome, d: FiledDecision): Promise<BrainFile> =>
+  ({ path: decisionPath(decisionId(d.members)), text: serializeDecision({ ...d, renamed_before: await renamesBefore(engine, home, d) }) });
+
+/** decided_at for the row of a decision file: after every renamed_before this database recorded later than the decision was made. */
+async function decidedAfterRenames(engine: BrainEngine, d: FiledDecision): Promise<string> {
+  if (!d.renamed_before?.length) return d.decided_at;
+  const before = new Set(d.renamed_before);
+  const rows = await engine.executeRaw<{ source_id: string; names: string[]; at: string | Date }>(`SELECT h.source_id, h.created_at AS at,
+      ARRAY(SELECT o.old_slug FROM slug_rename_history o WHERE o.source_id = h.source_id AND o.new_slug = h.new_slug) || h.new_slug AS names
+    FROM slug_rename_history h ${NAMES} WHERE h.created_at >= $3::timestamptz`, [...namesOf(d.members), d.decided_at]);
+  return laterOf(d.decided_at, rows.filter(h => h.names.some(slug => before.has(decisionId([{ source_id: h.source_id, slug }])))).map(h => h.at));
+}
+
+/** `time`, or the first millisecond after the last of `renames` when that is later. */
+const laterOf = (time: string, renames: ReadonlyArray<string | Date>) =>
+  new Date(Math.max(Date.parse(time), ...renames.map(at => new Date(at).getTime() + 1))).toISOString();
 
 export interface IdentityHome { sourceId: string; root: string }
 
@@ -144,11 +183,11 @@ export async function committedDecisionFiles(root: string, rev = 'HEAD'): Promis
 }
 
 /** The decisions committed at HEAD in the home source's repository (only `ids` when given), read from the files themselves rather than their projection. */
-export async function committedDecisions(home: IdentityHome, ids?: ReadonlySet<string>): Promise<Array<DecisionInput & { decided_at: string; decision_id: string }>> {
-  const out: Array<DecisionInput & { decided_at: string; decision_id: string }> = [];
+export async function committedDecisions(home: IdentityHome, ids?: ReadonlySet<string>): Promise<Array<DecisionInput & { decided_at: string; decision_id: string; git_blob: string }>> {
+  const out: Array<DecisionInput & { decided_at: string; decision_id: string; git_blob: string }> = [];
   for (const f of (await committedDecisionFiles(home.root)).filter(x => !ids || ids.has(x.id))) {
     const parsed = parseDecisionFile(await git(home.root, ['cat-file', 'blob', f.blob]), f.id);
-    if (parsed) out.push({ ...parsed, decision_id: f.id });
+    if (parsed) out.push({ ...parsed, decision_id: f.id, git_blob: f.blob });
   }
   return out;
 }
@@ -179,9 +218,16 @@ export async function planIdentityProjection(engine: BrainEngine, home: Identity
   const upsert: IdentityProjectionPlan['upsert'] = [];
   const invalid: string[] = [];
   for (const f of files) {
-    if (mine.get(f.id)?.git_blob === f.blob) continue;
-    const parsed = parseDecisionFile(await git(home.root, ['cat-file', 'blob', f.blob]), f.id);
-    if (!parsed) { invalid.push(f.path); continue; }
+    const row = mine.get(f.id)?.git_blob === f.blob ? mine.get(f.id)! : null;
+    // Another source's rename can reach this database after the decision about the page that took the name.
+    if (row && !row.members_now?.some((m, i) => m.source_id !== home.sourceId && m.slug !== row.members[i]!.slug)) continue;
+    const filed = parseDecisionFile(await git(home.root, ['cat-file', 'blob', f.blob]), f.id);
+    if (!filed) { invalid.push(f.path); continue; }
+    const { renamed_before: _, ...parsed } = { ...filed, decided_at: await decidedAfterRenames(engine, filed) };
+    if (row) {
+      if (Date.parse(row.decided_at) < Date.parse(parsed.decided_at)) upsert.push({ ...row, decided_at: parsed.decided_at });
+      continue;
+    }
     upsert.push({ ...parsed, decision_id: f.id, origin: 'git', home_source_id: home.sourceId, git_blob: f.blob });
   }
   const present = new Set(files.map(f => f.id));
@@ -323,84 +369,131 @@ export interface RecordResult { store: 'git' | 'database'; home: IdentityHome | 
  */
 export type DecisionRecheck = (decisions: DecisionInput[], read: IdentityDecisionsRead) => Promise<DecisionInput[]>;
 
-const RECHECK_ATTEMPTS = 3;
+const RECORD_ATTEMPTS = 5;
+
+type MovedDecision = DecisionInput & Pick<IdentityDecision, 'git_export' | 'decided_at'>;
 
 /**
  * What recording `decisions` does to older decisions whose pages were renamed since (#13325). One about the same pages is
  * replaced. One whose recorded names now belong to other pages shares its id with the new decision, so it is recorded
- * again under the names its pages have now instead of being written over.
+ * again under the names its pages have now instead of being written over; a decision that holds that id moves on the same
+ * way.
  */
-function renamedDecisions(read: IdentityDecisionsRead, decisions: readonly DecisionInput[]): { again: DecisionInput[]; replaced: string[] } {
+function renamedDecisions(read: IdentityDecisionsRead, decisions: readonly DecisionInput[]): { again: MovedDecision[]; replaced: IdentityDecision[] } {
+  const rows = new Map(read.decisions.map(d => [d.decision_id, d]));
   const ids = new Set(decisions.map(d => decisionId(d.members)));
-  const held = new Set(read.decisions.map(d => d.decision_id));
-  const again: DecisionInput[] = [];
-  const replaced: string[] = [];
-  for (const d of read.decisions) {
-    if (!d.members_now || (d.members.length > 1 && sortMembers(d.members_now).length < 2)) continue;
-    const now = decisionId(d.members_now);
-    if (ids.has(now)) { if (!ids.has(d.decision_id)) replaced.push(d.decision_id); continue; }
-    if (!ids.has(d.decision_id) || held.has(now)) continue;
-    const at = d.canonical ? d.members.findIndex(m => memberKey(m) === memberKey(d.canonical!)) : -1;
-    again.push({ verdict: d.verdict, members: d.members_now, group_id: d.group_id, entity_id: d.entity_id, canonical: d.members_now[at] ?? null,
-      decided_by: d.decided_by, evidence: d.evidence });
+  const idNow = (d: IdentityDecision) => {
+    const now = sortMembers(membersNow(d));
+    return now.length < 2 && d.members.length > 1 ? null : decisionId(now);
+  };
+  const moved = new Map<string, IdentityDecision>();
+  const queue = [...ids].flatMap(id => rows.get(id) ?? []);
+  for (let d = queue.pop(); d; d = queue.pop()) {
+    const to = idNow(d);
+    if (!to || to === d.decision_id || ids.has(to)) continue;
+    const holder = moved.get(to) ?? rows.get(to);
+    if (holder && idNow(holder) !== to) queue.push(holder);
+    else if (holder && Date.parse(holder.decided_at) > Date.parse(d.decided_at)) continue;
+    moved.set(to, d);
   }
-  return { again, replaced };
+  return {
+    again: [...moved.values()].map(d => {
+      const now = membersNow(d);
+      const at = d.canonical ? d.members.findIndex(m => memberKey(m) === memberKey(d.canonical!)) : -1;
+      return { verdict: d.verdict, members: now, group_id: d.group_id, entity_id: d.entity_id, canonical: now[at] ?? null,
+        decided_by: d.decided_by, decided_at: new Date(d.decided_at).toISOString(), evidence: d.evidence, git_export: d.git_export };
+    }),
+    replaced: read.decisions.filter(d => !ids.has(d.decision_id) && !moved.has(d.decision_id) && ids.has(idNow(d) ?? '')),
+  };
 }
 
 /**
  * Records decisions: on a brain with a home repository, the files first and then their projection; otherwise the rows.
+ * What it does to older decisions (renamedDecisions) is planned inside the write: under the commit lock, against the rows
+ * projected from HEAD, or against the revision the database write requires.
  * pageFiles: on a brain with a home repository, new page files (repository-relative; refused if one exists) written and committed in the same
  * commit as the decisions, such as a person page a decision links; ignored on a brain without one.
  * recheck: see DecisionRecheck; on a brain with a home repository it never sees a decision whose file already exists, so
- * nothing recorded meanwhile (a reject of the same pages) is written over. Without one, see renamedDecisions.
+ * nothing recorded meanwhile (a reject of the same pages) is written over.
  */
 export async function recordDecisions(engine: BrainEngine, decisions: DecisionInput[], message: string, pageFiles: Array<{ path: string; text: string }> = [],
   opts: { recheck?: DecisionRecheck } = {}): Promise<RecordResult> {
-  const read = await engine.listIdentityDecisions();
   const home = await identityHome(engine);
-  const decidedAt = new Date().toISOString();
-  const stamp = (ds: DecisionInput[]) => ds.map(d => ({ ...d, members: sortMembers(d.members), decided_at: decidedAt }));
-  const renamed = opts.recheck ? { again: [], replaced: [] } : renamedDecisions(read, decisions);
-  const full = stamp([...decisions, ...renamed.again]);
+  // Renames carry the database's clock, so a decision's time does too; a host whose clock is off would lose or misplace it.
+  const [clock] = await engine.executeRaw<{ now: string | Date }>('SELECT clock_timestamp() AS now');
+  const decidedAt = laterOf(new Date(0).toISOString(), [clock!.now]);
+  const plan = async (candidates: DecisionInput[], now: IdentityDecisionsRead) => {
+    const kept = (opts.recheck ? await opts.recheck(candidates, now) : candidates).map(d => ({ ...d, members: sortMembers(d.members), decided_at: decidedAt }));
+    const { again, replaced } = opts.recheck ? { again: [], replaced: [] } : renamedDecisions(now, kept);
+    const moved: MovedDecision[] = [];
+    for (const d of again) {
+      const left = await engine.executeRaw<{ at: string | Date }>(`SELECT h.created_at AS at FROM slug_rename_history h ${NAMES}`, namesOf(d.members));
+      moved.push({ ...d, members: sortMembers(d.members), decided_at: laterOf(d.decided_at, left.map(h => h.at)) });
+    }
+    return { again: moved, replaced, kept };
+  };
+  const idsOf = (ds: DecisionInput[]) => (opts.recheck ? { recorded: ds.map(d => decisionId(d.members)) } : {});
+  const row = (d: DecisionInput & { decided_at: string }) => ({ ...d, decision_id: decisionId(d.members), origin: 'database' as const, home_source_id: null, git_blob: null });
   if (!home) {
-    if (read.decisions.some(d => d.origin === 'git')) throw storeMismatch(read.decisions);
-    const row = (d: ReturnType<typeof stamp>[number]) => ({ ...d, decision_id: decisionId(d.members), origin: 'database' as const, home_source_id: null, git_blob: null });
-    if (!opts.recheck) return { store: 'database', home: null, applied: await engine.applyIdentityDecisions({ upsert: full.map(row), remove: renamed.replaced }) };
     for (let attempt = 1; ; attempt++) {
-      const now = attempt === 1 ? read : await engine.listIdentityDecisions();
-      const kept = stamp(await opts.recheck(decisions, now));
-      if (!kept.length) return { store: 'database', home: null, recorded: [] };
-      const applied = await engine.applyIdentityDecisions({ upsert: kept.map(row), expectRevision: now.revision });
-      if (!applied.stale) return { store: 'database', home: null, applied, recorded: kept.map(d => decisionId(d.members)) };
-      if (attempt === RECHECK_ATTEMPTS) throw new Error(`the duplicate decisions changed while they were being recorded, ${RECHECK_ATTEMPTS} times in a row; nothing was recorded (run the command again)`);
+      const now = await engine.listIdentityDecisions();
+      if (now.decisions.some(d => d.origin === 'git')) throw storeMismatch(now.decisions);
+      const { kept, again, replaced } = await plan(decisions, now);
+      if (opts.recheck && !kept.length) return { store: 'database', home: null, recorded: [] };
+      const applied = await engine.applyIdentityDecisions({ upsert: [...kept, ...again].map(row), remove: replaced.map(d => d.decision_id), expectRevision: now.revision });
+      if (!applied.stale) return { store: 'database', home: null, applied, ...idsOf(kept) };
+      if (attempt === RECORD_ATTEMPTS) throw new Error(`the duplicate decisions changed while they were being recorded, ${RECORD_ATTEMPTS} times in a row; nothing was recorded (run the command again)`);
     }
   }
-  const blocked = await unpublishableMembers(engine, home.sourceId, full);
+  const blocked = await unpublishableMembers(engine, home.sourceId, decisions);
   const at = blocked.findIndex(b => b !== null);
   if (at >= 0) {
-    const { member, reason, why } = blocked[at]!, exposed = full[at]!;
+    const { member, reason, why } = blocked[at]!, exposed = decisions[at]!;
     throw opError('dedupe_group_not_confirmable',
       `gbrain dedupe: ${exposed.group_id ?? decisionId(exposed.members)} has ${member.source_id}:${member.slug}, ${why}; this brain keeps duplicate decisions in the default source's repository, where that page's source and slug would be readable by anyone who reads the repository, so nothing was written.`,
       'Leave such a group undecided on a brain whose default source has a repository.',
       { reason, fix: { argv: ['gbrain', 'dedupe', 'confirm'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Prints the confirm list with a hint line per entry; changes nothing.' } });
   }
-  const files = (ds: typeof full) => [...pageFiles.map(f => ({ ...f, create: true as const })), ...ds.map(d => ({ path: decisionPath(decisionId(d.members)), text: serializeDecision(d) }))];
-  if (!opts.recheck) {
-    const inGit = renamed.replaced.filter(id => existsSync(join(home.root, decisionPath(id))));
-    const receipt = await commitDecisionFiles(home.root, [...files(full), ...inGit.map(id => ({ path: decisionPath(id), text: null }))], message);
-    const alone = renamed.replaced.filter(id => !inGit.includes(id));
-    if (alone.length) await engine.applyIdentityDecisions({ remove: alone });
-    return { store: 'git', home, receipt, projection: await projectIdentityDecisions(engine, home) };
-  }
-  let recorded: string[] = [];
-  const receipt = await commitBrainFiles(home.root, files(full), message, async () => {
-    const fresh = decisions.filter(d => !existsSync(join(home.root, decisionPath(decisionId(d.members)))));
-    const kept = stamp(await opts.recheck!(fresh, await engine.listIdentityDecisions()));
-    recorded = kept.map(d => decisionId(d.members));
-    return kept.length ? files(kept) : [];
+  let recorded: DecisionInput[] = [];
+  let left: IdentityDecision[] = [];
+  const receipt = await commitBrainFiles(home.root, [], message, async () => {
+    await projectIdentityDecisions(engine, home);
+    const inGit = (id: string) => existsSync(join(home.root, decisionPath(id)));
+    const { kept, again, replaced } = await plan(opts.recheck ? decisions.filter(d => !inGit(decisionId(d.members))) : decisions, await engine.listIdentityDecisions());
+    if (!kept.length) return [];
+    recorded = kept;
+    left = replaced.filter(d => !inGit(d.decision_id));
+    // A decision whose page may not be named in the repository any more moves to the database instead.
+    const hidden = await unpublishableMembers(engine, home.sourceId, again);
+    const rows = again.filter((_, i) => hidden[i] !== null).map(row);
+    if (rows.length) await engine.applyIdentityDecisions({ upsert: rows });
+    return [...pageFiles.map(f => ({ ...f, create: true as const })),
+      ...await Promise.all([...kept, ...again.filter((_, i) => hidden[i] === null)].map(d => decisionFile(engine, home, d))),
+      ...[...replaced, ...rows].filter(d => inGit(d.decision_id)).map(d => ({ path: decisionPath(d.decision_id), text: null }))];
   });
   if (!receipt) return { store: 'git', home, recorded: [] };
-  return { store: 'git', home, receipt, projection: await projectIdentityDecisions(engine, home), recorded };
+  const projection = await projectIdentityDecisions(engine, home);
+  if (left.length) {
+    const now = await engine.listIdentityDecisions();
+    const same = new Map(now.decisions.map(d => [d.decision_id, d.decided_at]));
+    await engine.applyIdentityDecisions({ remove: left.filter(d => same.get(d.decision_id) === d.decided_at).map(d => d.decision_id), expectRevision: now.revision });
+  }
+  return { store: 'git', home, receipt, projection, ...idsOf(recorded) };
+}
+
+/**
+ * `base` as the id of a new identity of `members`, or a variant of it when other pages hold it. Ids are made from page
+ * names, so a page that took a renamed page's old name would otherwise join that page's identity (#13325).
+ */
+export async function freeEntityId(engine: BrainEngine, base: string, members: readonly IdentityMemberRef[]): Promise<string> {
+  const mine = new Set(members.map(memberKey));
+  for (let n = 1; ; n++) {
+    const id = n === 1 ? base : `${base}-${n}`;
+    const [decided] = await engine.executeRaw('SELECT 1 FROM entity_identity_reviews WHERE entity_id = $1 LIMIT 1', [id]);
+    const held = [...await listEntityIdentities(engine, { entityId: id }),
+      ...(decided ? (await engine.listIdentityDecisions()).decisions.filter(d => d.entity_id === id && !d.overruled).flatMap(membersNow) : [])];
+    if (!held.length || held.some(m => mine.has(memberKey(m)))) return id;
+  }
 }
 
 /**
@@ -457,7 +550,7 @@ export async function reconcileDecisions(engine: BrainEngine): Promise<Reconcile
     const parsed = parseDecisionFile(await git(home.root, ['cat-file', 'blob', file.blob]), file.id);
     if (!parsed || parsed.verdict !== d.verdict || parsed.entity_id !== d.entity_id) gitKept.push(d.decision_id);
   }
-  const receipt = dbOnly.length ? await commitDecisionFiles(home.root, dbOnly.map(d => ({ path: decisionPath(decisionId(d.members)), text: serializeDecision(d) })), `dedupe: record ${dbOnly.length} duplicate decision(s) kept only in the database`) : undefined;
+  const receipt = dbOnly.length ? await commitDecisionFiles(home.root, await Promise.all(dbOnly.map(d => decisionFile(engine, home, d))), `dedupe: record ${dbOnly.length} duplicate decision(s) kept only in the database`) : undefined;
   const projection = await projectIdentityDecisions(engine, home);
   return { store: 'git', written: dbOnly.length, git_kept: gitKept, ...(receipt ? { receipt } : {}), projection, pending: (await engine.listIdentityDecisions()).pending };
 }
@@ -466,7 +559,7 @@ export async function reconcileDecisions(engine: BrainEngine): Promise<Reconcile
 async function databaseOnly(engine: BrainEngine, home: IdentityHome, decisions: IdentityDecision[]) {
   const committed = new Map((await committedDecisionFiles(home.root)).map(f => [f.id, f]));
   const rows = decisions.filter(d => d.origin === 'database' && !committed.has(d.decision_id));
-  const blocked = await unpublishableMembers(engine, home.sourceId, rows);
+  const blocked = await unpublishableMembers(engine, home.sourceId, rows.map(d => ({ ...d, members: [...d.members, ...membersNow(d)] })));
   return { dbOnly: rows.filter((_, i) => blocked[i] === null), committed };
 }
 
@@ -585,13 +678,17 @@ export function apartNow(d: IdentityDecision): IdentityMemberRef[] {
   return now.length > 1 || d.members.length === 1 ? now : d.members;
 }
 
-/** The finder's view of the decisions, by the names the pages have now: pairs kept apart (idOf names a set's decision), and member sets already decided as one. */
-export function decidedSets(read: IdentityDecisionsRead): { apart: IdentityMemberRef[][]; idOf: ReadonlyMap<IdentityMemberRef[], string>; confirmed: IdentityMemberRef[][]; apartEvidence: string[][] } {
-  const idOf = new Map(read.decisions.filter(d => d.verdict === 'different').map(d => [apartNow(d), d.decision_id]));
+/**
+ * The finder's view of the decisions that count, by the names the pages have now: pairs kept apart (idOf names a set's
+ * decision), member sets already decided as one, and the group and identity ids in use (a new group never gets one).
+ */
+export function decidedSets(read: IdentityDecisionsRead): { apart: IdentityMemberRef[][]; idOf: ReadonlyMap<IdentityMemberRef[], string>; confirmed: IdentityMemberRef[][]; apartEvidence: string[][]; heldIds: ReadonlySet<string> } {
+  const decisions = read.decisions.filter(d => !d.overruled);
+  const idOf = new Map(decisions.filter(d => d.verdict === 'different').map(d => [apartNow(d), d.decision_id]));
   return {
-    apart: [...idOf.keys()], idOf,
-    apartEvidence: read.decisions.filter(d => d.verdict === 'different' && d.evidence?.length).map(d => d.evidence!),
-    confirmed: [...read.decisions.filter(d => d.verdict === 'same').reduce((byEntity, d) => {
+    apart: [...idOf.keys()], idOf, heldIds: new Set(read.decisions.flatMap(d => [d.group_id, d.entity_id]).filter((id): id is string => !!id)),
+    apartEvidence: decisions.filter(d => d.verdict === 'different' && d.evidence?.length).map(d => d.evidence!),
+    confirmed: [...decisions.filter(d => d.verdict === 'same').reduce((byEntity, d) => {
       const key = d.entity_id ?? d.decision_id;
       return byEntity.set(key, [...(byEntity.get(key) ?? []), ...membersNow(d)]);
     }, new Map<string, IdentityMemberRef[]>()).values()],
