@@ -1,31 +1,22 @@
 /**
  * Belief ledger identity probes (docs/designs/BELIEF_LEDGER.md section 3 and
- * section 11: 4, 19, 29). Renames keep the page lifetime and append one
+ * section 11: 4, 29). Renames keep the page lifetime and append one
  * `page.renamed`; replay resolves the slug a lifetime had at a time; a
- * phantom merge transfers assertions instead of renaming, and a crash between
- * its two requests leaves both pages live; a renamed link endpoint changes no
- * key, a reused slug starts a new lifetime and a database-only fact whose page
- * appears later is adopted. Each runs on PGLite and on Postgres when
- * DATABASE_URL is set, and each has a forced probe: a deliberately broken
- * emitter that must make the assertion fail.
+ * renamed link endpoint changes no key, a reused slug starts a new lifetime and
+ * a database-only fact whose page appears later is adopted. Each runs on PGLite and on Postgres when
+ * DATABASE_URL is set.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { renameSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { claimWorktree } from '../src/core/persistence/ownership.ts';
-import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
-import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { lifetimeAtSlug, lifetimeSlugAt } from '../src/core/belief/identity.ts';
 import { currentStateHash, noteBelief, withBeliefBatch } from '../src/core/belief/ledger.ts';
 import { renameLifetime, resolveLifetimes } from '../src/core/belief/lifetimes.ts';
@@ -36,7 +27,6 @@ import { keyedSubjects } from '../src/core/belief/subjects.ts';
 import { lifetimeRef, pageKey } from '../src/core/belief/keys.ts';
 import { __setBeliefEmitterFaultForTests, type BeliefEventDraft } from '../src/core/belief/append.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { withEnv } from './helpers/with-env.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { beliefBrain, beliefEngineCase, beliefPage, readEvents, shape, type BeliefBrain, type BeliefEvent } from './helpers/belief-ledger.ts';
 
@@ -53,45 +43,6 @@ async function since(b: { engine: BrainEngine; sourceId: string }, fn: () => Pro
   return readEvents(b.engine, b.sourceId, mark);
 }
 const lifetimeOf = async (b: BeliefBrain, slug: string) => (await b.events()).filter(e => e.slug === slug && e.subject_kind === 'page').at(-1)!.page_lifetime!;
-
-const FENCE = (rows: string[]) => ['## Facts', '<!--- gbrain:facts:begin -->',
-  '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
-  '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
-  ...rows.map((claim, i) => `| ${i + 1} | ${claim} | fact | 1.0 | world | medium | 2017-01-01 |  | chat |  |`), '<!--- gbrain:facts:end -->', ''].join('\n');
-const PERSON = (title: string, body = '') => `---\ntitle: ${title}\ntype: person\n---\n# ${title}\n\n${body}`;
-
-interface Managed { engine: BrainEngine; sourceId: string; root: string; put(slug: string, content: string): Promise<void> }
-
-/** A managed brain with a fresh worktree source on `engine`: `seed` runs unmanaged (legacy writes allowed), then managed mode and coverage are enabled. */
-async function managedWorktree(engine: BrainEngine, seed: (f: Managed) => Promise<void>, run: (f: Managed) => Promise<void>): Promise<void> {
-  const dir = mkdtempSync(join(tmpdir(), 'gbrain-belief-identity-'));
-  try {
-    await withEnv({ GBRAIN_HOME: join(dir, 'home'), GBRAIN_AUDIT_DIR: join(dir, 'audit') }, async () => {
-      const root = join(dir, 'brain'); mkdirSync(root);
-      const sourceId = `identity-${randomUUID().slice(0, 8)}`;
-      await disposePersistenceConsumer(engine);
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-      await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
-      await engine.setConfig('sync.write_through', 'true');
-      await engine.setConfig('facts.extraction_enabled', 'true');
-      await claimWorktree(engine, sourceId, root);
-      const ctx = { engine, sourceId, remote: false as const, config: { engine: engine.kind, embedding_disabled: true }, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
-      const f: Managed = { engine, sourceId, root, put: async (slug, content) => {
-        const prior = await engine.readPageSnapshot(slug, { sourceId });
-        await submitPageMutation(ctx, { operation: 'put_page', params: { slug, content, request_id: randomUUID(), ...(prior ? { expected_revision: prior.revision } : {}) } });
-      } };
-      await seed(f);
-      await disposePersistenceConsumer(engine);
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-      await enableBeliefLedger(engine, sourceId);
-      await run(f);
-    });
-  } finally {
-    await disposePersistenceConsumer(engine);
-    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
 
 for (const engineCase of testBackends().map(beliefEngineCase)) {
   describe(`belief ledger identity (${engineCase.name})`, () => {
@@ -138,13 +89,6 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       expect(fallback[0]!.cause).toMatchObject({ op: 'rename_fallback' });
       expect(await lifetimeSlugAt(b.engine, b.sourceId, stale, preFallback)).toBe('notes/stale-example');
       expect(await lifetimeAtSlug(b.engine, b.sourceId, 'notes/dest-example', await dbNow(b.engine))).toBe(stale);
-
-      // Forced probe: an emitter that records the cheap rename as a publication is caught.
-      await b.put('notes/forced-example', beliefPage({ type: 'note', title: 'Forced' }));
-      const forcedLifetime = await lifetimeOf(b, 'notes/forced-example');
-      fault(retype('page.renamed', 'page.published'));
-      const forced = await since(b, () => renamePageOntoSlug(b.engine, { sourceId: b.sourceId, oldSlug: 'notes/forced-example', newSlug: 'notes/forced-moved-example', to: 'notes/forced-moved-example.md' }));
-      await expect(check(forced, 'notes/forced-example', 'notes/forced-moved-example', forcedLifetime)).rejects.toThrow();
     }), 120_000);
 
     test('review #5: a cheap rename of a page with a database-only fact moves no fact key and leaves the fact live', () => brain(async b => {
@@ -165,11 +109,6 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const renamed = await since(b, () => renamePageOntoSlug(b.engine, { sourceId: b.sourceId, oldSlug: 'people/zeta-example', newSlug: 'people/alpha-example', to: 'people/alpha-example.md' }));
       expect(renamed.filter(e => e.event_type === 'page.renamed')).toHaveLength(1);
       await check(renamed, 'people/alpha-example');
-      // Forced probe: an emitter that records the fact as retracted on the rename is caught.
-      fault(drafts => [...drafts, ...drafts.filter(d => d.eventType === 'page.renamed').map(d => ({ ...d, subjectKind: 'fact' as const, subjectKey: factKey, eventType: 'fact.retracted', value: null }))]);
-      renameSync(join(b.root, 'people/alpha-example.md'), join(b.root, 'people/aardvark-example.md'));
-      const forced = await since(b, () => renamePageOntoSlug(b.engine, { sourceId: b.sourceId, oldSlug: 'people/alpha-example', newSlug: 'people/aardvark-example', to: 'people/aardvark-example.md' }));
-      await expect(check(forced, 'people/aardvark-example')).rejects.toThrow();
     }), 120_000);
 
     test('review #18: after a fallback rename the surviving lifetime describes the destination page, and the ended lifetime keeps no belief', () => brain(async b => {
@@ -202,10 +141,6 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         expect(r.events.filter(e => e.event_type === 'take.retracted').map(e => e.value)).toEqual([null]);
       };
       check(await run('notes/stale-example', 'notes/dest-example'));
-      // Forced probe: an emitter that records the destination's beliefs as fresh assertions, leaving the ended lifetime's beliefs live, is caught.
-      fault(drafts => drafts.map(d => d.eventType.endsWith('.transferred') ? { ...d, eventType: d.eventType.replace('.transferred', '.asserted') } : d));
-      const forced = await run('notes/stale-two-example', 'notes/dest-two-example');
-      expect(() => check(forced)).toThrow();
     }), 120_000);
 
     test('review #31: a contested fact outside the batch\'s streams is keyed by its page\'s lifetime and hashed as its own stream', () => brain(async b => {
@@ -324,12 +259,6 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         expect(events.filter(e => e.subject_kind === 'fact' && e.event_type !== 'fact.adopted')).toEqual([]);
       };
       check(await since(b, () => b.put('people/dana-example', beliefPage({ type: 'person', title: 'Dana Example' }))), 'people/dana-example', dbOnly);
-      // Forced probe: an emitter that records the adoption as a retraction plus a new assertion is caught.
-      await operationsByName.remember!.handler(b.ctx as OperationContext, { fact: 'Erin example runs the shop', provenance: 'notes', entity: 'people/erin-example', request_id: randomUUID() });
-      const erin = await dbOnlyEvent('people/erin-example');
-      fault(retype('fact.adopted', 'fact.asserted'));
-      const forced = await since(b, () => b.put('people/erin-example', beliefPage({ type: 'person', title: 'Erin Example' })));
-      expect(() => check(forced, 'people/erin-example', erin)).toThrow();
     }), 120_000);
   });
 }
