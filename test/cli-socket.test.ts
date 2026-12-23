@@ -196,7 +196,12 @@ describe('identity', () => {
     }
     expect(cliSocketIdentityMismatch(at(several, { PGDATABASE: 'brain' }), at(several, { PGDATABASE: 'brain' }))).toBeNull();
     const pooled = 'postgresql://postgres.project-a@db.acme-example.test,aws-0-region-a.pooler.supabase.com';
-    expect(cliSocketIdentityMismatch(at(`${pooled}:5432/postgres`), at(`${pooled}:6543/postgres`))).toBe('database port');
+    expect(cliSocketIdentityMismatch(at(`${pooled}:5432/postgres`), at(`${pooled}:6543/postgres`))).toBe('database host');
+    // The driver gives a host without its own port PGPORT, whatever port the last host names.
+    const lastPort = 'postgresql://alice-example@db-a.acme-example.test,db-b.acme-example.test:5433/brain';
+    expect(cliSocketIdentityMismatch(at(lastPort, { PGPORT: '5433' }), at(lastPort, { PGPORT: '5999' }))).toBe('database host');
+    expect(cliSocketIdentityMismatch(at(`${host}/brain?search_path=a&timezone=UTC`), at(`${host}/brain?timezone=UTC&search_path=a`))).toBeNull();
+    expect(cliSocketIdentityMismatch(at(`${host}/brain?search_path=a&SEARCH_PATH=b`), at(`${host}/brain?SEARCH_PATH=b&search_path=a`))).toBe('database params');
   });
 
   test('an older release\'s identity, which lacks the newer fields, is well formed and refused as version', () => {
@@ -374,6 +379,17 @@ describe('identity', () => {
       writeFileSync(module, text('b'));
       expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBe('env GBRAIN_GUARDRAILS_MODULE');
       await loadGuardrailProvidersFromEnv(env);
+      expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBe('env GBRAIN_GUARDRAILS_MODULE');
+      // Edited while it is imported (here by itself): the text read around the import is no proof of the text that runs.
+      const moving = join(root, 'moving', 'guardrail.mjs');
+      mkdirSync(join(root, 'moving'));
+      const first = `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(moving)}, 'edited');\n${text('c')}`;
+      writeFileSync(moving, first);
+      env.GBRAIN_GUARDRAILS_MODULE = moving;
+      await loadGuardrailProvidersFromEnv(env);
+      expect(readFileSync(moving, 'utf8')).toBe('edited');
+      expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBe('env GBRAIN_GUARDRAILS_MODULE');
+      writeFileSync(moving, first);
       expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBe('env GBRAIN_GUARDRAILS_MODULE');
     } finally { __resetGuardrailProvidersForTests(); }
   });
@@ -616,6 +632,18 @@ describe('serve listener', () => {
     }
     await start();
     expect(readRefusals(dir)).toMatchObject({ pid: process.pid, parts: {} });
+  });
+
+  test('a serve whose own environment changed after the socket opened (a ~/.gbrain/.env line it loaded) refuses a caller that matches the old one', async () => {
+    await withEnv({ GBRAIN_SEARCH_EXCLUDE: undefined, VOYAGE_API_KEY: undefined, CLAUDE_CONFIG_DIR: undefined }, async () => {
+      const { path } = await start();
+      const ask = () => exchangeCliSocket(path, request(serveIdentity()), 5_000);
+      expect(await ask()).toEqual({ frame: okFrame });
+      for (const [name, part] of [['GBRAIN_SEARCH_EXCLUDE', 'env'], ['VOYAGE_API_KEY', 'provider key'], ['CLAUDE_CONFIG_DIR', 'env']] as const) {
+        await withEnv({ [name]: 'synthetic' }, async () => expect(await ask()).toEqual({ reason: `refused (identity_mismatch): ${part} ${name}` }));
+        expect(await ask()).toEqual({ frame: okFrame });
+      }
+    });
   });
 
   test('doctor names the restart when a setting changed under the serve, and the caller when its environment differs', async () => {

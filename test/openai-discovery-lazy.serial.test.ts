@@ -139,6 +139,19 @@ describe('OpenAI-routed calls still discover, at first use', () => {
           expect(getChatModel()).toBe(latestOpenAITiers('reasoning') as string);
         }
       }
+      // GBRAIN_MODEL is read live: a value that appears meanwhile (another request loads ~/.gbrain/.env) changes nothing either.
+      _resetOpenAILatestForTests();
+      rmSync(join(home, '.gbrain'), { recursive: true, force: true });
+      delete rows['models.expansion'];
+      await withEnv({ GBRAIN_MODEL: undefined }, async () => {
+        configureGateway({ env: { OPENAI_API_KEY: 'sk-test-discovery', OPENAI_BASE_URL: base } });
+        await reconfigureGatewayWithEngine(perKey as never);
+      });
+      const before = [getExpansionModel(), getChatModel()];
+      await withEnv({ GBRAIN_MODEL: 'openrouter:vendor/model-new' }, () => discoverBeforeOpenAICall('openai:gpt-5.6'));
+      expect(latestOpenAITiers('reasoning')).not.toBeNull();
+      expect([getExpansionModel(), getChatModel()]).toEqual(before);
+      expect(before.every(model => model.startsWith('openai:'))).toBe(true);
     });
   });
 

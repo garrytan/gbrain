@@ -174,7 +174,9 @@ describe('a serve whose models were changed in the brain (gbrain config set, a d
         // A model that runs through the `claude` command: the login it uses must be the caller's.
         const as = (env: Record<string, string>) => ask({ identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env }) });
         await withEnv({ CLAUDE_CONFIG_DIR: '/profiles/a', CLAUDE_CODE_OAUTH_TOKEN: undefined }, async () => {
+          await engine.setConfig('search.intent_patterns', JSON.stringify({ temporal: ['claude-cli release'] }));
           expect(await as({ HOME: home, CLAUDE_CONFIG_DIR: '/profiles/b' })).toBe('result');
+          await engine.unsetConfig('search.intent_patterns');
           for (const [key, value] of [['models.expansion', 'claude-cli:haiku'], ['models.example_task', 'Claude-CLI/haiku']] as const) {
             await engine.setConfig(key, value);
             await reconfigureGatewayWithEngine(engine);
@@ -198,6 +200,14 @@ describe('a serve whose models were changed in the brain (gbrain config set, a d
           return [other, await settingsRefusal(engine, merged, identity)];
         });
         expect(first).toEqual([null, SEARCH_SETTINGS_REFUSAL]);
+        // A call refused for another reason keeps no search setting.
+        _resetHnswIterativeScanForTests();
+        await engine.setConfig('models.expansion', 'litellm:model-new');
+        await engine.setConfig('search.hnsw_iterative_scan', 'off');
+        expect(await ask()).toBe(MODEL_SETTINGS_REFUSAL);
+        await engine.setConfig('models.expansion', 'litellm:model-old');
+        await engine.unsetConfig('search.hnsw_iterative_scan');
+        expect(await ask()).toBe('result');
         _resetHnswIterativeScanForTests();
         resolveHnswIterativeScan(engine, merged); resolveVectorLegacyGuard(engine, merged); resolveVectorHalfvecIndex(engine, merged);
         for (const [key, value] of [['search.hnsw_iterative_scan', 'off'], ['search.vector_legacy_guard', 'true'], ['search.vector_halfvec_index', 'false']] as const) {

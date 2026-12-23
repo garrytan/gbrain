@@ -16,7 +16,7 @@ import { tryAcquireNativeLock } from '../persistence/native-lock.ts';
 import { VERSION } from '../../version.ts';
 import { executeCliSocketRequest, settingsRefusal, type ExecutedRequest } from './execute.ts';
 import { CliSocketUnsafeError, cliSocketDir, cliSocketPath, ensurePrivateDir, privateSocketProblem, socketPathFits, verifyBoundSocket } from './fs-guard.ts';
-import { cliSocketIdentity, cliSocketIdentityMismatch, readSettingsChanged, type CliSocketIdentity } from './identity.ts';
+import { behaviorEnvWatch, cliSocketIdentity, cliSocketIdentityMismatch, readSettingsChanged, type CliSocketIdentity } from './identity.ts';
 import { installOutputCapture } from './output-capture.ts';
 import { refusalCounter } from './refusals.ts';
 import { beginForegroundRequest } from '../foreground-activity.ts';
@@ -146,6 +146,7 @@ export async function startCliSocketServer(opts: CliSocketServerOptions): Promis
     identity.config_sha256 = 'edited-during-start';
     log('config.json changed while this serve was starting, so it refuses every CLI call until it restarts.');
   }
+  const envChanged = behaviorEnvWatch(env);
   const execute = opts.execute ?? ((request: CliSocketRequest, signal: AbortSignal) => executeCliSocketRequest(opts.engine, request, signal, settingsRefusal));
   installOutputCapture();
 
@@ -186,12 +187,12 @@ export async function startCliSocketServer(opts: CliSocketServerOptions): Promis
         let request: unknown;
         try { request = JSON.parse(frames[0]!); } catch { request = null; }
         if (isCliSocketProbe(request)) {
-          const mismatch = cliSocketIdentityMismatch(identity, request.identity);
+          const mismatch = cliSocketIdentityMismatch(identity, request.identity) ?? envChanged();
           socket.end(frame(mismatch ? { v: 1, accepted: false, reason: 'identity_mismatch', mismatch } : { v: 1, accepted: true }));
           return;
         }
         if (!isCliSocketRequest(request)) { socket.end(frame({ v: 1, accepted: false, reason: 'malformed_request' })); return; }
-        const mismatch = cliSocketIdentityMismatch(identity, request.identity);
+        const mismatch = cliSocketIdentityMismatch(identity, request.identity) ?? envChanged();
         if (mismatch) {
           refused(mismatch);
           socket.end(frame({ v: 1, accepted: false, reason: 'identity_mismatch', mismatch }));

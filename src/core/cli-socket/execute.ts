@@ -57,24 +57,25 @@ export type SettingsCheck = (engine: BrainEngine, merged: GBrainConfig, cli: Cli
  * Null while this serve runs on what a cold CLI would load now. It takes its AI gateway once, when it connects, and a few
  * search settings at its first search, so after `gbrain config set models.expansion ...` (a database row, which no
  * identity part carries) it would still send query text to the model it started with. A failed settings read is a
- * refusal: the merge treats a row it could not read as unset. The search settings are taken here, before they are compared,
- * so two first requests with different settings cannot both pass. Reads answer from the request's config snapshot.
+ * refusal: the merge treats a row it could not read as unset. The search settings are taken here, last and before they are
+ * compared, so two first requests with different settings cannot both pass. Reads answer from the request's config snapshot.
  */
 export const settingsRefusal: SettingsCheck = async (engine, merged, cli) => {
   const rows = await requestConfigRows(engine);
   if (!rows) return SETTINGS_UNREADABLE;
-  if (resolveHnswIterativeScan(engine, merged) !== readHnswIterativeScan(merged).mode
-    || resolveVectorLegacyGuard(engine, merged) !== readVectorLegacyGuard(merged).enabled
-    || resolveVectorHalfvecIndex(engine, merged) !== readVectorHalfvecIndex(merged).enabled) return SEARCH_SETTINGS_REFUSAL;
   const comparable = (config: AIGatewayConfig) => JSON.stringify({ ...config, env: providerEnv().map(name => config.env[name] ?? null) });
   try {
     if (comparable(await freshGatewayConfig(engine, buildGatewayConfig(merged))) !== comparable(requireConfig())) return MODEL_SETTINGS_REFUSAL;
     const login = claudeLoginMismatch(cli, process.env, [requireConfig(), merged, rows]);
-    return login && refusalFor(login);
+    if (login) return refusalFor(login);
   } catch (error) {
     if (error instanceof AIConfigError) return MODEL_SETTINGS_REFUSAL; // the cold path reports the unusable model
     throw error;
   }
+  if (resolveHnswIterativeScan(engine, merged) !== readHnswIterativeScan(merged).mode
+    || resolveVectorLegacyGuard(engine, merged) !== readVectorLegacyGuard(merged).enabled
+    || resolveVectorHalfvecIndex(engine, merged) !== readVectorHalfvecIndex(merged).enabled) return SEARCH_SETTINGS_REFUSAL;
+  return null;
 };
 
 /** The CLI's OperationContext for one request: makeContext's fields, with the caller's routing. */

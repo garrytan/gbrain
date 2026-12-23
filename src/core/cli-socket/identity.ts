@@ -68,7 +68,7 @@ const DRIVER_URL_PARAMS = new Set([
  * and user on another port is the same database. On any other host a port is
  * another server.
  */
-const POOLER_HOST = /^([^,]*\.)?pooler\.supabase\.com$/i;
+const POOLER_HOST = /(^|\.)pooler\.supabase\.com$/i;
 
 /**
  * Top-level config.json settings that no socket read uses: they cannot change which brain is read, what a read answers
@@ -167,13 +167,15 @@ export interface DatabaseTarget {
 
 /**
  * `env`: libpq variables fill what the URL leaves out. Every part is kept as the driver uses it (vendor/postgres
- * parseOptions): the path undecoded, the last value of a repeated parameter, the case of a Unix socket directory.
+ * parseOptions): the path undecoded, the last value of a repeated parameter, the case of a Unix socket directory. A
+ * URL that names several hosts, each with or without its own port, is compared whole, with every such variable.
  */
 export function databaseTarget(databaseUrl: string, env: Record<string, string | undefined> = {}): DatabaseTarget {
-  let url: URL;
-  try { url = new URL(databaseUrl); }
-  catch { return { protocol: 'unparsed', host: sha256([databaseUrl, ...['PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSERNAME', 'PGUSER'].map(name => env[name] ?? '')].join('\0')), port: '', database: '', user: '', params: '' }; }
+  let url: URL | null;
+  try { url = new URL(databaseUrl); } catch { url = null; }
+  if (!url || /,|%2c/i.test(url.hostname)) return { protocol: 'unparsed', host: sha256([databaseUrl, ...['PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSERNAME', 'PGUSER'].map(name => env[name] ?? '')].join('\0')), port: '', database: '', user: '', params: '' };
   const params = Object.fromEntries([...url.searchParams].filter(([key]) => !DRIVER_URL_PARAMS.has(key)));
+  const byName = Object.entries(params).sort(([a], [b]) => a.toLowerCase().localeCompare(b.toLowerCase()));
   const host = url.hostname || env.PGHOST || '';
   const user = decodeURIComponent(url.username) || env.PGUSERNAME || env.PGUSER || '';
   return {
@@ -182,7 +184,7 @@ export function databaseTarget(databaseUrl: string, env: Record<string, string |
     port: url.port || env.PGPORT || '5432',
     database: url.pathname.length > 1 ? url.pathname : `/${env.PGDATABASE || user}`,
     user,
-    params: new URLSearchParams(params).toString(),
+    params: new URLSearchParams(byName).toString(),
   };
 }
 
@@ -283,13 +285,27 @@ export function cliSocketIdentityMismatch(serve: CliSocketIdentity, cli: CliSock
   return null;
 }
 
+/**
+ * Call it as the socket opens; the function it returns names the first variable an answer can depend on whose value in
+ * `env` has changed since. loadConfig() fills process.env from ~/.gbrain/.env while the serve runs and never takes a
+ * value back out, so a line added there and removed again would leave the serve on a setting no caller has.
+ */
+export function behaviorEnvWatch(env: Record<string, string | undefined>): () => string | null {
+  const names = [...READ_BEHAVIOR_ENV, ...providerEnv(), ...CLAUDE_LOGIN_ENV];
+  const opened = names.map(name => env[name]);
+  return () => {
+    const changed = names.find((name, i) => env[name] !== opened[i]);
+    return changed ? `${SECRET_PROVIDER_ENV.test(changed) && providerEnv().includes(changed) ? 'provider key' : 'env'} ${changed}` : null;
+  };
+}
+
 /** What picks the account the local `claude` command runs under, when a model uses it. */
 const CLAUDE_LOGIN_ENV = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN'];
 
 /** Null when `cli` and this process (`env`) would run the `claude` command under the same login, or when nothing in `settings` names a model that runs through it. */
 export function claudeLoginMismatch(cli: CliSocketIdentity, env: Record<string, string | undefined>, settings: unknown): string | null {
-  const text = JSON.stringify(settings).toLowerCase();
-  if (!listRecipes().some(recipe => recipe.implementation === 'claude-cli' && text.includes(recipe.id.toLowerCase()))) return null;
+  const text = JSON.stringify(settings);
+  if (!listRecipes().some(recipe => recipe.implementation === 'claude-cli' && new RegExp(`(?<![\\w-])${recipe.id}\\s*[:/]`, 'i').test(text))) return null;
   const differs = CLAUDE_LOGIN_ENV.find(name => cli.idle_env[name] !== (env[name] ? sha256(env[name]!) : undefined));
   return differs ? `env ${differs}` : null;
 }

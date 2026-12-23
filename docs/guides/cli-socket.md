@@ -79,7 +79,8 @@ refusal, which always prints a notice):
   database target is the host, database, user (from the URL, or from `PGHOST`,
   `PGPORT`, `PGDATABASE` and `PGUSER` where it leaves them out) and every URL
   parameter Postgres receives as a session setting (`options`, `search_path`),
-  each spelled as the driver uses it (`/brain` and `/%62rain` differ),
+  each spelled as the driver uses it (`/brain` and `/%62rain` differ; a URL
+  with several hosts is compared whole, with those variables),
   never the password or driver-only parameters such as `prepare=`, `sslmode`
   or `application_name`. The port must match too, except on a Supabase Supavisor
   pooler host (`*.pooler.supabase.com`), where the same host and user name the
@@ -109,6 +110,7 @@ refusal, which always prints a notice):
   resolves for that call) may differ. `GBRAIN_HOME` and `GBRAIN_BRAIN_ID`
   count by the config home and brain they resolve to, so a serve that exports
   `GBRAIN_HOME` matches a CLI that reaches the same home through `HOME`.
+  A variable that `~/.gbrain/.env` adds while the serve runs refuses too.
   Changing a listed variable, upgrading gbrain, or [changing a setting a read
   uses](#settings-changed-while-the-serve-runs) while a serve runs sends CLI
   calls to the normal path until the serve restarts with the same settings. The refusal names the
@@ -164,7 +166,7 @@ runs on, and the call takes its cold path until the serve restarts:
   never goes to a model you have replaced. A newer list of OpenAI models that
   changes an unpinned default refuses the same way.
 - **`search.hnsw_iterative_scan`, `search.vector_legacy_guard` and
-  `search.vector_halfvec_index`** are kept from the serve's first use, so a
+  `search.vector_halfvec_index`** are kept from the first search or CLI read the serve answers, so a
   change refuses (`search settings`).
 - **Other `gbrain config set` keys**, such as `search.mode`, are read fresh for
   each call. `search.keyword_statement_timeout_ms`, a time limit, applies after
