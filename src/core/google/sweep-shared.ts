@@ -404,7 +404,10 @@ export interface HiddenPage { slug: string; source_path: string | null; keep?: b
 const HIDE_BATCH = 200;
 
 async function hideInTransaction(tx: BrainEngine, sourceId: string, pages: ReadonlyArray<Pick<HiddenPage, 'slug' | 'keep'>>): Promise<number> {
+  // A soft delete clears who wrote the page's text, and that still tells a person's text from a render when the item goes later.
+  const origins = await tx.executeRaw<{ id: number | string; origin: string }>('SELECT id, write_origin::text AS origin FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND write_origin IS NOT NULL', [sourceId, pages.map((p) => p.slug)]);
   const slugs = await tx.softDeletePages(pages.map((p) => p.slug), { sourceId });
+  await tx.executeRaw('UPDATE pages p SET write_origin = o.origin::jsonb FROM unnest($1::bigint[], $2::text[]) AS o(id, origin) WHERE p.id = o.id', [origins.map((o) => Number(o.id)), origins.map((o) => o.origin)]);
   for (const keep of [true, false]) await recordHiddenGooglePages(tx, sourceId, pages.filter((p) => !!p.keep === keep).map((p) => p.slug), keep);
   return slugs.length;
 }
@@ -415,7 +418,7 @@ type HideSummary = Pick<GoogleSyncSummary, 'deleted' | 'erased' | 'keptForAdditi
 /** Takes the pages away (hidden-pages.ts says how) and removes their files, and adds what it did to `summary`. A page that is hidden already is given up when its item is gone. */
 export async function hidePages(deps: HideDeps, pages: readonly HiddenPage[], summary: HideSummary, hidden: readonly HiddenPage[] = []): Promise<void> {
   const gone = [...pages, ...hidden].filter((p) => !p.keep).map((p) => p.slug);
-  const since = gone.length > 0 ? await databaseTime(deps.engine) : '';
+  const since = gone.length > 0 ? await databaseTime(deps.engine) : undefined;
   if (deps.managed) {
     for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path, page.keep)) summary.deleted++;
     await releaseHiddenGmailPages(deps.engine, deps.sourceId, hidden.map((p) => p.slug));

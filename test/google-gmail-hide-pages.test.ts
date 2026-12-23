@@ -983,6 +983,46 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     }
   }), 240_000);
 
+  for (const hiddenFirst of [false, true]) test(`text a person saved keeps its page when the mail is removed after later syncs moved it${hiddenFirst ? ', and the page was hidden in between' : ''}`, () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    await box.sync();
+    const { slug } = await box.only();
+    const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+    await box.op('put_page', { slug, content: serializePageToMarkdown({ ...page, compiled_truth: page.compiled_truth.replace('Marigolds go by the gate.', 'Marigolds go by the gate.\n\nMy note: ask about the wall first.') }, await engine.getTags(slug, { sourceId: box.id })) });
+    await box.sync([starred(), starred({ id: M2, ms: NOW - 2 * DAY, body: 'Second offer.' }), PEER]);
+    expect((await box.only()).compiled_truth).toContain('My note: ask about the wall first.');
+    if (hiddenFirst) {
+      await box.sync([promo(), promo({ id: M2, ms: NOW - 2 * DAY, body: 'Second offer.' }), PEER]);
+      await box.sync([promo({ labels: ['TRASH'] }), promo({ id: M2, ms: NOW - 2 * DAY, body: 'Second offer.' }), PEER]);
+      expect(await box.live()).toEqual([]);
+      expect(await box.rows()).toHaveLength(1);
+    }
+    const result = await box.sync([promo({ labels: ['TRASH'] }), promo({ id: M2, ms: NOW - 2 * DAY, body: 'Second offer.', labels: ['TRASH'] }), PEER]);
+    expect(result.kept_for_additions).toEqual([{ source_id: box.id, slug }]);
+    await age(engine, box.id);
+    await cleanup(engine, box);
+    const [kept, ...others] = await box.rows();
+    expect(others).toEqual([]);
+    expect(kept!.compiled_truth).toContain('My note: ask about the wall first.');
+  }), 120_000);
+
+  for (const line of ['- **2026-05-04** | Call — Seeds arrived', '### 2026-05-04 — Seeds arrived']) test(`a dated line a person typed into the timeline stays through later syncs (${line.slice(0, 3).trim()})`, () => each(mode, async (engine) => {
+    const mail = [m1({ to: OWNER }), m2({ to: OWNER })];
+    const box = await mailbox(engine, mode, [...mail, PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+    await box.op('put_page', { slug, content: serializePageToMarkdown({ ...page, timeline: line }, await engine.getTags(slug, { sourceId: box.id })) });
+    if (mode === 'unmanaged') writeFileSync(join(box.dir, page.source_path!), serializePageToMarkdown((await engine.getPage(slug, { sourceId: box.id }))!, []));
+    for (const next of [[...mail, reply2], [...mail, reply2, m2({ id: '18ffb00000000004', ms: NOW - 3_600_000, to: OWNER, body: 'Bricks came.' })]]) {
+      await box.sync([...next, PEER]);
+      const saved = (await engine.getPage(slug, { sourceId: box.id }))!;
+      const entries = (await engine.getTimeline(slug, { sourceId: box.id })).map((e) => e.summary);
+      expect(`${saved.compiled_truth}\n${saved.timeline}\n${entries.join('\n')}`).toContain('Seeds arrived');
+    }
+    expect((await box.sync([...mail.map((m) => ({ ...m, labels: ['TRASH'] })), { ...reply2, labels: ['TRASH'] }, PEER])).kept_for_additions).toEqual([{ source_id: box.id, slug }]);
+  }), 120_000);
+
   test('text a person saved comes back with a hidden page, and holds nothing of a message that was removed', () => each(mode, async (engine) => {
     const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
     await box.sync();

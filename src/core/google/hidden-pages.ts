@@ -24,7 +24,7 @@ import { memberIdentity } from '../access/members.ts';
 import { readersOwner } from '../access/owner.ts';
 import { brainServes, brainShared } from '../access/serves.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { ownTextOf, untouchedRenderSql } from './own-text.ts';
+import { OWN_TEXT_BEGIN, ownTextOf, untouchedRenderSql } from './own-text.ts';
 import { materializedSnapshot } from '../persistence/segmented-apply.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from '../persistence/sync-delete-tombstones.ts';
 import { GOOGLE_HIDDEN_OP, googleHiddenPageSql, googleHiddenRecordSql } from '../engine-sql/google-hidden.ts';
@@ -49,9 +49,9 @@ async function keepFromOlderPurge(exec: Pick<BrainEngine, 'executeRaw'>, sourceI
       WHERE op_checkpoints.completed_keys->0->>'deleted_at' IS DISTINCT FROM EXCLUDED.completed_keys->0->>'deleted_at'`, [sourceId, slugs]);
 }
 
-/** SQL: the page `p` holds something its connector does not write: a fact, a take, a dated entry, a tag or a link, or text another writer saved. */
+/** SQL: the page `p` holds something its connector does not write: a fact, a take, a dated entry, a tag or a link, or text another writer saved, carried by a later render or not. */
 const ADDED_SQL = `((p.content_author IS DISTINCT FROM 'connector:google' AND NOT ${untouchedRenderSql('p')})
-  OR CASE WHEN p.body_storage = 'segmented' THEN p.body_flags->>'has_protected' IS DISTINCT FROM 'false' ELSE strpos(p.compiled_truth, '${FACTS_FENCE_BEGIN}') > 0 OR strpos(p.compiled_truth, '${TAKES_FENCE_BEGIN}') > 0 END
+  OR CASE WHEN p.body_storage = 'segmented' THEN p.body_flags->>'has_protected' IS DISTINCT FROM 'false' ELSE strpos(p.compiled_truth, '${FACTS_FENCE_BEGIN}') > 0 OR strpos(p.compiled_truth, '${TAKES_FENCE_BEGIN}') > 0 OR strpos(p.compiled_truth, '${OWN_TEXT_BEGIN}') > 0 END
   OR btrim(COALESCE(p.timeline, p.timeline_lead, '')) <> ''
   OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug)
   OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id) OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id)
@@ -104,12 +104,12 @@ export async function erasablePages(tx: Pick<BrainEngine, 'executeRaw'>, sourceI
 }
 
 /** The database's time now, for `pagesKeptForAdditions`. */
-export const databaseTime = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<string> =>
-  (await engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at'))[0]!.at;
+export const databaseTime = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<string | undefined> =>
+  (await engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at'))[0]?.at;
 
 /** The pages among `slugs` kept since `since` for what a person added, though their item is gone upstream. */
-export async function pagesKeptForAdditions(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[], since: string): Promise<string[]> {
-  if (slugs.length === 0) return [];
+export async function pagesKeptForAdditions(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[], since: string | undefined): Promise<string[]> {
+  if (slugs.length === 0 || !since) return [];
   const rows = await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p JOIN op_checkpoints ghp ON ${googleHiddenRecordSql('p')}
     WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND (ghp.completed_keys->0->>'gone_at')::timestamptz >= $3::text::timestamptz ORDER BY p.slug`, [sourceId, slugs, since]);
   return rows.map((row) => row.slug);

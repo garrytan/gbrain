@@ -23,9 +23,10 @@ import { extractTimelineFromContent } from '../timeline-extract.ts';
 import { gmailRedactionOn, redactMailSecrets } from './gmail-redact.ts';
 
 const HEADING = '## Notes added to this page';
-const BEGIN = '<!--- gbrain:own-text:begin -->';
+/** Opens the section; mail never holds it as it is, because gbrain changes such marks in text from outside. */
+export const OWN_TEXT_BEGIN = '<!--- gbrain:own-text:begin -->';
 const END = '<!--- gbrain:own-text:end -->';
-const SECTION_RE = new RegExp(`(?:^${HEADING}[ \\t]*\\n\\s*)?^${BEGIN}$\\n?([\\s\\S]*)^${END}$`, 'm');
+const SECTION_RE = new RegExp(`(?:^${HEADING}[ \\t]*\\n\\s*)?^${OWN_TEXT_BEGIN}$\\n?([\\s\\S]*)^${END}$`, 'm');
 const ORIGIN = `${CONNECTOR_AUTHOR_PREFIX}google`;
 /** SQL: `alias` (a page or a version) has the text of a render. A receipts patch changes only the frontmatter, so it says nothing about the text. */
 const renderedSql = (alias: string) => `COALESCE(starts_with(${alias}.write_origin->>'channel', '${CONNECTOR_AUTHOR_PREFIX}') AND strpos(${alias}.write_origin->>'channel', 'receipts') = 0, false)`;
@@ -53,10 +54,14 @@ export const withoutOwnText = (body: string): string => body.replace(SECTION_RE,
 const MARK_RE = /^(?:## Timeline$|<!--\s*(?:timeline|gbrain:).*-->$|-\s+\*\*\d{4}-\d{2}-\d{2}\*\*\s*\|\s*Referenced in\s+\[)/i;
 const ENTRY_RE = /^(?:-\s+\*\*|###\s+)\d{4}-\d{2}-\d{2}/;
 
-/** The lines of `timeline` the next render lacks. An entry's row carries it there; a dated line that is no stored entry has none. */
-async function withoutEntries(engine: BrainEngine, pageId: number, timeline: string): Promise<string> {
+/**
+ * The lines of `timeline` the next render lacks. A dated line goes when its entry stays without it: the managed writer keeps
+ * the entries `carried` holds and deletes the row of any other; without it every row stays.
+ */
+async function withoutEntries(engine: BrainEngine, pageId: number, timeline: string, carried: string | null): Promise<string> {
   if (!timeline) return '';
-  const rows = await engine.executeRaw<{ date: string; summary: string }>("SELECT to_char(date, 'YYYY-MM-DD') AS date, summary FROM timeline_entries WHERE page_id = $1", [pageId]);
+  const rows: Array<{ date: string; summary: string }> = carried !== null ? extractTimelineFromContent(carried, '')
+    : await engine.executeRaw<{ date: string; summary: string }>("SELECT to_char(date, 'YYYY-MM-DD') AS date, summary FROM timeline_entries WHERE page_id = $1", [pageId]);
   const stored = new Set(rows.map((r) => `${r.date} ${r.summary}`));
   return timeline.split('\n').filter((line) => !MARK_RE.test(line.trim())
     && !(ENTRY_RE.test(line.trim()) && extractTimelineFromContent(line.trim(), '').some((e) => stored.has(`${e.date} ${e.summary}`)))).join('\n').trim();
@@ -107,9 +112,9 @@ async function lastRender(engine: BrainEngine, page: { id: number; source_id: st
 
 /**
  * What a person wrote on the stored page (its body whole), or an empty text. `render` is what the page is about to become.
- * `mixed`: the last render is not known, so the text also holds every line of a message that is gone from the page.
+ * `managed`: the managed writer saves it. `mixed`: the last render is not known, so the text also holds every line of a message that is gone from the page.
  */
-export async function ownTextOf(engine: BrainEngine, page: Page | null, render: Rendered): Promise<{ text: string; mixed: boolean }> {
+export async function ownTextOf(engine: BrainEngine, page: Page | null, render: Rendered, managed = false): Promise<{ text: string; mixed: boolean }> {
   if (!page) return { text: '', mixed: false };
   const { mail, section } = split(page.compiled_truth ?? '');
   const [row] = await engine.executeRaw<{ rendered: boolean }>(`SELECT ${renderedSql('p')} OR COALESCE(content_author = $2 AND content_author_hash = content_hash, false) AS rendered FROM pages p WHERE id = $1`, [page.id, ORIGIN]);
@@ -119,9 +124,9 @@ export async function ownTextOf(engine: BrainEngine, page: Page | null, render: 
     const text = { ...page, frontmatter: (page.frontmatter ?? {}) as Record<string, unknown> };
     const known = last?.text ?? render;
     found.push(...added(mail, split(known.compiled_truth).mail, ...(last?.sure ? [] : [split(render.compiled_truth).mail])), addedFields(text, known, render).join('\n'));
-    found.push(await withoutEntries(engine, Number(page.id), added(page.timeline ?? '', known.timeline ?? '', render.timeline ?? '').join('\n\n')));
+    found.push(await withoutEntries(engine, Number(page.id), added(page.timeline ?? '', known.timeline ?? '', render.timeline ?? '').join('\n\n'), managed ? render.timeline ?? '' : null));
   }
-  const kept = [section.trim(), ...found].filter(Boolean).join('\n\n').split('\n').filter((line) => line.trim() !== BEGIN && line.trim() !== END).join('\n').trim();
+  const kept = [section.trim(), ...found].filter(Boolean).join('\n\n').split('\n').filter((line) => line.trim() !== OWN_TEXT_BEGIN && line.trim() !== END).join('\n').trim();
   return { text: kept && await gmailRedactionOn(engine) ? redactMailSecrets(kept) : kept, mixed: last === null && found.some(Boolean) };
 }
 
@@ -131,4 +136,4 @@ export async function markRendered(tx: Pick<BrainEngine, 'executeRaw'>, sourceId
 }
 
 /** `body` with a person's text in its section. */
-export const withOwnText = (body: string, own: string): string => own ? `${body.trimEnd()}\n\n${HEADING}\n\n${BEGIN}\n${own}\n${END}` : body;
+export const withOwnText = (body: string, own: string): string => own ? `${body.trimEnd()}\n\n${HEADING}\n\n${OWN_TEXT_BEGIN}\n${own}\n${END}` : body;

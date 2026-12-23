@@ -259,11 +259,13 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       async () => withEnv(ENV, () => managedBrain(async ({ engine, root }) => {
         const { f, fx, c1, e1 } = await heldThenDeleted(engine, root, false);
         const slugs = [slugifyPath(`${contactSlug(c1)}.md`), slugifyPath(eventRelPath(e1))];
-        const refusing = new Proxy(engine, { get(target_, key) {
+        const refuse = (inner: typeof engine): typeof engine => new Proxy(inner, { get(target_, key) {
           const value = (target_ as unknown as Record<string | symbol, unknown>)[key];
+          if (key === 'transaction') return (run: (tx: typeof engine) => unknown) => inner.transaction((tx) => run(refuse(tx as typeof engine)) as Promise<unknown>);
           if (key === 'deletePages') return async () => { throw new OperationError('page_identity_changed', 'refused by the probe', 'none'); };
           return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target_) : value;
         } });
+        const refusing = refuse(engine);
         await retryHeld(engine, f.id);
         expect((await expectUnitNotAborted(() => f.run(fx, refusing))).status).not.toBe('partial');
         const holds = await held(engine, f.id);

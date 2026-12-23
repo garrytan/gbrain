@@ -291,7 +291,7 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   await applyContactPage(c.resourceName, !!c.deleted, {
     existingPath: async () => {
       existing = await contactPageRelPathByContactId(deps, c.resourceName);
-      kept = await pathWithAdditions(deps.engine, deps.sourceId, existing);
+      kept = existing !== null && slugifyPath(existing) !== personSlugFromContact(c, false, contactsDir) ? await pathWithAdditions(deps.engine, deps.sourceId, existing) : null;
       return existing;
     },
     owner: (relPath) => contactOwner(deps, relPath),
@@ -590,7 +590,7 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   // the window, so skip the page lookup.
   if (side === 'before') return;
   const current = await calendarPageRelPathByEventId(deps, ev.id);
-  const target = page && (await pathWithAdditions(deps.engine, deps.sourceId, current) ?? page.relPath);
+  const target = page && ((current !== page.relPath ? await pathWithAdditions(deps.engine, deps.sourceId, current) : null) ?? page.relPath);
   const change = planCalendarPage(side, target, current, calendarRelPath(ev));
   if (change.kind === 'remove') await deletePageByRelPath(deps, change.relPath, ctx.summary);
   if (change.kind !== 'write' || !page || !target) return;

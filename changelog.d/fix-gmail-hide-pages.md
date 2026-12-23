@@ -25,6 +25,7 @@ important: data-loss
 ### Not covered yet
 - The date of a removed first message stays in the address of a page that is kept, and so does its subject.
 - The page of a removed contact is purged after 72 hours also when you added something to it. Restore it before that.
+- An event you had limited to some readers gets a new page without those limits when it is cancelled and then set again on another day.
 - With `--access gbrainio`, a starred thread can still disappear when a new message arrives, because sync sees a star only on messages of the period it reads. The page is kept. Star the newest message and it comes back on the next sync, or run `gbrain restore <slug> --source-id <id>` (add `--detach` without the managed writer).
 
 ### If an older version uses the same brain
