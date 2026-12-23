@@ -125,7 +125,7 @@ test('takes and attachments on deleted pages are counted before the copy, and st
   expect(await takesAndFiles(source)).toEqual(before);
 }, 180_000);
 
-test.each([['made private', "visibility = 'private'"], ['withdrawn', 'expired_at = now()']])('a fact %s only on the target stops the retry', async (_how, change) => {
+test.each([['changed', "visibility = 'private'"], ['withdrawn', 'expired_at = now()']])('a fact %s only on the target stops the retry', async (_how, change) => {
   await source.putPage('notes/kept', note());
   await source.putPage('notes/stops-here', note());
   await about('notes/kept');
@@ -157,7 +157,7 @@ test.each([
 
 test.each([
   ['deleted', () => source.softDeletePage('notes/copied')],
-  ['made private', () => source.putPage('notes/copied', note({ visibility: 'private' }))],
+  ['edited', () => source.putPage('notes/copied', note({ visibility: 'private' }))],
   ['purged', () => source.executeRaw("DELETE FROM pages WHERE slug = 'notes/copied'"), '--force'],
   ['added', () => source.putPage('notes/added', note())],
 ] as const)('a page %s during the copy, after it was read, stops the switch, and the next run gets it right', async (_what, change, ...extra) => {
@@ -184,7 +184,7 @@ test('a page deleted on both brains is purged on the target with what was made f
   expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
   const purge = async (engine: PGLiteEngine) => {
     await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE slug = 'notes/gone'");
-    expect((await purgeDeletedPagesCoordinated(engine, 72)).purged).toBe(1);
+    expect((await purgeDeletedPagesCoordinated(engine, 72)).slugs).toEqual(['notes/gone']);
     return readAsEveryone(engine);
   };
   const after = await purge(source);

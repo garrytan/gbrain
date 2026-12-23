@@ -122,7 +122,7 @@ async function pagesOnlyOnTarget(source: BrainEngine, target: BrainEngine): Prom
 }
 const onlyOnTarget = (pages: readonly string[]) => `The new database has ${pages.length} page(s) that this brain doesn't have, such as ${pages[0]}. They were removed or renamed here since they were copied, or added there.`;
 
-/** Pages that were added, edited, deleted, restored or made private on the source after they were read for the copy. The next run copies them again. */
+/** Pages that were added, edited, deleted or restored on the source after they were read for the copy. The next run copies them again. */
 async function changedDuringCopy(source: BrainEngine, move: CopiedPages): Promise<string[]> {
   const completed = new Set(move.completed_slugs);
   return (await source.executeRaw<PageDigest>(PAGE_DIGEST_SQL)).filter(p => {
@@ -178,7 +178,7 @@ export async function clearForcedTarget(tx: BrainEngine): Promise<void> {
 
 const ROWS_DIGEST = (table: string, row: string, where = 'TRUE') =>
   `(SELECT string_agg(md5(jsonb_build_array(${row})::text), ',' ORDER BY md5(jsonb_build_array(${row})::text)) FROM ${table} r WHERE r.page_id = p.id AND ${where})`;
-/** Each page's source, name and a digest of what `copyPageToTarget` brings along. Tags, timeline entries and raw data can change without the page. */
+/** Each page's source, name, whether it is deleted, and a digest of what `copyPageToTarget` brings along. Tags, timeline entries and raw data can change without the page. */
 const PAGE_DIGEST_SQL = `SELECT source_id, slug, md5(jsonb_build_array(title, type, content_hash, frontmatter, extract(epoch FROM date_trunc('milliseconds', updated_at)),
     ${ROWS_DIGEST('tags', 'r.tag')}, ${ROWS_DIGEST('raw_data', 'r.source, r.data')}, ${ROWS_DIGEST('timeline_entries', "r.date, r.source, r.summary, COALESCE(r.detail, '')", 'r.event_page_id IS NULL')})::text) AS digest, deleted_at IS NOT NULL AS deleted
   FROM pages p`;
