@@ -68,7 +68,7 @@ function typeOf(bytes: Buffer): 'ssh_private_key' | 'secret_file' {
 export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
   const { requireAdmin, connectionsLimit, guardMutation, vault } = deps;
   if (!(vault instanceof FileVaultBackend)) return; // the store of private key files is beside the vault file
-  const dirs: CustodyDirs = custodyDirs(dirname(vault.path));
+  const savedKeys = vault, dirs: CustodyDirs = custodyDirs(dirname(vault.path));
   // The settings are those of this process's own gbrain folder. The storage in them isn't for another folder's keys.
   const own = dirs.home === gbrainPath();
   const target: Target = deps.target ?? (own ? configuredTarget : async () => null);
@@ -116,7 +116,7 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
   };
 
   async function encryption(): Promise<Body> {
-    const facts = { keys_encrypted: await vault.encrypted(), machine_key_folder: machineKeyFolder() };
+    const facts = { keys_encrypted: await savedKeys.encrypted(), machine_key_folder: machineKeyFolder() };
     const status = storeStatus(dirs);
     if (status === 'absent') return { ...facts, state: 'off' };
     const { recovery } = readState(dirs);
