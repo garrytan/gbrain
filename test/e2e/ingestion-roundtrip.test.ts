@@ -196,14 +196,14 @@ describe('ingestion roundtrip — inbox-folder → daemon → ingest_capture →
     // Hold the handler to make the former race deterministic: seeing a
     // dispatched event is insufficient evidence that its page exists.
     await waitFor(() => startedEvents.length === 1, 15000);
-    const expectedSlug = `inbox/${new Date().toISOString().slice(0, 10)}-${startedEvents[0]!.content_hash.slice(0, 6)}`;
+    const expectedSlug = `inbox/${new Date().toISOString().slice(0, 10)}-${startedEvents[0]!.content_hash.slice(0, 16)}`;
     expect(dispatchedEvents).toHaveLength(0);
     expect(await engine.getPage(expectedSlug, { sourceId: 'inbox-folder' })).toBeNull();
     releaseHandler();
     // Wait for the actual handler to finish before reading or resetting DB state.
     await waitFor(() => dispatchedEvents.length === 1, 15000);
 
-    // The handler defaults to inbox/<date>-<hash6> if no slug provided by
+    // The handler defaults to inbox/<date>-<hash16> if no slug provided by
     // the source. inbox-folder source doesn't set metadata.slug so the
     // handler computes the default.
     const fetched = await engine.getPage(expectedSlug, { sourceId: 'inbox-folder' });

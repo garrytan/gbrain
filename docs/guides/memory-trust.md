@@ -347,7 +347,9 @@ notes arrive. Once you change the words of that summary, the page is yours: late
 runs leave its text alone, make no model call for it, and name it once for each
 change (`skipped_edited` and `edited_named` in `--json`). Frontmatter, spacing,
 facts, takes, `## Links`, the timeline and the `## Facets` / `## Merged` sections do not count
-as edits and are carried over. To take gbrain's version instead, run:
+as edits and are carried over. To take gbrain's version instead, run the command below. If
+`synthesize_concepts` is off, it is skipped until you run
+`gbrain config set cycle.synthesize_concepts.enabled true`:
 
 ```bash
 gbrain dream --phase synthesize_concepts --source <id> --replace-edited concepts/<slug>
