@@ -15,7 +15,7 @@ import { federatedSearchScope } from './context.ts';
 const LISTED = 20;
 
 /** The command that deletes the page for good; it runs only on the brain's own machine. */
-export const purgeCommand = (sourceId: string, slug: string): string => `gbrain delete ${shellQuote(slug)} --purge --source ${shellQuote(sourceId)}`;
+export const purgeCommand = (sourceId: string, slug: string): string => `gbrain delete ${shellQuote(slug)} --purge --source-id ${shellQuote(sourceId)}`;
 
 export interface MadeFromPage { count: number; pages: string[]; more?: true }
 

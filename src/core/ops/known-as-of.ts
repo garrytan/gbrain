@@ -4,6 +4,7 @@
  * 10). Recorded time, read from the belief ledger's publication events
  * (`belief/page-at-time.ts`); `as_of` elsewhere is valid time.
  */
+import { deletedBefore, deletedReadableSince } from './deleted-page-window.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { opError } from './contract.ts';
 import { opTransport, readFix } from './op-fix.ts';
@@ -100,9 +101,9 @@ async function readable(ctx: OperationContext, read: PageAtTime, intervals: Page
   if (read.page_id != null && !(await pageTrustForRead(ctx, { id: read.page_id }, minTrust))) return [];
   if (!appliesRemoteReadPolicy(ctx.remote)) return intervals;
   if (read.page_id == null) return [];
-  const [live] = await ctx.engine.executeRaw<{ slug: string; source_id: string; frontmatter: Record<string, unknown>; owner_reads: boolean }>(
-    `SELECT p.slug, p.source_id, p.frontmatter, (p.deleted_at IS NULL AND ${owner ?? 'FALSE'}) AS owner_reads FROM pages p WHERE p.id = $1`, [read.page_id]);
-  if (!live) return [];
+  const [live] = await ctx.engine.executeRaw<{ slug: string; source_id: string; frontmatter: Record<string, unknown>; deleted_at: Date | string | null; owner_reads: boolean }>(
+    `SELECT p.slug, p.source_id, p.frontmatter, p.deleted_at, (p.deleted_at IS NULL AND ${owner ?? 'FALSE'}) AS owner_reads FROM pages p WHERE p.id = $1`, [read.page_id]);
+  if (!live || deletedBefore(await deletedReadableSince(ctx), live)) return [];
   const ownerLifetime = live.owner_reads === true ? read.current?.lifetime : undefined;
   const quarantine = historyQuarantine(ctx, live);
   const out: GatedInterval[] = [];

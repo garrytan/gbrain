@@ -28,7 +28,8 @@ const closedSql = (alias: string) => `(NOT ${privacyPartSql(alias)} OR ${readerL
 const deletedUs = (alias: string) => `floor(extract(epoch FROM ${alias}.deleted_at)*1000000)::bigint`;
 
 interface ClosedPage { id: number; readers: boolean; visibility?: unknown; readable_by?: unknown }
-const read = async <T>(engine: BrainEngine, key: string, empty: T): Promise<T> => { const saved = await engine.getConfig(key); return saved ? JSON.parse(saved) as T : empty; };
+const closedKey = (pageId: number) => `${CLOSED_PREFIX}${pageId}`;
+const parsed = <T>(saved: string | null | undefined, empty: T): T => saved ? JSON.parse(saved) as T : empty;
 
 /** Closes what was made from one deleted page; false when something is left to do. */
 async function closeMadeFrom(engine: BrainEngine, page: Origin & { limited: boolean }, batch: string): Promise<boolean> {
@@ -43,7 +44,7 @@ async function closeMadeFrom(engine: BrainEngine, page: Origin & { limited: bool
       WHERE NOT EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = $1 AND n.derived_id = d.id)`, [table, made.filter(row => row.table === table).map(row => row.id)], bounded);
     if (unmarked.length) await engine.markNeedsRederive(table, unmarked.map(row => row.id), page.source_id, null, markReason(page.id), []);
   }
-  const key = `${CLOSED_PREFIX}${page.id}`, before = await read<ClosedPage[]>(engine, key, []), once = new Set(before.map(entry => entry.id));
+  const key = closedKey(page.id), before = parsed<ClosedPage[]>(await engine.getConfig(`${CLOSED_PREFIX}${page.id}`), []), once = new Set(before.map(entry => entry.id));
   const ids = made.filter(row => row.table === 'pages').map(row => Number(row.id)).filter(id => !once.has(id));
   if (!ids.length) return complete;
   const open = await engine.executeRaw<{ id: number; source_id: string; slug: string; visibility: unknown; readable_by: unknown }>(`SELECT p.id, p.source_id, p.slug,
@@ -69,7 +70,7 @@ export async function closeMadeFromDeletedPages(engine: BrainEngine, olderThanHo
         WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE $2 || p.id::text = k.key AND p.deleted_at IS NOT NULL)`, [kept, CLOSED_PREFIX], bounded);
       for (const { key } of gone) await engine.unsetConfig(key);
     }
-    const before = await read<{ through?: string; retry?: number[] }>(engine, HANDLED_KEY, {});
+    const before = parsed<{ through?: string; retry?: number[] }>(await engine.getConfig(HANDLED_KEY), {});
     const pages = await engine.executeRaw<{ id: number; source_id: string; slug: string; us: string; limited: boolean }>(`SELECT p.id, p.source_id, p.slug, ${deletedUs('p')}::text AS us, ${readerLimitedSql('p')} AS limited
       FROM pages p WHERE p.deleted_at < now() - ($1 || ' hours')::interval AND (${deletedUs('p')} > $2::bigint OR p.id = ANY($3::int[])) AND ${closedSql('p')} ORDER BY p.deleted_at, p.id`,
     [String(Math.floor(olderThanHours)), before.through ?? '0', before.retry ?? []], bounded);
@@ -94,7 +95,7 @@ export async function reopenMadeFrom(engine: BrainEngine, sourceId: string, slug
   await withoutCallerAccess(async () => {
     const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, slug], bounded);
     if (!page) return;
-    const key = `${CLOSED_PREFIX}${Number(page.id)}`, closed = await read<ClosedPage[]>(engine, key, []);
+    const closed = parsed<ClosedPage[]>(await engine.getConfig(`${CLOSED_PREFIX}${Number(page.id)}`), []);
     const marks = await engine.executeRaw('DELETE FROM needs_rederive WHERE reason = $1 RETURNING derived_id', [markReason(Number(page.id))]);
     if (!closed.length && !marks.length) return;
     const rows = closed.length ? await engine.executeRaw<{ id: number; source_id: string; slug: string; visibility: unknown; nobody: boolean }>(`SELECT p.id, p.source_id, p.slug, p.frontmatter->'visibility' AS visibility,
@@ -110,7 +111,7 @@ export async function reopenMadeFrom(engine: BrainEngine, sourceId: string, slug
       return [{ id: Number(row.id), source_id: row.source_id, slug: row.slug, edit }];
     });
     await stampLabels(engine, pages, `closed-deletion-restore:${randomUUID()}`);
-    await engine.unsetConfig(key);
-    if (await engine.getConfig(HANDLED_KEY)) await engine.unsetConfig(HANDLED_KEY);
+    await engine.unsetConfig(closedKey(Number(page.id)));
+    await engine.unsetConfig(HANDLED_KEY);
   });
 }
