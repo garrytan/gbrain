@@ -18,7 +18,7 @@ Pages you renamed before this release aren't changed. A fact purged before such 
 **Not fixed yet (#14057).** Earlier versions do the same:
 - In a brain with a write owner, `gbrain sync` gives a moved image a new page and deletes the old one. Facts about the image stay on the old page and are deleted with it.
 - When a full sync can't follow a renamed file and gives it a new page, older facts that GBrain knows only by the page's name keep the old name. They stop being active once the old page is purged.
-- If a name was used by one page and then by another, and the second is renamed too, it takes along only the facts saved since it was created. Older ones stay with the name.
+- If two pages had the same name one after the other, GBrain can't tell whose the older facts are that it knows only by that name. They stay with the name when either page is renamed.
 - A purge doesn't follow a file that sync can't recognize as the same page after it moved, a file that moves in a company brain, a renamed file that a full sync holds (for example because its `slug:` line names another page) and imports once it's fixed, or a file that moves while a sync leaves it out (for example with `--exclude`) and is imported later.
 - `gbrain sync` holds a renamed file, and before it imports, a file is back at the old name or another page takes the new one. GBrain may then move the old page, and the facts filed on it, to the wrong file.
 - If a file is back at the old name of a held rename, or the page's `id:` differs, or the page has no `id:` and its title or text was changed while the file was held, the page still moves, but the older facts GBrain knows only by its name keep the old one. So do its purges, unless only new lines were added.

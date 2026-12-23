@@ -11,7 +11,7 @@ import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import { importFile, isImageFilePath as isImageImportPath, importImageFile } from '../../core/import-file.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
-import { leavesBehind, movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
+import { leavesBehind, movePageIdReferences, moveSlugBindings, recordRenameAlias, reusesName } from '../../core/page-state/rename-alias.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
 import {
@@ -351,8 +351,9 @@ export async function carryRenameIdentity(engine: BrainEngine, sourceId: string,
   const publication = await maintenanceTransaction(engine, async tx => {
     await tx.lockPageKeys([{ sourceId, slug: staleSlug }, { sourceId, slug: newSlug }]);
     return recordFallbackRename(tx, { sourceId, staleSlug, newSlug, fromPageId: Number(from.id), toPageId: Number(to.id) }, async () => {
+      const reusedName = await reusesName(tx, sourceId, staleSlug, newSlug);
       await recordRenameAlias(tx, sourceId, staleSlug, newSlug);
-      await moveSlugBindings(tx, sourceId, staleSlug, newSlug, inDoubt);
+      await moveSlugBindings(tx, sourceId, staleSlug, newSlug, { inDoubt, reusedName });
       await movePageIdReferences(tx, Number(from.id), Number(to.id));
     });
   });

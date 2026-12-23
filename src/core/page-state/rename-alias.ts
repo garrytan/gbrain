@@ -100,19 +100,20 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
  * #10003: the move re-keys facts and authors no text, so every fact it moves keeps its stored trust tier (the tier
  * trigger counts entity_slug and source_markdown_slug as content), whoever calls it.
  * `inDoubt`: the page at the new slug may be another one, so the facts filed on no page and the purge tombstones stay at the old slug.
+ * `reusedName` (reusesName): only those facts stay.
  */
 export async function moveSlugBindings(
   tx: Pick<BrainEngine, 'transaction' | 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'>,
   sourceId: string,
   oldSlug: string,
   newSlug: string,
-  inDoubt = false,
+  stays: { inDoubt?: boolean; reusedName?: boolean } = {},
 ): Promise<void> {
   if (oldSlug === newSlug) return;
-  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug, inDoubt));
+  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug, stays));
 }
 
-async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string, inDoubt: boolean): Promise<void> {
+async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string, { inDoubt, reusedName }: { inDoubt?: boolean; reusedName?: boolean }): Promise<void> {
   await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
   type Savepoint = Pick<BrainEngine, 'executeRaw'>;
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
@@ -123,10 +124,10 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
        AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)`),
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug] }),
     sql(`UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2`),
-    ...(inDoubt ? [] : [(savepoint: Savepoint) => moveUnfiledFacts(savepoint, sourceId, oldSlug, newSlug),
+    ...(inDoubt ? [] : [async (savepoint: Savepoint) => { if (!reusedName) await moveUnfiledFacts(savepoint, sourceId, oldSlug, newSlug); },
     async (savepoint: Savepoint) => {
       const [facts] = await savepoint.executeRaw<{ readable: boolean; behind: boolean }>(`SELECT ${readsCompleteSql(['facts'], '$1::text')} AS readable,
-        EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND (f.entity_slug = $2 OR f.source_markdown_slug = $2 OR ${UNFILED_FACT})) AS behind`, [sourceId, oldSlug, newSlug]);
+        EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND (f.entity_slug = $2 OR f.source_markdown_slug = $2 OR (NOT $4::boolean AND ${UNFILED_FACT}))) AS behind`, [sourceId, oldSlug, newSlug, reusedName === true]);
       if (facts?.readable === false || facts?.behind) throw factsStayBehind(sourceId, oldSlug, newSlug);
     },
     (savepoint: Savepoint) => carryPurgeRecords(savepoint, sourceId, [[oldSlug, newSlug]])]),
@@ -145,6 +146,21 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     } catch (error) {
       if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
+  }
+}
+
+/**
+ * True when another page once had the old or the new name and moved on, or this login can't tell. A fact filed on no page may then
+ * be that page's, so it stays with the name. Read before recordRenameAlias, which adds this rename and repoints earlier ones.
+ */
+export async function reusesName(tx: Pick<BrainEngine, 'transaction'>, sourceId: string, oldSlug: string, newSlug: string): Promise<boolean> {
+  try {
+    return await tx.transaction(async savepoint => (await savepoint.executeRaw<{ reused: boolean }>(`SELECT NOT ${readsCompleteSql(['slug_rename_history', 'slug_aliases'], '$1::text')}
+      OR EXISTS (SELECT 1 FROM slug_rename_history WHERE source_id = $1 AND old_slug IN ($2, $3) AND new_slug <> $2)
+      OR EXISTS (SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug IN ($2, $3) AND canonical_slug <> $2) AS reused`, [sourceId, oldSlug, newSlug]))[0]?.reused !== false);
+  } catch (error) {
+    if (isMissingSchemaObject(error, 'table', ['slug_rename_history', 'slug_aliases'])) return true;
+    throw error;
   }
 }
 

@@ -348,8 +348,8 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
       if (path === '💡') expect(await storedText(engine, slug)).toMatch(/Likes tea[\s\S]*One more line\./);
     }), 240_000);
 
-  for (const ids of ['with ids', 'without ids', 'with ids, and the old file gone', 'with structured ids, and the old file gone'] as const) for (const first of MODES) for (const mode of MODES) test(`a page keeps its facts when its move was held and another page then takes the new name (${ids}, ${JSON.stringify(first)}, then ${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
-    const id = (name: string) => ids === 'without ids' ? '' : ids.startsWith('with structured') ? `id: { name: ${name}-example }\n` : `id: ${name}-example\n`;
+  for (const ids of ['with ids', 'without ids', 'with ids, and the old file gone', 'with structured ids, and the old file gone', 'with ids that differ in a space, and the old file gone'] as const) for (const first of MODES) for (const mode of MODES) test(`a page keeps its facts when its move was held and another page then takes the new name (${ids}, ${JSON.stringify(first)}, then ${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
+    const id = (name: string) => ids === 'without ids' ? '' : ids.startsWith('with structured') ? `id: { name: ${name}-example }\n` : ids.includes('space') ? `id: "example${name === 'alice' ? ' ' : ''}"\n` : `id: ${name}-example\n`;
     const alice = (more = '') => `${file().replace('---\n', `---\n${id('alice')}slug: ${PAGE}\n`)}${more}`;
     writeFileSync(join(root, `${PAGE}.md`), alice());
     git(root, 'commit', '-qam', 'an id and a slug line');
@@ -369,31 +369,36 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     expect(await guarded(engine)).toEqual([PAGE]);
   }), 240_000);
 
-  for (const held of [true, false]) test(`a page that got a reused name takes only its own facts along when it moves on (${held ? 'the first move was held' : 'the first page moved in an earlier version'})`, () => classic(async ({ engine, root, move, sync }) => {
-    const LATEST = 'meetings/latest', JAN = 'meetings/january', ARCHIVE = 'meetings/march-archive';
+  for (const next of ['new', 'an older draft', 'new, and nothing records the first move'] as const) test(`a page that takes a name another page had never takes that page's facts along (the second page is ${next})`, () => classic(async ({ engine, root, move, sync }) => {
+    const LATEST = 'meetings/latest', JAN = 'meetings/january', DRAFT = 'meetings/upcoming', ARCHIVE = 'meetings/march-archive';
     const note = (month: string, slug = '') => `---\ntype: note\n${slug}title: ${month} meeting\n---\n\n${Array.from({ length: 10 }, (_, i) => `${month}, topic ${i}.`).join('\n')}\n`;
+    const commit = async (message: string) => {
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', message);
+      await sync();
+    };
     mkdirSync(join(root, 'meetings'));
-    writeFileSync(join(root, `${LATEST}.md`), note('January', held ? `slug: ${LATEST}\n` : ''));
-    git(root, 'add', '-A');
-    git(root, 'commit', '-qm', 'a note');
-    await sync();
-    const january = held ? await unfiled(engine, 'The January supplier is by the station', LATEST) : 0;
+    writeFileSync(join(root, `${LATEST}.md`), note('January', `slug: ${LATEST}\n`));
+    if (next === 'an older draft') writeFileSync(join(root, `${DRAFT}.md`), note('March'));
+    await commit('a note');
+    const january = await unfiled(engine, 'The January supplier is by the station', LATEST);
+    if (next === 'an older draft') await unfiled(engine, 'The March draft names a florist', DRAFT);
     move(LATEST, JAN);
-    git(root, 'commit', '-qam', 'move');
-    await sync();
-    const early = held ? january : await unfiled(engine, 'The January supplier is by the station', LATEST);
-    writeFileSync(join(root, `${JAN}.md`), note('January'));
-    writeFileSync(join(root, `${LATEST}.md`), note('March'));
-    git(root, 'add', '-A');
-    git(root, 'commit', '-qm', 'the next note takes the name');
-    await sync();
-    const late = await unfiled(engine, 'The March supplier is by the harbor', LATEST);
+    await commit('move, held for its slug line');
+    writeFileSync(join(root, `${JAN}.md`), note('January').replace('January meeting', 'January check-in'));
+    await commit('fixed');
+    if (next.endsWith('first move')) for (const table of ['slug_rename_history', 'slug_aliases']) await engine.executeRaw(`DELETE FROM ${table}`);
+    if (next === 'an older draft') move(DRAFT, LATEST);
+    else writeFileSync(join(root, `${LATEST}.md`), note('March'));
+    await commit('the next note takes the name');
+    await unfiled(engine, 'The March supplier is by the harbor', LATEST);
     move(LATEST, ARCHIVE);
-    git(root, 'commit', '-qam', 'the next note moves on');
-    await sync();
-    expect(await contexts(engine)).toEqual({ 'The January supplier is by the station': LATEST, 'The March supplier is by the harbor': ARCHIVE });
-    expect(await deletePurgedPageFacts(engine, 'default', ARCHIVE)).toBe(1);
-    expect((await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE id = ANY($1::bigint[])', [[early, late]])).map(row => Number(row.id))).toEqual([early]);
+    await commit('the next note moves on');
+    expect(await contexts(engine)).toEqual({ 'The January supplier is by the station': LATEST,
+      'The March supplier is by the harbor': next.endsWith('first move') ? ARCHIVE : LATEST, ...(next === 'an older draft' && { 'The March draft names a florist': DRAFT }) });
+    await deletePurgedPageFacts(engine, 'default', ARCHIVE);
+    expect(await engine.executeRaw('SELECT fact FROM facts WHERE id = $1', [january])).toHaveLength(1);
+    expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE slug LIKE 'meetings/%' AND deleted_at IS NULL ORDER BY slug")).map(row => row.slug)).toEqual([JAN, ARCHIVE]);
   }), 240_000);
 
   for (const where of ['back', 'new'] as const) for (const committed of [true, false]) test(`two notes with one title and no ids: a held move leaves the facts filed on no page at the old name (the old file is ${where}, ${committed ? 'committed' : 'staged'})`, () => classic(async ({ engine, root, sync }) => {
