@@ -5,10 +5,12 @@ import { effectiveEnvDatabaseUrl, gbrainPath, loadConfigFileOnly } from './confi
 import { readGbrainEnvFileValues } from './gbrain-env-file.ts';
 import { isPostgresEngineKind } from './vector-index.ts';
 
+const fingerprint = (url: string | null | undefined) => databaseUrlFingerprint(url, process.env);
+
 function sameDatabase(a: string, b: string): boolean {
   if (a.trim() === b.trim()) return true;
-  const target = databaseUrlFingerprint(a, process.env);
-  return target !== null && target === databaseUrlFingerprint(b, process.env);
+  const target = fingerprint(a);
+  return target !== null && target === fingerprint(b);
 }
 
 /** A settings file that is there but can't be read. A missing one is fine: it names nothing. */
@@ -39,5 +41,5 @@ export function databaseUrlReplacesHostBrain(): boolean {
  */
 export function separateCorpusDir(): string | null {
   if (!databaseUrlReplacesHostBrain()) return null;
-  return gbrainPath('transcripts', 'separate', databaseUrlFingerprint(effectiveEnvDatabaseUrl(), process.env) ?? 'unknown');
+  return gbrainPath('transcripts', 'separate', fingerprint(effectiveEnvDatabaseUrl()) ?? 'unknown');
 }
