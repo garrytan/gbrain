@@ -1300,8 +1300,7 @@ export function createGBrainContextEngine(ctx: {
       const sourceId = fileSource.sourceId;
       if (await rung3WriterHeld(pg, sourceId)) return { status: 'banked', reason: 'writer_coordinator_required' };
       const sendGate = (await import('./facts/exclusions.ts')).sessionGate(pg, fullPath, rendered.text);
-      const excluded = await sendGate.hold();
-      if (excluded) return { status: 'banked', reason: excluded };
+      const excluded = await sendGate.hold(); if (excluded) return { status: 'banked', reason: excluded };
       if (deadlineHit()) return { status: 'banked', reason: 'deadline' };
       const { runFactsPipeline } = await import('./facts/backstop.ts');
       const speaker = (await import('./context/session-speaker.ts')).speakerOf(fullPath); // #8080: the session's agent speaker, as the sweep and harvest pass it
