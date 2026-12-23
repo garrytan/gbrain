@@ -4637,6 +4637,13 @@
       },
       {
         "kind": "function",
+        "name": "settleSavedKeyModels",
+        "signature": [
+          "(engine: BrainEngine) => Promise<void>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "splitByTokenBudget",
         "signature": [
           "(texts: string[], budgetTokens: number, charsPerToken?: number) => string[][]"
@@ -5084,7 +5091,7 @@
         "kind": "function",
         "name": "ensureGitignore",
         "signature": [
-          "() => void"
+          "(dir?: string) => void"
         ]
       },
       {
