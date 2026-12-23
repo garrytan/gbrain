@@ -189,8 +189,7 @@ async function storeAliases(engine: BrainEngine): Promise<void> {
   for (const entry of readSpool()) {
     if (!entry.duplicate_of || entry.alias_stored) continue;
     const [o] = entry.occurrences;
-    // The entry's own time moves too, so the next backup carries the id.
-    const named = await engine.executeRaw(`WITH entry AS (UPDATE secret_store SET updated_at=now() WHERE id=$1 RETURNING id, source_id),
+    const named = await engine.executeRaw(`WITH entry AS (SELECT id, source_id FROM secret_store WHERE id=$1),
       named AS (UPDATE secret_store_occurrence SET created_by=$2 WHERE entry_id=$1 AND created_by=$3
         AND commit_sha IS NOT DISTINCT FROM $5 AND path IS NOT DISTINCT FROM $6 AND line IS NOT DISTINCT FROM $7::integer RETURNING 1),
       added AS (INSERT INTO secret_store_occurrence (entry_id,source_id,field,origin,commit_sha,path,line,created_by)
