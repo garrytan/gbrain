@@ -10,6 +10,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, ren
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { runPgliteRepair } from '../src/commands/pglite-repair.ts';
+import { recheckBlockedBrain } from '../src/commands/pglite-repair-recheck.ts';
 import { statusReasonForError } from '../src/commands/serve-status.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { asDiskUnwritable } from '../src/core/pglite-disk.ts';
@@ -237,7 +238,17 @@ describe('gbrain pglite-repair --recheck: the way back for a brain already block
     const dir = brain('blocked-interrupted-gone');
     block(dir);
     renameSync((await repairPgliteWal(dir)).backupPath, join(root, 'interrupted-backup'));
-    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 1, doc: { code: 'refused_wal_in_backup', message: expect.stringContaining('with an empty one') } });
+    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 1, doc: { code: 'refused_wal_in_backup', message: expect.stringContaining('looks like the empty one') } });
+    expect(readRepairFailedMarker(dir)).not.toBeNull();
+  }, TIMEOUT);
+
+  test('a block file that cannot be found again under the lock is not taken for no block', async () => {
+    const dir = brain('blocked-lookup-fails');
+    block(dir);
+    await repairPgliteWal(dir);
+    const real = fs.existsSync;
+    const spy = spyOn(fs, 'existsSync').mockImplementation(path => !String(path).endsWith('.repair-failed.json') && real(path)); // what existsSync answers on EACCES
+    try { expect(await recheckBlockedBrain(dir)).toMatchObject({ ok: false }); } finally { spy.mockRestore(); }
     expect(readRepairFailedMarker(dir)).not.toBeNull();
   }, TIMEOUT);
 

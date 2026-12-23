@@ -43,7 +43,8 @@ function openCopy(dataDir: string): Promise<{ pages: number; chunks: number }> {
 
 export async function recheckBlockedBrain(dataDir: string): Promise<RecheckResult> {
   const marker = readRepairFailedMarker(dataDir);
-  const refusal = marker && recheckRefusal(dataDir, marker);
+  if (!marker) return { ok: false, code: 'recheck_failed', message: `The block on ${dataDir} could not be found again under its lock, so nothing was checked or changed. Run this again.` };
+  const refusal = recheckRefusal(dataDir, marker);
   if (refusal) return { ok: false, code: 'refused_wal_in_backup', message: refusal };
   let scratch: string | null = null;
   let copied = false;

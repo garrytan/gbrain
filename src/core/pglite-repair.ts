@@ -259,7 +259,7 @@ export function recheckRefusal(dataDir: string, marker: RepairFailedMarker): str
   const keep = 'Checking the brain as it is now could hide missing changes, so nothing was checked or changed.';
   try {
     const dir = realpathSync(resolve(dataDir));
-    const markers = [marker, ...repairFailedMarkerCandidatePaths(dataDir).filter(path => existsSync(path)).map(readMarkerFile)];
+    const markers = [marker, ...repairFailedMarkerCandidatePaths(dataDir).filter(path => lstatSync(path, { throwIfNoEntry: false })).map(readMarkerFile)];
     const sidecars = [dir, `${dir}/`].map(sidecarEvidence);
     const attempts = sidecars.flatMap(({ attempts, episodeStartedAt }) => attempts.map(a =>
       ({ ...a, closed: a.outcome === 'repaired' || episodeStartedAt === null || a.ts < episodeStartedAt })));
@@ -270,7 +270,7 @@ export function recheckRefusal(dataDir: string, marker: RepairFailedMarker): str
       .filter((path): path is string => !!path);
     const putBack = new Set(markers.filter(m => m.repair === 'failed-restored').map(m => m.backup_path));
     const holding = [...recorded.filter(path => existsSync(path) || !putBack.has(path)), ...allRepairBackups(dir).filter(path => !closed.has(path))].find(mayHoldWal);
-    if (!holding) return walWasReset(dir) ? `A repair replaced the brain's write-ahead log with an empty one, and nothing shows the brain was used normally since. ${keep}` : null;
+    if (!holding) return walWasReset(dir) ? `The brain's write-ahead log looks like the empty one a repair leaves behind, so the original may be elsewhere. ${keep}` : null;
     return `A repair moved the brain's own write-ahead log and may not have put it back; see ${holding}${existsSync(holding) ? '' : ', which is not there now. If you moved it, put it back and run this again'}. ${keep}`;
   } catch (error) {
     return `The records of the automatic repair could not be read (${error instanceof Error ? error.message : String(error)}). ${keep}`;
