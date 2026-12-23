@@ -428,11 +428,11 @@ async function readPages(exec: Exec, kind: 'postgres' | 'pglite', sourceId: stri
       CASE WHEN c.parser IS DISTINCT FROM $4::jsonb THEN c.parser::text END AS rec_parser, c.parser = $4::jsonb AS rec_parser_expected,
       c.full_episode AS rec_full_episode, c.working AS rec_working,
       (p.page_kind = 'markdown' AND p.chunker_version = ${MARKDOWN_CHUNKER_VERSION} AND p.body_storage IS DISTINCT FROM 'segmented'
-        AND p.text_projection_revision IS NOT DISTINCT FROM p.knowledge_revision AND p.contextual_retrieval_mode IS NOT NULL${recheckTags ? ' AND (c.tags_checked IS NOT NULL OR NOT EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id))' : ''}) AS derived_current,
+        AND p.text_projection_revision IS NOT DISTINCT FROM p.knowledge_revision AND p.contextual_retrieval_mode IS NOT NULL${recheckTags ? ' AND (c.file_tags IS NOT NULL OR NOT EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id))' : ''}) AS derived_current,
       CASE WHEN p.deleted_at IS NOT NULL THEN ${syncDeleteOrigin('p')} ELSE false END AS sync_deleted
     FROM pages p LEFT JOIN (SELECT fingerprint, completed_keys->0->>'origin' AS origin, completed_keys->0->>'blob_oid' AS blob_oid,
         completed_keys->0->>'disk_blob_oid' AS disk_blob_oid, completed_keys->0->>'revision' AS revision,
-        completed_keys->0->'parser' AS parser, completed_keys->0->>'full_episode' AS full_episode, (completed_keys->0->'working')::text AS working${recheckTags ? ", completed_keys->0->'tags_checked' AS tags_checked" : ''}
+        completed_keys->0->'parser' AS parser, completed_keys->0->>'full_episode' AS full_episode, (completed_keys->0->'working')::text AS working${recheckTags ? ", completed_keys->0->'file_tags' AS file_tags" : ''}
       FROM op_checkpoints WHERE op=$2${kind === 'postgres' && !only ? ' OFFSET 0' : ''}) c ON c.fingerprint=$3||p.id::text
     WHERE p.source_id=$1 AND p.source_path IS NOT NULL`;
   const params = [sourceId, SYNC_IMPORT_PROVENANCE_OP, `${sourceId}:${incarnation}:`, JSON.stringify(expected)];

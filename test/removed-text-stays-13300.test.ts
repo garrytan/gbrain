@@ -13,6 +13,7 @@ import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rename
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { tagsFileLost } from '../src/core/persistence/removed-tags.ts';
@@ -40,7 +41,7 @@ for (const backend of testBackends()) {
     }), 120_000);
     afterAll(async () => { await disposePersistenceConsumer(engine); await close(); rmSync(home, { recursive: true, force: true }); });
 
-    async function source(files: Record<string, string>, opts: { durable?: boolean; retired?: Record<string, string>; retiredAt?: string; canonical?: boolean; dbOnly?: string; segmented?: boolean } = {}) {
+    async function source(files: Record<string, string>, opts: { durable?: boolean; retired?: Record<string, string>; retiredAt?: string; canonical?: boolean; dbOnly?: string; segmented?: boolean; uncommitted?: boolean; unmanaged?: boolean } = {}) {
       const id = `notes-${randomUUID().slice(0, 8)}`, root = join(home, id);
       const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
       mkdirSync(root);
@@ -59,9 +60,10 @@ for (const backend of testBackends()) {
       await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [id, root, JSON.stringify(opts.canonical ? { canonical: 'git' } : {})]);
       await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_name, scope, source_id) VALUES ($1, $1, 'read write', $1)`, [id]);
       await registerLocalWriter(engine, 'cli');
-      await claimWorktree(engine, id, root);
+      if (!opts.unmanaged) await claimWorktree(engine, id, root);
+      await engine.setConfig('sync.include_working_tree', String(opts.uncommitted === true));
       await engine.setConfig('pages.segmented_storage', opts.segmented ? 'on' : 'off');
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      if (!opts.unmanaged) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       const auth = { token: 't', clientId: id, principal: { kind: 'oauth_client', id }, scopes: ['read', 'write'], sourceId: id, allowedSources: [id] };
       const call = async (tool: string, args: Record<string, unknown>, remote = true) => {
         const out = await dispatchToolCall(engine as never, tool, args, { remote, transport: remote ? 'http' : 'stdio', sourceId: id, ...(remote ? { auth } : {}), surface: 'full' } as never);
@@ -69,7 +71,7 @@ for (const backend of testBackends()) {
       };
       const revision = async (slug: string) => (await call('get_page', { slug })).revision as string;
       const written = (answer: Record<string, any>) => answer.message ?? answer.error ?? 'written';
-      const sync = (full = false) => performManagedSync(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true, full });
+      const sync = (full = false) => (opts.unmanaged ? performSync : performManagedSync)(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true, concurrency: 1, full });
       await sync();
       return { id, root, git, file, read, call, revision, sync,
         change: async (slug: string, text: string) => { writeFileSync(file(slug), text); git('add', '-A'); git('commit', '-qm', `edit ${slug}`); expect((await sync()).status).toBe('synced'); },
@@ -154,8 +156,8 @@ for (const backend of testBackends()) {
         await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
         await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys, '{0,revision}', to_jsonb(p.knowledge_revision::text)) FROM pages p
           WHERE op='sync-import-provenance' AND p.source_id=$1 AND p.slug=$2 AND completed_keys->0->>'source_id'=$1 AND (completed_keys->0->>'page_id')::bigint=p.id`, [s.id, slug]);
-        // Older versions left no `tags_checked`, and everything derived from the page is current.
-        await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=completed_keys #- '{0,tags_checked}' WHERE op='sync-import-provenance' AND completed_keys->0->>'source_id'=$1`, [s.id]);
+        // Older versions left no `file_tags`, and everything derived from the page is current.
+        await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=completed_keys #- '{0,file_tags}' WHERE op='sync-import-provenance' AND completed_keys->0->>'source_id'=$1`, [s.id]);
         await engine.executeRaw(`UPDATE pages SET text_projection_revision=knowledge_revision, contextual_retrieval_mode=COALESCE(contextual_retrieval_mode,'none') WHERE source_id=$1`, [s.id]);
         expect(await s.tags(slug)).toContain(tag);
       }
@@ -212,6 +214,58 @@ for (const backend of testBackends()) {
         expect(await read('0'.repeat(39) + '1')).toEqual({ lost: [], checked: false });
         expect(await read(s.git('rev-parse', 'HEAD'))).toEqual({ lost: ['draft'], checked: true });
       }), 120_000);
+
+      for (const unmanaged of [false, true]) describe(`in a source that syncs uncommitted files${unmanaged ? ', without managed persistence' : ''}`, () => {
+        const TEXT = 'The garden needs a new fence and a gate.';
+        const edited = async (files: Record<string, string>) => {
+          const s = await source(files, { uncommitted: true, unmanaged });
+          return { ...s, put: (slug: string, text: string) => writeFileSync(s.file(slug), text), commit: () => { s.git('add', '-A'); s.git('commit', '-qm', 'my edits'); } };
+        };
+
+        for (const [order, first] of [['a sync, then the commit', false], ['the commit, then a sync', true]] as const) test(`a tag removed after an uncommitted edit was synced (${order})`, () => env(async () => {
+          const s = await edited({ garden: note(['draft', 'house']) });
+          s.put('garden', note(['draft', 'house'], TEXT)); await s.sync();
+          s.put('garden', note(['house'], TEXT));
+          if (first) s.commit();
+          await s.sync();
+          expect(await s.tags('garden')).toEqual(['house']);
+          if (!first) { s.commit(); await s.sync(); }
+          expect(await s.entry('garden')).toBe('written');
+          expect(await s.tags('garden')).toEqual(['house']);
+          expect(s.read('garden')).toContain('Called the builder');
+          expect(s.read('garden')).not.toContain('draft');
+        }), 120_000);
+
+        test('a tag that was never committed', () => env(async () => {
+          const s = await edited({ garden: note(['house']) });
+          s.put('garden', note(['draft', 'house'], TEXT)); await s.sync();
+          expect(await s.tags('garden')).toEqual(['draft', 'house']);
+          s.put('garden', note(['house'], TEXT)); await s.sync();
+          expect(await s.tags('garden')).toEqual(['house']);
+          s.commit(); await s.sync();
+          expect(await s.entry('garden')).toBe('written');
+          expect(s.read('garden')).not.toContain('draft');
+        }), 120_000);
+
+        test('control: an added tag, a new title and a new type reach the page and stay in the note', () => env(async () => {
+          const s = await edited({ garden: note(['house']) });
+          s.put('garden', note(['house'], TEXT)); await s.sync();
+          const mine = note(['house', 'summer'], TEXT).replace('title: Garden', 'title: Back garden').replace('type: note', 'type: project');
+          s.put('garden', mine); await s.sync(); s.commit(); await s.sync();
+          expect(await s.entry('garden')).toBe('written');
+          const page = (await engine.getPage('garden', { sourceId: s.id }))!;
+          expect({ title: page.title, type: page.type, tags: await s.tags('garden') }).toEqual({ title: 'Back garden', type: 'project', tags: ['house', 'summer'] });
+          for (const line of ['title: Back garden', 'type: project', 'summer', 'Called the builder']) expect(s.read('garden')).toContain(line);
+        }), 120_000);
+
+        test('control: a tag only the page has stays', () => env(async () => {
+          const s = await edited({ garden: note(['draft', 'house']) });
+          if (!unmanaged) await lock(s, 'garden', 'enriched');
+          s.put('garden', note(['draft', 'house'], TEXT)); await s.sync();
+          s.put('garden', note(['house'], TEXT)); await s.sync();
+          expect(await s.tags('garden')).toEqual(unmanaged ? ['house'] : ['enriched', 'house']);
+        }), 120_000);
+      });
 
       test('a page an older version locked takes a write before any sync', () => env(async () => {
         const s = await source({ garden: note(['draft', 'house']) });
