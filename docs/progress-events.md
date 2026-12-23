@@ -159,6 +159,9 @@ Stable phase names:
 - `migrate.copy_pages`, `migrate.copy_links`
 - `migrate.copy_facts` (heartbeat-only, one tick per fact row; the facts
   table re-copies fully on every run, so the tick count is the whole table)
+- `migrate.copy_files` (no total, one tick per attempted `files` row; attachments
+  of soft-deleted pages are skipped without a tick, and the table re-copies fully
+  on every run)
 - `migrate.reembed` (the re-embed pass of `gbrain migrate embeddings`; total is the
   stale-chunk backlog at the start of the pass, so it can grow slightly if a
   writer adds chunks mid-run)
