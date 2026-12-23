@@ -101,7 +101,7 @@ describe('a client made earlier follows the vault', () => {
       await save('anthropic', KEY_A);
       configureGateway(buildGatewayConfig({ engine: 'pglite', chat_model: 'anthropic:claude-sonnet-5-5' }));
       const used: string[] = [];
-      const lane = new BatchLane(engineWith(), { phase: 'extract_atoms', sourceId: 'default', model: 'anthropic:claude-sonnet-5-5', tracker: null, deps: { transport: key => { used.push(key); return {} as never; } } }, KEY_A, false);
+      const lane = new BatchLane(engineWith(), { phase: 'extract_atoms', sourceId: 'default', model: 'anthropic:claude-sonnet-5-5', tracker: null, deps: { transport: key => { used.push(key); return {} as never; } } }, KEY_A);
       const transport = () => (lane as unknown as { transport(): unknown }).transport();
       transport();
       await off('anthropic');
