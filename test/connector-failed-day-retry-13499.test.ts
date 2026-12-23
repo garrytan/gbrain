@@ -412,17 +412,18 @@ function registerSuite(backend: TestBackend) {
       };
 
 
-      test('B1/RT-1: unmanaged Git retry never overwrites uncommitted local file', async () => {
-        const dir = join(home, `git-safe-pub-${++seq}`);
-        initRepo(dir);
-        const fake: FakeSlack = {
-          teamId: 'TACME00001',
-          users: { UALICE0001: { name: 'Alice Example' } },
-          calls: [],
-          channels: [{
-            id: CH,
-            name: 'pub-safe',
-            isPrivate: false,
+      for (const isPrivate of [false, true]) {
+        test(`B1/RT-1: unmanaged Git retry never overwrites or deletes uncommitted local file (private=${isPrivate})`, async () => {
+          const dir = join(home, `git-safe-${isPrivate ? 'priv' : 'pub'}-${++seq}`);
+          initRepo(dir);
+          const fake: FakeSlack = {
+            teamId: 'TACME00001',
+            users: { UALICE0001: { name: 'Alice Example' } },
+            calls: [],
+            channels: [{
+              id: CH,
+              name: isPrivate ? 'priv-safe' : 'pub-safe',
+              isPrivate,
             messages: [
               { ts: slackTs(at(12, 9)), user: 'UALICE0001', text: 'Old day.', replies: [{ ts: slackTs(at(12, 10)), user: 'UALICE0001', text: 'r' }] },
               { ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Recent day.' },
@@ -456,12 +457,13 @@ function registerSuite(backend: TestBackend) {
         mkdirSync(dirname(filePath), { recursive: true });
         writeFileSync(filePath, 'MY UNCOMMITTED LOCAL NOTES\n');
 
-        down = false;
-        const r2 = await sync(NOW + DAY);
-        expect(r2.status).toBe('partial');
-        expect(existsSync(filePath)).toBe(true);
-        expect(readFileSync(filePath, 'utf8')).toBe('MY UNCOMMITTED LOCAL NOTES\n');
-      });
+          down = false;
+          const r2 = await sync(NOW + DAY);
+          expect(r2.status).toBe('partial');
+          expect(existsSync(filePath)).toBe(true);
+          expect(readFileSync(filePath, 'utf8')).toBe('MY UNCOMMITTED LOCAL NOTES\n');
+        });
+      }
 
       test('B1/RT-1 control: unmanaged Git retry succeeds when working-tree file is connector-own HEAD commit without DB row', async () => {
         const dir = join(home, `git-safe-ctrl-${++seq}`);
