@@ -369,6 +369,33 @@ for (const backend of testBackends()) {
       expect(calls).toBe(1);
     });
 
+    test('a job that does not say which text it was queued for extracts the page as it is now, never under another visibility or after the offer was withdrawn', async () => {
+      const page = await insertPage('meetings/older-version-example');
+      await publish(page.slug);
+      expect((await runNextJob()).error).toBeNull();
+      const olderJob = (visibility: 'world' | 'private') => new MinionQueue(engine).add('facts-absorb',
+        { slug: page.slug, sourceId: 'default', source: 'sync:import', sessionId: `sync:${page.slug}`, notabilityFilter: 'high-only', visibility });
+      await saveUnoffered(page.id);
+      await olderJob('world');
+      expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
+      expect(calls).toBe(1);
+      await olderJob('private');
+      expect((await runNextJob()).error).toBeNull();
+      expect(calls).toBe(2);
+      const { knowledge_revision: revision } = (await engine.executeRaw<{ knowledge_revision: string }>('SELECT knowledge_revision::text FROM pages WHERE id = $1', [page.id]))[0]!;
+      expect(await coverage(page.id)).toMatchObject({ outcome: 'covered_populated', covered_revision: revision });
+      await olderJob('private');
+      expect((await runNextJob()).result).toMatchObject({ skipped: 'already_covered' });
+      await publish(page.slug);
+      await saveUnoffered(page.id);
+      await engine.executeRaw("DELETE FROM minion_jobs WHERE status = 'waiting'");
+      await engine.executeRaw("UPDATE page_extraction_state SET outcome = 'pending', first_pending_at = now() - interval '1 hour' WHERE page_id = $1", [page.id]);
+      expect((await reconcileDueFactsPages(engine)).skippedPolicy).toBe(1);
+      await olderJob('private');
+      expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
+      expect([calls, await visibilities()]).toEqual([2, [{ visibility: 'private' }]]);
+    });
+
     for (const parked of ['ambiguous_held', 'uncertain_reconciling'] as const) {
       test(`text nobody offered is not sent after reconciliation parked an interrupted page as ${parked}`, async () => {
         const page = await insertPage('meetings/parked-example');

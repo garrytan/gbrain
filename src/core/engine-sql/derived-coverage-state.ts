@@ -137,6 +137,8 @@ export interface FactsOffer {
   visibility: string;
   notabilityFilter: NonNullable<DerivedCoverageWritePolicy['notability_filter']>;
   remoteWrite: boolean;
+  /** Set for a job that does not say which text it was queued for (queued by hand or by an older gbrain): it asks for the page as it is now. */
+  currentText?: boolean;
 }
 
 /** Whether a page's newest offer was made for this body. Tag and timeline edits keep the hash, so they keep the offer. */
@@ -732,8 +734,10 @@ export function transitionClaimLease(
   // #13122: an unmanaged extraction publishes only the body and policy of the page's newest offer. Checked under the row
   // lock, so a waiting job cannot save a note that has since become private with its own earlier, wider visibility. Once
   // the offer was withdrawn, a job from before that has nothing to send.
-  if (input.offer && existing && !(existing.write_policy
-    ? offerMatches(existing.write_policy, input.offer) && offerCoversBody(existing.write_policy, { ...input, revision: input.readRevision })
+  const recorded = existing?.write_policy ?? null;
+  const covered = recorded !== null && (!input.offer || offerCoversBody(recorded, { ...input, revision: input.readRevision }));
+  if (input.offer && existing && !(recorded
+    ? offerMatches(recorded, input.offer) && (covered || input.offer.currentText === true)
     : !offerWithdrawn(existing))) {
     return { write: null, result: { claimed: false, reason: 'revision_changed', row: existing } };
   }
@@ -742,13 +746,14 @@ export function transitionClaimLease(
   const leaseMs = Math.max(1_000, input.leaseMs ?? DEFAULT_IN_FLIGHT_LEASE_MS);
   const leaseExpiresAt = new Date(clock.nowMs + leaseMs).toISOString();
   const extractableHash = input.extractableHash ?? null;
-  // A page queued before offers were recorded gets its offer here, so later claims are held to it too.
-  const writePolicy = existing?.write_policy ?? (input.offer
-    ? enrichWritePolicy(
-      { origin_kind: 'unknown', visibility: input.offer.visibility, notability_filter: input.offer.notabilityFilter, remote_write: input.offer.remoteWrite },
-      extractableHash, input.bodyGeneration, input.readRevision,
-    )
-    : null);
+  // A page queued before offers were recorded, or by a job that names no text, gets its offer here, so later claims are held to it too.
+  const writePolicy = covered || !input.offer ? recorded : enrichWritePolicy(
+    {
+      origin_kind: recorded?.origin_kind ?? 'unknown', visibility: input.offer.visibility, notability_filter: input.offer.notabilityFilter,
+      remote_write: input.offer.remoteWrite, ...(recorded?.session_key ? { session_key: recorded.session_key } : {}),
+    },
+    extractableHash, input.bodyGeneration, input.readRevision,
+  );
 
   if (existing) {
     if (targetVer < existing.pipeline_version) {

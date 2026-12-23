@@ -333,7 +333,10 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
         bodySha256Candidates: segmented ? null : computeExtractableWatermarkSha256Variants(page.compiled_truth),
         owner: `job:${job.id}`,
         leaseMs: DEFAULT_IN_FLIGHT_LEASE_MS,
-        ...(typeof job.data.persistence_request_id === 'string' ? {} : { offer: { visibility, notabilityFilter, remoteWrite: job.data.remote_write === true } }),
+        ...(typeof job.data.persistence_request_id === 'string' ? {} : { offer: {
+          visibility, notabilityFilter, remoteWrite: job.data.remote_write === true,
+          currentText: typeof job.data.revision !== 'string' && typeof job.data.offered_text !== 'string',
+        } }),
       }).catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
       if (claim) {
         if (claim.action === 'skip_lease_active') {
