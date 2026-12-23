@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { readExportWithdrawals } from '../src/core/export-snapshot.ts';
 import { claimMarks } from '../src/core/facts/claim-marks.ts';
 import { MIGRATIONS } from '../src/core/migrate.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -43,6 +44,8 @@ for (const backend of testBackends()) describe(`v361 fact ledger marks (${backen
     await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', 'companies/acme-example', gbrain_fact_fingerprint($1))`, [NEGATIVE]);
     await engine.executeRaw(`INSERT INTO fact_purges(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1))`, ['The loss was -$5 per seat']);
     await engine.executeRaw(`INSERT INTO take_purges(source_id, subject, claim_hash) VALUES ('default', '*', gbrain_fact_fingerprint($1))`, ['The loss was -$5 per seat']);
+    // An export of a mounted brain reads the ledgers without migrating them.
+    expect((await readExportWithdrawals(engine, 'default')).map(r => r.marks)).toEqual(['*', '*']);
     await engine.initSchema();
     expect([await ledger('fact_withdrawals'), await ledger('fact_purges'), await ledger('take_purges')]).toEqual([['*'], ['*'], ['*']]);
     for (const claim of [NEGATIVE, POSITIVE]) expect((await insertFact(claim))[0]!.expired).toBe(true);
@@ -78,13 +81,15 @@ for (const backend of testBackends()) describe(`v361 fact ledger marks (${backen
 
   test('the database reads the signs of a claim as gbrain does', async () => {
     const claims = readFileSync(join(import.meta.dir, 'fixtures/facts/close-pairs.tsv'), 'utf8').split(/[\n\t]/).filter(Boolean);
-    const parts = ['-', '\u2013', '~', '5', '12', '%', '$', '\u20ac', 'USD', ' ', '  ', '(', ')', 'a', 'BBB', '\u00e9', '\u4e2d', '<', '>', '=', '!', ',', '.', '/', ':', '*', '^', "'", '"', '\u2019', '\u201d', '\ud83d\udd3b', '\u00a0', 'x', '\u00b2', '\u3000', '\n', '+', '#', '\u2014', '\u2212', '_', '\u0301'];
+    const parts = ['-', '\u2013', '~', '5', '12', '%', '$', '\u20ac', 'USD', ' ', '  ', '(', ')', 'a', 'BBB', 'bbb', 'usd', 'O', '\u00e9', '\u4e2d', '<', '>', '=', '!', ',', '.', '/', ':', '*', '^', "'", '"', '\u2019', '\u201d', '\ud83d\udd3b', '\u00a0', 'x', '\u00b2', '\u3000', '\n', '+', '#', '\u2014', '\u2212', '_', '\u0301'];
     let seed = 7;
     const next = (n: number) => { seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff; return (seed >> 8) % n; };
     for (let i = 0; i < 4_000; i++) claims.push(Array.from({ length: 1 + next(12) }, () => parts[next(parts.length)]).join(''));
     const rows = await engine.executeRaw<{ claim: string; marks: string }>('SELECT c AS claim, gbrain_fact_marks(c) AS marks FROM unnest($1::text[]) c', [claims]);
     expect(rows.length).toBe(claims.length);
     expect(rows.filter(r => r.marks !== claimMarks(r.claim)).slice(0, 5)).toEqual([]);
+    // The fingerprint ignores case, so the signs must too, or a forgotten claim comes back in other capitals.
+    expect(claims.filter(c => claimMarks(c) !== claimMarks(c.toLowerCase()) || claimMarks(c) !== claimMarks(c.toUpperCase())).slice(0, 5)).toEqual([]);
     expect(rows.filter(r => r.marks !== '').length).toBeGreaterThan(1_000);
     expect(rows.some(r => r.marks === '*')).toBe(false);
   }, 60_000);

@@ -110,6 +110,17 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
     expect([await saved(NEGATIVE), await saved(POSITIVE)]).toEqual(['fact_withdrawn', 'fact_withdrawn']);
   }), 60_000);
 
+  for (const [claim, recased] of [['The bond is rated BBB-', 'the bond is rated bbb-'], ['the loss was -usd 5 per seat', 'The loss was -USD 5 per seat']] as const) {
+    test(`"${recased}" is still covered by the forget and the purge of "${claim}"`, inHome(async () => {
+      await call('forget', { id: String((await remember(claim)).id) });
+      expect(await saved(recased)).toBe('fact_withdrawn');
+      await engine.executeRaw('DELETE FROM fact_withdrawals');
+      await engine.executeRaw('DELETE FROM facts');
+      await purge((await remember(claim)).id);
+      expect(await saved(recased)).toBe('purged_content');
+    }), 60_000);
+  }
+
   test('a claim that differs only in a comma is still covered by the forget and the purge', inHome(async () => {
     await call('forget', { id: String((await remember(POSITIVE)).id) });
     expect(await saved(COMMA)).toBe('fact_withdrawn');

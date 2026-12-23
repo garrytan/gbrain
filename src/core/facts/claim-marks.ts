@@ -7,8 +7,11 @@
  */
 
 /** Characters that are neither a letter, a digit nor part of one: ASCII and Latin-1 punctuation, then the punctuation, currency, arrow, symbol, CJK punctuation, full-width and emoji blocks. */
-const OTHER_BMP = '\\u0001-/:-@\\[-`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6';
+const OTHER_BMP = '\\u0001-/:-@\\[-`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u2125\\u2127-\\u2129\\u212c-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6';
 const SPACES = '\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff';
+/** Currency codes and grade letters in either case, because the fingerprint ignores case: "BBB-" and "bbb-" are one claim. */
+const CODE = '(?:usd|eur|gbp|jpy|chf|cad|aud|nzd|cny|hkd|sgd|inr|krw|brl|mxn|sek|nok|dkk|pln|czk|huf|ils|zar)'.replace(/[a-z]/g, c => `[${c.toUpperCase()}${c}]`);
+const GRADE = '(?:[Aa]{1,3}|[Bb]{1,3}|[Cc]{1,3}|[Aa][Bb]|[DdEeFfOo])';
 const CURRENCY = '[$\\u00a2-\\u00a5\\u0e3f\\u20a0-\\u20cf\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]';
 
 /**
@@ -22,8 +25,8 @@ const marksPattern = (other: string): string => {
     '[<>]=?', '!=', '[$%]',
     '(?<=[0-9] ?)[-\\u2013/:*^](?= ?[0-9])',
     '(?<=[0-9]),(?=[0-9])',
-    `${after}[-\\u2013~](?= ?(${CURRENCY}|[A-Z]{3}${before})? ?\\.?[0-9])`,
-    `(?<=${after}[A-Z]{1,3})[-\\u2013]${before}`,
+    `${after}[-\\u2013~](?= ?(${CURRENCY}|${CODE}${before})? ?\\.?[0-9])`,
+    `(?<=${after}${GRADE})[-\\u2013]${before}`,
     `\\((?= ?(${CURRENCY} ?[0-9.,]{1,30} ?[^${other}]{0,3}|[0-9.,]{1,30} ?%) ?\\))`,
     '(?<=[0-9])[\'"\\u2019\\u201d]',
   ].join('|');

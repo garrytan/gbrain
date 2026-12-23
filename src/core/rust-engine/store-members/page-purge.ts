@@ -10,7 +10,7 @@
  * engines' functions (`byText`).
  */
 import type { BrainEngine } from '../../engine.ts';
-import { byText } from '../../engine-sql/page-purge.ts';
+import { byText, type PageMirrorFactRow } from '../../engine-sql/page-purge.ts';
 import { uuidText } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
@@ -47,8 +47,10 @@ export const listPageVersionBodiesForPurge: Member<'listPageVersionBodiesForPurg
 export const readPurgePageBody: Member<'readPurgePageBody'> = (brain, pageId) =>
   storeCall({ member: 'readPurgePageBody' }, () => brain.readPurgePageBody(pageId));
 
-export const listPageMirrorFacts: Member<'listPageMirrorFacts'> = (brain, sourceId, slug) =>
-  storeCall({ member: 'listPageMirrorFacts', sourceId }, () => brain.listPageMirrorFacts(sourceId, slug));
+/** `marks` is '*': the store's purge ledger keeps no signs, so its tombstones cover every spelling (#13216). */
+export const listPageMirrorFacts: Member<'listPageMirrorFacts'> = async (brain, sourceId, slug) =>
+  ((await storeCall({ member: 'listPageMirrorFacts', sourceId }, () => brain.listPageMirrorFacts(sourceId, slug))) as Array<Omit<PageMirrorFactRow, 'marks'>>)
+    .map(row => ({ ...row, marks: '*' }));
 
 export const listPageMirrorTakeHashes: Member<'listPageMirrorTakeHashes'> = async (brain, pageId) =>
   ((await storeCall({ member: 'listPageMirrorTakeHashes' }, () => brain.listPageMirrorTakeHashes(pageId))) as string[]).sort(byText);

@@ -47,7 +47,7 @@ export async function listExportPageKeys(tx: Raw, q: ExportPageKeyQuery): Promis
 /** The bytes of the source's withdrawal ledger as the export sizes it: each row's jsonb text plus a separator, plus the brackets. */
 export async function readExportWithdrawalLedgerBytes(tx: Raw, sourceId: string): Promise<number> {
   const [size] = await tx.executeRaw<{ bytes: number }>(`SELECT COALESCE(sum(octet_length(
-    jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'marks',marks,'withdrawn_at',withdrawn_at,'subject',subject)::text)+1),0)+2 AS bytes
+    jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'marks',COALESCE(to_jsonb(fact_withdrawals)->>'marks', '*'),'withdrawn_at',withdrawn_at,'subject',subject)::text)+1),0)+2 AS bytes
     FROM fact_withdrawals WHERE source_id=$1`, [sourceId]);
   return Number(size!.bytes);
 }

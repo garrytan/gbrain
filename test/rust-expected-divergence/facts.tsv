@@ -1,0 +1,3 @@
+# Parity cases of the facts family where the Rust engine is expected to answer differently from PGLite. The columns are explained in search.tsv.
+test/engine-parity/page-purge-reads-direct.test.ts	listPurgeClaimFacts, listPurgeClaimTakes, listPurgeSegmentClaims, listPageMirrorFacts and listPageMirrorTakeHashes answer for a page, an empty page, another source and an unknown id	claim-signs	the Rust ledgers keep no signs of a claim yet (#13216), so its claims cover every spelling
+test/engine-parity/withdrawal-claim-direct.test.ts	withdrawal claim reads retain claim fields and source fences	claim-signs	the Rust ledgers keep no signs of a claim yet (#13216), so its claims cover every spelling
