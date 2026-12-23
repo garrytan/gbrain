@@ -26,7 +26,7 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { restoreFiles } from '../src/core/secret-store/restore-files.ts';
-import { backupDue, backupStore } from '../src/core/secret-store/backup.ts';
+import { backupDue, backupStatusFile, backupStore, readBackupStatus } from '../src/core/secret-store/backup.ts';
 import { applyRestore, previewRestore } from '../src/core/secret-store/restore.ts';
 import { readSpool, refreshAllowedCache, spoolDir, spoolOnce } from '../src/core/secret-store/spool.ts';
 import { reveal, seal } from '../src/core/secret-store/store.ts';
@@ -489,6 +489,9 @@ for (const backend of testBackends()) {
         expect(readSpool()[0]!.alias_stored).toBeUndefined();
         writeFileSync(file, JSON.stringify(local));
         await backupStore(engine, storage);
+        // That backup held a row newer than the change to come (a transaction that began earlier, or another clock).
+        const status = readBackupStatus();
+        writeFileSync(backupStatusFile(), JSON.stringify({ ...status, last_success: { ...status.last_success, high_water: '2999-01-01T00:00:00.000Z' } }));
         expect(await backupDue(engine)).toBe(false);
         await secretPublishMaintenance(engine);
         expect(readSpool()[0]!.alias_stored).toBe(true);
