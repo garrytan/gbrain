@@ -37,7 +37,7 @@ function parseArgs(args: string[]): { sourceId: string; owner: string | null; dr
 /** Decides and writes with every source row locked, so no other command federates this source or names a second one for the same person meanwhile. */
 function setPrivate(engine: BrainEngine, opts: ReturnType<typeof parseArgs>): Promise<SetPrivateResult> {
   return engine.transaction(async tx => {
-    await tx.executeRaw('SELECT id FROM sources ORDER BY id FOR UPDATE');
+    await tx.readScopeSourceConfigs((await tx.listAllSources({ includeArchived: true })).map(source => source.id), 'update');
     return setPrivateLocked(tx, opts);
   });
 }

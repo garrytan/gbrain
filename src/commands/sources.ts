@@ -1006,8 +1006,7 @@ async function runRestore(engine: BrainEngine, args: string[]): Promise<void> {
   }
 
   const federated = isFederated((await fetchSource(engine, id))?.config);
-  console.log(`Source "${id}" restored. ${federated ? 'Re-federated.' : 'Not re-federated.'}`);
-  console.log(`All pages, chunks, and embeddings are intact.`);
+  console.log(`Source "${id}" restored. ${federated ? 'Re-federated.' : 'Not re-federated.'}\nAll pages, chunks, and embeddings are intact.`);
   const exposure = await import('../core/access/federation-exposure.ts');
   const exposed = await exposure.remotePagesFederationExposesOrWarn(engine, id, id !== 'default' && federated);
   if (exposed) console.error(exposure.pagesExposedLines(id, exposed).join('\n'));

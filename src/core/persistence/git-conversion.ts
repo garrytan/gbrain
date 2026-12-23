@@ -1075,7 +1075,7 @@ async function adoptGroups(engine: BrainEngine, plan: GitConversionPlan, preview
 
 /** Locks the source row for the transaction and refuses when `private_to` is no longer what the plan read. */
 async function holdPrivateSource(tx: BrainEngine, plan: GitConversionPlan, changed: () => OperationError): Promise<void> {
-  const [source] = await tx.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id=$1 FOR SHARE', [plan.context.sourceId]);
+  const [source] = await tx.readScopeSourceConfigs([plan.context.sourceId], 'share');
   if (privateSourceOwner(parseSourceConfig(source?.config)) !== plan.privateTo) throw changed();
 }
 
