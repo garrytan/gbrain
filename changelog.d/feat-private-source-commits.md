@@ -8,4 +8,4 @@
 - `gbrain sources canonical <id> --to git` adds files for private pages that were saved before the source became private.
 
 ### Fixed
-- Over MCP, an agent could read a private page in one source and save it back without naming the source. That made a second, open page with the same name in the shared source. `put_page`, `put_pages`, `capture` and `begin_page_upload` now refuse and name the source, but only when the caller can read the private page itself.
+- Over MCP, an agent could read a private page in one source and save it back without naming the source. That made a second, open page with the same name in the shared source. `put_page`, `put_pages`, `capture` and `begin_page_upload` now refuse and name the source, also when the page was renamed and is saved under its old name, but only when the caller can read the private page itself.
