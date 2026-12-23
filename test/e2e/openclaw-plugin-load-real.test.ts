@@ -65,12 +65,12 @@ const PROFILE_DIR = join(homedir(), `.openclaw-${PROFILE}`);
 let fixtureDir = '';
 let repoRoot = '';
 
-function runOpenclaw(args: string[], opts: { timeoutMs?: number } = {}): {
+function runOpenclaw(args: string[], opts: { timeoutMs?: number; profile?: string } = {}): {
   exitCode: number;
   stdout: string;
   stderr: string;
 } {
-  const r = spawnSync(OPENCLAW!, ['--profile', PROFILE, ...args], {
+  const r = spawnSync(OPENCLAW!, ['--profile', opts.profile ?? PROFILE, ...args], {
     encoding: 'utf8',
     timeout: opts.timeoutMs ?? 60_000,
     env: { ...process.env },
@@ -92,11 +92,11 @@ function runOpenclaw(args: string[], opts: { timeoutMs?: number } = {}): {
  * fall back to the plain form when the flag is unknown, so the assertions
  * pin the plugin-load contract rather than one CLI version's flag surface.
  */
-function inspectRuntime(id: string): { exitCode: number; stdout: string; stderr: string } {
-  const flagged = runOpenclaw(['plugins', 'inspect', id, '--runtime', '--json'], { timeoutMs: 30_000 });
+function inspectRuntime(id: string, profile?: string): { exitCode: number; stdout: string; stderr: string } {
+  const flagged = runOpenclaw(['plugins', 'inspect', id, '--runtime', '--json'], { timeoutMs: 30_000, profile });
   if (flagged.exitCode === 0) return flagged;
   if (/unknown option '--runtime'/.test(`${flagged.stdout}\n${flagged.stderr}`)) {
-    return runOpenclaw(['plugins', 'inspect', id, '--json'], { timeoutMs: 30_000 });
+    return runOpenclaw(['plugins', 'inspect', id, '--json'], { timeoutMs: 30_000, profile });
   }
   return flagged;
 }
@@ -394,4 +394,25 @@ describe('openclaw-plugin-load-real (Tier 2 e2e)', () => {
       }
     },
   );
+});
+
+describe('the committed plugins/gbrain-context-engine bundle in real OpenClaw', () => {
+  it.skipIf(SKIP)('loads from plugins.load.paths, as docs/mcp/OPENCLAW.md sets it up', () => {
+    const slimDir = realpathSync(join(import.meta.dir, '..', '..', 'plugins', 'gbrain-context-engine'));
+    const profile = `${PROFILE}-slim`;
+    const profileDir = join(homedir(), `.openclaw-${profile}`);
+    try {
+      mkdirSync(profileDir, { recursive: true });
+      writeFileSync(join(profileDir, 'openclaw.json'), JSON.stringify({
+        plugins: { load: { paths: [slimDir] }, allow: [PLUGIN_ID], slots: { contextEngine: PLUGIN_ID }, entries: { [PLUGIN_ID]: { enabled: true } } },
+      }));
+      const r = inspectRuntime(PLUGIN_ID, profile);
+      expect(r.exitCode, r.stderr).toBe(0);
+      const inspect = JSON.parse(r.stdout);
+      expect(inspect.plugin).toMatchObject({ id: PLUGIN_ID, status: 'loaded', imported: true, activated: true, source: join(slimDir, 'index.js') });
+      expect((inspect.diagnostics ?? []).filter((d: { level: string }) => d.level === 'error')).toEqual([]);
+    } finally {
+      rmSync(profileDir, { recursive: true, force: true });
+    }
+  }, 90_000);
 });
