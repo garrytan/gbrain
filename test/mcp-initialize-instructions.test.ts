@@ -14,6 +14,7 @@ import { operations } from '../src/core/operations.ts';
 import { filterOpsForSurface } from '../src/mcp/surface.ts';
 import { buildMcpInstructions, GBRAIN_MCP_INSTRUCTIONS, installInstructionsResolver } from '../src/mcp/instructions.ts';
 import type { ReadinessEntry } from '../src/core/readiness.ts';
+import { PRIVATE_MARK_CLAUSE } from '../src/core/private-mark.ts';
 
 const SURFACES = ['verbs', 'starter', 'full'] as const;
 const OP_NAMES = operations.map(o => o.name);
@@ -262,6 +263,25 @@ describe('#6170: writeback line and error protocol inside the harness read limit
           });
         }
       }
+    }
+  }
+});
+
+// GBRA-2101: a connection without a harness instruction block has only this text about the private mark, so all of it
+// must be inside the 4,096 characters Claude Code reads by default.
+describe('the private mark inside the default Claude Code read limit', () => {
+  for (const surface of SURFACES) {
+    for (const mode of ['off', 'salient'] as const) {
+      test(`${surface} / writeback ${mode}`, () => {
+        const listed = new Set(filterOpsForSurface(operations, surface).map(o => o.name));
+        const text = buildMcpInstructions({
+          tools: { callable: n => listed.has(n), ...(surface === 'full' ? {} : { hiddenCallable: 138 }) }, references: { namesRow: true, records: true },
+          writeback: mode === 'off' ? null : { mode, transientTtl: '3d', visibility: 'private', extractFactsAvailable: true },
+        });
+        const start = text.indexOf(PRIVATE_MARK_CLAUSE);
+        expect(start).toBeGreaterThan(0);
+        expect(start + PRIVATE_MARK_CLAUSE.length).toBeLessThanOrEqual(4_096);
+      });
     }
   }
 });
