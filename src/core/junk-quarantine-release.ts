@@ -7,8 +7,10 @@
  * write path with the marker removed; the import gate then stamps `content_flag: junk_pattern`. No embedding is
  * requested here: the chunks are keyword-searchable at once and the embedding sweep fills vectors later.
  *
+ * `releaseHiddenPages` does the same for pages the write gate hid (reason `instruction_like`, trust/held-release.ts).
+ *
  * Left alone: code and image pages (this path writes Markdown), pages hidden for another reason (the operator's own
- * literal list, the write gate), and every page while the operator has set `content_sanity.junk_disposition` to
+ * literal list), and every page while the operator has set `content_sanity.junk_disposition` to
  * `quarantine` or `reject`. A page that also matches the operator's own list is written once and stays hidden, now for
  * that reason. The work list is read from the markers on each run, so an interrupted run continues and a finished page is
  * never written twice.
@@ -20,7 +22,7 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { materializedSnapshot } from './persistence/segmented-apply.ts';
 import { isQuarantined, QUARANTINE_KEY } from './quarantine.ts';
 
-const HIDDEN_BY_PATTERN_SQL = `p.deleted_at IS NULL AND p.page_kind = 'markdown' AND p.frontmatter ? '${QUARANTINE_KEY}' AND p.frontmatter->'${QUARANTINE_KEY}'->>'reason' = 'junk_pattern'`;
+const HIDDEN_SQL = `p.deleted_at IS NULL AND p.page_kind = 'markdown' AND p.frontmatter ? '${QUARANTINE_KEY}' AND p.frontmatter->'${QUARANTINE_KEY}'->>'reason' = $1`;
 
 export interface JunkQuarantineRelease {
   released: number;
@@ -30,11 +32,16 @@ export interface JunkQuarantineRelease {
 }
 
 export async function releaseJunkQuarantine(engine: BrainEngine, opts: { deadlineMs?: number; now?: () => number } = {}): Promise<JunkQuarantineRelease> {
-  const receipt: JunkQuarantineRelease = { released: 0, failed: [], remaining: 0 };
   const sanity = await loadImportSanityConfig(engine);
-  if (sanity.junkDisposition === 'quarantine' || sanity.junkDisposition === 'reject') return receipt;
+  if (sanity.junkDisposition === 'quarantine' || sanity.junkDisposition === 'reject') return { released: 0, failed: [], remaining: 0 };
+  return releaseHiddenPages(engine, 'junk_pattern', opts);
+}
+
+/** Writes every page hidden for `reason` again without that marker; the caller has checked the owner's own setting. */
+export async function releaseHiddenPages(engine: BrainEngine, reason: 'junk_pattern' | 'instruction_like', opts: { deadlineMs?: number; now?: () => number } = {}): Promise<JunkQuarantineRelease> {
+  const receipt: JunkQuarantineRelease = { released: 0, failed: [], remaining: 0 };
   const pages = await engine.executeRaw<{ id: number; slug: string; source_id: string }>(
-    `SELECT p.id, p.slug, p.source_id FROM pages p WHERE ${HIDDEN_BY_PATTERN_SQL} ORDER BY p.id`);
+    `SELECT p.id, p.slug, p.source_id FROM pages p WHERE ${HIDDEN_SQL} ORDER BY p.id`, [reason]);
   if (pages.length === 0) return receipt;
   const now = opts.now ?? Date.now;
   const started = now();
@@ -49,7 +56,7 @@ export async function releaseJunkQuarantine(engine: BrainEngine, opts: { deadlin
       const snapshot = await materializedSnapshot(engine, await engine.readPageSnapshot(page.slug, { sourceId: page.source_id }));
       if (!snapshot || snapshot.page.id !== page.id) continue;
       const fm = { ...((snapshot.page.frontmatter ?? {}) as Record<string, unknown>) };
-      if ((fm[QUARANTINE_KEY] as { reason?: unknown } | undefined)?.reason !== 'junk_pattern') continue;
+      if ((fm[QUARANTINE_KEY] as { reason?: unknown } | undefined)?.reason !== reason) continue;
       delete fm[QUARANTINE_KEY];
       await rewritePage(engine, page, snapshot, fm, managed);
       if (!isQuarantined((await engine.getPage(page.slug, { sourceId: page.source_id }))?.frontmatter)) receipt.released++;

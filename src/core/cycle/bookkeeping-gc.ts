@@ -14,7 +14,7 @@ export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean
   if (dryRun) {
     const rechecks = await heldWriteRechecks(engine, true);
     return { phase: 'bookkeeping_gc', status: 'ok', duration_ms: 0, summary: 'dry-run: skipped bookkeeping GC',
-      details: { dry_run: true, ...(rechecks ? { held_write_rechecks: rechecks } : {}) } };
+      details: { dry_run: true, ...await heldText(engine, true), ...(rechecks ? { held_write_rechecks: rechecks } : {}) } };
   }
   // v0.36+ folded scope item +C: GC stale op_checkpoints rows.
   // 7-day TTL is deliberately generous; any reasonable long-running op
@@ -79,6 +79,7 @@ export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean
   let secretPublish: Record<string, number> = {};
   try { secretPublish = await (await import('../git/redact-finish.ts')).secretPublishMaintenance(engine); } catch { /* never fatal */ }
   const rechecks = await heldWriteRechecks(engine, false);
+  const held = await heldText(engine, false);
   // A sweep that failed or could not see its evidence leaves held text it owes; the phase says so instead of ok.
   const sweepOwed = rechecks?.status === 'fail' || rechecks?.status === 'unknown';
   const warn = sweepOwed || receiptPruneError !== null;
@@ -102,9 +103,26 @@ export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean
       ...(purgedWriteGateReceipts > 0 ? { purged_write_gate_receipts_count: purgedWriteGateReceipts } : {}),
       ...(receiptPruneError ? { write_gate_receipt_prune_error: receiptPruneError } : {}),
       ...secretPublish,
+      ...held,
       ...(rechecks ? { held_write_rechecks: rechecks } : {}),
     },
   };
+}
+
+/**
+ * Text an older gbrain held back for reading like an instruction (trust/held-release.ts), two minutes a run: numbers only,
+ * and only while something is held. A failure is reported, never thrown: the text stays held and the next run tries again.
+ */
+async function heldText(engine: BrainEngine, dryRun: boolean): Promise<{ held_text?: Record<string, unknown> }> {
+  try {
+    const { countHeldText, releaseHeldText } = await import('../trust/held-release.ts');
+    if (dryRun) { const held = await countHeldText(engine); return held.facts + held.takes + held.pages ? { held_text: { ...held } } : {}; }
+    const result = await releaseHeldText(engine, { deadlineMs: 120_000 });
+    const { facts, takes, pages } = result.released;
+    return facts + takes + pages || Object.keys(result.kept).length ? { held_text: { ...result } } : {};
+  } catch (e) {
+    return { held_text: { status: 'fail', error: e instanceof Error ? e.message : String(e) } };
+  }
 }
 
 /**
