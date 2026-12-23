@@ -85,9 +85,6 @@ Run these BEFORE composing the briefing sections. All four pulls are read-only.
       fact count in the window).
    3. **New facts since last briefing** — group the `facts` array under each
       entity from the rollup; include `kind`, `notability`, and `confidence`.
-   4. **Pending consolidation footer** — when `pending_consolidation_count > 0`,
-      note `N facts await dream-cycle consolidation` so the operator can decide
-      whether to run `gbrain dream` before reading further.
 
    The `--since-last-run` flag advances `~/.gbrain/recall-cursors/<source>.json`
    so the next briefing picks up exactly where this one left off. If you're

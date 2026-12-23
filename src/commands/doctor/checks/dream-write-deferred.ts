@@ -1,7 +1,7 @@
 /**
  * dream_write_deferred (W3, GBRA-224, #7587): read-only view of the dream
  * write deferrals (cycle/dream-write-deferral.ts). A deferral is an accepted
- * consolidate or purge write that was still pending after its publish wait;
+ * purge write that was still pending after its publish wait;
  * the next passes reconcile it. Under the replay bound it is ok (the details
  * list it); one that is still pending after the bound warns, naming the
  * receipt and its read-only status command. Page class for doctor --alert.

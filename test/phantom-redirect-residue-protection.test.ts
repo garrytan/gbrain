@@ -44,7 +44,7 @@ import {
 } from '../src/core/engine-sql/phantom-residue.ts';
 import { isFactWithdrawn } from '../src/core/facts/withdrawal.ts';
 import { assertPurgeParams } from '../src/core/persistence/purge-params.ts';
-import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { runExtractFacts } from './helpers/extract-facts-with-redirect.ts';
 import { phantomHasResidue, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { maintenancePreflight, submitMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';

@@ -1,25 +1,20 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ensureCorpusSpoolDir, sessionCorpusFileName } from '../src/core/context/corpus-segments.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { runPhaseSynthesize } from '../src/core/cycle/synthesize.ts';
 import { runPhasePatterns } from '../src/core/cycle/patterns.ts';
-import { runCycle } from '../src/core/cycle.ts';
-import { maintenancePreflight, publishMaintenancePage, prepareMaintenanceMutation } from '../src/core/persistence/prepared-maintenance.ts';
+import { maintenancePreflight, publishMaintenancePage, prepareMaintenanceMutation, submitMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
 import { claimWorktree, getWorktreeBinding, acquireWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { claimNextWrite, getWriteRequestById } from '../src/core/persistence/journal.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { localHostId, revokeLocalWriter } from '../src/core/persistence/identity.ts';
-import { legacyForget } from './helpers/legacy-forget.ts';
-import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
-import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { readJournalLimits } from '../src/core/persistence/limits.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
@@ -106,46 +101,12 @@ async function seedFacts(engine: BrainEngine, sourceId: string, slug: string, vi
   }
 }
 
-test('runCycle consolidates only its explicitly selected source across two eligible source clusters', async () => {
-  await fixture(async (engine, sourceId, root) => {
-    const otherSourceId = `other-${sourceId}`;
-    const otherRoot = join(root, '..', 'other-brain');
-    mkdirSync(otherRoot);
-    await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [otherSourceId, otherRoot]);
-    await claimWorktree(engine, otherSourceId, otherRoot);
-    await seed(engine, sourceId);
-    await seed(engine, otherSourceId);
-    const selectedBefore = (await engine.readPageSnapshot('people/example', { sourceId }))!;
-    const otherBefore = (await engine.readPageSnapshot('people/example', { sourceId: otherSourceId }))!;
-    const otherFactsBefore = await engine.executeRaw(
-      'SELECT id,fact,valid_until,consolidated_at,consolidated_into FROM facts WHERE source_id=$1 ORDER BY id', [otherSourceId]);
-    const otherFile = join(otherRoot, 'people/example.md');
-    const otherBytes = readFileSync(otherFile, 'utf8');
-    const otherModified = statSync(otherFile).mtimeMs;
-    expect(otherFactsBefore).toHaveLength(3);
-    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-
-    const report = await runCycle(engine, { brainDir: root, phases: ['consolidate'], sourceId });
-
-    const phase = report.phases.find(result => result.phase === 'consolidate');
-    expect(phase?.status).toBe('ok');
-    expect(await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND consolidated_at IS NOT NULL', [sourceId])).toHaveLength(3);
-    expect(await engine.executeRaw('SELECT id,fact,valid_until,consolidated_at,consolidated_into FROM facts WHERE source_id=$1 ORDER BY id', [otherSourceId]))
-      .toEqual(otherFactsBefore);
-    expect(phase?.details.facts_consolidated).toBe(3);
-    expect(phase?.details.takes_written).toBe(1);
-    expect(await engine.executeRaw('SELECT id FROM takes WHERE page_id=$1', [selectedBefore.page.id])).toHaveLength(1);
-    expect(await engine.executeRaw('SELECT id FROM takes WHERE page_id=$1', [otherBefore.page.id])).toHaveLength(0);
-    const selectedAfter = (await engine.readPageSnapshot('people/example', { sourceId }))!;
-    expect(selectedAfter.revision).not.toBe(selectedBefore.revision);
-    expect(selectedAfter.page.compiled_truth).toContain('Example claim alpha');
-    expect(parseMarkdown(readFileSync(join(root, 'people/example.md'), 'utf8')))
-      .toEqual(parseMarkdown(serializePageToMarkdown(selectedAfter.page, selectedAfter.tags)));
-    expect((await engine.readPageSnapshot('people/example', { sourceId: otherSourceId }))!.revision).toBe(otherBefore.revision);
-    expect(readFileSync(otherFile, 'utf8')).toBe(otherBytes);
-    expect(statSync(otherFile).mtimeMs).toBe(otherModified);
-  });
-}, 30_000);
+const REVISED = 'Revised by maintenance';
+async function publishExample(engine: BrainEngine, sourceId: string) {
+  const authority = (await maintenancePreflight(engine, sourceId))!;
+  const before = (await engine.readPageSnapshot('people/example', { sourceId }))!;
+  return publishMaintenancePage(engine, authority, 'people/example', `---\ntitle: Example\ntype: note\n---\n${REVISED}`, { expectedRevision: before.revision });
+}
 
 test('managed disabled public phases perform no admission or owner work', async () => {
   await fixture(async (engine, sourceId, root) => {
@@ -179,125 +140,7 @@ test('managed enabled synthesis and patterns refuse a missing owner before provi
   }, false);
 });
 
-test('managed consolidation publishes take, facts, canonical page, and file together and reruns exactly once', async () => {
-  await fixture(async (engine, sourceId, root) => {
-    await seed(engine, sourceId);
-    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-    const result = await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 });
-    expect(result.details.facts_consolidated).toBe(3);
-    expect(result.details.takes_written).toBe(1);
-    const page = (await engine.readPageSnapshot('people/example', { sourceId }))!;
-    expect(page.page.compiled_truth).toContain('Example claim alpha');
-    expect(parseMarkdown(readFileSync(join(root, 'people/example.md'), 'utf8'))).toEqual(parseMarkdown(serializePageToMarkdown(page.page, page.tags)));
-    const facts = await engine.executeRaw<{ consolidated_into: number }>('SELECT consolidated_into FROM facts WHERE source_id=$1', [sourceId]);
-    expect(facts.every(f => f.consolidated_into === facts[0].consolidated_into && f.consolidated_into > 0)).toBe(true);
-    expect((await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 })).details.facts_consolidated).toBe(0);
-    expect(await engine.executeRaw('SELECT id FROM takes WHERE page_id=$1', [page.page.id])).toHaveLength(1);
-    const modified = statSync(join(root, 'people/example.md')).mtimeMs;
-    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-    await seedFacts(engine, sourceId, 'people/example');
-    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-    const refreshed = await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 });
-    expect(refreshed.details.facts_consolidated).toBe(3);
-    expect(refreshed.details.takes_written).toBe(0);
-    expect(await engine.executeRaw('SELECT id FROM takes WHERE page_id=$1', [page.page.id])).toHaveLength(1);
-    expect(statSync(join(root, 'people/example.md')).mtimeMs).toBe(modified);
-  });
-}, 30_000);
-
-test('managed dry-run and private facts never publish takes or consolidate evidence', async () => {
-  await fixture(async (engine, sourceId) => {
-    await seed(engine, sourceId);
-    await seed(engine, sourceId, 'people/private-example', 'private');
-    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-    expect((await runPhaseConsolidate(engine, { sourceId, dryRun: true, minOldestAgeMs: 0 })).details.facts_consolidated).toBe(3);
-    expect(await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND consolidated_at IS NOT NULL', [sourceId])).toHaveLength(0);
-    await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 });
-    expect(await engine.executeRaw("SELECT id FROM facts WHERE source_id=$1 AND visibility='private' AND consolidated_at IS NOT NULL", [sourceId])).toHaveLength(0);
-  });
-}, 30_000);
-
-test('managed consolidation selects eligible world facts before limiting newer private facts', async () => {
-  await fixture(async (engine, sourceId) => {
-    await seed(engine, sourceId);
-    await engine.executeRaw(`INSERT INTO facts(source_id,entity_slug,fact,kind,source,visibility,confidence,valid_from)
-      SELECT $1,'people/example','Private example '||n,'fact','test','private',0.9,'2026-02-01'::timestamptz
-      FROM generate_series(1,101) n`, [sourceId]);
-    const privateBefore = await engine.executeRaw("SELECT * FROM facts WHERE source_id=$1 AND visibility='private' ORDER BY id", [sourceId]);
-    expect(privateBefore).toHaveLength(101);
-    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-    const result = await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 });
-    expect(result.status).toBe('ok');
-    expect(result.details.facts_consolidated).toBe(3);
-    expect(result.details.takes_written).toBe(1);
-    expect(await engine.executeRaw("SELECT * FROM facts WHERE source_id=$1 AND visibility='private' ORDER BY id", [sourceId])).toEqual(privateBefore);
-    expect(await engine.executeRaw("SELECT id FROM facts WHERE source_id=$1 AND visibility='world' AND consolidated_at IS NOT NULL", [sourceId])).toHaveLength(3);
-  });
-}, 30_000);
-
-for (const retirement of ['inactive', 'resolved'] as const) {
-  test(`public managed consolidation preserves evidence when the matching take is ${retirement}`, async () => {
-    await fixture(async (engine, sourceId, root) => {
-      await seed(engine, sourceId);
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-      const ctx = { engine, sourceId, remote: false as const, config: { engine: engine.kind, embedding_disabled: true },
-        dryRun: false, logger: { info() {}, warn() {}, error() {} } };
-      const added = await submitPageMutation(ctx, { operation: 'takes_add', params: { slug: 'people/example',
-        claim: 'Example claim alpha', kind: 'fact', holder: 'self', weight: 0.9, request_id: randomUUID() } });
-      await submitPageMutation(ctx, { operation: retirement === 'inactive' ? 'takes_supersede' : 'takes_resolve', params: {
-        slug: 'people/example', row_num: added.row_num, request_id: randomUUID(),
-        ...(retirement === 'inactive' ? { claim: 'Replacement claim' } : { quality: 'correct', evidence: 'Verified fixture evidence' }),
-      } });
-      const before = (await engine.readPageSnapshot('people/example', { sourceId }))!;
-      const bytes = readFileSync(join(root, 'people/example.md'), 'utf8');
-      const result = await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 });
-      expect(result.details.facts_consolidated).toBe(0);
-      expect(result.details.takes_written).toBe(0);
-      expect(result.status).toBe('skipped');
-      expect(result.details.reason).toBe('retired_take');
-      expect(result.details.clusters_skipped_retired).toBe(1);
-      expect(await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND consolidated_at IS NOT NULL', [sourceId])).toHaveLength(0);
-      expect((await engine.readPageSnapshot('people/example', { sourceId }))!.revision).toBe(before.revision);
-      expect(readFileSync(join(root, 'people/example.md'), 'utf8')).toBe(bytes);
-      const [receipt] = await engine.executeRaw<{ outcome: Record<string, unknown> }>(
-        "SELECT outcome FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='managed_maintenance_consolidate'", [sourceId]);
-      expect(receipt.outcome).toMatchObject({ status: 'skipped', reason: 'retired_take', facts_consolidated: 0, takes_written: 0 });
-    });
-  }, 30_000);
-}
-
-for (const change of ['derived', 'semantic'] as const) {
-  test(`public admitted consolidation ${change === 'derived' ? 'ignores unchanged vectors and embedding telemetry' : 'rejects a changed semantic fact'}`, async () => {
-    await fixture(async (engine, sourceId) => {
-      await seed(engine, sourceId);
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-      const lock = (await acquireWorktree((await getWorktreeBinding(engine, sourceId))!, 5000))!;
-      expect(lock).not.toBeNull();
-      try {
-        expect((await pendingWait(() => runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 }))).details).toMatchObject({ buckets_deferred: 1, facts_consolidated: 0 });
-        await disposePersistenceConsumer(engine);
-      } finally { await lock.release(); }
-      const row = (await claimNextWrite(engine, localHostId()))!;
-      const prepared = await prepareMaintenanceMutation(engine, row, { engine: engine.kind, embedding_disabled: true });
-      await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], async () => {
-        await tx.executeRaw(change === 'derived'
-          ? 'UPDATE facts SET embedding=embedding,embedded_at=now() WHERE source_id=$1'
-          : "UPDATE facts SET fact=fact||' changed' WHERE source_id=$1", [sourceId]);
-      }, TEST_WRITE_ATTRIBUTION));
-      const outcome = await publishMutation(engine, row, prepared, localHostId());
-      expect(outcome.state).toBe(change === 'derived' ? 'committed' : 'conflict');
-      expect(await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND consolidated_at IS NOT NULL', [sourceId]))
-        .toHaveLength(change === 'derived' ? 3 : 0);
-      if (change === 'derived') {
-        const retained = JSON.stringify(row.intent);
-        expect(retained).not.toContain('"embedding"');
-        expect(retained).not.toContain('"embedded_at"');
-      }
-    });
-  }, 40_000);
-}
-
-test('consolidation retains a bounded semantic intent and honors configured admission byte quotas', async () => {
+test('maintenance admission honors configured byte quotas', async () => {
   await fixture(async (engine, sourceId) => {
     await seed(engine, sourceId);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
@@ -307,16 +150,12 @@ test('consolidation retains a bounded semantic intent and honors configured admi
     const key = 'persistence.limits.principal_intent_bytes';
     const original = await engine.getConfig(key);
     try {
-      await engine.setConfig(key, '512');
-      await expect(runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 })).rejects.toMatchObject({ code: 'queue_capacity' });
-      expect(await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND consolidated_at IS NOT NULL', [sourceId])).toHaveLength(0);
+      await engine.setConfig(key, '64');
+      await expect(publishExample(engine, sourceId)).rejects.toMatchObject({ code: 'queue_capacity' });
+      expect((await engine.readPageSnapshot('people/example', { sourceId }))!.page.compiled_truth).not.toContain(REVISED);
       await engine.setConfig(key, '8192');
-      expect((await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 })).details.facts_consolidated).toBe(3);
-      const [row] = await engine.executeRaw<WriteRequest>(
-        "SELECT * FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='managed_maintenance_consolidate'", [sourceId]);
-      expect(Number(row.intent_bytes)).toBeLessThan(8192);
-      expect(JSON.stringify(row.intent)).not.toContain('"embedding"');
-      expect(JSON.stringify(row.intent)).not.toContain('"embedded_at"');
+      await publishExample(engine, sourceId);
+      expect((await engine.readPageSnapshot('people/example', { sourceId }))!.page.compiled_truth).toContain(REVISED);
     } finally {
       if (original === null) await engine.executeRaw('DELETE FROM config WHERE key=$1', [key]);
       else await engine.setConfig(key, original);
@@ -324,7 +163,7 @@ test('consolidation retains a bounded semantic intent and honors configured admi
   });
 }, 30_000);
 
-test('paused owner retains an admitted consolidation and a fresh process publishes without resubmission', async () => {
+test('paused owner retains an admitted write and a fresh process publishes without resubmission', async () => {
   await fixture(async (engine, sourceId, root) => {
     await seed(engine, sourceId);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
@@ -332,13 +171,12 @@ test('paused owner retains an admitted consolidation and a fresh process publish
     const lock = (await acquireWorktree(binding, 5000))!;
     expect(lock).not.toBeNull();
     try {
-      expect((await pendingWait(() => runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 }))).details).toMatchObject({ buckets_deferred: 1, facts_consolidated: 0 });
+      await expect(pendingWait(() => publishExample(engine, sourceId))).rejects.toThrow();
       await engine.executeRaw("UPDATE persistence_worktrees SET state='draining' WHERE id=$1::uuid", [binding.worktree_id]);
       await disposePersistenceConsumer(engine);
-      expect(await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND consolidated_at IS NOT NULL', [sourceId])).toHaveLength(0);
-      expect(readFileSync(join(root, 'people/example.md'), 'utf8')).not.toContain('Example claim');
+      expect(readFileSync(join(root, 'people/example.md'), 'utf8')).not.toContain(REVISED);
     } finally { await lock.release(); }
-    const [row] = await engine.executeRaw<WriteRequest>("SELECT * FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='managed_maintenance_consolidate'", [sourceId]);
+    const [row] = await engine.executeRaw<WriteRequest>("SELECT * FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='managed_maintenance_page'", [sourceId]);
     expect(row).toBeDefined();
     startPersistenceConsumer(engine, { engine: engine.kind, embedding_disabled: true });
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -361,7 +199,7 @@ test('paused owner retains an admitted consolidation and a fresh process publish
     await engine.connect(config);
     expect({ code, stderr }).toEqual({ code: 0, stderr: '' });
     expect((await getWriteRequestById(engine, row.id))!.state).toBe('committed');
-    expect(readFileSync(join(root, 'people/example.md'), 'utf8')).toContain('Example claim');
+    expect(readFileSync(join(root, 'people/example.md'), 'utf8')).toContain(REVISED);
   });
 }, 60_000);
 
@@ -403,40 +241,46 @@ test('publication intersects the accepted local grant with current revocation', 
   });
 });
 
-for (const failure of ['commit', 'withdrawal'] as const) {
-  test(`consolidation ${failure} failure leaves facts unconsolidated and take/file unchanged`, async () => {
-    await fixture(async (engine, sourceId, root) => {
-      await seed(engine, sourceId);
-      const original = readFileSync(join(root, 'people/example.md'), 'utf8');
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-      const binding = (await getWorktreeBinding(engine, sourceId))!;
-      const lock = (await acquireWorktree(binding, 5000))!;
-      expect(lock).not.toBeNull();
-      try {
-        expect((await pendingWait(() => runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 }))).details).toMatchObject({ buckets_deferred: 1, facts_consolidated: 0 });
-        await disposePersistenceConsumer(engine);
-      } finally { await lock.release(); }
-      const row = (await claimNextWrite(engine, localHostId()))!;
-      expect(row.source_id).toBe(sourceId);
-      const prepared = await prepareMaintenanceMutation(engine, row, { engine: engine.kind, embedding_disabled: true });
-      if (failure === 'withdrawal') {
-        const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 ORDER BY id LIMIT 1', [sourceId]);
-        // A current forget queues behind the claimed request on its root; a gbrain before G4 sharing the brain still commits
-        // its withdrawal database-first, at any moment (test/helpers/legacy-forget.ts).
-        await legacyForget({ engine, sourceId, remote: false, config: { engine: engine.kind }, dryRun: false,
-          logger: { info() {}, warn() {}, error() {} } }, Number(fact.id));
-      }
-      const outcome = await publishMutation(engine, row, prepared, localHostId(), { boundary: async name => {
-        if (failure === 'commit' && name === 'before_commit') throw new Error('Injected fixture commit failure');
-      } });
-      expect(['failed', 'conflict']).toContain(outcome.state);
-      const page = (await engine.readPageSnapshot('people/example', { sourceId }))!;
-      expect(await engine.executeRaw('SELECT id FROM takes WHERE page_id=$1', [page.page.id])).toHaveLength(0);
-      expect(await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND consolidated_at IS NOT NULL', [sourceId])).toHaveLength(0);
-      expect(readFileSync(join(root, 'people/example.md'), 'utf8')).toBe(original);
-    });
-  }, 40_000);
-}
+test('a commit failure leaves the page and its file unchanged', async () => {
+  await fixture(async (engine, sourceId, root) => {
+    await seed(engine, sourceId);
+    const original = readFileSync(join(root, 'people/example.md'), 'utf8');
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const lock = (await acquireWorktree((await getWorktreeBinding(engine, sourceId))!, 5000))!;
+    expect(lock).not.toBeNull();
+    try {
+      await expect(pendingWait(() => publishExample(engine, sourceId))).rejects.toThrow();
+      await disposePersistenceConsumer(engine);
+    } finally { await lock.release(); }
+    const row = (await claimNextWrite(engine, localHostId()))!;
+    expect(row.source_id).toBe(sourceId);
+    const prepared = await prepareMaintenanceMutation(engine, row, { engine: engine.kind, embedding_disabled: true });
+    const outcome = await publishMutation(engine, row, prepared, localHostId(), { boundary: async name => {
+      if (name === 'before_commit') throw new Error('Injected fixture commit failure');
+    } });
+    expect(outcome.state).toBe('failed');
+    expect((await engine.readPageSnapshot('people/example', { sourceId }))!.page.compiled_truth).not.toContain(REVISED);
+    expect(readFileSync(join(root, 'people/example.md'), 'utf8')).toBe(original);
+  });
+}, 40_000);
+
+test('a consolidate request an earlier version queued ends as skipped: facts, takes and the file stay as they were', async () => {
+  await fixture(async (engine, sourceId, root) => {
+    await seed(engine, sourceId);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const authority = (await maintenancePreflight(engine, sourceId))!;
+    const page = (await engine.readPageSnapshot('people/example', { sourceId }))!;
+    const bytes = readFileSync(join(root, 'people/example.md'), 'utf8');
+    const facts = () => engine.executeRaw('SELECT id,valid_until,consolidated_at,consolidated_into FROM facts WHERE source_id=$1 ORDER BY id', [sourceId]);
+    const before = await facts();
+    const receipt = await submitMaintenanceIntent(engine, authority, 'people/example', { kind: 'managed_maintenance_consolidate', expected_revision: page.revision,
+      facts: [], pages: [], claim: 'Example claim alpha', weight: 0.9, source: 'test', since: '2026-01-01' }, randomUUID());
+    expect(receipt).toMatchObject({ status: 'skipped', reason: 'step_removed' });
+    expect(await facts()).toEqual(before);
+    expect(await engine.executeRaw('SELECT id FROM takes WHERE page_id=$1', [page.page.id])).toHaveLength(0);
+    expect(readFileSync(join(root, 'people/example.md'), 'utf8')).toBe(bytes);
+  });
+}, 30_000);
 
 test('managed synthesis drives real children and publishes repaired provenance plus summary without repeated model calls', async () => {
   await fixture(async (engine, sourceId, root) => {

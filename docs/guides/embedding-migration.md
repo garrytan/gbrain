@@ -161,7 +161,7 @@ even if a custom base URL still serves its old model.
 
 Legacy saved facts have no recorded embedding model until they are repaired.
 Exact-text duplicate detection still works, but semantic duplicate detection
-and consolidation do not compare these unverified vectors. Preview the scoped
+do not compare these unverified vectors. Preview the scoped
 work with `gbrain embed --facts --stale --source 'source-example' --dry-run --json`;
 repair requires explicit `--yes --max-cost-usd <amount>` authorization. No paid
 re-embedding is started automatically on upgrade. Existing page vectors with a

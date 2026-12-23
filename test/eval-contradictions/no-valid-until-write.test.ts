@@ -83,7 +83,6 @@ import { join } from 'node:path';
 //     calls it.
 const VALID_UNTIL_WRITE_ALLOWLIST: ReadonlySet<string> = new Set([
   'src/core/cycle/extract-facts.ts',
-  'src/core/cycle/phases/consolidate.ts',
   'src/core/engine-sql/facts.ts', // #7214: insertFact's supersede closes the retired interval at the replacement's valid_from
   'src/core/engine-sql/fence-projection.ts', // moved canonical projection refresh preserves the published fence row’s valid_until, exactly as canonical-projections.ts does
   'src/core/engine-sql/facts-purge.ts', // the withdrawal expiry statement (expireFactsByWithdrawal), the same explicit user retraction as facts/withdrawal.ts
@@ -222,11 +221,11 @@ describe('R8 — only reviewed temporal and user-retraction writers may write va
     ).toEqual([]);
   });
 
-  test('VALID_UNTIL_WRITE_ALLOWLIST is non-empty (consolidate is on it)', () => {
+  test('VALID_UNTIL_WRITE_ALLOWLIST is non-empty (extract_facts is on it)', () => {
     // Self-check: if the test file ever ships with an empty allow-list,
     // the R8 guard collapses to "no code writes valid_until anywhere" and
-    // becomes a tautology. Keep the consolidate phase on the list as the
+    // becomes a tautology. Keep the extract_facts phase on the list as the
     // explicit positive control.
-    expect(VALID_UNTIL_WRITE_ALLOWLIST.has('src/core/cycle/phases/consolidate.ts')).toBe(true);
+    expect(VALID_UNTIL_WRITE_ALLOWLIST.has('src/core/cycle/extract-facts.ts')).toBe(true);
   });
 });

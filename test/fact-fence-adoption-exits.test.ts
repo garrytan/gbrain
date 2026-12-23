@@ -40,7 +40,7 @@ import * as path from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { fenceCellReadBackProblem, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../src/core/facts-fence.ts';
 import { adoptableClaim, fenceRowOf, fenceUnfencedFacts, planFence, planUnfencedFacts, type UnfencedFactRow } from '../src/core/facts/unfenced-facts.ts';
-import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { runExtractFacts } from './helpers/extract-facts-with-redirect.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { FACT_FENCE_PLANNER, maintenancePreflight, planFactFenceAdoption, submitFactFenceAdoption } from '../src/core/persistence/prepared-maintenance.ts';
 import { principalKey } from '../src/core/persistence/model.ts';

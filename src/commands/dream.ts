@@ -166,6 +166,9 @@ function parseArgs(args: string[]): DreamArgs {
       dreamExit(usageError('The auto_think phase is replaced by pinned questions: dream.auto_think.questions became pins (inactive when auto_think was off).',
         'Run gbrain dream --phase standing_questions to refresh due pins; gbrain questions list shows them.'), json);
     }
+    if (rawPhase === 'consolidate') {
+      dreamExit(usageError('The consolidate phase is gone: it could end a correct fact. Nothing replaces it, so remove this command from your schedule.', 'Example: gbrain dream --phase extract_facts'), json);
+    }
     if (!(ALL_PHASES as string[]).includes(rawPhase)) {
       dreamExit(usageError(`Unknown phase "${rawPhase}". Valid: ${ALL_PHASES.join(', ')}`, 'Example: gbrain dream --phase lint'), json);
     }
@@ -393,7 +396,7 @@ function printHelp(args: string[]): Promise<void> {
 Run one brain maintenance cycle. Eight phases:
   lint -> backlinks -> sync -> synthesize -> extract -> patterns -> embed -> orphans
 
-The synthesize + patterns phases (v0.21) consolidate yesterday's
+The synthesize + patterns phases (v0.21) turn yesterday's
 conversation transcripts into reflections, originals, and cross-session
 pattern pages. Designed for cron (exits when done).
 
@@ -422,7 +425,7 @@ Options:
                       unlike toggling the flag on/off around the run, a
                       crash mid-invocation can't leave it stuck. Applies to
                       patterns, synthesize, conversation_facts_backfill,
-                      enrich_thin, skillopt, drift, lint, consolidate; no-op
+                      enrich_thin, skillopt, drift, lint; no-op
                       on phases with no such gate. Requires an EXPLICIT
                       --phase <name> — a phase implied by --input or
                       --drain does not count (bare
@@ -923,8 +926,6 @@ export async function runDream(
 
   const report = await runCycle(engine, {
     brainDir,
-    // #6023: the local CLI sees private fact text in the consolidate dry-run preview.
-    remote: false,
     dryRun: opts.dryRun,
     pull: opts.pull,
     phases,

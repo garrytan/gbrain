@@ -1337,14 +1337,6 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
     }
 
-    // #5363: the consolidate phase falls back to 0.85 on a malformed value;
-    // refuse it here, where the operator can fix it.
-    if (key === 'cycle.consolidate.cluster_threshold') {
-      const { parseClusterThreshold } = await import('../core/cycle/phases/consolidate.ts');
-      try { parseClusterThreshold(value); }
-      catch (error) { console.error(`[config] ${(error as Error).message}`); process.exit(1); }
-    }
-
     // #5461: think falls back to the default budget on a malformed value (and warns); refuse it here.
     if (key === 'think.pages_budget_chars' || key === 'think.excerpt_ceiling_chars') {
       const { pagesBudgetConfigError } = await import('../core/think/pages-budget.ts');

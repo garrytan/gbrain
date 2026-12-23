@@ -9,12 +9,11 @@
  *    source is removed, and the v328 form reads the exact lineage.
  * 2. Fails when: consolidate resolves an entity page outside the facts' source, the extractor fans out of an owner-only
  *    source, or the closed form tests only for a live owner-only source.
- * 3. Real seams: runPhaseConsolidate, extractTimelineFromMeetings, the trigger-written marks and the v322 flag on PGLite.
+ * 3. Real seams: extractTimelineFromMeetings, the trigger-written marks and the v322 flag on PGLite.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
-import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { extractTimelineFromMeetings } from '../src/core/extract-timeline-from-meetings.ts';
 import { ownerOnlyPageSql, ownerOnlyTimelineSql } from '../src/core/access/owner-only.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -42,25 +41,6 @@ const derive = (table: string, id: number, inputTable: string, inputId: number, 
 const unitVec = () => { const a = new Float32Array(1536); a[0] = 1; return '[' + Array.from(a).join(',') + ']'; };
 
 describe('owner-only lineage, read side (GST-3032 part 2)', () => {
-  test('consolidate writes a take only on a page in its facts\' own source, so a take from chat facts is owner-only by its page', async () => {
-    const chat = await page('imessage/chat-1', 'msgs', 'imessage');
-    await page('people/alice-example', 'default');
-    const old = new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString();
-    for (const word of ['alpha', 'beta', 'gamma']) {
-      const [fact] = await engine.executeRaw<{ id: number }>(
-        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, valid_from, embedding, embedded_at, embedding_model, embedded_text_hash)
-         VALUES ('msgs', 'people/alice-example', $1, 'fact', 'imessage', $2::timestamptz, $3::vector, $2::timestamptz, 'openai:text-embedding-3-large', md5($1)) RETURNING id`,
-        [`alice likes the harbor plan ${word}`, old, unitVec()]);
-      await derive('facts', fact!.id, 'pages', chat, 'msgs');
-    }
-    await runPhaseConsolidate(engine, { sourceId: 'msgs', minOldestAgeMs: 0, minFactsPerBucket: 2 });
-    expect((await engine.executeRaw('SELECT 1 FROM takes')).length).toBe(0);
-
-    await page('people/alice-example', 'msgs');
-    await runPhaseConsolidate(engine, { sourceId: 'msgs', minOldestAgeMs: 0, minFactsPerBucket: 2 });
-    const takes = await engine.executeRaw<{ source_id: string }>('SELECT p.source_id FROM takes t JOIN pages p ON p.id = t.page_id');
-    expect(takes.map(t => t.source_id)).toEqual(['msgs']);
-  }, 120_000);
 
   test('a meeting in an owner-only source never fans a timeline row into another source, cross-source links on', async () => {
     await page('people/bob-example', 'default');

@@ -53,7 +53,6 @@ export const PAID_JOB_LABELS: Record<'search_index' | 'chat', Record<string, str
     enrich: 'Fill in pages about people and companies',
     synthesize: 'Write summaries of conversations',
     patterns: 'Look for patterns across notes',
-    consolidate: 'Merge facts that say the same thing',
     contextual_reindex_per_chunk: 'Rebuild the search index with more context',
     subagent: 'Run a helper agent you started',
     'autopilot-cycle': 'Regular upkeep of the brain',

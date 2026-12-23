@@ -110,7 +110,6 @@ export const GATEWAY_REFRESH_JOB_NAMES = new Set([
   'autopilot-cycle',
   'synthesize',
   'patterns',
-  'consolidate',
   'extract_facts',
   'extract-atoms-drain',
   'embed-backfill',
@@ -614,8 +613,8 @@ export async function registerBuiltinHandlers(
   // v0.36+ brain-health-100 wave: 11 new handlers for autonomous
   // remediation via `gbrain doctor --remediate` and autopilot.
   //
-  // PROTECTED via PROTECTED_JOB_NAMES (D11): synthesize, patterns,
-  // consolidate — they internally submit `subagent` jobs with
+  // PROTECTED via PROTECTED_JOB_NAMES (D11): synthesize and
+  // patterns — they internally submit `subagent` jobs with
   // allowProtectedSubmit=true, so they CAN spend Anthropic credits.
   // Open handlers (DB writes only): reindex, repair-jsonb, orphans,
   // integrity, purge, extract_facts, resolve_symbol_edges,
@@ -633,7 +632,7 @@ export async function registerBuiltinHandlers(
   // PROTECTED — internally spawn subagent children
   registerBuiltinJob(worker, engine, 'synthesize', makeCyclePhaseHandler(engine, 'synthesize'));
   registerBuiltinJob(worker, engine, 'patterns', makeCyclePhaseHandler(engine, 'patterns'));
-  registerBuiltinJob(worker, engine, 'consolidate', makeCyclePhaseHandler(engine, 'consolidate'));
+  worker.register('consolidate', async () => ({ phase: 'consolidate', status: 'skipped', reason: 'phase_removed' }));
 
   // Open — DB writes only, no LLM spend
   registerBuiltinJob(worker, engine, 'extract_facts', makeCyclePhaseHandler(engine, 'extract_facts'));

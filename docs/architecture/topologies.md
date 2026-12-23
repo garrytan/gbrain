@@ -1017,7 +1017,7 @@ left for you to commit, so a clean-tree check fails until you do.
 ### Supported managed work and explicit repair
 
 Once active, ordinary authorized local atom extraction, fact fences/backstop,
-synthesis, patterns and consolidation use journaled resident publication. Atom
+synthesis and patterns use journaled resident publication. Atom
 admission retains output for provider-free publication replay; a malformed
 extraction needs a separately approved retry identity. After inspecting the
 failed receipt, a trusted local operator can submit:
@@ -1073,11 +1073,7 @@ Fact NULL-vector backfill is a separate
 source-scoped preview/approved-cost operation in
 [embedding migrations](../embedding-migrations.md).
 
-Local enabled synthesis and patterns publish through the admitted page path;
-consolidation uses a single source-scoped take/fact transaction. A retired or
-resolved matching take is skipped, not silently reopened. Only world-visible
-facts backed by live non-private evidence are eligible for public consolidation;
-this is no guarantee that private facts will be consolidated. Remote maintenance
+Local enabled synthesis and patterns publish through the admitted page path. Remote maintenance
 authority is not added. Fence reconciliation (`dream --phase extract_facts`,
 including its expiry of deleted pages' facts), bulk `extract-conversation-facts`
 and `conversation_facts_backfill` run on managed brains: their database-only

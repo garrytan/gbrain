@@ -7,18 +7,15 @@
  *   publication's projection, extract_facts, the deleted-page expiry) asks `publishFenceGeneration` first and records each
  *   retired row's before-state; a restore transplants the earlier fence block (generations/repair.ts) and re-attaches the
  *   retired rows of that block by id instead of inserting copies.
- * - `consolidation`: the dream consolidate phase closes the older members of a cluster at the next member's
- *   `valid_from` (`valid_until`) and marks them consolidated. A cluster whose members are not in strict chronological
- *   order is held (`tie`, #6023); a strict chain records each member's `valid_until`, `consolidated_at` and
- *   `consolidated_into` before it changes them, and `gbrain repair generations --kind consolidation --mode restore` puts
+ * - `consolidation`: the dream consolidate phase, now gone, closed the older members of a cluster at the next member's
+ *   `valid_from` (`valid_until`) and marked them consolidated, after it recorded each member's `valid_until`,
+ *   `consolidated_at` and `consolidated_into`. `gbrain repair generations --kind consolidation --mode restore` still puts
  *   them back.
  */
 import type { BrainEngine } from '../../engine.ts';
 import { digest } from '../../persistence/digest.ts';
-import { readGenerationsConfig } from '../config.ts';
 import type { GenerationAdapter, GenerationKey, ItemRow } from '../contract.ts';
 import { factRowIdentity, fenceRowKey, FACT_FENCE_KIND, publishFenceGeneration, type FenceGenerationOutcome, type FenceItem, type FenceRead } from '../fence.ts';
-import { activateGeneration, generationKeyLock, itemSetHash, readLiveGeneration, recordHeld } from '../publish.ts';
 import { factsFenceHeld } from '../fence-evidence.ts';
 import { openedFactRowSql } from '../../persistence/context.ts';
 
@@ -112,60 +109,6 @@ const memberIdentity = (row: { id: number; fact: string; valid_until: string | n
 export const consolidationOwnerKey = (entitySlug: string, ids: readonly number[]) => `entity:${entitySlug}:cluster:${[...ids].map(Number).sort((a, b) => a - b).join(',')}`;
 const clusterIds = (ownerKey: string) => (ownerKey.split(':cluster:')[1] ?? '').split(',').filter(Boolean).map(Number);
 
-const memberKey = (id: number) => `fact:${Number(id)}`;
-
-/**
- * After the consolidate phase closed a strict chain (`valid_until` and the consolidation marks of `before`'s members, in
- * the caller's transaction): records it as the cluster's live generation, each member at its new identity with its
- * `before` state as preimage. A cluster with no generation yet first records its members as they were (the baseline a
- * restore returns to).
- */
-export async function recordConsolidationGeneration(tx: BrainEngine, sourceId: string, entitySlug: string, before: readonly FactPreimage[], runId?: string): Promise<void> {
-  if (!before.length) return;
-  const ids = before.map(row => Number(row.id));
-  const key: GenerationKey = { kind: CONSOLIDATION_KIND, sourceId, ownerKey: consolidationOwnerKey(entitySlug, ids) };
-  await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [generationKeyLock(key)]);
-  const after = await factPreimages(tx, sourceId, ids);
-  if (after.every((row, i) => memberIdentity(row) === memberIdentity(before[i]!))) return;
-  const input = { pin: digest(['consolidation-input-v1', before.map(row => [row.id, row.fact])]), size: before.length };
-  let live = await readLiveGeneration(tx, key);
-  if (!live) {
-    const baseline = before.map(row => ({ key: memberKey(row.id), identityHash: memberIdentity(row) }));
-    await activateGeneration(tx, key, null, { operationId: digest(['consolidation-baseline-v1', key, baseline]), runId, input, setHash: itemSetHash(baseline),
-      completeness: { complete: true, writer: 'consolidate', baseline: true } }, baseline.map(item => ({ ...item, action: 'kept' as const })));
-    live = await readLiveGeneration(tx, key);
-  }
-  const prior = new Map(before.map(row => [Number(row.id), row]));
-  const items = after.map(row => ({ key: memberKey(row.id), identityHash: memberIdentity(row) }));
-  await activateGeneration(tx, key, live, { operationId: digest(['consolidation-v1', key, items]), runId, input, setHash: itemSetHash(items),
-    completeness: { complete: true, writer: 'consolidate' } }, items.map(item => {
-    const json = prior.get(Number(item.key.slice('fact:'.length))) as unknown as Record<string, unknown>;
-    return { ...item, action: 'published' as const, preimage: { json, bytes: JSON.stringify(json).length } };
-  }));
-}
-
-/** A cluster the consolidate phase will not close because its members tie (#6023): held `tie`, nothing written. */
-export async function holdConsolidationTie(tx: BrainEngine, sourceId: string, entitySlug: string, ids: readonly number[], context: Record<string, unknown>): Promise<void> {
-  const key: GenerationKey = { kind: CONSOLIDATION_KIND, sourceId, ownerKey: consolidationOwnerKey(entitySlug, ids) };
-  await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [generationKeyLock(key)]);
-  const items = [...ids].map(id => ({ key: memberKey(id), content: '', identityHash: memberKey(id) }));
-  await recordHeld(tx, key, await readGenerationsConfig(tx), { key, items, input: null }, itemSetHash(items), 'tie', { members: ids.length, ...context });
-}
-
-/** Whether the operator restored this cluster's chain (`repair generations --kind consolidation --mode restore`): the consolidate phase leaves it open. */
-export async function consolidationRestored(db: BrainEngine, sourceId: string, entitySlug: string, ids: readonly number[]): Promise<boolean> {
-  const [row] = await db.executeRaw<{ restored: boolean }>(`SELECT restore_of IS NOT NULL AS restored FROM derived_generations
-    WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='live'`, [sourceId, CONSOLIDATION_KIND, consolidationOwnerKey(entitySlug, ids)]);
-  return row?.restored === true;
-}
-
-/** Clears the entity's `tie` holds before a consolidate pass re-records the ties it still finds. */
-export async function clearConsolidationTies(db: BrainEngine, sourceId: string, entitySlug: string): Promise<void> {
-  const prefix = `entity:${entitySlug}:cluster:`;
-  await db.executeRaw(`DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND state='held' AND held_reason='tie' AND starts_with(owner_key, $3)`,
-    [sourceId, CONSOLIDATION_KIND, prefix]);
-}
-
 /** The consolidation adapter: items are the cluster's member facts; a restore writes each member's before-state back. */
 export const consolidationAdapter: GenerationAdapter<undefined> = {
   kind: CONSOLIDATION_KIND,
@@ -185,7 +128,7 @@ export const consolidationAdapter: GenerationAdapter<undefined> = {
       preimage: () => ({ json: row as unknown as Record<string, unknown>, bytes: JSON.stringify(row).length }) } satisfies ItemRow]));
   },
   legacyEvidence: async () => new Set(),
-  publishItems: async () => { throw new Error('consolidation members publish through the consolidate phase'); },
+  publishItems: async () => { throw new Error('consolidation members are only restored'); },
   retireItems: async () => {},
   async restoreItem(tx: BrainEngine, key: GenerationKey, _itemKey: string, preimage: Record<string, unknown>) {
     if (!await restoreFactRow(tx, key.sourceId, preimage)) throw new Error(`consolidation member ${String(preimage.id)} changed; nothing restored`);

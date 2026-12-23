@@ -3,11 +3,9 @@
  * same effective instant. Confidence and row id cannot tell which statement
  * corrects the other, so consolidation used to promote the higher-confidence
  * one and give the other a zero-length validity interval: a real fact silently
- * marked superseded, with no exact undo. The cluster is now held unchanged and
- * reported with a count and an agent-actionable next step, on the unmanaged
- * writer, the managed submitter and the managed preparer of an already
- * admitted intent. `gbrain repair consolidate-ties` lists and, after a
- * preview, restores facts an earlier release closed this way.
+ * marked superseded, with no exact undo. The consolidate step is gone;
+ * `gbrain repair consolidate-ties` still lists and, after a preview, restores
+ * facts an earlier release closed this way.
  *
  * Reproduction reported on issue #6023 (in-memory PGLite, synthetic fixture).
  */
@@ -15,11 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
-import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
-import { maintenancePreflight, submitMaintenanceConsolidation } from '../src/core/persistence/prepared-maintenance.ts';
 import { resolveRepairScope, runRepair, type RepairHandler } from '../src/core/repair/core.ts';
-import { operationsByName } from '../src/core/operations.ts';
-import { managedBrain } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -51,7 +45,6 @@ async function seedIssueFixture(engine: BrainEngine, slug: string): Promise<numb
 
 const factRows = (engine: BrainEngine) => engine.executeRaw<{ id: number; valid_until: string | null; consolidated_into: number | null }>(
   'SELECT id, valid_until::text AS valid_until, consolidated_into FROM facts ORDER BY id');
-const takeCount = async (engine: BrainEngine) => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM takes'))[0].n);
 
 async function tiesHandler(): Promise<RepairHandler> {
   const path = '../src/core/repair/consolidate-ties.ts';
@@ -89,52 +82,6 @@ for (const backend of testBackends()) {
       await engine.executeRaw("INSERT INTO pages(slug,type,title) VALUES('companies/probe-example','company','Probe Example') ON CONFLICT DO NOTHING");
     });
 
-    test('the issue fixture: the cluster is held unchanged, counted and given a next step; no take, no zero-length interval', async () => {
-      const [original, correction] = await seedIssueFixture(engine, 'companies/probe-example');
-      const before = await factRows(engine);
-      const result = await runPhaseConsolidate(engine, { sourceId: 'default' });
-      expect(await factRows(engine)).toEqual(before);
-      expect(await takeCount(engine)).toBe(0);
-      expect(result.status).toBe('warn');
-      expect(result.details.facts_consolidated).toBe(0);
-      expect(result.details.clusters_held_same_instant).toBe(1);
-      const [held] = result.details.same_instant_clusters as Array<Record<string, unknown>>;
-      expect(held).toMatchObject({ source_id: 'default', entity_slug: 'companies/probe-example', metric: 'deposit_amount', unit: 'USD', period: '2026-01-01' });
-      expect([...(held.fact_ids as number[])].sort((a, b) => a - b)).toEqual([original, correction].sort((a, b) => a - b));
-      expect(held.fix).toMatchObject({ ask_user: true, argv: ['gbrain', 'forget', '<FACT_ID>'] });
-      expect(String(result.summary)).toContain('same effective time');
-    });
-
-    test('exact duplicates at one instant are held too', async () => {
-      await seedTyped(engine, 'companies/probe-example', 'The deposit amount is $82,000.', 0.9, 82000);
-      await seedTyped(engine, 'companies/probe-example', 'The deposit amount is $82,000.', 0.9, 82000);
-      await seedTyped(engine, 'companies/probe-example', 'The deposit amount is $82,000.', 0.8, 82000);
-      const before = await factRows(engine);
-      const result = await runPhaseConsolidate(engine, { sourceId: 'default' });
-      expect(await factRows(engine)).toEqual(before);
-      expect(await takeCount(engine)).toBe(0);
-      expect(result.details.clusters_held_same_instant).toBe(1);
-    });
-
-    test('a dry run lists the held cluster and does not offer it for promotion', async () => {
-      await seedIssueFixture(engine, 'companies/probe-example');
-      const result = await runPhaseConsolidate(engine, { sourceId: 'default', dryRun: true, remote: false });
-      expect(result.details.clusters).toEqual([]);
-      expect(result.details.takes_written).toBe(0);
-      expect(result.details.clusters_held_same_instant).toBe(1);
-    });
-
-    test('a typed series at distinct instants still consolidates with its chronological writeback', async () => {
-      const first = await seedTyped(engine, 'companies/probe-example', 'The deposit amount is $100,000.', 1, 100000, '2026-01-01T00:00:00Z');
-      await seedTyped(engine, 'companies/probe-example', 'The deposit amount is $82,000.', 0.9, 82000, '2026-01-02T00:00:00Z');
-      await seedTyped(engine, 'companies/probe-example', 'The deposit amount is $90,000.', 0.8, 90000, '2026-01-03T00:00:00Z');
-      const result = await runPhaseConsolidate(engine, { sourceId: 'default' });
-      expect(result.details.facts_consolidated).toBe(3);
-      expect(result.details.clusters_held_same_instant).toBe(0);
-      const rows = await factRows(engine);
-      expect(Date.parse(rows.find(r => Number(r.id) === first)!.valid_until!)).toBe(Date.parse('2026-01-02T00:00:00Z'));
-    });
-
     test('repair consolidate-ties previews facts an earlier release closed at their own instant, restores exactly those on --apply, and refuses a stale preview', async () => {
       const [original, correction] = await seedClosedTie(engine);
       // A zero-length fact with no tied partner in a take is not this case and is never touched.
@@ -170,42 +117,5 @@ for (const backend of testBackends()) {
       expect(applied.applied).toBe(0);
       expect(applied.outcomes).toMatchObject({ changed_since_preview: 1 });
     });
-  });
-
-  describe(`#6023 same-instant typed claims on a managed brain (${backend})`, () => {
-    const seedManaged = async (engine: BrainEngine, ctx: OperationContext) => {
-      await operationsByName.put_page.handler(ctx, { slug: 'companies/probe-example', content: '---\ntitle: Probe Example\ntype: company\n---\n\n# Probe Example\n' });
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-      try { return await seedIssueFixture(engine, 'companies/probe-example'); }
-      finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); }
-    };
-
-    test('the managed phase holds the cluster before admission: nothing is submitted', async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await seedManaged(engine, ctx);
-        const before = await factRows(engine);
-        const result = await runPhaseConsolidate(engine, { sourceId: 'default', minOldestAgeMs: 0 });
-        expect(result.details.clusters_held_same_instant).toBe(1);
-        expect(await engine.executeRaw("SELECT request_id FROM persistence_requests WHERE intent->>'kind'='managed_maintenance_consolidate'")).toEqual([]);
-        expect(await factRows(engine)).toEqual(before);
-        expect(await takeCount(engine)).toBe(0);
-      }, { databaseUrl });
-    }, 120_000);
-
-    test('an intent admitted before this release publishes nothing: the preparer skips it', async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await seedManaged(engine, ctx);
-        const before = await factRows(engine);
-        const cluster = (await engine.listFactsByEntity('default', 'companies/probe-example', { activeOnly: true, unconsolidatedOnly: true, limit: 100 }))
-          .filter(f => f.fact === ORIGINAL || f.fact === CORRECTION);
-        expect(cluster).toHaveLength(2);
-        const authority = (await maintenancePreflight(engine, 'default'))!;
-        const receipt = await submitMaintenanceConsolidation(engine, authority, 'companies/probe-example', cluster,
-          { claim: ORIGINAL, weight: 0.95, source: 'synthetic fixture', since: '2026-01-01' });
-        expect(receipt).toMatchObject({ reason: 'same_instant_typed_claims', facts_consolidated: 0, takes_written: 0 });
-        expect(await factRows(engine)).toEqual(before);
-        expect(await takeCount(engine)).toBe(0);
-      }, { databaseUrl });
-    }, 120_000);
   });
 }

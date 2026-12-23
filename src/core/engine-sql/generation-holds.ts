@@ -82,7 +82,8 @@ export async function listHeldGenerationsForInspect(
              g.created_at::text AS created_at,
              (${ORIGIN_SLUG_EXPR}) AS origin_slug
         FROM derived_generations g
-       WHERE g.source_id = ANY(${[...sourceIds]}::text[]) AND g.state = 'held'${kindPart}${extraFilter}
+       WHERE g.source_id = ANY(${[...sourceIds]}::text[]) AND g.state = 'held'
+         AND NOT (g.kind = 'consolidation' AND g.held_reason = 'tie')${kindPart}${extraFilter}
     )
     SELECT h.id, h.source_id, h.kind, h.owner_key, h.held_reason, h.hold_id, h.input_pin,
            h.partial, h.attempts, h.proposal_bytes, h.items, h.created_at, h.origin_slug,
