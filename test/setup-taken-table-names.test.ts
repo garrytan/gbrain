@@ -260,7 +260,10 @@ for (const kind of testBackends()) {
       }
     }, 300_000);
 
-    test('a table further along the search path is refused too, because setup would alter it', async () => {
+    test.each([
+      ['a table further along the search path', 'brain_example, public'],
+      ['a table in public that the search path leaves out', 'brain_example'],
+    ])('%s is refused too, because setup would alter it', async (_name, path) => {
       const where = await create();
       let engine = await connect(where);
       await engine.executeRaw('CREATE SCHEMA brain_example');
@@ -268,15 +271,15 @@ for (const kind of testBackends()) {
       await engine.executeRaw('INSERT INTO public.facts VALUES (1)');
       const triggers = () => engine.executeRaw(`SELECT tgname FROM pg_trigger WHERE tgrelid = 'public.facts'::regclass`);
       if (kind === 'postgres') {
-        await engine.executeRaw(`ALTER DATABASE ${where} SET search_path TO brain_example, public`);
+        await engine.executeRaw(`ALTER DATABASE ${where} SET search_path TO ${path}`);
         await close(engine);
         engine = await connect(where);
-      } else await engine.executeRaw('SET search_path TO brain_example, public');
+      } else await engine.executeRaw(`SET search_path TO ${path}`);
       expect(await engine.executeRaw('SELECT current_schema() AS s')).toEqual([{ s: 'brain_example' }]);
       const before = await contents(engine, 'facts');
       const error = await refusal(engine.initSchema());
       expect(error.detail).toBe('public.facts');
-      expect(error.message).toContain("outside gbrain's search_path");
+      expect(error.message).toContain("not on gbrain's search_path");
       expect(await contents(engine, 'facts')).toEqual(before);
       expect(await triggers()).toEqual([]);
     }, 300_000);
@@ -363,13 +366,13 @@ for (const kind of testBackends()) {
 
     test('one core gbrain table on its own is enough to show a brain', async () => {
       const engine = await connect(await create(template));
+      await engine.executeRaw('ALTER SCHEMA public RENAME TO brain_example');
+      await engine.executeRaw('CREATE SCHEMA public');
+      expect(await check(engine)).toEqual({ holdsBrain: false });
       for (const table of EVIDENCE_TABLES) {
-        await engine.executeRaw(`CREATE SCHEMA only_${table}`);
-        await engine.executeRaw(`CREATE TABLE only_${table}.${table} (LIKE public.${table})`);
-        await engine.transaction(async tx => {
-          await tx.executeRaw(`SET LOCAL search_path TO only_${table}`);
-          expect(await assertTableNamesFree(kind, q => tx.executeRaw(q))).toEqual({ holdsBrain: true });
-        });
+        await engine.executeRaw(`CREATE TABLE public.${table} (LIKE brain_example.${table})`);
+        expect(await check(engine)).toEqual({ holdsBrain: true });
+        await engine.executeRaw(`DROP TABLE public.${table}`);
       }
     }, 300_000);
 

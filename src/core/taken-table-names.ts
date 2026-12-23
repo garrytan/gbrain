@@ -3,7 +3,8 @@
  * NOT EXISTS, so it adopted that application's `config`, `pages` or `files`, wrote gbrain rows and columns into it, or
  * stopped on a raw SQL error. Before `gbrain init` or `initSchema` changes anything, a search path that shows no
  * brain must not already show a relation under one of gbrain's names; otherwise setup refuses with `foreign_table`.
- * The whole search path counts, because setup's unqualified ALTER TABLE and CREATE TRIGGER reach every schema on it.
+ * The whole search path counts, and `public` always, because setup's unqualified ALTER TABLE and CREATE TRIGGER and
+ * some migrations reach them.
  *
  * The names come from the graduation inventory, which test/graduation-inventory.test.ts pins to a freshly built schema on
  * each engine, so a migration that adds a table cannot leave it out. A database with a recognisable core gbrain table is
@@ -38,22 +39,25 @@ const BRAIN_EVIDENCE: ReadonlyArray<readonly [table: string, ...columns: string[
 
 const quoted = (names: readonly string[]) => names.map(name => `'${name}'`).join(', ');
 
-/** Relations the search path resolves under this engine's gbrain names, each saying whether one of them shows a brain. */
+/** Setup reaches what the search path resolves, and `public` even when it isn't there: some migrations name it. */
+const reached = (rel: string) => `(pg_table_is_visible(${rel}.oid) OR ${rel}.relnamespace = to_regnamespace('public'))`;
+
+/** Relations in reach under this engine's gbrain names, each saying whether one of them shows a brain. */
 const takenNamesSql = (kind: SqlEngineKind) => `WITH evidence(table_name, columns) AS (VALUES ${
   BRAIN_EVIDENCE.map(([table, ...columns]) => `('${table}', ARRAY[${quoted(columns)}])`).join(', ')})
 SELECT quote_ident(n.nspname) || '.' || c.relname AS name,
-  EXISTS (SELECT FROM evidence e JOIN pg_class t ON t.relname = e.table_name AND pg_table_is_visible(t.oid) AND t.relkind IN ('r', 'p')
+  EXISTS (SELECT FROM evidence e JOIN pg_class t ON t.relname = e.table_name AND ${reached('t')} AND t.relkind IN ('r', 'p')
     WHERE NOT EXISTS (SELECT FROM unnest(e.columns) AS needed(col) WHERE NOT EXISTS (SELECT FROM pg_attribute a
       WHERE a.attrelid = t.oid AND a.attname = needed.col AND a.attnum > 0 AND NOT a.attisdropped))) AS holds_brain
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE pg_table_is_visible(c.oid) AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+WHERE ${reached('c')} AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
   AND c.relname IN (${quoted(expectedRelations(kind))})
 ORDER BY c.relname`;
 
 function takenNamesError(names: readonly string[]): OperationError {
   const one = names.length === 1;
   const shown = names.join(', ');
-  const move = `${one ? 'move that table' : 'move each of those tables'} to a schema of its own, outside gbrain's search_path, with ALTER TABLE ${names[0]} SET SCHEMA <other_schema> ` +
+  const move = `${one ? 'move that table' : 'move each of those tables'} to a schema of its own (not public, and not on gbrain's search_path) with ALTER TABLE ${names[0]} SET SCHEMA <other_schema> ` +
     '(its indexes and constraints move with it) and point that application there';
   return opError('foreign_table',
     `Schema setup stopped before changing anything: ${shown} already exist${one ? 's' : ''} and gbrain found no brain of its own in this database. ` +
