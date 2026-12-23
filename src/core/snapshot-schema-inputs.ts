@@ -69,6 +69,7 @@ export const SNAPSHOT_DYNAMIC_IMPORTS_NOT_HASHED: Readonly<Record<string, string
   'mentions/policy.ts': 'entities/resolve.ts request-time entity resolution (pack linkable types)',
   '../version.ts': 'backfill-base.ts skip-ledger producer stamp, read when a backfill runs (never shapes the schema)',
   'postgres-engine/chunk-fts-builder.ts': 'postgres-engine/chunk-fts-schema.ts Postgres-only v354 inline builder (returns immediately on PGLite; never shapes the PGLite snapshot)',
+  'libraries/taint.ts': 'verbs.ts request-time remember library-promotion guard (GBLIB-289767)',
 };
 
 const STATIC_SPECIFIER =
