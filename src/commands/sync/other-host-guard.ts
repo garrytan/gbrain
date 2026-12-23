@@ -17,6 +17,7 @@ import {
   diagnoseRefusedPullDivergence,
   formatUpstreamNotice,
   publishedRewriteDroppedBookmark,
+  readBookmarkUpstream,
   type CheckoutUpstream,
 } from '../../core/sync-upstream-rewrite.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
@@ -115,8 +116,11 @@ export async function guardAgainstOtherHostBookmark(
     shallow = await isShallowGitRepo(gitContextRoot);
   }
   const pullVerifiedOrPreview = (pullAttempted && !pullFailed) || (dryRun && !noPull && !detachedHead && originRemotePresent);
-  if (pullVerifiedOrPreview && publishedRewriteDroppedBookmark(gitContextRoot, headCommit, lastCommit)) {
-    return null;
+  if (pullVerifiedOrPreview) {
+    const recordedUpstream = await readBookmarkUpstream(engine, sourceId);
+    if (await publishedRewriteDroppedBookmark(gitContextRoot, headCommit, lastCommit, recordedUpstream, signal)) {
+      return null;
+    }
   }
   serr(
     shallow
@@ -135,6 +139,7 @@ export async function guardAgainstOtherHostBookmark(
     chunksCreated: 0,
     added: 0, modified: 0, deleted: 0, renamed: 0,
     reason: 'behind_other_host',
+    ...(pullAttempted && pullFailed ? { pullFailed: true } : {}),
   });
 }
 

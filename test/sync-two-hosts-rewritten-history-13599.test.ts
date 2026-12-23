@@ -95,7 +95,7 @@ for (const backend of testBackends()) {
     }, 120_000);
 
     afterAll(async () => {
-      await close();
+      await close?.();
       rmSync(home, { recursive: true, force: true });
     }, 60_000);
 
@@ -187,10 +187,10 @@ for (const backend of testBackends()) {
         return { ...value, stderr };
       };
 
-      const cycleHost = async (host: HostKey) => {
+      const cycleHost = async (host: HostKey, extra: { dryRun?: boolean } = {}) => {
         const brainDir = mountHost(host);
         const { value, stderr } = await captureStderr(() =>
-          runCycle(engine, { brainDir, sourceId, pull: true, phases: ['sync'] } as never),
+          runCycle(engine, { brainDir, sourceId, pull: true, phases: ['sync'], ...extra } as never),
         );
         const phases = (value as unknown as {
           phases: Array<{ phase: string; status: string; summary: string; details: Record<string, unknown> }>;
@@ -562,5 +562,184 @@ for (const backend of testBackends()) {
       const pages = await ctx.pagesBySlug();
       expect(pages['notes/local-only']).toBe('Local work on syncing host.');
     }, 60_000);
+    test('row 11 (red-team #1): rollback to ancestor of stale intermediate HEAD stays refused; reset to published tip syncs', async () => {
+      const ctx = await setupTwoHosts();
+      expect((await ctx.syncHost('hostA')).status).toBe('first_sync');
+
+      // Remote advances baseCommit -> c1 -> c2; Host B syncs c2
+      const dirB = ctx.mountHost('hostB');
+      writeNote(dirB, 'notes/mid.md', 'Intermediate discarded note.');
+      const c1 = commitAll(dirB);
+      runGit(dirB, 'push', '-q', 'origin', 'HEAD');
+
+      // Host A pulls c1 so Host A HEAD = c1
+      const dirA = ctx.mountHost('hostA');
+      runGit(dirA, 'pull', '-q', '--ff-only', 'origin', 'main');
+      expect(runGit(dirA, 'rev-parse', 'HEAD')).toBe(c1);
+
+      // Host B commits c2 (removes mid.md, adds beta.md), pushes, and syncs c2
+      ctx.mountHost('hostB');
+      rmSync(join(dirB, 'notes', 'mid.md'));
+      writeNote(dirB, 'notes/beta.md', 'Beta kept at c2.');
+      const c2 = commitAll(dirB);
+      runGit(dirB, 'push', '-q', 'origin', 'HEAD');
+      expect((await ctx.syncHost('hostB')).status).toBe('synced');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta kept at c2.');
+
+      // Host A fetches c2 without merging (origin/main reflog now holds c2; HEAD is still c1)
+      ctx.mountHost('hostA');
+      runGit(dirA, 'fetch', '-q', 'origin');
+
+      // Origin rolls back main -> baseCommit (strict ancestor of c1 and c2!)
+      const rewinder = mkdtempSync(join(ctx.base, 'rewinder-'));
+      execFileSync('git', ['clone', '-q', ctx.origin, rewinder]);
+      runGit(rewinder, 'reset', '--hard', ctx.baseCommit);
+      runGit(rewinder, 'push', '-q', '--force', 'origin', 'HEAD:main');
+
+      // Host A syncs: git merge --ff-only reports up-to-date because c1 contains baseCommit,
+      // but HEAD=c1 is a stale discarded intermediate commit — MUST be refused!
+      const staleRes = await ctx.syncHost('hostA');
+      expect(staleRes.status).toBe('partial');
+      expect(staleRes.reason).toBe('behind_other_host');
+      const pagesAfterRefuse = await ctx.pagesBySlug();
+      expect(pagesAfterRefuse['notes/beta']).toBe('Beta kept at c2.');
+      expect(pagesAfterRefuse['notes/mid']).toBeUndefined();
+
+      // Once Host A actually resets HEAD to the published rollback tip (baseCommit), sync adopts it
+      ctx.mountHost('hostA');
+      runGit(dirA, 'reset', '--hard', 'origin/main');
+      expect(runGit(dirA, 'rev-parse', 'HEAD')).toBe(ctx.baseCommit);
+      const afterReset = await ctx.syncHost('hostA');
+      expect(afterReset.status).toBe('synced');
+      expect(afterReset.toCommit).toBe(ctx.baseCommit);
+      expect((await ctx.pagesBySlug())['notes/mid']).toBeUndefined();
+    }, 60_000);
+
+    test('row 12 (outside-voice #1 & red-team #2): another published branch that previously held bookmark stays refused', async () => {
+      const ctx = await setupTwoHosts();
+      const c1 = await ctx.syncBetaOn('hostB');
+
+      // Create origin/dev at c1, then check out dev on Host A (so origin/dev reflog contains c1)
+      const maker = mkdtempSync(join(ctx.base, 'dev-maker-'));
+      execFileSync('git', ['clone', '-q', ctx.origin, maker]);
+      runGit(maker, 'checkout', '-q', '-b', 'dev', c1);
+      runGit(maker, 'push', '-q', 'origin', 'dev');
+
+      const dirA = ctx.mountHost('hostA');
+      runGit(dirA, 'fetch', '-q', 'origin');
+      runGit(dirA, 'checkout', '-q', '-b', 'dev', '--track', 'origin/dev');
+
+      // Force-push origin/dev back to baseCommit (dropping notes/beta.md) while origin/main STILL has c1
+      runGit(maker, 'reset', '--hard', ctx.baseCommit);
+      runGit(maker, 'push', '-q', '--force', 'origin', 'HEAD:dev');
+      runGit(dirA, 'fetch', '-q', 'origin');
+      runGit(dirA, 'reset', '--hard', 'origin/dev');
+
+      // 12a: with origin/main still fetched locally -> MUST stay refused
+      const refusedWithMain = await ctx.syncHost('hostA');
+      expect(refusedWithMain.status).toBe('partial');
+      expect(refusedWithMain.reason).toBe('behind_other_host');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
+
+      // 12b: even if Host A is a single-branch clone lacking refs/remotes/origin/main -> MUST stay refused
+      runGit(dirA, 'update-ref', '-d', 'refs/remotes/origin/main');
+      const refusedSingleBranch = await ctx.syncHost('hostA');
+      expect(refusedSingleBranch.status).toBe('partial');
+      expect(refusedSingleBranch.reason).toBe('behind_other_host');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
+    }, 60_000);
+
+    test('row 13 (outside-voice #2): local branch tracking a local refs/heads/* branch stays refused after unpublished local reset', async () => {
+      const ctx = await setupTwoHosts();
+      await ctx.syncBetaOn('hostB');
+
+      // Host A creates topic tracking local main (refs/heads/main, NOT refs/remotes/*)
+      const dirA = ctx.mountHost('hostA');
+      runGit(dirA, 'checkout', '-q', '-b', 'topic', '--track', 'main');
+      // Move local main and topic back to baseCommit without pushing anything to origin
+      runGit(dirA, 'branch', '-f', 'main', ctx.baseCommit);
+      runGit(dirA, 'reset', '--hard', ctx.baseCommit);
+
+      const res = await ctx.syncHost('hostA');
+      expect(res.status).toBe('partial');
+      expect(res.reason).toBe('behind_other_host');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
+    }, 60_000);
+
+    test('row 14 (outside-voice #3): deleted/renamed remote branch with stale tracking ref stays refused', async () => {
+      const ctx = await setupTwoHosts();
+      await ctx.syncBetaOn('hostB');
+
+      // Host A rewrites c1 -> c2, publishes, and syncs
+      const dirA = ctx.mountHost('hostA');
+      writeNote(dirA, 'notes/beta.md', 'Beta temp rewrite.');
+      commitAll(dirA, ['--amend']);
+      ctx.forcePublish(dirA);
+      expect((await ctx.syncHost('hostA')).status).toBe('synced');
+
+      // Rewrite is undone on origin (Host B restores c1 and syncs)
+      const dirB = ctx.mountHost('hostB');
+      runGit(dirB, 'fetch', '-q', 'origin');
+      ctx.forcePublish(dirB);
+      expect((await ctx.syncHost('hostB')).status).toBe('synced');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
+
+      // Remote renames main -> trunk (points origin HEAD at trunk, then deletes refs/heads/main)
+      runGit(dirB, 'push', '-q', 'origin', 'HEAD:refs/heads/trunk');
+      runGit(ctx.origin, 'symbolic-ref', 'HEAD', 'refs/heads/trunk');
+      runGit(dirB, 'push', '-q', 'origin', ':refs/heads/main');
+
+      // Host A still has stale origin/main = c2; fetch exits 0 without pruning it — MUST stay refused!
+      const res = await ctx.syncHost('hostA');
+      expect(res.status).toBe('partial');
+      expect(res.reason).toBe('behind_other_host');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
+    }, 60_000);
+
+    test('row 15 (outside-voice #4 & red-team #3): dream cycle uses actual pull outcome for pull_blocked and upstream_refresh', async () => {
+      const ctx = await setupTwoHosts({ ownedClone: true });
+      await ctx.syncBetaOn('hostB');
+
+      // Host A commits and syncs locally WITHOUT pushing to origin (origin/main stays at c1)
+      const dirA = ctx.mountHost('hostA');
+      writeNote(dirA, 'notes/unpublished.md', 'Unpushed note from hostA.');
+      commitAll(dirA);
+      expect((await ctx.syncHost('hostA', { noPull: true })).status).toBe('synced');
+
+      // Host B's owned clone has an unrelated tracked edit; pull SUCCEEDS (already up to date),
+      // while guard refuses behind_other_host.
+      const dirB = ctx.mountHost('hostB');
+      writeNote(dirB, 'notes/alpha.md', 'Local dirty edit on unrelated file.');
+
+      const syncRes = await ctx.syncHost('hostB');
+      expect(syncRes.status).toBe('partial');
+      expect(syncRes.reason).toBe('behind_other_host');
+      expect(syncRes.stderr).not.toContain('pull_blocked_local_changes');
+
+      // Live dream cycle: pull succeeded -> NOT pull_blocked, upstream_refresh='pulled'
+      const { syncPhase } = await ctx.cycleHost('hostB');
+      expect(syncPhase.status).toBe('warn');
+      expect(syncPhase.details.pull_blocked).toBeUndefined();
+      expect(syncPhase.details.upstream_refresh).toBe('pulled');
+      expect(syncPhase.summary).toContain('another host synced this source ahead of this checkout');
+      expect(syncPhase.summary).not.toContain('pull_blocked_local_changes');
+
+      // Dry-run dream cycle: pull never ran -> NOT pull_blocked
+      const { syncPhase: dryPhase } = await ctx.cycleHost('hostB', { dryRun: true });
+      expect(dryPhase.details.pull_blocked).toBeUndefined();
+
+      // Clean divergent checkout where pull ACTUALLY fails -> upstream_refresh='failed'
+      runGit(dirB, 'checkout', '--', 'notes/alpha.md');
+      writeNote(dirB, 'notes/local-diverge.md', 'Local divergent commit.');
+      commitAll(dirB);
+      // Host A pushes its commit so origin/main moves ahead and Host B's ff-only pull fails
+      ctx.mountHost('hostA');
+      runGit(dirA, 'push', '-q', 'origin', 'HEAD');
+      const { syncPhase: cleanFailPhase } = await ctx.cycleHost('hostB');
+      expect(cleanFailPhase.status).toBe('warn');
+      expect(cleanFailPhase.details.pull_blocked).toBeUndefined();
+      expect(cleanFailPhase.details.upstream_refresh).toBe('failed');
+    }, 60_000);
   });
 }
+
