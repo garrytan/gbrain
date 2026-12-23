@@ -432,6 +432,22 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     await expect(writeSingleFact(b.engine, 'default', { fact: OLD, provenance: 'fixture', entity: ALICE, visibility: 'private', remote: false })).rejects.toThrow();
     expect(await b.engine.executeRaw("SELECT error_code,intent FROM persistence_requests WHERE operation='extract_facts' AND slug=$1", [ALICE])).toEqual([{ error_code: 'source_changed', intent: null }]);
   });
+
+  if (shape === 'managed') brain('a purge at the other visibility while a corrected claim is read again leaves no new copy of its text', async b => {
+    await corrected(b);
+    const before = await holding(b, MARCH);
+    await b.whileSaving(() => b.tombstone(OLD, null, 'retention purge', 'world'), () => reread(b)).catch(() => {});
+    expect(await holding(b, MARCH)).toEqual(before);
+    expect(await b.recalled()).toEqual([NEW, TRIP]);
+  });
+
+  if (shape === 'managed') brain('a page write whose only claim meets the purge counts as saved', async b => {
+    const read = await b.purgedWhileSaving(OLD, () => b.written(JUNE, `${OLD}.`, [OLD]));
+    expect(read).toMatchObject({ inserted: 0 });
+    expect(read.skipped_claims).toEqual([{ entity_slug: ALICE, reason: 'purged_content' }]);
+    const [write] = await b.engine.executeRaw<{ id: string }>("SELECT id FROM persistence_requests WHERE operation='put_page' AND slug=$1", [JUNE]);
+    expect(await inspectManagedFactsBatchRefusals(b.engine, write!.id)).toMatchObject({ resolved: true });
+  });
 });
 
 /** A page stored in segments keeps the same rule: old words in a window that is read again, or added to the page, stay out. */
