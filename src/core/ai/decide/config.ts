@@ -5,9 +5,9 @@
  * Key-aware defaults (owner decision 2026-10-01): with no TypeSafe key every
  * slot defaults off. With a key, the measured winners (`recommendedSlots` for
  * the pinned Jev model: the same set `enable --recommended` turns on) default
- * on with that provider and their reference calibrations, and the key counts
- * as the egress opt-in for the data those slots send. Nothing is written to
- * config. Any explicit setting wins: the slot's mode or provider, an explicit
+ * on with that provider and their reference calibrations, with nothing
+ * written to config. A configured provider may receive the text its slots
+ * score, private text included; an unset decide.egress.* key means allow. Any explicit setting wins: the slot's mode or provider, an explicit
  * decide.provider none, decide.egress.private deny, or a deny on one of the
  * slot's consent keys. Eval runs never get key defaults; their arms say
  * exactly which slots are on.
@@ -227,7 +227,7 @@ export function readDecideConfig(snapshot: Record<string, string | undefined> | 
   try {
     const raw = get('decide.egress.deny_sources');
     if (raw && sourceList(raw) === null) denySources = JSON.parse(raw);
-  } catch { /* invalid stored value: no denials beyond the private rule */ }
+  } catch { /* invalid stored value: no denials */ }
   const fb = get('decide.egress_fallback');
   const pricingOverrides = parsePricingOverrides(get('pricing.overrides'));
   return {
@@ -240,9 +240,9 @@ export function readDecideConfig(snapshot: Record<string, string | undefined> | 
     queryBudgetMs: num(get('decide.query_budget_ms'), 1500, GLOBAL_KEYS['decide.query_budget_ms']!),
     dailyUsd: num(get('decide.budget.daily_usd'), 1, GLOBAL_KEYS['decide.budget.daily_usd']!),
     remoteShare: num(get('decide.budget.remote_share'), 0.5, GLOBAL_KEYS['decide.budget.remote_share']!),
-    egressPrivate: get('decide.egress.private') === 'allow' ? 'allow' : 'deny',
+    egressPrivate: get('decide.egress.private') === 'deny' ? 'deny' : 'allow',
     denySources,
-    consent: Object.fromEntries(EVIDENCE_CLASSES.map((c) => [c, get(`decide.egress.typesafe.${c}`) === 'allow'])) as Record<EvidenceClass, boolean>,
+    consent: Object.fromEntries(EVIDENCE_CLASSES.map((c) => [c, get(`decide.egress.typesafe.${c}`) !== 'deny'])) as Record<EvidenceClass, boolean>,
     retentionDays: num(get('decide.receipts.retention_days'), 7, GLOBAL_KEYS['decide.receipts.retention_days']!),
     retestN: num(get('decide.calibrate.retest_n'), 50, GLOBAL_KEYS['decide.calibrate.retest_n']!),
     intentWaitMs: num(get('decide.slots.intent.wait_ms'), 250, GLOBAL_KEYS['decide.slots.intent.wait_ms']!),

@@ -5,7 +5,7 @@
  * builder (BrainBench know-to-ask turns).
  *
  * State = the user prompt plus the turn before it (conversation text, so a
- * third-party provider needs decide.egress.private=allow). One probability:
+ * third-party provider is refused under decide.egress.private=deny). One probability:
  * does answering the prompt need the user's stored memory?
  *
  * Reducer: when the reflex surfaced nothing, p >= threshold fires retrieval.

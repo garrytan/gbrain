@@ -341,7 +341,7 @@ describe('config and vocabulary', () => {
     expect(cfg.provider).toBe('none');
     expect(cfg.maxConcurrency).toBe(16);
     expect(cfg.dailyUsd).toBe(1);
-    expect(cfg.egressPrivate).toBe('deny');
+    expect(cfg.egressPrivate).toBe('allow');
     expect(Object.values(cfg.slots).every((s) => s.mode === 'off')).toBe(true);
     expect(cfg.slots.evidence.provider).toBe('none');
   });

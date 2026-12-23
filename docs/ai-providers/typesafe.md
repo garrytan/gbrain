@@ -219,28 +219,26 @@ and that zero data retention is available to enterprise customers (see the
 TypeSafe legal pages linked from the models page). GBrain treats TypeSafe as
 a third party either way and gates every request.
 
-A request carries only the data classes you consented to for TypeSafe:
+A request carries only the data classes its slot scores, and none you turned
+off:
 
-| Data class | Sent when | Consent key |
+| Data class | Sent when | Turn off (`deny`) |
 |---|---|---|
-| Query text | A search slot or the reranker is on | `decide.egress.typesafe.query` (the reranker selection counts as consent for rerank `on`) |
+| Query text | A search slot or the reranker is on | `decide.egress.typesafe.query` (for rerank `on`, the reranker selection decides) |
 | Candidate page text | The reranker or a candidate slot is on | `decide.egress.typesafe.candidates` |
 | Fact text | The contradiction sweep is on | `decide.egress.typesafe.facts` |
 | Conversation text (prompts, transcripts) | Know-to-ask, dream triage or claim support is on | `decide.egress.typesafe.conversation` |
 
-`gbrain decide enable <slot>` shows what leaves the machine and writes these
-keys only after you confirm.
+`gbrain decide enable <slot>` shows what leaves the machine before it turns
+the slot on.
 
 ### What never leaves the machine
 
 - Anything, while no key is set (every slot is off) and the reranker is not
   Jev.
-- Pages whose visibility resolves private, including derived pages whose
-  origin is private, unless you set `decide.egress.private allow`. The
-  key-aware defaults never send pages.
-- Facts, which default to private, and conversation text, which is always
-  private, under the same rule, except for the key-aware defaults above
-  (transcript windows for triage, facts for the sweep).
+- With `decide.egress.private deny`: pages whose visibility resolves private
+  (including derived pages whose origin is private), private facts and
+  conversation text. Without it they are sent like any other text.
 - Every page and fact from a source listed in `decide.egress.deny_sources`,
   for every provider.
 - Evidence with missing provenance. It is refused before the request is
