@@ -7,51 +7,65 @@
 import { relative } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
 import { serr } from '../../core/console-prefix.ts';
-import { carryPurgeRecords } from '../../core/page-state/rename-alias.ts';
+import { carryPurgeRecords, purgedSlugs } from '../../core/page-state/rename-alias.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncManifests } from '../../core/sync-delta.ts';
 import { resolveSlugsForRemovedPaths } from '../../core/sync-git.ts';
 import { confirmRenameIdentities } from '../../core/sync-rename-identity.ts';
 import { resolveSlugForPath } from '../../core/sync.ts';
+import { importTarget, owedMoves, type LegacyHolds } from './holds.ts';
 import { activeSlugsBySourcePath, slugLivenessOf, type SlugLiveness } from './rename-reconcile.ts';
 
-/** One file that moved, in the paths pages record; `slug` names its old page when a hold recorded it. */
-export interface FileMove { from: string; to: string; slug?: string }
+/** One file that moved, in the paths pages record. */
+export interface FileMove { from: string; to: string }
 
-export async function carryPurgesOfMoves(engine: BrainEngine, sourceId: string, all: readonly FileMove[], liveness: SlugLiveness): Promise<void> {
-  const moves = all.filter(move => !move.from.startsWith('../'));
+export async function carryPurgesOfMoves(engine: BrainEngine, input: { sourceId: string; root: string; moves: readonly FileMove[]; holds: LegacyHolds | null; liveness: SlugLiveness; full?: boolean }): Promise<void> {
+  const { sourceId, root, holds, liveness } = input;
+  const moves = input.moves.filter(move => !move.from.startsWith('../'));
   if (!moves.length) return;
-  const paths = [...new Set(moves.map(move => move.from))];
+  const owed = owedMoves(holds);
+  const paths = [...new Set([...moves, ...owed].map(move => move.from))];
   const { slugs } = await resolveSlugsForRemovedPaths(engine, paths, sourceId);
   const recorded = await activeSlugsBySourcePath(engine, paths, sourceId);
-  const pairs = moves.flatMap(({ from, to, slug }) => {
-    const newSlug = resolveSlugForPath(to);
-    // The page of the old path, the one a hold named, and any other page recorded there that no file of its own keeps.
-    const old = new Set([slugs.get(from), slug]);
-    for (const name of recorded.get(from) ?? []) if (!old.has(name) && liveness(name, from) !== 'live') old.add(name);
-    return newSlug ? [...old].filter((name): name is string => !!name && name !== newSlug).map(name => [name, newSlug] as const) : [];
+  // The page of the old path, any other page recorded there that no file of its own keeps, and the page a hold named for this path or for the one before it.
+  const oldNames = (from: string, seen: string[] = []): Array<string | undefined> => seen.includes(from) ? [] : [slugs.get(from),
+    ...(recorded.get(from) ?? []).filter(name => name !== slugs.get(from) && (owed.some(move => move.slug === name) || liveness(name, from) !== 'live')),
+    ...owed.flatMap(move => move.from === from ? [move.slug] : move.to === from ? [move.slug, ...oldNames(move.from, [...seen, from])] : [])];
+  const pairs = moves.flatMap(({ from, to }) => [...new Set(oldNames(from))].flatMap(name => name ? [{ name, to }] : []));
+  if (!pairs.length) return;
+  await maintenanceTransaction(engine, async tx => {
+    const purged = await purgedSlugs(tx, sourceId, pairs.map(({ name, to }) => [name, resolveSlugForPath(to) || to] as const));
+    const carried: Array<readonly [string, string]> = [];
+    for (const { name, to } of pairs.filter(pair => purged.has(pair.name))) {
+      const target = importTarget(root, to);
+      // A file this sync will hold keeps its move in the hold, and carries the purge once it imports.
+      if (!target.imports && holds?.active && (owed.some(move => move.to === to) || (!input.full && await tx.getPage(name, { sourceId })))) continue;
+      if (target.slug && target.slug !== name) carried.push([name, target.slug]);
+    }
+    if (carried.length) await carryPurgeRecords(tx, sourceId, carried);
   });
-  if (pairs.length) await maintenanceTransaction(engine, tx => carryPurgeRecords(tx, sourceId, pairs));
 }
 
-/** Full sync: the walk imports files one by one and sees no rename, so the moves since the bookmark come from Git. */
-export async function carryPurgesBeforeFullSync(engine: BrainEngine, input: { sourceId: string; gitRoot: string; pathRoot: string; from: string | null; to: string; owed: readonly FileMove[] }): Promise<void> {
-  const { sourceId, gitRoot, pathRoot, from, to } = input;
+/** Full sync: the walk imports files one by one and sees no rename, so the moves since the bookmark come from Git. `walked` lists the files it will import. */
+export async function carryPurgesBeforeFullSync(engine: BrainEngine, input: { sourceId: string; gitRoot: string; pathRoot: string; from: string | null; to: string; holds: LegacyHolds | null; walked: () => ReadonlySet<string> }): Promise<void> {
+  const { sourceId, gitRoot, pathRoot, from, to, holds } = input;
   const prefix = relative(gitRoot, pathRoot).replace(/\\/g, '/');
   const pathOf = (path: string) => !prefix ? path : path.startsWith(`${prefix}/`) ? path.slice(prefix.length + 1) : `../${path}`;
   const delta = from ? await computeLosslessSyncDelta(gitRoot, from, to) : null;
   if (delta?.status === 'unavailable') serr(`[sync] the changes since ${from!.slice(0, 8)} can't be read (${delta.reason}), so this full sync can't tell which files were renamed.`);
-  const known: FileMove[] = [];
+  const moves: FileMove[] = owedMoves(holds);
   if (from && delta?.status === 'ok') {
-    const confirm = (base: string, target: string | null, manifest: Parameters<typeof confirmRenameIdentities>[4]) =>
-      confirmRenameIdentities(engine, gitRoot, base, target, manifest, { sourceId, sourcePathOf: pathOf, holdUnreadable: true });
+    const confirm = (base: string, target: string | null, manifest: Parameters<typeof confirmRenameIdentities>[4], movedFrom?: string[]) =>
+      confirmRenameIdentities(engine, gitRoot, base, target, manifest, { sourceId, sourcePathOf: pathOf, holdUnreadable: true, movedFrom });
     const committed = await confirm(from, to, delta.manifest);
     const tree = await buildLosslessWorkingTreeManifest(gitRoot).catch((error: unknown) => {
       serr(`[sync] the uncommitted changes can't be read (${error instanceof Error ? error.message.split('\n')[1] || error.message : String(error)}), so this full sync can't tell which files were moved without a commit.`);
       return null;
     });
-    const merged = tree ? mergeSyncManifests(committed, await confirm('HEAD', null, tree.manifest)) : committed;
-    known.push(...merged.renamed.map(move => ({ from: pathOf(move.from), to: pathOf(move.to) })).filter(move => !move.to.startsWith('../')));
+    const merged = tree ? mergeSyncManifests(committed, await confirm('HEAD', null, tree.manifest, committed.renamed.map(move => move.from))) : committed;
+    moves.unshift(...merged.renamed.map(move => ({ from: pathOf(move.from), to: pathOf(move.to) })));
   }
-  await carryPurgesOfMoves(engine, sourceId, [...known, ...input.owed], slugLivenessOf(gitRoot, from ?? undefined, pathOf));
+  if (!moves.length) return;
+  const walked = input.walked();
+  await carryPurgesOfMoves(engine, { sourceId, root: pathRoot, moves: moves.filter(move => walked.has(move.to)), holds, liveness: slugLivenessOf(gitRoot, from ?? undefined, pathOf), full: true });
 }

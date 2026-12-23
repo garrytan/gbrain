@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
+import { openLegacyHolds, recordLegacyHold } from '../src/commands/sync/holds.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
@@ -326,6 +327,108 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     git(root, 'commit', '-qam', 'fixed, from an old copy');
     await sync({ full: true });
     await stays();
+  }), 240_000);
+
+  const guarded = async (engine: BrainEngine) => (await engine.executeRaw<{ subject: string }>('SELECT subject FROM fact_purges ORDER BY subject')).map(r => r.subject);
+  const storedText = async (engine: BrainEngine, slug: string) => (await engine.executeRaw<{ text: string }>('SELECT compiled_truth AS text FROM pages WHERE slug = $1 AND deleted_at IS NULL', [slug]))[0]?.text;
+  const MODES = [{ full: true }, {}] as const;
+
+  for (const [path, slug] of [['people/alice-renamed', "people/alice'-renamed"], ['💡', 'people/alice-renamed']] as const) for (const mode of MODES)
+    test(`the purge goes to the name the file is imported under, not the one its path spells (${path}.md, ${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
+      move(PAGE, path);
+      writeFileSync(join(root, `${path}.md`), file(true).replace('---\n', `---\nslug: ${slug}\n`));
+      git(root, 'commit', '-qam', 'rename, from an old copy');
+      // An incremental sync can't move the page to such a name yet and fails the file.
+      await sync({ ...mode, skipFailed: true });
+      writeFileSync(join(root, `${path}.md`), `${readFileSync(join(root, `${path}.md`), 'utf8')}\nOne more line.\n`);
+      git(root, 'commit', '-qam', 'edited');
+      await sync(mode);
+      expect(await guarded(engine)).toContain(slug);
+      expect(await engine.executeRaw('SELECT slug FROM pages WHERE position($1 in compiled_truth) > 0', [CLAIM])).toEqual([]);
+      // Known limit: the page the incremental sync already moved to the path's own name keeps the file from importing.
+      if (mode.full || path === '💡') expect(await storedText(engine, slug)).toMatch(/Likes tea[\s\S]*One more line\./);
+    }), 240_000);
+
+  for (const mode of MODES) test(`a purge made while a renamed file is held follows its next move (${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
+    await engine.executeRaw('DELETE FROM fact_purges');
+    move(PAGE, 'people/alice-between-example');
+    writeFileSync(join(root, 'people/alice-between-example.md'), file().replace('---\n', `---\nslug: ${PAGE}\n`));
+    git(root, 'commit', '-qam', 'rename, with the old slug line');
+    await sync();
+    await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', $1, gbrain_fact_fingerprint($2))`, [PAGE, CLAIM]);
+    move('people/alice-between-example', RENAMED);
+    git(root, 'commit', '-qam', 'second move');
+    await sync(mode);
+    writeFileSync(join(root, `${RENAMED}.md`), file(true));
+    git(root, 'commit', '-qam', 'fixed, from an old copy');
+    await sync(mode);
+    expect(await storedText(engine, RENAMED)).toContain('Likes tea');
+    expect(await storedText(engine, RENAMED)).not.toContain(CLAIM);
+  }), 240_000);
+
+  for (const mode of [{ full: true }, { workingTree: true }]) test(`a file moved in a commit, then moved and edited in the working tree, takes its purge along (${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
+    move(PAGE, 'people/alice-between-example');
+    git(root, 'commit', '-qam', 'first move');
+    move('people/alice-between-example', RENAMED);
+    writeFileSync(join(root, `${RENAMED}.md`), file(true));
+    await sync(mode);
+    expect(await storedText(engine, RENAMED)).toContain('Likes tea');
+    expect(await storedText(engine, RENAMED)).not.toContain(CLAIM);
+  }), 240_000);
+
+  for (const mode of MODES) test(`a database that drops the copy of a purge record stops the sync (${JSON.stringify(mode)})`, () => classic(async ({ engine, root, move, sync, stays }) => {
+    move(PAGE, RENAMED);
+    git(root, 'commit', '-qam', 'rename');
+    await engine.executeRaw("CREATE FUNCTION drop_row() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'");
+    await engine.executeRaw('CREATE TRIGGER aaa_drop_row BEFORE INSERT ON fact_purges FOR EACH ROW EXECUTE FUNCTION drop_row()');
+    await expect(sync(mode)).rejects.toMatchObject({ code: 'facts_left_behind' });
+    await engine.executeRaw('DROP TRIGGER aaa_drop_row ON fact_purges');
+    await sync(mode);
+    await stays();
+  }), 240_000);
+
+  test('a full sync carries no purge to a file it does not import', () => classic(async ({ engine, root, file, sync }) => {
+    writeFileSync(join(root, 'people/alice-example.mdx'), file());
+    git(root, 'rm', '-q', '--cached', `${PAGE}.md`);
+    rmSync(join(root, `${PAGE}.md`));
+    writeFileSync(join(root, 'people/carol-example.md'), '---\ntype: person\ntitle: Carol Example\n---\n\nAnother page.\n');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'an excluded file, and another page');
+    await engine.executeRaw('UPDATE pages SET source_path = NULL WHERE slug = $1', [PAGE]);
+    await sync({ exclude: ['**/*.mdx'] });
+    git(root, 'mv', 'people/alice-example.mdx', 'people/carol-example.mdx');
+    git(root, 'commit', '-qm', 'the excluded file moves');
+    await sync({ full: true, exclude: ['**/*.mdx'] });
+    expect(await guarded(engine)).toEqual([PAGE]);
+  }), 240_000);
+
+  for (const mode of MODES) test(`an unrelated file at the new name of an undone rename keeps its own facts (${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
+    move(PAGE, RENAMED);
+    writeFileSync(join(root, `${RENAMED}.md`), file().replace('---\n', `---\nslug: ${PAGE}\n`));
+    git(root, 'commit', '-qam', 'rename, with the old slug line');
+    await sync();
+    expect(await guarded(engine)).toEqual([PAGE]);
+    writeFileSync(join(root, `${PAGE}.md`), file());
+    writeFileSync(join(root, `${RENAMED}.md`), file(true).replace('Alice Example', 'Carol Example').replaceAll('synthetic note', 'different page'));
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'rename undone, and another page');
+    await sync(mode);
+    expect(await storedText(engine, RENAMED)).toContain(CLAIM);
+    expect(await guarded(engine)).toEqual([PAGE]);
+  }), 240_000);
+
+  test('a full sync decides again whether a held file is the renamed page before it carries anything', () => classic(async ({ engine, root, file, sync }) => {
+    const [page] = await engine.executeRaw<{ id: number; revision: string }>('SELECT id, knowledge_revision::text AS revision FROM pages WHERE slug = $1', [PAGE]);
+    const holds = (await openLegacyHolds(engine, 'default'))!;
+    await recordLegacyHold(engine, holds, { path: 'people/carol-example.md', upstreamVersion: null, renameFrom: { sourcePath: `${PAGE}.md`, slug: PAGE, pageId: Number(page!.id), revision: page!.revision },
+      refusal: { code: 'rename_identity_unreadable', message: 'the database refused to compare the two files' } });
+    writeFileSync(join(root, 'people/carol-example.md'), file(true).replace('title: Alice Example', 'id: carol-example\ntitle: Carol Example'));
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'another page');
+    await sync({ full: true });
+    expect(await storedText(engine, 'people/carol-example')).toContain(CLAIM);
+    expect(await storedText(engine, PAGE)).toContain('Line 1 of');
+    expect(await guarded(engine)).toEqual([PAGE]);
   }), 240_000);
 
   test('a fact the database keeps at the old name stops the rename', () => plain(async engine => {

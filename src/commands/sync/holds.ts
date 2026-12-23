@@ -32,7 +32,8 @@ import {
   addRecovered, buildHoldReport, clearGitHold, clearGitHoldRetryPaths, gitHoldItem, holdRescreenDue, readGitHoldRetryPaths, readGitSourceHolds,
   readSyncHoldPolicy, recoveredReport, writeGitHold, type GitHoldCode, type GitHoldItem, type GitHoldRecord, type GitHoldReason, type SyncHoldPolicy,
 } from '../../core/persistence/sync-holds.ts';
-import { DEFAULT_SOURCE_ID, hasMalformedPathSegment, isCodeFilePath, resolveSlugForPath, sanitizePathForDisplay, slugifyPath } from '../../core/sync.ts';
+import { validateSlug } from '../../core/utils.ts';
+import { DEFAULT_SOURCE_ID, hasMalformedPathSegment, isCodeFilePath, isMarkdownFilePath, resolveSlugForPath, sanitizePathForDisplay, slugifyPath } from '../../core/sync.ts';
 import type { SyncActivePack } from './sync-run.ts';
 import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
@@ -76,7 +77,8 @@ export interface LegacyHolds {
   readonly fences: ReturnType<typeof importFenceTally>;
 }
 
-export type HoldScreen = { refusal: ContentRefusal | null; upstreamVersion: string | null };
+/** `slug`: the one a Markdown file's `slug:` line or path gives it. */
+export type HoldScreen = { refusal: ContentRefusal | null; upstreamVersion: string | null; slug?: string };
 
 /** The run's hold state, or null when holds do not apply (company-brain source, no source row). */
 export async function openLegacyHolds(engine: BrainEngine, sourceId: string | undefined): Promise<LegacyHolds | null> {
@@ -209,7 +211,21 @@ export function screenLegacyFile(filePath: string, relPath: string, activePack?:
   const parsed = parseMarkdown(read.content, relPath, { validate: true, ...(activePack ? { activePack } : {}) });
   const refusal = classifyImportHold(parsed, { expectedSlug: slugifyPath(relPath) || null, createsPage: true, slugConflictMessage: (_found, expected) => slugConflictHoldMessage(relPath, expected) })
     ?? noncanonicalPrivateHold(read.content, parsed.frontmatter) ?? noncanonicalReadersHold(read.content, parsed.frontmatter);
-  return { refusal, upstreamVersion: read.upstreamVersion };
+  return { refusal, upstreamVersion: read.upstreamVersion, slug: parsed.slug };
+}
+
+/**
+ * The slug the file at `path` imports under now: its `slug:` line where that spells the path's slug or the path gives none, else
+ * the path's. `imports` is false for a file sync would hold as it is.
+ */
+export function importTarget(root: string, path: string): { slug: string; imports: boolean } {
+  const byPath = resolveSlugForPath(path);
+  const filePath = fileUnderRoot(root, path);
+  if (!filePath) return { slug: byPath, imports: false };
+  if (!isMarkdownFilePath(path)) return { slug: byPath, imports: true };
+  const { refusal, upstreamVersion, slug } = screenLegacyFile(filePath, path);
+  if (refusal || !upstreamVersion || !slug) return { slug: byPath, imports: !refusal && !!upstreamVersion };
+  try { return { slug: validateSlug(slug), imports: true }; } catch { return { slug: byPath, imports: true }; } // silent-read-ok: the import refuses a slug this rejects
 }
 
 /**
@@ -364,9 +380,9 @@ export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds,
 /** The rename the hold on `path` still owes its page, unless it is undone. */
 const owedRename = (holds: LegacyHolds, path: string): SyncRename | undefined => holds.undone.has(path) ? undefined : holds.existing.get(path)?.meta.rename_from;
 
-/** The renames held files still owe, each with the old page its hold recorded. */
+/** The renames held files still owe, each with the old page its hold recorded; not one this run holds again. */
 export const owedMoves = (holds: LegacyHolds | null) => [...(holds?.existing.keys() ?? [])].flatMap(to => {
-  const origin = owedRename(holds!, to);
+  const origin = holds!.heldPaths.includes(to) ? undefined : owedRename(holds!, to);
   return origin ? [{ from: origin.sourcePath, to, slug: origin.slug }] : [];
 });
 
@@ -520,7 +536,7 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
   for (const record of holds.existing.values()) {
     const origin = owedRename(holds, record.path);
     const filePath = fileUnderRoot(root, record.path);
-    if (!origin || !filePath) continue;
+    if (!origin || !filePath || holds.heldPaths.includes(record.path)) continue;
     if (classifyClassicFile(root, record.path, gitRoot)) continue;
     const screen = screenLegacyFile(filePath, record.path);
     if (screen.refusal) continue;

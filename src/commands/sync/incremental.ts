@@ -54,7 +54,7 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   const unchanged = await finishWithoutChanges(engine, plan, swept);
   if (unchanged) return unchanged;
 
-  await carryPurgesOfMoves(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, plan.filtered.renamed, slugLivenessOf(plan.gitContextRoot, plan.lastCommit, plan.modePath));
+  await carryPurgesOfMoves(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, root: plan.syncImportRoot, moves: plan.filtered.renamed, holds: plan.holds, liveness: slugLivenessOf(plan.gitContextRoot, plan.lastCommit, plan.modePath) });
 
   const combinedChanges = totalChanges + (plan.upgradeRechunk?.pagesAffected.length ?? 0);
   const noEmbed = opts.noEmbed || opts.embedDeferred === true || combinedChanges > 100;

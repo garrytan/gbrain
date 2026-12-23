@@ -159,20 +159,39 @@ async function moveUnfiledFacts(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: s
 
 const PURGE_LEDGERS = ['fact_purges', 'take_purges', 'page_purges'];
 
+type SlugMove = readonly [oldSlug: string, newSlug: string];
+
 /**
- * Copies the purge records of each old slug to its new one; refused when this login cannot see or copy every one. A schema
- * from before the ledgers has none of them and nothing to copy; one with only some of them is damaged, and is refused.
+ * The old slugs of `moves` something was purged from; refused when this login cannot see every purge record. A schema from
+ * before the ledgers has none of them and nothing to copy; one with only some of them is damaged, and is refused.
  */
-export async function carryPurgeRecords(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, moves: ReadonlyArray<readonly [oldSlug: string, newSlug: string]>): Promise<void> {
-  let [oldSlug, newSlug] = moves[0]!;
+export async function purgedSlugs(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, moves: readonly SlugMove[]): Promise<Set<string>> {
+  const [oldSlug, newSlug] = moves[0]!;
   try {
     const [ledgers] = await tx.executeRaw<{ absent: boolean; readable: boolean }>(`SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['${PURGE_LEDGERS.join("','")}']::text[]) AS t(rel)
       WHERE pg_catalog.to_regclass('public.' || t.rel) IS NOT NULL) AS absent, ${readsCompleteSql(PURGE_LEDGERS, '$1::text')} AS readable`, [sourceId]);
-    if (ledgers?.absent) return;
+    if (ledgers?.absent) return new Set();
     if (ledgers?.readable === false) throw purgesStayBehind(sourceId, oldSlug, newSlug);
-    const held = new Set((await tx.executeRaw<{ subject: string }>(`SELECT subject FROM fact_purges WHERE source_id = $1 AND subject = ANY($2::text[])
+    return new Set((await tx.executeRaw<{ subject: string }>(`SELECT subject FROM fact_purges WHERE source_id = $1 AND subject = ANY($2::text[])
       UNION SELECT subject FROM take_purges WHERE source_id = $1 AND subject = ANY($2::text[])`, [sourceId, moves.map(([slug]) => slug)])).map(row => row.subject));
-    for ([oldSlug, newSlug] of moves) if (held.has(oldSlug)) await carryGuards(tx, sourceId, oldSlug, newSlug);
+  } catch (error) {
+    throw (error as { code?: unknown } | null)?.code === '42501' ? purgesStayBehind(sourceId, oldSlug, newSlug) : error;
+  }
+}
+
+/** Copies the purge records of each old slug to its new one; refused when this login cannot see or copy every one, or the database drops a copy. */
+export async function carryPurgeRecords(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, moves: readonly SlugMove[]): Promise<void> {
+  const purged = await purgedSlugs(tx, sourceId, moves);
+  let [oldSlug, newSlug] = moves[0]!;
+  try {
+    for ([oldSlug, newSlug] of moves) if (purged.has(oldSlug)) {
+      await carryGuards(tx, sourceId, oldSlug, newSlug);
+      const [lost] = await tx.executeRaw(`SELECT 1 FROM fact_purges o WHERE o.source_id = $1 AND o.subject = $2 AND NOT EXISTS (SELECT 1 FROM fact_purges n
+          WHERE n.source_id = $1 AND n.subject = $3 AND n.visibility = o.visibility AND n.fact_hash = o.fact_hash)
+        UNION ALL SELECT 1 FROM take_purges o WHERE o.source_id = $1 AND o.subject = $2 AND NOT EXISTS (SELECT 1 FROM take_purges n
+          WHERE n.source_id = $1 AND n.subject = $3 AND n.claim_hash = o.claim_hash) LIMIT 1`, [sourceId, oldSlug, newSlug]);
+      if (lost) throw purgesStayBehind(sourceId, oldSlug, newSlug);
+    }
   } catch (error) {
     throw (error as { code?: unknown } | null)?.code === '42501' ? purgesStayBehind(sourceId, oldSlug, newSlug) : error;
   }

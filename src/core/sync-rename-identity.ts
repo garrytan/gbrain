@@ -202,6 +202,8 @@ export interface RenameIdentityInputs {
   live: LiveIdentityHolder[];
   /** Maps a Git path to its source-relative form; a page recording either form belongs to the range. */
   sourcePathOf?: (gitPath: string) => string;
+  /** See `ConfirmRenameOpts.movedFrom`. */
+  movedFrom?: string[];
   /** Where the target side was read (the base side is always a committed blob); defaults to `commit`. */
   targetSource?: RenameSideSource;
 }
@@ -236,7 +238,7 @@ export function decideRenameIdentities(manifest: SyncManifest, inputs: RenameIde
   };
   const baseCount = counter(baseSide, inputs.base), targetCount = counter(targetSide, inputs.target);
   // A live page belonging to a path this range removes or rewrites is the page being decided, not a competitor.
-  const rangeOrigins = new Set([...baseSide, ...targetSide].flatMap(path => [path, sourcePathOf(path)]));
+  const rangeOrigins = new Set([...baseSide, ...targetSide, ...(inputs.movedFrom ?? [])].flatMap(path => [path, sourcePathOf(path)]));
   const rangeSlugs = new Set([...rangeOrigins].map(path => resolveSlugForPath(path)).filter(Boolean));
   const competitors = inputs.live.filter(page => page.source_path !== null ? !rangeOrigins.has(page.source_path) : !rangeSlugs.has(page.slug));
   const liveIds = new Set(competitors.flatMap(page => page.fm_id ? [page.fm_id] : []));
@@ -313,6 +315,8 @@ export interface ConfirmRenameOpts {
   sourcePathOf?: (gitPath: string) => string;
   /** The caller holds `heldRenames`; without it a pair the database refused to read still throws its error. */
   holdUnreadable?: boolean;
+  /** Git paths an earlier part of the same run already moved away: a page still recorded there is that file's, not a competitor. */
+  movedFrom?: string[];
 }
 
 /**
@@ -380,7 +384,7 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'execute
   const decided: ConfirmedManifest = decideRenameIdentities({ ...manifest, renamed: pairs }, {
     base: path => baseIdentity.get(path) ?? NO_IDENTITY,
     target: path => targetIdentity.get(path) ?? NO_IDENTITY,
-    live, sourcePathOf: opts.sourcePathOf, targetSource: target === null ? 'working_tree' : 'commit',
+    live, sourcePathOf: opts.sourcePathOf, movedFrom: opts.movedFrom, targetSource: target === null ? 'working_tree' : 'commit',
   });
   if (held.length && !opts.holdUnreadable) throw held[0]!.cause;
   if (held.length) decided.heldRenames = held;
