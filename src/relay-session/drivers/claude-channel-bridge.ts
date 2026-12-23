@@ -604,6 +604,7 @@ export class ClaudeHookUdsBridge {
     let envelope: ReturnType<typeof computeCanonicalApprovalEnvelope>;
     try {
       mapped = mapClaudeHookToApprovalAction(req, this.opts.workspaceRoot, this.sanitizeOpts);
+      if (!relayV2Sanitize([mapped.displayTitle, mapped.displaySummary], this.sanitizeOpts).ok) throw new Error('approval_display_secret_blocked');
       envelope = computeCanonicalApprovalEnvelope({
         session_id: this.sessionId,
         target_id: this.targetId,

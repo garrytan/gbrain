@@ -6,17 +6,18 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ClaudeHookUdsBridge, sendClaudeHookUdsRequest } from '../src/relay-session/drivers/claude-channel-bridge.ts';
 import { CLAUDE_CLI_BIN_ENV_VAR, CLAUDE_CLI_DRIVER_ID } from '../src/relay-session/drivers/claude-cli.ts';
 import { RelayV2DriverRegistry } from '../src/relay-session/drivers/registry.ts';
 import type { RelayV2DriverEmittedEvent, RelayV2ManagedSession } from '../src/relay-session/drivers/stream-helpers.ts';
 import { RelayV2StreamSanitizer, relayV2Sanitize } from '../src/relay-session/sanitize.ts';
 import { openRelayV2Store } from '../src/relay-session/store.ts';
 import { storeVerifiedArtifactInStore } from '../src/relay-session/store-ops.ts';
-import { RelayV2WorkerDaemon } from '../src/relay-session/worker-client.ts';
+import { RelayV2WorkerDaemon, RelayV2WorkerRpcClient } from '../src/relay-session/worker-client.ts';
 
 const GATEWAY_TOKEN = ['hermes', 'login', 'value', '123456'].join('_');
 const GATEWAY_PASSWORD = ['opencode', 'login', 'value', '654321'].join('_');
@@ -43,6 +44,7 @@ const HOST_FILES: readonly (readonly [name: string, file: string, text: (value: 
   ['key with spaces around the equals sign', 'env', v => `GOOGLE_API_KEY = '${v}'\n`, 'envfile_login_777'],
   ['key that a later line empties', 'env', v => `export VOYAGE_API_KEY=${v}\nexport VOYAGE_API_KEY=""\n`, 'envfile_login_888'],
   ['password with a quote in it', 'env', v => `export DB_PASSWORD='${v.replaceAll("'", `'\\''`)}'\n`, "envfile'login'999"],
+  ['password with escaped signs in it', 'env', v => `export DB_PASSWORD="${v.replace(/["$]/g, '\\$&')}" # local\n`, 'env"file$login" 1010'],
   ['server admin token', 'serve/admin-token', v => `${v}\n`, 'ab12'.repeat(16)],
   ['Wakeshift key', 'wakeshift.key', v => v, fake('ws', 't_', 'WakeshiftLogin4455')],
   ['Wakeshift secret', 'wakeshift.secret', v => v, 'wakeshift_login_123'],
@@ -197,7 +199,7 @@ describe("logins in GBrain's own files", () => {
     write('config.json', JSON.stringify({ openai_api_key: 'provider_login_888' }));
     const sent: string[] = [];
     const daemon = new RelayV2WorkerDaemon({
-      env: { HOME: home }, ecosystemDrivers: { hermes_gateway: { url: 'ws://127.0.0.1:1', token: GATEWAY_TOKEN } },
+      env: { HOME: home, WORKER_API_KEY: 'worker_env_login_1' }, ecosystemDrivers: { hermes_gateway: { url: 'ws://127.0.0.1:1', token: GATEWAY_TOKEN } },
       rpc: { submitApproval: async (payload: { native_request_id: string }) => { sent.push(payload.native_request_id); return { ok: true, status: 200, data: {} }; } },
     } as unknown as ConstructorParameters<typeof RelayV2WorkerDaemon>[0]);
     daemon.selfFence.checkSessionSync = () => true;
@@ -205,9 +207,36 @@ describe("logins in GBrain's own files", () => {
       .forwardApprovalRequest('ses_approval', 1, { native_request_id: id, action_kind: 'command', action: { argv } });
     await forward('config-key', ['curl', '-H', 'Authorization: Bearer provider_login_888']);
     await forward('gateway-token', ['echo', GATEWAY_TOKEN]);
+    await forward('worker-env', ['echo', 'worker_env_login_1']);
     await forward('users-own-key', ['echo', PLAIN_KEY]);
     expect(sent).toEqual(['users-own-key']);
+
+    const uploaded: string[] = [];
+    const rpc = new RelayV2WorkerRpcClient({ mode: 'uds', socketPath: join(home, 'none.sock'), bearerToken: 'none' });
+    rpc.uploadArtifactPart = async (part) => { uploaded.push(String(part.content)); return { ok: true, status: 200, data: {} }; };
+    const sanitizeOpts = (daemon as unknown as { registry: RelayV2DriverRegistry }).registry.hostSanitizeOpts();
+    for (const text of ['provider_login_888', GATEWAY_TOKEN, 'worker_env_login_1', PLAIN_KEY]) {
+      const out = await rpc.uploadArtifact({ target_id: 't', worker_incarnation_id: 'w', session_id: 's', lease_epoch: 1, artifact_ref: 'a', kind: 'transcript_snapshot', content: `it is ${text}`, sanitizeOpts });
+      expect([text, out.ok]).toEqual([text, text === PLAIN_KEY]);
+    }
+    expect(uploaded).toEqual([`it is ${PLAIN_KEY}`]);
   });
+});
+
+test("a question from Claude that shows the session's hook token is refused", async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gbrain-rv2-hook-'));
+  chmodSync(root, 0o700);
+  const shown: string[] = [];
+  const bridge = await ClaudeHookUdsBridge.start({ sessionId: 'ses_hook', workspaceRoot: root, socketDir: root, hookTimeoutMs: 200, onApprovalRequest: ev => { shown.push(ev.display_summary ?? ''); } });
+  try {
+    const ask = (message: string) => sendClaudeHookUdsRequest(bridge.socketPath, { hook_token: bridge.hookToken, session_id: 'ses_hook', nonce: randomUUID(), hook_event_name: 'Elicitation', mode: 'form', message });
+    await ask(`the token is ${bridge.hookToken}`);
+    await ask('which colour?');
+    expect(shown).toEqual(['which colour?']);
+  } finally {
+    await bridge.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 describe('private keys GBrain hands out or serves with', () => {

@@ -55,7 +55,7 @@ import {
   type StagedHandoffEntry,
 } from './handoff-worker.ts';
 import { validatePinnedGitRemoteUrl, validateRemoteName } from './handoff-git.ts';
-import { relayV2Sanitize } from './sanitize.ts';
+import { relayV2Sanitize, type RelayV2SanitizeOpts } from './sanitize.ts';
 import { sha256Hex } from './store-rows.ts';
 import type {
   RelayV2ApprovalDecision,
@@ -460,8 +460,10 @@ export class RelayV2WorkerRpcClient {
     kind: RelayV2ArtifactKind;
     content: string;
     chunkBytes?: number;
+    /** The worker's own logins to look for; the server can't know them. */
+    sanitizeOpts?: RelayV2SanitizeOpts;
   }): Promise<WorkerRpcCallResult> {
-    if (!relayV2Sanitize(params.content, { detectOnly: true }).ok) return { ok: false, status: 422, data: { code: 'relay_secret_blocked' } };
+    if (!relayV2Sanitize(params.content, { ...params.sanitizeOpts, detectOnly: true }).ok) return { ok: false, status: 422, data: { code: 'relay_secret_blocked' } };
     const chunkLimit = Math.max(1024, Math.min(params.chunkBytes ?? RELAY_V2_ARTIFACT_CHUNK_BYTES, 256 * 1024));
     const wholeSha = sha256Hex(params.content);
     const parts: string[] = [];

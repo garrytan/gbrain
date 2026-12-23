@@ -369,9 +369,9 @@ export class RelayV2DriverRegistry {
 
   /**
    * What every session on this worker blocks besides the relay's own rules: the worker's gateway passwords and tokens,
-   * which may come from options or from a file anywhere, and the logins in GBrain's files under this worker's home.
+   * which may come from options or from a file anywhere, its secret environment values, and the logins in GBrain's files under its home.
    */
-  hostSanitizeOpts(): Pick<RelayV2SanitizeOpts, 'gbrainHome' | 'extraNeedles'> {
+  hostSanitizeOpts(): Pick<RelayV2SanitizeOpts, 'env' | 'gbrainHome' | 'extraNeedles'> {
     const extraNeedles: string[] = [];
     const collect = (read: () => readonly (string | null)[]): void => {
       try {
@@ -386,7 +386,7 @@ export class RelayV2DriverRegistry {
     if (hermes) collect(() => [resolveHermesGatewayToken(hermes)]);
     if (openClaw) collect(() => [resolveOpenClawToken(openClaw)]);
     const env = this.opts.env ?? process.env;
-    return { gbrainHome: env.GBRAIN_HOME || join(env.HOME || homedir(), '.gbrain'), extraNeedles };
+    return { env: { ...process.env, ...env }, gbrainHome: env.GBRAIN_HOME || join(env.HOME || homedir(), '.gbrain'), extraNeedles };
   }
 
   async startManagedSession(
@@ -397,6 +397,7 @@ export class RelayV2DriverRegistry {
     const req: StartManagedSessionRequest = {
       ...request,
       sanitizeOpts: {
+        env: host.env,
         gbrainHome: host.gbrainHome,
         ...request.sanitizeOpts,
         allowedWorkspaceRoots: request.sanitizeOpts?.allowedWorkspaceRoots ?? [request.cwd],

@@ -314,6 +314,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
       artifact_ref: bundleRef,
       kind: 'handoff_manifest',
       content: finalized.manifest_json,
+      sanitizeOpts: ctx.registry.hostSanitizeOpts(),
     });
     if (!upManifest.ok) {
       await cleanupPushedRef();
@@ -350,6 +351,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
       artifact_ref: transcriptRef,
       kind: 'transcript_snapshot',
       content: transcriptDoc,
+      sanitizeOpts: ctx.registry.hostSanitizeOpts(),
     });
     if (!upTranscript.ok) {
       await cleanupPushedRef();

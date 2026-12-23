@@ -234,7 +234,9 @@ function hostFileSecrets(name: string, text: string): string[] {
       const m = /^\s*(?:export\s+)?(\w+)\s*=\s*(.*)$/.exec(line);
       if (!m) continue;
       const raw = m[2]!.trim();
-      add(m[1]!, /^(["'])(.*?)\1(?:\s|$)/.exec(raw)?.[2]?.replaceAll(`'\\''`, "'") ?? raw.replace(/\s+#.*$/, ''));
+      const single = /^'((?:[^']|'\\'')*)'/.exec(raw)?.[1]?.replaceAll(`'\\''`, "'");
+      const double = /^"((?:[^"\\]|\\.)*)"/.exec(raw)?.[1]?.replace(/\\(["$`\\])/g, '$1');
+      add(m[1]!, single ?? double ?? raw.replace(/\s+#.*$/, ''));
     }
   }
   // A short plain word ("postgres" as a local password) would block ordinary text.
