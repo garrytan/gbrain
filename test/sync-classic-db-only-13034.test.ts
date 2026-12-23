@@ -3269,6 +3269,7 @@ for (const backend of testBackends()) {
     }, 150_000);
 
     test('Pass 7 Warning 1 + Warning 3 + exclude: valid-config ambiguous tie honors --skip-failed, symlinked monorepo root resolves Git-root gbrain.yml, and sync --full --exclude skips excluded destinations', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
       // Warning 1: ambiguous tie under VALID gbrain.yml + sync.holds=fail does not falsely blame gbrain.yml and honors --skip-failed.
       {
         const { sourceId, repo, home } = await makeClassicSource('p7-w1-valid-tie');
