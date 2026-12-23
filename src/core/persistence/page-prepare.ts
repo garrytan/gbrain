@@ -43,12 +43,13 @@ import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
 import { isTeamRuleSlug } from '../rules/record.ts';
 import { admitActionFrontmatter } from '../ledger/admission.ts';
-import { remoteLabelsChecked, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, storedWriterReadsHeld } from './page-visibility.ts';
+import { remoteFactsPreservationOptions, remoteLabelsChecked, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, storedWriterReadsHeld } from './page-visibility.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
+import { plainFactsLayout, renderFactsBodies } from '../facts/withdrawal-overlay.ts';
 import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
 import { tombstoneWindow } from './concept-rebuild.ts';
 import { existingHostIdFor } from './identity.ts';
@@ -59,6 +60,7 @@ import type { PreparedContentImport } from './prepared-import.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { requestPrincipal, type SqlEngine, type WriteRequest } from './model.ts';
 import { isUnboundSourcePage } from './unbound-source.ts';
+import { fileIsOldRendering } from './unimported-file.ts';
 import { slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
@@ -106,7 +108,7 @@ import { parseFenceRepairReceipt } from '../fence-repair/receipt.ts';
 import { fenceRepairCommit } from './effect-model.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
-import { readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
+import { labelEditRefused, readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
@@ -269,8 +271,8 @@ export function publishesDatabaseOnly(root: string, slug: string, snapshot: { pa
  * on an unmanaged brain passes `inferFrontmatter: false`).
  */
 export async function fileMatchesSnapshot(engine: BrainEngine, slug: string, bytes: string, snapshot: PageSnapshot,
-  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[]): Promise<boolean> {
-  return (await fileSnapshotDifference(engine, slug, bytes, snapshot, sourcePath, activePack, strippedRows)).length === 0;
+  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[], renderFacts = false): Promise<boolean> {
+  return (await fileSnapshotDifference(engine, slug, bytes, snapshot, sourcePath, activePack, strippedRows, renderFacts)).length === 0;
 }
 /**
  * GST-2603: what file bytes differ from the snapshot's page in, compared as fileMatchesSnapshot compares them (the stamps
@@ -278,16 +280,17 @@ export async function fileMatchesSnapshot(engine: BrainEngine, slug: string, byt
  * title, type, tags, body and timeline. Empty when the file holds the page; otherwise the reading closer to the page.
  */
 export async function fileSnapshotDifference(engine: BrainEngine, slug: string, bytes: string, snapshot: PageSnapshot,
-  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[]): Promise<string[]> {
+  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[], renderFacts = false): Promise<string[]> {
   snapshot = (await materializedSnapshot(engine, snapshot))!;
+  const bodies = (page: Pick<Page, 'compiled_truth' | 'timeline'>) => renderFacts ? renderFactsBodies(page) : ledgerApplies(snapshot) ? renderFactsBodies(page, plainFactsLayout) : page;
   const stored = { ...snapshot.page, frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}) };
-  const expected = storedReadings(stored).map(page => canonical(page, snapshot.tags));
+  const expected = storedReadings(stored).map(page => canonical({ ...page, ...bodies(page) }, snapshot.tags));
   const difference = async (content: string, inferred: boolean) => {
     const parsed = parseMarkdown(content, slug, { activePack });
     const type = importedFileType(parsed, snapshot.page, inferred);
     // Withdrawal overlays intentionally precede physical mirroring.
-    const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...await overlayCanonicalBodies(engine.executeRaw.bind(engine),
-      stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals }) }, parsed.tags);
+    const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...bodies(await overlayCanonicalBodies(engine.executeRaw.bind(engine),
+      stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })) }, parsed.tags);
     return expected.map(page => canonicalDifference(actual, page)).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
   };
   const raw = await difference(bytes, false);
@@ -353,23 +356,6 @@ export function labelEditFile(slug: string, before: Buffer | FileBytes, content:
   const fit = labelEditFit(slug, before, content, edit, snapshot, activePack);
   if (typeof fit === 'string') return fit;
   throw labelEditRefused(snapshot.page, fit.keys, edit);
-}
-/**
- * GST-2603: a label write's refusal when the page's file holds the page but cannot take `edit` line by line (`keys`: what
- * still differs, empty when the label line itself cannot be edited). Repairs count `label_edit_refused` as the page declining
- * the write, never toward the run's systemic-failure stop (repair/core.ts), whether the preview's check, the apply's check or
- * the managed publish (labelEditFile) refuses.
- */
-export function labelEditRefused(page: { source_id: string; slug: string }, keys: string[], edit: LabelEdit): OperationError {
-  const ref = `${page.source_id}:${page.slug}`;
-  const labels = [...Object.keys(edit.set), ...edit.remove].join(', ') || 'the label';
-  return keys.length
-    ? opError('label_edit_refused', `${ref} was not written: with only its label lines edited, its file still differs from the page in ${keys.join(', ')}.`,
-      `In the page's file, make ${keys.join(', ')} match the page (gbrain get --source ${page.source_id} -- ${page.slug} prints it), commit it, run gbrain sync --source ${page.source_id}, then preview the repair again.`,
-      { reason: 'file_differs', detail: keys.join(',') })
-    : opError('label_edit_refused', `${ref} was not written: its file's ${labels} line cannot be edited as one line.`,
-      `In the page's file, write ${labels} as one plain line in the frontmatter block (no block or multi-line value, no duplicate key; add a frontmatter block if the file has none), commit it, run gbrain sync --source ${page.source_id}, then preview the repair again.`,
-      { reason: 'label_line', detail: labels });
 }
 /**
  * labelEditFile without the refusal: the file to publish, or the fields that keep the edited file from reading as `content`
@@ -615,7 +601,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       ? (before instanceof FileBytes ? Buffer.from(before.subarray()) : before).toString('utf8') : null;
     const stripped = !snapshot.page.deleted_at ? options.mirrorStrippedRows : undefined;
     const matches = (bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped)
-      : beforeUtf8 !== null && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped))
+      : beforeUtf8 !== null && (await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped)
+        || (ledgerApplies(snapshot) && await fileIsOldRendering(engine, { source_id: row.source_id, slug: row.slug, raw_file_hash: beforeHash(), page_id: snapshot.page.id }, beforeUtf8) && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped, true))))
       // #13398: exactly the file an import left without a tag of the page is no local edit.
       || beforeUtf8 !== null && await keptWithoutTag(engine, row, beforeUtf8, beforeHash(), snapshot, importPath, options.activePack, stripped)
       || beforeUtf8 !== null && await waitingOnWhile(options.clock, 'git', () => committedBeforeCrlf(root, path, beforeUtf8, options.clock?.signal)).then(text => text !== null && fileMatchesSnapshot(engine, row.slug, text, snapshot, importPath, options.activePack, stripped));
@@ -1271,7 +1258,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const lean = options.coordinated === true && !targetDeleted && row.operation !== 'restore_page' && !versionTags;
   enterClaimStep(clock, 'import_content', undefined, 'db');
   const result = await importFromContent(engine, row.slug, content, {
-    ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, restoreHeldRows: p.keep_hidden_rows === true || !await storedWriterReadsHeld(engine, row.authority), householdOwner: () => storedWriterReadsHeld(engine, row.authority), activePack, fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
+    ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, ...await remoteFactsPreservationOptions(engine, row, Boolean(snapshot && isSegmentedPage(snapshot.page)), p.keep_hidden_rows === true), activePack, fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
     segmentedOwner: { kind: row.operation === 'edit_page' ? 'edit' : 'put', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: observedRevision },
     ...(lean ? { existingSnapshot: snapshot } : {}),
     // #6259: only owner-tier intents keep gate-owned markers; an ordinary put_page, local or remote, has them stripped.
