@@ -106,10 +106,8 @@ export interface SyncPathState {
   dbOnly?: boolean | 'unknown';
   /** Open work on the page or path (a queued/running/recovering request, a pending Git effect). */
   openWork: boolean;
-  /**
-   * #13712, a strict source: someone took the page's last write back out of `T` (sync-pass.ts `writesTakenBack`).
-   */
-  writeTakenBack?: true;
+  /** #13712, a strict source: a commit in `T`'s history undid the page's last write (git-undone-writes.ts). */
+  undoneInGit?: true;
   /**
    * #7130 (sync-origin-evidence.ts): for a live page whose file is absent, whether Git ever committed the file. Read only
    * for those paths; undefined until read. Anything but `committed` is no deletion evidence, so the page is held.
@@ -296,17 +294,17 @@ export function committedOnlyState(s: SyncPathState): SyncPathState {
  * held the file and left as the database has it otherwise.
  */
 function gitWins(s: SyncPathState): Matched {
-  const verdict: Matched = undoneInGit(s) ? { cls: 'import', settled: false, action: 'import' } : gitVerdict(committedOnlyState(s));
+  const verdict: Matched = lastWriteUndone(s) ? { cls: 'import', settled: false, action: 'import' } : gitVerdict(committedOnlyState(s));
   const before = afterHold(s, true).cls;
   return verdict.cls === before ? verdict : { ...verdict, gitWins: before };
 }
 
 /**
- * #13712: whether a commit took the page's last write back out (`git revert`, a merge that keeps the older file) by bringing
- * back a file its import record names. The record proves the page only at the write's own bytes, so the commit is imported.
+ * #13712: whether the history shows that the page's last write was undone (git-undone-writes.ts) by bringing back a file its
+ * import record names. The record proves the page only at the write's own bytes, so the commit is imported.
  */
-function undoneInGit(s: SyncPathState): boolean {
-  return s.writeTakenBack === true && !s.openWork && !s.spelling && !s.dbOnly && s.page?.live === true && !!s.attested?.hash
+function lastWriteUndone(s: SyncPathState): boolean {
+  return s.undoneInGit === true && !s.openWork && !s.spelling && !s.dbOnly && s.page?.live === true && !!s.attested?.hash
     && s.level !== null && s.levelSha256 !== null && s.levelSha256 !== s.attested.hash && !!s.record?.blobOids.includes(s.level);
 }
 

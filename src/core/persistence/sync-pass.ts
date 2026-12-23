@@ -28,7 +28,7 @@ import { dbOnlyVerdict, hasUnresolvedDbOnlyDeclaration, isDeclaredDbOnlySlug, is
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { currentCompanyBrainSync, getCompanyBrainProfile } from '../company-brain/profile.ts';
 import { sha256 } from './digest.ts';
-import { hashFile } from './large-file.ts';
+import { writesUndoneInGit } from './git-undone-writes.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { colonFileRefusal, COLON_REFUSAL_MESSAGES, readSyncFile, resolveManagedSyncContext, syncExcludePatterns, syncGitAsync, type ManagedSyncContext, type SyncFileRefusal } from './sync-discovery.ts';
 import { isWindowsColonTarget } from './native-file-target.ts';
@@ -653,33 +653,12 @@ async function revParse(gitRoot: string, rev: string): Promise<string | null> {
   return out.ok ? Buffer.concat(chunks).toString('utf8').trim() || null : null;
 }
 
-/**
- * #13712, a strict source: the paths whose page's last write someone took back out of Git. `T` has another file there than the write
- * left (`hash`, null when it removed the file); this says whether that is an undo. It is not where this repository does not hold the
- * write's commit (a checkout cloned again before a push), nor where the disk still is as the write left it (a commit from an index an
- * interrupted write left behind, a write `T` does not hold yet).
- */
-export async function writesTakenBack(gitRoot: string, writes: ReadonlyArray<{ path: string; commit: string | null | undefined; hash: string | null }>): Promise<Set<string>> {
-  const named = writes.filter(({ commit }) => /^[0-9a-f]{40,64}$/.test(commit ?? ''));
-  if (!named.length) return new Set();
-  const chunks: Buffer[] = [];
-  const read = await hardenedGitStream(gitRoot, ['cat-file', '--batch-check'], { timeoutMs: 60_000, stdin: [...new Set(named.map(({ commit }) => commit))].join('\n') + '\n', onChunk: chunk => { chunks.push(chunk); } });
-  if (!read.ok) return new Set();
-  const held = new Set(Buffer.concat(chunks).toString('utf8').split('\n').filter(line => line.split(' ')[1] === 'commit').map(line => line.split(' ')[0]!));
-  const onDisk = (path: string): string | null => { try { return hashFile(join(gitRoot, path)); } catch { return null; } };
-  return new Set(named.filter(({ path, commit, hash }) => {
-    if (!held.has(commit!)) return false;
-    const disk = onDisk(path);
-    return disk !== null && disk !== hash;
-  }).map(({ path }) => path));
-}
-
-/** `SyncPathState.writeTakenBack` for the entries whose file is not the page's last write, and their class with it. */
-async function markWritesTakenBack(gitRoot: string, entries: ShadowPath[]): Promise<void> {
-  const undone = await writesTakenBack(gitRoot, entries.filter(({ state }) => state.levelSha256 !== null && state.levelSha256 !== state.attested!.hash)
-    .map(({ path, state }) => ({ path, commit: state.attested!.commit, hash: state.attested!.hash })));
+/** `SyncPathState.undoneInGit` for the entries whose file is not the page's last write, and their class with it. */
+async function markUndoneInGit(gitRoot: string, head: string, entries: ShadowPath[], assertActive?: () => void): Promise<void> {
+  const undone = await writesUndoneInGit(gitRoot, head, entries.filter(({ state }) => state.levelSha256 !== null && state.levelSha256 !== state.attested!.hash)
+    .map(({ path, state }) => ({ path, commit: state.attested!.commit, removed: false, level: state.level })), assertActive);
   for (const entry of entries) if (undone.has(entry.path)) {
-    const state = { ...entry.state, writeTakenBack: true as const };
+    const state = { ...entry.state, undoneInGit: true as const };
     Object.assign(entry, { state, result: classifySyncPath(state, { strict: true }) });
   }
 }
@@ -1026,7 +1005,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
       const state = { ...entry.state, levelSha256: sha256(bytes) };
       Object.assign(entry, { state, result: classifySyncPath(state, { strict }) });
     }
-    if (strict) await markWritesTakenBack(gitRoot, needBytes);
+    if (strict) await markUndoneInGit(gitRoot, head, needBytes, input.pass?.assertActive);
     timings.level_bytes = t();
   }
   if (strict && input.pass?.conversion) bindConversion(paths, scope, input.pass.conversion);

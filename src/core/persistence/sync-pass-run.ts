@@ -33,7 +33,8 @@ import { OPEN_AT_STAMP_CAP, passFingerprint, readPassRow, SYNC_ORIGIN_DELETED_OP
   type PassKind, type PassOutcome, type SyncSelection } from './sync-pass-row.ts';
 import { readSyncAdmission, type SyncAdmission } from './sync-admission.ts';
 import { faultPoint } from './fault-points.ts';
-import { passFoldBase, passIdleProbe, readLevelHead, readShadowLevel, workingFileStat, workingIdleChange, writesTakenBack, type PassLevelCache, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
+import { writesUndoneInGit } from './git-undone-writes.ts';
+import { passFoldBase, passIdleProbe, readLevelHead, readShadowLevel, workingFileStat, workingIdleChange, type PassLevelCache, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
 import { ownWritebackCommit, type PassFold } from './sync-pass-fold.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { openPassRequests, settleCarried } from './sync-pass-carried.ts';
@@ -246,9 +247,9 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     `SELECT id, slug, source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, ${databaseOnlyPageSql('pages')} AS unbound, database_only_reason AS reason,
       (SELECT r.outcome->'persistence'->>'git_commit' FROM persistence_requests r WHERE r.id=pages.revision_write_request_id AND r.state='committed') AS closed_by, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])`, [level.sourceId, slugs], rawOpts) : [])
     .map(page => [page.slug, page]));
-  // #13712: a strict source's private page keeps no file, so a file at its path imports only when it brings the page's last edit back out.
+  // #13712: a strict source's private page keeps no file, so a file at its path imports only when Git undid the page's last edit.
   const withheld = (entry: ShadowPath) => { const page = level.strict ? holders.get(slugOf.get(entry.path) ?? '') : undefined; return page && isPrivacyClass(page.reason) && !page.deleted && page.source_path === null ? page : undefined; };
-  const reopened = await writesTakenBack(level.gitRoot, fresh.flatMap(entry => { const page = withheld(entry); return page ? [{ path: entry.path, commit: page.closed_by, hash: null }] : []; }));
+  const reopened = await writesUndoneInGit(level.gitRoot, level.head, fresh.flatMap(entry => { const page = withheld(entry); return page ? [{ path: entry.path, commit: page.closed_by, removed: true, level: entry.state.level }] : []; }), assertActive);
   const gitPathOfOrigin = (origin: string) => level.slugMode === 'source-root' && level.scope ? `${level.scope}/${syncOriginPath(origin)}` : syncOriginPath(origin);
   // #6887: a both-moved import imports when the page still holds what its recorded disk blob imports (sync-screen.ts driftBaselineContent).
   const bothDrift = imports.filter(entry => entry.result.cls === 'drift' && entry.result.side === 'both' && entry.pageId !== null);
