@@ -1,12 +1,14 @@
 /**
  * Protects: saving a chat again as it was given changes nothing on a page that hides values. Whatever mix of hidden and
  * plain messages the page holds (equal messages, several in one minute, messages split over pages, speakers, private keys),
- * each message takes its own stored text again, secret-store markers included, and messages added since are saved as they are. 600 generated chats with a fixed seed. Every credential is made up.
+ * each message takes its own stored text again, secret-store markers included, and messages added since are saved as they are. And whatever is
+ * edited at its source, no other character of it is lost. Generated chats with a fixed seed. Every credential is made up.
  */
 import { expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { loadImportRedactionPatterns, redactSession, renderSessionParts, type RedactedSession } from '../src/core/transcripts/render.ts';
+import { loadImportRedactionPatterns, redactSession, renderSessionParts, speakerLabel, type RedactedSession } from '../src/core/transcripts/render.ts';
 import { keepHidden, keepHiddenRaw, readSavedText } from '../src/core/transcripts/saved-redaction.ts';
+import { neutralizeOutsideText } from '../src/core/outside-content.ts';
 import type { ParsedSession } from '../src/core/transcripts/types.ts';
 
 const KEY = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');
@@ -175,10 +177,86 @@ test('a title or metadata value that ends in an ellipsis keeps every word added 
 
 test('an undated opening message of an archived day keeps its store id, and so does a moved one while the setting is on', () => {
   const patterns = loadImportRedactionPatterns('/nonexistent');
-  const session: ParsedSession = { meta: { harness: 'codex', sessionId: 'chat', startedAt: '2026-10-01T09:00:00.000Z' }, messages: [{ role: 'user', text: `deploy ${KEY}` }, { role: 'assistant', timestamp: '2026-10-01T10:00:00.000Z', text: 'done' }] };
+  const session: ParsedSession = { meta: { harness: 'codex', sessionId: 'chat', startedAt: '2026-10-01T09:00:00.000Z' }, messages: [{ role: 'user', timestamp: undefined, text: `deploy ${KEY}` }, { role: 'assistant', timestamp: '2026-10-01T10:00:00.000Z', text: 'done' }] };
   const at = Date.UTC(2026, 9, 1, 10);
   const again = (minute: number, on: boolean) => keepHidden(session, redactSession(session, on ? { patterns } : { patterns: [], credentials: false }), () => redactSession(session, { patterns, labeledEcho: true }),
     { titles: [], markers: MARKER, minutes: new Map([[minute, [{ at: minute, speaker: 'User', text: `deploy ${MARKER}` }]]]), original: () => KEY, cronJob: null }, [0, 1]).session.messages[0]!.text;
   expect([again(at, false), again(at, true), again(at - 60_000, true)]).toEqual([`deploy ${MARKER}`, `deploy ${MARKER}`, `deploy ${MARKER}`]);
   expect(again(at - 60_000, false)).toBe(`deploy ${KEY}`);
+});
+
+test('a stored value beside one without an id keeps every character that was added to it', () => {
+  const patterns = loadImportRedactionPatterns('/nonexistent');
+  const value = 'alice@example.com';
+  const marker = '<REDACTED:user-pattern:ss_0123456789ab>';
+  const at = Date.UTC(2026, 9, 1, 10);
+  const again = (text: string, on = false) => {
+    const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z', title: text, raw: { cwd: text } }, messages: [{ role: 'user', timestamp: '2026-10-01T10:00:00.000Z', text }] };
+    const saves = redactSession(session, on ? { patterns } : { patterns: [], credentials: false });
+    const earlier = () => redactSession(session, { patterns, labeledEcho: true });
+    const stored = `mail <REDACTED:aws_access_key>${marker}`;
+    const kept = keepHidden(session, saves, earlier, { titles: [stored], markers: marker, minutes: new Map([[at, [{ at, speaker: 'User', text: stored }]]]), original: () => value, cronJob: null });
+    return [kept.session.messages[0]!.text, kept.session.meta.title, keepHiddenRaw(session, saves.session.meta.raw!, earlier, { cwd: stored }, () => value).cwd];
+  };
+  const all = (text: string) => [text, text, text];
+  expect(again(`mail ${KEY}${value}`)).toEqual(all(`mail ${KEY}${marker}`));
+  expect(again(`mail ${KEY}${value}munity`)).toEqual(all(`mail ${KEY}${marker}munity`));
+  expect(again(`mail ${KEY}${value}munity and more`)).toEqual(all(`mail ${KEY}${marker}munity and more`));
+  expect(again(`mail ${KEY}bob@example.com`)).toEqual(all(`mail ${KEY}bob@example.com`));
+  expect(again(`mail ${KEY}${value}`, true)).toEqual(all(`mail <REDACTED:user-pattern>${marker}`));
+});
+
+test('whatever is edited at its source, putting the stored originals back gives the text as it is there now', async () => {
+  let seed = 3;
+  const below = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >>> 12) % n;
+  const pick = <T,>(of: readonly T[]) => of[below(of.length)]!;
+  const patterns = loadImportRedactionPatterns('/nonexistent');
+  const originals = new Map([[KEY, 'ss_00000000000a'], [PASSWORD, 'ss_00000000000b'], ['alice@example.com', 'ss_00000000000c'], [PEM, 'ss_00000000000d']]);
+  const values = new Map([...originals].map(([value, id]) => [id, value]));
+  const words = ['deploy', 'now', 'password:', ' ', '\n', '', 'x', 'munity', '1', '…', '**bold**', 'bob@example.com', ['AKIA', 'QRSTUVWXYZABCDEF'].join(''), 'z'.repeat(300), ...originals.keys(), ...originals.keys()];
+  const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const lost: string[] = [];
+  let changed = 0;
+  for (let run = 0; run < 1200; run++) {
+    let at = Date.UTC(2026, 9, 1, 10);
+    const text = (n: number) => Array.from({ length: 1 + below(n) }, () => pick(words)).join(pick([' ', '', '\n']));
+    const message = (): ParsedSession['messages'][number] => ({ role: pick(['user', 'assistant'] as const), timestamp: new Date(at += below(3) * 20_000).toISOString(), ...(below(4) ? {} : { speaker: pick(['alice-example', `bob ${KEY}`]) }), text: text(7) });
+    const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: `chat-${run}`, startedAt: new Date(at).toISOString(), title: text(4) || 'x', raw: { cwd: text(3) } }, messages: Array.from({ length: 1 + below(8) }, message) };
+    const redacted = below(3) ? redactSession(session, { patterns, labeledEcho: true }) : redactSession(session, { patterns: [], credentials: false });
+    const repaired = [...originals].filter(() => below(3));
+    const repair = <T extends string | undefined>(given: T) => repaired.reduce((t, [value, id]) => t?.replaceAll(value, `<REDACTED:kind:${id}>`), given as string | undefined) as T;
+    const saved: RedactedSession = { ...redacted, session: { meta: { ...redacted.session.meta, title: repair(redacted.session.meta.title), raw: { cwd: repair(redacted.session.meta.raw!.cwd as string) } }, messages: redacted.session.messages.map(m => ({ ...m, text: repair(m.text), ...(m.speaker ? { speaker: repair(m.speaker) } : {}) })) } };
+    const size = pick([700, 1200, 100_000]);
+    const stored = renderSessionParts(saved, { sourcePath: '', layout: size === 100_000 ? 'single' : 'split', partTargetBytes: size }).parts;
+    const engine = { executeRaw: async (sql: string) => sql.includes('secret_store') ? [] : stored.map((p, id) => ({ id, title: p.frontmatter.title, body: `${p.body.trimEnd()}\n`, segmented: false, cron_job: null, hides: true })) } as unknown as BrainEngine;
+    const found = await readSavedText(engine, 'default', 'chat');
+    if (!found) continue;
+    const edit = (given: string) => {
+      const from = below(given.length + 1);
+      return pick([given, given, `${given}${pick(words)}`, `${pick(words)}${given}`, `${given.slice(0, from)}${pick(words)}${given.slice(from)}`, given.slice(0, from) + given.slice(from + 1 + below(20)), given.replaceAll(pick([...originals.keys()]), pick(words))]);
+    };
+    const messages = session.messages.map(m => ({ ...m, text: edit(m.text), ...(m.speaker ? { speaker: edit(m.speaker) || 'x' } : {}) }));
+    if (!below(4)) messages.splice(below(messages.length), 1);
+    if (!below(3) || !messages.length) messages.splice(below(messages.length + 1), 0, { ...message(), timestamp: (messages[0] ?? session.messages[0]!).timestamp });
+    const edited: ParsedSession = { meta: { ...session.meta, title: edit(session.meta.title!) || 'x', raw: { cwd: edit(session.meta.raw!.cwd as string) } }, messages };
+    changed++;
+    const original = (id: string) => values.get(id) ?? null;
+    const now = redactSession(edited, { patterns: [], credentials: false });
+    const earlier = () => redactSession(edited, { patterns, labeledEcho: true });
+    const kept = keepHidden(edited, now, earlier, { ...found, original });
+    const raw = keepHiddenRaw(edited, now.session.meta.raw!, earlier, saved.session.meta.raw!, original).cwd as string;
+    const check = (what: string, given: string, shown: string) => {
+      const [a, b] = [neutralizeOutsideText(given).trim(), neutralizeOutsideText(shown).trim().replace(/<REDACTED [^<>]+>/g, m => m.replaceAll(' ', ':'))];
+      const parts = b.split(/(<REDACTED:[^<>\s]+>)/).map((part, i) => i % 2 === 0 ? literal(part) : (original(/ss_[0-9a-f]{12}/.exec(part)?.[0] ?? '') ?? '') ? literal(neutralizeOutsideText(original(/ss_[0-9a-f]{12}/.exec(part)![0])!)) : '[^]+?');
+      if (!new RegExp(`^${parts.join('')}$`).test(a)) lost.push(`chat ${run} ${what}: ${JSON.stringify(a)} is now ${JSON.stringify(b)}`);
+    };
+    check('title', now.session.meta.title!, kept.session.meta.title!);
+    check('cwd', edited.meta.raw!.cwd as string, raw);
+    for (const [i, m] of edited.messages.entries()) {
+      check(`message ${i}`, m.text, kept.session.messages[i]!.text);
+      if (m.speaker) check(`speaker ${i}`, speakerLabel(now.session.messages[i]!), speakerLabel(kept.session.messages[i]!));
+    }
+  }
+  expect(changed).toBeGreaterThan(1000);
+  expect(lost).toEqual([]);
 });

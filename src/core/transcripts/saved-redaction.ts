@@ -176,21 +176,36 @@ function hiddenSpans(text: string, read: string, prefix = false): Span[] | null 
 /**
  * What `stored` hides of `text`, or null when it wasn't saved from it. Each value must be the one its secret-store id
  * stands for, or something `earlier` (the text as earlier versions saved it) hides too: a message that grew at its source
- * isn't taken for a long hidden value.
+ * isn't taken for a long hidden value. Where a marker with an id touches one without, only the stored value stays hidden:
+ * what the other one stood for can't be told from text added to either.
  */
 function storedSpans(text: string, stored: string, earlier: () => string | undefined, original: SavedText['original']): Span[] | null {
   const spans = hiddenSpans(text, stored);
   if (!spans?.length) return spans;
   let known: Span[] | undefined;
-  const right = ({ from, to, marker }: Span) => {
+  const kept: Span[] = [];
+  for (const { from, to, marker } of spans) {
     const values = valuesOf(marker, original);
-    const hidden = text.slice(from, to);
-    if (!values.includes(null)) return written(values.join('')).includes(hidden);
-    if (!values.every(value => value === null || written(value).some(form => hidden.includes(form)))) return false;
+    if (!values.includes(null)) {
+      if (!written(values.join('')).includes(text.slice(from, to))) return null;
+      kept.push({ from, to, marker });
+      continue;
+    }
     known ??= hiddenSpans(text, earlier() ?? '') ?? [];
-    return known.some(k => k.from <= from && to <= k.to);
-  };
-  return spans.every(right) ? spans : null;
+    // When all of it is hidden there too, but as more values, one was added.
+    if (!known.some(k => k.from <= from && to <= k.to && (to - from < k.to - k.from || k.marker.split(HIDDEN).length <= marker.split(HIDDEN).length))) return null;
+    if (values.every(value => value === null)) kept.push({ from, to, marker });
+    let at = from;
+    for (const [i, value] of values.entries()) {
+      if (value === null) continue;
+      const form = written(value).find(form => text.slice(at, to).includes(form));
+      if (form === undefined) return null;
+      const start = text.indexOf(form, at);
+      at = start + form.length;
+      kept.push({ from: start, to: at, marker: marker.match(MARKER)![i]! });
+    }
+  }
+  return kept;
 }
 
 /** What `stored` hides of the start of `text`, up to `end`, when `text` is the same with more after it; null when it isn't. */
@@ -211,11 +226,17 @@ function grownSpans(text: string, stored: string, earlier: () => string, origina
   return same && { spans: same, end };
 }
 
-/** `text` with `spans` hidden, and the parts of `more` that none of them touches. */
+/** `text` with `spans` hidden, and whatever they leave of `more`. */
 function hide(text: string, spans: Span[], more: Span[]): string {
   let out = '';
   let at = 0;
-  for (const { from, to, marker } of [...spans, ...more.filter(m => !spans.some(s => s.from < m.to && m.from < s.to))].sort((a, b) => a.from - b.from || b.to - a.to)) {
+  const others = more.flatMap(m => {
+    const within = spans.filter(s => s.from < m.to && m.from < s.to).sort((a, b) => a.from - b.from);
+    const markers = m.marker.match(MARKER) ?? [];
+    if (!within.length) return [m];
+    return [...within, null].map((s, i) => ({ from: i ? within[i - 1]!.to : m.from, to: s ? s.from : m.to, marker: markers.at(i ? -1 : 0)! })).filter(gap => gap.from < gap.to);
+  });
+  for (const { from, to, marker } of [...spans, ...others].sort((a, b) => a.from - b.from || b.to - a.to)) {
     if (from < at) continue;
     out += text.slice(at, from) + marker;
     at = to;
