@@ -1,14 +1,17 @@
 /** #2426, #13778: what Git says about pages whose file is gone from the checkout. */
 import type { BrainEngine } from '../../core/engine.ts';
 import { serr } from '../../core/console-prefix.ts';
-import { sanitizePathForDisplay } from '../../core/sync.ts';
+import { DEFAULT_SOURCE_ID, sanitizePathForDisplay } from '../../core/sync.ts';
 import { committedFileVersions } from '../../core/sync-reconcile.ts';
 import { fetchMissingHistory, hasCommit, isShallow, lostHistory, type PageAge } from '../../core/synced-history.ts';
 import { parseMarkdown } from '../../core/markdown.ts';
+import { readPageTextIdentity } from '../../core/engine-sql/page-text-identity.ts';
 import { contentHash, contentHashLegacy } from '../../core/utils.ts';
 import { execFileSync } from '../../core/spawn.ts';
 import { gitChildEnv } from '../../core/git-env.ts';
 import { shellQuote } from '../../core/shell-quote.ts';
+import { resolveSlugsForRemovedPaths, type RefusedSlugResolution } from '../../core/sync-git.ts';
+import type { SyncPlan } from './sync-run.ts';
 
 export interface StalePageOrigins { committed: string[]; neverCommitted: string[] }
 
@@ -54,20 +57,41 @@ export async function stalePageOrigins(engine: BrainEngine, input: {
   return origins;
 }
 
+/**
+ * The pages of files that left the source. A page that records no file is only named by the file's path: it is the file's page
+ * when it holds the text the file had at the last synced commit, or is the code page that names the file. Any other page is
+ * another note; it is named on stderr and its file is in `kept`. A company source follows its own manifest.
+ */
+export async function resolveOwnPages(
+  engine: BrainEngine, plan: Pick<SyncPlan, 'company' | 'gitContextRoot' | 'lastCommit' | 'syncScopeRelPath' | 'modePath'>,
+  sourceId: string | undefined, paths: string[], what: string,
+): Promise<{ slugs: Map<string, string>; refused: RefusedSlugResolution[]; kept: Set<string> }> {
+  const { slugs, refused, derived } = await resolveSlugsForRemovedPaths(engine, paths, sourceId);
+  const kept = new Set<string>();
+  if (plan.company || !derived?.size) return { slugs, refused, kept };
+  const sid = sourceId ?? DEFAULT_SOURCE_ID;
+  const gitPath = (path: string) => { const inScope = `${plan.syncScopeRelPath}/${path}`; return plan.syncScopeRelPath && plan.modePath(inScope) === path ? inScope : path; };
+  const pages = [...derived].map(path => ({ slug: slugs.get(path)!, path, gitPath: gitPath(path), objects: [`${plan.lastCommit}:${gitPath(path)}`] }));
+  const same = await pagesWithTextOf(engine, sid, plan.gitContextRoot, pages);
+  const others = pages.filter(({ slug }) => !same.has(slug));
+  for (const { path } of others) { kept.add(path); slugs.delete(path); }
+  reportKeptPages(sid, others.map(({ slug }) => slug), `A file whose name leads to the same page ${what}, but the page records no file and has another text.`);
+  return { slugs, refused, kept };
+}
+
 /** The pages whose text is the text of one of their Git `objects`: a blob, or `<commit>:<path>`. */
 export async function pagesWithTextOf(
-  engine: BrainEngine, sid: string, root: string, pages: ReadonlyArray<{ slug: string; gitPath: string; objects: readonly string[] }>,
+  engine: BrainEngine, sid: string, root: string, pages: ReadonlyArray<{ slug: string; path?: string; gitPath: string; objects: readonly string[] }>,
 ): Promise<Set<string>> {
   const same = new Set<string>();
   const wanted = pages.filter(page => page.objects.length);
   for (let i = 0; i < wanted.length; i += 100) {
     const batch = wanted.slice(i, i + 100);
     const texts = readObjects(root, batch.flatMap(page => page.objects));
-    const rows = await engine.executeRaw<{ slug: string; type: string; content_hash: string | null }>(
-      'SELECT slug, type, content_hash FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sid, batch.map(page => page.slug)]);
-    const stored = new Map(rows.map(row => [row.slug, row]));
-    for (const { slug, gitPath, objects } of batch) {
+    const stored = await readPageTextIdentity(engine, sid, batch.map(page => page.slug));
+    for (const { slug, path, gitPath, objects } of batch) {
       const row = stored.get(slug);
+      if (path !== undefined && row?.code_file === path) { same.add(slug); continue; }
       if (row && objects.some(object => {
         const text = texts.get(object);
         if (text === undefined) return false;

@@ -6,7 +6,7 @@
  * Real Git, no network: a wrapper sends the clone and fetch of the example address to a local bare repository. PGLite, and
  * PostgreSQL when DATABASE_URL is set.
  */
-import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -60,24 +60,18 @@ async function cloneByHand(...how: string[]): Promise<void> {
 /** One note is deleted and one renamed upstream, not in the second it was imported: Git keeps whole seconds. */
 function deleteAndRename(): void { Bun.sleepSync(1100); git(seed, 'rm', '-q', 'gone.md'); git(seed, 'mv', 'old.md', 'new.md'); upstream('delete and rename'); }
 
-const engines: Array<{ name: string; open: () => Promise<{ engine: BrainEngine; close: () => Promise<void> }> }> = testBackends().map(name => ({
-  name,
-  open: async () => {
-    if (name === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
+for (const backend of testBackends()) describe(`a lost clone (${backend})`, () => {
+  let close: (() => Promise<void>) | undefined;
+  beforeAll(async () => {
+    if (backend === 'postgres') return void ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
     const pglite = new PGLiteEngine();
     await pglite.connect({});
     await pglite.initSchema();
-    return { engine: pglite, close: () => pglite.disconnect() };
-  },
-}));
-
-for (const backend of engines) describe(`a lost clone (${backend.name})`, () => {
-  let opened: { engine: BrainEngine; close: () => Promise<void> } | undefined;
-  afterAll(async () => { await opened?.close(); if (work) rmSync(work, { recursive: true, force: true }); });
+    [engine, close] = [pglite, () => pglite.disconnect()];
+  }, 120_000);
+  afterAll(async () => { await close?.(); if (work) rmSync(work, { recursive: true, force: true }); });
 
   beforeEach(async () => {
-    opened ??= await backend.open();
-    engine = opened.engine;
     await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1', []);
     await engine.executeRaw("DELETE FROM pages WHERE source_id = 'notes'", []);
     await engine.executeRaw("DELETE FROM sources WHERE id = 'notes'", []);
@@ -247,6 +241,48 @@ exec '${realGit}' "$@"
     loseClone();
     expect(await sync()).toContain('the page records no file and has another text');
     expect(await slugs()).toContain('diary');
+  }, 90_000);
+
+  test.each([{ exclude: ['diary-.md'] }, {}])('a file whose name leads to the slug of a page that is not its own is renamed (%j)', async opts => {
+    writeFileSync(join(seed, 'diary-.md'), note('not for the brain')); upstream('diary');
+    await sync({ exclude: ['diary-.md'] });
+    await brainOnly('diary');
+    const before = (await pages()).find(page => page.slug === 'diary')!;
+    git(seed, 'mv', 'diary-.md', 'new.md'); upstream('rename diary');
+    loseClone();
+    expect(await sync(opts)).toContain('the page records no file and has another text');
+    expect(await slugs()).toEqual(['diary', 'gone', 'keep', 'more', 'new', 'old']);
+    expect((await pages()).find(page => page.slug === 'diary')!.id).toBe(before.id);
+    expect((await engine.getPage('diary', { sourceId: 'notes' }))!.compiled_truth).toContain('Only the brain has this.');
+    expect((await engine.getPage('new', { sourceId: 'notes' }))!.compiled_truth).toContain('The not for the brain note');
+    await sync(opts);
+    expect(await slugs()).toContain('diary');
+  }, 90_000);
+
+  test('an excluded file whose name leads to the slug of a page that is not its own is edited', async () => {
+    writeFileSync(join(seed, 'diary-.md'), note('not for the brain')); upstream('diary');
+    const opts = { exclude: ['diary-.md'] };
+    await sync(opts);
+    await brainOnly('diary');
+    writeFileSync(join(seed, 'diary-.md'), note('still not for the brain')); upstream('edit diary');
+    loseClone();
+    await sync(opts);
+    expect(await slugs()).toContain('diary');
+  }, 90_000);
+
+  test('pages from before gbrain recorded files follow a rename and a deletion, also code', async () => {
+    for (const name of ['moved', 'removed']) writeFileSync(join(seed, `${name}.ts`), `export function ${name}(): string {\n  return 'the ${name} file';\n}\n`);
+    upstream('code');
+    await sync({ strategy: 'auto' });
+    await engine.executeRaw("UPDATE pages SET source_path = NULL WHERE source_id = 'notes'", []);
+    const before = await pages();
+    git(seed, 'rm', '-q', 'removed.ts'); git(seed, 'mv', 'moved.ts', 'kept.ts'); git(seed, 'mv', 'old.md', 'new.md'); upstream('rename and delete');
+    loseClone();
+    await sync({ strategy: 'auto' });
+    expect(await slugs()).toEqual(['gone', 'keep', 'kept-ts', 'more', 'new']);
+    const id = (list: typeof before, slug: string) => list.find(page => page.slug === slug)!.id;
+    const after = await pages();
+    expect([id(after, 'kept-ts'), id(after, 'new')]).toEqual([id(before, 'moved-ts'), id(before, 'old')]);
   }, 90_000);
 
   test('which file a page records can\'t be read: the page of another note stays', async () => {
