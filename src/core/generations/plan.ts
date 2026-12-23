@@ -37,6 +37,8 @@ export interface PlanInput {
   valve: { windowRetired: number; ownedTotal: number };
   /** The held reason an operator release overrides (`shrunk`, `valve`, `attempts_exhausted`). */
   release?: HeldReason;
+  /** An operator release that touches only items the ledger recorded as they are now (`releaseKeepsEdited`); `evidence` is not consulted. */
+  keepEdited?: boolean;
   /** An operator-approved retirement (a previewed repair): retire exactly these live owned keys, keep the rest; no floor or valve. */
   approvedRetire?: readonly string[];
   /** The identity each approved key had when the operator previewed it; a key edited since is not retired. */
@@ -44,9 +46,9 @@ export interface PlanInput {
 }
 
 export type Plan =
-  | { kind: 'publish'; puts: ProposedItem[]; kept: string[]; adopted: string[]; retires: string[]; carried: string[]; protectedKeys: string[] }
+  | { kind: 'publish'; puts: ProposedItem[]; kept: string[]; adopted: string[]; retires: string[]; carried: string[]; edited: string[]; protectedKeys: string[] }
   | { kind: 'held'; reason: HeldReason; context: Record<string, unknown> }
-  | { kind: 'unchanged'; protectedKeys: string[] };
+  | { kind: 'unchanged'; edited: string[]; protectedKeys: string[] };
 
 export function planGeneration(input: PlanInput): Plan {
   const { live, rows, proposal, config } = input;
@@ -54,15 +56,16 @@ export function planGeneration(input: PlanInput): Plan {
   const proposed = new Map(proposal.map(item => [item.key, item]));
   const recorded = new Set([...(live?.items.keys() ?? [])].filter(key => rows.get(key)?.live));
   const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !recorded.has(row.key));
-  const adoptable = new Set(unrecorded.filter(row => proposed.has(row.key) || input.evidence.has(row.key)).map(row => row.key));
-  const protectedKeys = unrecorded.filter(row => !adoptable.has(row.key)).map(row => row.key).sort();
+  const edited = new Set(input.keepEdited ? [...rows.values()].filter(row => isEdited(input, row, proposed.get(row.key))).map(row => row.key) : []);
+  const adoptable = new Set(unrecorded.filter(row => !edited.has(row.key) && (proposed.has(row.key) || input.evidence.has(row.key))).map(row => row.key));
+  const protectedKeys = unrecorded.filter(row => !adoptable.has(row.key) && !edited.has(row.key)).map(row => row.key).sort();
   const ownedBefore = new Set([...recorded, ...adoptable]);
-  const retires = input.additive ? [] : [...ownedBefore].filter(key => !proposed.has(key)).sort();
-  const puts = proposal.filter(item => { const row = rows.get(item.key); return !row || !row.live || row.identityHash !== item.identityHash; });
-  const same = proposal.filter(item => !puts.includes(item)).map(item => item.key);
+  const retires = input.additive ? [] : [...ownedBefore].filter(key => !proposed.has(key) && !edited.has(key)).sort();
+  const puts = proposal.filter(item => { if (edited.has(item.key)) return false; const row = rows.get(item.key); return !row || !row.live || row.identityHash !== item.identityHash; });
+  const same = proposal.filter(item => !puts.includes(item) && !edited.has(item.key)).map(item => item.key);
   const kept = same.filter(key => recorded.has(key));
   const adopted = same.filter(key => !recorded.has(key));
-  const carried = input.additive ? [...recorded].filter(key => !proposed.has(key)).sort() : [];
+  const carried = [...recorded].filter(key => edited.has(key) || (input.additive && !proposed.has(key))).sort();
   const ratio = live?.inputSize && input.input ? Math.min(1, input.input.size / live.inputSize) : 1;
   const context = { owned: ownedBefore.size, result: proposal.length, puts: puts.length, retires: retires.length, floor: config.shrinkFloor,
     input_ratio: Number(ratio.toFixed(4)), input_size: input.input?.size ?? null, live_input_size: live?.inputSize ?? null, protected: protectedKeys.length };
@@ -88,8 +91,29 @@ export function planGeneration(input: PlanInput): Plan {
       return held('valve', { window_retired: input.valve.windowRetired, max_per_run: config.valveMaxPerRun, max_ratio: config.valveMaxRatio, owned_total: input.valve.ownedTotal });
     }
   }
-  if (live && !puts.length && !retires.length && !adopted.length && !carried.length && sameKeys(recorded, proposed)) return { kind: 'unchanged', protectedKeys };
-  return { kind: 'publish', puts, kept, adopted, retires, carried, protectedKeys };
+  if (live && !puts.length && !retires.length && !adopted.length && !carried.length && sameKeys(recorded, proposed)) return { kind: 'unchanged', edited: [...edited].sort(), protectedKeys };
+  return { kind: 'publish', puts, kept, adopted, retires, carried, edited: [...edited].sort(), protectedKeys };
+}
+
+/**
+ * Whether a release must leave this live item alone: it is not what the ledger recorded, or the ledger never recorded it.
+ * That holds even where it equals the result (a person may have written that, and recording it would pass their edit off
+ * as the producer's) and whatever a stored version shows (a person's edit keeps the producer's stamp). An in-place result
+ * is the exception: its new pages have no record yet, and a changed one is a live conflict (`puts`), never kept.
+ */
+function isEdited(input: PlanInput, row: ItemRow, proposed: ProposedItem | undefined): boolean {
+  const recorded = input.live?.items.get(row.key);
+  if (!row.live || (!proposed && recorded === undefined && !row.owned)) return false;
+  if (proposed && input.inPlace && (recorded === undefined || proposed.identityHash !== row.identityHash)) return false;
+  return recorded !== row.identityHash;
+}
+
+/**
+ * Whether something of a released result is live and recorded once the plan is applied, so retiring the rest leaves a
+ * replacement. A page the ledger never recorded is none, also where it equals the result: the activation can't name it.
+ */
+export function resultLands(plan: Extract<Plan, { kind: 'publish' }>, proposal: readonly ProposedItem[]): boolean {
+  return !plan.retires.length || !proposal.length || proposal.some(item => !plan.edited.includes(item.key));
 }
 
 /** A previewed operator retirement: the approved keys still live and owned retire, every other live item is kept. */
@@ -99,8 +123,8 @@ function planApprovedRetirement(input: PlanInput, approved: readonly string[], e
     return row?.live && (row.owned || recorded.includes(key)) && (!expect || expect[key] === row.identityHash); }).sort();
   const protectedKeys = [...input.rows.values()].filter(row => row.owned && row.live && !recorded.includes(row.key) && !retires.includes(row.key)).map(row => row.key).sort();
   if (retires.some(key => input.rows.get(key)?.segmented)) return { kind: 'held', reason: 'segmented_unsupported', context: { retires: retires.length } };
-  if (!retires.length) return { kind: 'unchanged', protectedKeys };
-  return { kind: 'publish', puts: [], kept: recorded.filter(key => !retires.includes(key)).sort(), adopted: [], retires, carried: [], protectedKeys };
+  if (!retires.length) return { kind: 'unchanged', edited: [], protectedKeys };
+  return { kind: 'publish', puts: [], kept: recorded.filter(key => !retires.includes(key)).sort(), adopted: [], retires, carried: [], edited: [], protectedKeys };
 }
 
 function sameKeys(a: ReadonlySet<string>, b: ReadonlyMap<string, unknown>): boolean {

@@ -355,7 +355,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     const t = await trio();
     await merge(t);
     expect(purgeConsentRequest(1, 72, true, []).argv).not.toContain('--include-merged');
-    expect(purgeConsentRequest(2, 72, true, [], false, 0, 0, [], 1)).toMatchObject({ argv: expect.arrayContaining(['--include-merged', '--yes']), user_message: expect.stringContaining('1 of them were merged into another page') });
+    expect(purgeConsentRequest(2, 72, true, [], false, 0, 0, [], 0, [], 1)).toMatchObject({ argv: expect.arrayContaining(['--include-merged', '--yes']), user_message: expect.stringContaining('1 of them were merged into another page') });
     const purgeable = async () => ((await readEmbeddingState(engine, { mode: 'full' })).deleted_page_chunks as { purgeable: number }).purgeable;
     await run("INSERT INTO content_chunks (page_id,chunk_index,chunk_text) VALUES ($1,0,'One shared body.')", [t.twin.page_id]);
     const before = await purgeable();
