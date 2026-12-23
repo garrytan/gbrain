@@ -11,12 +11,14 @@ export const CLAIM_ORIGINS_KEY = 'persistence.claim_origins';
 export type ClaimOrigin = 'save' | 'person';
 
 /**
- * The worktrees a save claimed: it claims the folder and admits its request in the same call, so a request follows the
- * worktree's creation at once. Requests are never deleted, only compacted. A person's claim has no such request, unless
- * they saved within the minute.
+ * The source incarnations whose folder a save claimed: a save claims the folder and admits its request in one process,
+ * tens of milliseconds apart (0.17 s at most, measured from v0.51 to v0.60 with every core busy). A person's claim ends
+ * its process first, so the soonest save after it needs a new one, which takes about a second to open the brain.
+ * Requests are never deleted, only compacted. A source that joined a folder claimed earlier leaves no such trace.
  */
-export const CLAIMED_BY_SAVE_SQL = `SELECT w.id::text AS id FROM persistence_worktrees w WHERE EXISTS (SELECT 1 FROM persistence_requests r
-  WHERE r.worktree_id=w.id AND r.created_at>=w.created_at AND r.created_at<w.created_at+interval '1 minute')`;
+export const CLAIMED_BY_SAVE_SQL = `SELECT b.source_incarnation::text AS incarnation FROM persistence_source_bindings b JOIN persistence_worktrees w ON w.id=b.worktree_id
+  WHERE EXISTS (SELECT 1 FROM persistence_requests r WHERE r.worktree_id=w.id AND r.source_incarnation=b.source_incarnation
+    AND r.created_at>=w.created_at AND r.created_at<w.created_at+interval '500 milliseconds')`;
 
 /** Null when the stored value can't be read. */
 export function parseClaimOrigins(value: string | null | undefined): Record<string, ClaimOrigin> | null {

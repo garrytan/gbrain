@@ -29,7 +29,7 @@ import { recordTopologyChange } from './topology-receipts.ts';
 import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
 import type { RawSqlEngine } from './model.ts';
 import { savesClaimFolders } from './unbound-source.ts';
-import { CLAIM_ORIGINS_KEY, CLAIMED_BY_SAVE_SQL, parseClaimOrigins, type ClaimOrigin } from './claim-origins.ts';
+import { CLAIM_ORIGINS_KEY, CLAIMED_BY_SAVE_SQL, parseClaimOrigins } from './claim-origins.ts';
 
 export interface PreActivationClaim { source_id: string; worktree_id: string; roots: string[] }
 
@@ -50,7 +50,7 @@ export type ClaimRefusal = 'claimed_on_purpose' | 'claim_origin_unknown' | 'fold
 /** Why the claim refuses, as the sync refusal and doctor say it. */
 export const CLAIM_REFUSAL_WHY: Record<ClaimRefusal, string> = {
   claimed_on_purpose: 'it was claimed for managed writing, which was never turned on',
-  claim_origin_unknown: 'it was claimed before gbrain recorded who claims a folder, and no save claimed it',
+  claim_origin_unknown: 'it was claimed before gbrain recorded who claims a folder, and nothing shows that a save claimed it',
   folder_replaced: 'a different folder stands there than the one gbrain claimed',
   postgres: 'it was claimed for managed writing, which was never turned on',
   other_host: 'another machine or gbrain home owns it',
@@ -65,14 +65,14 @@ export async function classicSyncClaims(engine: RawSqlEngine & Partial<Pick<Brai
   const hostId = existingHostIdFor(engine as BrainEngine);
   const claims = await Promise.all(claimed.map(async ({ source_id, worktree_id }) =>
     ({ sourceId: source_id, worktreeId: worktree_id, binding: await getWorktreeBinding(engine, source_id, hostId) })));
-  const claimedBy = (origin: ClaimOrigin) => new Set(claims.filter(claim => claim.binding && origins?.[claim.binding.source_incarnation] === origin).map(claim => claim.worktreeId));
-  const byPerson = claimedBy('person'), bySave = claimedBy('save');
-  if (origins && savesClaimFolders(engine) && claims.some(claim => !bySave.has(claim.worktreeId))) {
-    for (const { id } of await engine.executeRaw<{ id: string }>(CLAIMED_BY_SAVE_SQL)) bySave.add(id);
+  const byPerson = new Set(claims.filter(({ binding }) => binding && origins?.[binding.source_incarnation] === 'person').map(claim => claim.worktreeId));
+  const bySave = new Set(Object.keys(origins ?? {}).filter(incarnation => origins![incarnation] === 'save'));
+  if (origins && savesClaimFolders(engine) && claims.some(({ binding }) => binding && !origins[binding.source_incarnation])) {
+    for (const { incarnation } of await engine.executeRaw<{ incarnation: string }>(CLAIMED_BY_SAVE_SQL)) bySave.add(incarnation);
   }
   return claims.map(({ sourceId, worktreeId, binding }) => ({ sourceId, binding,
-    refusal: !savesClaimFolders(engine) ? 'postgres' : byPerson.has(worktreeId) ? 'claimed_on_purpose' : !bySave.has(worktreeId) ? 'claim_origin_unknown'
-      : !binding?.local_path || !hostId || binding.owner_host_id !== hostId ? 'other_host' : replaced(binding, binding.local_path) ? 'folder_replaced' : null }));
+    refusal: !savesClaimFolders(engine) ? 'postgres' : byPerson.has(worktreeId) ? 'claimed_on_purpose' : !binding?.local_path || !hostId || binding.owner_host_id !== hostId ? 'other_host'
+      : !bySave.has(binding.source_incarnation) ? 'claim_origin_unknown' : replaced(binding, binding.local_path) ? 'folder_replaced' : null }));
 }
 
 /** A different directory now stands at the claimed path. A missing one is sync's own error, a new device number is re-stamped by the lock. */

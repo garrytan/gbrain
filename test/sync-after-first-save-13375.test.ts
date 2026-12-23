@@ -110,8 +110,8 @@ async function crashed(run: (crash: { engine: BrainEngine; dir: string; git: (..
       });
     } finally { rmSync(home, { recursive: true, force: true }); }
 }
-const claimByPerson = async (engine: BrainEngine, dir: string) => runPersistenceAdministration(engine, 'writer_claim',
-  { source_id: 'default', path: dir, admin_intent: 'writer_claim', expected_state: await writerAdminState(engine) });
+const claimByPerson = async (engine: BrainEngine, dir: string, sourceId = 'default') => runPersistenceAdministration(engine, 'writer_claim',
+  { source_id: sourceId, path: dir, admin_intent: 'writer_claim', expected_state: await writerAdminState(engine) });
 /** Runs the printed `gbrain sources writer deactivate` with exactly its arguments. */
 const release = (engine: BrainEngine, argv: string[]) => runPersistenceAdministration(engine, 'writer_deactivate',
   { admin_intent: argv[argv.indexOf('--admin-intent') + 1], expected_state: argv[argv.indexOf('--expected-state') + 1] }, context(engine).config);
@@ -388,6 +388,37 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     expect(await engine.getConfig(CLAIM_ORIGINS_KEY)).toBe('{"broken');
     await edited('Second edit.');
     await expect(sync(b)).rejects.toMatchObject({ code: 'writer_coordinator_required' });
+  }), TIMEOUT);
+
+  test('a person\'s claim from before claims were recorded keeps refusing when a save followed it in the same minute', () => brain({ git: true }, async b => {
+    const { engine, dir } = b;
+    await sync(b);
+    await claimByPerson(engine, dir);
+    await Bun.sleep(1_000); // The save is a new process, which has to start and open the brain first.
+    await put(engine, 'notes/saved', page('Saved', 'Saved by put.'));
+    await engine.unsetConfig(CLAIM_ORIGINS_KEY);
+    writeFileSync(join(dir, 'people', 'alice-example.md'), page('alice Example', 'alice edited.')); commit(b);
+    await expect(sync(b)).rejects.toMatchObject({ code: 'writer_coordinator_required' });
+    expect(await text(engine, 'people/alice-example')).toContain('alice notes.');
+    expect((await checkClaimedFolderSync(engine)).details).toMatchObject({ folders: [{ source_id: 'default', reason: 'claim_origin_unknown' }] });
+  }), TIMEOUT);
+
+  test('a save\'s claim of a folder does not speak for another source claimed in it before claims were recorded', () => brain({ git: true }, async b => {
+    const { engine, dir } = b;
+    const inner = join(dir, 'work'); mkdirSync(inner);
+    writeFileSync(join(inner, 'plan.md'), page('Plan', 'Inner plan.')); b.git('add', '-A'); b.git('commit', '-qm', 'inner');
+    await sync(b);
+    const syncInner = () => performSync(engine, { sourceId: 'work', repoPath: inner, noPull: true, noEmbed: true, noExtract: true });
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path) VALUES ('work', 'work', $1)", [inner]);
+    await syncInner();
+    await put(engine, 'notes/saved', page('Saved', 'Saved by put.'));
+    await claimByPerson(engine, inner, 'work');
+    await engine.unsetConfig(CLAIM_ORIGINS_KEY);
+    writeFileSync(join(inner, 'plan.md'), page('Plan', 'Edited plan.')); b.git('add', '-A'); b.git('commit', '-qm', 'edit');
+    await expect(syncInner()).rejects.toMatchObject({ code: 'writer_coordinator_required' });
+    expect(await text(engine, 'plan', 'work')).toContain('Inner plan.');
+    expect((await checkClaimedFolderSync(engine)).details).toMatchObject({ folders: [{ source_id: 'work', reason: 'claim_origin_unknown' }] });
+    await sync(b);
   }), TIMEOUT);
 
   test('a release reviewed before a person claimed the folder does not undo that claim', () => brain({ git: true }, async b => {

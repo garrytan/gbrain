@@ -8,6 +8,6 @@ important: regression
 - `gbrain sources writer deactivate` works as printed right after a save: it first finishes the work that save left queued instead of refusing `writer_not_quiesced`.
 
 ### Added
-- `gbrain doctor` reports `claimed_folder_sync`, which names each folder `gbrain sync` still refuses, why, and the command that releases it. The reasons are a claim made with `gbrain sources writer claim`, a different folder at the claimed path, another machine that owns it, or an older claim with no save that shows who made it.
+- `gbrain doctor` reports `claimed_folder_sync`, which names each folder `gbrain sync` still refuses, why, and the command that releases it. The reasons are a claim made with `gbrain sources writer claim`, a different folder at the claimed path, another machine that owns it, or an older claim when nothing shows that a save made it.
 
-A claim made with `gbrain sources writer claim` still stops sync until managed writing is turned on, as before. Postgres brains are unchanged.
+A claim made with `gbrain sources writer claim` still stops sync until managed writing is turned on, as before. One exception applies to brains from an older version. If a save had already claimed the folder, that version kept no trace of your own claim, so sync runs there after the upgrade. Claim the folder again to keep sync out. Postgres brains are unchanged.

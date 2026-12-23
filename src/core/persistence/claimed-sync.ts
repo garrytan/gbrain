@@ -26,11 +26,16 @@ const FOLDER_WAIT_MS = 10_000;
 type ClaimedFolder = WorktreeBinding & { local_path: string };
 class ClaimedMeanwhile extends Error {}
 
-/** Every folder a save claimed that a classic sync of `path` touches: the source's own, and any that contains `path` or lies inside it. */
+/**
+ * Every folder a save claimed that a classic sync of `path` touches: the source's own, and any that contains `path` or
+ * lies inside it. None when the source's own claim still refuses, so the legacy filesystem guard refuses the sync.
+ */
 async function claimedFolders(engine: BrainEngine, sourceId: string, path: string): Promise<ClaimedFolder[]> {
   const target = canonicalFilesystemPath(resolve(path));
   const folders = new Map<string, ClaimedFolder>();
-  for (const { sourceId: id, binding, refusal } of await classicSyncClaims(engine)) {
+  const claims = await classicSyncClaims(engine);
+  if (claims.some(claim => claim.sourceId === sourceId && claim.refusal)) return [];
+  for (const { sourceId: id, binding, refusal } of claims) {
     if (refusal || !binding?.local_path || !existsSync(binding.local_path)) continue;
     const root = canonicalFilesystemPath(binding.local_path);
     if (id === sourceId || containsPath(root, target) || containsPath(target, root)) folders.set(binding.worktree_id, { ...binding, local_path: binding.local_path });
@@ -42,7 +47,8 @@ async function claimedFolders(engine: BrainEngine, sourceId: string, path: strin
  * Runs `fn` holding the writer lock of every claimed folder the sync touches. A save that stopped half-way is finished
  * first, so sync never imports its file without its database half. `fn` calls `confirm` once it holds the source
  * filesystem lock: a first save claims its folder under that lock (ownership.ts `claimWorktree`), so a folder claimed
- * since the look here starts over with its writer lock, and no later claim can come before `fn` ends.
+ * since the look here starts over with its writer lock, and no save can claim one before `fn` ends. A person's claim
+ * (`gbrain sources writer claim`) doesn't wait for a running sync.
  */
 export async function withClaimedFolders<T>(engine: BrainEngine, sourceId: string, path: string, signal: AbortSignal | undefined, fn: (confirm: () => Promise<void>) => Promise<T>): Promise<T> {
   for (;;) {

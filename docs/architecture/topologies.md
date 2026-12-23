@@ -855,8 +855,11 @@ A claim someone made with `gbrain sources writer claim` is different: it fences
 classic `gbrain sync` of the source until activation, so sync refuses
 `writer_coordinator_required` (#6122). So does any claim on Postgres, a folder
 owned by another host, a different folder now standing at the claimed path, and
-a claim made by an older gbrain when no save shows who made it. `gbrain doctor`
-names each such folder and its reason as `claimed_folder_sync`. On such a brain, the dry run
+a claim made by an older gbrain when nothing shows that a save made it, which
+includes a second source inside a folder that was already claimed. `gbrain doctor`
+names each such folder and its reason as `claimed_folder_sync`. An older gbrain
+kept no trace of a `writer claim` on a folder a save had already claimed, so
+sync runs there after the upgrade; claim it again to keep sync out. On such a brain, the dry run
 reports the claims as `pre_activation_claims` (with `source_bindings` counting
 them) and, when nothing blocks, an `apply_command`; running it releases every
 claim: the claimed worktrees are retired, source and host bindings are removed
