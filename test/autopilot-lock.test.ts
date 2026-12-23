@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import {
@@ -174,9 +174,8 @@ describe('readProcessCommand', () => {
     expect((cmd ?? '').length).toBeGreaterThan(0);
   });
 
-  test('ps is asked for the whole command: without a terminal, macOS ps cuts it at 79 columns, inside the flags of the gbrain start line', () => {
-    const flags = readFileSync(join(import.meta.dir, '..', 'src', 'cli.ts'), 'utf8').split('\n')[0]!.slice('#!/usr/bin/env -S '.length);
-    const command = `${flags} /Users/alice-example/.bun/bin/gbrain/src/cli.ts autopilot --repo /Users/alice-example/brain`;
+  test('ps is asked for the whole command: without a terminal, macOS ps cuts it at 79 columns, before the script', () => {
+    const command = `bun ${'--start-flag '.repeat(15)}/Users/alice-example/.bun/bin/gbrain/src/cli.ts autopilot --repo /Users/alice-example/brain`;
     const execFile = (file: string, args: string[]) => { expect(file).toBe('ps'); return args.includes('-ww') ? command : command.slice(0, 79); };
     const readCmdlineFile = () => { throw new Error('ENOENT'); };
     expect(readProcessCommand(1234, { platform: 'darwin', readCmdlineFile, execFile })).toBe(command);

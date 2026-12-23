@@ -26,7 +26,6 @@ test/autopilot-install.test.ts	autopilot wrapper script — bun PATH export (v0.
 test/autopilot-install.test.ts	autopilot wrapper script — env source order (v0.36.1.x #966)	1	source-surface-helper
 test/autopilot-install.test.ts	autopilot wrapper script — gbrain-owned env file (#2608)	5	source-surface-helper
 test/autopilot-install.test.ts	autopilot wrapper script — key sourcing (#2608)	1	source-surface-helper
-test/autopilot-lock.test.ts	readProcessCommand	7	readFileSync
 test/autopilot-nightly-probe-wiring.test.ts	autopilot wiring: nightly quality probe	9	source-surface-helper
 test/autopilot-parser-probe-wiring.test.ts	autopilot wiring: conversation-parser probe	10	source-surface-helper
 test/autopilot-pause-marker.test.ts	pause marker fences minion job pickup	1	readFileSync
