@@ -256,7 +256,7 @@ export function quoteAmbiguousFrontmatterLine(line: string): { key: string; repl
  * pages. Strip leading blank lines when (and only when) the first non-empty
  * line is a fence, so the parse matches what the validators already accept.
  */
-function stripLeadingBlanksBeforeFence(content: string): string {
+export function stripLeadingBlanksBeforeFence(content: string): string {
   if (!/^[ \t\r]*\n/.test(content)) return content; // fast path: first line non-blank
   const lines = content.split('\n');
   let i = 0;

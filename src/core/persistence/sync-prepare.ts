@@ -1027,7 +1027,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, base, p.companyApproval ? 'immutable' : 'file');
   const importProvenance: SyncImportProvenanceBase = { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath!, raw_sha256: sha256(p.content!),
     ...(p.blobOid ? { blob_oid: p.blobOid } : {}), working: p.working === true, gbrain_version: VERSION, ...(recovery?.length ? { recovery } : {}), parser: syncImportParser(pack?.identity ?? null),
-    ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}), ...(tagsChecked ? { tags_checked: true as const } : {}) };
+    ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}), ...(tagsChecked ? { file_tags: [...ready.parsedPage.tags] } : {}) };
   // afterCommit follows the import that published: a rename publishes its re-preparation at the new slug.
   let published = ready;
   const preparedImport: SyncPreparedMutation = { observedRevision: snapshot?.revision ?? null, trust: await ownerImportTrust(engine, row, ready.parsedPage.frontmatter, p.sourcePath), importProvenance,

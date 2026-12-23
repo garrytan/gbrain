@@ -3,10 +3,11 @@
  * page's stored tags and, in a checkout gbrain commits, writes them back into the file. Here it leaves the file alone, so
  * a tag the user took out would stay on the page only, until the next write put it back into their note.
  *
- * A stored tag is taken out only on proof that the note had it: the page's own last write rendered it into the file, or a
- * version the file had since the page exists lists it. A tag the note never had (enrichment, an import from another path)
- * stays on the page. `checked` goes into the import record (`tags_checked`): a `--full` reads a tagged page again until it
- * is there, and later imports need no earlier versions of the file.
+ * A stored tag is taken out only on proof that the note had it: the last import read it there (the import record's
+ * `file_tags`, which also knows an uncommitted file that Git never held), the page's own last write rendered it into the
+ * file, or a version the file had since the page exists lists it. A tag the note never had (enrichment, an import from
+ * another path) stays on the page. Once `checked`, the import records the file's tags: a `--full` reads a tagged page again
+ * until they are there, and later imports need no earlier versions of the file.
  */
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -32,7 +33,7 @@ export async function tagsFileLost(engine: BrainEngine, input: {
     raw_file_hash: sha256(serializePageToMarkdown(page, base.tags)) }, { revisionOnly: base.revision })) return { lost: missing, checked: true };
   const record = await readSyncImportProvenance(engine, input.sourceId, input.incarnation, Number(page.id));
   if (!record) return { lost: [], checked: false };
-  const had = new Set<string>();
+  const had = new Set(record.file_tags);
   const read = async (oids: ReadonlyArray<string | null | undefined>): Promise<boolean> => {
     const wanted = [...new Set(oids.filter(oid => typeof oid === 'string'))];
     // silent-read-ok: unread versions answer false, so `checked` stays unset and a later sync --full reads the page again
@@ -41,8 +42,8 @@ export async function tagsFileLost(engine: BrainEngine, input: {
     for (const blob of blobs.values()) for (const tag of parseMarkdown(blob.toString('utf8'), `${page.slug}.md`).tags) had.add(tag);
     return wanted.every(oid => blobs.has(oid));
   };
-  await read([record.blob_oid, record.disk_blob_oid]);
-  let checked = record.tags_checked === true || missing.every(tag => had.has(tag));
+  if (!missing.every(tag => had.has(tag))) await read([record.blob_oid, record.disk_blob_oid]);
+  let checked = record.file_tags !== undefined || missing.every(tag => had.has(tag));
   // An import by an older version kept the tags the file had lost: only the versions the file had since then can tell.
   if (!checked && record.revision === base.revision) {
     const versions = await versionsSince(root, input.path, input.commit, new Date(page.created_at)).catch(() => null);
