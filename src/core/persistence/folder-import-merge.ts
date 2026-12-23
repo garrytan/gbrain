@@ -18,7 +18,7 @@ import { extractAndStripManagedFences, MANAGED_FENCES, preserveDbOnlyBodyFences,
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { realpathOrResolve } from '../path-confine.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
-import { digest } from './digest.ts';
+import { digest, sha256 } from './digest.ts';
 import { EDIT_KEYS, storedLabelsToKeep } from './label-edit.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
 
@@ -29,10 +29,10 @@ const NAMES: Record<Part, string> = { text: 'text', facts: 'facts table', takes:
 type Parts = Record<Part, string>;
 type Marks = Record<string, string>;
 /**
- * What the last import of a page read (`input` hashes the file's bytes) and left on the page; `page` is null where the brain's own part stayed.
+ * What the last import of a page read (`input` hashes the file's bytes) and left on the page and in the brain's file of it (`disk`, its bytes); `page` is null where the brain's own part stayed.
  * `fields` are the title, type and frontmatter as the file stated them, `derived` the values gbrain gave the page itself. Any other value on the page is the brain's.
  */
-export interface ImportBase { input: string | null; file: Parts; page: Record<Part, string | null>; entries: string | null; fields: Marks; derived: Marks }
+export interface ImportBase { input: string | null; disk?: string; file: Parts; page: Record<Part, string | null>; entries: string | null; fields: Marks; derived: Marks }
 export interface FolderImport { base: ImportBase | null; files_win?: true }
 
 const ENTRIES_MAX = 200;
@@ -76,6 +76,12 @@ function statedFields(file: ParsedMarkdown, title: string): Fields {
   if (!file.typeExplicit) delete fields.type;
   return fields;
 }
+/** Whether the page has everything `file` says, so replacing the file loses nothing: the page of a database-only file holds more than it. */
+export function pageHoldsFile({ page, tags }: PageSnapshot, file: ParsedMarkdown): boolean {
+  const has = partsOf(page), said = partsOf(file), fields = fieldsOf(page), stated = statedFields(file, file.title);
+  return file.tags.every(tag => tags.includes(tag)) && PARTS.every(part => said[part] === NONE[part] || said[part] === has[part])
+    && Object.keys(stated).every(key => stated[key] === null || stated[key] === '' || mark(stated, key) === mark(fields, key));
+}
 /** The keys an import by an older gbrain may have carried over from the page. */
 const CARRIED_KEYS = [...EDIT_KEYS, 'type', 'subtype', 'legacy_type', 'validate'];
 
@@ -91,6 +97,7 @@ function baseOf(input: string | null, page: PageText, fields: Marks): ImportBase
 function olderBase(input: string | null, page: PageText, slug: string, content: string | null): ImportBase {
   const file = content === null ? null : parseMarkdown(content, slug), stated = file && partsOf(file), fields = fieldsOf(page);
   const base = baseOf(input, page, file ? marksOf(statedFields(file, page.title)) : marksOf(fields, Object.keys(fields).filter(key => !CARRIED_KEYS.includes(key))));
+  if (content !== null) base.disk = sha256(content);
   if (file && !file.typeExplicit && file.type === page.type) base.derived = marksOf(fields, ['type']);
   for (const kind of KINDS) if (base.page[kind] !== NONE[kind] && stated?.[kind] !== base.page[kind]) {
     base.file = { ...base.file, [kind]: stated?.[kind] ?? '' };

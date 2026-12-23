@@ -311,6 +311,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const project = code || image ? undefined : await prepareCanonicalProjections(engine, ready.parsedPage!, row.slug, row.source_id, snapshot, 'file');
   const dbOnlyNoop = dbOnly && ready.noop;
   const trust = await ownerImportTrust(engine, row, ready.parsedPage?.frontmatter, p.sourcePath);
+  const disk = dbOnlyNoop ? p.targetHash : sha256(dbOnly ? content : rendered);
   const mutation: PreparedMutation = { observedRevision: ready.observedRevision, noop: dbOnlyNoop || (ready.noop && p.targetHash === sha256(rendered)),
     // What an agent wrote stays on the page, so the page stays at the agent's tier.
     trust: merge?.kept ? { ...trust, tier: minTrust(trust.tier, await storedPageTier(engine, row.source_id, row.slug) ?? trust.tier) } : trust, deferEmbedding: image || p.noEmbed, validate: async tx => { await checkPaths(tx); await ready.validate(tx); },
@@ -337,7 +338,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
         mutation.postimage = final;
       } else if (!ready.noop && !image && !applied?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id);
       // #6188: the canonical file is written from the normalized page; the outcome reports what Tier 1 rewrote.
-      return { ...result, parsedPage: undefined, imported_file: true, source_id: row.source_id, ...(ownFile ? { own_file: true } : merge && mutation.postimage ? { import_base: merge.record((await materializedSnapshot(tx, mutation.postimage))!.page) } : {}),
+      return { ...result, parsedPage: undefined, imported_file: true, source_id: row.source_id, ...(ownFile ? { own_file: true } : merge && mutation.postimage ? { import_base: { ...merge.record((await materializedSnapshot(tx, mutation.postimage))!.page), ...(disk ? { disk } : {}) } } : {}),
         ...(ready.noop ? {} : segmentedOutcome(applied?.segmented, isQuarantined(ready.parsedPage?.frontmatter ?? {}))), fences_normalized: result.fences_normalized?.length
         ? pageFencesNormalized({ sourceId: row.source_id, slug: row.slug, fixes: result.fences_normalized, writer: row.principal_kind, path: p.sourcePath, remote: false }) : undefined };
     } };

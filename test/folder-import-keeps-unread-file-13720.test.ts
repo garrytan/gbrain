@@ -4,8 +4,11 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { runImport } from '../src/commands/import.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -15,11 +18,11 @@ const PAGE = 'alice-example';
 const NOTE = '# Alice Example\n\nAlice runs sales.\n';
 const TYPED = 'She prefers calls on Friday.';
 
-function folder({ engine, root }: ManagedBrain) {
+function folder({ engine, root, ctx }: ManagedBrain) {
   const dir = join(root, '..', 'notes');
   const save = (path: string, text: string, to = dir) => { mkdirSync(dirname(join(to, path)), { recursive: true }); writeFileSync(join(to, path), text); };
   const own = (path = FILE) => readFileSync(join(root, path), 'utf8');
-  return { engine, root, dir, save, own,
+  return { engine, root, ctx, dir, save, own,
     text: async (slug = PAGE) => (await engine.readPageSnapshot(slug, { sourceId: 'default' }))?.page.compiled_truth,
     run: async (path = dir, ...flags: string[]) => {
       const { imported, skipped, errors, failures } = await runImport(engine, [path, '--no-embed', ...flags], { sourceId: 'default' });
@@ -78,5 +81,34 @@ for (const backend of testBackends()) describe(`a file of the brain that gbrain 
     f.save(FILE, NOTE.replace('sales', 'finance'));
     expect((await f.run()).counts).toEqual({ imported: 1, skipped: 1, errors: 0 });
     expect(f.own()).toContain('finance');
+  });
+
+  brain('a file whose page is kept in the database only is replaced as usual, until someone types in it', async f => {
+    const slug = 'sources/report', path = `${slug}.md`;
+    f.save('gbrain.yml', 'storage:\n  db_only:\n    - sources/\n', f.root);
+    const draft = (n: number) => f.save(path, `# Report\n\nDraft ${n}.\n`);
+    draft(1);
+    expect((await f.run()).refused).toEqual([]);
+    const revise = async (change: (text: string) => string) => {
+      const { page, revision } = (await f.engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await operationsByName.put_page!.handler(f.ctx, { slug, content: change(serializePageToMarkdown(page, [])), expected_revision: revision, request_id: randomUUID() });
+    };
+    await revise(text => text.replace('type: ', 'visibility: private\ntype: '));
+    for (const n of [2, 3]) {
+      draft(n);
+      expect((await f.run()).refused).toEqual([]);
+      expect(await f.text(slug)).toContain(`Draft ${n}.`);
+    }
+    const written = f.own(path);
+    for (const typed of [`${written}\n${TYPED}\n`, written.replace(/^---\n/, '---\nnickname: Friday report\n'), written.replace(/^---\n/, '---\ntags: [friday]\n'), `${written}\n<!-- timeline -->\n\n- **2026-12-01** | ${TYPED}\n`]) {
+      expect(typed).not.toBe(written);
+      f.save(path, typed, f.root);
+      draft(4);
+      for (const flags of [[], ['--fresh']]) expect((await f.run(f.dir, ...flags)).refused[0]).toContain('holds text gbrain has not read');
+      expect(f.own(path)).toBe(typed);
+    }
+    f.save(path, written, f.root);
+    expect((await f.run()).refused).toEqual([]);
+    expect(await f.text(slug)).toContain('Draft 4.');
   });
 });

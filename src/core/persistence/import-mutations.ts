@@ -25,6 +25,7 @@ import { withScreeningPaths } from './screening-paths.ts';
 import { readImportSnapshots } from './import-reads.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import type { WorktreeBinding } from './ownership.ts';
+import { parseMarkdown } from '../markdown.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import { writeThroughConfigured } from './switches.ts';
@@ -34,7 +35,7 @@ import { shellQuote } from '../shell-quote.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
 import { realpathOrResolve } from '../path-confine.ts';
-import { editedSince, folderImportRefusal, otherOriginFile, readImportBases } from './folder-import-merge.ts';
+import { editedSince, folderImportRefusal, otherOriginFile, pageHoldsFile, readImportBases } from './folder-import-merge.ts';
 import { isCodeFilePath } from '../sync.ts';
 
 /** One file of a managed import batch: its path and the source-relative path its slug is derived from. */
@@ -340,10 +341,12 @@ async function submitManagedImports(ctx: OperationContext, batch: string, params
  */
 async function assertCanonicalFileRead(engine: BrainEngine, sourceId: string, root: string, member: { slug: string; path: string; target: string; inputPath: string },
   snapshot: PageSnapshot | null, activePack?: ImportPack): Promise<void> {
-  if (snapshot && await fileMatchesSnapshot(engine, member.slug, readImportBytes(member.target).toString('utf8'), snapshot, member.path, activePack)) return;
+  const bytes = readImportBytes(member.target), text = bytes.toString('utf8');
+  if (snapshot && await fileMatchesSnapshot(engine, member.slug, text, snapshot, member.path, activePack)) return;
   if (snapshot && (await replaceableFile(engine, sourceId, member.slug, member.target)).ok) return;
-  // A page kept in the database only: its file still says what the last import wrote there.
-  if (snapshot && (await readImportBases(engine, sourceId, root, [snapshot])).get(pageSnapshotKey(sourceId, member.slug))?.input === sha256(readImportBytes(member.target))) return;
+  // A page kept in the database only, whose file still says what the last import wrote there, or only things that are on the page.
+  if (snapshot && ((await readImportBases(engine, sourceId, root, [snapshot])).get(pageSnapshotKey(sourceId, member.slug))?.disk === sha256(bytes)
+    || pageHoldsFile((await materializedSnapshot(engine, snapshot))!, parseMarkdown(text, member.slug)))) return;
   throw opError('source_changed', `${member.target} holds text gbrain has not read, so ${member.inputPath} was not imported over it.`,
     `Nothing was changed for this file; the other files of the import continue. First read the brain's own file with gbrain import ${shellQuote(member.target)} --source ${sourceId}, then run this import again.`,
     { detail: 'file_database_drift', fix: { argv: ['gbrain', 'import', member.target, '--source', sourceId], consent: [], actor: 'agent', requires_exclusive: false,
