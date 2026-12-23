@@ -1243,6 +1243,9 @@ test/sync-checkpoint-moved-6834.test.ts
 test/sync-classic-drift-7199.test.ts
 test/sync-concurrent-write-deleted-hold-8751.test.ts
 test/sync-disabled-cycle-window.test.ts
+test/sync-discarded-working-tree-moved-others.test.ts
+test/sync-discarded-working-tree-moved.test.ts
+test/sync-discarded-working-tree-renames.test.ts
 test/sync-discarded-working-tree.test.ts
 test/sync-discovery-legacy-origin-7130.test.ts
 test/sync-drain-claims.test.ts
