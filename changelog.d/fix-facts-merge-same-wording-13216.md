@@ -3,7 +3,7 @@ bump: patch
 important: regression
 ---
 
-**Two different facts no longer merge into one because they sound alike, in English or any other language.**
+**Saving a page no longer merges two different facts because they sound alike, in English or any other language.**
 <!-- behavior-change: facts_merge_same_wording_13216 -->
 
 ### Fixed
