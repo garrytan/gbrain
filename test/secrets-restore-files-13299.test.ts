@@ -417,6 +417,39 @@ for (const backend of testBackends()) {
       expect(git(remote, 'show', `main:${FILE}`)).toContain(SAMPLE);
     }), 240_000);
 
+    test('a push from sync.repo_path that only maintenance finishes: the restore still finds page and file', () => plain(async ({ engine, root }) => {
+      await engine.executeRaw("UPDATE sources SET local_path=NULL WHERE id='default'");
+      await engine.setConfig('sync.repo_path', root);
+      commitAll(root, 'add a note');
+      addRemote(root);
+      expect(publish(root)).toBe('pushed');
+      await secretPublishMaintenance(engine);
+      const [marker, , id] = MARKER.exec(text(root))!;
+      expect(await body(engine)).toContain(marker);
+      expect((await restore(engine, id!)).files).toMatchObject({ restored: [{ slug: SLUG }], left: [] });
+      expect(text(root)).toBe(PAGE);
+      expect(await body(engine)).toContain(SAMPLE);
+    }), 240_000);
+
+    test("a push from a source inside sync.repo_path leaves the default source's page of that name alone", () => plain(async ({ engine, root }) => {
+      mkdirSync(join(root, 'team'));
+      await note(engine, root, 'team/gamma.md', page('Gamma', `Another text with ${OTHER} in it.`));
+      await engine.executeRaw("UPDATE sources SET local_path=NULL WHERE id='default'");
+      await engine.setConfig('sync.repo_path', root);
+      await engine.executeRaw("INSERT INTO sources (id,name,local_path) VALUES ('team-example','team-example',$1)", [join(root, 'team')]);
+      const theirs = page('Gamma', `The team's text with ${OTHER}.`);
+      writeFileSync(join(root, 'team/gamma.md'), theirs);
+      expect((await importFromFile(engine, join(root, 'team/gamma.md'), 'gamma.md', { noEmbed: true, sourceId: 'team-example' })).status).toBe('imported');
+      commitAll(root, 'add a team note');
+      addRemote(root);
+      expect(publish(root)).toBe('pushed');
+      await settlePublishRedactions(engine, root);
+      const marker = MARKER.exec(text(root, 'team/gamma.md'))!;
+      expect((await engine.getPage('gamma', { sourceId: 'team-example' }))!.compiled_truth).toContain(marker[0]);
+      expect(await body(engine, 'team/gamma')).toBe(`Another text with ${OTHER} in it.`);
+      expect(await body(engine)).toMatch(MARKER);
+    }), 240_000);
+
     test("a sync.repo_path that is another source's tree, or not on this machine, gives no file to write", () => plain(async ({ engine, root }) => {
       const { id } = await publishRedacted(engine, root);
       const redacted = text(root);
@@ -440,11 +473,19 @@ for (const backend of testBackends()) {
       const inFile = MARKER.exec(text(root))![2]!, redacted = text(root);
       const [entry] = readSpool();
       expect(entry).toMatchObject({ id: inFile, duplicate_of: held.id, alias_stored: true });
-      // What an older version left: the duplicate is known only to this host's spool, until maintenance runs here.
-      await engine.executeRaw("DELETE FROM secret_store_occurrence WHERE created_by <> '' AND slug IS NULL");
-      writeFileSync(join(spoolDir(), `${inFile}.json`), JSON.stringify({ ...entry, alias_stored: undefined }));
-      for (let pass = 0; pass < 2; pass++) await secretPublishMaintenance(engine);
-      expect(await engine.executeRaw("SELECT entry_id FROM secret_store_occurrence WHERE slug IS NULL")).toEqual([{ entry_id: held.id }]);
+      const places = () => engine.executeRaw('SELECT entry_id,path,line FROM secret_store_occurrence WHERE slug IS NULL');
+      const recorded = await places();
+      expect(recorded).toMatchObject([{ entry_id: held.id, path: FILE }]);
+      // An older version, or a publish cut short before it noted the place: only this host's spool knows the duplicate, until maintenance runs here.
+      for (const older of [true, false]) {
+        if (older) await engine.executeRaw("UPDATE secret_store_occurrence SET created_by='publish redact (spooled)' WHERE slug IS NULL");
+        else await engine.executeRaw('DELETE FROM secret_store_occurrence WHERE slug IS NULL');
+        for (let pass = 0; pass < 2; pass++) {
+          writeFileSync(join(spoolDir(), `${inFile}.json`), JSON.stringify({ ...entry, alias_stored: undefined, ...(older ? {} : { occurrences: [] }) }));
+          await secretPublishMaintenance(engine);
+        }
+        expect(await places()).toEqual(older ? recorded : [{ entry_id: held.id, path: null, line: null }]);
+      }
 
       rmSync(spoolDir(), { recursive: true });
       expect((await reveal(engine, inFile, 'test')).value).toBe(SAMPLE);

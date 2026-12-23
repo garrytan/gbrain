@@ -354,7 +354,7 @@ export async function fallbackSourceRoot(engine: BrainEngine, sourceId: string):
   const repo = await engine.getConfig('sync.repo_path');
   if (!repo) return undefined;
   if (!isHostAbsolutePath(repo) || !existsSync(repo)) return null;
-  const root = sourceId === 'default' ? repo : join(repo, '.sources', sourceId);
+  const root = sourceId === 'default' ? repo : join(repo, '.sources', sourceId); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- sourceId names a sources row; every file under it passes isWriteTargetContained before a write
   return existsSync(root) && await otherSourceOwning(engine, sourceId, root) === null ? root : undefined;
 }
 

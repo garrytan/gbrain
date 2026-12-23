@@ -184,15 +184,17 @@ export function openSpooled(id: string): { entry: SpoolEntry; value: string } | 
   }
 }
 
-/** Tells the store about duplicates it was not told of when they were found. One it no longer holds stays as it is. */
+/** Names every duplicate's id in the store where the drain that found it could not (an older version, or a publish cut short). */
 async function storeAliases(engine: BrainEngine): Promise<void> {
-  const { recordOccurrence } = await import('./store.ts');
   for (const entry of readSpool()) {
+    if (!entry.duplicate_of || entry.alias_stored) continue;
     const [o] = entry.occurrences;
-    if (!entry.duplicate_of || entry.alias_stored || !o) continue;
-    const [held] = await engine.executeRaw<{ source_id: string }>('SELECT source_id FROM secret_store WHERE id=$1', [entry.duplicate_of]);
-    if (!held) continue;
-    await recordOccurrence(engine, { entryId: entry.duplicate_of, sourceId: held.source_id, field: o.field, origin: 'publish_rebuild', commit: o.commit, path: o.path, line: o.line, createdBy: aliasNote(entry.id) });
+    await engine.executeRaw(`WITH named AS (UPDATE secret_store_occurrence SET created_by=$2 WHERE entry_id=$1 AND created_by=$3
+        AND commit_sha IS NOT DISTINCT FROM $5 AND path IS NOT DISTINCT FROM $6 AND line IS NOT DISTINCT FROM $7::integer RETURNING 1)
+      INSERT INTO secret_store_occurrence (entry_id,source_id,field,origin,commit_sha,path,line,created_by)
+      SELECT s.id,s.source_id,$4,'publish_rebuild',$5,$6,$7::integer,$2 FROM secret_store s WHERE s.id=$1 AND NOT EXISTS (SELECT 1 FROM named)
+        AND NOT EXISTS (SELECT 1 FROM secret_store_occurrence x WHERE x.entry_id=$1 AND x.created_by=$2)`,
+    [entry.duplicate_of, aliasNote(entry.id), SPOOLED, o?.field ?? 'git', o?.commit ?? null, o?.path ?? null, o?.line ?? null]);
     writeEntry({ ...entry, alias_stored: true });
   }
 }

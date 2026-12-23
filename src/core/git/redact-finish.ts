@@ -22,32 +22,34 @@ import { resolveSlugForPath } from '../sync.ts';
 import { drainSpool, refreshAllowedCache, undrainedCount } from '../secret-store/spool.ts';
 import { ledgerLocation } from './commit-ledger.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
-import { fallbackSourceRoot } from '../write-through.ts';
+import { readManagedMode } from '../persistence/managed-mode.ts';
+import { fallbackSourceRoot, resolvePageWriteTarget } from '../write-through.ts';
 import { BACKUP_KEEP_DAYS, BACKUP_REF_PREFIX, onPushMode, REDACTIONS_FILE } from './redact-unpushed.ts';
 
 const canonical = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
 const inside = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 
 /** Sources whose checkout is `root`, inside it, or holds it (the sources table, `sync.repo_path` and this host's worktree bindings), nearest first. */
-async function sourceRoots(engine: BrainEngine, root: string): Promise<Array<{ id: string; path: string }>> {
+async function sourceRoots(engine: BrainEngine, root: string): Promise<Array<{ id: string; path: string; fallback: boolean }>> {
   const target = canonical(root);
-  const rows = await engine.executeRaw<{ id: string; local_path: string }>('SELECT id, local_path FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE ORDER BY id');
+  const all = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources WHERE archived IS NOT TRUE ORDER BY id');
+  const rows = all.flatMap(row => row.local_path ? [{ id: row.id, local_path: row.local_path, fallback: false }] : []);
   try {
-    rows.push(...await engine.executeRaw<{ id: string; local_path: string }>(`SELECT s.source_id AS id, h.local_path FROM persistence_host_bindings h
-      JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY s.source_id`));
+    rows.push(...(await engine.executeRaw<{ id: string; local_path: string }>(`SELECT s.source_id AS id, h.local_path FROM persistence_host_bindings h
+      JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY s.source_id`)).map(row => ({ ...row, fallback: false })));
   } catch { /* a brain without persistence bindings */ }
-  if (await engine.getConfig('sync.repo_path')) {
-    for (const { id } of await engine.executeRaw<{ id: string }>("SELECT id FROM sources WHERE coalesce(local_path,'')='' AND archived IS NOT TRUE ORDER BY id")) {
+  if (await engine.getConfig('sync.repo_path') && !await readManagedMode(engine, { refusal: { subject: 'publish redaction' } })) {
+    for (const { id } of all.filter(row => !row.local_path)) {
       const path = await fallbackSourceRoot(engine, id);
-      if (path) rows.push({ id, local_path: path });
+      if (path) rows.push({ id, local_path: path, fallback: true });
     }
   }
-  const out = new Map<string, string>();
+  const out = new Map<string, { path: string; fallback: boolean }>();
   for (const row of rows) {
     const path = canonical(row.local_path);
-    if ((inside(path, target) || inside(target, path)) && !out.has(row.id)) out.set(row.id, path);
+    if ((inside(path, target) || inside(target, path)) && !out.has(row.id)) out.set(row.id, { path, fallback: row.fallback });
   }
-  return [...out].map(([id, path]) => ({ id, path })).sort((a, b) => Number(b.path === target) - Number(a.path === target) || a.id.localeCompare(b.id));
+  return [...out].map(([id, found]) => ({ id, ...found })).sort((a, b) => Number(b.path === target) - Number(a.path === target) || a.id.localeCompare(b.id));
 }
 /** The source whose checkout holds `path` (relative to `root`) most closely, else the first source of `root`. */
 export async function sourceForPath(engine: BrainEngine, root: string, path: string | null): Promise<string | null> {
@@ -136,7 +138,13 @@ export async function finishRedactions(engine: BrainEngine, root: string): Promi
         const rel = relative(source.path, join(canonical(entry.top), path));
         if (!rel || relativeEscapesRoot(rel)) continue;
         let outcome: string;
-        try { outcome = await redactPageForPublish(engine, source.id, resolveSlugForPath(rel.split(sep).join('/'))); }
+        const slug = resolveSlugForPath(rel.split(sep).join('/'));
+        // Another source's tree can lie inside `sync.repo_path`, so there only the page this file belongs to is redacted.
+        if (source.fallback) {
+          const file = await resolvePageWriteTarget(engine, slug, source.id);
+          if (!file.ok || canonical(file.filePath) !== canonical(join(entry.top, path))) continue;
+        }
+        try { outcome = await redactPageForPublish(engine, source.id, slug); }
         catch (error) { outcome = (error as { code?: string }).code ?? 'failed'; failed = true; }
         out.pages[outcome] = (out.pages[outcome] ?? 0) + 1;
       }
@@ -171,11 +179,12 @@ export async function secretPublishMaintenance(engine: BrainEngine): Promise<Rec
   let roots: string[] = [];
   try {
     roots = [...new Set((await engine.executeRaw<{ local_path: string }>('SELECT local_path FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE')).map(r => r.local_path))];
+    roots.push(await fallbackSourceRoot(engine, 'default') ?? '');
     roots.push(...(await engine.executeRaw<{ local_path: string }>('SELECT local_path FROM persistence_host_bindings WHERE local_path IS NOT NULL').catch(() => [])).map(r => r.local_path));
   } catch { /* no sources table yet */ }
   const seen = new Set<string>();
   for (const root of roots) {
-    const loc = ledgerLocation(root);
+    const loc = root ? ledgerLocation(root) : null;
     if (!loc || seen.has(loc.common)) continue;
     seen.add(loc.common);
     try { add('publish_redactions_finished', (await finishRedactions(engine, root)).redactions); } catch { /* retried next pass */ }
