@@ -28,6 +28,7 @@ import {
   redactEntry,
   type CredentialEntry,
   type CredentialVault,
+  type ProviderClientRecord,
 } from '../core/creds/vault.ts';
 
 export const CONNECTIONS_API_VERSION = 'v1' as const;
@@ -168,6 +169,8 @@ export interface PendingOAuthFlow {
   sessionIdHash: string;
   pkceVerifier: string;
   clientId: string;
+  /** From an uploaded file: written to the vault only together with the finished sign-in. */
+  newClient?: ProviderClientRecord;
   redirectUri: string;
   returnUrl: string | null;
   scopes: string[];

@@ -102,6 +102,7 @@ import {
   type SecretProbeOutcome,
 } from './serve-http-connections-model.ts';
 import { parseOwnerDetails } from './serve-http-owner-details.ts';
+import { UploadedClients, oauthRedirectUri } from './serve-http-connections-client-file.ts';
 
 export {
   CONNECTIONS_API_VERSION,
@@ -146,6 +147,7 @@ export class ConnectionsService {
   private readonly completionTicketTtlMs: number;
   private readonly pendingFlows = new Map<string, PendingOAuthFlow>();
   private readonly pendingTickets = new Map<string, PendingCompletionTicket>();
+  readonly clientFiles: UploadedClients;
 
   constructor(deps: ConnectionsServiceDeps) {
     this.gbrainHome = deps.gbrainHome;
@@ -159,6 +161,7 @@ export class ConnectionsService {
     this.probeSecretHook = deps.probeSecret;
     this.probeConnectionHook = deps.probeConnection;
     this.now = deps.now ?? (() => Date.now());
+    this.clientFiles = new UploadedClients(this.issuerUrl, this.now);
     this.log = deps.log ?? ((line) => { console.error(line); });
     this.hmacSecret = randomBytes(32);
     this.oauthStateTtlMs = deps.oauthStateTtlMs ?? DEFAULT_OAUTH_STATE_TTL_MS;
@@ -740,7 +743,9 @@ export class ConnectionsService {
     }
 
     const requestedClientId = typeof body.client_id === 'string' && body.client_id.trim() ? body.client_id.trim() : undefined;
-    const client = await this.resolveGoogleClient(parsed.account, requestedClientId);
+    const redirectUri = oauthRedirectUri(body, parsed.provider, this.issuerUrl, correlationId);
+    const uploaded = this.clientFiles.forSignIn(parsed.credentialId, redirectUri, requestedClientId, correlationId);
+    const client = uploaded ?? await this.resolveGoogleClient(parsed.account, requestedClientId);
     if (!client) {
       throw new ConnectionProblemError(
         buildProblemDetails({
@@ -752,8 +757,6 @@ export class ConnectionsService {
       );
     }
 
-    const redirectUri = parseOptionalHttpUrl(body.redirect_uri, 'redirect_uri', correlationId)
-      ?? new URL(`/oauth/callback/${parsed.provider}`, this.issuerUrl).toString();
     const returnUrl = parseOptionalSameOriginReturnUrl(body.return_url, this.issuerUrl, correlationId);
 
     const nowMs = this.now();
@@ -771,6 +774,7 @@ export class ConnectionsService {
       sessionIdHash,
       pkceVerifier: pkce.verifier,
       clientId: client.client_id,
+      ...(uploaded ? { newClient: uploaded } : {}),
       redirectUri,
       returnUrl,
       scopes: requestedScopes,
@@ -968,7 +972,7 @@ export class ConnectionsService {
         );
       }
 
-      client = await this.resolveGoogleClient(parsed.account, ticket.flow.clientId);
+      client = ticket.flow.newClient ?? await this.resolveGoogleClient(parsed.account, ticket.flow.clientId);
       if (!client) {
         throw new ConnectionProblemError(
           buildProblemDetails({
@@ -1045,13 +1049,16 @@ export class ConnectionsService {
         },
       };
 
+      const newClient = ticket.flow.newClient;
       let committed: CredentialEntry;
       if (isGrantVault(this.vault)) {
-        committed = await this.vault.commitGrant({ entry, expectedGeneration: expectedGen });
+        committed = await this.vault.commitGrant({ entry, ...(newClient ? { client: newClient } : {}), expectedGeneration: expectedGen });
       } else {
+        if (newClient) await this.vault.putClient(newClient);
         await this.vault.put(entry);
         committed = entry;
       }
+      if (newClient) this.clientFiles.drop(parsed.credentialId, newClient);
 
       const shadow = detectEnvShadow(parsed.provider, this.env);
       return {
@@ -1382,6 +1389,7 @@ export class ConnectionsService {
       }
 
       collectVaultEntrySecrets(removedEntry, secretsOut);
+      if (body.purge_client === true) this.clientFiles.drop(parsed.credentialId);
       if (parsed.provider === GOOGLE_PROVIDER && removedEntry?.kind === 'oauth2') {
         const tokenToRevoke = removedEntry.secret.refresh_token ?? removedEntry.secret.access_token;
         if (revokeAtProvider && tokenToRevoke) {
