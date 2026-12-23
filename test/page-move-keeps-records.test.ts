@@ -18,6 +18,7 @@ import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { PAGE_MOVE_TABLES } from '../src/core/engine-sql/page-move.ts';
 import { SLUG_COLUMNS_EXEMPT, SLUG_COLUMNS_MOVED } from '../src/core/repair/slug-spelling.ts';
 import { movePageIdReferences } from '../src/core/page-state/rename-alias.ts';
+import { extractTakesFromDb } from '../src/core/cycle/extract-takes.ts';
 import { renderTakesFence, type ParsedTake } from '../src/core/takes-fence.ts';
 import { SLUG_STORES } from '../src/core/engine-sql/purge-slug-stores.ts';
 import { edgePairHash, refreshRelationships } from '../src/core/link-relationships.ts';
@@ -457,6 +458,62 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
       expect(await rows('SELECT status FROM link_edge_proposals WHERE from_page_id = $1 AND a_to_page_id = $2 AND b_to_page_id = $3 AND evidence_hash = $4',
         [from, a, b, edgePairHash(await hash(from, a), await hash(from, b))])).toEqual([{ status: 'rejected' }]);
     }
+  }, 60_000);
+
+  test('the owner\'s answer wins over an open question about the same pair, and a question between the two pages is closed', async () => {
+    const p = await pair();
+    for (const to of [p.old, p.other, p.now]) await run("INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id) VALUES ($1, $2, 'works_at', 'manual', $1)", [p.peer, to]);
+    await maintenanceTransaction(engine, tx => refreshRelationships(tx, [p.old, p.other, p.now].map(to => ({ from_page_id: p.peer, to_page_id: to, link_type: 'works_at' }))));
+    const hash = async (to: number) => (await rows<{ h: string }>("SELECT evidence_hash AS h FROM link_relationships WHERE from_page_id = $1 AND to_page_id = $2 AND scope = 'all'", [p.peer, to]))[0]!.h;
+    const ask = async (x: number, y: number, status: string) => {
+      const [a, b] = x < y ? [x, y] : [y, x];
+      return Number((await run("INSERT INTO link_edge_proposals (source_id, from_page_id, a_to_page_id, b_to_page_id, link_type, evidence_hash, status, ending_to_page_id, close_date, generated_line) VALUES ($1, $2, $3, $4, 'works_at', $5, $6, $3, '2024-01-01', 'Ended') RETURNING id",
+        [p.source, p.peer, a, b, edgePairHash(await hash(a!), await hash(b!)), status]))[0]!.id);
+    };
+    const open = await ask(p.old, p.other, 'proposed'), answered = await ask(p.other, p.now, 'rejected'), between = await ask(p.old, p.now, 'proposed');
+    await p.move();
+    const status = async (id: number) => (await rows('SELECT status FROM link_edge_proposals WHERE id = $1', [id]))[0]!.status;
+    expect([await status(open), await status(answered), await status(between)]).toEqual(['stale', 'rejected', 'stale']);
+    const [a, b] = p.other < p.now ? [p.other, p.now] : [p.now, p.other];
+    expect(await rows('SELECT id::int AS id FROM link_edge_proposals WHERE from_page_id = $1 AND a_to_page_id = $2 AND b_to_page_id = $3 AND evidence_hash = $4', [p.peer, a, b, edgePairHash(await hash(a), await hash(b))])).toEqual([{ id: answered }]);
+  }, 60_000);
+
+  test('a take or timeline entry that replaces one marked for the owner only gets the mark', async () => {
+    const p = await pair();
+    const takes = [await addTake(p.now, 1, 'Ships in May'), await addTake(p.old, 1, 'Ships in May')];
+    const entry = async (page: number) => Number((await run("INSERT INTO timeline_entries (page_id, date, source, summary) VALUES ($1, '2024-01-02', 'manual', 'Joined the board') RETURNING id", [page]))[0]!.id);
+    const entries = [await entry(p.now), await entry(p.old)];
+    for (const [table, id] of [['takes', takes[1]], ['timeline_entries', entries[1]]]) await run('INSERT INTO owner_only_marks (row_table, row_id) VALUES ($1, $2::bigint::text)', [table, id]);
+    await p.move();
+    await p.purge();
+    for (const table of ['takes', 'timeline_entries']) {
+      expect(await rows(`SELECT EXISTS (SELECT 1 FROM owner_only_marks m WHERE m.row_table = '${table}' AND m.row_id = t.id::text) AS marked FROM ${table} t WHERE t.page_id = $1`, [p.now])).toEqual([{ marked: true }]);
+    }
+  }, 60_000);
+
+  test('a take meets the text of the new page before that text\'s takes are stored: the same claim is the same take, another claim does not get its outcome', async () => {
+    const p = await pair();
+    await setText(p.now, fence(['Ships in June', 'Hires in May', 'Moves in June']));
+    const outcome = { resolved_at: '2024-06-01', resolved_quality: 'correct' };
+    for (const [row, claim] of [[1, 'Kept only in the database'], [2, 'Hires in May'], [5, 'Moves in June']] as const) await addTake(p.old, row, claim, outcome);
+    await p.move();
+    await p.purge();
+    const now = () => rows('SELECT row_num AS n, claim, resolved_quality AS quality FROM takes WHERE page_id = $1 ORDER BY 1', [p.now]);
+    expect(await now()).toEqual([{ n: 2, claim: 'Hires in May', quality: 'correct' }, { n: 3, claim: 'Moves in June', quality: 'correct' }, { n: 6, claim: 'Kept only in the database', quality: 'correct' }]);
+    await extractTakesFromDb(engine, { slugs: [p.nowSlug], sourceId: p.source });
+    expect((await now()).slice(0, 3)).toEqual([{ n: 1, claim: 'Ships in June', quality: null }, { n: 2, claim: 'Hires in May', quality: 'correct' }, { n: 3, claim: 'Moves in June', quality: 'correct' }]);
+  }, 60_000);
+
+  test('a claim purged under the new name does not come back and does not stop the move', async () => {
+    const p = await pair();
+    await addTake(p.old, 1, 'Ships in May');
+    await addTake(p.old, 2, 'Hires in May', { superseded_by: 1 });
+    await run('INSERT INTO synthesis_evidence (synthesis_page_id, take_page_id, take_row_num, citation_index) VALUES ($1, $2, 1, 1), ($1, $2, 2, 2)', [p.peer, p.old]);
+    await run("INSERT INTO take_purges (source_id, subject, claim_hash) VALUES ($1, $2, gbrain_fact_fingerprint('Ships in May'))", [p.source, p.nowSlug]);
+    await p.move();
+    await p.purge();
+    expect(await rows('SELECT row_num AS n, claim, superseded_by FROM takes WHERE page_id = $1', [p.now])).toEqual([{ n: 2, claim: 'Hires in May', superseded_by: null }]);
+    expect(await rows('SELECT take_page_id AS page, take_row_num AS n FROM synthesis_evidence WHERE synthesis_page_id = $1', [p.peer])).toEqual([{ page: p.now, n: 2 }]);
   }, 60_000);
 
   test('a saved version of a large page keeps its text, and does not mix with the surviving page', async () => {
