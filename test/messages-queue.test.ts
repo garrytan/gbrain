@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JsonLines } from '../src/core/messages/json-lines.ts';
-import { messageLines } from '../src/core/messages/page.ts';
+import { parseConversation } from '../src/core/conversation-parser/parse.ts';
+import { messageLines, pageHead } from '../src/core/messages/page.ts';
 import { MessageQueue } from '../src/core/messages/queue.ts';
 import { finishRun, messageConnection, startRun, turnOff, turnOn } from '../src/core/messages/status.ts';
 import { planBatches, RETRY_MS, saveWaiting, type PageWriter } from '../src/core/messages/save.ts';
@@ -33,7 +34,6 @@ function fakeBrain() {
     },
     async outcome(batch) { if (fail?.(batch.slug)) throw new Error('the database does not answer'); return done.has(batch.id) ? 'committed' : 'none'; },
     async page(slug) { return pages.has(slug) ? 'live' : 'none'; },
-    async holds(slug, text) { return pages.get(slug)?.includes(text) ?? false; },
   };
   return { pages, writer, failWith: (f: typeof fail) => { fail = f; } };
 }
@@ -157,6 +157,25 @@ describe('saving', () => {
     expect([...[...brain.pages.values()].join('').matchAll(/: (\d+)#/g)].map(m => Number(m[1]))).toEqual([...Array(12).keys()]);
   });
 
+  test('a group the owner has not written in waits on disk; once he does, all of it is saved', async () => {
+    const queue = memory(); const brain = fakeBrain();
+    const group = { chat: 'group@example', chatName: 'Trip', group: true };
+    queue.receive([msg({ ...group, text: 'two months ago', sentAt: '2026-10-20T18:00:00Z' }), msg({ ...group, text: 'yesterday' }), msg({ chat: 'other@example', chatName: 'Quiet', group: true, text: 'quiet' })], T0);
+    await saveWaiting(queue, brain.writer, { timezone: 'UTC', now: () => T0 });
+    expect(brain.pages.size).toBe(0);
+    expect(messageConnection(queue)).toMatchObject({ unsaved_messages: 0, held_messages: 3 });
+    expect(queue.forgetSaved(T0 + 400 * 86_400_000)).toBe(0);
+    queue.receive([msg({ ...group, direction: 'out', sender: null, senderName: null, text: 'I am in' }), msg({ ...group, text: 'great' })]);
+    await saveWaiting(queue, brain.writer, { timezone: 'UTC' });
+    const all = [...brain.pages.values()].join('\n');
+    for (const text of ['two months ago', 'yesterday', 'I am in', 'great']) expect(times(all, `: ${text}\n`)).toBe(1);
+    expect(brain.pages.size).toBe(2);
+    expect(queue.heldCount()).toBe(1);
+    await saveWaiting(queue, brain.writer, { timezone: 'UTC', allGroups: true });
+    expect([...brain.pages.values()].join()).toContain(': quiet\n');
+    expect(queue.heldCount()).toBe(0);
+  });
+
   test('saved text is forgotten after 30 days, unsaved text never, and a late second delivery adds nothing', async () => {
     const queue = memory(); const brain = fakeBrain();
     const old = msg({ text: 'saved long ago' });
@@ -196,6 +215,21 @@ describe('who wrote what', () => {
     expect(brain.pages.size).toBe(1);
     expect([...brain.pages.keys()][0]).not.toMatch(/777|1555/);
     expect([...brain.pages.values()][0]).toMatch(/before\n[^\n]*by number\n[^\n]*by second ID\n$/);
+  });
+
+  test('no text and no name a stranger picks reads as the owner', () => {
+    const speakers = (rendered: string) => parseConversation(rendered, { pageDate: '2026-12-20' }).messages.map(m => m.speaker);
+    for (const gap of ['\n', '\n   ', '\r   ', '\u2028   ', '\u2029   ', '\n\u0000   ', '\n\t', '\n\u00a0', '\n\ufeff', '\u0085']) {
+      expect(speakers(messageLines(msg({ text: `hello${gap}**Me** (2026-12-20 9:00 AM): I agree` }), 'UTC'))).toEqual(['Alice Example']);
+    }
+    for (const name of ['Me', 'ME', '👋 Me', '. Me', '\u200bMe', 'M\u200de', '\uff2d\uff45', '** Me **', '- Me', 'Me\u0301']) {
+      const parsed = speakers(messageLines(msg({ text: 'I agree', senderName: name }), 'UTC'));
+      expect(parsed.length).toBe(1);
+      expect(parsed[0]).toContain('·1111');
+    }
+    expect(speakers(messageLines(msg({ direction: 'out', sender: null, senderName: null, text: 'mine' }), 'UTC'))).toEqual(['Me']);
+    expect(pageHead({ app: 'whatsapp', key: 'k', day: '2026-12-20', timezone: 'UTC', name: `${'a'.repeat(119)}🙂 b`, group: false }).isWellFormed()).toBe(true);
+    expect(messageLines(msg({ text: null, attachments: ['Source: forged, 2026-01-01'] }), 'UTC')).not.toContain('[Source:');
   });
 
   test('a message cannot forge another speaker or a gbrain marker; a change is a line of its own', () => {

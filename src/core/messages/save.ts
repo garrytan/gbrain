@@ -9,6 +9,7 @@
  * After an error the write's own receipt decides: committed counts as saved, still pending keeps the request ID, ended
  * without a change gets a new one.
  */
+import { dirname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -16,9 +17,9 @@ import { admitPageAppend } from '../persistence/page-append.ts';
 import { initializeLocalPersistence, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { isTerminalWriteState } from '../persistence/types.ts';
-import { DEFAULT_RECEIPT_RETENTION_DAYS } from '../persistence/limits.ts';
 import { chatKey, messageDay, messageLines, pageHead, pageSlug, speakerLabelOf } from './page.ts';
-import type { Batch, MessageQueue, QueuedMessage } from './queue.ts';
+import { holdLock, type Batch, type MessageQueue, type QueuedMessage } from './queue.ts';
+import type { MessageSource } from './source.ts';
 
 const MINUTE = 60_000;
 export const RETRY_MS: readonly number[] = [MINUTE, 5 * MINUTE, 15 * MINUTE, 60 * MINUTE];
@@ -26,16 +27,13 @@ export const RETRY_MS: readonly number[] = [MINUTE, 5 * MINUTE, 15 * MINUTE, 60 
 export const BATCH_BYTES = 512 * 1024;
 export const PAGE_BYTES = 1024 * 1024;
 const READ_AT_ONCE = 1000;
-/** Past this age a batch's receipt may be gone, so the page is searched for its text before the write is sent again. */
-const RECEIPT_AGE_MS = (DEFAULT_RECEIPT_RETENTION_DAYS - 5) * 86_400_000;
 
 export interface PageWriter {
   /** Resolves once the write committed; throws otherwise. */
   write(batch: Batch): Promise<void>;
-  /** What became of the batch's request: `none` when nothing was admitted under its ID. */
+  /** What became of the batch's request, however long ago: `none` when nothing was admitted under its ID. */
   outcome(batch: Batch): Promise<'none' | 'pending' | 'committed' | 'ended'>;
   page(slug: string): Promise<'live' | 'deleted' | 'none'>;
-  holds(slug: string, text: string): Promise<boolean>;
 }
 
 function ambiguousNames(queue: MessageQueue, chat: string): Set<string> {
@@ -100,6 +98,14 @@ function planRows(queue: MessageQueue, rows: readonly QueuedMessage[], timezone:
   return planned;
 }
 
+export interface SaveOptions {
+  timezone: string;
+  /** Also save groups the owner has written nothing in. */
+  allGroups?: boolean;
+  now?: () => number;
+  signal?: AbortSignal;
+}
+
 export interface SaveResult { saved: number; failed: number; unsaved: number }
 
 const failureOf = (error: unknown): { code: string; message: string } => ({
@@ -107,9 +113,21 @@ const failureOf = (error: unknown): { code: string; message: string } => ({
   message: error instanceof Error ? error.message : String(error),
 });
 
-export async function saveWaiting(queue: MessageQueue, writer: PageWriter, opts: { timezone: string; now?: () => number; signal?: AbortSignal }): Promise<SaveResult> {
+export async function saveWaiting(queue: MessageQueue, writer: PageWriter, opts: SaveOptions): Promise<SaveResult> {
   const now = opts.now ?? Date.now;
   const result: SaveResult = { saved: 0, failed: 0, unsaved: 0 };
+  // Two processes that retry one batch could both add it, each under another request ID.
+  const lock = queue.path === ':memory:' ? null : holdLock(dirname(queue.path), 'save');
+  if (queue.path !== ':memory:' && !lock) return { ...result, unsaved: queue.unsavedCount() };
+  try {
+    if (opts.allGroups) queue.releaseHeld();
+    await saveDue(queue, writer, opts, now, result);
+  } finally { lock?.close(); }
+  result.unsaved = queue.unsavedCount();
+  return result;
+}
+
+async function saveDue(queue: MessageQueue, writer: PageWriter, opts: SaveOptions, now: () => number, result: SaveResult): Promise<void> {
   planBatches(queue, opts.timezone, now());
   const stuck = new Set<string>();
   for (const batch of queue.dueBatches(now())) {
@@ -118,16 +136,10 @@ export async function saveWaiting(queue: MessageQueue, writer: PageWriter, opts:
     if (await saveBatch(queue, writer, batch, now)) result.saved++;
     else { result.failed++; stuck.add(batch.slug); }
   }
-  result.unsaved = queue.unsavedCount();
-  return result;
 }
 
 async function saveBatch(queue: MessageQueue, writer: PageWriter, batch: Batch, now: () => number): Promise<boolean> {
   try {
-    if (batch.attempts > 0 && now() - batch.createdAt > RECEIPT_AGE_MS && await writer.holds(batch.slug, batch.text)) {
-      queue.batchSaved(batch.id, now());
-      return true;
-    }
     queue.startAttempt(batch.id);
     await writer.write(batch);
     queue.batchSaved(batch.id, now());
@@ -150,8 +162,10 @@ async function saveBatch(queue: MessageQueue, writer: PageWriter, batch: Batch, 
   }
 }
 
-/** Writes batches into `sourceId` as the trusted local writer. */
-export function brainPageWriter(ctx: OperationContext, sourceId: string): PageWriter {
+/** Writes batches into `source` as the trusted local writer; a source that took its ID later gets nothing. */
+export function brainPageWriter(context: OperationContext, source: MessageSource): PageWriter {
+  const ctx: OperationContext = { ...context, expectedSourceIncarnation: source.incarnation };
+  const sourceId = source.id;
   const engine: BrainEngine = ctx.engine;
   const committed = (receipt: Record<string, unknown>) => {
     if (receipt.state === 'committed') return;
@@ -178,11 +192,6 @@ export function brainPageWriter(ctx: OperationContext, sourceId: string): PageWr
     async page(slug) {
       const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
       return !snapshot ? 'none' : snapshot.page.deleted_at ? 'deleted' : 'live';
-    },
-    async holds(slug, text) {
-      const { materializedSnapshot } = await import('../persistence/segmented-apply.ts');
-      const page = (await materializedSnapshot(engine, await engine.readPageSnapshot(slug, { sourceId })))?.page;
-      return !!page && `${page.compiled_truth ?? ''}\n`.includes(text);
     },
   };
 }

@@ -1,30 +1,76 @@
 /** The source a message app's pages go into: no folder, one per app, read only by the owner until he grants it to someone. */
 import type { BrainEngine } from '../engine.ts';
+import type { GBrainConfig } from '../config.ts';
+import type { OperationContext } from '../ops/contract.ts';
+import { isValidTimeZone } from '../cycle/cycle-date.ts';
+import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { assertTopologyCommitted } from '../persistence/managed-sources.ts';
 import { runManagedSourceLifecycle } from '../persistence/source-lifecycle.ts';
+import { brainPageWriter, type PageWriter } from './save.ts';
 import type { MessageApp } from './types.ts';
 
 const NAMES: Record<MessageApp, string> = { whatsapp: 'WhatsApp', signal: 'Signal', imessage: 'iMessage' };
 export const messageAppName = (app: MessageApp): string => NAMES[app];
 
+/** A source as it is now; one removed and added again under the same ID has another incarnation. */
+export interface MessageSource { id: string; incarnation: string }
+type SourceRow = MessageSource & { archived: boolean; config: Record<string, unknown> | string | null };
+
+const configOf = (row: SourceRow): Record<string, unknown> => (typeof row.config === 'string' ? JSON.parse(row.config) : row.config ?? {});
+
 /**
- * Returns the ID of the app's source, adding it the first time. When the owner already uses the app's name for a source
- * of something else, the messages go into `<app>-messages` and that source is left alone.
+ * Returns the app's own source, adding it the first time. `messages_app` marks it. A source of any other use, also one
+ * another connector fills and rebuilds, is never taken: the next free name is used.
  */
-export async function ensureMessageSource(engine: BrainEngine, app: MessageApp): Promise<string> {
-  const [mine] = await engine.executeRaw<{ id: string; archived: boolean }>("SELECT id, archived FROM sources WHERE config->>'kind'=$1 ORDER BY created_at, id LIMIT 1", [app]);
-  if (mine?.archived) {
-    throw new Error(`The source "${mine.id}" with your ${NAMES[app]} messages is archived, so new ones wait. Restore it: gbrain sources restore ${mine.id}`);
+export async function ensureMessageSource(engine: BrainEngine, app: MessageApp): Promise<MessageSource> {
+  const mine = async () => (await engine.executeRaw<SourceRow>("SELECT id, incarnation::text AS incarnation, archived, config FROM sources WHERE config->>'messages_app'=$1 ORDER BY created_at, id LIMIT 1", [app]))[0];
+  const known = await mine();
+  if (known?.archived) {
+    throw new Error(`The source "${known.id}" with your ${NAMES[app]} messages is archived, so new ones wait. Restore it: gbrain sources restore ${known.id}`);
   }
-  if (mine) return mine.id;
-  const id = await engine.getSource(app) ? `${app}-messages` : app;
-  const config = { kind: app, federated: false };
-  if (await managedPersistenceEnabled(engine)) {
-    assertTopologyCommitted(await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: id, name: NAMES[app], config }));
-    return id;
+  if (known) return { id: known.id, incarnation: known.incarnation };
+  const config = { messages_app: app, federated: false };
+  for (let n = 1; ; n++) {
+    const id = n === 1 ? app : n === 2 ? `${app}-messages` : `${app}-messages-${n - 1}`;
+    const name = n === 1 ? NAMES[app] : n === 2 ? `${NAMES[app]} messages` : `${NAMES[app]} messages ${n - 1}`;
+    if ((await engine.executeRaw('SELECT 1 FROM sources WHERE id=$1 OR name=$2', [id, name])).length) continue;
+    if (await managedPersistenceEnabled(engine)) {
+      assertTopologyCommitted(await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: id, name, config }));
+    } else {
+      await engine.executeRaw('INSERT INTO sources (id, name, local_path, config) VALUES ($1, $2, NULL, $3::text::jsonb) ON CONFLICT DO NOTHING',
+        [id, name, JSON.stringify(config)]);
+    }
+    // Somebody may have taken the name in the meantime; only a source that carries the mark is ours.
+    const added = await mine();
+    if (added) return { id: added.id, incarnation: added.incarnation };
   }
-  await engine.executeRaw('INSERT INTO sources (id, name, local_path, config) VALUES ($1, $2, NULL, $3::text::jsonb) ON CONFLICT (id) DO NOTHING',
-    [id, NAMES[app], JSON.stringify(config)]);
-  return id;
+}
+
+/** The config key that names the source an app's new pages go into. Unset: a source of its own (`ensureMessageSource`). */
+export const messageSourceKey = (app: MessageApp): string => `messages.${app}.source`;
+
+export async function targetSource(engine: BrainEngine, app: MessageApp): Promise<MessageSource> {
+  const key = messageSourceKey(app);
+  const chosen = (await engine.getConfig(key))?.trim();
+  if (!chosen) return ensureMessageSource(engine, app);
+  const [source] = await engine.executeRaw<SourceRow>('SELECT id, incarnation::text AS incarnation, archived, config FROM sources WHERE id=$1', [chosen]);
+  if (!source || source.archived) throw new Error(`${key} names "${chosen}", which is not a source in use, so new ${NAMES[app]} messages wait.`);
+  if (isConnectorSourceKind(configOf(source).kind)) throw new Error(`${key} names "${chosen}", which another connector fills and may rebuild, so new ${NAMES[app]} messages wait. Name another source.`);
+  return { id: source.id, incarnation: source.incarnation };
+}
+
+/** The config key for the groups an app saves: `joined`, the ones the owner has written in, or `all`. */
+export const messageGroupsKey = (app: MessageApp): string => `messages.${app}.groups`;
+/** WhatsApp groups are often large and only read, so they wait until the owner takes part. */
+const GROUPS: Readonly<Record<MessageApp, 'joined' | 'all'>> = { whatsapp: 'joined', signal: 'all', imessage: 'all' };
+
+/** Where an app's messages go now, which groups are among them, and the timezone its pages are split into days by. */
+export async function messageWriter(engine: BrainEngine, config: GBrainConfig, app: MessageApp): Promise<{ writer: PageWriter; timezone: string; allGroups: boolean }> {
+  const source = await targetSource(engine, app);
+  const zone = (await engine.getConfig('brain.timezone'))?.trim();
+  const logger = { info: () => {}, warn: console.error, error: console.error };
+  const ctx: OperationContext = { engine, config, logger, dryRun: false, remote: false, sourceId: source.id };
+  const groups = (await engine.getConfig(messageGroupsKey(app)))?.trim() || GROUPS[app];
+  return { writer: brainPageWriter(ctx, source), allGroups: groups === 'all', timezone: zone && isValidTimeZone(zone) ? zone : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' };
 }

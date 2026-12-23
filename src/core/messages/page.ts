@@ -33,11 +33,14 @@ function wallClock(iso: string, zone: string): string {
   return `${parts.year}-${parts.month}-${parts.day} ${hour % 12 || 12}:${parts.minute} ${hour < 12 ? 'AM' : 'PM'}`;
 }
 
+/** A name as the conversation parser reads it: `👋 Me` and `Me` are one speaker there, so they count as one here. */
+export const parsedName = (label: string): string => label.normalize('NFKD').replace(/[\p{Cf}\p{M}]/gu, '').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
 /** The end of a sender's ID that tells two people of one name apart. */
 const senderTail = (sender: string) => (sender.split(/[@:]/)[0] || sender).slice(-4);
 
 /**
- * The speaker of a message. `ambiguous` holds the names more than one person of the chat uses, and a stranger may call
+ * The speaker of a message. `ambiguous` holds the names (`speakerLabelOf`) more than one person of the chat uses, and a stranger may call
  * himself `Me`: both get the end of their ID, so no two people ever share a label.
  */
 export function speakerOf(message: ChatMessage, ambiguous: ReadonlySet<string> = new Set()): string {
@@ -45,11 +48,12 @@ export function speakerOf(message: ChatMessage, ambiguous: ReadonlySet<string> =
   const name = message.senderName ? speakerName(message.senderName) : '';
   const tail = message.sender ? speakerName(senderTail(message.sender)) : '';
   if (!name) return tail ? `Unknown ·${tail}` : 'Unknown';
-  return tail && (ambiguous.has(name) || name.toLowerCase() === OWNER_SPEAKER.toLowerCase()) ? `${name} ·${tail}` : name;
+  const parsed = parsedName(name);
+  return tail && (ambiguous.has(parsed) || parsed === OWNER_SPEAKER.toLowerCase()) ? `${name} ·${tail}` : name;
 }
 
-/** The label form of a name, for finding the names two people of a chat share. */
-export const speakerLabelOf = (name: string): string => speakerName(name);
+/** What a name counts as, for finding the names two people of a chat share. */
+export const speakerLabelOf = (name: string): string => parsedName(speakerName(name));
 
 function changeNote(message: ChatMessage, timezone: string): string {
   if (!message.change) return '';
@@ -58,19 +62,20 @@ function changeNote(message: ChatMessage, timezone: string): string {
 }
 
 export function messageLines(message: ChatMessage, timezone: string, ambiguous?: ReadonlySet<string>): string {
-  const body = neutralizeOutsideText((message.text ?? '').split('\n').map(line => line.trimStart()).filter(Boolean).join('\n'));
-  const lines = body ? body.split('\n') : [];
-  for (const attachment of message.attachments) lines.push(`[${inline(attachment)}]`);
+  // Every space and blank line stays: after 30 days the page is the only copy, and code or a poem lives by them.
+  const body = neutralizeOutsideText(message.text ?? '');
+  const lines = body.trim() ? body.split('\n') : [];
+  for (const attachment of message.attachments) lines.push(neutralizeOutsideText(`[${inline(attachment)}]`));
   if (!lines.length && message.change?.kind !== 'deleted') lines.push('_(no text)_');
-  for (let i = 1; i < lines.length; i++) if (BUILTIN_PATTERNS.some(p => p.regex.test(lines[i]!))) lines[i] = `\\${lines[i]}`;
-  return [`**${speakerOf(message, ambiguous)}** (${wallClock(message.sentAt, timezone)}): ${changeNote(message, timezone)}${lines[0] ?? ''}`.trimEnd(), ...lines.slice(1)].join('\n');
+  for (let i = 1; i < lines.length; i++) if (BUILTIN_PATTERNS.some(p => p.regex.test(lines[i]!) || p.regex.test(lines[i]!.trimStart()))) lines[i] = lines[i]!.replace(/^\s*/, space => `${space}\\`);
+  return [`**${speakerOf(message, ambiguous)}** (${wallClock(message.sentAt, timezone)}): ${changeNote(message, timezone)}${lines[0] ?? ''}`, ...lines.slice(1)].join('\n');
 }
 
 export interface PageHead { app: MessageApp; key: string; day: string; timezone: string; name: string | null; group: boolean }
 
 /** The page of a chat's first message that day, up to where the messages start. */
 export function pageHead(head: PageHead): string {
-  const title = inline(head.name ?? '').slice(0, 120) || 'Unnamed chat';
+  const title = [...inline(head.name ?? '')].slice(0, 120).join('') || 'Unnamed chat';
   const frontmatter = {
     type: head.app,
     title: `${title} ${head.day}`,

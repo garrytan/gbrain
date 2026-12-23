@@ -22,8 +22,9 @@ const DAY_MS = 86_400_000;
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, chat TEXT NOT NULL, sent_at TEXT NOT NULL,
-  body TEXT NOT NULL, received_at INTEGER NOT NULL, batch TEXT, saved_at INTEGER);
-CREATE INDEX IF NOT EXISTS messages_waiting ON messages(id) WHERE batch IS NULL;
+  body TEXT NOT NULL, received_at INTEGER NOT NULL, batch TEXT, saved_at INTEGER, held INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS messages_waiting ON messages(id) WHERE batch IS NULL AND held=0;
+CREATE INDEX IF NOT EXISTS messages_held ON messages(chat) WHERE held=1;
 CREATE INDEX IF NOT EXISTS messages_batch ON messages(batch) WHERE batch IS NOT NULL;
 CREATE INDEX IF NOT EXISTS messages_saved ON messages(saved_at) WHERE saved_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS batches (
@@ -33,6 +34,7 @@ CREATE TABLE IF NOT EXISTS batches (
 CREATE INDEX IF NOT EXISTS batches_open ON batches(ord) WHERE saved_at IS NULL;
 CREATE TABLE IF NOT EXISTS people (chat TEXT NOT NULL, sender TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (chat, sender));
 CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, page_key TEXT NOT NULL, name TEXT, is_group INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS joined (chat TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS pages (slug TEXT PRIMARY KEY, bytes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS aliases (alias TEXT PRIMARY KEY, chat TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs (
@@ -57,6 +59,25 @@ export interface Batch {
 
 export function messagesDir(app: MessageApp, root: string = gbrainPath('messages')): string {
   return join(root, app);
+}
+
+/**
+ * Holds `<folder>/<name>.lock` until `close()` or the end of the process, however it ends; null when another process
+ * holds it.
+ */
+export function holdLock(folder: string, name: string, waitMs = 0): Database | null {
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const path = join(folder, `${name}.lock`);
+  const lock = new Database(path, { create: true });
+  chmodSync(path, 0o600);
+  try {
+    lock.exec(`PRAGMA busy_timeout=${waitMs}; BEGIN EXCLUSIVE;`);
+    return lock;
+  } catch (error) {
+    lock.close();
+    if ((error as { code?: string }).code === 'SQLITE_BUSY') return null;
+    throw error;
+  }
 }
 
 export function openQueue(app: MessageApp, root?: string): MessageQueue {
@@ -100,6 +121,7 @@ export class MessageQueue {
       const known = this.db.query<{ page_key: string; name: string | null; is_group: number }, [string]>('SELECT page_key,name,is_group FROM chats WHERE id=?');
       const old = known.get(alias);
       if (old && !known.get(target)) this.db.query('INSERT INTO chats(id,page_key,name,is_group) VALUES(?,?,?,?)').run(target, old.page_key, old.name, old.is_group);
+      if (this.db.query('SELECT 1 FROM joined WHERE chat IN (?,?)').get(alias, target)) { this.join(alias); this.join(target); }
       this.db.query('INSERT OR IGNORE INTO people(chat,sender,name) SELECT ?,sender,name FROM people WHERE chat=?').run(target, alias);
       this.db.query('UPDATE messages SET chat=? WHERE chat=? AND batch IS NULL').run(target, alias);
     });
@@ -110,17 +132,22 @@ export class MessageQueue {
     return this.db.query<{ chat: string }, [string]>('SELECT chat FROM aliases WHERE alias=?').get(id)?.chat ?? id;
   }
 
-  /** Puts messages on disk; returns how many were new. A message delivered twice counts once. */
+  /**
+   * Puts messages on disk; returns how many were new. A message delivered twice counts once. Messages of a group in
+   * which the owner has written nothing yet are held: they stay here, without an end, and all go to their pages once he
+   * writes there or `releaseHeld` is called.
+   */
   receive(messages: readonly ChatMessage[], now: number = Date.now()): number {
     if (!messages.length) return 0;
-    const insert = this.db.query('INSERT INTO messages(key,chat,sent_at,body,received_at) VALUES(?,?,?,?,?) ON CONFLICT(key) DO NOTHING');
+    const insert = this.db.query('INSERT INTO messages(key,chat,sent_at,body,received_at,held) VALUES(?1,?2,?3,?4,?5,?6 AND NOT EXISTS (SELECT 1 FROM joined WHERE chat=?2)) ON CONFLICT(key) DO NOTHING');
     const person = this.db.query('INSERT INTO people(chat,sender,name) VALUES(?,?,?) ON CONFLICT(chat,sender) DO UPDATE SET name=excluded.name');
     return this.tx(() => {
       let added = 0;
       for (const message of messages) {
-        if (!Number.isFinite(Date.parse(message.sentAt))) throw new Error(`message without a valid time from ${this.app}`);
+        if (![message.sentAt, message.change?.sentAt ?? message.sentAt].every(at => Number.isFinite(Date.parse(at)))) throw new Error(`message without a valid time from ${this.app}`);
         const chat = this.resolve(message.chat);
-        const fresh = insert.run(message.key, chat, new Date(message.sentAt).toISOString(), JSON.stringify(message), now).changes > 0;
+        if (message.group && message.direction === 'out') this.join(chat);
+        const fresh = insert.run(message.key, chat, new Date(message.sentAt).toISOString(), JSON.stringify(message), now, message.group ? 1 : 0).changes > 0;
         if (!fresh) continue;
         added++;
         if (message.direction === 'in' && message.sender && message.senderName) person.run(chat, message.sender, message.senderName);
@@ -129,13 +156,23 @@ export class MessageQueue {
     });
   }
 
+  private join(chat: string): void {
+    if (this.db.query('INSERT OR IGNORE INTO joined(chat) VALUES(?)').run(chat).changes) this.db.query('UPDATE messages SET held=0 WHERE chat=? AND held=1').run(chat);
+  }
+
+  /** Every held message goes to its page too, for an owner who wants all his groups. */
+  releaseHeld(): void { this.db.query('UPDATE messages SET held=0 WHERE held=1').run(); }
+
+  heldCount(): number { return this.db.query<{ n: number }, []>('SELECT count(*) AS n FROM messages WHERE held=1').get()!.n; }
+
   waiting(limit: number, afterId = 0): QueuedMessage[] {
-    return this.db.query<{ id: number; chat: string; body: string }, [number, number]>('SELECT id,chat,body FROM messages WHERE batch IS NULL AND id>? ORDER BY id LIMIT ?')
+    return this.db.query<{ id: number; chat: string; body: string }, [number, number]>('SELECT id,chat,body FROM messages WHERE batch IS NULL AND held=0 AND id>? ORDER BY id LIMIT ?')
       .all(afterId, limit).map(row => ({ id: row.id, message: { ...JSON.parse(row.body) as ChatMessage, chat: row.chat } }));
   }
 
+  /** Messages on their way to a page; held ones aren't. */
   unsavedCount(): number {
-    return this.db.query<{ n: number }, []>('SELECT count(*) AS n FROM messages WHERE saved_at IS NULL').get()!.n;
+    return this.db.query<{ n: number }, []>('SELECT count(*) AS n FROM messages WHERE saved_at IS NULL AND held=0').get()!.n;
   }
 
   newestSentAt(): string | null {

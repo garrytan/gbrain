@@ -666,6 +666,11 @@ export interface OperationContext {
    */
   replayAuthority?: WriteAuthority;
   /**
+   * The incarnation the write's source must still have, for a local writer that chose the source earlier. A source that
+   * was removed and added again under the same ID refuses the write with `source_changed`.
+   */
+  expectedSourceIncarnation?: string;
+  /**
    * GST-359 D: the attested operation a nested write serves (memory_write saves through remember). Set by the handler,
    * never from arguments; the stored authority keeps it, so publication re-checks that operation's attest right.
    */
