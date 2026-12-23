@@ -1654,6 +1654,7 @@
       {
         "kind": "interface",
         "members": [
+          "excludeContactIdKey?: string | undefined",
           "limit: number",
           "order: \"inbound-links\" | \"updated\" | \"salience\" | \"owner-contact\"",
           "ownerSlug?: string | undefined",
@@ -14510,6 +14511,7 @@
       {
         "kind": "interface",
         "members": [
+          "excludeContactIdKey?: string | undefined",
           "limit: number",
           "order: \"inbound-links\" | \"updated\" | \"salience\" | \"owner-contact\"",
           "ownerSlug?: string | undefined",
