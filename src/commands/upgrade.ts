@@ -476,11 +476,10 @@ function refuseForBunFloor(target: TargetFloor, targetVersion: string | undefine
 interface SmokeRecovery { method: string; oldVersion: string; repoRoot?: string; previousSha?: string }
 
 /**
- * #10536: how to run the gbrain this upgrade installed, so the checks after the swap never depend on the PATH of the
- * shell that ran the upgrade (a non-interactive shell often lacks Bun's bin directory). A release binary is replaced in
- * place. A bun or bun-link install runs the updated package's own entry with the Bun running this upgrade, never a
- * launcher in Bun's bin directory, which can be a Windows shim, sit under a BUN_INSTALL_BIN of the caller's or run another
- * install. With no entry on disk, a bare `gbrain` on PATH is the fallback.
+ * #10536: how to run the gbrain this upgrade installed, so the checks after the swap never depend on the caller's PATH,
+ * which often lacks Bun's bin directory. A release binary is replaced in place. A bun or bun-link install runs the updated
+ * package's own entry with the Bun running this upgrade, never a launcher in Bun's bin directory: that can be a Windows
+ * shim, sit under the caller's BUN_INSTALL_BIN or run another install. Without an entry, it's a bare `gbrain` on PATH.
  */
 function installedGbrain(method: string): [string, ...string[]] {
   if (method === 'binary') return [process.execPath && existsSync(process.execPath) ? process.execPath : 'gbrain'];
