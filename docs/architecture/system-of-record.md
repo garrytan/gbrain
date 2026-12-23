@@ -306,6 +306,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/page-purge.ts` (2): the purge's in-transaction recheck (GST-2689) versions and soft-deletes a live page whose derived page was written mid-purge; it runs inside the `delete_page` request's coordinated publication (`page-prepare.ts` apply) and carries that request.
 - `src/core/persistence/prepared-maintenance.ts` (5): managed maintenance request preparer (consolidation closes an unfenced fact in the database and a fenced one from its published fence cell; a held move clears the row number of the struck held rows it removes from their holding page).
 - `src/core/persistence/semantic-pages.ts` (1): `add_timeline_entry` request preparer.
+- `src/core/persistence/sync-delete-tombstones.ts` (1): `keepDeletedPages`, a connector's deletions kept for review during a classic sync under a claim (#13375); the soft delete and its records run in one `maintenanceTransaction`.
 - `src/core/persistence/sync-image.ts` (2): managed sync image request preparer; a Git rename retires the old page inside the same publication.
 - `src/core/persistence/sync-prepare.ts` (4): managed sync request preparer.
 - `src/core/persistence/sync-streamed.ts` (1): the streamed sync of a file over the single-string ceiling moves a renamed page (`updateSlug`) in its request's apply, inside the coordinated publication.

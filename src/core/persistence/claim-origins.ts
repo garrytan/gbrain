@@ -10,6 +10,9 @@ import type { BrainEngine } from '../engine.ts';
 export const CLAIM_ORIGINS_KEY = 'persistence.claim_origins';
 export type ClaimOrigin = 'save' | 'person';
 
+/** Whether the first save into a folder claims it by itself; elsewhere every claim is someone's decision. */
+export function savesClaimFolders(engine: Partial<Pick<BrainEngine, 'kind'>>): boolean { return engine.kind === 'pglite'; }
+
 /**
  * The source incarnations whose folder a save claimed: a save claims the folder and admits its request in one process,
  * tens of milliseconds apart (0.17 s at most, measured from v0.51 to v0.60 with every core busy). A person's claim ends

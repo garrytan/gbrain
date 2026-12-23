@@ -87,11 +87,11 @@ async function crashed(run: (crash: { engine: BrainEngine; dir: string; git: (..
     git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'seed');
     const script = join(home, 'crash.ts');
     writeFileSync(script, `
-      const { PGLiteEngine } = await import(${JSON.stringify(join(src, 'core/pglite-engine.ts'))});
+      const { createEngine } = await import(${JSON.stringify(join(src, 'core/engine-factory.ts'))});
       const { operations } = await import(${JSON.stringify(join(src, 'core/operations.ts'))});
       const { performSync } = await import(${JSON.stringify(join(src, 'commands/sync.ts'))});
       const { installFaultHook } = await import(${JSON.stringify(join(src, 'core/persistence/fault-points.ts'))});
-      const engine = new PGLiteEngine(); await engine.connect({ database_path: ${JSON.stringify(db)} }); await engine.initSchema();
+      const config = { engine: 'pglite', database_path: ${JSON.stringify(db)} }; const engine = await createEngine(config); await engine.connect(config); await engine.initSchema();
       await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [${JSON.stringify(dir)}]);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
       await performSync(engine, { sourceId: 'default', repoPath: ${JSON.stringify(dir)}, noPull: true, noEmbed: true, noExtract: true });

@@ -28,8 +28,7 @@ import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from '.
 import { recordTopologyChange } from './topology-receipts.ts';
 import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
 import type { RawSqlEngine } from './model.ts';
-import { savesClaimFolders } from './unbound-source.ts';
-import { CLAIM_ORIGINS_KEY, CLAIMED_BY_SAVE_SQL, parseClaimOrigins } from './claim-origins.ts';
+import { CLAIM_ORIGINS_KEY, CLAIMED_BY_SAVE_SQL, parseClaimOrigins, savesClaimFolders } from './claim-origins.ts';
 
 export interface PreActivationClaim { source_id: string; worktree_id: string; roots: string[] }
 

@@ -2,6 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
+import { savesClaimFolders } from './claim-origins.ts';
 import { isConnectorSourceKind } from './connector-identity.ts';
 import { detachRestoredPage } from './detached-pages.ts';
 
@@ -128,8 +129,6 @@ export function readOnlyMirrorForgetError(sourceId: string, factId: number, why:
   return error;
 }
 
-/** Whether the first save into a folder claims it by itself; elsewhere every claim is someone's decision. */
-export function savesClaimFolders(engine: Partial<Pick<BrainEngine, 'kind'>>): boolean { return engine.kind === 'pglite'; }
 export type UnboundWriteDecision = { kind: 'claim' } | { kind: 'database_only'; reason: 'connector_database' | 'unbound_source' };
 
 /**
