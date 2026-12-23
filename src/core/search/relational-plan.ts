@@ -110,17 +110,19 @@ function pluralizeNoun(word: string): string {
 export function chainHeadTypesWithPageTypes(
   pageTypes: readonly { name: string; aliases?: readonly string[] }[] | null | undefined,
   signatures: ChainSignatureMap,
-): Record<string, string> {
+): Record<string, string[]> {
   const endpointTypes = new Set<string>();
   for (const sig of Object.values(signatures)) {
     sig.subject.forEach(t => endpointTypes.add(t));
     sig.object.forEach(t => endpointTypes.add(t));
   }
-  const out: Record<string, string> = {};
+  const out: Record<string, string[]> = {};
   const add = (noun: string, type: string) => {
     if (!/^[a-z][a-z0-9]*$/.test(noun)) return;
-    out[noun] ??= type;
-    out[pluralizeNoun(noun)] ??= type;
+    for (const n of [noun, pluralizeNoun(noun)]) {
+      out[n] ??= [];
+      if (!out[n].includes(type)) out[n].push(type);
+    }
   };
   for (const type of pageTypes ?? []) {
     if (!endpointTypes.has(type.name)) continue;
@@ -188,13 +190,24 @@ const BACKREF = new Set(['them', 'those', 'these', 'they']);
 /** Head nouns that name no page type ("which other PARTIES invested ..."). */
 const GENERIC_HEADS = new Set(['parties', 'entities', 'ones', 'additional']);
 const OTHER_MARKERS = new Set(['other', 'others', 'else', 'also']);
-const HEAD_TYPES: Readonly<Record<string, string>> = {
-  people: 'person', person: 'person', persons: 'person', individuals: 'person', folks: 'person', angels: 'person',
-  companies: 'company', company: 'company', startups: 'company', startup: 'company', firms: 'company', firm: 'company',
-  businesses: 'company', organizations: 'company', funds: 'company', fund: 'company', vcs: 'company',
-  meetings: 'meeting', meeting: 'meeting', events: 'meeting',
-  projects: 'project', project: 'project', deals: 'deal', deal: 'deal',
+const HEAD_TYPES: Readonly<Record<string, readonly string[]>> = {
+  people: ['person'], person: ['person'], persons: ['person'], individuals: ['person'], folks: ['person'], angels: ['person'],
+  companies: ['company'], company: ['company'], startups: ['company'], startup: ['company'], firms: ['company'], firm: ['company'],
+  businesses: ['company'], organizations: ['company'], funds: ['company'], fund: ['company'], vcs: ['company'],
+  meetings: ['meeting'], meeting: ['meeting'], events: ['meeting'],
+  projects: ['project'], project: ['project'], deals: ['deal'], deal: ['deal'],
 };
+
+function mergeHeadTypes(custom: Readonly<Record<string, readonly string[]>> | undefined): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const source of [HEAD_TYPES, custom ?? {}]) {
+    for (const [noun, types] of Object.entries(source)) {
+      out[noun] ??= [];
+      for (const type of types) if (!out[noun].includes(type)) out[noun].push(type);
+    }
+  }
+  return out;
+}
 const REFUSE: Readonly<Record<string, string>> = {
   and: 'coordination', or: 'coordination', nor: 'coordination', but: 'coordination',
   not: 'negation', never: 'negation', no: 'negation', without: 'negation', except: 'negation', "n't": 'negation',
@@ -230,7 +243,7 @@ function tokenize(q: string): Tok[] {
 interface Rel { entry: LexEntry; from: number; to: number }
 
 /** Plan a multi-relation question, or say why not. */
-export function parseRelationalPlan(query: string, opts: { signatures?: ChainSignatureMap; extraLexicon?: LexEntry[]; headTypes?: Readonly<Record<string, string>> } = {}): PlanResult {
+export function parseRelationalPlan(query: string, opts: { signatures?: ChainSignatureMap; extraLexicon?: LexEntry[]; headTypes?: Readonly<Record<string, readonly string[]>> } = {}): PlanResult {
   if (!query || query.length > 512) return { kind: 'not_applicable' };
   const toks = tokenize(query);
   let lead = 0;
@@ -238,7 +251,7 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
   const hasAux = toks.some(t => AUX.has(t.lower));
 
   const signatures = opts.signatures ?? LINK_SIGNATURES;
-  const headTypes: Readonly<Record<string, string>> = { ...(opts.headTypes ?? {}), ...HEAD_TYPES };
+  const headTypes = mergeHeadTypes(opts.headTypes);
   const lexicon = opts.extraLexicon?.length ? [...LEXICON, ...opts.extraLexicon].sort((a, b) => b.words.length - a.words.length) : LEXICON;
   const rels: Rel[] = [];
   const used = new Array<boolean>(toks.length).fill(false);
@@ -316,9 +329,9 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
   const TYPE_COMPLEMENT_WINDOW = 6;
 
   // Classify every non-relation token; leftovers form the anchor.
-  let headType: string | null = null;
+  let headTypeOptions: readonly string[] | null = null;
   let excludeAnchor = false;
-  const complementTypes: string[] = [];
+  const complementTypeOptions: Array<readonly string[]> = [];
   const leftover: number[] = [];
   for (let i = 0; i < toks.length; i++) {
     if (used[i] || tenseTok.has(i)) continue;
@@ -326,7 +339,7 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
     if (OTHER_MARKERS.has(l)) { excludeAnchor = true; continue; }
     if (l === "'s" || l === 'and' || GENERIC_HEADS.has(l)) continue;
     if (WH.has(l) || AUX.has(l) || DETERMINERS.has(l) || RELATIVE.has(l) || PREPS.has(l) || POLITE.has(l) || l === 'by' || l === 'whose') {
-      if ((l === 'who' || l === 'whom') && headType === null && i === lead) headType = 'person';
+      if ((l === 'who' || l === 'whom') && headTypeOptions === null && i === lead) headTypeOptions = ['person'];
       continue;
     }
     if (headTypes[l]) {
@@ -342,11 +355,11 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
       // with an entity whose name starts with a lowercase type word; the parser
       // prefers the documented chain grammar only when that later verb exists.
       const followedByRelative = RELATIVE.has(toks[i + 1]?.lower ?? '');
-      const followedByRelation = rels.some(r => r.from === i + 1 && r.entry.form === 'passive');
       const prev = toks[i - 1]?.lower ?? '';
       const startsCandidateRun = i === 0 || used[i - 1] || WH.has(prev) || POLITE.has(prev) || DETERMINERS.has(prev)
         || HEAD_LEAD.has(prev) || OTHER_MARKERS.has(prev) || GENERIC_HEADS.has(prev) || AUX.has(prev) || RELATIVE.has(prev)
         || PREPS.has(prev) || TENSE[prev] !== undefined;
+      const followedByRelation = startsCandidateRun && rels.some(r => r.from === i + 1 && r.entry.form === 'passive');
       const followedByActiveRelation = activeVerbAfter[i] === true;
       let passiveStart = i + 1;
       while (passiveStart <= i + TYPE_COMPLEMENT_WINDOW && tenseTok.has(passiveStart)) passiveStart++;
@@ -359,11 +372,22 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
         continue;
       }
       const explicitHeadNoun = (toks[i - 1]?.lower === 'which' || toks[i - 1]?.lower === 'what') && DO_AUX.has(toks[i + 1]?.lower ?? '');
-      if (explicitHeadNoun && headType !== null && headType !== headTypes[l]) {
-        return { kind: 'unsupported', reason: 'the question has multiple answer types' };
+      const backrefHeadNoun = (toks[i - 1]?.lower === 'which' || toks[i - 1]?.lower === 'what') && rels.some(r =>
+        r.entry.form === 'verb' && r.from === i + 1 && BACKREF.has(toks[r.to + 1]?.lower ?? ''));
+      const answerHeadNoun = explicitHeadNoun || backrefHeadNoun;
+      const typeOptions = headTypes[l];
+      const complementKey = (options: readonly string[]) => options.join('\u0001');
+      if (answerHeadNoun) {
+        if (headTypeOptions === null) headTypeOptions = typeOptions;
+        else {
+          const overlap = headTypeOptions.filter(t => typeOptions.includes(t));
+          if (overlap.length === 0) return { kind: 'unsupported', reason: 'the question has multiple answer types' };
+          headTypeOptions = overlap;
+        }
+      } else if (leading && headTypeOptions === null) headTypeOptions = typeOptions;
+      else if (!complementTypeOptions.some(options => complementKey(options) === complementKey(typeOptions))) {
+        complementTypeOptions.push(typeOptions);
       }
-      if ((leading || explicitHeadNoun) && headType === null) headType = headTypes[l];
-      else if (!explicitHeadNoun && !complementTypes.includes(headTypes[l])) complementTypes.push(headTypes[l]);
       continue;
     }
     leftover.push(i);
@@ -441,18 +465,20 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
   // intermediate node it names. Two-hop chains have exactly one intermediate;
   // in longer chains apply a complement only when exactly one intermediate hop
   // can produce that type rather than guessing the nested noun phrase order.
-  for (const complementType of complementTypes) {
-    const compatible: number[] = [];
-    for (let i = 0; i < hops.length - 1; i++) {
-      if (landingTypes(hops[i])?.has(complementType)) compatible.push(i);
-    }
-    if (compatible.length === 0) return { kind: 'unsupported', reason: `the question names ${complementType} pages but no chain step returns them` };
-    const index = hops.length === 2 ? 0 : (compatible.length === 1 ? compatible[0] : null);
+  for (const options of complementTypeOptions) {
+    const compatible = options.map(type => ({
+      type,
+      positions: hops.slice(0, -1).map((h, i) => landingTypes(h)?.has(type) ? i : null).filter((i): i is number => i !== null),
+    })).filter(entry => entry.positions.length > 0);
+    if (compatible.length === 0) return { kind: 'unsupported', reason: `the question names ${options.join('/')} pages but no chain step returns them` };
+    if (compatible.length !== 1) continue;
+    const { type, positions } = compatible[0];
+    const index = hops.length === 2 ? 0 : (positions.length === 1 ? positions[0] : null);
     if (index === null) continue;
-    if (hops[index].nodeType && hops[index].nodeType !== complementType) {
-      return { kind: 'unsupported', reason: `the question names both ${hops[index].nodeType} and ${complementType} for one chain step` };
+    if (hops[index].nodeType && hops[index].nodeType !== type) {
+      return { kind: 'unsupported', reason: `the question names both ${hops[index].nodeType} and ${type} for one chain step` };
     }
-    hops[index] = { ...hops[index], nodeType: complementType };
+    hops[index] = { ...hops[index], nodeType: type };
   }
 
   let types: Set<string> | null = null;
@@ -463,9 +489,10 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
     if (types && ![...types].some(t => entry.has(t))) return { kind: 'unsupported', reason: 'the relations do not chain (page types disagree)' };
     types = h.nodeType ? new Set([h.nodeType]) : new Set(h.toward === 'object' ? sig.object : sig.subject);
   }
-  if (headType) {
-    if (!types!.has(headType)) return { kind: 'unsupported', reason: `the question asks for ${headType} pages but the last relation returns ${[...types!].join('/')}` };
-    if (types!.size > 1) hops[hops.length - 1] = { ...last, nodeType: headType };
+  if (headTypeOptions) {
+    const compatible = headTypeOptions.filter(t => types!.has(t));
+    if (compatible.length === 0) return { kind: 'unsupported', reason: `the question asks for ${headTypeOptions.join('/')} pages but the last relation returns ${[...types!].join('/')}` };
+    if (compatible.length === 1 && types!.size > 1) hops[hops.length - 1] = { ...last, nodeType: compatible[0] };
   }
   return { kind: 'plan', plan: { anchor, hops, excludeAnchor, phrases } };
 }

@@ -662,7 +662,7 @@ interface ChainPackGroup {
   sources: string[];
   signatures: ChainSignatureMap;
   extraLexicon: LexEntry[];
-  headTypes: Record<string, string>;
+  headTypes: Record<string, string[]>;
 }
 
 /** Page types the chain starts from: subject types when walking toward the object, object types when walking back toward the subject. */
@@ -685,7 +685,7 @@ async function chainPackGroups(engine: BrainEngine, sources: string[]): Promise<
     let key = 'core-chain-vocabulary';
     let signatures: ChainSignatureMap = LINK_SIGNATURES;
     let extraLexicon: LexEntry[] = [];
-    let headTypes: Record<string, string> = {};
+    let headTypes: Record<string, string[]> = {};
     try {
       const pack = await loadActivePackForEngine(engine, { remote: true, sourceId });
       key = pack.identity;

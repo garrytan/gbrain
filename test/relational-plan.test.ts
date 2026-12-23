@@ -216,6 +216,39 @@ describe('type nouns and entity names', () => {
     } });
   });
 
+  test('an entity-final type word before an immediate passive remains part of the anchor', () => {
+    const r = parseRelationalPlan('Acme Company advised by whom, which companies did they found?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Company',
+      hops: [
+        { linkTypes: ['advises'], toward: 'subject' },
+        { linkTypes: ['founded'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('a standalone type noun before an immediate passive remains a complement', () => {
+    const r = parseRelationalPlan('Who invested in the companies advised by Alice Example?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['advises'], toward: 'object', nodeType: 'company' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('a back-reference clause head binds to the last hop', () => {
+    const r = parseRelationalPlan('Alice Example founded which companies, and which people backed them?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['founded'], toward: 'object', nodeType: 'company' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject', nodeType: 'person' },
+      ],
+    } });
+  });
+
   test('an entity-final type word before a marked passive remains part of the anchor', () => {
     const r = parseRelationalPlan('Acme Company formerly advised by whom, which companies did they found?');
     expect(r).toMatchObject({ kind: 'plan', plan: {
@@ -292,6 +325,37 @@ describe('type nouns and entity names', () => {
       hops: [
         { linkTypes: ['built'], toward: 'object' },
         { linkTypes: ['validates'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('the plural events noun still selects meeting for a built-in attendance chain', () => {
+    const r = parseRelationalPlan('Which events did the founders of acme-example attend?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'acme-example',
+      hops: [
+        { linkTypes: ['founded'], toward: 'subject' },
+        { linkTypes: ['attended'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('the plural events noun selects a pack event endpoint when the chain returns one', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'supports', chain: { subject_types: ['project'], object_types: ['event'], question: { verbs: ['support'] } } },
+    ];
+    const signatures = chainSignaturesWithLinkTypes(linkTypes);
+    const r = parseRelationalPlan('Which events do the projects Acme Example built support?', {
+      signatures,
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+      headTypes: chainHeadTypesWithPageTypes([{ name: 'event' }, { name: 'project' }, { name: 'company' }], signatures),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object', nodeType: 'project' },
+        { linkTypes: ['supports'], toward: 'object' },
       ],
     } });
   });
