@@ -368,13 +368,13 @@ export class RelayV2DriverRegistry {
     return { ok: false, error_code: 'unsupported_harness' };
   }
 
-  /** Logins GBrain itself uses on this machine: the worker's gateway passwords and tokens, and the brain's database address. Every session on the worker blocks them. */
+  /** Logins GBrain itself uses on this machine: the worker's gateway passwords and tokens, and the keys and logins in GBrain's own files. Every session on the worker blocks them. */
   private hostSecrets(): string[] {
     const out: string[] = [];
     const collect = (read: () => readonly (string | null)[]): void => {
       try {
         for (const value of read()) if (value) out.push(value);
-      } catch { // silent-read-ok: a gateway's own start reports its unreadable secret file; no brain config means no database login
+      } catch { // silent-read-ok: a gateway's own start reports its unreadable secret file; a missing GBrain file holds no logins
       }
     };
     const openCode = this.getOpenCodeV2Options();
@@ -383,11 +383,20 @@ export class RelayV2DriverRegistry {
     if (openCode) collect(() => resolveOpenCodeAuth(openCode).secretNeedles);
     if (hermes) collect(() => [resolveHermesGatewayToken(hermes)]);
     if (openClaw) collect(() => [resolveOpenClawToken(openClaw)]);
-    collect(() => {
-      const env = this.opts.env ?? process.env;
-      const parsed = JSON.parse(readFileSync(join(env.GBRAIN_HOME?.trim() || env.HOME || homedir(), '.gbrain', 'config.json'), 'utf8')) as { database_url?: unknown } | null;
-      return typeof parsed?.database_url === 'string' ? buildEnvSecretNeedles({ DATABASE_URL: parsed.database_url }) : [];
-    });
+    const env = this.opts.env ?? process.env;
+    const gbrainFile = (name: string): string => readFileSync(join(env.GBRAIN_HOME?.trim() || env.HOME || homedir(), '.gbrain', name), 'utf8');
+    for (const name of ['config.json', 'credentials.json', 'mounts.json']) {
+      collect(() => {
+        const fields: Record<string, string> = {};
+        let n = 0;
+        JSON.parse(gbrainFile(name), (key, value) => {
+          if (typeof value === 'string') fields[value.includes('://') ? `${n++}_URL` : `${n++}_${key}`] = value;
+          return value;
+        });
+        return buildEnvSecretNeedles(fields);
+      });
+    }
+    collect(() => buildEnvSecretNeedles(Object.fromEntries([...gbrainFile('env').matchAll(/^\s*(?:export\s+)?(\w+)=(["']?)(.*?)\2\s*$/gm)].map(m => [m[1]!, m[3]!]))));
     return out;
   }
 

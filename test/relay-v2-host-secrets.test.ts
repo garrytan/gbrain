@@ -1,7 +1,8 @@
 /**
  * Relay v2 sessions pass text on, but never a login GBrain itself uses on the
- * worker's machine: gateway passwords and tokens, the brain's database
- * password, the hook token of the session, relay and TLS private keys.
+ * worker's machine: gateway passwords and tokens, what GBrain's own config,
+ * credential, mount and env files hold, the hook token of the session, relay
+ * and TLS private keys.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { generateKeyPairSync } from 'node:crypto';
@@ -18,6 +19,11 @@ import { storeVerifiedArtifactInStore } from '../src/relay-session/store-ops.ts'
 const GATEWAY_TOKEN = ['hermes', 'login', 'value', '123456'].join('_');
 const GATEWAY_PASSWORD = ['opencode', 'login', 'value', '654321'].join('_');
 const DB_PASSWORD = ['database', 'login', 'value', '777'].join('_');
+const PROVIDER_KEY = ['sk', 'proj', 'provider', 'login', 'value', '888'].join('-');
+const PROXY_PASSWORD = ['proxy', 'login', 'value', '999'].join('_');
+const REFRESH_TOKEN = ['refresh', 'login', 'value', '111'].join('_');
+const MOUNT_PASSWORD = ['mount', 'login', 'value', '222'].join('_');
+const ENV_FILE_KEY = ['envfile', 'login', 'value', '333'].join('_');
 const PLAIN_KEY = ['ghp', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'].join('_');
 
 const FAKE_CLAUDE = `import { readFileSync } from 'node:fs';
@@ -53,7 +59,13 @@ describe('a session on a worker with its own logins', () => {
     const cwd = join(root, 'repo');
     mkdirSync(cwd);
     mkdirSync(join(root, '.gbrain'));
-    writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ database_url: ['postgres://app', ':', DB_PASSWORD, '@db.acme-example.test/brain'].join('') }));
+    writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({
+      database_url: ['postgres://app', ':', DB_PASSWORD, '@db.acme-example.test/brain'].join(''), openai_api_key: PROVIDER_KEY,
+      provider_base_urls: { litellm: ['https://app', ':', PROXY_PASSWORD, '@proxy.acme-example.test/v1'].join('') },
+    }));
+    writeFileSync(join(root, '.gbrain', 'credentials.json'), JSON.stringify({ version: 1, entries: { 'google:alice-example': { secret: { refresh_token: REFRESH_TOKEN } } } }));
+    writeFileSync(join(root, '.gbrain', 'mounts.json'), JSON.stringify({ mounts: [{ id: 'team', database_url: ['postgres://app', ':', MOUNT_PASSWORD, '@db.acme-example.test/team'].join('') }] }));
+    writeFileSync(join(root, '.gbrain', 'env'), `# set by the installer\nexport VOYAGE_API_KEY="${ENV_FILE_KEY}"\n`);
     const passwordFile = join(root, 'opencode.pw');
     writeFileSync(passwordFile, GATEWAY_PASSWORD, { mode: 0o600 });
     const fake = join(root, 'fake-claude.ts');
@@ -87,7 +99,9 @@ describe('a session on a worker with its own logins', () => {
     expect(await ask(PLAIN_KEY)).toContain(PLAIN_KEY);
   });
 
-  for (const [name, secret] of [['gateway token', GATEWAY_TOKEN], ['gateway password from a file', GATEWAY_PASSWORD], ['database password', DB_PASSWORD]] as const) {
+  for (const [name, secret] of [['gateway token', GATEWAY_TOKEN], ['gateway password from a file', GATEWAY_PASSWORD], ['database password', DB_PASSWORD],
+    ['provider key GBrain is set up with', PROVIDER_KEY], ['password of a provider address', PROXY_PASSWORD],
+    ['login of a connected service', REFRESH_TOKEN], ['password of a mounted brain', MOUNT_PASSWORD], ["key in GBrain's env file", ENV_FILE_KEY]] as const) {
     test(`the ${name} does not`, async () => {
       const out = await ask(secret);
       expect(out).toContain('message.complete');

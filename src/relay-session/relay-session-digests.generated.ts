@@ -44,7 +44,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/drivers/mock-driver.ts", "bc1f7c80ccb6a221ad7928e854604a3eaa3e32ca70ad54e8c8850a84543d24ad"],
   ["src/relay-session/drivers/openclaw-gateway.ts", "a6dc3ff1b4e327322dccbf7c06876c0d3059bf624cc2e6dd244ff7c8a2bc6e7c"],
   ["src/relay-session/drivers/opencode-v2.ts", "ddd48e75148c1916c3015480ed990a3cf773985b041285eb3c54b53cef52098a"],
-  ["src/relay-session/drivers/registry.ts", "2fec765cf4f0cce2c36032eda0ed3a6894029cc33cfb0b379e9ac8fb6cddbeb6"],
+  ["src/relay-session/drivers/registry.ts", "d012834f0554e348a10497f2632cd1e2b8343710852003f24c114f249e84a688"],
   ["src/relay-session/drivers/stream-helpers.ts", "58b708a702c3df3e16319e93438d9a554979ffd4571aab8226b60f8340677296"],
   ["src/relay-session/drivers/types.ts", "cd9d916f33dfd244a6897fc1a7eebf328b1060e8b6e29107ae4dbe81d14a6a5e"],
   ["src/relay-session/errors.ts", "d1f46d29127d87b3b7aa8c4d63d898d9cd9ba2fc7af220743e0dcc95591f03c8"],
