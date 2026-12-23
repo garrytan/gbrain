@@ -25,10 +25,10 @@ export async function checkSharedSkillsSources(engine: BrainEngine, opts: { fix?
     const optedOut = views.filter(view => view.configured === false).map(view => view.source_id);
     const parked = views.filter(view => view.parked);
     if (!optedOut.length && !parked.length) return restored;
-    const details = { opted_out: optedOut, parked: parked.map(view => ({ source_id: view.source_id, limit: view.parked!.limit, parked_at: view.parked!.parked_at })), docs: SHARED_SKILLS_OPT_OUT_DOCS };
+    const details = { opted_out: optedOut, parked: parked.map(view => ({ source_id: view.source_id, limit: view.parked!.limit, parked_at: view.parked!.parked_at })), docs: SHARED_SKILLS_OPT_OUT_DOCS, ...restored?.details };
     const putBackOnly = restored?.status === 'ok' ? `${restored.message} ` : '';
     const off = `${putBackOnly}${optedOut.length ? `Opted out of shared-skills adoption (config.shared_skills=false): ${optedOut.join(', ')}; turn one back on with gbrain sources shared-skills <id> on.` : ''}`.trim();
-    if (restored?.status === 'warn') return { ...restored, message: `${restored.message} ${off}${parked.length ? ` Parked by the shared-skills migration: ${parked.map(view => view.source_id).join(', ')}.` : ''}`.trim(), details: { ...details, ...restored.details } };
+    if (restored?.status === 'warn') return { ...restored, message: `${restored.message} ${off}${parked.length ? ` Parked by the shared-skills migration: ${parked.map(view => view.source_id).join(', ')}.` : ''}`.trim(), details };
     if (!parked.length) return { name: 'shared_skills_sources', status: 'ok', message: off, details };
     return {
       name: 'shared_skills_sources', status: 'warn', details,

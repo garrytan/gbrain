@@ -174,10 +174,11 @@ for (const backend of testBackends()) {
     test('doctor --fix puts them back whatever sources.default says, and past a damaged restore record', async () => {
       await asRestoredBy882(engine);
       await engine.setConfig('sources.default', SKILLS);
+      await engine.executeRaw(`UPDATE sources SET config = config || '{"shared_skills":false}'::jsonb WHERE id='journal'`);
       await engine.setConfig('restore.damaged.detached_execution', '{"sources":"not a list"}');
       await engine.executeRaw(`UPDATE sources SET config = config || '{"restore_detached":"damaged"}'::jsonb WHERE id='journal'`);
       expect(await checkSharedSkillsSources(engine)).toMatchObject({ details: { missing_settings: [SKILLS, 'team-skills'] } });
-      expect(await checkSharedSkillsSources(engine, { fix: true })).toMatchObject({ details: { put_back: [SKILLS, 'team-skills'], missing_settings: [] } });
+      expect(await checkSharedSkillsSources(engine, { fix: true })).toMatchObject({ details: { opted_out: ['journal'], put_back: [SKILLS, 'team-skills'], missing_settings: [] } });
       expect(await configs()).toMatchObject({ [SKILLS]: { kind: 'personal_skills' }, 'team-skills': { kind: 'shared_skills' } });
       await engine.unsetConfig('sources.default');
     }, 120_000);
