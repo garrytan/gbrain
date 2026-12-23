@@ -158,8 +158,8 @@ Deterministic by construction: selection anchors recency decay to the newest
 and an unchanged brain produces identical bytes across runs and days. The
 budget caps the WHOLE file, header included (a budget below the fixed header
 floor emits just the header plus an honest no-fit comment). Content that
-trips the sensitivity scan (secrets, PII shapes, operator blocklist/pattern
-file) drops that page's entry, and entries past the budget are dropped by
+trips the sensitivity scan (the operator's blocklist and pattern file and, with
+`secrets.on_write` on, secrets and PII shapes) drops that page's entry, and entries past the budget are dropped by
 the packer — both always reported, never silent — and `.gbrain-scan-allow`
 fingerprints un-drop reviewed false positives uniformly across every
 detector family. Engine read errors abort the run without writing. The

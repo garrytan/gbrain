@@ -39,7 +39,7 @@ import { escapeLikePattern } from '../search/sql-ranking.ts';
 import { slugify } from '../entities/resolve.ts';
 import { stripTakesFence } from '../takes-fence.ts';
 import { stripFactsFence } from '../facts-fence.ts';
-import { redactFindings } from '../secret-scan.ts';
+import { shownText } from '../shown-text.ts';
 import { privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import type { EntityCandidate } from './entity-salience.ts';
 import { reflexPointerRationale } from './reflex-rationale.ts';
@@ -612,7 +612,7 @@ export function safeSynopsis(
   // space-joined credential no longer matches the scanner.
   const fmSummary = row.frontmatter?.summary;
   if (typeof fmSummary === 'string' && fmSummary.trim()) {
-    return clip(collapse(redactFindings(fmSummary, { highEntropy: true }).text), maxLen);
+    return clip(collapse(shownText(fmSummary)), maxLen);
   }
   // Large pages: only a bounded prefix is sanitized. World-only reads take
   // the sanitized projection's prefix; a trusted widening keeps private rows
@@ -620,7 +620,7 @@ export function safeSynopsis(
   const body = keepVisibility.length === 1 && keepVisibility[0] === 'world'
     ? boundedProjectedPrefix(row.compiled_truth) : boundedRawPrefix(row.compiled_truth);
   if (!body) return '';
-  const stripped = redactFindings(stripFactsFence(stripTakesFence(body), { keepVisibility }), { highEntropy: true }).text;
+  const stripped = shownText(stripFactsFence(stripTakesFence(body), { keepVisibility }));
   // Drop frontmatter block, markdown headings, and blank lines; first real prose line.
   const firstProse = stripped
     .replace(/^---[\s\S]*?---\s*/m, '')

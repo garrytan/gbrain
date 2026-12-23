@@ -37,7 +37,7 @@ import { bundledSkillSlugs, enumerateScaffoldEntries, loadBundleManifest, type B
 import { loadVerifiedSkillsLockHistory, type VerifiedSkillsLockHistory } from '../skills-integrity.ts';
 import { loadState, updateState, withSkillBases, type InstalledSkillRecord } from './state.ts';
 import { unifiedDiff } from './diff-text.ts';
-import { redactFindings } from '../secret-scan.ts';
+import { shownText } from '../shown-text.ts';
 import { parseSkillFrontmatter } from '../skill-frontmatter.ts';
 import { loadSkillTriggerIndex } from '../skill-trigger-index.ts';
 import { checkResolvable, type ResolvableIssue } from '../check-resolvable.ts';
@@ -141,7 +141,7 @@ function fileState(pre: string | null, post: string, base: string | null, histor
 
 function boundedRedactedDiff(local: Buffer, bundle: Buffer, rel: string): { diff: string; truncated: boolean } {
   if (local.includes(0) || bundle.includes(0)) return { diff: `Binary file ${rel} differs (local ${local.length} B, bundle ${bundle.length} B).\n`, truncated: false };
-  const text = redactFindings(unifiedDiff(local.toString('utf-8'), bundle.toString('utf-8'), { oldPath: `a/${rel}`, newPath: `b/${rel}` })).text;
+  const text = shownText(unifiedDiff(local.toString('utf-8'), bundle.toString('utf-8'), { oldPath: `a/${rel}`, newPath: `b/${rel}` }), {});
   const lines = text.split('\n');
   if (lines.length <= DIFF_LINE_CAP) return { diff: text, truncated: false };
   return { diff: lines.slice(0, DIFF_LINE_CAP).join('\n') + `\n... ${lines.length - DIFF_LINE_CAP} more line(s)\n`, truncated: true };

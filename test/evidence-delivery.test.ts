@@ -47,6 +47,7 @@ import {
   type EvidencePlan,
 } from '../src/core/search/evidence-delivery.ts';
 import { searchConfigValueRefusal } from '../src/core/search/config-values.ts';
+import { withOnWrite } from './helpers/on-write.ts';
 
 function rng(seed: number): () => number {
   let a = seed >>> 0;
@@ -334,7 +335,7 @@ describe('allocation and boundary properties', () => {
     expect(results[0].delivered.match_spans.every(s => s.chunk_id === 9001)).toBe(true);
   });
 
-  test('redaction runs before accounting and unmaps shifted spans', async () => {
+  test('redaction runs before accounting and unmaps shifted spans', () => withOnWrite('redact', async () => {
     const secret = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');
     const page: FakePage = { page_id: 4, slug: 'notes/keys', title: 'Keys', chunks: [`The deploy key is ${secret} for staging and nothing else here.`] };
     const { results, delivery } = await deliverEvidence(fakeEngine([page]), [hitFor(page, 0)], planOf('page', 5000), {});
@@ -343,7 +344,7 @@ describe('allocation and boundary properties', () => {
     expect(results[0].delivered.match_spans).toEqual([]);
     expect(results[0].delivered.unmapped_chunk_ids).toEqual([4000]);
     expect(delivery.fallbacks).toContain('redaction_unmapped');
-  });
+  }));
 
   test('oversized pages are cut at the 60,000-character cap, never redacted wholesale', async () => {
     const big = Array.from({ length: 40 }, (_, i) => `Paragraph ${i}. ${'lorem ipsum dolor sit amet '.repeat(90)}`);
@@ -661,7 +662,7 @@ describe('explicit budget: the cap', () => {
     expect(delivery).toMatchObject({ auto_packing: 'cap_only', dropped: 0, budget_used: recount(results) });
   });
 
-  test('redaction that grows a row is recounted inside the budget', async () => {
+  test('redaction that grows a row is recounted inside the budget', () => withOnWrite('redact', async () => {
     const secret = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');
     const note: FakePage = { page_id: 4, slug: 'notes/keys', title: 'Keys', chunks: [`The deploy key is ${secret} ${secret} ${secret} for staging and nothing else here at all.`] };
     const budget = Math.max(MIN_EXPLICIT_AUTO_BUDGET, whole(note));
@@ -671,7 +672,7 @@ describe('explicit budget: the cap', () => {
     expect(delivery.fallbacks).toContain('redaction_unmapped');
     expect(recount(results)).toBeLessThanOrEqual(budget);
     expect(delivery.budget_used).toBe(recount(results));
-  });
+  }));
 
   test('the 60,000-character cap is reached before a large budget, and CJK spans stay UTF-16 exact', async () => {
     const big = Array.from({ length: 40 }, (_, i) => `**${i % 2 ? 'assistant' : 'user'}:** Paragraph ${i}. ${'lorem ipsum dolor sit amet '.repeat(90)}`);

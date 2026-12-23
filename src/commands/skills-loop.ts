@@ -16,6 +16,7 @@ import { OperationError, opError } from '../core/ops/contract.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
 import { parseSkillFrontmatter } from '../core/skill-frontmatter.ts';
 import { applyRedaction, planRedaction, type EchoDictionary } from '../core/secret-scan.ts';
+import { hidesSavedCredentials } from '../core/shown-text.ts';
 import { unifiedDiff } from '../core/skillpack/diff-text.ts';
 import { checkSkill, inventoryHash, isOptimizerPath, skillInventory, versionHash, withModes, writeCheckReceipt, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckTarget } from '../core/skills/check.ts';
 import { activateDraft, assertWritableSkillsDir, createDraft, draftsRoot, placeSkill, resolveDraft } from '../core/skills/drafts.ts';
@@ -463,8 +464,9 @@ export async function runSkillsLoop(args: string[], bridgeOpts?: { connectEngine
       const before = liveDir ? skillInventory(liveDir, { live: true }).contents : new Map<string, Buffer>();
       const after = skillInventory(draft, { live: true }).contents;
       const paths = [...new Set([...before.keys(), ...after.keys()])].filter(p => !isOptimizerPath(p)).sort();
-      const echoValues: EchoDictionary = new Map();
-      const plans = paths.map(p => [before, after].map(m => m.has(p) ? planRedaction(m.get(p)!.toString('utf8'), { echoValues }) : null));
+      const echoValues: EchoDictionary = new Map(), hidden = hidesSavedCredentials();
+      const hide = (s: string) => hidden ? planRedaction(s, { echoValues }) : s;
+      const plans = paths.map(p => [before, after].map(m => m.has(p) ? hide(m.get(p)!.toString('utf8')) : null));
       const execBits = (dir: string | null, m: Map<string, Buffer>, p: string) => dir && m.has(p) ? statSync(join(dir, p)).mode & 0o111 : 0;
       const lines = (s: string) => s.split('\n').length;
       const files = paths.flatMap((p, i) => {
@@ -473,12 +475,12 @@ export async function runSkillsLoop(args: string[], bridgeOpts?: { connectEngine
         const [liveBits, draftBits] = [execBits(liveDir, before, p), execBits(draft, after, p)];
         const modeChange = liveBits !== draftBits;
         if (same && !modeChange) return [];
-        const [a, b] = plans[i]!.map(r => r ? applyRedaction(r) : '') as [string, string];
+        const [a, b] = plans[i]!.map(r => r === null ? '' : typeof r === 'string' ? r : applyRedaction(r)) as [string, string];
         const status = !before.has(p) ? 'added' : !after.has(p) ? 'removed' : same ? 'mode' : 'changed';
         const text = same ? '' : lines(a) * lines(b) > DIFF_MAX_CELLS ? status + ' ' + p + ' (' + lines(a) + ' to ' + lines(b) + ' lines, too many to compare line by line)\n' : unifiedDiff(a, b, { oldPath: 'live/' + p, newPath: 'draft/' + p });
         return [{ path: p, status, diff: text + (modeChange ? 'mode ' + p + ': execute bits ' + liveBits.toString(8) + ' -> ' + draftBits.toString(8) + '\n' : ''), ...(modeChange ? { executable: draftBits !== 0 } : {}) }];
       });
-      const scrub = (s: string) => applyRedaction(planRedaction(s, { echoValues }));
+      const scrub = (s: string) => hidden ? applyRedaction(planRedaction(s, { echoValues })) : s;
       out(JSON.parse(scrub(JSON.stringify({ schema_version: 1, name, draft, live_dir: dest, live: existsSync(dest), files }))), json, scrub(files.length ? files.map(f => f.diff || f.status + ' ' + f.path + '\n').join('') : 'No changes between the draft and the live ' + name + '.'));
       return;
     }

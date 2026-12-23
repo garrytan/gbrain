@@ -630,8 +630,9 @@ that stays on the host (never in the database, the repository or a backup bucket
 
 GBrain saves what you give it, so don't put passwords in it. By default chats,
 imports, captures and syncs are stored as they are, and a credential in a page
-is readable by everyone who can read that page. `gbrain config set
-secrets.on_write redact` hides credential-shaped strings while saving
+is shown by page reads, search and recall to everyone who can read that page.
+`gbrain config set secrets.on_write redact` hides credential-shaped strings
+while saving and in search and recall results
 ([what it covers](docs/guides/write-refusals.md#secret_in_write)); no pattern
 set is complete. If you find a live credential in a page:
 

@@ -19,14 +19,14 @@ Page writes return durable receipts. Replacements require the revision you read 
 **Ambient memory writeback (opt-in, personal brains).** Stop having to say "remember this": once enabled, your agents save durable facts you state in passing — preferences, decisions, commitments — with provenance, and transient facts (a cold, a trip) expire when saved with an explicit TTL. Off by default; on a personal brain gbrain asks you once at init/upgrade; company brains are never nudged. **Say to your agent:** *"Turn on ambient memory writeback"* — your agent runs `gbrain config set memory.auto_writeback salient` and `gbrain bootstrap harness --yes`. Full mechanics, privacy posture, and per-harness limitations: [`docs/guides/ambient-writeback.md`](ambient-writeback.md).
 
 **GBrain saves what you give it, so don't put passwords in it.** What
-you capture, import or `remember` is stored as written; `gbrain config set secrets.on_write redact`
-hides credentials while saving instead ([details](write-refusals.md#secret_in_write)). When a search, query or memory
-read returns text containing a credential-shaped value (an API key, a password
-assignment, a URL with a password, a private key), the value comes back as
-`<REDACTED:pattern>`. A credential you ask the brain to remember is withheld
-from remote recall by design: every MCP caller, including stdio MCP, and a
-thin-client install count as remote. On the brain host, `gbrain recall` shows
-remembered facts as written. Full page reads (`get_page`) are not redacted;
+you capture, import or `remember` is stored as written, and search, recall and
+page reads show it that way to everyone who can read the page.
+`gbrain config set secrets.on_write redact` on the brain host hides
+credentials while saving and in search and recall results instead
+([details](write-refusals.md#secret_in_write)): an API key, a password
+assignment, a URL with a password or a private key then comes back as
+`<REDACTED:pattern>`. With it on, `gbrain recall` on the brain host still shows
+remembered facts as written, and full page reads (`get_page`) are not redacted;
 they follow page visibility. Details and the full list of what stays raw:
 [secret scan refusals and redaction](write-refusals.md#secret-scan-refusals-and-redaction).
 

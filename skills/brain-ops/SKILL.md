@@ -110,9 +110,9 @@ Never widen visibility or request broader OAuth scopes to make a check pass.
 An MCP connection test uses only a harmless synthetic `visibility: "world"`
 fact, withdrawn afterward.
 
-**`<REDACTED:pattern>`** in a result means the brain withheld a credential-shaped
-value; the page is unchanged and `gbrain recall` on the brain host shows it.
-Say which kind was withheld; never retry to recover it or guess it.
+**`<REDACTED:pattern>`** in a result means a credential-shaped value was hidden,
+when the text was saved or because the brain host set `secrets.on_write`.
+Say which kind was hidden; never retry to recover it or guess it.
 
 **Tight-budget page questions:**
 `gbrain recall --query '<q>' --budget-tokens 75 --budget-policy query_first --json`

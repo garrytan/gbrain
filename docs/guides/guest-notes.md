@@ -195,8 +195,8 @@ the local CLI alike. JSON results give the row `origin: "guest"`, trust tier
 A reader sees a mark only on a note they could read with `get_page`: the same
 source grant, `readable_by`, folder and privacy rules decide, for deleted notes
 too. Anywhere else the note is named, such as a slug inside a raw-data payload,
-it gets no mark at all. Marks pass the same secret redaction as page text, so a
-key-shaped sender label reads as `<REDACTED:…>` over MCP.
+it gets no mark at all. Marks are shown like page text: with
+`secrets.on_write redact`, a key-shaped sender label reads as `<REDACTED:…>` over MCP.
 
 `writer` is shown to the owner only. Text answers put a warning line before the
 note, then wrap it in `<external-data trust="external_untrusted" origin="guest">`:

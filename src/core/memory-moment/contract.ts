@@ -1,7 +1,8 @@
 import type { BrainEngine } from '../engine.ts';
 import { isConfigTruthy, isEnvDisabled } from '../config.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
-import { applyRedaction, planRedaction, redactFindings, type EchoDictionary } from '../secret-scan.ts';
+import { applyRedaction, planRedaction, type EchoDictionary } from '../secret-scan.ts';
+import { hidesSavedCredentials, shownText } from '../shown-text.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { admitsTrust, isTrustTier, type TrustTier } from '../trust/tier.ts';
@@ -266,9 +267,9 @@ export function __clearMemoryMomentHooksForTests(): void {
 }
 
 function cleanSingleLine(raw: string, maxChars: number, echoValues?: EchoDictionary): string {
-  const redacted = echoValues
+  const redacted = echoValues && hidesSavedCredentials()
     ? applyRedaction(planRedaction(raw, { highEntropy: true, echoValues }))
-    : redactFindings(raw, { highEntropy: true }).text;
+    : shownText(raw);
   const neutralized = neutralizeForPrompt(redacted).text.replace(/\s+/g, ' ').trim();
   return neutralized.length > maxChars ? `${neutralized.slice(0, maxChars - 1)}…` : neutralized;
 }
@@ -392,7 +393,7 @@ export function sanitizeBoundedMemoryItem(
     typeof item.expiry.expires_at === 'string' ? item.expiry.expires_at : '',
   ];
   const echoes: EchoDictionary = new Map();
-  for (const s of allStrings) {
+  for (const s of hidesSavedCredentials() ? allStrings : []) {
     if (s) planRedaction(s, { highEntropy: true, echoValues: echoes });
   }
 

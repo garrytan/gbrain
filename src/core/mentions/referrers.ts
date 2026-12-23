@@ -27,7 +27,7 @@ import { privatePagesFilterFastForCaller, privatePagesFilterForCaller, privateLi
 import { isIdentityUnionEnabled, listEntityIdentities } from '../entity-identity.ts';
 import { stripTakesFence } from '../takes-fence.ts';
 import { stripFactsFence } from '../facts-fence.ts';
-import { redactFindings } from '../secret-scan.ts';
+import { shownText } from '../shown-text.ts';
 import { typeAliasPairs, type PackTypes } from './policy.ts';
 import { quarantineFilterFragment, isQuarantined } from '../quarantine.ts';
 import { activationSuppressedSql, pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
@@ -131,7 +131,7 @@ const dateText = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYY
 
 function preview(body: string | null, keep: ('private' | 'world')[]): string {
   if (!body) return '';
-  const clean = redactFindings(stripFactsFence(stripTakesFence(body), { keepVisibility: keep }), { highEntropy: true }).text
+  const clean = shownText(stripFactsFence(stripTakesFence(body), { keepVisibility: keep }))
     .replace(/^---[\s\S]*?---\s*/, '')
     .replace(/^\s*#\s[^\n]*\n?/, '');
   const text = clean.replace(/\s+/g, ' ').trim();

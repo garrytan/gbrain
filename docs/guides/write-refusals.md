@@ -893,29 +893,30 @@ to your files or database, unless the brain host turns on
 | --- | --- | --- |
 | `gbrain sources push` | Refused with `blocked_secrets`, exit code 5. Nothing is committed; the index is reset to `HEAD` and files on disk are untouched. | Remove a real credential and rotate it. Allowlist only a reviewed false positive (below). |
 | `gbrain bootstrap verify`, `gbrain bootstrap repo` | The secret-scan check fails, or the first push stops before anything is committed or pushed. Each finding shows its file, line, pattern, fingerprint and the version that added the rule. | Same as push. |
-| Compiled context (`gbrain compile-context`) | The entry is left out. One line on stderr names the page, the pattern and the fingerprint, never the value. | Remove the value from the page, or allowlist a reviewed false positive. |
+| Compiled context (`gbrain compile-context`) and core memory | A page is left out when it matches your own patterns or word list and, when the brain host sets `secrets.on_write`, when it holds a credential. One line names the page, the pattern and the fingerprint, never the value. | Remove the value from the page, or allowlist a reviewed false positive. |
 | Memory relay at compaction | The receipt and relay are skipped for that compaction window only; the checkpoint is kept. A content-free line (`reason: secret_scan_refused`, pattern, fingerprint, hint) goes to `~/.gbrain/integrations/hooks/heartbeat.jsonl`. | Nothing to run; the next window is scanned again. Remove the value from the transcript source if it keeps recurring. |
-| Retrieval output | The value is replaced with `<REDACTED:pattern>`; everything else in the result is unchanged. | Nothing. Read the page on the brain host if you need the value (see what stays raw below). |
+| Search, recall and other retrieval output, when the brain host sets `secrets.on_write` | The value is replaced with `<REDACTED:pattern>`; everything else in the result is unchanged. Off by default. | See [hiding credentials in results](#redaction-in-retrieval-output). |
 | Page reads | Not redacted. | See [what stays raw by design](#what-stays-raw-by-design). |
 | Configured providers | Not redacted yet. | See [what stays raw by design](#what-stays-raw-by-design). |
 | Remote page writes, when the brain host sets `secrets.on_write` | `block`: refused with `secret_in_write` before anything is saved. `redact`: saved with each value replaced by `<REDACTED:pattern>`, and the result's `secrets_redacted` gives the count and pattern names. Off by default. | See [secrets while saving](#secret_in_write). |
 | Chats, the conversation archive, call imports, captured sessions and profile imports, when the brain host sets `secrets.on_write` | Saved with each value replaced by `<REDACTED:pattern>`; a profile import drops the line. Off by default. | See [secrets while saving](#secret_in_write). |
 
 An allowlist entry stops pushes and compiled context from refusing a
-finding. It does not turn off retrieval redaction: search and recall still
-replace an allowlisted value.
+finding. When `secrets.on_write` hides credentials in results, search and
+recall still replace an allowlisted value.
 
 <a id="secret_in_write"></a>
-### Secrets while saving
+### Secrets while saving and in results
 
-GBrain saves what you give it, so don't put passwords in it. By default nothing is
-scanned or redacted while saving, and a password in a page is readable by
-everyone who can read that page and by the models that read it. The check
-before a Git push and the redaction of search and recall results do not depend
-on this setting.
+GBrain saves what you give it and shows it as it was saved, so don't put
+passwords in it. By default nothing is scanned or redacted, and a password or
+key in a page is shown by search, recall and page reads to everyone who can
+read that page, and to the models that read it. The check before a Git push
+does not depend on this setting.
 
-`gbrain config set secrets.on_write redact` (or `block`) turns the scan on for
-every way of saving:
+`gbrain config set secrets.on_write redact` (or `block`), on the brain host,
+hides credentials [in results](#redaction-in-retrieval-output) from the next
+read on, and turns the scan on for every way of saving:
 
 - **Chats, the conversation archive, call imports and captured sessions** are
   saved with each value replaced, under `block` too, because nobody can be
@@ -925,8 +926,8 @@ every way of saving:
 - **Reasons for a change** and **storage cards** that hold one are refused.
 - **Remote page writes** are refused or redacted, as below.
 
-Turning it off again restores nothing: what a page hides stays hidden, also
-when the chat grows. Your own patterns in
+Turning it off again restores nothing: what a saved page hides stays hidden, also
+when the chat grows; text that was only hidden in results is shown again. Your own patterns in
 `~/.gbrain/harvest-private-patterns.txt` apply to chats, the archive and call
 imports whatever the setting is.
 
@@ -969,7 +970,9 @@ password, `http(s)` URLs carrying a password (`url_credentials`) and
 even when a snippet or chunk cut off its `BEGIN` or `END` line: the key body
 lines are redacted along with whichever fence is present.
 
-Search chunks never hold key material. A page whose text contains a private
+Search chunks never hold key material, whatever `secrets.on_write` says: a
+search result shows the token in place of a private key, and `get_page` shows
+the page whole. A page whose text contains a private
 key is chunked from a copy in which each key is replaced by
 `<REDACTED:private_key_pem>` (line breaks kept, so positions do not shift),
 and evidence delivery cuts `window`, `section` and `page` text from the same
@@ -983,7 +986,7 @@ until then, and `gbrain embed --stale` embeds the new chunks when you choose
 to. Key material with no `BEGIN` or `END` line anywhere on the page, and keys
 inside image OCR text, are not projected.
 
-Retrieval output, transcript import, hooks and the memory relay also run the
+With `secrets.on_write` on, retrieval output, transcript import and hooks also run the
 assignment rule (`high_entropy_assignment`): a value of 12 or more characters
 with at least one digit and enough randomness, assigned to a key such as
 `password`, `token`, `secret` or `api_key`. Pushes and compiled context do
@@ -1086,8 +1089,9 @@ show a placeholder instead of key material.
 
 ### Redaction in retrieval output
 
-Every operation that returns retrieved text redacts it before any caller
-sees it: `search`, `query`, evidence delivery, `recall`, `context_pack`,
+Off by default: results show the text as it was saved. With
+`secrets.on_write` set to `redact` or `block` on the brain host, every
+operation that returns retrieved text redacts it before any caller sees it: `search`, `query`, evidence delivery, `recall`, `context_pack`,
 `delta`, `entity`, `synthesize`, `think`, takes, timelines, transcripts and
 the other retrieval operations. The same pass applies on the CLI, both MCP
 transports, subagent tools and `gbrain call`.
@@ -1097,6 +1101,7 @@ A safe way to see it, on a scratch brain with a value made up on the spot:
 ```bash
 export GBRAIN_HOME="$(mktemp -d)"
 gbrain init --pglite --no-embedding
+gbrain config set secrets.on_write redact
 PW="Gx7$(openssl rand -hex 12)"
 gbrain capture --stdin <<EOF
 Deploy notes for the scratch redaction check.
@@ -1124,12 +1129,17 @@ host, so a credential you asked the brain to remember is readable with
 client connected over MCP count as remote. Search results, rendered `text`
 and entity cards are redacted for every caller.
 
-When an agent sees `<REDACTED:pattern>`, the brain holds a value of that
-shape and withheld it. The agent should tell the user that, name the
-pattern, and point to the brain host for the value. It should not retry
-other operations to get around it.
+GBrain's own error and warning texts in a result are scanned whatever the
+setting is, because they can quote a key GBrain uses itself.
+
+When an agent sees `<REDACTED:pattern>`, a value of that shape was hidden,
+either in the result or when the text was saved. The agent should tell the
+user that, name the pattern, and point to the brain host for the value. It
+should not retry other operations to get around it.
 
 ### What stays raw by design
+
+With the setting on, these still return the text as it was saved:
 
 - **Page reads.** `get_page`, `fetch`, `get_chunks`, `get_raw_data` and
   `get_versions` return the stored text unredacted. They are explicit

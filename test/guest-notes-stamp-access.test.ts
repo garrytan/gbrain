@@ -27,6 +27,7 @@ import { exemptGuestWriter, withOutputRedaction } from '../src/core/search/outpu
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
 import { stampGuestNotes } from '../src/core/guests/stamp.ts';
+import { withOnWrite } from './helpers/on-write.ts';
 
 const SRC = 'guests';
 const PLAIN = 'source-a';
@@ -180,7 +181,7 @@ describe('guest marks reach only callers who can read the note', () => {
       .toEqual({ refused: true, origin: undefined, guest: undefined });
   });
 
-  test('(e) output redaction runs after the stamp, so a key-like sender label is redacted for a remote reader', async () => {
+  test('(e) output redaction runs after the stamp, so a key-like sender label is redacted for a remote reader', () => withOnWrite('redact', async () => {
     const listed = await call('bob', 'list_pages', {}, SRC);
     const keyed = stamps(listed.text).filter(s => s.at === KEYED);
     expect(keyed.length).toBe(1);
@@ -188,9 +189,9 @@ describe('guest marks reach only callers who can read the note', () => {
     expect(String(keyed[0]!.guest.sender)).toContain('<REDACTED:');
     const plain = stamps(listed.text).filter(s => s.at === GUEST);
     expect(plain.map(s => s.guest.sender)).toEqual([SENDER]);
-  });
+  }));
 
-  test('(f) only the stamp-built guest.writer passes redaction; another writer field that looks like a secret does not', async () => {
+  test('(f) only the stamp-built guest.writer passes redaction; another writer field that looks like a secret does not', () => withOnWrite('redact', async () => {
     const owner = await call('owner', 'list_pages', {}, SRC);
     expect(stamps(owner.text).filter(s => s.at === GUEST).map(s => s.guest.writer)).toEqual([writer]);
     const prefixEnd = writer.indexOf(':');
@@ -208,5 +209,5 @@ describe('guest marks reach only callers who can read the note', () => {
     expect(String(out.forged!.guest!.writer)).toContain('<REDACTED:');
     expect(out.stamped!.guest!.writer).toBe(highEntropyWriter);
     expect(String(out.stamped!.guest!.sender)).toContain('<REDACTED:');
-  });
+  }));
 });

@@ -24,7 +24,7 @@ import { readAka, selectAcrossSources, type EntityLookupScope, type EntityNameMa
 import { readSiblingIdentity } from './entity-card-identity.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
-import { redactFindings } from '../secret-scan.ts';
+import { shownText } from '../shown-text.ts';
 import type { Notice } from '../agent-output.ts';
 import { readRowReferences, type RowReferences } from './entity-references.ts';
 import { mentionCoverageNotice, readMentionCoverage } from '../mentions/coverage.ts';
@@ -38,9 +38,9 @@ export type EntityNameRow =
   | ({ name: string; found: true; source_id: string } & EntityNamePage & { siblings?: EntityNamePage[]; match?: EntityNameMatch })
   | { name: string; found: false; suggestions?: Array<{ slug: string; title: string }>; ambiguous?: true };
 
-/** The opening prose of a page body: fences and secrets removed, headings, markers and table rows dropped, up to `max` characters. */
+/** The opening prose of a page body: fences removed, credentials hidden when the setting says so (shown-text.ts), headings, markers and table rows dropped, up to `max` characters. */
 export function pageLead(body: string | null, max = ENTITY_LEAD_CHARS): string {
-  const text = redactFindings(boundedProjectedPrefix(body), { highEntropy: true }).text
+  const text = shownText(boundedProjectedPrefix(body))
     .replace(/^---[\s\S]*?---\s*/m, '')
     .split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && !l.startsWith('<!--') && !l.startsWith('|'))
     .join(' ').replace(/\s+/g, ' ').trim();

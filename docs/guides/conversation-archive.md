@@ -222,9 +222,9 @@ scheduled job), so two archivers do not run side by side. Third, let the mainten
 
 GBrain saves what you give it, so don't put passwords in it. By default the archive keeps every
 conversation as it was: nothing is scanned or redacted, so a password or key typed in a chat is on its page, readable
-by everyone who can read that page.
+by everyone who can read that page, in search and recall results too.
 
-- To hide credentials while saving, run `gbrain config set secrets.on_write redact`
+- To hide credentials while saving and in results, run `gbrain config set secrets.on_write redact`
   ([what it covers](write-refusals.md#secret_in_write)). Finished days are redacted by the next backfill, and if
   redaction fails for a conversation, its days are held with `archive_redaction_failed` and retried on the next run.
 - To hide only what you choose, put one regular expression per line in `~/.gbrain/harvest-private-patterns.txt`. Your

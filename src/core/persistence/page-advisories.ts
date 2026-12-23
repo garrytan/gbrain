@@ -37,6 +37,7 @@ import {
 } from '../search/private-visibility.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { applyRedaction, planRedaction } from '../secret-scan.ts';
+import { hidesSavedCredentials } from '../shown-text.ts';
 import { escapeLikePattern } from '../search/sql-ranking.ts';
 import { loadLinkSourcePolicy } from '../link-reconciliation.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
@@ -153,6 +154,7 @@ export function copyWriteAdvisoryMarkers<T extends Record<string, unknown>>(hold
  */
 function sanitizeExplicitSourceId(raw: string | undefined): string | undefined {
   if (!raw || !isValidSourceId(raw) || !QUALIFIED_WIKILINK_SOURCE_RE.test(raw)) return undefined;
+  if (!hidesSavedCredentials()) return raw;
   const plan = planRedaction(raw, { highEntropy: true });
   if (plan.claimed.length > 0 || applyRedaction(plan) !== raw) return undefined;
   return raw;

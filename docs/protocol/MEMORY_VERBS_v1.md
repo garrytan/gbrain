@@ -1300,8 +1300,10 @@ Verbs are ordinary operations: they inherit fail-closed `remote` semantics,
 OAuth scope enforcement (`remember`/`forget` are write-scope), and per-source
 isolation on every read. Remote callers see `visibility = world` facts only.
 
-Read verbs redact credential-shaped values in their responses with the
-canonical secret scanner: a value becomes `<REDACTED:pattern>`. `recall`,
+By default read verbs return text as it was saved. When the brain host sets
+`secrets.on_write` to `redact` or `block`, they redact credential-shaped values
+in their responses with the canonical secret scanner: a value becomes
+`<REDACTED:pattern>`. The rest of this section describes that setting. `recall`,
 `context_pack` and `delta` redact the facts' `fact`, `context` and `source`
 (`provenance`) fields for remote callers (`ctx.remote !== false`; every MCP transport,
 including stdio, and thin clients) and return them as stored to the trusted

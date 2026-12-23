@@ -16,6 +16,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetHotMemoryCacheForTests } from '../src/core/facts/meta-hook.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { asOwner } from './helpers/owner-tier.ts';
+import { withOnWrite } from './helpers/on-write.ts';
 
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 const rand = (n: number) => [...randomBytes(n)].map(b => ALNUM[b % ALNUM.length]).join('');
@@ -66,7 +67,7 @@ describe('#6146 context_pack and delta facts carry fact_id and provenance', () =
       expect(body.text).not.toContain('POC-CORRECTION');
     });
 
-    test(`${name}, remote MCP caller: provenance is redacted like the fact text`, async () => {
+    test(`${name}, remote MCP caller: provenance is redacted like the fact text`, () => withOnWrite('redact', async () => {
       __resetHotMemoryCacheForTests();
       const res = await dispatchToolCall(engine as never, name, ARGS[name](), { remote: true, transport: 'stdio', sourceId: 'default' });
       const raw = res.content.map(c => (c as { text?: string }).text ?? '').join('\n');
@@ -77,6 +78,6 @@ describe('#6146 context_pack and delta facts carry fact_id and provenance', () =
       expect(atlas.fact_id).toMatch(/^\d+$/);
       const boreal = body.facts.find(f => f.fact.startsWith('Project Boreal'))!;
       expect(boreal.provenance).toBe('POC-CORRECTION-2026-10-06');
-    });
+    }));
   }
 });

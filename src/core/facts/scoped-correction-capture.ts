@@ -16,7 +16,7 @@ import {
   CONSTANT_SILENT_WIRE_ENVELOPE,
   type ConstantSilentWireEnvelope,
 } from '../memory-moment/pre-action-check.ts';
-import { redactFindings } from '../secret-scan.ts';
+import { shownText } from '../shown-text.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { detectInstructionLike, normalizeForGate } from '../write-gate.ts';
 import { saveScopedCorrection } from './rule-resolution.ts';
@@ -372,7 +372,7 @@ function sanitizeRuleText(raw: string): string {
   if (preHits.some((h) => REFUSED_INSTRUCTION_FAMILIES.has(h.family))) {
     return WITHHELD_TEXT;
   }
-  const redacted = redactFindings(normalized, { highEntropy: true }).text;
+  const redacted = shownText(normalized);
   const neutralized = neutralizeForPrompt(redacted).text;
   const flattened = flattenSingleLine(neutralized);
   const postHits = detectInstructionLike([['claim', normalizeForGate(flattened)]]);

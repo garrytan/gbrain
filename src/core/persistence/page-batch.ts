@@ -12,6 +12,7 @@
  */
 import { normalizeSlug } from '../utils.ts';
 import { scanText } from '../secret-scan.ts';
+import { hidesSavedCredentials } from '../shown-text.ts';
 import { stripNul } from '../batch-rows.ts';
 import { randomUUID } from 'node:crypto';
 import { pageQuarantinedNotice } from '../quarantine.ts';
@@ -96,8 +97,8 @@ interface Repeats { repeatOf: (number | undefined)[]; refusals: Map<number, Oper
  * that slug is refused on its own, naming the other indexes; the rest of the
  * batch is written.
  */
-/** GST-4024: a slug holding a secret-shaped value is never echoed back in a reply or a refusal; its entry index names it. */
-const slugHoldsSecret = (slug: string) => scanText(stripNul(slug)).length > 0;
+/** GST-4024: with secrets.on_write on, a slug holding a secret-shaped value is never echoed back in a reply or a refusal; its entry index names it. */
+const slugHoldsSecret = (slug: string) => hidesSavedCredentials() && scanText(stripNul(slug)).length > 0;
 
 function findRepeats(pages: BatchPage[]): Repeats {
   const bySlug = new Map<string, number[]>();
