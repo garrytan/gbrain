@@ -76,7 +76,7 @@ async function movedPages(engine: BrainEngine, sourceId: string, days: ArchiveLe
        frontmatter->'transcript_archive'->>'harness' AS harness, frontmatter->'transcript_archive'->>'conversation_key_hash' AS conversation_key_hash, frontmatter->'transcript_archive'->>'day' AS day
      FROM pages WHERE source_id = $1 AND frontmatter->'transcript_archive'->>'conversation_key_hash' = ANY($2::text[])`,
     [sourceId, [...new Set(days.map(day => day.conversation_key_hash))], leaving]);
-  const shown = Map.groupBy(rows, shownDay);
+  const shown = Map.groupBy(rows, row => shownDay(row));
   return new Map(days.map(day => [dayKey(day), (shown.get(dayKey(day)) ?? []).filter(row => !partsOf(day).includes(row.slug))]));
 }
 
