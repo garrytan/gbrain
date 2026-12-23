@@ -47,6 +47,8 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await resetPgliteState(engine);
+  // A real brain always has this row; without it every saved-fact read is refused.
+  await engine.executeRaw('INSERT INTO trust_policy_state (id, generation) VALUES (1, 0) ON CONFLICT (id) DO NOTHING');
   __resetMcpOnboardingForTests();
   __resetBackupNoticeForTests();
   __resetPrivateVisibilityCacheForTests();

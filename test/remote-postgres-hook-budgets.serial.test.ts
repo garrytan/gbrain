@@ -215,6 +215,32 @@ describe('remote Postgres hook budgets (#11278)', () => {
     });
   }, 10_000);
 
+  for (const harness of ['claude-code', 'codex'] as const) for (const [what, answer, said] of [
+    ['answers too late', () => new Promise<never>(() => {}), true],
+    ['fails', async () => { throw new Error('boom'); }, true],
+    ['has nothing saved', async () => ({ text: '', pointers: [], factsCount: 0, mode: 'pack' as const, facts: [], cards: [] }), false],
+  ] as const) test(`session-start (${harness}) after a compaction ${said ? 'says' : 'does not say'} facts are missing when the serve ${what}`, async () => {
+    const cfg: IpcPathConfig = { engine: 'postgres', database_url: LOCAL_PG_URL };
+    writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify(cfg));
+    const socket = resolveSocketPathForConfig(cfg)!;
+    const srv = await startResolveIpcServer(
+      socket,
+      { resolve: async () => ({ text: '', pointers: [], factsCount: 0 }), context_pack: answer },
+      { secret: ensureIpcSecretForConfig(cfg)! },
+    );
+    servers.push(srv!);
+    const out = collectStdout();
+    await runHook(['session-start', '--harness', harness], { ...out.io, cwd: tmp, stdin: JSON.stringify({ session_id: 'sess-gap', source: 'compact' }) });
+    expect(out.get().includes('## Not loaded: saved facts (call `recall`)')).toBe(said);
+  }, 10_000);
+
+  test('session-start without a serve says nothing about missing facts', async () => {
+    writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: LOCAL_PG_URL }));
+    const out = collectStdout();
+    await runHook(['session-start', '--harness', 'claude-code'], { ...out.io, cwd: tmp, stdin: JSON.stringify({ session_id: 'sess-none', source: 'compact' }) });
+    expect(out.get()).not.toContain('Not loaded');
+  }, 10_000);
+
   test('context_pack backstop: pre-pack timeout skips stale session-state upsert and preserves newer compact-bank entities and null cursor', async () => {
     const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
     const { makeContextPackIpcHandler } = await import('../src/mcp/context-pack-handler.ts');

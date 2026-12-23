@@ -141,7 +141,7 @@ export interface PageKey { source_id: string; slug: string }
  * (retrieval reflex pointers, volunteered pages): verdicts per live page
  * key, with the label fields. Missing pages are absent (callers drop them).
  */
-export async function pageActivationVerdicts(engine: PageExec, keys: readonly PageKey[], policy: ReadEligibility):
+export async function pageActivationVerdicts(engine: PageExec, keys: readonly PageKey[], policy: ReadEligibility, opts: { guestMarks?: false } = {}):
   Promise<Map<string, ActivationVerdict & { origin: unknown; guest?: GuestStamp }>> {
   const out = new Map<string, ActivationVerdict & { origin: unknown; guest?: GuestStamp }>();
   if (keys.length === 0) return out;
@@ -149,7 +149,7 @@ export async function pageActivationVerdicts(engine: PageExec, keys: readonly Pa
   // the same guest_sources fallback withGuestSourceSql gave the inline statement this replaced.
   const rows = await engine.readPageTrustRows({ keys: keys.map(k => ({ source_id: k.source_id, slug: k.slug })) });
   // GBRA-504: a page in a guest source carries its guest mark (one batched read), or reads unattributed.
-  const marks = rows.some(r => r.guest === true) ? await loadGuestMarks(engine, rows.filter(r => r.guest === true).map(r => Number(r.id))) : null;
+  const marks = opts.guestMarks !== false && rows.some(r => r.guest === true) ? await loadGuestMarks(engine, rows.filter(r => r.guest === true).map(r => Number(r.id))) : null;
   for (const row of rows) {
     const tier = row.guest === true ? minTrust(storedTrustTier(row.trust_tier), 'external_untrusted') : storedTrustTier(row.trust_tier);
     const flagged = row.flagged === true;

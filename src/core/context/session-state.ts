@@ -313,6 +313,10 @@ export interface SessionContextStateWithManifest {
   checkpointLinks: CheckpointLink[] | null;
 }
 
+/** Neither half was read, so a null `state` is not proof that nothing is banked (#13257). */
+export const sessionStateUnread = (read: SessionContextStateWithManifest | null): boolean =>
+  read !== null && read.state === null && read.checkpointLinks === null;
+
 /**
  * Read the session cursor and checkpoint manifest in one round-trip.
  * Preserves exact fail-open semantics: absent row returns `{ state: null, checkpointLinks: [] }`;

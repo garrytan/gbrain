@@ -23,8 +23,7 @@ import { assembleContextPack } from '../core/context/turn-context.ts';
 import { extractCandidatesFromWindow } from '../core/context/entity-salience.ts';
 import {
   getCheckpointManifest,
-  getSessionContextState,
-  getSessionContextStateWithManifest,
+  getSessionContextStateWithManifest, sessionStateUnread,
   upsertSessionContextState,
 } from '../core/context/session-state.ts';
 import { scheduleCheckpointHarvest, type HarvestAck } from '../core/context/checkpoint-harvest.ts';
@@ -189,12 +188,13 @@ export function makeContextPackIpcHandler(
     }
     if (req.bankOnly === true) {
       const bankState = sessionId
-        ? await getSessionContextState(engine, sessionSource, null, sessionId)
+        ? await getSessionContextStateWithManifest(engine, sessionSource, null, sessionId)
         : null;
-      const bankEntities = Array.from(new Set([...fromReq, ...fromWindow, ...(bankState?.standing_entities ?? [])]));
+      const bankEntities = Array.from(new Set([...fromReq, ...fromWindow, ...(bankState?.state?.standing_entities ?? [])]));
       // PreCompact banking: persist the standing set for the post-compaction
       // SessionStart; no assembly, empty block.
-      if (sessionId && bankEntities.length) {
+      // A failed read must not replace what is banked with the little this request named.
+      if (sessionId && bankEntities.length && !sessionStateUnread(bankState)) {
         await upsertSessionContextState(engine, sessionSource, null, sessionId, {
           standingEntities: bankEntities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
         });
@@ -265,6 +265,7 @@ export function makeContextPackIpcHandler(
     ]);
     const state = sessionRead?.state ?? null;
     const banked = state?.standing_entities ?? [];
+    const entitiesUnread = sessionStateUnread(sessionRead);
     const entities = Array.from(new Set([...fromReq, ...fromWindow, ...banked]));
     const firstSections = first?.section ? fitSessionStartSections([first.section]).kept : [];
     const deadlineAt = startedAt + (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS);
@@ -276,6 +277,7 @@ export function makeContextPackIpcHandler(
       sessionId: sessionId ?? undefined,
       since: state?.last_wake_at ?? undefined,
       maxEntities: PUSH_PACK_MAX_ENTITIES,
+      ...(entitiesUnread ? { entitiesUnread } : {}),
       deadlineAt,
       // #8377 (decision A): injected into a model's context, so hot and entity facts below the owner's tier are quoted.
       untrusted: true,
@@ -318,7 +320,8 @@ export function makeContextPackIpcHandler(
     // an interleaved delta advance is never rewound.
     const upsertPromise = sessionId
       ? upsertSessionContextState(engine, sessionSource, null, sessionId, {
-          standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
+          // A failed read must not replace what is banked with the little this request named.
+          ...(entitiesUnread ? {} : { standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2) }),
           ...(result.degradedReason ? {} : { lastWakeAt: new Date().toISOString() }),
         })
       : Promise.resolve(null);

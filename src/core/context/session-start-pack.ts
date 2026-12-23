@@ -162,6 +162,15 @@ export function firstSessionPackOutcome(res: SessionStartPackResult): { outcome?
   return pack.degradedReason === 'server_budget' ? { outcome: 'deadline', reason: 'server_budget' } : { outcome: 'unsupported', reason: 'no_sections' };
 }
 
+/** True when this brain has been served but gave no pack: the serve was too slow, starting, failed, or is not running. False when it was never served, and for an older serve. */
+export function sessionStartPackUnanswered(res: SessionStartPackResult): boolean {
+  if (res.noServe || res.stale) return false;
+  const pack = res.pack;
+  if (!pack) return true;
+  if (!pack.ok) return pack.error !== 'unsupported_kind' && pack.error !== 'unsupported_protocol';
+  return pack.degradedReason === 'server_budget' && !pack.block?.facts;
+}
+
 /** Receipt refusals that are the record's decision (nothing was due); any other refusal means the receipt did not land. */
 const NOT_DUE_ACK = new Set(['stopped', 'sessions_exhausted', 'not_owner_lane']);
 
