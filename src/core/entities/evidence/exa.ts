@@ -171,9 +171,9 @@ export async function resolveExa(engine: BrainEngine, queries: ExaQuery[], block
       if (spent + perQuery > settings.totalCapUsd + 1e-9) { report.stopped = 'total_cap'; break; }
       if (!live) { report.sent++; spent += EXA_COST_PER_QUERY_USD; report.cost_usd += EXA_COST_PER_QUERY_USD; continue; }
       await lock!.refresh();
+      if (opts.recheck && !(await opts.recheck(q.query))) { report.withdrawn = (report.withdrawn ?? 0) + 1; continue; }
       const apiKey = typeof opts.apiKey === 'function' ? opts.apiKey() : opts.apiKey ?? '';
       if (apiKey === null) { report.stopped = 'no_key'; break; }
-      if (opts.recheck && !(await opts.recheck(q.query))) { report.withdrawn = (report.withdrawn ?? 0) + 1; continue; }
       let body: { results?: Array<{ title?: unknown; url?: unknown }>; costDollars?: { total?: unknown } };
       try {
         const res = await (opts.fetch ?? fetch)(EXA_SEARCH_URL, {

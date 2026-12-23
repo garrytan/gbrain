@@ -326,15 +326,23 @@ describe('a source with its own token keeps it', () => {
 });
 
 describe('the command asks for exactly the list it shows', () => {
+  let dir: string;
+  let db: string;
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'saved-service-keys-cli-'));
+    db = join(dir, 'db');
+    const own = new PGLiteEngine();
+    await own.connect({ database_path: db } as never);
+    await own.initSchema();
+    await withEnv({ GBRAIN_HOME: dir }, () => addSource(own, { id: 'gh-cli', name: 'gh-cli', github: { tokenEnv: 'GH_TOKEN', handle: '', scope: 'auto', repos: [], dir: join(dir, 'pages'), involvement: true } } as Parameters<typeof addSource>[1]));
+    await own.disconnect();
+  }, 60_000);
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
   test('without a yes it names the repositories and changes nothing; a yes for an older list is asked again', async () => {
     await withEnv(env(), async () => {
       const original = globalThis.fetch;
-      const db = join(home, 'db');
-      const own = new PGLiteEngine();
-      await own.connect({ database_path: db } as never);
-      await own.initSchema();
-      await addSource(own, { id: source, name: source, github: { tokenEnv: 'GH_TOKEN', handle: '', scope: 'auto', repos: [], dir: join(home, 'pages', source), involvement: true } } as Parameters<typeof addSource>[1]);
-      await own.disconnect();
+      source = 'gh-cli';
       writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: db }));
       globalThis.fetch = gitHub as unknown as typeof fetch;
       const printed: string[] = [];
@@ -365,12 +373,7 @@ describe('the command asks for exactly the list it shows', () => {
   test('a failed connection does not repeat the key', async () => {
     await withEnv(env(), async () => {
       const original = globalThis.fetch;
-      const db = join(home, 'db');
-      const own = new PGLiteEngine();
-      await own.connect({ database_path: db } as never);
-      await own.initSchema();
-      await addSource(own, { id: source, name: source, github: { tokenEnv: 'GH_TOKEN', handle: '', scope: 'auto', repos: [], dir: join(home, 'pages', source), involvement: true } } as Parameters<typeof addSource>[1]);
-      await own.disconnect();
+      source = 'gh-cli';
       writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: db }));
       await save('github', KEY_A);
       globalThis.fetch = (async () => { throw new Error(`socket closed while sending ${KEY_A}`); }) as unknown as typeof fetch;
@@ -409,6 +412,18 @@ describe('Exa', () => {
       const { report } = await resolveExa(engine, people, {}, { mode: 'live', settings: settings(), apiKey: () => savedServiceKey('exa'), fetch: exa });
       expect(keys).toEqual([KEY_A, KEY_A]);
       expect(report).toMatchObject({ sent: 2, unsent: 1, stopped: 'no_key' });
+    });
+  });
+
+  test('a key stopped while a query is being checked again sends nothing', async () => {
+    await withEnv(env(), async () => {
+      await save('exa', KEY_A);
+      let sent = 0;
+      const exa = (async () => { sent++; return json({ results: [] }); }) as unknown as typeof fetch;
+      const recheck = async () => { await vault().setProviderKeyUse('exa:default', false); return true; };
+      const { report } = await resolveExa(engine, people.map(q => ({ ...q, query: `${q.query} again` })), {}, { mode: 'live', settings: settings(), apiKey: () => savedServiceKey('exa'), fetch: exa, recheck });
+      expect(sent).toBe(0);
+      expect(report).toMatchObject({ sent: 0, unsent: 3, stopped: 'no_key' });
     });
   });
 
