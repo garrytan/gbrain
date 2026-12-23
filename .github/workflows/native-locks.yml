@@ -170,6 +170,9 @@ jobs:
         if: runner.os == 'macOS'
         run: cc -std=c11 native/locks/abi-check.c -o "${{ runner.temp }}/native-abi-check"
       - run: bun test --timeout=60000 test/native-lock.test.ts test/pglite-lock.test.ts test/local-ipc-path.test.ts
+      - name: Trade two files' names with this system's own call (#13494)
+        if: runner.os != 'Windows'
+        run: bun test --timeout=60000 test/replace-file.test.ts
       - run: bun scripts/native/compiled-smoke.ts
       - name: Verify native data-safety contracts
         shell: bash
@@ -367,7 +370,7 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work "oven/bun:${BUN_VERSION}-alpine" sh -eu -c '
             bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
             bun scripts/native/verify.ts
-            bun test --timeout=60000 test/native-lock.test.ts test/pglite-lock.test.ts test/local-ipc-path.test.ts
+            bun test --timeout=60000 test/native-lock.test.ts test/pglite-lock.test.ts test/local-ipc-path.test.ts test/replace-file.test.ts
             bun --no-env-file test --timeout=180000 test/native-export-publication.test.ts
             bun --no-env-file test --timeout=180000 test/export-publication-native.test.ts
             bun scripts/native/compiled-smoke.ts
