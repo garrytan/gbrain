@@ -27,7 +27,7 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetirement, requestReceiptFix, type FenceFactAppend } from '../facts/fence-fact-append.ts';
 import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { tightenToPage } from '../facts/visibility.ts';
-import { isHoldingSlug } from '../facts-fence.ts';
+import { isHoldingSlug, normalizeClaimWhitespace } from '../facts-fence.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { attestedShareRefused, MEMBER_PAGE_PREFIX, memberPageFrontmatter, memberPageIsOwn, memberPageNotOwned, onOwnedMemoryPageSql, scopePageFrontmatter, scopePageIsShared, scopePageNotShared } from '../access/member-facts.ts';
 import { claimColumns, storedClaim } from '../facts/typed-claim.ts';
@@ -153,6 +153,8 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     // A close embedding ends or drops no fact. Both stay, the reply names the close ones (similar-facts.ts),
     // and only the caller's `replaces` ends one. A less trusted write near a more trusted fact is still put to the owner.
     if (d.byLikeness && !contests(d)) return { status: 'inserted', candidate: null };
+    // A saved copy without the typed claim cannot stand in for this one: the claim is saved, and the reply names the copy.
+    if (claim && d.restatedBy && !storedClaim(d.restatedBy)) return { status: d.status, candidate: d.candidate };
     return claim && d.status === 'duplicate' && !storedClaim(d.candidate) && !keepsUserSaid(d) ? { ...d, status: 'superseded' as const } : d;
   };
   const decision = await decide(engine);
@@ -178,10 +180,13 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     if ((await lexical(tx))?.id !== lexicalOld?.id) conflict(row);
     if ((await restated(tx))?.id !== restatedOld?.id) conflict(row);
   };
+  const claimIgnored = (kept: NonNullable<FactDecision['candidate']>) => claim && JSON.stringify(storedClaim(kept)) !== JSON.stringify(claim) ? { claim_ignored: 'existing_claim' } : {};
   if (decision.status === 'duplicate') {
     const duplicate = decision.candidate!;
+    const reworded = normalizeClaimWhitespace(duplicate.fact) !== normalizeClaimWhitespace(input.fact);
     return { observedRevision, noop: true, validate, apply: async () => ({ ...outcome(duplicate.id, 'duplicate', input.entity_slug, duplicate.valid_until, degraded, p), ...claimColumns(duplicate),
-      ...(claim && JSON.stringify(storedClaim(duplicate)) !== JSON.stringify(claim) ? { claim_ignored: 'existing_claim' } : {}) }) };
+      ...(reworded ? { status_text: `already knew this — kept fact #${duplicate.id}, whose text differs from yours; if yours is the correction, call remember again with replaces: ${duplicate.id}` } : {}),
+      ...claimIgnored(duplicate) }) };
   }
   const endFact = async (tx: BrainEngine, oldId: number, newId: number, until: Date | null) => {
     await tx.executeRaw(`UPDATE facts SET expired_at=now(),superseded_by=$3,valid_until=COALESCE($4::timestamptz,valid_until)
@@ -205,7 +210,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
         if (!contested) await endFact(tx, old.id, kept.id, until);
         const contestedBy = contested ? await recordContestedFact(tx, { sourceId: row.source_id, oldId: old.id, oldTier: storedTrustTier(old.trust_tier), newId: kept.id,
           newTier: storedTrustTier(kept.trust_tier), guard: 'remember.replaces' }) : null;
-        return { ...outcome(kept.id, contested ? 'duplicate' : 'superseded', input.entity_slug, kept.valid_until, degraded, p, old.id), ...claimColumns(kept), ...(contestedBy ? { contested: contestedBy } : {}) };
+        return { ...outcome(kept.id, contested ? 'duplicate' : 'superseded', input.entity_slug, kept.valid_until, degraded, p, old.id), ...claimColumns(kept), ...claimIgnored(kept), ...(contestedBy ? { contested: contestedBy } : {}) };
       } };
   }
   const validUntil = p.valid_until ? new Date(String(p.valid_until)) : null;

@@ -35,7 +35,7 @@ import { requestChannelTrust } from '../trust/channel.ts';
 import type { FactCandidate, SingleFactIntent } from '../facts/single-prepare.ts';
 import { storedClaim } from '../facts/typed-claim.ts';
 import { moreTrustedCopyTier, ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies, refuseMemberForgetReachingOtherCopies, refuseUndoReachingOtherFacts } from './forget-prepare.ts';
-import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { READ_POLICY_KEY, resolveReadEligibility } from '../eligibility/policy.ts';
 import { callerMember, factVisibilitySql, memberFactPage, memberPageIsOwn, memberPageNotOwned, memberPageSlug, ownMemberFactIds, scopePageIsShared, scopePageNotShared, SCOPE_PAGE_SLUG } from '../access/member-facts.ts';
@@ -479,7 +479,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
     if (eligibility !== null && savedEntity !== null && response.replaced_by_caller !== true) {
       similar = await findSimilarFacts(ctx.engine, { id: savedId, sourceId: row.source_id, fact: intent.fact, entitySlug: savedEntity },
         { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote).catch(() => true), minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged },
-        { slugPrefixes: ctx.auth?.boundSlugPrefixes ?? row.authority.slugPrefixes ?? null, memberPage: intent.member_page === true ? row.slug : null }, clock);
+        { slugPrefixes: ctx.auth?.boundSlugPrefixes ?? row.authority.slugPrefixes ?? null, memberPage: intent.member_page === true ? row.slug : null, untrusted: appliesRemoteReadPolicy(ctx.remote) }, clock);
     }
     const dupes = eligibility === null || !ctx.emitNotice ? [] : await findCrossEntityDuplicates(ctx.engine, {
       sourceId: row.source_id,

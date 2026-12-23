@@ -6,7 +6,7 @@
 - `replaces` and `valid_from` are now part of the `remember` tool on every surface, also for each fact in `items`. They worked before, but most agents never saw them.
 
 ### Fixed
-- With `replaces`, a correction that changes only a symbol is saved, for example `user_events` to `user-events` (#13953).
+- With `replaces`, a correction that changes only a symbol is saved, for example `user_events` to `user-events` (#13953). Without it, `remember` still answers that it already knew the fact, but now adds that its text differs and how to correct it.
 
 Facts that `remember` ended this way in earlier versions stay ended. `gbrain recall <entity> --include-expired` lists them.
 

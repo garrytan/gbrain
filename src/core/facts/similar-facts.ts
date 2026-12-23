@@ -4,8 +4,8 @@
  *
  * Candidates are active facts about the same entity, under the caller's own recall policy (search/fact-relevance.ts), so
  * a reply never names a fact its caller could not recall. They rank by the vector the save already stored, or by shared
- * words on a brain without an embedding model: no provider call. Advisory: a failed or slow read names none, and the
- * save stands.
+ * words on a brain without an embedding model: no provider call. A remote caller gets third-party text quoted, as recall
+ * gives it (`untrusted`). Advisory: a failed or slow read names none, and the save stands.
  */
 import type { BrainEngine } from '../engine.ts';
 import { getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
@@ -14,6 +14,7 @@ import { boundedReads } from '../persistence/bounded-reads.ts';
 import type { ClaimPhaseClock } from '../persistence/claim-phase.ts';
 import { collectFactCandidates, FACTS_ARM_COSINE_MIN, scoreFactCandidates, type FactPoolScope } from '../search/fact-relevance.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
+import { quoteFacts } from '../search/transcript-quote.ts';
 import { parseEmbedding } from '../utils.ts';
 
 export interface SimilarFact { fact_id: string; fact: string; valid_from: string | null }
@@ -29,7 +30,7 @@ function claimWords(fact: string, entitySlug: string): string {
 }
 
 export async function findSimilarFacts(sourceEngine: BrainEngine, saved: { id: number; sourceId: string; fact: string; entitySlug: string },
-  scope: Omit<FactPoolScope, 'sourceId' | 'sourceIds'>, opts: { slugPrefixes?: readonly string[] | null; memberPage?: string | null } = {}, clock?: ClaimPhaseClock): Promise<SimilarFact[]> {
+  scope: Omit<FactPoolScope, 'sourceId' | 'sourceIds'>, opts: { slugPrefixes?: readonly string[] | null; memberPage?: string | null; untrusted: boolean }, clock?: ClaimPhaseClock): Promise<SimilarFact[]> {
   try {
     const engine = boundedReads(sourceEngine, clock);
     const pool = { ...scope, sourceIds: [saved.sourceId] };
@@ -48,7 +49,8 @@ export async function findSimilarFacts(sourceEngine: BrainEngine, saved: { id: n
         && (!opts.slugPrefixes || !s.candidate.source_markdown_slug || slugUnderBoundPrefixes(opts.slugPrefixes, s.candidate.source_markdown_slug)))
       .map(s => s.candidate);
     const current = await applySlotEnds(engine, pool, close, { activeOnly: true });
-    return current.slice(0, SIMILAR_FACTS_MAX).map(c => ({ fact_id: String(c.id), fact: c.fact.length > TEXT_MAX ? `${c.fact.slice(0, TEXT_MAX - 1)}…` : c.fact,
+    const named = current.slice(0, SIMILAR_FACTS_MAX).map(c => ({ ...c, fact: c.fact.length > TEXT_MAX ? `${c.fact.slice(0, TEXT_MAX - 1)}…` : c.fact }));
+    return (opts.untrusted ? await quoteFacts(engine, named, true) : named).map(c => ({ fact_id: String(c.id), fact: c.fact,
       valid_from: c.valid_from ? new Date(c.valid_from).toISOString() : null }));
   // silent-read-ok: advisory list on a reply whose fact is already committed; a failed read names no similar fact
   } catch { // capability-refusal-ok: the reply leaves the list out on an engine without the raw fact read
