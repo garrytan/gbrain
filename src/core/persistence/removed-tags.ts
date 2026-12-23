@@ -34,8 +34,8 @@ export async function tagsFileLost(engine: BrainEngine, input: {
   if (!record) return { lost: [], checked: false };
   const had = new Set<string>();
   const read = async (oids: ReadonlyArray<string | null | undefined>): Promise<boolean> => {
-    // silent-read-ok: unread versions answer false, so `checked` stays unset and a later sync --full reads the page again
     const wanted = [...new Set(oids.filter(oid => typeof oid === 'string'))];
+    // silent-read-ok: unread versions answer false, so `checked` stays unset and a later sync --full reads the page again
     const blobs = await readBlobs(root, wanted, BLOB_BYTES).catch(() => null);
     if (!blobs) return false;
     for (const blob of blobs.values()) for (const tag of parseMarkdown(blob.toString('utf8'), `${page.slug}.md`).tags) had.add(tag);
