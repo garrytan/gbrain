@@ -86,7 +86,10 @@ export async function needsBoundSource(engine: BrainEngine, tool: string, params
   const scope = params?.scope as { source?: unknown } | null | undefined;
   const named = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '' && value !== ALL_SOURCES;
   if (named(params?.source_id) || Array.isArray(params?.source_ids) && params.source_ids.some(named) || typeof scope === 'object' && named(scope?.source)) return false;
-  // The folder names the source here; one that names an unavailable source gets the handler's own error.
-  if (tool === 'sync_brain' && named(params?.repo)) return (await resolveSourceForRepoPath(engine, params.repo).catch(() => undefined)) === null;
+  // The folder names the source here.
+  if (tool === 'sync_brain' && named(params?.repo)) {
+    // silent-read-ok: sync_brain looks the folder up again and reports the error itself
+    return await resolveSourceForRepoPath(engine, params.repo).then(found => found === null, () => false);
+  }
   return true;
 }
