@@ -260,6 +260,7 @@ const run_skillopt: Operation = {
       confine('benchmark_path', p.benchmark_path as string | undefined);
       confine('held_out_path', heldOutPath);
     }
+    ctx.emitNotice?.((await import('../announced-removals.ts')).removalNotice('skillopt'));
     if (optimizerMode === 'reflect') ctx.emitNotice?.((await import('../skillopt/loop-deprecation.ts')).skillOptLoopDeprecatedNotice());
     const result = await runSkillOpt({
       engine: ctx.engine,

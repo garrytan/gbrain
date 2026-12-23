@@ -41,7 +41,8 @@ Show the user the results. Get feedback.
 
 **Step 4: Codify into a Skill.**
 Write the SKILL.md (`gbrain skillify scaffold <name>` scaffolds the tree for
-you; `gbrain skillopt` optimizes an existing skill against a benchmark).
+you; to change an existing skill, see
+[Improve a skill with your agent](#improve-a-skill-with-your-agent)).
 Either:
 - **New skill** -- genuinely new capability
 - **Add to existing skill** -- variation of something that exists (parameterize it)
@@ -339,6 +340,24 @@ read `not_checked` until a later release. `--dismiss <id>` never offers that
 candidate again.
 
 **Hook runner concurrency.** Observed capture batches newly detected saves across at most 4 concurrent detached hook runners per capture pass, so a burst of hand-edited skills never floods the machine with runner processes while still delivering every save once.
+
+## Improve a skill with your agent
+
+Your agent can test a skill and change it without any gbrain optimizer:
+
+1. Run three real tasks with the skill and write down what went wrong in each.
+2. Copy it with `gbrain skills evolve <name>` and make the smallest edit in the
+   copy that fixes those problems.
+3. Run the same three tasks and two new ones with the copy. Keep the edit only if
+   the first three got better and the two new ones didn't get worse.
+4. Show the user the change with `gbrain skills diff <name>`, then put it live
+   with `gbrain skills activate <name>`. `gbrain skills undo <name>` takes it back.
+
+Save a skill your team shares with `put_skill` and the revision you read, never
+by overwriting its file.
+
+This replaces `gbrain skillopt`, which goes away on or after 2027-01-12. It has no
+statistical check, so run more tasks when a skill matters a lot.
 
 ### Personal skill follow across machines
 

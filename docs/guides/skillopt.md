@@ -8,14 +8,21 @@ that measurably improve the score.
 Based on [SkillOpt](https://arxiv.org/abs/2605.23904) (Microsoft Research,
 May 2026).
 
+> **SkillOpt goes away on or after 2027-01-12.** `gbrain skillopt`, the
+> `run_skillopt` tool, the nightly `skillopt` step, the `skillopt.*` settings and
+> the `skill-optimizer` skill all go. They work as before until then, and each use
+> prints the `feature_going_away` notice. Your skill files, benchmarks and
+> `skillopt/` folders stay where they are. Your agent can do this job:
+> [Improve a skill with your agent](skill-development.md#improve-a-skill-with-your-agent).
+
 > **Deprecated: the iterative loop.** `--loop`, `run_skillopt`'s
 > `optimizer_mode: "reflect"`, a `--resume` of a run the loop started and a
 > queued `skillopt` job in loop mode are deprecated and will be removed on or
 > after 2026-12-03. Each use prints the `skillopt_loop_deprecated` notice once
 > (MCP: at most once per session; a queued job: in the worker's log) and
 > otherwise runs exactly as before. Nothing
-> replaces the loop: edit the skill directly, or run the default
-> [one-shot rewrite](#one-shot-rewrite-the-default), which stays.
+> replaces the loop: edit the skill directly, or, until 2027-01-12, run the
+> default [one-shot rewrite](#one-shot-rewrite-the-default).
 
 > **New to this?** Start with the hands-on tutorial:
 > [Auto-improve a skill with `gbrain skillopt`](../tutorials/improving-skills-with-skillopt.md).

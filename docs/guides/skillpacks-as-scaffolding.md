@@ -145,7 +145,7 @@ It never prompts; `--dry-run` is the preview.
 | Keep an edited or deliberately old skill as it is | `gbrain skillpack pin <name>` |
 | Update a skill you edited | read `gbrain skillpack reference <name>` and merge by hand; `--apply-clean-hunks` is a destructive two-way apply (preview with `--dry-run`) |
 | Find which skills need work | `gbrain skillpack health` |
-| Improve a skill's quality against a benchmark | `gbrain skillopt <name>` |
+| Improve a skill's quality against a benchmark | [with your agent](skill-development.md#improve-a-skill-with-your-agent) (`gbrain skillopt <name>` goes away on or after 2027-01-12) |
 | Undo an update | `gbrain skillpack restore <id>` (`--list` to find it) |
 
 ### `gbrain skillpack health [<skill>] [--skills-dir PATH] [--json] [--strict]`

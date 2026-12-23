@@ -22,6 +22,7 @@ import {
 } from './models-plan.ts';
 import { runSkillOpt } from './orchestrator.ts';
 import { clampRemoteReflectMaxTokens } from './output-cap.ts';
+import { noteRemoval } from '../announced-removals.ts';
 import { noteSkillOptLoopDeprecated } from './loop-deprecation.ts';
 import type { SkillOptOpts } from './types.ts';
 
@@ -102,6 +103,7 @@ export async function runSkillOptJob(engine: BrainEngine, rawData: unknown): Pro
   const models = await resolveJobModels(engine, data);
   // A job queued before one-shot became the default carries no mode: it was queued for the loop.
   const optimizerMode = data.optimizer_mode === 'one-shot-rewrite' ? 'one-shot-rewrite' : 'reflect';
+  noteRemoval('skillopt');
   noteSkillOptLoopDeprecated(optimizerMode);
   const result = await runSkillOpt({
     engine,
