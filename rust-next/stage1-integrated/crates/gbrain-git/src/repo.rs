@@ -1,0 +1,1106 @@
+//! One source's repository.
+
+use crate::files::{Files, read, sync_dir};
+use crate::run::{Going, Objects, git, line, output, run};
+use crate::{Error, Result, Save, Step, Who};
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+/// Names the saves in a commit: number and hash of each.
+pub(crate) const SAVE: &str = "Gbrain-Save";
+const OURS: &str = "gbrain <gbrain@localhost>";
+/// Holds a pass's commits until the branch has them. What is in `refs/worktree` belongs to one checkout only.
+const NEXT: &str = "refs/worktree/gbrain/next";
+/// Git holds a lock on a branch for milliseconds. One this old is from a Git that was killed.
+const OLD_LOCK: Duration = Duration::from_secs(60);
+
+pub struct Repo {
+    pub(crate) files: Files,
+    /// The checkout, and the source's folder in it, with a slash at its end unless it's empty.
+    top: PathBuf,
+    prefix: String,
+    /// Git's folder for this checkout, and the one all checkouts of the repository share.
+    own: PathBuf,
+    shared: PathBuf,
+    branch: String,
+}
+
+/// What is to become one commit.
+#[derive(Default)]
+pub(crate) struct Commit<'a> {
+    pub saves: Vec<&'a Save>,
+    pub files: BTreeMap<String, Option<Vec<u8>>>,
+}
+impl Commit<'_> {
+    /// The reason if there is one save, and a line for each: its id and hash, who made it with which program, and why.
+    fn message(&self) -> String {
+        let mut names: Vec<_> = self.saves.iter().map(|s| plain(&s.who.name)).collect();
+        names.sort();
+        names.dedup();
+        let mut m = match self.saves[..] {
+            [s] if !s.why.trim().is_empty() => s.why.replace('\r', "").trim().into(),
+            [_] => match self.files.len() {
+                1 => format!("Save {}", self.files.keys().next().expect("one")),
+                n => format!("Save {n} files"),
+            },
+            _ => format!("{} saves by {}", self.saves.len(), names.join(", ")),
+        };
+        m += "\n\n";
+        for s in &self.saves {
+            let _ = write!(m, "{SAVE}: {} {} {}", s.id, s.asked(), person(&s.who));
+            if !s.with.is_empty() {
+                let _ = write!(m, " with {}", plain(&s.with));
+            }
+            if self.saves.len() > 1 && !s.why.trim().is_empty() {
+                let _ = write!(m, ": {}", plain(&s.why));
+            }
+            m.push('\n');
+        }
+        m
+    }
+    /// Whoever made all of it, or GBrain if that's more than one.
+    fn author(&self) -> String {
+        let who = &self.saves[0].who;
+        if self.saves.iter().all(|s| s.who == *who) {
+            person(who)
+        } else {
+            OURS.into()
+        }
+    }
+}
+/// As Git names somebody.
+fn person(w: &Who) -> String {
+    format!("{} <{}>", plain(&w.name), plain(&w.email))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pushed {
+    /// The remote has everything up to this commit.
+    Done(String),
+    /// Nothing was ever committed.
+    Nothing,
+    /// Both sides changed the same lines of these files. Somebody has to merge them.
+    Conflict(Vec<String>),
+    /// Not now, and why.
+    Waits(String),
+}
+
+/// A save that is in Git.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InGit {
+    pub id: String,
+    /// The hash of what it asked for.
+    pub asked: String,
+    pub commit: String,
+}
+
+/// Who made a commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Gbrain,
+    /// It takes back another one, and says so.
+    Revert,
+    Others,
+}
+
+/// What Git has since a commit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    /// Every file that is different now. `None`: it's gone.
+    pub files: Vec<(String, Option<Vec<u8>>)>,
+    /// The ids of what was there before, for `blobs`, by path.
+    pub was: BTreeMap<String, String>,
+    /// Files that are most of an older one under another name: from there, to here.
+    pub moved: Vec<(String, String)>,
+    pub saves: Vec<InGit>,
+    /// The commit it was asked for is no part of the branch's history any more, there was none, or too much has changed to have it in memory at once.
+    /// `files` is empty then, and `each_file` gives all there are.
+    pub anew: bool,
+}
+
+/// Git's lock on the index, as long as this lives.
+struct IndexLock(PathBuf);
+impl IndexLock {
+    /// A second name of `next`, so after a crash it's known to be ours.
+    fn take(next: &Path, own: &Path) -> Result<Option<Self>> {
+        let lock = own.join("index.lock");
+        match fs::hard_link(next, &lock) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(None),
+            r => Ok(r.map(|()| Some(Self(lock)))?),
+        }
+    }
+}
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+/// As fast-import reads a name.
+fn quoted(path: &str) -> String {
+    format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+}
+fn plain(s: &str) -> String {
+    s.replace(['<', '>', '\n', '\r', '\0'], " ").trim().into()
+}
+
+/// Where a branch is pushed to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    pub name: String,
+    /// Such as `refs/heads/main`.
+    pub branch: String,
+}
+impl Remote {
+    /// Where its branch was when it was last asked.
+    fn seen(&self) -> String {
+        let short = self.branch.trim_start_matches("refs/heads/");
+        format!("refs/worktree/gbrain/remotes/{}/{short}", self.name)
+    }
+}
+fn is_old(lock: &Path) -> bool {
+    let at = fs::metadata(lock).and_then(|m| m.modified());
+    at.is_ok_and(|t| t.elapsed().unwrap_or_default() > OLD_LOCK)
+}
+fn is_file(mode: &str) -> bool {
+    matches!(mode, "100644" | "100755")
+}
+
+impl Repo {
+    /// The repository that `root` is in, or is a folder of. `branch` is the one saves go to, such as `main`.
+    pub fn open(root: &Path, branch: &str, step: Step) -> Result<Self> {
+        let root = root.canonicalize()?;
+        crate::run::check(&root)?;
+        let ask = |what: &str| {
+            line(git(&root).args(["rev-parse", "--path-format=absolute", what])).map(PathBuf::from)
+        };
+        let (top, git_dir) = (ask("--show-toplevel")?, ask("--absolute-git-dir")?);
+        let shared = ask("--git-common-dir")?;
+        let prefix = line(git(&root).args(["rev-parse", "--show-prefix"]))?;
+        let own = git_dir.join("gbrain");
+        fs::create_dir_all(own.join("aside"))?;
+        if fs::metadata(&own)?.dev() != fs::metadata(&root)?.dev() {
+            return Err(Error::Git(format!(
+                "{} and {} are on different disks, so a page can't be changed in one step",
+                root.display(),
+                git_dir.display()
+            )));
+        }
+        let repo = Self {
+            files: Files { root, own, step },
+            top,
+            prefix,
+            own: git_dir,
+            shared,
+            branch: format!("refs/heads/{branch}"),
+        };
+        drop(repo.alone()?);
+        Ok(repo)
+    }
+
+    pub(crate) fn git(&self) -> Command {
+        git(&self.top)
+    }
+    /// Held by whoever changes the checkout: a pass, or a push that takes in the other side's commits.
+    pub(crate) fn alone(&self) -> Result<fs::File> {
+        let f = fs::File::create(self.files.own.join("lock"))?;
+        f.lock()?;
+        self.left_locks()?;
+        Ok(f)
+    }
+    pub(crate) fn step(&self, name: &'static str) {
+        (self.files.step)(name);
+    }
+    pub(crate) fn objects(&self) -> Result<Objects> {
+        Objects::open(&self.top)
+    }
+
+    /// The newest commit, or none if nothing was ever committed.
+    pub fn head(&self) -> Result<Option<String>> {
+        let mut c = self.git();
+        c.args(["rev-parse", "--verify", "--quiet", &self.branch]);
+        let (ok, out, why) = run(&mut c, b"")?;
+        match (ok, why.is_empty()) {
+            (true, _) => Ok(Some(text(&out).trim().into())),
+            (false, true) => Ok(None),
+            (false, false) => Err(Error::Git(why)),
+        }
+    }
+
+    /// A file as Git has it in this commit.
+    pub fn read(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        self.read_in(&mut self.objects()?, commit, path)
+    }
+    pub(crate) fn read_in(
+        &self,
+        objects: &mut Objects,
+        commit: &str,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        objects.file(commit, &format!("{}{path}", self.prefix))
+    }
+
+    /// Why saves have to wait for now, if so.
+    pub(crate) fn in_the_middle(&self) -> Result<Option<&'static str>> {
+        let at = |f: &str| self.own.join(f);
+        if text(&fs::read(at("HEAD"))?).trim() != format!("ref: {}", self.branch) {
+            return Ok(Some("the checkout is on another branch"));
+        }
+        let all = [
+            ("MERGE_HEAD", "a merge isn't finished"),
+            ("rebase-merge", "a rebase isn't finished"),
+            ("rebase-apply", "a rebase isn't finished"),
+            ("CHERRY_PICK_HEAD", "a cherry-pick isn't finished"),
+            ("REVERT_HEAD", "a revert isn't finished"),
+        ];
+        Ok(all
+            .iter()
+            .find(|(f, _)| at(f).exists())
+            .map(|(_, why)| *why))
+    }
+
+    /// Both changes in one text, or `None` if they touch the same lines.
+    pub(crate) fn merge(&self, now: &[u8], base: &[u8], new: &[u8]) -> Result<Option<Vec<u8>>> {
+        for (name, bytes) in [("now", now), ("base", base), ("theirs", new)] {
+            fs::write(self.files.own.join(name), bytes)?;
+        }
+        let mut c = git(&self.files.own);
+        c.args(["merge-file", "-p", "now", "base", "theirs"]);
+        let (ok, out, _) = run(&mut c, b"")?;
+        Ok(ok.then_some(out))
+    }
+
+    /// Whether the file in the checkout and the one that is staged are `known` ones. If not, a person is at work there.
+    pub(crate) fn untouched(
+        &self,
+        objects: &mut Objects,
+        known: &mut BTreeMap<String, Vec<Option<Vec<u8>>>>,
+    ) -> Result<Vec<String>> {
+        let mut staged = BTreeMap::<String, Vec<(String, String)>>::new();
+        let paths: Vec<_> = known
+            .keys()
+            .map(|p| format!("{}{p}", self.prefix))
+            .collect();
+        for some in paths.chunks(500) {
+            let mut c = self.git();
+            let out = output(c.args(["ls-files", "-s", "-z", "--"]).args(some), b"")?;
+            for entry in out.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+                let entry = text(entry);
+                let (head, path) = entry.split_once('\t').unwrap_or_default();
+                let mut head = head.split(' ').skip(1);
+                let id = head.next().unwrap_or_default().to_string();
+                let stage = head.next().unwrap_or_default().to_string();
+                staged.entry(path.into()).or_default().push((id, stage));
+            }
+        }
+        let mut busy = Vec::new();
+        for ((path, known), full) in known.iter_mut().zip(&paths) {
+            let in_index = match staged.get(full).map(Vec::as_slice) {
+                None => known.contains(&None),
+                Some([(id, stage)]) if stage == "0" => {
+                    let it = objects.get(id)?.map(|o| o.1);
+                    it.is_some() && known.contains(&it)
+                }
+                _ => false,
+            };
+            let file = read(&self.files.root.join(path))?;
+            if !in_index {
+                busy.push(path.clone());
+            } else if !known.contains(&file) {
+                if self.is_same(objects, full, file.as_deref(), known)? {
+                    known.push(file);
+                } else {
+                    busy.push(path.clone());
+                }
+            }
+        }
+        Ok(busy)
+    }
+    /// A checkout may hold a file in another form than Git, with other line ends for example.
+    fn is_same(
+        &self,
+        objects: &mut Objects,
+        full: &str,
+        file: Option<&[u8]>,
+        known: &[Option<Vec<u8>>],
+    ) -> Result<bool> {
+        let Some(file) = file else { return Ok(false) };
+        let mut c = self.git();
+        let id = output(c.args(["hash-object", "--stdin", "--path", full]), file)?;
+        let it = objects.get(text(&id).trim())?.map(|o| o.1);
+        Ok(it.is_some() && known.contains(&it))
+    }
+
+    /// Makes the commits, on no branch yet. Gives the last one and what the index needs to know of each file.
+    pub(crate) fn make(&self, on: Option<&str>, all: &[Commit]) -> Result<(String, Vec<u8>)> {
+        let (mut to, mut n) = (Vec::from(&b"feature done\n"[..]), 0);
+        let mut marks = BTreeMap::new();
+        for c in all {
+            for (path, bytes) in &c.files {
+                marks.insert(path, bytes.as_ref().map(|_| n + 1));
+                if let Some(b) = bytes {
+                    n += 1;
+                    to.extend(format!("blob\nmark :{n}\ndata {}\n", b.len()).bytes());
+                    to.extend(b);
+                    to.extend(format!("\nget-mark :{n}\n").bytes());
+                }
+            }
+            let (message, at) = (c.message(), c.saves.iter().map(|s| s.at).max());
+            let at = at.unwrap_or_default();
+            let mut head = format!("commit {NEXT}\nmark :{}\n", 1_000_000_000);
+            let _ = writeln!(head, "author {} {at} +0000", c.author());
+            let _ = writeln!(head, "committer {OURS} {at} +0000");
+            let _ = writeln!(head, "data {}\n{message}", message.len());
+            to.extend(head.bytes());
+            if std::ptr::eq(c, &raw const all[0]) {
+                to.extend(
+                    on.map(|on| format!("from {on}\n"))
+                        .unwrap_or_default()
+                        .bytes(),
+                );
+            }
+            for (path, bytes) in &c.files {
+                let full = quoted(&format!("{}{path}", self.prefix));
+                let what = match bytes {
+                    Some(_) => format!("M 100644 :{} {full}\n", marks[path].unwrap_or_default()),
+                    None => format!("D {full}\n"),
+                };
+                to.extend(what.bytes());
+            }
+            to.push(b'\n');
+        }
+        to.extend(b"get-mark :1000000000\ndone\n");
+        let mut c = self.git();
+        c.args(["fast-import", "--quiet", "--force", "--date-format=raw"]);
+        // An id for each new file, in order, and one for the last commit.
+        let made = text(&output(&mut c, &to)?);
+        let made: Vec<&str> = made.lines().collect();
+        let Some(last) = made.get(n).filter(|_| made.len() == n + 1) else {
+            return Err(Error::Git("fast-import made no commit".into()));
+        };
+        let mut index = Vec::new();
+        for (path, mark) in marks {
+            let id = mark.and_then(|m| made.get(m - 1));
+            let entry = match id {
+                Some(id) => format!("100644 {id}\t{}{path}\0", self.prefix),
+                None => format!("0 {}\t{}{path}\0", "0".repeat(last.len()), self.prefix),
+            };
+            index.extend(entry.bytes());
+        }
+        self.step("commits made, on no branch");
+        Ok(((*last).into(), index))
+    }
+
+    /// The commits that were made on `was`, made again on what the branch is `now`, if that changed none of their files. Only folders that differ are
+    /// read, so it takes milliseconds in a big repository too.
+    pub(crate) fn on_newer(
+        &self,
+        was: Option<&str>,
+        last: &str,
+        now: Option<&str>,
+        files: &BTreeMap<String, Option<Vec<u8>>>,
+    ) -> Result<String> {
+        let moved = || Error::Moved(self.branch.clone());
+        let (Some(was), Some(now)) = (was, now) else {
+            return Err(moved());
+        };
+        let mut c = self.git();
+        let names = output(
+            c.args(["diff-tree", "-r", "-z", "--name-only", was, now]),
+            b"",
+        )?;
+        let ours = |p: &[u8]| {
+            text(p)
+                .strip_prefix(&self.prefix)
+                .is_some_and(|p| files.contains_key(p))
+        };
+        if names.split(|b| *b == 0).any(ours) {
+            return Err(moved());
+        }
+        let mut c = self.git();
+        let range = format!("{was}..{last}");
+        let all = output(
+            c.args(["rev-list", "--reverse", "--first-parent", &range]),
+            b"",
+        )?;
+        let (mut before, mut on) = (was.to_string(), now.to_string());
+        for commit in text(&all).lines() {
+            let mut c = self.git();
+            c.args([
+                "-c",
+                "merge.renames=false",
+                "-c",
+                "merge.directoryRenames=false",
+            ]);
+            c.args(["merge-tree", "--write-tree", "--no-messages"]);
+            let (ok, tree, _) = run(
+                c.args([&format!("--merge-base={before}"), &on, commit]),
+                b"",
+            )?;
+            if !ok {
+                return Err(moved());
+            }
+            // Everything but these two lines stays as it is.
+            let old = output(self.git().args(["cat-file", "commit", commit]), b"")?;
+            let rest = old.splitn(3, |b| *b == b'\n').nth(2).unwrap_or_default();
+            let head = format!("tree {}\nparent {on}\n", text(&tree).trim());
+            let mut c = self.git();
+            let new = output(
+                c.args(["hash-object", "-t", "commit", "-w", "--stdin"]),
+                &[head.as_bytes(), rest].concat(),
+            )?;
+            (before, on) = (commit.into(), text(&new).trim().into());
+        }
+        Ok(on)
+    }
+
+    /// Stages the entries and moves the branch from `from` to `new`, or to the same made again on newer commits if they left the files in `ours` alone.
+    /// Gives where the branch is then.
+    ///
+    /// `git add` and `git commit` give up at once if the index is locked. So everything that takes time is done before: a new index beside the old one,
+    /// and the branch's own lock, for which Git waits a moment. The index is locked to look whether anybody was quicker, and to swap both.
+    pub(crate) fn swap(
+        &self,
+        entries: &[u8],
+        from: Option<&str>,
+        new: String,
+        ours: Option<&BTreeMap<String, Option<Vec<u8>>>>,
+    ) -> Result<String> {
+        const TRIES: usize = 100;
+        // Whoever commits all the time is quicker again and again. Then he has to wait once.
+        const POLITE: usize = 5;
+        let (index, next) = (self.own.join("index"), self.files.own.join("index"));
+        let as_it_is = || {
+            let m = fs::metadata(&index).ok();
+            m.map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+        };
+        let (mut was, mut new) = (from.map(String::from), new);
+        for n in 0..TRIES {
+            if n > 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            self.wait_for_others()?;
+            let before = self.next_index(entries, &index, &next)?;
+            let mut lock = None;
+            if n >= POLITE {
+                lock = IndexLock::take(&next, &self.own)?;
+                if lock.is_none() {
+                    continue;
+                }
+            }
+            let now = self.head()?;
+            if now != was {
+                let ours = ours.ok_or_else(|| Error::Moved(self.branch.clone()))?;
+                new = self.on_newer(was.as_deref(), &new, now.as_deref(), ours)?;
+                was = now;
+            }
+            let Some(branch) = self.lock_branch(was.as_deref(), &new)? else {
+                continue;
+            };
+            self.step("the branch is locked");
+            if lock.is_none() {
+                lock = IndexLock::take(&next, &self.own)?;
+            }
+            let Some(lock) = lock else {
+                continue;
+            };
+            self.step("the index is locked");
+            if as_it_is() != before {
+                continue;
+            }
+            if self.in_the_middle()?.is_some() {
+                return Err(Error::Moved("the checkout".into()));
+            }
+            // Taking a big file away takes milliseconds. While it's open, that waits.
+            let old = fs::File::open(&index);
+            // The branch goes last. An index older than the branch would look like a person's edit that takes the save back.
+            fs::rename(&next, &index)?;
+            self.step("staged");
+            branch.go()?;
+            self.step("on the branch");
+            drop(lock);
+            self.step("the index is free");
+            drop(old);
+            sync_dir(&self.own)?;
+            let at = self.shared.join(&self.branch);
+            sync_dir(at.parent().unwrap_or(&self.shared))?;
+            return Ok(new);
+        }
+        Err(Error::Git(
+            "another program keeps Git's index locked".into(),
+        ))
+    }
+    /// Waits a moment for somebody else's Git. `git commit -a` keeps the index locked until its message is written, so a file that is changed in that
+    /// time could still get into that commit.
+    pub(crate) fn wait_for_others(&self) -> Result<()> {
+        for _ in 0..100 {
+            if !self.own.join("index.lock").exists() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err(Error::Git(
+            "another program keeps Git's index locked".into(),
+        ))
+    }
+    /// Makes `next` from `index`, and says what that was.
+    fn next_index(
+        &self,
+        entries: &[u8],
+        index: &Path,
+        next: &Path,
+    ) -> Result<Option<(u64, u64, i64, i64)>> {
+        for old in [next.to_path_buf(), next.with_extension("lock")] {
+            let _ = fs::remove_file(old);
+        }
+        let before = match fs::metadata(index) {
+            Ok(m) => {
+                fs::copy(index, next)?;
+                Some((m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let mut c = self.git();
+        c.env("GIT_INDEX_FILE", next)
+            .args(["update-index", "-z", "--add", "--index-info"]);
+        output(&mut c, entries)?;
+        fs::File::open(next)?.sync_all()?;
+        Ok(before)
+    }
+    /// The branch, locked by a Git that moves it from `from` to `new` when it's told to. `None` if it's elsewhere or somebody else has it.
+    fn lock_branch(&self, from: Option<&str>, new: &str) -> Result<Option<Going>> {
+        // A lock with this in it is ours.
+        fs::write(self.files.own.join("going"), new)?;
+        let none = "0".repeat(new.len());
+        let mut c = self.git();
+        c.args(["update-ref", "-m", "gbrain: saves", "--stdin"]);
+        let mut git = Going::start(&mut c)?;
+        let from = from.unwrap_or(&none);
+        let ready = git.ask(
+            &format!("start\nupdate {} {new} {from}\nprepare\n", self.branch),
+            2,
+        );
+        match ready {
+            Ok(()) => Ok(Some(git)),
+            Err(why) if why.contains(".lock") || why.contains("but expected") => Ok(None),
+            Err(_) if self.head()?.as_deref().unwrap_or(&none) != from => Ok(None),
+            Err(why) => Err(Error::Git(why)),
+        }
+    }
+    /// Takes away the locks of a pass that was killed. Whoever calls this has made sure that no other pass is running.
+    fn left_locks(&self) -> Result<()> {
+        let at = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        let lock = self.own.join("index.lock");
+        // It's a second name of the new index: before the swap that is our own file, and afterwards the index.
+        for ours in [self.files.own.join("index"), self.own.join("index")] {
+            if at(&ours).is_some_and(|o| Some(o) == at(&lock)) {
+                fs::remove_file(&lock)?;
+            }
+        }
+        let branch = self.shared.join(format!("{}.lock", self.branch));
+        let next = self.own.join(format!("{NEXT}.lock"));
+        let going = fs::read(self.files.own.join("going")).unwrap_or_default();
+        let is_ours =
+            || !going.is_empty() && fs::read(&branch).is_ok_and(|b| b.starts_with(&going));
+        // Its Git may have outlived it, and takes them away by itself.
+        for _ in 0..10 {
+            if is_ours() || next.exists() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let _ = fs::remove_file(next);
+        let is_ours = is_ours();
+        for lock in [self.own.join("HEAD.lock"), branch] {
+            if is_ours || is_old(&lock) {
+                let _ = fs::remove_file(lock);
+            }
+        }
+        Ok(())
+    }
+
+    /// Everything that is different from `since`, and the saves that came with it.
+    pub fn changed(&self, since: Option<&str>, to: &str) -> Result<Changed> {
+        const MOST: usize = 20_000;
+        let mut anew = match since {
+            None => true,
+            Some(s) => {
+                let mut c = self.git();
+                !run(c.args(["merge-base", "--is-ancestor", s, to]), b"")?.0
+            }
+        };
+        let since = since.filter(|_| !anew);
+        let (mut files, mut moved, mut had) = (Vec::new(), Vec::new(), BTreeMap::new());
+        if let Some(since) = since {
+            let mut c = self.git();
+            c.args(["diff-tree", "-r", "-z", "--raw", "-M90%", "--no-abbrev"])
+                .args([since, to, "--", self.here()]);
+            let out = output(&mut c, b"")?;
+            anew = out.iter().filter(|b| **b == 0).count() > 2 * MOST;
+            let out = if anew { &[][..] } else { &out[..] };
+            let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(text);
+            let mut objects = self.objects()?;
+            let short = |p: String| p.strip_prefix(&self.prefix).map(String::from);
+            // `:mode mode id id status`, then the path, or both paths if it was moved.
+            while let Some(head) = parts.next() {
+                let mut h = head.split(' ');
+                let mode = h.nth(1).unwrap_or_default();
+                let (was, id) = (h.next().unwrap_or_default(), h.next().unwrap_or_default());
+                let mut path = short(parts.next().unwrap_or_default());
+                if h.next().is_some_and(|how| how.starts_with('R')) {
+                    let from = path;
+                    path = short(parts.next().unwrap_or_default());
+                    if let Some(from) = from {
+                        files.push((from.clone(), None));
+                        moved.extend(path.clone().map(|to| (from, to)));
+                    }
+                }
+                if let Some(path) = path {
+                    // Links and other repositories are no files of this one.
+                    let bytes = is_file(mode).then(|| objects.blob(id)).transpose()?;
+                    if was.bytes().any(|b| b != b'0') {
+                        had.insert(path.clone(), was.into());
+                    }
+                    files.push((path, bytes));
+                }
+            }
+        }
+        let format = format!("--format=%x00%H%n%(trailers:key={SAVE},valueonly,unfold)");
+        let range = since.map_or(to.into(), |s| format!("{s}..{to}"));
+        let mut c = self.git();
+        let log = output(
+            c.args(["log", "--reverse", "--topo-order", &format, &range]),
+            b"",
+        )?;
+        let mut saves = Vec::new();
+        for one in text(&log).split('\0') {
+            let (commit, lines) = one.split_once('\n').unwrap_or_default();
+            saves.extend(lines.lines().filter_map(|l| {
+                let mut words = l.split_whitespace();
+                Some(InGit {
+                    id: words.next()?.into(),
+                    asked: words.next()?.into(),
+                    commit: commit.into(),
+                })
+            }));
+        }
+        Ok(Changed {
+            files,
+            was: had,
+            moved,
+            saves,
+            anew,
+        })
+    }
+    /// Who made what came after `since`, and up to which commit, in order. One entry for as many commits in a row as somebody made.
+    pub fn runs(&self, since: &str, to: &str) -> Result<Vec<(String, By)>> {
+        let format = format!("--format=%x00%H%n%(trailers:key={SAVE},valueonly,unfold)%x01%B");
+        let mut c = self.git();
+        c.args([
+            "log",
+            "--reverse",
+            "--first-parent",
+            &format,
+            &format!("{since}..{to}"),
+        ]);
+        let mut all: Vec<(String, By)> = Vec::new();
+        for one in text(&output(&mut c, b"")?).split('\0').skip(1) {
+            let (head, message) = one.split_once('\u{1}').unwrap_or_default();
+            let (commit, saves) = head.split_once('\n').unwrap_or_default();
+            let by = if !saves.trim().is_empty() {
+                By::Gbrain
+            } else if message.contains("\nThis reverts commit ") {
+                By::Revert
+            } else {
+                By::Others
+            };
+            match all.last_mut().filter(|l| l.1 == by) {
+                Some(l) => l.0 = commit.into(),
+                None => all.push((commit.into(), by)),
+            }
+        }
+        // The last one is where the caller wants to be, whatever the way there.
+        match all.last_mut() {
+            Some(l) => l.0 = to.into(),
+            None => all.push((to.into(), By::Others)),
+        }
+        Ok(all)
+    }
+    /// Texts by their ids. `None` if there is none any more.
+    pub fn blobs(&self, ids: &[String]) -> Result<Vec<Option<Vec<u8>>>> {
+        let mut objects = self.objects()?;
+        ids.iter()
+            .map(|id| Ok(objects.get(id)?.map(|o| o.1)))
+            .collect()
+    }
+    /// Where `git push` sends the branch: its upstream. Or what's missing for that.
+    pub fn upstream(&self) -> Result<std::result::Result<Remote, String>> {
+        let short = self.branch.trim_start_matches("refs/heads/");
+        let of = |what: &str| -> Result<String> {
+            let mut c = self.git();
+            c.args(["config", "--get", &format!("branch.{short}.{what}")]);
+            Ok(text(&run(&mut c, b"")?.1).trim().to_string())
+        };
+        let (name, branch) = (of("remote")?, of("merge")?);
+        if branch.is_empty() {
+            let first = self.remotes()?.into_iter().next();
+            return Ok(Err(match first {
+                None => "the repository has no remote. `git remote add origin <url>` and `git push -u origin <branch>` set one".into(),
+                Some(name) => format!("{short} has no upstream branch. `git push -u {name} {short}` sets one"),
+            }));
+        }
+        self.named(&name).map(|r| r.map(|r| Remote { branch, ..r }))
+    }
+    /// The branch of the same name there.
+    pub fn named(&self, name: &str) -> Result<std::result::Result<Remote, String>> {
+        Ok(if self.remotes()?.iter().any(|r| r == name) {
+            Ok(Remote {
+                name: name.into(),
+                branch: self.branch.clone(),
+            })
+        } else {
+            Err(format!("the repository has no remote called {name:?}"))
+        })
+    }
+    fn remotes(&self) -> Result<Vec<String>> {
+        let all = text(&output(self.git().arg("remote"), b"")?);
+        Ok(all.lines().map(Into::into).collect())
+    }
+    /// Hooks that `git commit` would run and a pass doesn't.
+    pub fn skipped_hooks(&self) -> Result<Vec<String>> {
+        let mut c = crate::run::with_hooks(&self.top);
+        let at = self
+            .top
+            .join(line(c.args(["rev-parse", "--git-path", "hooks"]))?);
+        let all = [
+            "pre-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-commit",
+        ];
+        let runs = |name: &&str| {
+            fs::metadata(at.join(name))
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
+        Ok(all.into_iter().filter(runs).map(Into::into).collect())
+    }
+
+    fn here(&self) -> &str {
+        if self.prefix.is_empty() {
+            "."
+        } else {
+            &self.prefix
+        }
+    }
+
+    /// Every file of the source in this commit, in the order of their paths, some at a time. They don't have to fit into memory together.
+    pub fn each_file<E: From<Error>>(
+        &self,
+        commit: &str,
+        mut some: impl FnMut(Vec<(String, Vec<u8>)>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        const MOST: usize = 16 << 20;
+        let mut c = self.git();
+        c.args(["ls-tree", "-r", "-z", "--full-tree", commit])
+            .args((!self.prefix.is_empty()).then_some(&self.prefix));
+        let out = output(&mut c, b"")?;
+        let mut objects = self.objects()?;
+        let (mut all, mut size) = (Vec::new(), 0);
+        for one in out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(text) {
+            // `mode kind id<tab>path`
+            let (h, path) = one.split_once('\t').unwrap_or_default();
+            let mut h = h.split(' ');
+            let (mode, id) = (h.next().unwrap_or_default(), h.nth(1).unwrap_or_default());
+            let Some(path) = path.strip_prefix(&self.prefix).filter(|_| is_file(mode)) else {
+                continue;
+            };
+            let bytes = objects.blob(id)?;
+            size += bytes.len();
+            all.push((path.to_string(), bytes));
+            if size > MOST || all.len() == 1_000 {
+                some(std::mem::take(&mut all))?;
+                size = 0;
+            }
+        }
+        if all.is_empty() { Ok(()) } else { some(all) }
+    }
+    /// These files in this commit.
+    pub fn read_all(&self, commit: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>> {
+        let mut objects = self.objects()?;
+        let one = |p: &String| match self.read_in(&mut objects, commit, p) {
+            Err(Error::NotAFile(_)) => Ok(None),
+            other => other,
+        };
+        paths.iter().map(one).collect()
+    }
+    /// What a file last said before it was deleted, up to this commit.
+    pub fn last(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        let mut c = self.git();
+        let whole = format!("{}{path}", self.prefix);
+        c.args([
+            "log",
+            "-1",
+            "--diff-filter=D",
+            "--format=%H",
+            commit,
+            "--",
+            &whole,
+        ]);
+        let gone = line(&mut c)?;
+        if gone.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .read_all(&format!("{gone}^"), &[path.into()])?
+            .remove(0))
+    }
+
+    /// Whether the remote had this commit when it was last asked.
+    pub fn has_pushed(&self, remote: &Remote, commit: &str) -> Result<bool> {
+        let mut c = self.git();
+        c.args(["merge-base", "--is-ancestor", commit, &remote.seen()]);
+        Ok(run(&mut c, b"")?.0)
+    }
+    /// Packs what Git has kept loose, once that's a lot. Each commit to a big folder writes the folder's whole list again.
+    pub fn tidy(&self) -> Result<bool> {
+        const MOST: u64 = 256 << 10;
+        let mut c = self.git();
+        let all = output(c.args(["count-objects", "-v"]), b"")?;
+        let all = text(&all);
+        let of = |name: &str| -> u64 {
+            let n = all
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix(": "));
+            n.and_then(|n| n.parse().ok()).unwrap_or(0)
+        };
+        if of("size") < MOST && of("packs") < 100 {
+            return Ok(false);
+        }
+        let mut c = self.git();
+        output(
+            c.args(["repack", "-d", "-l", "--geometric=2", "--quiet"]),
+            b"",
+        )?;
+        Ok(true)
+    }
+
+    /// The entries the index and the checkout need, to go from one commit to another. `None` if one of them isn't a plain file.
+    #[allow(clippy::type_complexity)]
+    fn between(
+        &self,
+        from: Option<&str>,
+        to: &str,
+    ) -> Result<Option<(BTreeMap<String, (bool, Option<Vec<u8>>)>, Vec<u8>)>> {
+        let mut c = self.git();
+        let empty = output(
+            self.git().args(["hash-object", "-t", "tree", "--stdin"]),
+            b"",
+        )?;
+        let empty = text(&empty).trim().to_string();
+        c.args([
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--no-renames",
+            "--no-abbrev",
+        ]);
+        let out = output(c.args([from.unwrap_or(&empty), to]), b"")?;
+        let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(text);
+        let (mut files, mut index, mut objects) = (BTreeMap::new(), Vec::new(), self.objects()?);
+        while let (Some(head), Some(path)) = (parts.next(), parts.next()) {
+            let head: Vec<&str> = head.trim_start_matches(':').split(' ').collect();
+            let [was, mode, _, id, _] = head[..] else {
+                return Err(Error::Git(format!("diff-tree said {head:?}")));
+            };
+            let plain = |m| matches!(m, "000000" | "100644" | "100755");
+            if !plain(was) || !plain(mode) {
+                return Ok(None);
+            }
+            let bytes = match mode {
+                "000000" => None,
+                _ => Some(
+                    objects
+                        .get(id)?
+                        .ok_or_else(|| Error::Git(format!("object {id} is missing")))?
+                        .1,
+                ),
+            };
+            let mode = if bytes.is_none() { "0" } else { mode };
+            index.extend(format!("{mode} {id}\t{path}\0").bytes());
+            files.insert(path, (mode == "100755", bytes));
+        }
+        Ok(Some((files, index)))
+    }
+
+    /// Sends the branch to `remote`, and takes in what is new there. Both sides' commits stay. Where both changed the same lines, nothing is sent
+    /// and nothing changes here, until somebody has merged them. The repository's `pre-push` hook can refuse it.
+    pub fn push(&self, remote: &Remote) -> Result<Pushed> {
+        let short = remote.branch.trim_start_matches("refs/heads/");
+        let (name, theirs) = (&*remote.name, remote.seen());
+        let lock = self.own.join(format!("{theirs}.lock"));
+        if is_old(&lock) {
+            fs::remove_file(lock)?;
+        }
+        for _ in 0..5 {
+            let Some(head) = self.head()? else {
+                return Ok(Pushed::Nothing);
+            };
+            let mut c = self.git();
+            let spec = format!("+{}:{theirs}", remote.branch);
+            let (ok, _, why) = run(
+                c.args([
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    name,
+                    &spec,
+                ]),
+                b"",
+            )?;
+            if !ok && !why.contains("couldn't find remote ref") {
+                return Err(Error::Git(why));
+            }
+            if ok {
+                let there = line(self.git().args(["rev-parse", "--verify", &theirs]))?;
+                if there == head {
+                    return Ok(Pushed::Done(head));
+                }
+                let mut c = self.git();
+                if !run(c.args(["merge-base", "--is-ancestor", &there, &head]), b"")?.0 {
+                    match self.take_in(&head, &there, &format!("{name}/{short}")) {
+                        Ok(None) => {}
+                        Ok(Some(waits)) => return Ok(waits),
+                        Err(Error::Moved(_)) => {}
+                        Err(e) => return Err(e),
+                    }
+                    continue;
+                }
+            }
+            let mut c = crate::run::with_hooks(&self.top);
+            let spec = format!("{head}:{}", remote.branch);
+            let (ok, said, why) = run(c.args(["push", "--porcelain", name, &spec]), b"")?;
+            if ok {
+                output(self.git().args(["update-ref", &theirs, &head]), b"")?;
+                return Ok(Pushed::Done(head));
+            }
+            let said = text(&said);
+            let refused = said.lines().find(|l| l.starts_with('!'));
+            if !refused.is_some_and(|l| l.contains("[rejected]")) {
+                return Err(Error::Git(if why.is_empty() { said } else { why }));
+            }
+        }
+        Ok(Pushed::Waits(
+            "others push faster than this checkout can follow".into(),
+        ))
+    }
+
+    /// Merges a commit into the branch and the checkout.
+    fn take_in(&self, head: &str, there: &str, name: &str) -> Result<Option<Pushed>> {
+        let _one = self.alone()?;
+        if self.head()?.as_deref() != Some(head) {
+            return Err(Error::Moved(self.branch.clone()));
+        }
+        if let Some(why) = self.in_the_middle()? {
+            return Ok(Some(Pushed::Waits(why.into())));
+        }
+        let mut c = self.git();
+        let new = if run(c.args(["merge-base", "--is-ancestor", head, there]), b"")?.0 {
+            there.to_string()
+        } else {
+            let mut c = self.git();
+            c.args([
+                "merge-tree",
+                "--write-tree",
+                "-z",
+                "--name-only",
+                "--no-messages",
+                head,
+                there,
+            ]);
+            let (ok, out, why) = run(&mut c, b"")?;
+            let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(text);
+            let Some(tree) = parts.next() else {
+                return Err(Error::Git(why));
+            };
+            if !ok {
+                return Ok(Some(Pushed::Conflict(parts.collect())));
+            }
+            let mut c = self.git();
+            for who in ["AUTHOR", "COMMITTER"] {
+                c.env(format!("GIT_{who}_NAME"), "gbrain")
+                    .env(format!("GIT_{who}_EMAIL"), "gbrain@localhost");
+            }
+            c.args([
+                "commit-tree",
+                &tree,
+                "-p",
+                head,
+                "-p",
+                there,
+                "-m",
+                &format!("Merge {name}"),
+            ]);
+            line(&mut c)?
+        };
+        let Some((files, index)) = self.between(Some(head), &new)? else {
+            return Ok(Some(Pushed::Waits(
+                "a link or another repository changed there; run git pull".into(),
+            )));
+        };
+        // The whole checkout can change, not only the source's folder.
+        let all = Repo {
+            files: Files {
+                root: self.top.clone(),
+                own: self.files.own.clone(),
+                step: self.files.step.clone(),
+            },
+            prefix: String::new(),
+            top: self.top.clone(),
+            own: self.own.clone(),
+            shared: self.shared.clone(),
+            branch: self.branch.clone(),
+        };
+        let mut known = BTreeMap::new();
+        let mut objects = self.objects()?;
+        for (path, (_, new)) in &files {
+            let now = all.read_in(&mut objects, head, path)?;
+            known.insert(path.clone(), vec![now, new.clone()]);
+            if let Some(why) = all.files.blocked(path)? {
+                return Ok(Some(Pushed::Waits(why)));
+            }
+        }
+        if let Some(path) = all.untouched(&mut objects, &mut known)?.first() {
+            return Ok(Some(Pushed::Waits(format!(
+                "{path} has an edit that isn't committed"
+            ))));
+        }
+        let want = files.iter().map(|(p, (_, b))| (p.clone(), b.clone()));
+        all.files.put(&want.collect(), &known)?;
+        for (path, (runs, _)) in &files {
+            if *runs {
+                let at = self.top.join(path);
+                let mut mode = fs::metadata(&at)?.permissions();
+                mode.set_mode(mode.mode() | 0o111);
+                fs::set_permissions(&at, mode)?;
+            }
+        }
+        self.swap(&index, Some(head), new, None)?;
+        Ok(None)
+    }
+
+    /// Edits that somebody saved in the moment in which the file was swapped. They went back, but may have been saved over since.
+    pub fn kept(&self) -> Result<Vec<PathBuf>> {
+        self.files.kept()
+    }
+}

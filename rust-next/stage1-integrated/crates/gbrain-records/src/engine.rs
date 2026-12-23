@@ -1,0 +1,625 @@
+//! A brain's store and the log in front of it. A save is confirmed once the log has it on disk; the store's file catches up twice a second.
+
+use crate::beside::{self, AllWaiting, Beside, Held, took};
+use crate::disk::Io;
+use crate::files::{self, Head, OnDisk, Pages};
+use crate::follow::{Commit, File, Followed};
+use crate::log::{self, Log};
+use crate::rows::{Change, Saving};
+use crate::store::{Error, Reader, Result, Store, WriteTables, Writer, hex, json, refuse};
+use redb::Durability;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime};
+
+const MOST_IN_A_GROUP: usize = 256;
+/// How long the end of a purge waits for open reads each time it tries.
+const READS: Duration = Duration::from_millis(200);
+
+#[derive(Clone)]
+pub struct Options {
+    pub cache_bytes: usize,
+    pub io: Arc<Io>,
+    /// The store takes in what the log holds once it is this big, if not before.
+    pub log_bytes: u64,
+    /// How often the store's file catches up and unfinished purges go on. `None` for never by itself, as tests need it.
+    pub every: Option<Duration>,
+    /// How many of the newest changes keep the answer they gave. That a request was made is kept for good.
+    pub answers_kept: u64,
+    /// For a brain that follows Git: what reads its files. Such a brain is made, and made again, by `rebuild`.
+    pub pages: Option<Arc<dyn Pages>>,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            cache_bytes: 64 << 20,
+            io: Arc::default(),
+            log_bytes: log::SIZE,
+            every: Some(Duration::from_millis(500)),
+            answers_kept: 250_000,
+            pages: None,
+        }
+    }
+}
+
+/// One change as the log holds it: its request id, when it was asked for, and what.
+pub(crate) type Logged = (Option<String>, u64, Change);
+/// Asked in the same step as the write, with nothing in between. What it refuses isn't saved.
+pub type Check = Box<dyn FnOnce(&Reader<WriteTables<'_>>) -> Result<()> + Send>;
+
+type Answer = Arc<Mutex<Option<Result<Value>>>>;
+struct Waiting {
+    /// `Logged` as JSON, and read back from that, so a replay does what this save did.
+    json: Vec<u8>,
+    logged: Logged,
+    payload: String,
+    check: Mutex<Option<Check>>,
+    answer: Answer,
+}
+#[derive(Default)]
+struct Queue {
+    waiting: VecDeque<Waiting>,
+    saving: bool,
+}
+
+pub struct Inner {
+    pub store: Store,
+    log: Log,
+    /// Where `beside` goes, in a brain that follows Git, and the saves that wait for it.
+    beside: Option<PathBuf>,
+    waiting: Mutex<AllWaiting>,
+    queue: Mutex<Queue>,
+    saved: Condvar,
+    checkpointing: Mutex<()>,
+    /// The newest change that readers can see, and the newest that the store has on disk.
+    applied: AtomicU64,
+    durable: AtomicU64,
+    /// Set when a disk error leaves it unknown whether a save landed. Only a restart, which reads the log, can tell.
+    stopped: AtomicBool,
+    closing: Mutex<bool>,
+    wake: Condvar,
+}
+
+pub struct Engine {
+    inner: Arc<Inner>,
+    thread: Option<JoinHandle<()>>,
+}
+impl std::ops::Deref for Engine {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.inner
+    }
+}
+
+impl Engine {
+    pub fn open(dir: &Path, cache_bytes: usize) -> Result<Self> {
+        Self::with(
+            dir,
+            &Options {
+                cache_bytes,
+                ..Options::default()
+            },
+        )
+    }
+
+    pub fn with(dir: &Path, o: &Options) -> Result<Self> {
+        let mut store = Store::open_with(dir, o.cache_bytes, o.io.clone())?;
+        store.answers_kept = o.answers_kept;
+        store.pages.clone_from(&o.pages);
+        let mut applied = store.snapshot()?.applied;
+        let durable = applied;
+        let log_bytes = store.log_bytes()?;
+        let len = |f: &str| std::fs::metadata(dir.join(f)).map_or(0, |m| m.len());
+        if let Some(f) = log::FILES.iter().find(|f| len(f) < log_bytes) {
+            return refuse(format!(
+                "log_missing: {} holds the brain but not all of its {f}, and the last saves may be only there. Put it back, or restore from records.redb into an empty folder to go on without them",
+                dir.display()
+            ));
+        }
+        let at = o.pages.as_ref().map(|_| dir.join(beside::NAME));
+        let (mut from, mut waiting) = (applied, AllWaiting::new());
+        if let Some(at) = &at {
+            let Some(b) = Beside::read(at)? else {
+                return refuse(format!(
+                    "{}_missing: it holds the saves that Git doesn't have yet. Put it back, or delete records.redb to go on without them",
+                    beside::NAME
+                ));
+            };
+            (from, waiting) = (from.min(b.applied), b.waiting);
+        }
+        let (log, saves) = Log::open(dir, store.id(), from, o.log_bytes, o.io.clone())?;
+        // The files are this long by now, and nothing makes one shorter before this is on disk.
+        if log_bytes != o.log_bytes {
+            store.write(Durability::Immediate, |w| w.count("log", o.log_bytes))?;
+        }
+        for (last, json) in saves {
+            let all: Vec<Logged> = serde_json::from_slice(&json)?;
+            if last > applied {
+                store.write(Durability::None, |w| {
+                    // As when it was confirmed. What came from Git in between had numbers too, and is followed again.
+                    w.count("applied", last - all.len() as u64)?;
+                    for logged in &all {
+                        apply_again(w, logged)?;
+                    }
+                    applied = w.applied()?;
+                    Ok(())
+                })?;
+            }
+            for (lsn, (_, at, change)) in (last + 1 - all.len() as u64..).zip(all) {
+                if let Change::Save(s) = change {
+                    took(&mut waiting, lsn, at, s);
+                }
+            }
+        }
+        // The store knows which of them are in Git by now.
+        let v = store.snapshot()?;
+        for (lsn, mut w) in std::mem::take(&mut waiting) {
+            if let Some(held) = v.unchecked().waits_for_git(&w.saving.save.id)? {
+                w.held = held;
+                waiting.insert(lsn, w);
+            }
+        }
+        drop(v);
+        let inner = Arc::new(Inner {
+            store,
+            log,
+            beside: at,
+            waiting: waiting.into(),
+            queue: Mutex::default(),
+            saved: Condvar::new(),
+            checkpointing: Mutex::default(),
+            applied: applied.into(),
+            durable: durable.into(),
+            stopped: AtomicBool::new(false),
+            closing: Mutex::default(),
+            wake: Condvar::new(),
+        });
+        let thread = o.every.map(|every| {
+            let inner = inner.clone();
+            std::thread::spawn(move || inner.keep_up(every))
+        });
+        Ok(Self { inner, thread })
+    }
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        *self.inner.closing.lock().unwrap() = true;
+        self.inner.wake.notify_all();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        // The log has everything, so if this fails nothing is lost.
+        let _ = self.inner.checkpoint();
+    }
+}
+
+/// What the next request with the same number is compared by. The commit of a save says what was asked, and not how.
+fn payload(w: &Writer, change: &Change, json: &str) -> String {
+    match change {
+        Change::Save(s) => files::asked(w.reader(), &s.save.asked()),
+        _ => hex(&w.reader().names.hash(&["payload", json])),
+    }
+}
+/// One that was confirmed before.
+pub(crate) fn apply_again(w: &mut Writer, logged: &Logged) -> Result<()> {
+    let json = String::from_utf8_lossy(&serde_json::to_vec(&logged.2)?).into_owned();
+    let payload = payload(w, &logged.2, &json);
+    w.again = true;
+    let done = apply(w, logged, &payload).map(|_| ());
+    w.again = false;
+    done.map_err(|e| Error::Storage(format!("a confirmed save can't be applied again: {e}")))
+}
+
+/// Applies one change under the next number, and keeps the answer for its request.
+fn apply(w: &mut Writer, (request, at, change): &Logged, payload: &str) -> Result<Value> {
+    let lsn = w.applied()? + 1;
+    let answer = w.apply(change, lsn, *at)?;
+    w.count("applied", lsn)?;
+    if let Some(r) = request {
+        w.answer(r, payload, lsn, &answer)?;
+    }
+    Ok(answer)
+}
+
+/// For each file, the number of the newest save of it that is in these commits. 1, which is older than any, if one waits that isn't.
+fn saves_of(waiting: &AllWaiting, h: &Head) -> HashMap<String, u64> {
+    let mut all = HashMap::new();
+    for (lsn, w) in waiting.iter().filter(|w| w.1.held.is_none()) {
+        let is_in = h.saves.iter().any(|s| s.id == w.saving.save.id);
+        for f in &w.saving.save.files {
+            for path in std::iter::once(&f.path).chain(&f.from) {
+                let n = all.entry(path.clone()).or_insert(1);
+                *n = if is_in { *lsn } else { *n };
+            }
+        }
+    }
+    all
+}
+
+/// Otherwise a page could go on showing a save that is in Git no more, or never was.
+fn has_all_of(s: &Saving, files: &[OnDisk]) -> Result<()> {
+    let there: HashSet<&String> = files.iter().map(|f| &f.path).collect();
+    match files::on_disk(s).iter().find(|f| !there.contains(&f.path)) {
+        Some(f) => refuse(format!(
+            "file_missing: {} was saved, and nobody says how Git has it",
+            f.path
+        )),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl Inner {
+    /// Returns once the change is on disk in the log and readers can see it. A purge also says whether it is finished. Asked again with the same
+    /// request, it answers as things are then.
+    pub fn commit(&self, change: &Change, request: Option<&str>) -> Result<Value> {
+        self.commit_if(change, request, None)
+    }
+    pub fn commit_if(
+        &self,
+        change: &Change,
+        request: Option<&str>,
+        check: Option<Check>,
+    ) -> Result<Value> {
+        let goes_along = matches!(
+            change,
+            Change::Save(_)
+                | Change::PutMember(_)
+                | Change::PutSource(_)
+                | Change::PutSettings(_)
+                | Change::WithdrawFact { .. }
+                | Change::PurgeFact { .. }
+        );
+        if self.beside.is_some() && !goes_along {
+            return refuse("not_in_a_file: this brain follows Git, so save the page's file");
+        }
+        let mut answer = self.log(change, request, check)?;
+        if change.is_purge() {
+            answer["finished"] = self.store.purges_finished()?.into();
+            self.wake.notify_all();
+        }
+        Ok(answer)
+    }
+
+    /// Saves that arrive while another is being written go together as one write.
+    fn log(&self, change: &Change, request: Option<&str>, check: Option<Check>) -> Result<Value> {
+        // In the shape the log gives it. Found out later, it would stop the brain, not only this save.
+        let what = json(change)?;
+        let json = [
+            b"[",
+            &json(&request)?[..],
+            b",",
+            now().to_string().as_bytes(),
+            b",",
+            &what,
+            b"]",
+        ]
+        .concat();
+        let logged: Logged = serde_json::from_slice(&json)?;
+        self.warm(change, request)?;
+        let answer = Answer::default();
+        let mut queue = self.queue.lock().unwrap();
+        queue.waiting.push_back(Waiting {
+            json,
+            logged,
+            payload: String::from_utf8_lossy(&what).into_owned(),
+            check: check.into(),
+            answer: answer.clone(),
+        });
+        loop {
+            if let Some(a) = answer.lock().unwrap().take() {
+                return a;
+            }
+            if queue.saving {
+                queue = self.saved.wait(queue).unwrap();
+                continue;
+            }
+            // Nobody is saving, so this caller saves for everyone who waits.
+            queue.saving = true;
+            let n = queue.waiting.len().min(MOST_IN_A_GROUP);
+            let group: Vec<Waiting> = queue.waiting.drain(..n).collect();
+            drop(queue);
+            let answers = self.save(&group);
+            if answers.is_err() {
+                self.stopped.store(true, SeqCst);
+            }
+            for (i, w) in group.iter().enumerate() {
+                *w.answer.lock().unwrap() = Some(match &answers {
+                    Ok(all) => all[i].clone().map_err(Error::Refused),
+                    Err(e) => Err(Error::Storage(format!("outcome unknown, restart: {e}"))),
+                });
+            }
+            queue = self.queue.lock().unwrap();
+            queue.saving = false;
+            self.saved.notify_all();
+        }
+    }
+
+    /// Reads what the save will need, on the caller's own thread, so disk reads happen side by side and not one by one behind the lock.
+    fn warm(&self, change: &Change, request: Option<&str>) -> Result<()> {
+        let v = self.store.snapshot()?;
+        v.unchecked().warm(change.plain(), request)
+    }
+
+    fn save(&self, group: &[Waiting]) -> Result<Vec<std::result::Result<Value, String>>> {
+        if self.stopped.load(SeqCst) {
+            return Err(Error::Storage("stopped after a disk error".into()));
+        }
+        // A change that was refused after it had written something. Nothing of it may stay, so the others are saved without it.
+        let mut refused = HashMap::<usize, String>::new();
+        let mut again = None;
+        let done = loop {
+            let done = self.save_without(group, &refused, &mut again);
+            match again.take() {
+                Some((i, why)) => refused.insert(i, why),
+                None => break done,
+            };
+        };
+        let (answers, last) = done?;
+        self.applied.store(last, SeqCst);
+        if self.log.is_full() {
+            self.checkpoint()?;
+        }
+        Ok(answers)
+    }
+    fn save_without(
+        &self,
+        group: &[Waiting],
+        refused: &HashMap<usize, String>,
+        again: &mut Option<(usize, String)>,
+    ) -> Result<(Vec<std::result::Result<Value, String>>, u64)> {
+        self.store.write(Durability::None, |w| {
+            let (mut answers, mut new) = (Vec::new(), Vec::new());
+            for (i, one) in group.iter().enumerate() {
+                if let Some(why) = refused.get(&i) {
+                    answers.push(Err(why.clone()));
+                    continue;
+                }
+                w.wrote = false;
+                let payload = payload(w, &one.logged.2, &one.payload);
+                let known = match &one.logged.0 {
+                    Some(r) => w.answered(r, &payload),
+                    None => Ok(None),
+                };
+                let answer = match known {
+                    Ok(Some(done)) => Ok(done),
+                    Ok(None) => {
+                        let check = one.check.lock().unwrap().take();
+                        check
+                            .map_or(Ok(()), |c| c(w.reader()))
+                            .and_then(|()| apply(w, &one.logged, &payload))
+                            .inspect(|_| new.push(one))
+                    }
+                    Err(e) => Err(e),
+                };
+                answers.push(match answer {
+                    Ok(v) => Ok(v),
+                    Err(Error::Refused(why)) if w.wrote => {
+                        *again = Some((i, why.clone()));
+                        return refuse(why);
+                    }
+                    Err(Error::Refused(why)) => Err(why),
+                    Err(e) => return Err(e),
+                });
+            }
+            let last = w.applied()?;
+            if !new.is_empty() {
+                // Readers see nothing of this transaction until the log has it.
+                let all: Vec<&[u8]> = new.iter().map(|o| &o.json[..]).collect();
+                self.log
+                    .append(last, &[b"[", &all.join(&b","[..])[..], b"]"].concat())?;
+                // Before anybody can see it in the store, so nobody finds it there and not here.
+                let mut waiting = self.waiting.lock().unwrap();
+                for (lsn, one) in (last + 1 - new.len() as u64..).zip(&new) {
+                    if let (_, at, Change::Save(s)) = &one.logged {
+                        took(&mut waiting, lsn, *at, s.clone());
+                    }
+                }
+            }
+            Ok((answers, last))
+        })
+    }
+
+    /// Brings the store's file up to date, so a restart has little to read from the log.
+    pub fn checkpoint(&self) -> Result<u64> {
+        let _one = self.checkpointing.lock().unwrap();
+        if self.applied.load(SeqCst) == self.durable.load(SeqCst) {
+            return Ok(self.durable.load(SeqCst));
+        }
+        self.catch_up(false)
+    }
+    /// For who holds `checkpointing`.
+    fn catch_up(&self, turn: bool) -> Result<u64> {
+        if self.stopped.load(SeqCst) {
+            return Err(Error::Storage("stopped after a disk error".into()));
+        }
+        // What a failed commit left is known only after a restart, so nothing is saved until then.
+        let stop = |_: &Error| self.stopped.store(true, SeqCst);
+        // Writing `beside` costs all that waits, so it's done when the log is needed again.
+        let turns = turn || self.beside.is_none() || self.log.is_full();
+        let first = || if turns { self.log.turn(turn) } else { Ok(()) };
+        let applied = self.store.checkpoint(first).inspect_err(stop)?;
+        self.durable.store(applied, SeqCst);
+        if turns {
+            if let Some(to) = &self.beside {
+                self.write_beside(to).inspect_err(stop)?;
+            }
+            self.log.taken(applied);
+        }
+        Ok(applied)
+    }
+    fn write_beside(&self, to: &Path) -> Result<()> {
+        let all = Beside::of(&self.store, || self.waiting.lock().unwrap().clone())?;
+        all.write(to, &self.store.io)
+    }
+    /// Everything of a brain following Git that Git doesn't have, in one file: the saves that wait, private pages among them, who is in, and what was
+    /// purged. With it and the repositories, `Rebuild::from_copy` makes the brain again.
+    pub fn copy_beside(&self, to: &Path) -> Result<()> {
+        if self.beside.is_none() {
+            return refuse("no_files_here: this brain doesn't follow Git");
+        }
+        let _one = self.checkpointing.lock().unwrap();
+        self.write_beside(to)
+    }
+
+    /// What the saves that wait say, without a copy of them.
+    pub fn look<T>(&self, at: impl FnOnce(&AllWaiting) -> T) -> T {
+        at(&self.waiting.lock().unwrap())
+    }
+    /// The saves of this source that Git doesn't have yet.
+    pub fn waiting(&self, source: &str) -> AllWaiting {
+        let mut all = self.waiting.lock().unwrap().clone();
+        all.retain(|_, w| w.saving.source == source);
+        all
+    }
+    /// The store goes to a newer commit: `None` if it's at it already. A page with a save that Git doesn't have yet stays as it is.
+    pub fn follow_head(&self, h: &Head) -> Result<Option<Vec<Followed>>> {
+        let Some(pages) = self.store.pages.clone() else {
+            return refuse("no_files_here: this brain doesn't follow Git");
+        };
+        let landed = |w: &beside::Waiting| h.saves.iter().any(|s| s.id == w.saving.save.id);
+        // Without `since`, they were given before.
+        let waiting = self.waiting(&h.source);
+        for w in waiting.values().filter(|w| h.since.is_some() && landed(w)) {
+            has_all_of(&w.saving, &h.files)?;
+        }
+        let read = files::read(&*pages, &h.source, &h.files);
+        self.with_git(|s| {
+            s.with_git(|w, lsn| {
+                let save = saves_of(&self.waiting.lock().unwrap(), h);
+                w.follow_head(h, read, |p| save.get(p).copied().unwrap_or(0), &*pages, lsn)
+            })
+            .inspect(|_| {
+                self.waiting.lock().unwrap().retain(|_, w| !landed(w));
+            })
+        })
+    }
+    /// Some of the files of a commit that `follow_head` will be given without `since`.
+    pub fn read_files(&self, h: &Head) -> Result<()> {
+        let Some(pages) = self.store.pages.clone() else {
+            return refuse("no_files_here: this brain doesn't follow Git");
+        };
+        let read = files::read(&*pages, &h.source, &h.files);
+        self.with_git(|s| {
+            s.with_git(|w, lsn| {
+                let save = saves_of(&self.waiting.lock().unwrap(), h);
+                let save = |p: &str| save.get(p).copied().unwrap_or(0);
+                w.read_files(&h.source, read, save, &h.at, lsn).map(Some)
+            })
+        })?;
+        Ok(())
+    }
+    /// Somebody changed the same lines in Git. The save is kept until a new one settles it, and all its files are as Git has them: `now`.
+    pub fn hold(&self, source: &str, id: &str, now: &[OnDisk], at: &str) -> Result<()> {
+        let Some(pages) = self.store.pages.clone() else {
+            return refuse("no_files_here: this brain doesn't follow Git");
+        };
+        self.with_git(|s| {
+            s.with_git(|w, lsn| {
+                let mut waiting = self.waiting.lock().unwrap();
+                let Some(it) = waiting.values_mut().find(|w| w.saving.save.id == id) else {
+                    return Ok(None);
+                };
+                has_all_of(&it.saving, now)?;
+                it.held = Some(Held::Conflict);
+                w.holds(id, Held::Conflict)?;
+                // Another save of the same file may still go to Git.
+                let newer = saves_of(&waiting, &Head::default());
+                drop(waiting);
+                let mut now = now.to_vec();
+                now.retain(|f| !newer.contains_key(&f.path));
+                let read = files::read(&*pages, source, &now);
+                w.read_files(source, read, |_| 0, at, lsn).map(Some)
+            })
+        })?;
+        Ok(())
+    }
+
+    /// Follows one commit in Git: `None` if the store is at it already. Once this returns, it's on disk.
+    pub fn follow(&self, commit: &Commit) -> Result<Option<Vec<Followed>>> {
+        self.with_git(|s| s.follow(commit))
+    }
+    /// See `Store::put_files`.
+    pub fn put_files(&self, source: &str, files: &[File], at: &str) -> Result<Vec<Followed>> {
+        self.with_git(|s| s.put_files(source, files, at))
+    }
+    fn with_git<T>(&self, files: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        let _one = self.checkpointing.lock().unwrap();
+        if self.stopped.load(SeqCst) {
+            return Err(Error::Storage("stopped after a disk error".into()));
+        }
+        let done = files(&self.store).inspect_err(|e| {
+            if !matches!(e, Error::Refused(_)) {
+                self.stopped.store(true, SeqCst);
+            }
+        })?;
+        let applied = self.store.snapshot()?.applied;
+        self.applied.fetch_max(applied, SeqCst);
+        Ok(done)
+    }
+
+    /// The rest of every purge: nothing of the text stays in the log or in free space of the store's file. Any step can be repeated. `false`: a read
+    /// that began before is still open, also that of a backup being made.
+    pub fn finish_purges(&self, wait: Duration) -> Result<bool> {
+        let _one = self.checkpointing.lock().unwrap();
+        let purges = self.store.unfinished_purges()?;
+        if purges.is_none() {
+            return Ok(true);
+        }
+        // Each file in turn, while saves go to the other.
+        for _ in 0..2 {
+            self.catch_up(true)?;
+            if !self.log.wipe_other()? {
+                return Ok(false);
+            }
+        }
+        // Whoever closes the brain doesn't wait for this. It begins again at the next start.
+        let turn = || {
+            if *self.closing.lock().unwrap() {
+                return Err(Error::Refused("the brain is closing".into()));
+            }
+            self.log.turn(false)
+        };
+        let taken = |n| {
+            self.durable.store(n, SeqCst);
+            if self.beside.is_none() {
+                self.log.taken(n);
+            }
+        };
+        let done = self.store.scrub(wait, turn, taken);
+        let done = done.inspect_err(|e| {
+            if !matches!(e, Error::Refused(_)) {
+                self.stopped.store(true, SeqCst);
+            }
+        })?;
+        if let Some(n) = purges.filter(|_| done) {
+            self.store.finished_purges(n)?;
+        }
+        Ok(done)
+    }
+
+    fn keep_up(&self, every: Duration) {
+        let mut closing = self.closing.lock().unwrap();
+        while !*closing {
+            drop(closing);
+            // An error stops the saves as well, and those say so.
+            let _ = self.checkpoint();
+            if self.store.has_unfinished_purges() {
+                let _ = self.finish_purges(READS);
+            }
+            closing = self.closing.lock().unwrap();
+            if !*closing {
+                closing = self.wake.wait_timeout(closing, every).unwrap().0;
+            }
+        }
+    }
+}

@@ -1,0 +1,539 @@
+//! What a save does to a repository, and what it leaves alone.
+
+use common::*;
+use gbrain_git::{Bytes, Pushed, Repo, Save};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+mod common;
+
+fn brain(name: &str) -> (Dir, std::path::PathBuf) {
+    let d = Dir::new(name);
+    let repo = d.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    start(&repo);
+    (d, repo)
+}
+fn new(id: &str, path: &str, text: &str) -> Save {
+    save(id, "alice", &[(path, None, Some(text))])
+}
+fn change(id: &str, path: &str, base: &str, text: &str) -> Save {
+    save(id, "alice", &[(path, Some(base), Some(text))])
+}
+fn text(at: &Path) -> String {
+    fs::read_to_string(at).unwrap()
+}
+fn clean(repo: &Path) {
+    assert_eq!(git(repo, &["status", "--porcelain", "-uall"]), "");
+    assert_eq!(git(repo, &["fsck", "--strict", "--no-dangling"]), "");
+}
+
+#[test]
+fn everything_that_waits_is_one_commit_and_names_each_save() {
+    let (d, repo) = brain("one-commit");
+    let mut q = Queue::open(&d.0, no_step());
+    for n in 0..3 {
+        let mut s = new(&format!("n{n}"), &format!("notes/n{n}.md"), "x\n");
+        s.who.name = ["alice", "bob"][n % 2].into();
+        s.why = ["", "met him\ntoday", ""][n].into();
+        q.save(&s);
+    }
+    assert_eq!(q.pass(), []);
+    let log = git(&repo, &["log", "-1", "--format=%an|%B"]);
+    let lines: Vec<_> = log.trim().lines().collect();
+    assert_eq!(lines[0], "gbrain|3 saves by alice, bob");
+    assert!(
+        lines[2].starts_with("Gbrain-Save: n0 ")
+            && lines[2].ends_with(" alice <alice@example.com> with notes")
+    );
+    assert!(
+        lines[3].ends_with(" bob <alice@example.com> with notes: met him today"),
+        "{log}"
+    );
+    // A page that was saved twice has both versions in Git.
+    q.save(&change("a1", ALICE, A, "one\n"));
+    let mut two = change("a2", ALICE, "one\n", "two\n");
+    two.why = "Because.\n\nMore of it.".into();
+    q.save(&two);
+    assert_eq!(q.pass(), []);
+    let log = git(&repo, &["log", "-2", "--format=%an|%s|%b"]);
+    assert!(log.starts_with("alice|Because.|More of it."), "{log}");
+    assert_eq!(git(&repo, &["rev-list", "--count", "main"]), "4\n");
+    assert_eq!(git(&repo, &["show", "main:people/alice.md"]), "two\n");
+    assert_eq!(git(&repo, &["show", "main~1:people/alice.md"]), "one\n");
+    clean(&repo);
+}
+
+#[test]
+fn odd_names_and_bytes_come_through_as_they_are() {
+    let (d, repo) = brain("names");
+    let mut q = Queue::open(&d.0, no_step());
+    let names = [
+        "a \"quoted\" name.md",
+        "J\u{f6}rg/\u{65e5}\u{672c}.md",
+        "Jo\u{308}rg/x.md",
+        " lead/-dash.md",
+        "*[glob]?.md",
+        "deep/er/and/deeper.md",
+    ];
+    for (n, name) in names.iter().enumerate() {
+        q.save(&new(&format!("s{n}"), name, "text without an end"));
+    }
+    let mut raw = new("raw", "pic.bin", "");
+    raw.files[0].bytes = Some(Bytes(vec![0, 255, 10, 13, 10, 0]));
+    q.save(&raw);
+    let q2 = Queue::open(&d.0, no_step());
+    assert_eq!(q2.waiting, q.waiting);
+    assert_eq!(q.pass(), []);
+    for name in names {
+        assert_eq!(text(&repo.join(name)), "text without an end");
+        assert_eq!(
+            q.repo.read("main", name).unwrap().unwrap(),
+            b"text without an end"
+        );
+    }
+    assert_eq!(
+        fs::read(repo.join("pic.bin")).unwrap(),
+        [0, 255, 10, 13, 10, 0]
+    );
+    clean(&repo);
+    let bad = [
+        "",
+        "../x.md",
+        "/x.md",
+        "a/../../x.md",
+        ".git/config",
+        "a/.GIT/hooks/x",
+        "a//b.md",
+        "a\\b.md",
+        "c:x.md",
+        "a\nb.md",
+        "git~1/x",
+        ".git ./x",
+        "./x.md",
+    ];
+    for path in bad {
+        assert_eq!(new("x", path, "x").check(), Err("bad_path"), "{path:?}");
+    }
+    for id in ["", "a b", "a\nGbrain-Save: b c", "a,b"] {
+        assert_eq!(new(id, "x.md", "x").check(), Err("bad_save_id"));
+    }
+}
+
+#[test]
+fn a_reason_can_name_no_other_save_and_no_hook_runs() {
+    let (d, repo) = brain("reason");
+    let hook = repo.join(".git/hooks/reference-transaction");
+    fs::write(&hook, "#!/bin/sh\ntouch hook-ran\n").unwrap();
+    assert!(
+        Command::new("chmod")
+            .arg("+x")
+            .arg(&hook)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut q = Queue::open(&d.0, no_step());
+    let mut s = new("s1", "x.md", "x\n");
+    s.why = "Because.\n\nGbrain-Save: s2 0000".into();
+    s.who.name = "eve> <x@example.com>\nparent 0".into();
+    q.save(&s);
+    q.pass();
+    assert_eq!(q.in_git().keys().collect::<Vec<_>>(), ["s1"]);
+    q.save(&new("s2", "y.md", "y\n"));
+    q.pass();
+    assert_eq!(q.in_git().len(), 2);
+    assert!(!repo.join("hook-ran").exists() && !repo.join(".git/hook-ran").exists());
+    clean(&repo);
+}
+
+#[test]
+fn a_source_can_be_a_folder_of_a_repository_that_has_no_commit_yet() {
+    let d = Dir::new("folder");
+    let repo = d.0.join("repo");
+    fs::create_dir_all(repo.join("brain one")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main", "."]);
+    let r = Repo::open(&repo.join("brain one"), "main", no_step()).unwrap();
+    let one = [new("s1", "a.md", "a\n")];
+    let none = std::time::Duration::ZERO;
+    let pass = r
+        .pass(&one, None, |_| false, |_, _| true, none)
+        .unwrap()
+        .unwrap();
+    assert_eq!((pass.from, pass.done.len()), (None, 1));
+    assert_eq!(git(&repo, &["ls-files"]), "brain one/a.md\n");
+    put(&repo.join("other.md"), "not ours\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "other"]);
+    let head = r.head().unwrap().unwrap();
+    assert!(r.changed(None, &head).unwrap().anew);
+    assert_eq!(all(&r, &head), [("a.md".to_string(), b"a\n".to_vec())]);
+    assert!(
+        r.changed(pass.to.as_deref(), &head)
+            .unwrap()
+            .files
+            .is_empty()
+    );
+    clean(&repo);
+}
+
+#[test]
+fn nothing_is_written_through_a_link_or_over_a_folder() {
+    let (d, repo) = brain("links");
+    let outside = d.0.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join("out")).unwrap();
+    std::os::unix::fs::symlink(outside.join("x"), repo.join("link.md")).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "links"]);
+    let mut q = Queue::open(&d.0, no_step());
+    q.save(&new("s1", "out/a.md", "a\n"));
+    q.save(&change(
+        "s2",
+        "link.md",
+        outside.join("x").to_str().unwrap(),
+        "a\n",
+    ));
+    q.save(&new("s3", "people", "a\n"));
+    q.save(&new("s4", "people/alice.md/b.md", "a\n"));
+    let held = q.pass();
+    assert_eq!(
+        held.iter().map(|h| &h.id[..]).collect::<Vec<_>>(),
+        ["s1", "s2", "s3", "s4"],
+        "{held:?}"
+    );
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    clean(&repo);
+}
+
+#[test]
+fn it_waits_while_git_is_in_the_middle_of_something() {
+    let (d, repo) = brain("middle");
+    let mut q = Queue::open(&d.0, no_step());
+    git(&repo, &["checkout", "-q", "-b", "other"]);
+    q.save(&new("s1", "x.md", "x\n"));
+    assert_eq!(q.pass()[0].why, "the checkout is on another branch");
+    put(&repo.join(ALICE), "other\n");
+    git(&repo, &["commit", "-q", "-am", "other"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    put(&repo.join(ALICE), "main\n");
+    git(&repo, &["commit", "-q", "-am", "main"]);
+    assert!(try_git(&repo, &["merge", "other"]).is_err());
+    let held = q.pass();
+    assert_eq!(
+        (held[0].why.as_str(), held[0].for_now),
+        ("a merge isn't finished", true)
+    );
+    assert!(!repo.join("x.md").exists());
+    git(&repo, &["merge", "--abort"]);
+    assert_eq!(q.pass(), []);
+    clean(&repo);
+}
+
+#[test]
+fn somebody_elses_lock_is_respected_and_our_own_is_not() {
+    let (d, repo) = brain("locks");
+    let (lock, ours) = (repo.join(".git/index.lock"), repo.join(".git/gbrain/index"));
+    let mut q = Queue::open(&d.0, no_step());
+    q.save(&new("s1", "x.md", "x\n"));
+    fs::write(&lock, "").unwrap();
+    let at = lock.clone();
+    let person = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(at.exists(), "taken from him");
+        fs::remove_file(at).unwrap();
+    });
+    assert_eq!(q.pass(), []);
+    person.join().unwrap();
+    // For as long as he writes the message of a `git commit -a`.
+    fs::write(&lock, "").unwrap();
+    let s = new("s0", "w.md", "w\n");
+    let head = q.repo.head().unwrap();
+    let r = q.repo.pass(
+        &[s],
+        head.as_deref(),
+        |_| false,
+        |_, _| true,
+        Default::default(),
+    );
+    assert!(r.unwrap_err().to_string().contains("index locked"));
+    assert!(lock.exists());
+    fs::remove_file(&lock).unwrap();
+    assert!(!repo.join("w.md").exists());
+    // As a crash leaves it: a second name of our own file.
+    fs::copy(repo.join(".git/index"), &ours).unwrap();
+    fs::hard_link(&ours, &lock).unwrap();
+    let mut q = Queue::open(&d.0, no_step());
+    q.save(&new("s2", "y.md", "y\n"));
+    assert_eq!(q.pass(), []);
+    // Or, once it's in place, of the index.
+    fs::hard_link(repo.join(".git/index"), &lock).unwrap();
+    let mut q = Queue::open(&d.0, no_step());
+    q.save(&new("s3", "z.md", "z\n"));
+    assert_eq!(q.pass(), []);
+    clean(&repo);
+    // The branch's locks, if its Git was killed too.
+    let to = "1".repeat(40);
+    fs::write(repo.join(".git/gbrain/going"), &to).unwrap();
+    fs::write(repo.join(".git/refs/heads/main.lock"), to + "\n").unwrap();
+    fs::write(repo.join(".git/HEAD.lock"), "").unwrap();
+    fs::write(repo.join(".git/refs/worktree/gbrain/next.lock"), "").unwrap();
+    let mut q = Queue::open(&d.0, no_step());
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "by hand"]);
+    q.save(&new("s4", "z4.md", "z\n"));
+    assert_eq!(q.pass(), []);
+    clean(&repo);
+}
+
+/// `git add` doesn't wait for a lock, it fails. So it must work at every step of a pass but the short one in which the index is swapped.
+#[test]
+fn a_person_can_stage_at_nearly_every_step() {
+    let (d, repo) = brain("steps");
+    let steps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (at, seen) = (repo.clone(), steps.clone());
+    let step = std::sync::Arc::new(move |step: &'static str| {
+        let mut all = seen.lock().unwrap();
+        // What he stages makes the pass begin again with a new index, so once at each step is enough.
+        if all.iter().any(|(s, _)| *s == step) {
+            return;
+        }
+        put(&at.join("his.md"), &format!("{step}\n"));
+        all.push((step, try_git(&at, &["add", "his.md"]).is_ok()));
+    });
+    let mut q = Queue::open(&d.0, step);
+    q.save(&change("s1", ALICE, A, "one\n"));
+    assert_eq!(q.pass(), []);
+    let all = steps.lock().unwrap();
+    let refused: Vec<_> = all.iter().filter(|(_, ok)| !ok).map(|(s, _)| *s).collect();
+    assert_eq!(
+        refused,
+        ["the index is locked", "staged", "on the branch"],
+        "{all:?}"
+    );
+    assert!(all.iter().any(|(s, _)| *s == "the branch is locked"));
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "A  his.md\n");
+    assert_eq!(git(&repo, &["show", "main:people/alice.md"]), "one\n");
+}
+
+#[test]
+fn a_persons_other_changes_stay_staged_and_a_file_with_other_line_ends_is_no_edit() {
+    let (d, repo) = brain("staged");
+    put(&repo.join("run.sh"), "#!/bin/sh\n");
+    assert!(
+        Command::new("chmod")
+            .arg("+x")
+            .arg(repo.join("run.sh"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(repo.join(".gitattributes"), "*.txt text eol=crlf\n").unwrap();
+    fs::write(repo.join("win.txt"), "one\r\ntwo\r\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "more"]);
+    put(&repo.join(BOB), "staged\n");
+    git(&repo, &["add", BOB]);
+    put(&repo.join(BOB), "and changed again\n");
+    let mut q = Queue::open(&d.0, no_step());
+    q.save(&change("s1", ALICE, A, "new\n"));
+    q.save(&change("s2", "win.txt", "one\ntwo\n", "one\n2\n"));
+    assert_eq!(q.pass(), []);
+    assert_eq!(
+        git(&repo, &["status", "--porcelain"]),
+        format!("MM {BOB}\n")
+    );
+    assert_eq!(git(&repo, &["show", &format!(":{BOB}")]), "staged\n");
+    assert_eq!(git(&repo, &["show", "main:win.txt"]), "one\n2\n");
+    // Nothing he staged is in our commit, and his own commit takes nothing back.
+    let named = ["show", "--format=", "--name-only", "main"];
+    assert_eq!(git(&repo, &named), format!("{ALICE}\nwin.txt\n"));
+    git(&repo, &["commit", "-q", "-m", "his"]);
+    assert_eq!(git(&repo, &named), format!("{BOB}\n"));
+    assert_eq!(git(&repo, &["show", &format!("main:{ALICE}")]), "new\n");
+}
+
+fn all(r: &Repo, commit: &str) -> Vec<(String, Vec<u8>)> {
+    let mut all = Vec::new();
+    let done = r.each_file(commit, |some| {
+        all.extend(some);
+        Ok::<(), gbrain_git::Error>(())
+    });
+    done.unwrap();
+    all
+}
+#[test]
+fn a_deleted_file_can_be_read_again_and_loose_objects_are_packed() {
+    let (d, repo) = brain("last");
+    let mut q = Queue::open(&d.0, no_step());
+    q.save(&save("s1", "alice", &[(ALICE, Some(A), Some("new\n"))]));
+    q.save(&save("s2", "alice", &[(ALICE, Some("new\n"), None)]));
+    q.pass();
+    let head = q.repo.head().unwrap().unwrap();
+    assert_eq!(q.repo.last(&head, ALICE).unwrap().unwrap(), b"new\n");
+    assert_eq!(q.repo.last(&head, "never.md").unwrap(), None);
+    let read = q
+        .repo
+        .read_all(&head, &[ALICE.into(), BOB.into(), "people".into()]);
+    assert_eq!(read.unwrap(), [None, Some(B.into()), None]);
+    assert!(!q.repo.tidy().unwrap());
+    // Text that can't be made smaller.
+    let mut r = Random(7);
+    let big: Vec<u8> = (0..300 << 20)
+        .map(|_| u8::try_from(r.below(256)).unwrap())
+        .collect();
+    std::fs::write(repo.join("big"), big).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "big"]);
+    assert!(q.repo.tidy().unwrap());
+    assert!(!q.repo.tidy().unwrap());
+    git(&repo, &["fsck", "--full"]);
+    clean(&repo);
+}
+
+#[test]
+fn what_git_has_since_a_commit_and_after_its_history_was_cut() {
+    let (d, repo) = brain("since");
+    let mut q = Queue::open(&d.0, no_step());
+    let first = q.repo.head().unwrap().unwrap();
+    q.save(&save(
+        "s1",
+        "alice",
+        &[(ALICE, Some(A), Some("new\n")), (BOB, Some(B), None)],
+    ));
+    q.pass();
+    let head = q.repo.head().unwrap().unwrap();
+    let c = q.repo.changed(Some(&first), &head).unwrap();
+    assert_eq!(
+        c.files,
+        [
+            (ALICE.to_string(), Some(b"new\n".to_vec())),
+            (BOB.to_string(), None)
+        ]
+    );
+    let s1 = &c.saves[0];
+    assert_eq!((s1.id.as_str(), s1.asked.len(), c.anew), ("s1", 16, false));
+    assert_eq!(s1.commit, head);
+    // What was asked for isn't always the whole text. And a file that was moved outside is known by what's in it.
+    let mut two = new("s2", "x.md", "x\n");
+    two.asked = "abc123".into();
+    q.save(&two);
+    q.pass();
+    let long: String = (0..40).map(|n| format!("line {n}\n")).collect();
+    put(&repo.join("long.md"), &long);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "long"]);
+    let third = q.repo.head().unwrap().unwrap();
+    git(&repo, &["mv", "long.md", "new name.md"]);
+    let long = long + "one more\n";
+    put(&repo.join("new name.md"), &long);
+    git(&repo, &["commit", "-q", "-am", "moved"]);
+    let c = q.repo.changed(Some(&head), &third).unwrap();
+    assert_eq!((&c.saves[0].asked[..], c.saves.len()), ("abc123", 1));
+    let last = q.repo.head().unwrap().unwrap();
+    let c = q.repo.changed(Some(&third), &last).unwrap();
+    let (from, to) = ("long.md".to_string(), "new name.md".to_string());
+    assert_eq!(c.moved, [(from.clone(), to.clone())]);
+    assert_eq!(c.files, [(from, None), (to, Some(long.into_bytes()))]);
+    git(&repo, &["reset", "-q", "--hard", &first]);
+    let c = q.repo.changed(Some(&head), &first).unwrap();
+    assert_eq!((c.anew, c.saves.len()), (true, 0));
+    assert_eq!(all(&q.repo, &first).len(), 2);
+}
+
+#[test]
+fn two_checkouts_push_to_one_place() {
+    let (d, one) = brain("push");
+    let (hub, two) = (d.0.join("hub.git"), d.0.join("two/repo"));
+    git(&d.0, &["clone", "-q", "--bare", "repo", "hub.git"]);
+    git(&one, &["remote", "add", "origin", hub.to_str().unwrap()]);
+    fs::create_dir_all(two.parent().unwrap()).unwrap();
+    git(&d.0, &["clone", "-q", hub.to_str().unwrap(), "two/repo"]);
+    let (mut q1, mut q2) = (
+        Queue::open(&d.0, no_step()),
+        Queue::open(two.parent().unwrap(), no_step()),
+    );
+    let origin = q1.repo.named("origin").unwrap().unwrap();
+    let (a1, a2) = (A.replace("Acme", "Acme-1"), A.replace("tea", "tea-2"));
+    q1.save(&change("s1", ALICE, A, &a1));
+    q2.save(&change("s2", ALICE, A, &a2));
+    q2.save(&new("s3", "new/x.md", "x\n"));
+    q1.pass();
+    q2.pass();
+    assert!(matches!(q1.repo.push(&origin).unwrap(), Pushed::Done(_)));
+    // An edit that isn't committed is in the way.
+    put(&two.join(ALICE), &format!("{a2}by hand\n"));
+    assert_eq!(
+        q2.repo.push(&origin).unwrap(),
+        Pushed::Waits(format!("{ALICE} has an edit that isn't committed"))
+    );
+    put(&two.join(ALICE), &a2);
+    let Pushed::Done(both) = q2.repo.push(&origin).unwrap() else {
+        panic!()
+    };
+    assert_eq!(text(&two.join(ALICE)), a1.replace("tea", "tea-2"));
+    clean(&two);
+    assert_eq!(q1.repo.push(&origin).unwrap(), Pushed::Done(both.clone()));
+    assert_eq!(q1.repo.head().unwrap().unwrap(), both);
+    assert!(one.join("new/x.md").exists());
+    clean(&one);
+    assert_eq!(q1.in_git().values().sum::<usize>(), 3);
+    // The same lines.
+    let now = text(&one.join(ALICE));
+    q1.save(&change("s4", ALICE, &now, &now.replace("tea-2", "tea-4")));
+    q2.save(&change("s5", ALICE, &now, &now.replace("tea-2", "tea-5")));
+    q1.pass();
+    q2.pass();
+    q1.repo.push(&origin).unwrap();
+    assert_eq!(
+        q2.repo.push(&origin).unwrap(),
+        Pushed::Conflict(vec![ALICE.into()])
+    );
+    assert!(text(&two.join(ALICE)).contains("tea-5"));
+    // Saves go on meanwhile.
+    q2.save(&new("s6", "y.md", "y\n"));
+    assert_eq!(q2.pass(), []);
+    clean(&two);
+}
+
+/// In a big repository somebody can commit more often than one pass takes.
+#[test]
+fn whoever_commits_all_the_time_does_not_hold_up_the_saves() {
+    let (d, repo) = brain("busy");
+    let (at, n) = (repo.clone(), std::sync::atomic::AtomicUsize::new(0));
+    let mut q = Queue::open(
+        &d.0,
+        std::sync::Arc::new(move |step| {
+            if step == "commits made, on no branch" {
+                let n = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                put(&at.join(BOB), &format!("by hand {n}\n"));
+                git(&at, &["commit", "-q", "-am", "by hand"]);
+            }
+        }),
+    );
+    q.save(&change("a1", ALICE, A, "one\n"));
+    q.save(&change("a2", ALICE, "one\n", "two\n"));
+    q.save(&new("n1", "people/new.md", "new\n"));
+    assert_eq!(q.pass(), []);
+    let log = git(&repo, &["log", "--format=%an %s", "--name-only"]);
+    let lines: Vec<_> = log.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines[..7],
+        [
+            "alice Save people/alice.md",
+            ALICE,
+            "alice 2 saves by alice",
+            ALICE,
+            "people/new.md",
+            "person by hand",
+            BOB
+        ]
+    );
+    assert_eq!(git(&repo, &["show", "main:people/bob.md"]), "by hand 0\n");
+    clean(&repo);
+    // He changed a file of the save itself: that's looked at again.
+    q.save(&change("b1", BOB, "by hand 0\n", "ours\n"));
+    let held = q.pass();
+    assert_eq!((held.len(), held[0].for_now), (1, false), "{held:?}");
+    clean(&repo);
+}

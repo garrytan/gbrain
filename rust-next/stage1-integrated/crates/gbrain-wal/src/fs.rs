@@ -47,7 +47,10 @@ impl OsDurableFs {
         let root = root.as_ref().to_path_buf();
         let existed = root.exists();
         if !existed {
-            DirBuilder::new().recursive(true).mode(0o700).create(&root)?;
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&root)?;
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
         }
         Ok(Self {
@@ -96,7 +99,10 @@ impl OsDurableFs {
             }
         }
         let now_tick = self.fd_cache_tick.fetch_add(1, Ordering::Relaxed);
-        w.insert(path.to_path_buf(), (Arc::clone(&f), AtomicU64::new(now_tick)));
+        w.insert(
+            path.to_path_buf(),
+            (Arc::clone(&f), AtomicU64::new(now_tick)),
+        );
         Ok(f)
     }
 
@@ -211,7 +217,8 @@ impl OsDurableFs {
 pub fn sync_file_strict(file: &File) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        rustix::fs::fcntl_fullfsync(file).map_err(|e| io::Error::from_raw_os_error(e.raw_os_error()))
+        rustix::fs::fcntl_fullfsync(file)
+            .map_err(|e| io::Error::from_raw_os_error(e.raw_os_error()))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -243,12 +250,8 @@ impl DurableFs for OsDurableFs {
         // Reserve contiguous extents first when supported (Linux ext4/xfs)
         #[cfg(target_os = "linux")]
         {
-            let _ = rustix::fs::fallocate(
-                &file,
-                rustix::fs::FallocateFlags::empty(),
-                0,
-                size_bytes,
-            );
+            let _ =
+                rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, size_bytes);
         }
         // Zero-fill so ext4 converts unwritten extents to written upfront,
         // eliminating per-append jbd2 extent-tree journal updates.
@@ -562,10 +565,11 @@ impl SimDiskFs {
             state ^= state >> 7;
             state ^= state << 17;
             if (state & 1) == 0
-                && let Some(v) = g.pending.get(&k).cloned() {
-                    g.durable.insert(k.clone(), v.clone());
-                    g.synced.insert(k, v);
-                }
+                && let Some(v) = g.pending.get(&k).cloned()
+            {
+                g.durable.insert(k.clone(), v.clone());
+                g.synced.insert(k, v);
+            }
         }
         g.pending = g.durable.clone();
         g.last_write = None;
@@ -772,9 +776,11 @@ impl DurableFs for SimDiskFs {
         let mut out = Vec::new();
         for k in g.pending.keys() {
             if let Some(rest) = k.strip_prefix(&prefix_slash)
-                && !rest.contains('/') && !rest.is_empty() {
-                    out.push(rest.to_string());
-                }
+                && !rest.contains('/')
+                && !rest.is_empty()
+            {
+                out.push(rest.to_string());
+            }
         }
         out.sort();
         Ok(out)
@@ -796,10 +802,7 @@ mod macos_fullfsync_tests {
     /// propagation on missing directories.
     #[test]
     fn macos_fullfsync_file_and_dir_durability() {
-        let tmp = std::env::temp_dir().join(format!(
-            "gbrain_wal_fullfsync_{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("gbrain_wal_fullfsync_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let fs = OsDurableFs::new(&tmp).expect("create OsDurableFs");
         fs.write_at(Path::new("nested/wal_probe.bin"), 0, b"durability-payload")

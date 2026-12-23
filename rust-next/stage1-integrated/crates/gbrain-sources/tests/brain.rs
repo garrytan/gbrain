@@ -1,0 +1,586 @@
+//! From a save to Git and back, with a real repository that a person works in too.
+
+use common::*;
+use gbrain_git::{Base, Bytes, Save};
+use gbrain_records::beside::Held;
+use gbrain_records::rows::{Change, Member, Source};
+use gbrain_records::store::Error;
+use gbrain_sources::{Brain, Place, Push, State};
+use serde_json::{Value, json};
+
+mod common;
+
+#[test]
+fn a_save_is_read_at_once_and_is_in_git_under_the_name_of_who_made_it() {
+    let mut t = Test::new("save");
+    let s = t.newer("s1", "a.md", Some("new a\n- a fact\n"));
+    let known = t
+        .save("s", s.clone(), json!({ "slug": "a" }), &|_| Ok(()))
+        .unwrap();
+    assert_eq!(
+        (known.state, known.answer),
+        (State::Waiting(None), json!({ "slug": "a" }))
+    );
+    assert_eq!(t.text("a").unwrap(), "new a\n- a fact\n");
+    assert_eq!(t.in_git("a.md").unwrap(), "text a\n\nend a\n");
+    // Asked again, also once it's in Git, or for something else.
+    assert_eq!(t.go(s.clone()).unwrap().answer, json!({ "slug": "a" }));
+    let other = Save {
+        files: t.newer("s1", "b.md", None).files,
+        ..s.clone()
+    };
+    assert_eq!(refused(t.go(other.clone())), "idempotency_conflict");
+    t.same_again();
+    t.commits();
+    let State::InGit {
+        commit,
+        pushed: false,
+    } = t.state("s1")
+    else {
+        panic!("{:?}", t.state("s1"))
+    };
+    assert_eq!(
+        git(&t.repo(), &["log", "-1", "--format=%H %an <%ae>"]),
+        format!("{commit} alice <alice@example.com>\n")
+    );
+    assert_eq!(
+        std::fs::read(t.repo().join("a.md")).unwrap(),
+        b"new a\n- a fact\n"
+    );
+    assert_eq!(git(&t.repo(), &["status", "--porcelain"]), "");
+    assert_eq!(t.go(s.clone()).unwrap().answer, json!({ "slug": "a" }));
+    t.same_again();
+    assert_eq!(
+        t.go(s).unwrap().state,
+        State::InGit {
+            commit,
+            pushed: false
+        }
+    );
+    assert_eq!(refused(t.go(other)), "idempotency_conflict");
+    assert!(t.known("never").unwrap().is_none());
+}
+
+#[test]
+fn a_save_is_refused_if_the_file_or_the_rights_are_others_by_now() {
+    let t = Test::new("refused");
+    let old = t.newer("s1", "a.md", Some("one"));
+    t.put("s2", "a.md", Some("two"));
+    assert!(refused(t.go(old)).starts_with("changed_meanwhile"));
+    // The same text is the same version, wherever it's from.
+    t.go(save(
+        "s3",
+        "a.md",
+        Base::Bytes(Bytes("two".into())),
+        Some("three"),
+    ))
+    .unwrap();
+    assert!(
+        refused(t.go(save("s4", "a.md", Base::Nothing, Some("x"))))
+            .starts_with("changed_meanwhile")
+    );
+    assert!(refused(t.go(save("s4", "c.md", Base::Nothing, Some("!x")))).starts_with("unreadable"));
+    assert!(refused(t.go(save("s4", "../c.md", Base::Nothing, Some("x")))).starts_with("bad_path"));
+    assert!(
+        refused(t.save("t", t.newer("s4", "a.md", None), Value::Null, &|_| Ok(())))
+            .starts_with("source_not_found")
+    );
+    let mut settles = t.newer("s4", "a.md", Some("x"));
+    settles.settles.push("s3".into());
+    assert_eq!(refused(t.go(settles)), "not_held: s3");
+    // Bob is disabled while his save is on its way. It's asked again, with what is true then.
+    let asked = std::cell::Cell::new(0);
+    let done = t.save(
+        "s",
+        t.newer("s5", "a.md", Some("bob's")),
+        Value::Null,
+        &|a| {
+            asked.set(asked.get() + 1);
+            if a.members["bob"].disabled {
+                return Err(Error::Refused("may_not".into()));
+            }
+            t.commit(&Change::PutMember(Member {
+                id: "bob".into(),
+                disabled: true,
+                ..Member::default()
+            }));
+            Ok(())
+        },
+    );
+    assert_eq!((refused(done), asked.get()), ("may_not".into(), 2));
+    assert_eq!(t.text("a").unwrap(), "three");
+    assert!(t.known("s5").unwrap().is_none());
+}
+
+#[test]
+fn what_others_commit_comes_in_and_is_merged_or_held() {
+    let mut t = Test::new("others");
+    t.put("s1", "a.md", Some("text a\n\nsaved end\n"));
+    t.by_hand("a.md", Some("their a\n\nend a\n"));
+    t.by_hand("c.md", Some("c"));
+    t.commits();
+    assert_eq!(t.in_git("a.md").unwrap(), "their a\n\nsaved end\n");
+    assert_eq!(
+        (t.text("a"), t.text("c").unwrap()),
+        (t.in_git("a.md"), "c".into())
+    );
+    // The same line.
+    t.put("s2", "a.md", Some("my a\n\nsaved end\n"));
+    t.by_hand("a.md", Some("their newer a\n\nsaved end\n"));
+    t.commits();
+    assert_eq!(t.state("s2"), State::Held(Held::Conflict));
+    assert_eq!(t.text("a").unwrap(), "their newer a\n\nsaved end\n");
+    assert_eq!(t.held("s").len(), 1);
+    t.made_again();
+    t.commits();
+    assert_eq!(t.state("s2"), State::Held(Held::Conflict));
+    // A later save goes on, and one that merges the two settles it.
+    t.put("s3", "a.md", Some("their newer a\n\nsaved end\nand more\n"));
+    t.commits();
+    assert!(matches!(t.state("s3"), State::InGit { .. }));
+    let mut both = t.newer("s4", "a.md", Some("their newer and my a\n"));
+    both.settles.push("s2".into());
+    t.go(both).unwrap();
+    assert_eq!((t.state("s2"), t.held("s").len()), (State::Over, 0));
+    t.commits();
+    assert_eq!(t.in_git("a.md").unwrap(), "their newer and my a\n");
+    t.same_again();
+    // Files that only one reader knows, and one that somebody hasn't committed.
+    t.put("s5", "pic.png", Some("!"));
+    edit(&t.repo().join("b.md"), "at work");
+    t.put("s6", "b.md", Some("saved b"));
+    t.commits();
+    assert!(matches!(t.state("s5"), State::InGit { .. }));
+    assert_eq!(
+        t.state("s6"),
+        State::Waiting(Some("b.md: has an edit that isn't committed".into()))
+    );
+    git(&t.repo(), &["checkout", "b.md"]);
+    t.commits();
+    assert_eq!(t.in_git("b.md").unwrap(), "saved b");
+}
+
+/// Somebody has a page open while it's saved here, and saves his older text over it.
+#[test]
+fn what_an_old_editor_puts_back_is_noticed_and_the_save_is_kept() {
+    let mut t = Test::new("undone");
+    let old = t.in_git("a.md").unwrap();
+    t.put("s1", "a.md", Some("text a\nadded\n\nend a\n"));
+    t.commits();
+    // He goes on from the newest text.
+    let next = "text a\nadded\n\nend a\nhis\n";
+    t.by_hand("a.md", Some(next));
+    t.commits();
+    assert!(t.held("s").is_empty());
+    // Another save, and he still has the first text open and changes a line of that.
+    t.put("s2", "a.md", Some(&format!("{next}more\n")));
+    t.commits();
+    let his = old.replace("end a", "his end a");
+    t.by_hand("a.md", Some(&his));
+    t.commits();
+    let held = t.held("s");
+    assert_eq!((held.len(), held[0].state.code()), (1, "undone"));
+    let file = &held[0].save.as_ref().unwrap().files[0];
+    assert_eq!(file.bytes, Some(Bytes(format!("{next}more\n").into())));
+    assert_eq!(file.base, Base::Bytes(Bytes(old.clone().into())));
+    // His text counts, and it isn't said twice.
+    assert_eq!(
+        (t.text("a").unwrap(), t.in_git("a.md").unwrap()),
+        (his.clone(), his.clone())
+    );
+    t.same_again();
+    t.by_hand("a.md", Some(&format!("{his}and on\n")));
+    t.commits();
+    assert_eq!(t.held("s").len(), 1);
+    let mut both = t.newer("s3", "a.md", Some("all of it\n"));
+    both.settles.push(held[0].id.clone());
+    t.go(both).unwrap();
+    t.commits();
+    assert!(t.held("s").is_empty());
+    // Who takes back our commit with Git means it.
+    t.put("s4", "b.md", Some("text b\n- likes tea\nadded\n"));
+    t.commits();
+    git(&t.repo(), &["revert", "--no-edit", "HEAD"]);
+    t.commits();
+    assert_eq!(
+        (t.held("s").len(), t.text("b").unwrap()),
+        (0, "text b\n- likes tea\n".into())
+    );
+    // The process died after the commit, before the store knew of it, and then he came.
+    t.put("s5", "b.md", Some("text b\n- likes tea\nadded again\n"));
+    let (now, then) = (t.dir.at("brain"), t.dir.at("then"));
+    copy(&now, &then);
+    t.commits();
+    t.b = None;
+    std::fs::remove_dir_all(&now).unwrap();
+    copy(&then, &now);
+    t.by_hand("b.md", Some("text b\n- likes tea\n"));
+    t.open();
+    assert_eq!(t.state("s5"), State::Waiting(None));
+    t.commits();
+    assert!(matches!(t.state("s5"), State::InGit { .. }));
+    assert_eq!(
+        (t.held("s").len(), t.text("b").unwrap()),
+        (1, "text b\n- likes tea\n".into())
+    );
+    t.same_again();
+}
+
+#[test]
+fn nothing_of_a_private_page_goes_to_git_until_it_is_opened() {
+    let mut t = Test::new("private");
+    t.put("s0", "a.md", Some("not yet private: secret-0\n"));
+    t.put("s1", "a.md", Some("private\nsecret-1\n"));
+    t.put("s2", "a.md", Some("private\nsecret-2\n"));
+    assert!(refused(t.go(t.newer("s", "a.md", Some("no mark")))).starts_with("mark_missing"));
+    t.put("s3", "new.md", Some("private\nsecret-3\n"));
+    t.commits();
+    for id in ["s0", "s1", "s2", "s3"] {
+        assert_eq!(t.state(id), State::Private, "{id}");
+    }
+    let hidden = |t: &Test, slug| assert!(t.sees("owner", slug) && !t.sees("bob", slug));
+    hidden(&t, "a");
+    hidden(&t, "new");
+    t.same_again();
+    hidden(&t, "a");
+    // Moved, it's as private.
+    let mut moved = t.newer("s4", "a.md", Some("private\nsecret-4\n"));
+    (moved.files[0].from, moved.files[0].path) = (Some("a.md".into()), "z.md".into());
+    t.go(moved).unwrap();
+    t.commits();
+    hidden(&t, "z");
+    assert_eq!(
+        (t.state("s4"), t.in_git("a.md")),
+        (State::Private, Some("text a\n\nend a\n".into()))
+    );
+    t.same_again();
+    // Deleted, it's as private, and can be read again.
+    t.put("s5", "new.md", None);
+    t.commits();
+    assert_eq!(
+        (t.state("s5"), t.last("s", "new.md").unwrap()),
+        (State::Private, Some(b"private\nsecret-3\n".to_vec()))
+    );
+    // Its owner opens it: Git gets the new text and nothing from before.
+    t.put("s6", "z.md", Some("world\nfor all\n"));
+    assert!(t.sees("bob", "z"));
+    assert_eq!((t.state("s4"), t.state("s0")), (State::Over, State::Over));
+    t.same_again();
+    t.commits();
+    assert_eq!(
+        (t.in_git("z.md").unwrap(), t.in_git("a.md")),
+        ("world\nfor all\n".into(), None)
+    );
+    // Another page of a deleted private one's name is a new one.
+    t.put("s7", "new.md", Some("open\n"));
+    t.commits();
+    assert_eq!(
+        (t.in_git("new.md").unwrap(), t.sees("bob", "new")),
+        ("open\n".into(), true)
+    );
+    assert!(!t.history().contains("secret"), "{}", t.history());
+    assert!(t.engine().waiting("s").is_empty());
+    t.same_again();
+}
+
+#[test]
+fn private_pages_go_to_git_in_a_source_that_is_for_them() {
+    let mut t = Test::new("for-private");
+    let source = |private_in_git| {
+        Change::PutSource(Source {
+            id: "s".into(),
+            private_in_git,
+            ..Source::default()
+        })
+    };
+    t.commit(&source(true));
+    t.put("s1", "a.md", Some("private\none\n"));
+    t.commits();
+    assert!(matches!(t.state("s1"), State::InGit { .. }));
+    assert_eq!(t.in_git("a.md").unwrap(), "private\none\n");
+    let hidden = |t: &Test, slug| assert!(t.sees("owner", slug) && !t.sees("bob", slug));
+    hidden(&t, "a");
+    t.same_again();
+    hidden(&t, "a");
+    // Off again, and it stays as it is there. What is saved from now on waits, also if the store is lost.
+    t.commit(&source(false));
+    t.put("s2", "a.md", Some("private\ntwo\n"));
+    t.put("s3", "b.md", Some("private\nthree\n"));
+    t.commits();
+    assert_eq!(
+        (t.state("s2"), t.state("s3")),
+        (State::Private, State::Private)
+    );
+    assert_eq!(t.in_git("a.md").unwrap(), "private\none\n");
+    t.same_again();
+    t.commit(&source(true));
+    t.commits();
+    assert_eq!(
+        (t.in_git("a.md").unwrap(), t.in_git("b.md").unwrap()),
+        ("private\ntwo\n".into(), "private\nthree\n".into())
+    );
+    hidden(&t, "a");
+    // Opened, it's an ordinary page.
+    t.put("s4", "b.md", Some("world\nfour\n"));
+    t.commits();
+    assert!(t.sees("bob", "b"));
+    assert_eq!(t.in_git("b.md").unwrap(), "world\nfour\n");
+}
+
+#[test]
+fn a_purge_takes_a_page_out_of_everything_but_gits_history() {
+    let mut t = Test::new("purge");
+    t.put("s1", "p.md", Some("words nobody may see\n"));
+    t.commits();
+    let mut moved = t.newer("s2", "p.md", Some("words nobody may see, newer\n"));
+    (moved.files[0].from, moved.files[0].path) = (Some("p.md".into()), "q.md".into());
+    t.go(moved).unwrap();
+    let purge = t.newer("s3", "q.md", None);
+    let go = |t: &Test| {
+        t.purge("s", purge.clone(), json!("gone"), &|_| Ok(()))
+            .unwrap()
+    };
+    assert_eq!(go(&t).answer, json!("gone"));
+    assert_eq!(
+        (t.text("q"), t.text("p"), t.state("s2")),
+        (None, None, State::Over)
+    );
+    t.same_again();
+    // Whatever somebody made of the file in between.
+    t.by_hand("p.md", Some("words nobody may see, by hand\n"));
+    t.commits();
+    assert_eq!((t.in_git("p.md"), t.in_git("q.md")), (None, None));
+    assert!(matches!(go(&t).state, State::InGit { .. }));
+    assert_eq!((t.last("s", "q.md").unwrap(), t.text("p")), (None, None));
+    // An old copy that somebody commits again doesn't come back.
+    t.by_hand("q.md", Some("words nobody may see, newer\n"));
+    t.commits();
+    assert_eq!(t.text("q"), None);
+    t.same_again();
+    // One that was never in Git.
+    t.put("s4", "r.md", Some("other words\n"));
+    let done = t
+        .purge("s", t.newer("s5", "r.md", None), Value::Null, &|_| Ok(()))
+        .unwrap();
+    assert_eq!((done.state, t.text("r")), (State::Over, None));
+    t.commits();
+    assert!(!t.history().contains("other words"));
+    t.same_again();
+}
+
+#[test]
+fn a_deleted_file_can_be_read_and_written_again() {
+    let mut t = Test::new("last");
+    t.put("s1", "a.md", Some("newest a\n"));
+    t.put("s2", "a.md", None);
+    assert_eq!(
+        (t.text("a"), t.last("s", "a.md").unwrap().unwrap()),
+        (None, b"newest a\n".to_vec())
+    );
+    t.commits();
+    assert_eq!(
+        (t.in_git("a.md"), t.last("s", "a.md").unwrap().unwrap()),
+        (None, b"newest a\n".to_vec())
+    );
+    assert_eq!(t.file("s", "a.md").unwrap().bytes, None);
+    assert_eq!(
+        (
+            t.last("s", "b.md").unwrap(),
+            t.last("s", "never.md").unwrap()
+        ),
+        (None, None)
+    );
+    t.put("s3", "a.md", Some("newest a\n"));
+    t.commits();
+    assert_eq!(
+        (t.text("a"), t.last("s", "a.md").unwrap()),
+        (Some("newest a\n".into()), None)
+    );
+    t.same_again();
+}
+
+#[test]
+fn a_source_whose_history_was_cut_or_that_is_new_is_read_whole() {
+    let mut t = Test::new("anew");
+    t.put("s1", "a.md", Some("saved\n"));
+    t.commits();
+    t.put("s2", "c.md", Some("waits\n"));
+    git(&t.repo(), &["checkout", "-q", "--orphan", "other"]);
+    git(&t.repo(), &["rm", "-q", "--cached", "a.md"]);
+    std::fs::remove_file(t.repo().join("a.md")).unwrap();
+    git(&t.repo(), &["commit", "-q", "-m", "all in one"]);
+    git(&t.repo(), &["branch", "-q", "-M", "other", "main"]);
+    assert_eq!(t.text("a").unwrap(), "saved\n");
+    t.commits();
+    assert_eq!(
+        (t.text("a"), t.text("b").unwrap()),
+        (None, "text b\n- likes tea\n".into())
+    );
+    assert_eq!(t.in_git("c.md").unwrap(), "waits\n");
+    // Made again, the brain can't know that Git ever had the save. It's held, so somebody decides.
+    t.made_again();
+    t.commits();
+    assert_eq!(
+        (t.text("a"), t.state("s1")),
+        (None, State::Held(Held::Conflict))
+    );
+    // A second source beside it, in a repository without a commit.
+    let two = t.dir.at("two");
+    repository(&two);
+    t.places.push(place("two", &two));
+    t.open();
+    let one = save("t1", "a.md", Base::Nothing, Some("two's a"));
+    t.save("two", one, Value::Null, &|_| Ok(())).unwrap();
+    assert!(!t.round("s").unwrap() && t.round("two").unwrap());
+    assert_eq!(git(&two, &["show", "main:a.md"]), "two's a");
+    assert_eq!(t.text("a"), None);
+}
+
+#[test]
+fn two_brains_with_one_remote_have_the_same_in_the_end() {
+    let mut t = Test::new("push");
+    let bare = t.dir.at("bare");
+    git(
+        &t.repo(),
+        &["clone", "-q", "--bare", ".", bare.to_str().unwrap()],
+    );
+    git(
+        &t.repo(),
+        &["remote", "add", "origin", bare.to_str().unwrap()],
+    );
+    git(&t.repo(), &["push", "-q", "-u", "origin", "main"]);
+    let other = t.dir.at("other");
+    git(
+        &t.dir.0,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    // Not by itself.
+    t.open();
+    t.push("s").unwrap();
+    assert!(!t.now("s").unwrap().pushes);
+    let pushed = |root: &std::path::Path| Place {
+        push: Push::Usual,
+        ..place("s", root)
+    };
+    t.places = vec![pushed(&t.repo())];
+    t.open();
+    let two = Brain::open(&t.dir.at("brain two"), &[pushed(&other)], &quiet()).unwrap();
+    assert!(t.now("s").unwrap().pushes);
+    t.put("s1", "a.md", Some("one's a\n"));
+    two.save(
+        "s",
+        save(
+            "s2",
+            "b.md",
+            two.file("s", "b.md").unwrap().base,
+            Some("two's b\n"),
+        ),
+        Value::Null,
+        &|_| Ok(()),
+    )
+    .unwrap();
+    for b in [&*t, &two] {
+        b.round("s").unwrap();
+        b.push("s").unwrap();
+    }
+    assert!(matches!(t.state("s1"), State::InGit { pushed: true, .. }));
+    t.push("s").unwrap();
+    t.commits();
+    two.round("s").unwrap();
+    let head = |b: &Brain| {
+        b.engine()
+            .store
+            .snapshot()
+            .unwrap()
+            .unchecked()
+            .followed("s")
+            .unwrap()
+    };
+    assert_eq!(head(&t), head(&two));
+    assert_eq!(t.text("b").unwrap(), "two's b\n");
+    // It isn't reached.
+    std::fs::rename(&bare, t.dir.at("away")).unwrap();
+    t.put("s3", "a.md", Some("later\n"));
+    t.commits();
+    t.push("s").unwrap();
+    assert!(t.now("s").unwrap().push.is_some());
+    assert!(matches!(t.state("s3"), State::InGit { pushed: false, .. }));
+    std::fs::rename(t.dir.at("away"), &bare).unwrap();
+    t.push("s").unwrap();
+    assert_eq!(t.now("s").unwrap().push, None);
+    assert!(matches!(t.state("s3"), State::InGit { pushed: true, .. }));
+}
+
+#[test]
+fn a_push_that_goes_nowhere_or_is_refused_says_so() {
+    let mut t = Test::new("push refused");
+    let usual = Place {
+        push: Push::Usual,
+        ..place("s", &t.repo())
+    };
+    let why = |t: &Test| t.now("s").unwrap().push.unwrap_or_default();
+    t.places = vec![usual];
+    t.open();
+    assert!(why(&t).contains("has no remote"), "{}", why(&t));
+    t.put("s1", "a.md", Some("a\n"));
+    t.commits();
+    let bare = t.dir.at("bare");
+    git(&t.dir.0, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    let there = || {
+        git(
+            &bare,
+            &["for-each-ref", "--format=%(refname) %(objectname)"],
+        )
+    };
+    let add = ["remote", "add", "origin", bare.to_str().unwrap()];
+    git(&t.repo(), &add);
+    t.push("s").unwrap();
+    assert!(
+        why(&t).contains("main has no upstream branch"),
+        "{}",
+        why(&t)
+    );
+    assert!(matches!(t.state("s1"), State::InGit { pushed: false, .. }));
+    assert_eq!(there(), "");
+    // Another name there.
+    git(&t.repo(), &["config", "branch.main.remote", "origin"]);
+    git(
+        &t.repo(),
+        &["config", "branch.main.merge", "refs/heads/notes"],
+    );
+    t.push("s").unwrap();
+    assert_eq!(why(&t), "");
+    assert!(matches!(t.state("s1"), State::InGit { pushed: true, .. }));
+    assert!(there().starts_with("refs/heads/notes "), "{}", there());
+    // The owner allows no more, and has a look at each commit.
+    let was = there();
+    let hook = |name: &str| {
+        let at = t.repo().join(".git/hooks").join(name);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(
+            &at,
+            "#!/bin/sh\necho 'not from this machine [rejected]' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    hook("pre-push");
+    hook("pre-commit");
+    t.put("s2", "a.md", Some("a, later\n"));
+    t.commits();
+    t.push("s").unwrap();
+    assert!(why(&t).contains("not from this machine"), "{}", why(&t));
+    assert!(matches!(t.state("s2"), State::InGit { pushed: false, .. }));
+    assert_eq!(there(), was);
+    t.open();
+    assert_eq!(t.now("s").unwrap().skipped_hooks, ["pre-commit"]);
+    std::fs::remove_file(t.repo().join(".git/hooks/pre-push")).unwrap();
+    t.push("s").unwrap();
+    assert_eq!(why(&t), "");
+    assert_ne!(there(), was);
+}
