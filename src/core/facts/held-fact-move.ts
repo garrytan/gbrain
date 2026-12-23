@@ -44,8 +44,8 @@ export interface HeldFactMoveOutcome {
   pending: Array<{ slug: string; from: string; request_id: string }>;
 }
 
-/** Why no holding page may keep a fact: an exact page rule covers it (`page`: the page the rule is on), or the access state cannot be read. */
-export type HomeRefusal = { refused: 'page_rule'; page: string } | { refused: 'access_unreadable' };
+/** Why no holding page may keep a fact: an exact page rule covers it (`page`: the page the rule is on, when that is the key the entity's name had before), or the access state cannot be read. */
+export type HomeRefusal = { refused: 'page_rule'; page?: string } | { refused: 'access_unreadable' };
 
 /**
  * Where a fact for `entity` (null: no entity) that has no page of its own is held on this source. Null when it is not
@@ -70,7 +70,7 @@ export async function holdingPageFor(engine: BrainEngine, sourceId: string, enti
   // GST-7207: a rule on the key the name had before covers it too.
   const before = oldKey(entity);
   const ruled = before === null ? null : await holdingPageFor(engine, sourceId, before);
-  if (ruled && !('slug' in ruled && ruled.slug === UNATTRIBUTED_MEMORY_SLUG)) return ruled;
+  if (ruled && !('slug' in ruled && ruled.slug === UNATTRIBUTED_MEMORY_SLUG)) return 'refused' in ruled && ruled.refused === 'page_rule' ? { refused: 'page_rule', page: before! } : ruled;
   const access = await engine.executeRaw<{ unreadable: boolean; page_rule: boolean; restricted: boolean }>(
     `SELECT gbrain_access_state_unreadable() AS unreadable,
        (EXISTS (SELECT 1 FROM access_rules r WHERE r.source_id=$1 AND r.prefix=$2)
@@ -82,7 +82,7 @@ export async function holdingPageFor(engine: BrainEngine, sourceId: string, enti
   });
   const row = access?.[0];
   if (!row || row.unreadable) return { refused: 'access_unreadable' };
-  if (row.page_rule) return { refused: 'page_rule', page: entity };
+  if (row.page_rule) return { refused: 'page_rule' };
   return { slug: row.restricted ? folderHoldingSlug(entity) : UNATTRIBUTED_MEMORY_SLUG };
 }
 
@@ -109,17 +109,17 @@ export async function heldFactTarget(engine: BrainEngine, sourceId: string, key:
  */
 export async function refuseUnheldFact(engine: BrainEngine, sourceId: string, entity: string, home: HomeRefusal, remote: boolean): Promise<never> {
   if (home.refused === 'page_rule') {
-    const docs = 'docs/guides/write-refusals.md#git_home_required', address = oldKey(home.page);
+    const docs = 'docs/guides/write-refusals.md#git_home_required', page = home.page ?? entity, address = oldKey(page);
     if (address) {
-      throw opError('git_home_required', `Source ${sourceId} is git-canonical and ${home.page} cannot be a page's address, so no file in Git can hold its fact; nothing was written.`,
-        `Remember the fact again with entity set to the page it belongs on, with its folder, and a new request_id.${remote ? '' : ` A page rule names ${home.page}; put it on ${address} to keep that page to its readers.`}`, { docs });
+      throw opError('git_home_required', `Source ${sourceId} is git-canonical and ${page} cannot be a page's address, so no file in Git can hold its fact; nothing was written.`,
+        `Remember the fact again with entity set to the page it belongs on, with its folder, and a new request_id.${remote ? '' : ` A page rule names ${page}; put it on ${address} to keep that page to its readers.`}`, { reason: 'facts_lane', docs });
     }
     const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
-    if (await engine.readPageSnapshot(home.page, { sourceId, excludePrivate: await resolveExcludePrivatePages(engine, remote) })) {
-      throw opError('git_home_required', `Source ${sourceId} is git-canonical and only the page ${home.page} can hold a fact saved for ${entity}; nothing was written.`,
-        `If the fact belongs on ${home.page}, remember it again with entity: "/${home.page}" and a new request_id. If not, pass the page it belongs on, with its folder.`, { docs });
+    if (await engine.readPageSnapshot(page, { sourceId, excludePrivate: await resolveExcludePrivatePages(engine, remote) })) {
+      throw opError('git_home_required', `Source ${sourceId} is git-canonical and only the page ${page} can hold a fact saved for ${entity}; nothing was written.`,
+        `If the fact belongs on ${page}, remember it again with entity: "/${page}" and a new request_id. If not, pass the page it belongs on, with its folder.`, { reason: 'facts_lane', docs });
     }
-    await assertStrictGitHome(engine, { source_id: sourceId, slug: home.page }, remote);
+    await assertStrictGitHome(engine, { source_id: sourceId, slug: page }, remote);
   }
   throw accessStateUnreadable(sourceId, entity);
 }
@@ -169,8 +169,8 @@ export async function heldRowDestination(engine: BrainEngine, sourceId: string, 
   const h = await home(key);
   if (h && 'refused' in h && h.refused === 'access_unreadable') return { unmovable: 'access_unreadable' };
   if (h && 'refused' in h) {
-    const address = oldKey(h.page);
-    return address ? { unmovable: `page_rule: ${h.page} cannot be a page's address; put the rule on ${address} and the fact moves there` } : { slug: h.page, kind: 'create' };
+    const page = h.page ?? key, address = oldKey(page);
+    return address ? { unmovable: `page_rule: ${page} cannot be a page's address; put the rule on ${address} and the fact moves there` } : { slug: page, kind: 'create' };
   }
   return h && h.slug !== from && from === UNATTRIBUTED_MEMORY_SLUG ? { slug: h.slug, kind: 'rehome' } : null;
 }

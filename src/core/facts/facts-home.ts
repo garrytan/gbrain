@@ -83,7 +83,7 @@ export async function scanFactsHome(engine: BrainEngine, sourceId: string): Prom
     const entity = row.entity_slug === UNATTRIBUTED_MEMORY_SLUG ? null : row.entity_slug;
     // The holding page every fact writer uses (held-fact-move.ts holdingHome); with write-through off, the one it would use.
     const home = await holdingHome(engine, sourceId, entity) ?? await holdingPageFor(engine, sourceId, entity);
-    if ('refused' in home) { add({ ...base, group: 'folder_restricted', reason: home.refused, ...('page' in home && home.page !== entity ? { home: home.page } : {}) }); continue; }
+    if ('refused' in home) { add({ ...base, group: 'folder_restricted', reason: home.refused, ...('page' in home ? { home: home.page } : {}) }); continue; }
     const oracle = adoptableClaim(row);
     if ('rejected' in oracle) { add({ ...base, group: 'cannot_render', reason: oracle.rejected }); continue; }
     add({ ...base, group: entity === null ? 'no_entity' : 'entity_page_missing', home: home.slug });

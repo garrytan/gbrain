@@ -171,8 +171,9 @@ async function previewRules(engine: BrainEngine, sourceId: string, store: Access
   const desiredHome = async (key: string) => {
     const now = await holdingHome(engine, sourceId, key);
     if (!now || ('refused' in now && now.refused === 'access_unreadable')) return now;
-    const ruled = [oldKey(key), key].find(k => cls.target.some(rule => rule.prefix === k));
-    if (ruled) return { refused: 'page_rule' as const, page: ruled };
+    const before = oldKey(key), names = (slug: string) => cls.target.some(rule => rule.prefix === slug);
+    if (before && names(before)) return { refused: 'page_rule' as const, page: before };
+    if (names(key)) return { refused: 'page_rule' as const };
     return { slug: covers(key) ? folderHoldingSlug(key) : UNATTRIBUTED_MEMORY_SLUG };
   };
   const plan = await planHeldMoves(engine, sourceId, { home: desiredHome, hidden: covers });
