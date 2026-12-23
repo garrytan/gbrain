@@ -16,7 +16,7 @@ import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type Shar
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { protectNewBackupPath } from './private-path.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
-import { confirmRecord, finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurgesInRestore, purgeLinesFromDatabase, startPurgeRecord, markExistingRecord, type PurgeMirrorLine, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
+import { confirmRecord, finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurgesInRestore, readOriginalPurges, startPurgeRecord, markExistingRecord, type OriginalPurges, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
 import { inspectLockHolder } from '../pglite-lock.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
 
@@ -234,7 +234,7 @@ function metadataOf(manifest: ArchiveManifest): BackupMetadata {
 }
 
 /** The purges the original brain's database holds, when it is still there: read from a private copy, so the original stays as it is. */
-async function originalPurges(originalRoot: string, stage: string): Promise<PurgeMirrorLine[] | 'in_use' | 'unreadable' | undefined> {
+async function originalPurges(originalRoot: string, stage: string): Promise<OriginalPurges | 'in_use' | 'unreadable' | undefined> {
   const path = join(originalRoot, '.gbrain', 'brain.pglite');
   if (!existsSync(join(path, 'PG_VERSION'))) return undefined;
   if (inspectLockHolder(path).held) return 'in_use';
@@ -242,7 +242,7 @@ async function originalPurges(originalRoot: string, stage: string): Promise<Purg
   try {
     cpSync(path, copy, { recursive: true });
     await engine.connectForRestore({ engine: 'pglite', database_path: copy });
-    return await purgeLinesFromDatabase(engine);
+    return await readOriginalPurges(engine);
   } catch { return 'unreadable'; // silent-read-ok: the restore says that it was not compared
   } finally { await engine.disconnect().catch(() => undefined); rmSync(copy, { recursive: true, force: true }); }
 }

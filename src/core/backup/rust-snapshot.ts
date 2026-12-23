@@ -292,7 +292,7 @@ export interface RustRestoreResult {
   cleanup_warning?: string;
 }
 
-export async function restoreRustBackup(options: { archive: string; into: string; purgeMirror?: string; confirmRecord?: () => Promise<boolean>; addon?: RustAddon } & SharedSkillRestoreOptions): Promise<RustRestoreResult> {
+export async function restoreRustBackup(options: { archive: string; into: string; purgeMirror?: string; confirmRecord?: (short?: boolean) => Promise<boolean>; addon?: RustAddon } & SharedSkillRestoreOptions): Promise<RustRestoreResult> {
   const mode = validateSharedSkillRestoreMode(options);
   const root = checkedRoot(options.into);
   if (!existsSync(dirname(root))) throw new AgentInstallError('parent_missing', 'Restore parent directory must already exist.');
@@ -372,8 +372,8 @@ export async function restoreRustBackup(options: { archive: string; into: string
       const refusal = restoreRefusalFor({ census, mode, mirror: mirror.state === 'corrupt' ? 'corrupt' : mirror.state === 'unavailable' ? 'unavailable' : 'ok' });
       if (refusal) throw withRuntime(refusal, addon, restoreId);
       // A Rust brain has no closed sources: what PGLite would close until the owner opens it is not published until the owner says so.
-      if (namesPurge(kept) || lostNow.length || gap) {
-        confirmed = await options.confirmRecord?.() === true;
+      if (namesPurge(kept) || lostNow.length || gap || census.has_purges !== false) {
+        confirmed = await options.confirmRecord?.(lostNow.length > 0 || gap) === true;
         if (!confirmed) throw withRuntime(restoreRefusal('purge_record_open', 1, { store: census.store }), addon, restoreId);
       }
       if (toCheck.intentOnly.length) {

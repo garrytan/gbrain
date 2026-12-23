@@ -809,15 +809,16 @@ both files looks just as whole and lacks the purges made since. Only the origina
 brain's database shows that, so a restore compares it when it is still there, and
 applies purges the record lost: a PGLite brain at its place, a PostgreSQL one named
 in the `config.json` next to the record. When every purge is applied that way, the
-restore asks nothing.
+restore asks nothing. A database that lacks a source of the backup, or a purge that
+the record or the backup names, is another brain or an older copy and doesn't count.
 
 Without that database, a restore stops for you when the record or the backup knows
 of any purge. At a terminal it asks whether you made a later one, and an agent or
 script cannot answer for you. If you know there was none, everything opens and the
 answer is stored in the restored brain. Otherwise the restore exits 19 and every
 source stays closed until you run `gbrain beliefs open`. A Rust brain can't close a
-source, so its restore publishes nothing without your answer and exits 3
-(`purge_record_open`).
+source and never compares the original, so its restore publishes nothing without
+your answer and exits 3 (`purge_record_open`).
 
 `gbrain doctor` warns when a brain's own record lacks the file that counts; `gbrain
 post-upgrade`, a backup or the next purge writes it. When there is no

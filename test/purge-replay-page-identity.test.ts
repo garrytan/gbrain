@@ -12,11 +12,12 @@ import { dirname, join } from 'node:path';
 import postgres from '#postgres';
 import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
-import { appendPurgeWithdrawn, PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeLinesFromDatabase, purgeMirrorPath, purgeReplayExitCode, readPurgeRecord, replayPurges, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
+import { appendPurgeWithdrawn, PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeMirrorPath, purgeReplayExitCode, readOriginalPurges, readPurgeRecord, replayPurges, type OriginalPurges } from '../src/core/belief/purge-mirror.ts';
 import { checkPurgeMirror } from '../src/commands/doctor/checks/purge-mirror.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { beliefBrain, beliefEngineCase, beliefPage, openFileBeliefBrain, withFileBeliefBrain, type BeliefBrain } from './helpers/belief-ledger.ts';
@@ -235,6 +236,39 @@ describe('replayed purges (pglite restore)', () => {
     ]);
   }, 300_000);
 
+  test('only the original database itself speaks for a record, and a record is short only of purges the backup lacks', async () => {
+    const out: unknown[] = [], TWIN = beliefPage({ prose: 'The same words on two pages.' });
+    await withFileBeliefBrain(SOURCE, async fb => {
+      await fb.open(async b => { for (const slug of ['notes/first', 'notes/two', 'notes/kept']) await b.put(slug, NOTES.replace('original', slug)); for (const slug of ['notes/twin-a', 'notes/twin-b']) await b.put(slug, TWIN); await purgePage(b, 'notes/first'); });
+      const archive = join(fb.home, 'a.gbrain-backup'), home = join(fb.home, '.gbrain'), database = join(home, 'brain.pglite');
+      const forgetRecord = () => { for (const name of [PURGE_MIRROR_FILE, PURGE_LAST_FILE]) rmSync(join(home, name), { force: true }); };
+      await createPgliteBackup({ root: fb.home, output: archive });
+      const restore = async (name: string, answer = false) => {
+        let asked = 0;
+        const { purge_replay: replay } = await restorePgliteBackup({ archive, into: join(fb.home, name), confirmRecord: async () => { asked++; return answer; } });
+        const { pages } = await restored(fb.home, join(fb.home, name));
+        out.push({ name, asked, exit: purgeReplayExitCode(replay), original: replay.original, closed: replay.closed_sources?.includes(SOURCE), pages });
+      };
+      forgetRecord();
+      await fb.open(async b => { await purgePage(b, 'notes/two'); });
+      await withoutOriginal(fb.home, () => restore('lost-line-is-in-the-backup', true));
+      await fb.open(async b => { await purgePage(b, 'notes/twin-a'); await purgePage(b, 'notes/twin-b'); });
+      await restore('two-pages-one-text');
+      forgetRecord();
+      await withoutOriginal(fb.home, async () => {
+        const fresh = new PGLiteEngine();
+        await fresh.connect({ engine: 'pglite', database_path: database });
+        try { await fresh.initSchema(); } finally { await fresh.disconnect(); }
+        try { await restore('a-new-brain-in-its-place'); } finally { rmSync(database, { recursive: true, force: true }); }
+      });
+    }, { enable: true });
+    expect(out).toEqual([
+      { name: 'lost-line-is-in-the-backup', asked: 1, exit: 0, original: undefined, closed: undefined, pages: ['notes/kept', 'notes/twin-a', 'notes/twin-b'] },
+      { name: 'two-pages-one-text', asked: 0, exit: 0, original: undefined, closed: undefined, pages: ['notes/kept'] },
+      { name: 'a-new-brain-in-its-place', asked: 1, exit: 19, original: 'other', closed: true, pages: ['notes/kept', 'notes/twin-a', 'notes/twin-b', 'notes/two'] },
+    ]);
+  }, 300_000);
+
   test('an earlier version reads the mark of a withdrawn purge as an ordinary line of that purge', async () => {
     let kinds: string[] = [];
     await withFileBeliefBrain(SOURCE, fb => fb.open(async b => {
@@ -287,12 +321,12 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
     }, 300_000);
 
     test('a purge was withdrawn, and an older copy of the original database still has it: the page stays', async () => {
-      let live: PurgeMirrorLine[] = [], pages: string[] = [];
+      let live: OriginalPurges = { lines: [], sources: [] }, pages: string[] = [];
       await restore({
         before: async b => { await b.put('notes/original', NOTES); },
         after: async b => {
           await purgePage(b, 'notes/original');
-          live = await purgeLinesFromDatabase(b.engine);
+          live = await readOriginalPurges(b.engine);
           await opOf('unpurge_page').handler(b.ctx, { slug: 'notes/original', source_id: b.sourceId });
         },
       }, async (b, r) => {
@@ -300,7 +334,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         await replayPurges(r.target, { lines: record.lines, record, live, archivedAt: r.archivedAt, apply: true });
         ({ pages } = await left(r.target, b.sourceId));
       });
-      expect(live.length).toBeGreaterThan(0);
+      expect(live.lines.length).toBeGreaterThan(0);
       expect(pages).toEqual(['notes/original']);
     }, 300_000);
 
@@ -371,6 +405,31 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const out = await run('B', r => { const gone = new URL(r.originalUrl); gone.pathname = '/gbrain_test_no_such_database'; return gone.toString(); });
       expect(out).toMatchObject({ pages: [FACT_PAGE, PAGE], facts: [], exit: 19 });
       expect(out.text).toContain('could not be read');
+    }, 300_000);
+
+    test('the config beside an empty record names a new brain: it does not speak for the original', async () => {
+      const admin = postgres(engineCase.databaseUrl!, { max: 1, prepare: false }), db = `gbrain_test_other_${randomUUID().replace(/-/g, '').slice(0, 16)}`, url = new URL(engineCase.databaseUrl!), other = new PostgresEngine();
+      url.pathname = `/${db}`;
+      await admin.unsafe(`CREATE DATABASE ${db}`);
+      try {
+        await other.connect({ database_url: url.toString(), poolSize: 2 });
+        await other.initSchema();
+        let out: unknown, text = '';
+        await restore(brain, async (b, r) => {
+          for (const file of files) rmSync(beside(file), { force: true });
+          writeFileSync(recordPath(), '', { mode: 0o600 });
+          name(url.toString(), 'postgres');
+          const reply = await r.replay(['--purge-mirror', recordPath()]);
+          ({ text } = reply);
+          out = { ...await left(r.target, b.sourceId), exit: reply.exit };
+        });
+        expect(out).toEqual({ pages: [FACT_PAGE, PAGE], facts: [`${FACT_PAGE}: ${CLAIM}`], exit: 19 });
+        expect(text).toContain('lacks a source this backup holds');
+      } finally {
+        await other.disconnect();
+        await admin.unsafe(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`);
+        await admin.end();
+      }
     }, 300_000);
 
     test('the config beside the record names the restored database itself: only the record counts', async () => {

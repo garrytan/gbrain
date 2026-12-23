@@ -222,9 +222,6 @@ export function readPurgeMirror(path: string): PurgeMirrorLine[] | null {
 /** Whether the record describes a purge, a withdrawn one included. */
 export const namesPurge = (record: PurgeRecord): boolean => record.lines.some(l => l.kind === 'intent') || !!record.withdrawn;
 
-/** Whether all that speaks against the record is that a later purge may be missing from it: what its owner may know. */
-export const lacksOnlyLater = (record: PurgeRecord): boolean => record.state !== 'unreadable' && !record.damaged.length && !record.lost.length && !record.gap;
-
 /** What a restore can say about `record`: `whole` when every purge it was given is there and no line is damaged. A purge the restored database holds is not missing. `open`: there were purges, so the record may be an older copy that lacks the last ones; only the original database shows that. */
 export interface RecordCheck { whole: boolean; open: boolean; unmarked: boolean; damaged: PurgeRecord['damaged']; lost: NamedPurge[]; gap: boolean }
 export async function checkRecord(tx: Pick<BrainEngine, 'executeRaw'>, record: PurgeRecord): Promise<RecordCheck> {

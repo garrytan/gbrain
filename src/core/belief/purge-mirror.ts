@@ -23,7 +23,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { checkRecord, lacksOnlyLater, PURGE_MIRROR_FILE, type PurgeMirrorFact, type PurgeMirrorIntent, type PurgeMirrorLine, type PurgeRecord } from './purge-record.ts';
+import { checkRecord, PURGE_MIRROR_FILE, type PurgeMirrorFact, type PurgeMirrorIntent, type PurgeMirrorLine, type PurgeRecord } from './purge-record.ts';
 import { opError } from '../ops/contract.ts';
 import { COVERAGE_KEY, factKey, pageKey, slugRef } from './keys.ts';
 import { appendBeliefEvents, type BeliefEventDraft } from './append.ts';
@@ -31,7 +31,7 @@ import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetime
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
 import { declareWriteSource, deletePurgedMirroredTimelineEntries, holdsPurge, listPurgeMirroredTimelineEntries, listSameStatements, listSameTakes, readLivePageStorage, readPageIdBySlug, readPageName, readTakenFactIds, readWithheldLeft,
-  refreshPurgedTimelinePageSearchVectors, type SameStatement, type SameTake } from '../engine-sql/facts-purge.ts';
+  listPurgedBodies, listRecordedPurges, refreshPurgedTimelinePageSearchVectors, type SameStatement, type SameTake } from '../engine-sql/facts-purge.ts';
 import { readConfigWithPrefix } from '../engine-sql/config.ts';
 import { listFactsWithoutPage, listPagesById, listPagesOfFacts } from '../engine-sql/closed-sources.ts';
 import type { MarkedPurge } from './closed-sources.ts';
@@ -793,7 +793,7 @@ export interface PurgeReplayResult { state: PurgeReplayState; replays: ReplayRec
   /** Every source that is closed after this replay (closed-sources.ts), for this restore or an earlier one. */
   closed_sources?: string[];
   /** Why the original brain's own database was not compared with the record. */
-  original?: 'in_use' | 'unreadable' }
+  original?: 'in_use' | 'unreadable' | 'other' }
 
 /** 0 when every known purge was applied again and no source is closed; else a person has to look, and running the same replay again changes nothing. */
 export const purgeReplayExitCode = (result: PurgeReplayResult): 0 | typeof PURGE_UNPROVEN_EXIT_CODE => ['partial', 'unverified', 'incomplete'].includes(result.state) || result.record?.state === 'incomplete' || result.closed_sources?.length ? PURGE_UNPROVEN_EXIT_CODE : 0;
@@ -829,7 +829,7 @@ export function purgeReplayNotes(result: PurgeReplayResult, backup?: string): st
   }
   if (result.closed_sources?.length) notes.push(`Source ${result.closed_sources.join(', ')} ${result.closed_sources.length === 1 ? 'is' : 'are'} closed until you open ${result.closed_sources.length === 1 ? 'it' : 'them'}: no other connection can read or change anything there, your own remote ones and agents connected through MCP included. Delete first what should go; that alone opens nothing. Then run gbrain beliefs open at a terminal, also if you purged nothing: it shows what GBrain could not decide and asks once.`);
   if (result.as_of && result.record?.state !== 'incomplete') notes.push(`${purgeReplayExitCode(result) === 0 ? `The replay is complete as of ${result.as_of}, when the record of purges was last written` : `The record of purges was last written at ${result.as_of}`}; purges after that date can't be known from this backup.`);
-  if (result.original) notes.push(`The original brain's database is still there, but GBrain could not compare it with the record: it ${result.original === 'in_use' ? 'is in use. Stop what uses it and restore again to have it compared' : 'could not be read'}.`);
+  if (result.original) notes.push(`The original brain's database is still there, but GBrain could not compare it with the record: it ${result.original === 'in_use' ? 'is in use. Stop what uses it and restore again to have it compared' : result.original === 'other' ? 'lacks a source this backup holds, so it is another brain or that source was removed there' : 'could not be read'}.`);
   if (result.record_confirmed) notes.push('You confirmed that no later purge is missing from the record. That is stored in this brain.');
   if (result.text_elsewhere) notes.push(`${result.replays.some(r => r.scope === 'fact' && r.outcome === 'complete') ? 'The facts of the replayed purges that GBrain found are deleted. This is not a full erasure: their' : 'The purged'} text elsewhere stays incomplete. ${describePlaces(result.places ?? []).message}`);
   return notes;
@@ -838,14 +838,26 @@ export function purgeReplayNotes(result: PurgeReplayResult, backup?: string): st
 /** Set once the owner confirmed at a terminal that the record lacks no later purge. */
 const RECORD_CONFIRMED_KEY = 'purge_replay.record_confirmed';
 
-type RecordInput = { lines: PurgeMirrorLine[] | null; record?: PurgeRecord; live?: PurgeMirrorLine[] | 'in_use' | 'unreadable' };
+/** What the original brain's own database holds: its purges, and the incarnations of its sources. */
+export interface OriginalPurges { lines: PurgeMirrorLine[]; sources: string[] }
+type RecordInput = { lines: PurgeMirrorLine[] | null; record?: PurgeRecord; live?: OriginalPurges | 'in_use' | 'unreadable' };
 /** The record beside the original brain's database. `live`: that database knows every purge the record names, so no later one is missing. `askable`: only the owner can say that. */
 async function weighRecord(tx: Pick<BrainEngine, 'executeRaw'>, input: RecordInput) {
-  const check = input.record && await checkRecord(tx, input.record);
-  const named = check && [...check.damaged.map(d => d.request), ...check.lost.map(p => p.request), ...(input.lines ?? []).filter(l => l.kind === 'committed').map(l => l.request)];
-  // An original database that lacks a purge the record names is itself an older copy, and proves nothing about the record.
-  const original = Array.isArray(input.live) ? input.live.filter(l => !input.record?.withdrawn?.includes(l.request)) : undefined, live = original && !named?.some(request => !request || !original.some(l => l.request === request)) ? original : undefined;
-  return { check, original, live, askable: check?.open === true && !live && lacksOnlyLater(input.record!) };
+  const check = input.record && await checkRecord(tx, input.record), withdrawn = new Set(input.record?.withdrawn), given = typeof input.live === 'object' ? input.live : undefined;
+  const original = given?.lines.filter(l => !withdrawn.has(l.request));
+  const missing = given ? (await tx.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources')).some(s => !given.sources.includes(s.incarnation)) : false;
+  let live: PurgeMirrorLine[] | undefined;
+  if (original && !missing) {
+    const raw = tx.executeRaw.bind(tx), intents = original.filter((l): l is PurgeMirrorIntent => l.kind === 'intent'), requests = new Set(intents.map(l => l.request));
+    const bodies = (purges: readonly PurgeMirrorIntent[]) => purges.flatMap(l => (l.content_hashes ?? []).map(hash => ({ request: l.request, body: `${l.source_incarnation} ${hash}` })));
+    const gone = new Set(bodies(intents).map(b => b.body)), named = [...bodies((input.lines ?? []).filter((l): l is PurgeMirrorIntent => l.kind === 'intent')), ...await listPurgedBodies(raw)];
+    // A later purge of a page with the same text takes over the tombstone of the first, with its own request.
+    const known = (request: string | undefined): boolean => !!request && (requests.has(request) || named.some(b => b.request === request) && named.every(b => b.request !== request || gone.has(b.body)));
+    // An original database that lacks a purge the record or the backup names is itself an older copy, and proves nothing about the record.
+    const all = [...check?.damaged.map(d => d.request) ?? [], ...check?.lost.map(p => p.request) ?? [], ...(input.lines ?? []).filter(l => l.kind === 'committed').map(l => l.request), ...check ? (await listRecordedPurges(raw)).map(p => p.request) : []];
+    if (all.every(request => request && withdrawn.has(request) || known(request))) live = original;
+  }
+  return { check, original, live, missing, askable: check?.open === true && !live && input.record!.state !== 'unreadable' && !check.damaged.length && !check.lost.length && !check.gap };
 }
 /** Asks the owner about the record when nothing else can say whether it lacks a later purge. */
 export const confirmRecord = async (db: Pick<BrainEngine, 'executeRaw'>, input: RecordInput, ask?: () => Promise<boolean>): Promise<boolean> => !!ask && (await weighRecord(db, input)).askable && await ask();
@@ -866,7 +878,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   /** The owner confirmed at a terminal that the record lacks no later purge. */
   confirmed?: boolean;
   /** The purges the original brain's own database holds, read beside the record, or why it was not read. */
-  live?: PurgeMirrorLine[] | 'in_use' | 'unreadable';
+  live?: OriginalPurges | 'in_use' | 'unreadable';
   archivedAt: string;
   restoreId: string;
   allTimes?: boolean;
@@ -881,7 +893,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   const ledger = tables?.present === true, hasConfig = tables?.config === true;
   const sources = await tx.executeRaw<{ id: string; incarnation: string; archived: boolean }>('SELECT id, incarnation::text AS incarnation, archived FROM sources ORDER BY id');
   const replays: ReplayRecord[] = [];
-  const { check, original, live, askable } = await weighRecord(tx, input), confirmed = askable && input.confirmed === true;
+  const { check, original, live, missing, askable } = await weighRecord(tx, input), confirmed = askable && input.confirmed === true;
   const short = !!check && !confirmed && !(live && !check.damaged.length) && (!check.whole || check.open);
   /** Every line is whole, and only a purge made later may be missing. */
   const later = short && check.whole;
@@ -890,7 +902,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
     : input.record && input.record.state !== 'read' && !live ? { state: 'missing' } : undefined;
   /** A purge is or may be missing, and nothing says in which source what it removed is back. */
   const unknown = short && hasConfig;
-  const said = { ...(record ? { record: { ...record, ...(unknown ? { closed: true as const } : {}) } } : {}), ...(typeof input.live === 'string' ? { original: input.live } : {}), ...(confirmed ? { record_confirmed: true as const } : {}), ...(input.record?.state === 'read' && !live && (!short || later) ? { as_of: input.record.as_of ?? input.record.lines.at(-1)?.recorded_at ?? input.archivedAt } : {}) };
+  const said = { ...(record ? { record: { ...record, ...(unknown ? { closed: true as const } : {}) } } : {}), ...(typeof input.live === 'string' ? { original: input.live } : missing ? { original: 'other' as const } : {}), ...(confirmed ? { record_confirmed: true as const } : {}), ...(input.record?.state === 'read' && !live && (!short || later) ? { as_of: input.record.as_of ?? input.record.lines.at(-1)?.recorded_at ?? input.archivedAt } : {}) };
   const lines = original ? [...input.lines ?? [], ...original] : input.lines ?? (short && !(check.unmarked && input.record?.state === 'missing') || confirmed ? [] : null);
   const worst = (states: ReadonlyArray<PurgeReplayState | null>) => states.reduce<PurgeReplayState>((a, b) => b && RANK[b] > RANK[a] ? b : a, short ? 'incomplete' : 'none');
   let resumedState: PurgeReplayState | null = null;
@@ -1082,6 +1094,10 @@ export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeR
     return { source_id: r.source_id, archived_at: cause.archived_at, purge_replay: cause.purge_replay, replays: cause.replays ?? [], recorded_at: new Date(r.recorded_at).toISOString() };
   });
 }
+
+/** What the original brain's own database can say about its record of purges. */
+export const readOriginalPurges = async (db: Pick<BrainEngine, 'executeRaw'>): Promise<OriginalPurges> =>
+  ({ lines: await purgeLinesFromDatabase(db), sources: (await db.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources')).map(s => s.incarnation) });
 
 /**
  * The text-free intents of every purge a pre-restore database's tombstones (fact_purges, take_purges, page_purges) record,
@@ -1285,7 +1301,7 @@ export async function finalizeReplayedPurgeRestore(
   }
 }
 
-export async function replayPurges(restored: BrainEngine, input: { lines: PurgeMirrorLine[] | null; record?: PurgeRecord; confirmed?: boolean; live?: PurgeMirrorLine[] | 'unreadable'; archivedAt: string; apply: boolean }): Promise<PurgeReplayResult> {
+export async function replayPurges(restored: BrainEngine, input: { lines: PurgeMirrorLine[] | null; record?: PurgeRecord; confirmed?: boolean; live?: OriginalPurges | 'unreadable'; archivedAt: string; apply: boolean }): Promise<PurgeReplayResult> {
   const preview = new Error('replay preview rolled back');
   const restoreId = randomUUID();
   const archivedAt = new Date(input.archivedAt).toISOString();

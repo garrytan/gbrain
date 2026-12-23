@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path';
 import * as installState from '../src/core/agent-install/state.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { verifyStoreDir } from '../src/core/rust-engine/store.ts';
+import { openRustStore, verifyStoreDir } from '../src/core/rust-engine/store.ts';
 import { hashFile, readBackupManifest } from '../src/core/backup/archive.ts';
 import { createBackup as create, readMirrorForRestore, restoreBackup as restore, type RustBackupResult, type RustRestoreResult } from '../src/core/backup/rust-snapshot.ts';
 import { PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeReplayExitCode, type PurgeReplayResult } from '../src/core/belief/purge-mirror.ts';
@@ -438,6 +438,19 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
         expect(existsSync(join(into, '.gbrain'))).toBe(false);
         const { purge_replay } = await restoreBackup({ archive, into: fresh('restored'), addon, confirmRecord: async () => true }) as { purge_replay: PurgeReplayResult };
         expect(purge_replay).toMatchObject({ state: 'none', record_confirmed: true });
+      });
+      test('nothing is published without the record while the archived store itself holds a purge', async () => {
+        const root = fresh('home'); makeHome(root); await seedBrain(addon, root);
+        const store = await openRustStore(addon, join(root, '.gbrain', 'brain.rust'));
+        try { await store.brain.insertFactPurge({ sourceId: 'default', visibility: 'world', subject: '*', factHash: 'h', requestId: PURGE }); } finally { await store.close(); }
+        const archive = `${root}.gbrain-backup`;
+        await forgeArchive(addon, root, archive);
+        rmSync(join(root, '.gbrain', PURGE_MIRROR_FILE), { force: true });
+        const { into, error } = await refusal(archive);
+        expect(error).toMatchObject({ code: 'restore_step_unsupported', reason: 'purge_record_open' });
+        expect(existsSync(join(into, '.gbrain'))).toBe(false);
+        const { purge_replay } = await restoreBackup({ archive, into: fresh('restored'), addon, confirmRecord: async () => true }) as { purge_replay: PurgeReplayResult };
+        expect(purge_replay.record_confirmed).toBe(true);
       });
       test('a record that lost its last purge restores as incomplete and names it; with no record and no sign of one, the restore warns', async () => {
         const named = async (last: string | null) => {

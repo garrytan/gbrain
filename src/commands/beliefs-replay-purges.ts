@@ -16,7 +16,7 @@ import { OperationError, opError } from '../core/ops/contract.ts';
 import { redactDisplayDatabasePath, redactUrlsInText, stripUrlSecrets } from '../core/url-redact.ts';
 import { isOwnerAtTerminal, readLine } from '../core/interaction.ts';
 import { stampPurgeDatabase } from '../core/belief/purge-gate.ts';
-import { confirmRecord, lacksOnlyLater, purgeLinesFromDatabase, purgeReplayExitCode, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurges, type PurgeMirrorLine, type PurgeRecord, type PurgeReplayResult } from '../core/belief/purge-mirror.ts';
+import { confirmRecord, purgeReplayExitCode, purgeReplayNotes, readPurgeMirror, readOriginalPurges, readPurgeRecord, replayPurges, type OriginalPurges, type PurgeRecord, type PurgeReplayResult } from '../core/belief/purge-mirror.ts';
 import { readPgDatabaseIdentity, type PgDatabaseIdentity } from '../core/engine-sql/pg-database-identity.ts';
 
 export type { PgDatabaseIdentity };
@@ -121,15 +121,15 @@ async function ownerSays(owner: RecordOwner, word: string, question: string): Pr
   const answer = owner.ask ? await owner.ask(prompt) : await readLine({ prompt, output: process.stderr }).then(r => r.kind === 'line' ? r.text : null);
   return answer?.trim().toLowerCase() === word;
 }
-/** The question for the owner whether the record at `mirror` lacks a purge. */
-export const askAboutRecord = (mirror: string, owner: RecordOwner = {}) => (): Promise<boolean> => {
+/** The question for the owner whether the record at `mirror` lacks a purge. `short`: it does, and only the owner can accept that. */
+export const askAboutRecord = (mirror: string, owner: RecordOwner = {}) => (short = false): Promise<boolean> => {
   const record = readPurgeRecord(mirror), last = record.lines.filter(l => l.kind === 'intent').at(-1)?.recorded_at;
-  if (!lacksOnlyLater(record)) return ownerSays(owner, 'restore anyway', `The record of purges at ${mirror} does not hold every purge it was given, so something you purged after the backup may come back. Restore all the same?`);
+  if (short) return ownerSays(owner, 'restore anyway', `The record of purges at ${mirror} does not hold every purge it was given, so something you purged after the backup may come back. Restore all the same?`);
   return ownerSays(owner, 'no later purge', `The record of purges at ${mirror} ${last ? `ends with a purge of ${last}` : record.withdrawn ? 'names only purges you took back' : 'names no purge'}, and nothing shows whether it is the newest one or an older copy that lacks later purges. What such a purge removed would come back. Do you know that no later purge was made in the original brain?`);
 };
 
 /** The purges the pre-restore database at `url` holds, null when that is the restored database itself, or why it could not be read. */
-async function readOriginalDatabase(engine: BrainEngine, url: string): Promise<PurgeMirrorLine[] | null | { unreadable: unknown }> {
+async function readOriginalDatabase(engine: BrainEngine, url: string): Promise<OriginalPurges | null | { unreadable: unknown }> {
   const targetUrl = (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl;
   if (targetUrl && sameNormalizedPgUrl(targetUrl, url)) return null;
   const targetIdentity = await readPgDatabaseIdentity(engine);
@@ -139,19 +139,19 @@ async function readOriginalDatabase(engine: BrainEngine, url: string): Promise<P
     await pre.connect({ engine: 'postgres', database_url: url, poolSize: 1 } as EngineConfig & { poolSize: number });
     const sourceIdentity = await readPgDatabaseIdentity(pre);
     if (targetIdentity && sourceIdentity && isSamePgDatabase(targetIdentity, sourceIdentity)) return null;
-    return await purgeLinesFromDatabase(pre);
+    return await readOriginalPurges(pre);
   } catch (unreadable) { return { unreadable };
   } finally { await pre.disconnect().catch(() => undefined); }
 }
 
 /** What the original brain's own database knows, when the config beside its purge record names one: a record put back from an older copy lacks the purges made since. */
-async function originalPurges(engine: BrainEngine, mirror: string): Promise<PurgeMirrorLine[] | 'unreadable' | undefined> {
+async function originalPurges(engine: BrainEngine, mirror: string): Promise<OriginalPurges | 'unreadable' | undefined> {
   const state = readFileConfigState(join(dirname(mirror), 'config.json')), config = state.kind === 'present' ? state.config : undefined;
   // A config without an engine means PostgreSQL unless it names a PGLite folder, as in toEngineConfig.
   const url = config && (config.engine ?? (config.database_path ? 'pglite' : 'postgres')) === 'postgres' ? config.database_url : undefined;
   if (engine.kind !== 'postgres' || typeof url !== 'string' || !url.trim()) return undefined;
   const read = await readOriginalDatabase(engine, url);
-  return Array.isArray(read) ? read : read ? 'unreadable' : undefined;
+  return read ? 'unreadable' in read ? 'unreadable' : read : undefined;
 }
 
 export interface ReplayPurgesReport extends PurgeReplayResult { applied: boolean; archived_at: string; from: 'purge_mirror' | 'database'; apply_argv?: string[]; notes?: string[] }
@@ -183,13 +183,13 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[], owner
     if (!url || !url.trim()) throw opError('invalid_params', `Environment variable ${urlEnv} is not set.`, `Set ${urlEnv} to the pre-restore database URL, then run the command again.`);
     const read = await readOriginalDatabase(engine, url);
     if (!read) throw sameDatabaseError(urlEnv!, url);
-    if (!Array.isArray(read) && read.unreadable instanceof OperationError) throw read.unreadable;
-    if (!Array.isArray(read)) throw opError(
+    if ('unreadable' in read && read.unreadable instanceof OperationError) throw read.unreadable;
+    if ('unreadable' in read) throw opError(
       'database_error',
       `Could not read pre-restore Postgres database from ${urlEnv} (${redactUrl(url)}): ${redactAuxiliaryDetail(read.unreadable)}`,
       `Verify that ${urlEnv} holds a reachable pre-restore Postgres database URL with the brain schema, or pass --purge-mirror <absolute path> instead.`,
     );
-    lines = read;
+    lines = read.lines;
   }
   const apply = args.includes('--apply');
   const confirmed = apply && mirror !== undefined && await confirmRecord(engine, { lines, ...(record ? { record } : {}), ...(live ? { live } : {}) }, askAboutRecord(mirror, owner));

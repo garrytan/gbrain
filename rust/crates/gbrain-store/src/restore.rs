@@ -158,6 +158,8 @@ pub struct Census {
     pub settings: Vec<ConfigValueRow>,
     pub purges_present: Vec<String>,
     pub purges_missing: Vec<String>,
+    /// Whether the store records any purge, asked for or not.
+    pub has_purges: bool,
     pub unclassified: Vec<String>,
     pub blockers: Vec<Blocker>,
 }
@@ -383,13 +385,27 @@ fn each_record<T: for<'de> Deserialize<'de>>(
     Ok(())
 }
 
+/// The fact purge ledger (`F 0x0F`), the page purge ledger (`F 0x0C`) and the take purge ledger (`F 0x10`).
+const PURGE_LEDGERS: [u8; 3] = [0x0F, 0x0C, 0x10];
+
+/// Whether the store records any purge.
+fn holds_purges(read: &dyn KvRead) -> Result<bool> {
+    let mut found = false;
+    for sub in PURGE_LEDGERS {
+        scan_prefix(read, &[keys::FACT, sub], false, &mut |_, _| {
+            found = true;
+            false
+        })?;
+    }
+    Ok(found)
+}
+
 fn purge_ids_present(read: &dyn KvRead, wanted: &BTreeSet<String>) -> Result<BTreeSet<String>> {
     let mut present = BTreeSet::new();
     if wanted.is_empty() {
         return Ok(present);
     }
-    // The fact purge ledger (`F 0x0F`), the page purge ledger (`F 0x0C`) and the take purge ledger (`F 0x10`).
-    for sub in [0x0F, 0x0C, 0x10] {
+    for sub in PURGE_LEDGERS {
         each_record(read, &[keys::FACT, sub], &mut |p: PurgeId| {
             if let Some(id) = p.request_id.map(|id| id.to_lowercase())
                 && wanted.contains(&id)
@@ -512,6 +528,7 @@ fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> R
         settings,
         purges_present: present.into_iter().collect(),
         purges_missing: missing,
+        has_purges: holds_purges(read)?,
         unclassified,
         blockers,
     })
