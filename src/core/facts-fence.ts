@@ -48,6 +48,7 @@ import {
   parsePlainNumberCell,
   escapeFenceCell,
   assertFenceRewritable,
+  fenceRewriteWarnings,
   FenceRewriteRefusal,
 } from './fence-shared.ts';
 import { findLineOutsideFencedCode, indexOfOutsideCode, locateOutsideCode, protectedRegions, repeatsOutsideCode, scanMarkdownCode, unclosedCodeFenceStart } from './fence-scan.ts';
@@ -188,6 +189,12 @@ export interface ParsedFact {
 export interface FactsFenceParseResult {
   facts: ParsedFact[];
   warnings: string[];
+  /**
+   * Location-only warnings for content the parser tolerated on read/import but
+   * `renderFactsTable` cannot round-trip without loss (such as non-table lines
+   * inside the fence). Omitted when empty; whole-fence rewriters refuse when non-empty.
+   */
+  rewriteWarnings?: string[];
 }
 
 
@@ -337,7 +344,11 @@ export function parseFactsFenceFor(body: string, opts?: FactsFenceParseOpts): Fa
     parseCache.delete(old);
     cachedChars -= old.length;
   }
-  return { facts: parsed.facts.map(fact => ({ ...fact })), warnings: [...parsed.warnings] };
+  return {
+    facts: parsed.facts.map(fact => ({ ...fact })),
+    warnings: [...parsed.warnings],
+    ...(parsed.rewriteWarnings?.length ? { rewriteWarnings: [...parsed.rewriteWarnings] } : {}),
+  };
 }
 
 /** All stored blocks, for restoring hidden rows only. A repeated section is never a canonical projection. */
@@ -345,6 +356,7 @@ export function parseAllFactsFencesFor(body: string, opts?: FactsFenceParseOpts)
   if (!hasRepeatedFactsFenceMarker(body)) return parseFactsFenceFor(body, opts);
   const code = scanMarkdownCode(body);
   const result: FactsFenceParseResult = { facts: [], warnings: [] };
+  const rewriteWarnings: string[] = [];
   let begin = indexOfOutsideCode(body, FACTS_FENCE_BEGIN, 0, code);
   let end = indexOfOutsideCode(body, FACTS_FENCE_END, 0, code);
   while (begin !== -1 || end !== -1) {
@@ -361,16 +373,18 @@ export function parseAllFactsFencesFor(body: string, opts?: FactsFenceParseOpts)
       const parsed = parseFactsTable(body.slice(start, end), opts);
       for (const fact of parsed.facts) result.facts.push(fact);
       for (const warning of parsed.warnings) result.warnings.push(warning);
+      if (parsed.rewriteWarnings) for (const rw of parsed.rewriteWarnings) rewriteWarnings.push(rw);
       end = indexOfOutsideCode(body, FACTS_FENCE_END, end + FACTS_FENCE_END.length, code);
     }
     begin = next;
   }
-  return result;
+  return rewriteWarnings.length ? { ...result, rewriteWarnings } : result;
 }
 
 function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceParseResult {
   tableParses++;
   const warnings: string[] = [];
+  const rewriteWarnings: string[] = [];
   const lines = inner.split('\n');
   const facts: ParsedFact[] = [];
   let sawHeader = false;
@@ -382,7 +396,10 @@ function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceP
     const line = lines[i];
     if (!line.trim()) continue;
     const cells = parseRowCells(line);
-    if (!cells) continue;
+    if (!cells) {
+      rewriteWarnings.push(`FACTS_FENCE_NON_TABLE_LINE: non-table line inside facts fence (line ${i + 1})`);
+      continue;
+    }
 
     // Header row: cells include 'claim' and 'kind' (case-insensitive). #6385:
     // cells are then read by the column the header names, so a header this
@@ -395,7 +412,7 @@ function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceP
         const header = factsHeaderLayout(cells, readsEntity(opts) ? HOLDING_FACTS_COLUMNS : FACTS_FENCE_COLUMNS);
         if ('problem' in header) {
           warnings.push(`FACTS_TABLE_MALFORMED: ${header.problem}`);
-          return { facts: [], warnings };
+          return { facts: [], warnings, ...(rewriteWarnings.length ? { rewriteWarnings } : {}) };
         }
         ({ layout, named } = header);
         continue;
@@ -520,7 +537,7 @@ function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceP
     warnings.push('FACTS_TABLE_MALFORMED: pipe-rows present but no recognizable header');
   }
 
-  return { facts, warnings };
+  return { facts, warnings, ...(rewriteWarnings.length ? { rewriteWarnings } : {}) };
 }
 
 /**
@@ -660,20 +677,21 @@ export function renderFactsTable(facts: ParsedFact[]): string {
  *     cells win and only the writer's visibility is kept (a held row is a
  *     world cell, so that can only narrow it: the GST-2511 withdrawal).
  *   - Either side parsing with warnings returns null: re-rendering a
- *     fence we could not fully parse would drop the caller's unparsed
- *     rows. The residual data loss is surfaced by factsGapWarning below.
+ *     fence we could not fully parse would drop its unparsed rows. The
+ *     remote write-back (import-hidden-rows.ts) then refuses the write
+ *     unless it keeps the rows anyway.
  *
  * Returns null when there is nothing to restore (pure-world fence, no
  * hidden rows missing, or a non-authoritative parse) — the caller writes
  * the incoming fence as-is. Pure and side-effect-free.
  */
 export function restoreHiddenFactRows(
-  incoming: { facts: ParsedFact[]; warnings: string[] },
-  existing: { facts: ParsedFact[]; warnings: string[] },
+  incoming: { facts: ParsedFact[]; warnings: string[]; rewriteWarnings?: string[] },
+  existing: { facts: ParsedFact[]; warnings: string[]; rewriteWarnings?: string[] },
   held: ReadonlySet<number> = new Set(),
   minNextRowNum = 0,
 ): { merged: ParsedFact[]; restored: ParsedFact[]; renumbered: Array<{ from: number; to: number }> } | null {
-  if (incoming.warnings.length > 0 || existing.warnings.length > 0) return null;
+  if (fenceRewriteWarnings(incoming).length > 0 || fenceRewriteWarnings(existing).length > 0) return null;
   const hidden = existing.facts.filter((f) => f.visibility !== 'world' || held.has(f.rowNum));
   if (hidden.length === 0) return null;
 
@@ -834,42 +852,6 @@ export function settleRepeatedHiddenRows(
   return { facts, max, moved };
 }
 
-/**
- * Surfacing-only diagnostic for the residual data-loss case the #4548
- * row-level merge (restoreHiddenFactRows above) deliberately does not
- * cover: when either fence parses with warnings, the merge refuses to
- * re-render it (that would drop the caller's unparsed rows), so non-'world'
- * rows present before the remote write and missing from the incoming write
- * are still dropped. This warning surfaces exactly that.
- *
- * With clean parses the merge always restores hidden rows, so `restored`
- * is true and this returns null — the pre-#4548 gap (a mixed fence's
- * hidden row silently dropped) no longer occurs.
- *
- * Returns a warning string, or null if nothing to flag. Pure and
- * side-effect-free — the caller decides how to surface it (console.warn
- * today).
- */
-export function factsGapWarning(
-  slug: string,
-  incoming: { facts: ParsedFact[]; warnings: string[] },
-  existing: { facts: ParsedFact[]; warnings: string[] },
-  restored: boolean,
-): string | null {
-  if (restored) return null;
-  if (existing.facts.length === 0) return null;
-
-  const incomingRowNums = new Set(incoming.facts.map((f) => f.rowNum));
-  const dropped = existing.facts.filter(
-    (f) => f.visibility !== 'world' && !incomingRowNums.has(f.rowNum),
-  ).length;
-  if (dropped === 0) return null;
-  return `[gbrain] #2044 gap on ${slug}: ${dropped} non-'world' fact row(s) present before this ` +
-    `remote write are missing from the incoming write and were NOT restored (the fence parsed ` +
-    `with warnings, so the row-level merge could not rewrite it safely). If these rows were ` +
-    `dropped by a caller who never saw them, they are now lost.`;
-}
-
 export type NewFactRow = Omit<ParsedFact, 'rowNum' | 'active' | 'supersededBy' | 'forgotten'> & {
   rowNum?: number;
   active?: boolean;
@@ -955,8 +937,10 @@ export function factsFenceEditor<T extends { compiled_truth: string; timeline: s
           rows = rows.map(struck);
           return;
         }
-        const found = readSection(key).facts;
+        const parsed = readSection(key);
+        const found = parsed.facts;
         if (!found.some(f => f.rowNum === rowNum)) continue;
+        assertFenceRewritable('facts', parsed);
         current = { ...current, [key]: replaceOrInsertFactsFence(current[key], renderFactsTable(found.map(struck))) };
         return;
       }
@@ -1069,13 +1053,17 @@ export interface FactsFenceView {
   timeline: FactsFenceParseResult;
   sections: { body: boolean; timeline: boolean };
   repeated: { body: boolean; timeline: boolean };
+  unreadable?: { body: boolean; timeline: boolean };
   timelineMarker: boolean;
 }
 
 export function factsFenceView(page: { compiled_truth: string | null; timeline?: string | null; slug?: string }): FactsFenceView {
   const opts = { slug: page.slug };
-  return { body: parseFactsFenceFor(page.compiled_truth ?? '', opts), timeline: parseFactsFenceFor(page.timeline ?? '', opts), sections: factsFenceSections(page),
+  const body = parseFactsFenceFor(page.compiled_truth ?? '', opts);
+  const timeline = parseFactsFenceFor(page.timeline ?? '', opts);
+  return { body, timeline, sections: factsFenceSections(page),
     repeated: { body: hasRepeatedFactsFenceMarker(page.compiled_truth ?? ''), timeline: hasRepeatedFactsFenceMarker(page.timeline ?? '') },
+    unreadable: { body: fenceRewriteWarnings(body).length > 0, timeline: fenceRewriteWarnings(timeline).length > 0 },
     timelineMarker: timelineHasGenuineFactsFenceMarker(page.timeline ?? '') };
 }
 
@@ -1118,8 +1106,10 @@ export function factsFenceSection(page: { compiled_truth: string | null; timelin
 export function strikeFactRowInPage<T extends { compiled_truth: string; timeline: string; slug?: string }>(page: T, rowNum: number, by: number, validUntil?: string): T {
   for (const key of ['compiled_truth', 'timeline'] as const) {
     assertSingleFactsFence(page[key]);
-    const rows = parseFactsFenceFor(page[key], { slug: page.slug }).facts;
+    const parsed = parseFactsFenceFor(page[key], { slug: page.slug });
+    const rows = parsed.facts;
     if (!rows.some(f => f.rowNum === rowNum)) continue;
+    assertFenceRewritable('facts', parsed);
     return { ...page, [key]: replaceOrInsertFactsFence(page[key], renderFactsTable(rows.map(f => f.rowNum === rowNum
       ? { ...f, active: false, supersededBy: by, context: `superseded by #${by}`, ...(validUntil ? { validUntil } : {}) } : f))) };
   }

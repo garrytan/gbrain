@@ -10,13 +10,16 @@
 // failure (no provider, provider error, refusal, truncation, unparseable
 // output) so none is ever recorded as a genuine no_events answer.
 import type { BrainEngine } from '../engine.ts';
-import { jsonReplyText, matchingCloseBracket, startsWithJsonAnswer, stripLeadingReasoning, stripReasoningBlocks } from '../llm-json.ts';
+import { matchingCloseBracket } from '../llm-json.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { parseConversation } from '../conversation-parser/parse.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { chroniclePageDate } from './eligibility.ts';
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from './contract.ts';
+import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
+import { protectedRegions } from '../fence-scan.ts';
+import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { digest, sha256 } from '../persistence/digest.ts';
 import { buildChronicleEvent, pinDepth, publishChronicleGeneration, type BuiltChronicleEvent } from './publish.ts';
 import { diagnoseMalformedProposals, type MalformedProposalDiagnostics } from './proposal-diagnostics.ts';
@@ -130,6 +133,8 @@ export interface ChronicleJudgeContext {
   attendees: string[];
   /** The instants that date the page itself: its own date (eligibility's), a meeting's end, a conversation's last message. */
   pageDates: Date[];
+  /** The judge doesn't read all of the page's own text: it is longer than JUDGE_BODY_CHARS, or a table marker without its end hides the rest. */
+  bodyTruncated: boolean;
 }
 
 /** A date-only value (YYYY-MM-DD, stored as midnight UTC) is its own day; an instant is its day in `tz`. */
@@ -247,9 +252,12 @@ export function chronicleJudgeContext(page: { slug: string; type: string; title:
     effectiveDateSource: page.effective_date_source ?? null, frontmatter: fm });
   const last = lastMessage !== undefined ? lastMessage : lastMessageAt(body, own?.toISOString().slice(0, 10));
   const pageDates = [own, asDate(fm.end), last].filter((d): d is Date => d !== null);
+  // As fact extraction does: the judge reads the page's own text, not its facts and takes tables.
+  const ownText = stripProtectedFencesForLlmExtraction(body);
   return {
     effectiveDate, attendees, pageDates,
-    input: { slug: page.slug, type: page.type, title: page.title, body, effectiveDate, attendees },
+    bodyTruncated: ownText.length > JUDGE_BODY_CHARS || protectedRegions(body, PROTECTED_PAIRS).truncatedAt !== -1,
+    input: { slug: page.slug, type: page.type, title: page.title, body: ownText, effectiveDate, attendees },
   };
 }
 
@@ -312,7 +320,7 @@ export async function runChronicleExtract(
   const pin = await pinDepth(engine, snapshot);
   const built = buildChronicleEvents(proposals, ctx, { slug: pin.slug, visibility: pin.visibility, contentHash: pin.contentHash },
     { tz, now: new Date(), maxEvents });
-  const bodyTruncated = isSegmentedPage(snapshot.page) || ctx.input.body.length > JUDGE_BODY_CHARS;
+  const bodyTruncated = isSegmentedPage(snapshot.page) || ctx.bodyTruncated;
   const generation = await publishChronicleGeneration(engine, {
     sourceId, pin, maintenance, decisionRequestId: null, signal: opts.signal, events: built.events,
     replaces: replacesPreviousGeneration(built, bodyTruncated),
@@ -421,8 +429,11 @@ export function defaultJudge(engine: BrainEngine): ChronicleJudge {
  * The slice ends at the array's own closing bracket (`matchingCloseBracket`),
  * not the last `]` in the reply, so a citation after it cannot widen it.
  */
-function parseJudgeJsonInner(text: string): ChronicleEventProposal[] | null {
-  const s = jsonReplyText(text);
+export function parseJudgeJson(text: string): ChronicleEventProposal[] | null {
+  if (!text) return null;
+  let s = text.trim();
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) s = fence[1].trim();
   const start = s.indexOf('[');
   const end = matchingCloseBracket(s, start);
   if (end === -1) return null;
@@ -432,37 +443,4 @@ function parseJudgeJsonInner(text: string): ChronicleEventProposal[] | null {
   } catch {
     return null;
   }
-}
-
-const CHRONICLE_ANSWER_KEY_RE = /"(?:when|what|who)"\s*:/;
-
-function guardEmptyEvents(text: string, result: ChronicleEventProposal[] | null): ChronicleEventProposal[] | null {
-  if (result !== null && result.length === 0 && CHRONICLE_ANSWER_KEY_RE.test(text)) {
-    return null;
-  }
-  return result;
-}
-
-export function parseJudgeJson(text: string): ChronicleEventProposal[] | null {
-  if (!text) return null;
-  const lead = stripLeadingReasoning(text);
-  if (lead.matched) {
-    return lead.text
-      ? guardEmptyEvents(startsWithJsonAnswer(lead.text) ? lead.text : text, parseJudgeJsonInner(lead.text))
-      : null;
-  }
-  const direct = parseJudgeJsonInner(text);
-  if (direct !== null && direct.length > 0) return direct;
-  const firstOnly = text.replace(/<(think|thinking)>[\s\S]*?<\/\1>/i, '').trim();
-  if (/<(?:think|thinking)>/i.test(firstOnly)) {
-    const once = parseJudgeJsonInner(firstOnly);
-    if (once !== null && once.length > 0) return once;
-  }
-  const stripped = stripReasoningBlocks(text);
-  if (stripped && stripped !== text.trim()) {
-    const retry = parseJudgeJsonInner(stripped);
-    if (direct !== null) return guardEmptyEvents(text, retry);
-    if (retry !== null) return guardEmptyEvents(text, retry);
-  }
-  return guardEmptyEvents(text, direct);
 }

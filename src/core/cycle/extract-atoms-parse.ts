@@ -3,7 +3,7 @@
  * anchor scan and the atom shape gate. Peeled out of extract-atoms.ts, which
  * re-exports the public names.
  */
-import { jsonReplyText, matchingCloseBracket, startsWithJsonAnswer, stripLeadingReasoning, stripReasoningBlocks } from '../llm-json.ts';
+import { matchingCloseBracket, stripReasoningBlocks } from '../llm-json.ts';
 import { ATOM_TYPES } from './extract-atoms-schema.ts';
 
 export interface ExtractedAtom {
@@ -60,34 +60,21 @@ export function parseAtomsOutcome(raw: string, stopReason?: string): AtomsParseO
   return outcome;
 }
 
-const ATOM_ANSWER_KEY_RE = /"(?:title|atom_type|body|concepts)"\s*:/;
-
-function guardEmptyAtoms(raw: string, outcome: AtomsParseOutcome): AtomsParseOutcome {
-  if (outcome.ok && outcome.atoms.length === 0 && ATOM_ANSWER_KEY_RE.test(raw)) {
-    return { ok: false, reason: 'empty array matched while reply contained atom fields' };
-  }
-  return outcome;
-}
-
 function parseAtomsText(raw: string): AtomsParseOutcome {
-  const lead = stripLeadingReasoning(raw);
-  if (lead.matched) {
-    const retry = lead.text ? parseAtomsOutcomeInner(lead.text) : { ok: false as const, reason: 'no JSON array in response' };
-    if (retry.ok) return guardEmptyAtoms(startsWithJsonAnswer(lead.text) ? lead.text : raw, retry);
-    // Preserve the raw failure reason only when raw also fails (never return a
-    // draft array parsed from inside <think>).
-    const direct = parseAtomsOutcomeInner(raw);
-    return direct.ok ? retry : direct;
-  }
   const direct = parseAtomsOutcomeInner(raw);
-  if (direct.ok && direct.atoms.length > 0) return direct;
+  if (direct.ok) return direct;
+  // Same reasoning-block hazard as the facts extractor: `indexOf('[')` below
+  // finds a bracket inside <think> when the model drafts its array while
+  // reasoning, so the parse fails and the page is halted. Ladder, not a
+  // pre-filter: raw first, stripped only on failure — and the ORIGINAL
+  // outcome is returned when the retry also fails, so error reasons are
+  // unchanged for non-reasoning models.
   const stripped = stripReasoningBlocks(raw);
   if (stripped && stripped !== raw.trim()) {
     const retry = parseAtomsOutcomeInner(stripped);
-    if (direct.ok) return guardEmptyAtoms(raw, retry);
-    if (retry.ok) return guardEmptyAtoms(raw, retry);
+    if (retry.ok) return retry;
   }
-  return guardEmptyAtoms(raw, direct);
+  return direct;
 }
 
 /**
@@ -130,8 +117,10 @@ function parseArrayAtOffset(
 }
 
 function parseAtomsOutcomeInner(raw: string): AtomsParseOutcome {
-  // Strip markdown code fences while ignoring triple backticks quoted inside JSON strings (#13394).
-  const cleaned = jsonReplyText(raw);
+  // Strip markdown code fences if the LLM wrapped JSON in them.
+  let cleaned = raw.trim();
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fenceMatch) cleaned = fenceMatch[1].trim();
 
   const firstStart = cleaned.indexOf('[');
   if (firstStart === -1) return { ok: false, reason: 'no JSON array in response' };

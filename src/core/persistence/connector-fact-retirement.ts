@@ -31,10 +31,10 @@ export interface ConnectorFactRetirementIntent extends Record<string, unknown> {
   note: string;
 }
 
-interface OwnedRow { id: number; row_num: number | null; source_markdown_slug: string | null; source: string | null; expired_at: string | null }
+interface OwnedRow { id: number; fact: string; entity_slug: string | null; row_num: number | null; source_markdown_slug: string | null; source: string | null; expired_at: string | null }
 
 async function ownedRows(db: BrainEngine, row: WriteRequest, intent: ConnectorFactRetirementIntent, lock = false): Promise<OwnedRow[]> {
-  const rows = await db.executeRaw<OwnedRow>('SELECT id,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND source_markdown_slug=$4 AND expired_at IS NULL ORDER BY id'
+  const rows = await db.executeRaw<OwnedRow>('SELECT id,fact,entity_slug,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND source_markdown_slug=$4 AND expired_at IS NULL ORDER BY id'
     + (lock ? ' FOR UPDATE' : ''), [row.source_id, intent.fact_ids, intent.fact_source, row.slug]);
   return rows.map(r => ({ ...r, id: Number(r.id), row_num: r.row_num === null ? null : Number(r.row_num) }));
 }
@@ -57,7 +57,7 @@ export async function prepareConnectorFactRetirement(engine: BrainEngine, row: W
   const live = await ownedRows(engine, row, intent);
   if (!live.length) return { observedRevision, noop: true, apply: async () => ({ facts_retired: 0 }) };
   const rowNums = live.flatMap(r => r.row_num === null ? [] : [r.row_num]);
-  const page = rowNums.length ? await prepareFenceRowRetirement(engine, row, config, row.slug, { rowNum: rowNums, note: intent.note, validUntil: new Date() }) : null;
+  const page = rowNums.length ? await prepareFenceRowRetirement(engine, row, config, row.slug, { rowNum: rowNums, note: intent.note, validUntil: new Date(), facts: live }) : null;
   const key = JSON.stringify(live);
   const validate = async (tx: BrainEngine) => {
     if (JSON.stringify(await ownedRows(tx, row, intent, true)) !== key) throw refusal(row, 'The connector\'s facts changed during preparation.', 'A fact this request retires changed while it was prepared.');
