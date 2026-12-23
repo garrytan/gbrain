@@ -327,7 +327,7 @@ export function linkNextUrl(link: string): string | null {
 // ── Scope resolution ─────────────────────────────────────────────────────────
 
 export interface RawRepo {
-  id: number;
+  id?: number;
   full_name: string;
   private: boolean;
   archived: boolean;

@@ -56,7 +56,7 @@ export interface RepoAccess { id: number | null; name: string; renamed_to?: stri
 export async function listRepoAccess(cfg: GitHubSourceConfig, client: GitHubClient, signal?: AbortSignal): Promise<RepoAccess[]> {
   const of = (name: string, repo: RawRepo): RepoAccess => {
     const now = repo.full_name?.toLowerCase();
-    return { id: Number.isSafeInteger(repo.id) ? repo.id : null, name, ...(now && now !== name ? { renamed_to: now } : {}), visibility: repo.private === false ? 'public' : 'private' };
+    return { id: typeof repo.id === 'number' && Number.isSafeInteger(repo.id) ? repo.id : null, name, ...(now && now !== name ? { renamed_to: now } : {}), visibility: repo.private === false ? 'public' : 'private' };
   };
   if (cfg.scope === 'auto') {
     const rows = await client.fetchAllPages<RawRepo>('/user/repos?affiliation=owner,collaborator,organization_member&sort=full_name', { signal });
