@@ -31,8 +31,9 @@ describe('bootstrap same-turn write-back contract', () => {
     expect(plugin.shared_deps).toContain('skills/_AGENT_README.md');
     const onboarding = readFileSync(join(root, 'skills', '_AGENT_README.md'), 'utf8');
     expect(onboarding).toContain('## The memory loop');
-    expect(onboarding).toContain('Start with keyless recall and explicit remembering');
-    expect(onboarding).toContain('Automatic capture is off until the user opts in');
+    expect(onboarding).toContain('Start with keyless recall and saving');
+    expect(onboarding).toContain('following `skills/conventions/saving-facts.md`');
+    expect(onboarding).toContain('When saving is off, save only what the user asks for');
     expect(onboarding).toContain('A chat-only request suppresses writes');
     expect(onboarding).toContain('Verify with `recall`, `entity`, or `get_page`');
   });
