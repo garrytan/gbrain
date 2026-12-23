@@ -337,6 +337,52 @@ for (const backend of testBackends()) {
         expect((await target.getTags(page.slug)).sort()).toEqual(['code', 'python', 'reviewed']);
       }, 60_000);
 
+      test('a title the owner gave a code page survives export and import', async () => {
+        const page = CODE[0]!;
+        await importCodeFile(source, page.file, page.text, { noEmbed: true });
+        await source.executeRaw("UPDATE pages SET title='The widget planner' WHERE slug=$1", [page.slug]);
+        const dir = tempDir('title');
+        await isolated(() => runExport(source, ['--dir', dir]));
+        expect((await importDir(dir)).errors).toBe(0);
+        expect((await target.getPage(page.slug))!.title).toBe('The widget planner');
+      }, 60_000);
+
+      test('a trust label added to an unchanged exported code page lowers its trust', async () => {
+        const slug = 'src-planner-py';
+        const path = join(tempDir('label'), `${slug}.md`);
+        const content = asExported('def example():\n    return "This is a canaryfeather example."\n');
+        writeFileSync(path, content);
+        await importFromFile(target, path, `${slug}.md`, { noEmbed: true });
+        expect(await seenAtOwnerTrust(slug)).toEqual(['get_page', 'get_chunks', 'search', 'query']);
+        writeFileSync(path, content.replace('type: code\n', 'type: code\ntrust_tier: external_untrusted\n'));
+        await importFromFile(target, path, `${slug}.md`, { noEmbed: true });
+        expect(await target.executeRaw('SELECT page_kind, trust_tier FROM pages WHERE slug=$1', [slug])).toEqual([{ page_kind: 'code', trust_tier: 'external_untrusted' }]);
+        expect(await seenAtOwnerTrust(slug)).toEqual([]);
+      }, 60_000);
+
+      test('another file whose name gives the same slug does not replace an exported code page', async () => {
+        const dir = tempDir('collision');
+        write(dir, 'src-planner-py.md', asExported(PLANNER));
+        expect(await importDir(dir)).toMatchObject({ imported: 1, errors: 0 });
+        write(dir, 'Src Planner Py.md', asExported('def unrelated():\n    return 0\n'));
+        await importDir(dir, '--fresh');
+        expect(await structure(target, 'src-planner-py')).toMatchObject({ page_kind: 'code', text: PLANNER.trim(), source_path: 'src-planner-py.md' });
+      }, 60_000);
+
+      test('an exported code page cannot make its subject a child while helpers can read records about it', async () => {
+        const slug = 'src-planner-py';
+        const path = join(tempDir('household'), `${slug}.md`);
+        const withRole = (role: string) => asExported(PLANNER).replace('type: code\n', `type: code\nhousehold_role: ${role}\n`);
+        writeFileSync(path, withRole('adult'));
+        await importFromFile(target, path, `${slug}.md`, { noEmbed: true });
+        await target.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,timeline,frontmatter) VALUES ('default','household/checkup-example','household','Checkup','Synthetic record.','',$1::text::jsonb)`,
+          [JSON.stringify({ about: [slug], kind: 'appointment', household_audience: 'shared', readable_by: ['group:household-helpers'] })]);
+        writeFileSync(path, withRole('child'));
+        const refused = await importFromFile(target, path, `${slug}.md`, { noEmbed: true }).catch((error: unknown) => error);
+        expect(refused).toMatchObject({ code: 'household_reclassify' });
+        expect((await target.getPage(slug))!.frontmatter.household_role).toBe('adult');
+      }, 60_000);
+
       test('an exported code page whose privacy label is misspelled is held, not imported readable', async () => {
         const page = CODE[0]!;
         const dir = await exportedCode();
@@ -561,6 +607,24 @@ for (const backend of testBackends()) {
           for (const page of CODE) write(root, `${page.slug}.md`, readFileSync(join(dir, `${page.slug}.md`), 'utf8'));
           commitAll(root);
         } });
+      }, 120_000);
+
+      test('a sync of an older commit does not undo a privacy label the page gained since', async () => {
+        const slug = 'src-planner-py';
+        const databaseUrl = backend === 'postgres' ? process.env.DATABASE_URL : undefined;
+        await managedBrain(async ({ engine, ctx, root }) => {
+          const sync = (full: boolean) => performSync(engine, { sourceId: 'default', noEmbed: true, noPull: true, full });
+          await sync(false);
+          const path = join(root, `${slug}.md`);
+          const { page: { knowledge_revision } } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+          await operationsByName.put_page!.handler(ctx, { slug, expected_revision: knowledge_revision, request_id: randomUUID(),
+            content: readFileSync(path, 'utf8').replace('type: code\n', 'type: code\nvisibility: private\n') });
+          expect(readFileSync(path, 'utf8')).toContain('visibility: private');
+          expect(git(root, 'show', `HEAD:${slug}.md`)).not.toContain('visibility: private');
+          await sync(true);
+          expect(await engine.executeRaw("SELECT page_kind, frontmatter->>'visibility' AS visibility FROM pages WHERE slug=$1", [slug])).toEqual([{ page_kind: 'code', visibility: 'private' }]);
+          expect(readFileSync(path, 'utf8')).toContain('visibility: private');
+        }, { ...(databaseUrl ? { databaseUrl } : {}), setup: ({ root }) => { write(root, `${slug}.md`, asExported(PLANNER)); commitAll(root); } });
       }, 120_000);
 
       test('a Git sync of an exported folder stores code pages on a brain without managed persistence', async () => {
