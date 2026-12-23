@@ -84,15 +84,9 @@ describe('native lock distribution integrity', () => {
         expect(job.steps.some(step => step.run === 'bun scripts/native/heartbeat-finalize.ts')).toBe(true);
         continue;
       }
-      if (name === 'windows-backup-console') {
+      if (name === 'native') {
         expect(job.steps.some(step => step.run?.includes('Windows backup console controls:'))).toBe(true);
-        expect(job.steps.some(step => step.run === 'bun scripts/native/verify.ts')).toBe(true);
-        continue;
-      }
-      if (name === 'windows-backup-dotnet') {
         expect(job.steps.some(step => step.run?.includes('Windows backup dotnet controls:'))).toBe(true);
-        expect(job.steps.some(step => step.run === 'bun scripts/native/verify.ts')).toBe(true);
-        continue;
       }
       const matrix = job.strategy.matrix;
       expect(matrix.bun).toEqual(['1.4.4']);

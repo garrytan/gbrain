@@ -20,6 +20,7 @@ import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
 import { RECOVERY_VERSION } from '../../core/frontmatter-recovery.ts';
 import { importSizeLimit, contentRefusalFromReceipt, isContentRefusal, type ContentRefusal } from '../../core/import-screen.ts';
 import { slugConflictHoldMessage, type ImportResult } from '../../core/import-file.ts';
+import { FrontmatterLanguageError } from '../../core/data-frontmatter.ts';
 import { classifyImportHold, parseMarkdown, sourceGitScope } from '../../core/markdown.ts';
 import { noncanonicalPrivateHold } from '../../core/persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from '../../core/persistence/readers-request.ts';
@@ -366,8 +367,13 @@ const owedRename = (holds: LegacyHolds, path: string): SyncRename | undefined =>
 function pageFacts(root: string, path: string): { id: unknown; title: string; text: string } | null {
   const filePath = fileUnderRoot(root, path);
   if (!filePath || typeof currentVersion(filePath) !== 'string') return null;
-  const file = parseMarkdown(readImportContent(filePath)!.content, path);
-  return { id: file.frontmatter.id ?? null, title: file.title, text: `${file.compiled_truth}\n${file.timeline}` };
+  try {
+    const file = parseMarkdown(readImportContent(filePath)!.content, path);
+    return { id: file.frontmatter.id ?? null, title: file.title, text: `${file.compiled_truth}\n${file.timeline}` };
+  } catch (error) { // silent-read-ok: a first line such as `--- draft` names a frontmatter language gbrain doesn't read (#13849); the import screen holds that file
+    if (error instanceof FrontmatterLanguageError) return null;
+    throw error;
+  }
 }
 
 /**
