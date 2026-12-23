@@ -15,7 +15,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { operations } from '../src/core/operations.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
-import { PRIVATE_MARK_CLAUSE, PRIVATE_MARK_PROMPT, PRIVATE_WHEN } from '../src/core/private-mark.ts';
+import { PRIVATE_MARK_CLAUSE, PRIVATE_MARK_PROMPT } from '../src/core/private-mark.ts';
 import { privateItemsNotices } from '../src/core/private-mark-notice.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { renderBrainFirstBlock } from '../src/core/setup/brain-first.ts';
@@ -122,10 +122,8 @@ describe('the agent gets one text about the mark, wherever it looks', () => {
     expect(buildMcpInstructions({ tools: { callable: t => t === 'search' } })).not.toContain(PRIVATE_MARK_CLAUSE);
   });
 
-  test('every tool that saves a page or a fact, with the setting listed on the starter surface', () => {
-    expect(buildToolDefs(operations).find(d => d.name === 'put_pages')?.description).toContain(PRIVATE_WHEN);
-    const defs = buildToolDefs(filterOpsForSurface(operations, 'starter'));
-    for (const name of ['put_page', 'capture']) expect(defs.find(d => d.name === name)?.description).toContain(PRIVATE_WHEN);
-    expect(JSON.stringify(defs.find(d => d.name === 'remember')?.inputSchema.properties.visibility)).toContain('only the owner can read it');
+  test('remember lists the setting on the starter surface', () => {
+    const remember = buildToolDefs(filterOpsForSurface(operations, 'starter')).find(d => d.name === 'remember');
+    expect(JSON.stringify(remember?.inputSchema.properties.visibility)).toContain('only the owner reads it');
   });
 });

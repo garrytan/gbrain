@@ -72,7 +72,7 @@ const SERVED_STARTER_MAX_JSON_CHARS = 21_700; // GST-5395 (ossgb-1206 A1): +get_
 /** GBRA-156: the UTF-8 bytes of the served starter tools/list result (`{"tools":[...]}`, annotations included) that harnesses re-fetch every turn. */
 const SERVED_STARTER_MAX_RESULT_BYTES = 21_800; // GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 21,400 after GST-4984 B2)
 /** 4,042 at the cost wave + 586 for the operator contract's error protocol, notice prefix and memory loop (F1); no schema guidance moved here. */
-const INSTRUCTIONS_MAX_CHARS = 5_469; // GST-6435 (GBEV-267 P0): +142 for Clause 5 simple-lookup stop rule (prev 5_327); GST-4628: +108 for the one-line find_conflicts and entity_timeline clause after the governing rule (5,327 maximal); prev 5_219 — // GBRA-219 (#7795, GBRA-108 decision A): memory_conversation_mode joins starter (the per-conversation save switch, approved in the GBRA-219 plan), its description and the instructions clause trimmed first: +111 for the switch clause at the maximal rendering; #6007: +240 for the issue-required write guidance (put_pages, wait_ms); Cat 40 Hard round 4: +107 for batching lists of names (entity names, keyword OR) and sending independent calls together; d5b: +70 for the brief naming the fields compact `entity names` rows carry (the maximal rendering, record types enrolled; +39 at the default) instead of a `referenced_by` walk batch mode cannot do; F4: +63 for instruction 7's governing rule (the record whose terms are in effect on the date asked about governs; page dates are named as page dates), 74 characters longer than the "prefer the newest governing source" sentence it replaces, 11 paid by cutting "the best-ranked excerpts" to "top excerpts" in the same clause
+const INSTRUCTIONS_MAX_CHARS = 6_727; // GBRA-2101: +1,258 for the clause on the one privacy mark (when to mark, how, and what to share), the only text about it a connection without a harness instruction block gets (prev 5_469); GST-6435 (GBEV-267 P0): +142 for Clause 5 simple-lookup stop rule (prev 5_327); GST-4628: +108 for the one-line find_conflicts and entity_timeline clause after the governing rule (5,327 maximal); prev 5_219 — // GBRA-219 (#7795, GBRA-108 decision A): memory_conversation_mode joins starter (the per-conversation save switch, approved in the GBRA-219 plan), its description and the instructions clause trimmed first: +111 for the switch clause at the maximal rendering; #6007: +240 for the issue-required write guidance (put_pages, wait_ms); Cat 40 Hard round 4: +107 for batching lists of names (entity names, keyword OR) and sending independent calls together; d5b: +70 for the brief naming the fields compact `entity names` rows carry (the maximal rendering, record types enrolled; +39 at the default) instead of a `referenced_by` walk batch mode cannot do; F4: +63 for instruction 7's governing rule (the record whose terms are in effect on the date asked about governs; page dates are named as page dates), 74 characters longer than the "prefer the newest governing source" sentence it replaces, 11 paid by cutting "the best-ranked excerpts" to "top excerpts" in the same clause
 const DESCRIPTION_HARD_CAP = 1_200;
 const PARAM_DESCRIPTION_HARD_CAP = 200;
 
@@ -119,6 +119,8 @@ const PARAM_DESCRIPTION_HARD_CAP = 200;
  * corrected_fact, entity and receipt_id on starter, the other params on the full surface; measured at 620.
  * correct 640 -> 750 (GST-4058): the description says when to call it (a correction or a standing rule only), that a
  * rule can wait for owner approval, and to call remember for anything else; measured at 743.
+ * remember 1080 -> 1190 (GBRA-2101, the one privacy mark): `visibility` is on starter and core, because the instructions tell
+ * the agent to use it; described in one short sentence, measured at 1,184; the served list ceilings hold unchanged.
  * library_list 280 & library_cite 430 (GBLIB-289767, approved autoplan-jkfcro-20261221013659 D2): read-only reference library
  * discovery and exact cit:v1 verification join starter (37, 35 stdio) while core stays at 25 pure memory tools (<= 16,500 /
  * 18,000); measured at 255 and 408; all existing served core/starter char, token, byte, and instruction ceilings hold unchanged.
@@ -128,7 +130,7 @@ const TOOL_BUDGETS: Record<string, number> = {
   correct: 750, delta: 580, edit_page: 1500, entity: 550, entity_timeline: 610, find_anomalies: 400, find_conflicts: 490, forget: 530, get_agent_job: 270,
   get_backlinks: 710, get_ingest_log: 280, get_page: 810, get_recent_salience: 450, get_write_request: 360,
   library_cite: 430, library_list: 280, list_link_sources: 220, list_pages: 850, list_write_requests: 370, put_page: 1090,
-  memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 840, remember: 1080, request_tools: 530, resolve_slugs: 410, search: 1420,
+  memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 840, remember: 1190, request_tools: 530, resolve_slugs: 410, search: 1420,
   submit_agent: 420, synthesize: 510, traverse_graph: 600, whoami: 230,
 };
 

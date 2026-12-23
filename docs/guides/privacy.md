@@ -15,7 +15,7 @@ someone.
 - **We tell the owner's agent when something it read is private.** The result ends with a notice that names the private
   pages and facts, so the agent knows it before it writes or answers.
 - **We tell your agent how to use the mark.** This is the whole text. It's in the instructions that `gbrain setup`
-  writes, in the MCP server's instructions and in the tools that save:
+  writes and in the MCP server's instructions:
 
 <!-- BEGIN GENERATED private-mark (copied from src/core/private-mark.ts by bun run regen:all) -->
 GBrain has one privacy mark: private. Only the owner can get a private page through GBrain. Anyone the owner has added to this brain can read the rest. GBrain never decides what is private. You do, from what the user has told you.
