@@ -228,8 +228,17 @@ else
   [ "$answered" = 1 ] || die "GBrain Helper is installed but isn't answering on 127.0.0.1:$port. Read ~/Library/Logs/$program.log and run: launchctl print $label" 1
   say "GBrain Helper is answering on 127.0.0.1:$port."
 fi
-if ! { limited "$app/Contents/MacOS/$program" send-key allow; } 2>/dev/null; then
-  say "GBrain Helper can't send until you allow this at the Mac: \"$app/Contents/MacOS/$program\" send-key allow"
+# macOS may now ask for the login password. The question stays open after this script ends, and only sending waits for the answer.
+nohup "$app/Contents/MacOS/$program" send-key allow </dev/null >/dev/null 2>&1 &
+asking=$!
+for _ in 1 2 3 4 5; do
+  sleep 1
+  kill -0 "$asking" 2>/dev/null || break
+done
+if kill -0 "$asking" 2>/dev/null; then
+  say "macOS is asking for your login password on the Mac's screen, so this version can read its send keys. Type it and click Always Allow. Until then GBrain Helper can't send. If you missed it, run: \"$app/Contents/MacOS/$program\" send-key allow"
+elif ! wait "$asking"; then
+  say "GBrain Helper can't send yet. To see why and fix it, run this at the Mac: \"$app/Contents/MacOS/$program\" send-key allow"
 fi
 
 cat <<EOF

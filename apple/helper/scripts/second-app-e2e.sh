@@ -48,7 +48,7 @@ files() {
 password=made-up
 keychain="$HOME/Library/Keychains/second-app-e2e.keychain-db"
 old_default="$(security default-keychain -d user | sed -e 's/^ *"//' -e 's/"$//')"
-trap 'security default-keychain -d user -s "$old_default"; security list-keychains -d user -s "$old_default"; security delete-keychain "$keychain"; rm -rf "$second"' EXIT
+trap 'pkill -f "send-key allow"; security default-keychain -d user -s "$old_default"; security list-keychains -d user -s "$old_default"; security delete-keychain "$keychain"; rm -rf "$second"' EXIT
 security create-keychain -p "$password" "$keychain"
 security set-keychain-settings "$keychain"
 security unlock-keychain -p "$password" "$keychain"
@@ -73,7 +73,7 @@ step "the update, with nobody at the Mac"
 item io.gbrain.apple-helper >"$work/item"
 bash "$repo/apple/helper/scripts/install.sh" >"$work/install.log" 2>&1 || { cat "$work/install.log"; die "installing this helper"; }
 [ "$(designated)" = "$identity" ] || die "the signing identity changed"
-grep "can't send until you allow this at the Mac" "$work/install.log" || { cat "$work/install.log"; die "the installer doesn't say that sending waits for the owner"; }
+grep "Until then GBrain Helper can't send" "$work/install.log" || { cat "$work/install.log"; die "the installer doesn't say that sending waits for the owner"; }
 restart
 if "$helper" send-setup --off >"$work/off" 2>&1; then cat "$work/off"; die "the updated helper read the send keys without the owner"; fi
 grep 'send_keys_unreadable' "$work/off" || { cat "$work/off"; die "the updated helper doesn't say it can't read its send keys"; }
