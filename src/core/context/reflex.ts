@@ -37,6 +37,7 @@ import { join } from 'node:path';
 import { mkdirSync, appendFileSync } from 'node:fs';
 import { gbrainPath, loadConfig, isEnvDisabled, type GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import {
   extractCandidates,
   extractCandidatesFromWindow,
@@ -398,7 +399,17 @@ let _pgEngine: BrainEngine | null = null;
 let _pgPending: Promise<BrainEngine | null> | null = null;
 let _pgFailedUntil = 0; // cooldown so a transient connect failure doesn't storm
 
+/**
+ * The connection with its schema version recorded: connectEngine records it for every other command, and without it a
+ * brain that has held an owner-only source shows no page at all. A read of it that failed is tried again on the next turn.
+ */
 async function getPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEngine | null> {
+  const engine = await connectPostgresEngine(cfg);
+  if (engine && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  return engine;
+}
+
+async function connectPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEngine | null> {
   if (_pgEngine) return _pgEngine;
   if (Date.now() < _pgFailedUntil) return null;
   if (_pgPending) return _pgPending;

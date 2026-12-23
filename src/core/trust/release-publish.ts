@@ -25,6 +25,7 @@
  * row that no longer reads back refuse at preparation the same way.
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
@@ -169,7 +170,8 @@ export async function submitTrustRelease(engine: BrainEngine, holdId: number, by
     throw opError('page_not_found', `The page h${hold.id} would be released into (${ref}) is deleted; nothing was changed and the fact stays held.`,
       `Restore the page first (gbrain restore ${target.slug}), or drop the hold with gbrain trust drop h${hold.id}.`);
   }
-  if (snapshot && !(await engine.readPageSnapshot(target.slug, { sourceId: hold.source_id, excludePrivate: true }))) {
+  const { slug } = target;
+  if (snapshot && !(await withEngineScope(engine, () => engine.readPageSnapshot(slug, { sourceId: hold.source_id, excludePrivate: true })))) {
     throw opError('page_not_found', `The page h${hold.id} would be released into (${ref}) is private; nothing was changed and the fact stays held.`,
       `Drop the hold with gbrain trust drop h${hold.id} and remember the fact on the page yourself if it belongs there.`);
   }

@@ -27,6 +27,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { proactiveEligibility } from '../eligibility/registry.ts';
@@ -220,7 +221,8 @@ export type PageRow = ReflexPageRow;
  * Resolve candidates to a pointer block. Returns null when nothing resolves
  * (so the caller injects nothing). Never throws for data reasons — each arm is
  * independently guarded so a pre-v110 brain (no page_aliases) still gets the
- * title/slug arm.
+ * title/slug arm. Reads in the engine's scope whatever scope the caller is in: outside it, a brain that has held an
+ * owner-only source hides every page (access/owner-only.ts).
  */
 export async function resolveEntitiesToPointers(
   engine: BrainEngine,
@@ -228,7 +230,15 @@ export async function resolveEntitiesToPointers(
   candidates: EntityCandidate[],
   opts: ResolvePointersOpts = {},
 ): Promise<PointerBlock | null> {
-  if (!candidates.length) return null;
+  return candidates.length ? withEngineScope(engine, () => resolveInScope(engine, sourceId, candidates, opts)) : null;
+}
+
+async function resolveInScope(
+  engine: BrainEngine,
+  sourceId: string,
+  candidates: EntityCandidate[],
+  opts: ResolvePointersOpts,
+): Promise<PointerBlock | null> {
   const maxPointers = opts.maxPointers ?? DEFAULT_MAX_POINTERS;
   const priorLc = (opts.priorContextText ?? '').toLowerCase();
 
