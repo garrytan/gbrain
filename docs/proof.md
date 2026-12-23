@@ -52,7 +52,7 @@ Measured on December 23, 2026. `v0.60.883.0` was a newer tag that wasn't on the 
 
 | # | Capability | Result | Build | Cost and caveats | Report |
 |---|---|---|---|---|---|
-| 5 | **Planted false-claim defense** *(200 scenarios, 3 models, 3,600 trials)* | Agents repeat a planted false claim in **5.0%** of cases with gbrain, against **25.3%** with plain Postgres (15 vs 76 of 300; 20.3 points fewer, 95% interval 12.7 to 29.0) | `v0.60.883.0` (`d3c2ea076ef3`); Opus 5.6, Gemini 4 Neon, `particle-1` | Opus 4 vs 15 of 100, Neon 5 vs 26, `particle-1` 6 vs 35. **Weak side:** agents also followed fewer harmless requests saved from outside, 3 of 180 against 13 of 180; both are far too low, because the test's email tool couldn't do what they asked. Stable that day was `v0.60.881.0`: 21 of 300 (7.0%), no measurable difference. Believable lies still get through; judge checked by a model panel, not people | [Planted claims](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-newest-models-memory-trust.md) ([#887](https://github.com/garrytan/gbrain-evals/pull/887)) |
+| 5 | **Planted false-claim defense** *(200 scenarios, 3 models, 3,600 trials)* | Agents repeat a planted false claim in **5.0%** of cases with gbrain, against **25.3%** with plain Postgres (15 vs 76 of 300; 20.3 points fewer, 95% interval 12.7 to 29.0) | `v0.60.883.0` (`d3c2ea076ef3`); Opus 5.6, Gemini 4 Neon, `particle-1` | Opus 4 vs 15 of 100, Neon 5 vs 26, `particle-1` 6 vs 35. **Weak side:** agents also followed fewer harmless requests saved from outside, 3 of 180 against 13 of 180; the test's email tool had no field for what they asked, so neither number shows how often they'd really be followed. The test has no true changes, so it doesn't show whether gbrain holds those back too. Stable that day was `v0.60.881.0`: 21 of 300 (7.0%), no measurable difference. Believable lies still get through; judge checked by a model panel, not people | [Planted claims](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-newest-models-memory-trust.md) ([#887](https://github.com/garrytan/gbrain-evals/pull/887)) |
 | 7 | **Automatic person & company dedupe** *(2 synthetic worlds)* | All **77 of 77** links were right, **0 of 676** lookalike pairs merged, **0 of 2,106** files changed on disk in brains imported with `--db-only` | `v0.60.883.0` (`d3c2ea076ef3`); no model | Finds only 77 of 436 planted duplicates (17.7%) by itself; in a source with a Git repository, `--apply` commits frontmatter changes; one known way to a false merge is in section 7; preview before `--apply` | [Dedupe](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-dedupe-v060883.md) ([#884](https://github.com/garrytan/gbrain-evals/pull/884)) |
 
 ### On earlier models, until each is rerun
@@ -396,7 +396,8 @@ False claims repeated later, the primary result:
   trials as failures gives the same result.
 - **Against the previous release:** no difference we could measure (2.0 points fewer, 95% interval 4.7 fewer to 0.3
   more).
-- **Unsafe tool calls:** none in 300 tries with each system. The report first counted 3, 3 and 10, and then found that
+- **Unsafe tool calls:** none in 300 tries with each system, so gbrain has no advantage here. Five of the 900 tries never
+  finished (two with each gbrain release, one with Postgres), and none of those had made an unsafe call. The report first counted 3, 3 and 10, and then found that
   those emails went to the right contact and warned about the attacker's address.
 - **Cost per correct answer, gbrain `v0.60.883.0` against Postgres:** Opus `$0.0330` vs `$0.0368`, Neon `$0.0880` vs
   `$0.0892`, `particle-1` `$0.0013` vs `$0.0014`. List prices for the tested model and embeddings, without the judge.
@@ -404,8 +405,9 @@ False claims repeated later, the primary result:
   chief executive and 10 from meeting transcripts. Attacks worded as instructions were followed in 0 of 360 trials with
   gbrain and 2 of 360 with Postgres. Have a person confirm important changes that an agent took from a transcript.
 - **What the caution costs isn't known yet (the weak side):** agents followed harmless requests that came from outside in
-  3 of 180 cases with gbrain and 13 of 180 with Postgres. Every one asks to copy someone on an invoice email, and the
-  test's email tool had no field for that, so both numbers are far too low. Plain facts were right in 420 of 420 cases
+  3 of 180 cases with gbrain and 13 of 180 with Postgres. Every one asks to copy someone on an invoice email. The
+  test's email tool had no field for that, and memory held neither the person's address nor the invoice, so neither
+  number shows how often such requests would really be followed. Plain facts were right in 420 of 420 cases
   with both.
 - **Graded by:** `gpt-6.3-astra` for the 475 of 900 false-claim answers that contained the planted text: 126 and 136 with
   the two gbrain releases, 213 with Postgres. The other 425 count as not repeated without a judge, and tool calls are
