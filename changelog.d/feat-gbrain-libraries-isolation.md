@@ -14,6 +14,7 @@ bump: patch
 - Library searches honour `-word` and `-"a phrase"` exclusions.
 
 ### Fixed
+- Passwords and tokens are redacted in saved conversations that used a library the same way as in any other conversation.
 - Encyclopedia archives compressed in blocks index correctly when a record crosses two gzip members.
 - The library search deadline no longer counts the time the search process needs to start, and a default search that times out now says so instead of returning personal results alone.
 - `library_session_taint` records a session only when it received an excerpt or reopened a citation.

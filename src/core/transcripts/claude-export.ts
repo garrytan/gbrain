@@ -21,6 +21,7 @@ import type {
 } from './types.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 import { loadExportConversations } from './export-json.ts';
+import { scanOnly } from './render.ts';
 import { utcTimestamp } from './types.ts';
 
 export const CLAUDE_EXPORT_SPEC_TARGET: HostSpecTarget = {
@@ -85,7 +86,7 @@ export const claudeExportAdapter: TranscriptAdapter = {
       sessions++;
       // Claude writes the name from the conversation, so it can repeat what an excerpt said.
       const name = typeof c.name === 'string' && !library.marked ? c.name : null;
-      yield {
+      yield scanOnly({
         meta: {
           harness: 'claude-export',
           sessionId,
@@ -99,7 +100,7 @@ export const claudeExportAdapter: TranscriptAdapter = {
           ownerBasis: 'export_user',
         },
         messages,
-      };
+      }, name === null && typeof c.name === 'string' ? c.name : undefined);
     }
     return {
       bytesRead: size,

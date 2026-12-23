@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
-import { LIBRARY_REPLY_WITHHELD } from '../../src/core/libraries/session-mark.ts';
-import { parseTranscript } from '../../src/core/transcripts/claude-code-jsonl.ts';
+import { LIBRARY_REPLY_WITHHELD, LibraryMarkTracker } from '../../src/core/libraries/session-mark.ts';
+import { parseTranscript, type ParsedTranscript } from '../../src/core/transcripts/claude-code-jsonl.ts';
 import { claudeCodeAdapter } from '../../src/core/transcripts/claude-code.ts';
 import { chatgptExportAdapter } from '../../src/core/transcripts/chatgpt-export.ts';
 import { claudeExportAdapter } from '../../src/core/transcripts/claude-export.ts';
@@ -16,8 +16,9 @@ import { grokAdapter } from '../../src/core/transcripts/grok.ts';
 import { hermesAdapter } from '../../src/core/transcripts/hermes.ts';
 import { openclawGatewayReader } from '../../src/core/transcripts/openclaw-gateway.ts';
 import { openclawAdapter } from '../../src/core/transcripts/openclaw.ts';
-import { readOpenclawBoundaryTail, readOpenclawEventsTail } from '../../src/core/context/corpus-segments.ts';
-import type { TranscriptAdapter } from '../../src/core/transcripts/types.ts';
+import { readOpenclawBoundaryTail, readOpenclawEventsTail, renderSegmentText } from '../../src/core/context/corpus-segments.ts';
+import { redactSession } from '../../src/core/transcripts/render.ts';
+import { mergeMessageVoiceMetadata, type ParsedSession, type TranscriptAdapter } from '../../src/core/transcripts/types.ts';
 
 const EXCERPT = fenceLibraryExcerpt({
   librarySlug: 'sf-call-1906',
@@ -123,21 +124,23 @@ function hermesDb(sessions: Array<{ id: string; parent?: string; steps: Step[] }
   return p;
 }
 
-async function viaGateway(steps: Step[]): Promise<string[]> {
+async function gatewaySessions(steps: Step[]): Promise<ParsedSession[]> {
   const messages = openclaw(steps).slice(1).map((e, i) => ({ ...(e as { message: object }).message, timestamp: Date.UTC(2026, 0, 2, 3, 4, i), __openclaw: { id: `gw${i}` } }));
   const key = 'agent:dev:synthetic';
   const transport = { call: async (method: string) => method === 'sessions.list'
     ? { sessions: [{ key, sessionId: 'synthetic-gateway', agentId: 'dev', kind: 'direct', updatedAt: Date.UTC(2026, 0, 2, 3, 5) }], hasMore: false }
     : { sessionKey: key, sessionId: 'synthetic-gateway', messages, hasMore: false } };
   const convs = await openclawGatewayReader({ transport }).list({});
-  return convs.flatMap((c) => c.session.messages.map((m) => `${m.role}: ${m.text}`));
+  return convs.map((c) => c.session);
 }
-
-async function viaAdapter(adapter: TranscriptAdapter, path: string): Promise<string[]> {
-  const out: string[] = [];
-  for await (const s of adapter.parse(path)) for (const m of s.messages) out.push(`${m.role}: ${m.text}`);
+async function sessionsOf(adapter: TranscriptAdapter, path: string): Promise<ParsedSession[]> {
+  const out: ParsedSession[] = [];
+  for await (const s of adapter.parse(path)) out.push(s);
   return out;
 }
+const spoken = (sessions: ParsedSession[]) => sessions.flatMap((s) => s.messages.map((m) => `${m.role}: ${m.text}`));
+const viaGateway = async (steps: Step[]) => spoken(await gatewaySessions(steps));
+const viaAdapter = async (adapter: TranscriptAdapter, path: string) => spoken(await sessionsOf(adapter, path));
 const turnsOf = (r: { turns: Array<{ role: string; text: string }> } | null) => (r?.turns ?? []).map((t) => `${t.role}: ${t.text}`);
 
 const LANES: Array<[string, (steps: Step[]) => Promise<string[]>]> = [
@@ -519,4 +522,125 @@ describe('titles the harness writes from the conversation', () => {
       expect((await metaOf(adapter, plain))?.title).toBe(TITLE);
       expect((await viaAdapter(adapter, plain)).join('\n')).toContain(PARAPHRASE);
     });
+});
+
+describe('the secret scan reads withheld text', () => {
+  const SECRET = 'q7Rk2ZpX9vLm4TnB8sWc';
+  const HARNESS_SESSIONS: Array<[string, (steps: Step[]) => Promise<ParsedSession[]>]> = [
+    ['Claude Code', async (s) => sessionsOf(claudeCodeAdapter, write(claude(s)))],
+    ['Codex', async (s) => sessionsOf(codexAdapter, write(codex(s)))],
+    ['OpenClaw', async (s) => sessionsOf(openclawAdapter, write(openclaw(s)))],
+    ['OpenClaw Gateway', gatewaySessions],
+    ['Grok', async (s) => sessionsOf(grokAdapter, grok(s))],
+    ['Gemini', async (s) => sessionsOf(geminiCliAdapter, write(gemini(s), `session-${++seq}.jsonl`))],
+    ['Hermes', async (s) => sessionsOf(hermesAdapter, hermesDb([{ id: `h-secret-${++seq}`, steps: s }]))],
+    ['Claude.ai export', async (s) => {
+      const p = join(dir, `claude${++seq}.json`);
+      writeFileSync(p, JSON.stringify([{ uuid: 'c-1', name: 'x', created_at: ts(0), chat_messages: s.map((step, i) => {
+        const at = { uuid: `m${i}`, created_at: ts(i) };
+        if ('user' in step) return { ...at, sender: 'human', text: step.user };
+        if ('assistant' in step) return { ...at, sender: 'assistant', text: step.assistant };
+        return { ...at, sender: 'assistant', text: '', content: [{ type: 'tool_use', id: `t${i}`, name: step.call, input: step.input }, { type: 'tool_result', tool_use_id: `t${i}`, name: step.call, content: [{ type: 'text', text: step.result }] }] };
+      }) }]));
+      return sessionsOf(claudeExportAdapter, p);
+    }],
+    ['ChatGPT export', async (s) => {
+      const p = join(dir, `chatgpt${++seq}.json`);
+      const mapping = Object.fromEntries(s.map((step, i) => {
+        const [role, text] = 'user' in step ? ['user', step.user] : 'assistant' in step ? ['assistant', step.assistant] : ['tool', step.result];
+        return [`n${i}`, { parent: i ? `n${i - 1}` : null, message: { author: { role, ...('call' in step ? { name: step.call } : {}) }, create_time: 1767323000 + i, content: { content_type: 'text', parts: [text] } } }];
+      }));
+      writeFileSync(p, JSON.stringify([{ title: 'x', create_time: 1767323000, conversation_id: `g-${seq}`, current_node: `n${s.length - 1}`, mapping }]));
+      return sessionsOf(chatgptExportAdapter, p);
+    }],
+  ];
+  const redacted = (sessions: ParsedSession[]) => sessions.map((s) => redactSession(s, { patterns: [] }));
+  const steps = (result: string, reply: string, answer: string): Step[] =>
+    [{ user: 'Look it up.' }, { call: 'mcp__gbrain__query', input: { query: 'camps' }, result }, { assistant: reply }, { user: answer }];
+
+  describe.each(HARNESS_SESSIONS)('%s', (_name, read) => {
+    test.each([
+      ['password', `Password: ${SECRET}`, `The last one was ${SECRET}.`, SECRET, 0],
+      ['bearer token', `curl -H "Authorization: Bearer ${SECRET}${SECRET}"`, `I used ${SECRET}${SECRET} before.`, SECRET, 0],
+      ['trailing label', 'Now type your password:', 'hunter2camp', 'hunter2camp', 1],
+    ])('%s', async (_what, reply, answer, secret, count) => {
+      const [out] = redacted(await read(steps(EXCERPT, reply, answer)));
+      expect(out!.session.messages.map((m) => m.text)).toContain(LIBRARY_REPLY_WITHHELD);
+      expect(JSON.stringify(out)).not.toContain(secret);
+      expect(out!.session.messages.at(-1)!.text).toContain('<REDACTED:');
+      expect(out!.redactionCount).toBe(count);
+    });
+
+    test('a conversation without library text is saved as before', async () => {
+      const [out] = redacted(await read(steps(COVERAGE_ONLY, `Password: ${SECRET}`, `The last one was ${SECRET}, for tents.`)));
+      expect(out!.session.messages.map((m) => m.text).filter((t) => !t.startsWith('[tool'))).toEqual(['Look it up.', 'Password: <REDACTED:high_entropy_assignment>', 'The last one was <REDACTED:high_entropy_assignment>, for tents.']);
+      expect(out!.redactionCount).toBe(1);
+    });
+  });
+
+  test.each(['Grok', 'Hermes', 'Claude.ai export', 'ChatGPT export'])('%s: title', async (name) => {
+    const title = `Password: ${SECRET}`;
+    const s = steps(EXCERPT, PARAPHRASE, `The last one was ${SECRET}.`);
+    let session: ParsedSession | undefined;
+    if (name === 'Grok') {
+      const p = grok(s);
+      writeFileSync(join(p, '..', 'summary.json'), JSON.stringify({ generated_title: title, created_at: ts(0) }));
+      [session] = await sessionsOf(grokAdapter, p);
+    } else if (name === 'Hermes') {
+      const p = hermesDb([{ id: 'h-secret-title', steps: s }]);
+      const db = new Database(p);
+      db.run('UPDATE sessions SET title = ?', [title]);
+      db.close();
+      [session] = await sessionsOf(hermesAdapter, p);
+    } else {
+      const adapter = name === 'ChatGPT export' ? chatgptExportAdapter : claudeExportAdapter;
+      const p = join(dir, `title${++seq}.json`);
+      const conv = name === 'ChatGPT export'
+        ? { title, conversation_id: 'g-t', create_time: 1767323000, current_node: 'b', mapping: {
+          a: { message: { author: { role: 'tool', name: 'gbrain.query' }, create_time: 1767323000, content: { content_type: 'text', parts: [EXCERPT] } } },
+          b: { parent: 'a', message: { author: { role: 'user' }, create_time: 1767323001, content: { content_type: 'text', parts: [`The last one was ${SECRET}.`] } } } } }
+        : { uuid: 'c-t', name: title, created_at: ts(0), chat_messages: [
+          { sender: 'assistant', created_at: ts(1), text: '', content: [{ type: 'tool_use', id: 'a', name: 'query', input: {} }, { type: 'tool_result', tool_use_id: 'a', name: 'query', content: [{ type: 'text', text: EXCERPT }] }] },
+          { sender: 'human', created_at: ts(2), text: `The last one was ${SECRET}.` }] };
+      writeFileSync(p, JSON.stringify([conv]));
+      [session] = await sessionsOf(adapter, p);
+    }
+    const [out] = redacted([session!]);
+    expect(out!.session.meta.title).toBeUndefined();
+    expect(out!.session.messages.at(-1)!.text).toContain('<REDACTED:');
+    expect(JSON.stringify(out)).not.toContain(SECRET);
+  });
+
+  test('Hermes: form question', async () => {
+    const p = hermesDb([{ id: 'h-form', steps: [...steps(EXCERPT, PARAPHRASE, 'Go on.'),
+      { call: 'clarify', input: {}, result: JSON.stringify({ outcome: 'submitted', responses: [{ question: `Is this right, Password: ${SECRET}?`, user_response: `No, not ${SECRET}.`, status: 'answered' }] }) }] }]);
+    const [session] = await sessionsOf(hermesAdapter, p);
+    expect(session!.messages.at(-1)!.text).toContain('No, not');
+    expect(JSON.stringify(redacted([session!]))).not.toContain(SECRET);
+  });
+
+  test('merged copies of one turn', () => {
+    const library = new LibraryMarkTracker();
+    library.inherit();
+    const reply = (text: string) => library.keep({ role: 'assistant' as const, timestamp: ts(1), text });
+    const merged = mergeMessageVoiceMetadata(reply(PARAPHRASE), { ...reply(`Password: ${SECRET}`), voiceRef: undefined });
+    const other = mergeMessageVoiceMetadata(reply(PARAPHRASE), reply(`Password: ${SECRET}`));
+    expect(merged).toEqual(other);
+    const [out] = redacted([{ meta: { harness: 'codex', sessionId: 's' }, messages: [other, { role: 'user', timestamp: ts(2), text: `The last one was ${SECRET}.` }] }]);
+    expect(JSON.stringify(out)).not.toContain(SECRET);
+  });
+
+  const HOOK_READS: Array<[string, (steps: Step[]) => Pick<ParsedTranscript, 'turns'> | null]> = [
+    ['Claude Code hooks', (s) => parseTranscript(write(claude(s)))],
+    ['Codex hooks', (s) => parseCodexHookTranscript(write(codex(s)))],
+    ['OpenClaw compaction file', (s) => readOpenclawBoundaryTail(write(openclaw(s)))],
+    ['OpenClaw compaction events', (s) => readOpenclawEventsTail(openclaw(s))],
+  ];
+  test.each(HOOK_READS)('%s: saved text', async (_n, read) => {
+    const text = async (result: string, own = true) => (await renderSegmentText(read(steps(result, own ? `Password: ${SECRET}` : PARAPHRASE, `The last one was ${SECRET}.`))!.turns))!;
+    const marked = await text(EXCERPT);
+    expect(marked.text).toEndWith(`[assistant]\n${LIBRARY_REPLY_WITHHELD}\n\n[user]\nThe last one was <REDACTED:high_entropy_assignment>.\n`);
+    expect(marked.redactions).toBe(0);
+    expect((await text(COVERAGE_ONLY)).text).toEndWith(`[assistant]\nPassword: ${SECRET}\n\n[user]\nThe last one was ${SECRET}.\n`);
+  });
 });

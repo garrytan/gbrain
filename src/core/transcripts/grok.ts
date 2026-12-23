@@ -43,6 +43,7 @@ import type {
   TranscriptAdapter,
   TranscriptMessage,
 } from './types.ts';
+import { scanOnly } from './render.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP } from './types.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 
@@ -387,7 +388,7 @@ export const grokAdapter: TranscriptAdapter = {
     let sessions = 0;
     if (messages.length > 0) {
       sessions = 1;
-      yield {
+      yield scanOnly({
         meta: {
           harness: 'grok',
           sessionId,
@@ -404,7 +405,7 @@ export const grokAdapter: TranscriptAdapter = {
           },
         },
         messages,
-      };
+      }, library.marked ? summary.title : undefined);
     }
     const expectedEmpty = sessions === 0 && typedLines > 0 && skippedLines === 0;
     return {

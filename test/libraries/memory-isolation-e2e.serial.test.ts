@@ -190,3 +190,89 @@ test('the Memorable receipt carries no tool arguments written after a library ex
   expect(afterLibrary).not.toContain('sleeping in tents');
   expect(await receipt('Read')).toContain('sleeping in tents');
 }, 30_000);
+
+describe('the secret scan reads withheld text', () => {
+  const SECRET = 'q7Rk2ZpX9vLm4TnB8sWc';
+  const TOKEN = 'Zt4Wm9QxK2vR7pLc8NbY3sHd';
+  const WORDS: Array<['user' | 'assistant', string]> = [
+    ['assistant', `Password: ${SECRET}`], ['assistant', `curl -H "Authorization: Bearer ${TOKEN}"`], ['user', `The last ones were ${SECRET} and ${TOKEN}.`],
+  ];
+  const at = (i: number) => new Date(Date.UTC(2026, 0, 2, 3, 4, i)).toISOString();
+  const claude = () => writeClaude('mcp__gbrain__query', (assistant) => [
+    ...WORDS.map(([role, text], i) => role === 'assistant' ? assistant(6 + i, [{ type: 'text', text }]) : { sessionId: SESSION, entrypoint: 'cli', cwd: '/synthetic', isSidechain: false, timestamp: at(6 + i), type: 'user', message: { role, content: text } }),
+    assistant(20, [{ type: 'tool_use', id: 'tu3', name: 'Login', input: { password: SECRET } }]),
+  ]);
+  const codex = () => {
+    const root = join(tmp, 'codex', 'sessions');
+    mkdirSync(join(root, '2026', '01', '02'), { recursive: true });
+    const path = join(root, '2026', '01', '02', `rollout-2026-01-02T03-04-00-${SESSION}.jsonl`);
+    const call = (i: number, name: string, input: object) => ({ type: 'response_item', timestamp: at(i), payload: { type: 'function_call', name, call_id: `c${i}`, arguments: JSON.stringify(input) } });
+    writeFileSync(path, [
+      { type: 'session_meta', timestamp: at(0), payload: { id: SESSION, cwd: '/synthetic', source: 'cli' } },
+      call(1, 'mcp__gbrain__query', { query: 'camps' }),
+      { type: 'response_item', timestamp: at(2), payload: { type: 'function_call_output', call_id: 'c1', output: JSON.stringify({ content: [{ type: 'text', text: EXCERPT }] }) } },
+      ...WORDS.map(([role, text], i) => role === 'user'
+        ? { type: 'event_msg', timestamp: at(6 + i), payload: { type: 'user_message', message: text } }
+        : { type: 'response_item', timestamp: at(6 + i), payload: { type: 'message', role, content: [{ type: 'output_text', text }] } }),
+      call(20, 'login', { password: SECRET }),
+    ].map((l) => JSON.stringify(l)).join('\n') + '\n');
+    return { root, path };
+  };
+
+  test.each([['claude-code', false, claude], ['claude-code', true, claude], ['codex', false, codex], ['codex', true, codex]] as const)('%s: session end, Memorable %p', async (harness, memorable, store) => {
+    const { root, path } = store();
+    const codexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = join(tmp, 'codex');
+    mkdirSync(join(tmp, 'ws'), { recursive: true });
+    mkdirSync(join(tmp, '.gbrain'), { recursive: true });
+    try {
+      if (memorable) {
+        writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ integrations: { memorable: { enabled: true } } }));
+        await writeMemorableConsent();
+      }
+      await runHook(['session-end', '--harness', harness], { stdin: JSON.stringify({ session_id: SESSION, transcript_path: path, cwd: join(tmp, 'ws') }), transcriptRoot: root });
+      const saved = spooledText();
+      expect(saved).toContain('The last ones were <REDACTED:');
+      expect(saved).not.toContain(SECRET);
+      expect(saved).not.toContain(TOKEN);
+      if (!memorable) return;
+      const receipt = readFileSync(join(tmp, '.gbrain', 'integrations', 'hooks', 'session-receipts.jsonl'), 'utf8');
+      expect(receipt).toMatch(/login/i);
+      expect(receipt).not.toContain(SECRET);
+    } finally {
+      if (codexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = codexHome;
+    }
+  });
+
+  test('a compaction and the session end after it agree on the text, so it is saved once', async () => {
+    const { root, path } = claude();
+    mkdirSync(join(tmp, 'ws'), { recursive: true });
+    const stdin = JSON.stringify({ session_id: SESSION, transcript_path: path, cwd: join(tmp, 'ws') });
+    await runHook(['compact'], { stdin, transcriptRoot: root });
+    writeFileSync(path, readFileSync(path, 'utf8') + JSON.stringify({ type: 'system', subtype: 'compact_boundary', sessionId: SESSION, timestamp: at(30) }) + '\n');
+    await runHook(['session-end'], { stdin, transcriptRoot: root });
+    const saved = readdirSync(spool()).filter((f) => f.endsWith('.txt'));
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toContain('.seg-');
+    expect(spooledText()).not.toContain(SECRET);
+  });
+
+  test('archive run', async () => {
+    const { root } = claude();
+    const engine = new PGLiteEngine();
+    await engine.connect({});
+    try {
+      await engine.initSchema();
+      await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+      await setArchiveEnabled(engine, true);
+      await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-01-01', to: '2026-01-03', readers: fileArchiveReaders([{ format: 'claude-code', root, extension: '.jsonl' }]), now: new Date('2026-01-04T12:00:00Z') });
+      const stored = (await archivedPages(engine)).map((p) => p.body).join('\n');
+      expect(stored).toContain('The last ones were <REDACTED:');
+      expect(stored).not.toContain(SECRET);
+      expect(stored).not.toContain(TOKEN);
+    } finally {
+      await engine.disconnect();
+    }
+  }, 60_000);
+});

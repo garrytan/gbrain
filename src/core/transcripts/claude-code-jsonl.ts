@@ -36,7 +36,7 @@ import { stripPastedContent } from './pasted-content.ts';
 import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
-import { LibraryMarkTracker } from '../libraries/session-mark.ts';
+import { carryWithheld, LibraryMarkTracker, withholdInput } from '../libraries/session-mark.ts';
 import { observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
@@ -453,7 +453,7 @@ export function parseTranscript(
     if (collectToolCalls) {
       for (const c of entryToToolCalls(entry)) {
         const callIndex = toolCalls.length;
-        toolCalls.push(library.marked && opts.checkSkippedForLibraries === true ? { ...c, input: {} } : c);
+        toolCalls.push(library.marked && opts.checkSkippedForLibraries === true ? withholdInput({ ...c, input: capToolCallInput(c.input) }) : c);
         toolCallTurnIndexes.push(turns.length);
         if (collectWriteResultMeta && isCandidateWriteToolCall(c.name, c.input)) {
           candidateWriteCalls.push({ callIndex, toolUseId: c.id, toolName: c.name, lineNumber: lineIdx + 1 });
@@ -483,7 +483,7 @@ export function parseTranscript(
   // stays free of transcript-internal identifiers.
   const joinedToolCalls: ToolCallRecord[] = toolCalls.map((c) => {
     const ok = c.id !== undefined ? toolResults.get(c.id) : undefined;
-    return { name: c.name, input: capToolCallInput(c.input), ...(ok !== undefined ? { result: { ok } } : {}) };
+    return carryWithheld(c, { name: c.name, input: capToolCallInput(c.input), ...(ok !== undefined ? { result: { ok } } : {}) });
   });
   const recognizedOnly = size <= maxBytes && parsedLines > 0 && skippedLines === 0 && turns.length === 0 && messageRecords === 0 && scaffoldRecords > 0;
   const writeMeta: TranscriptWriteMeta | undefined = collectWriteResultMeta

@@ -1212,7 +1212,8 @@ export function createGBrainContextEngine(ctx: {
         // its egress task line from that text. Re-scan with highEntropy and REFUSE the relay on
         // any hit, logged content-free (fail-closed; the next compaction window re-evaluates).
         const scan = await import('./secret-scan.ts');
-        const [hit] = scan.redactFindings(rendered.text, { highEntropy: true }).redactions;
+        const { withheldText } = await import('./libraries/session-mark.ts');
+        const [hit] = [rendered.text, ...windowTurns.flatMap(withheldText)].flatMap((text) => scan.redactFindings(text, { highEntropy: true }).redactions);
         if (hit) {
           await hb.writeHeartbeat(hb.relayRefusalHeartbeat(hit), { trim: false });
           throw new Error('entropy_hit'); // caught below — receipt+relay skipped, checkpoint unaffected

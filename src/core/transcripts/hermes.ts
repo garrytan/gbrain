@@ -29,7 +29,7 @@ import {
 } from './hermes-snapshot.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { archiveMessageId } from './archive-message-id.ts';
-import { addScanOnlyTurn, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
+import { addScanOnlyTurn, scanOnly, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
 import type {
   FileDiagnostics,
   ParsedSession,
@@ -39,7 +39,7 @@ import type {
 } from './types.ts';
 import { hermesSavedOutputReader } from '../../libraries/transcript-side-reads.ts';
 import { LIBRARY_QUOTE_HEADER_PREFIX } from '../libraries/envelope-markers.ts';
-import { LIBRARY_REPLY_WITHHELD, LibraryMarkTracker } from '../libraries/session-mark.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 
 export const HERMES_SPEC_TARGET: HostSpecTarget = {
   id: 'hermes-state-db-2026-08',
@@ -540,11 +540,12 @@ function parseHermesSession(
       if (clarifyExactKey !== null && ownExactKeys) ownExactKeys.add(clarifyExactKey);
       const bucketClarifies = isDated ? datedClarifies : undatedClarifies;
       for (const { text, question: asked } of answers) {
-        const answer = { text, question: library.marked && asked.trim() ? LIBRARY_REPLY_WITHHELD : asked };
+        const question: TranscriptMessage = { role: 'assistant', timestamp: ts, text: asked };
+        const kept = asked.trim() ? library.keep(question) : question;
         // The question the assistant asked comes first, so the answer reads in context; it is never user speech.
-        if (answer.question.trim()) bucketMessages.push({ role: 'assistant', timestamp: ts, text: answer.question });
-        bucketClarifies.push({ toolCallId: m.tool_call_id, question: answer.question, index: bucketMessages.length });
-        bucketMessages.push({ role: 'user', timestamp: ts, text: answer.text });
+        if (asked.trim()) bucketMessages.push(kept);
+        bucketClarifies.push({ toolCallId: m.tool_call_id, question: kept.text, index: bucketMessages.length });
+        bucketMessages.push({ role: 'user', timestamp: ts, text });
       }
       continue;
     }
@@ -668,6 +669,7 @@ function parseHermesSession(
       for (const text of isolatedSummaries) addScanOnlyTurn(turns, undefined, text);
       setScanOnlyTurns(built, turns);
     }
+    if (library.marked) scanOnly(built, row.title ?? row.display_name);
   }
 
   return { built, ownUidKeys, ownUndatedUidKeys, ownExactKeys, filteredSyntheticRows, dedupedCarriedRows, unexplainedEmptyRows };
