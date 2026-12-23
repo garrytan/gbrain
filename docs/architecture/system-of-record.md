@@ -291,7 +291,6 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/change-reason.ts` (1): stamps a page write's `reason` on the snapshot its publication archived, inside that request's publication apply.
 - `src/core/persistence/connector-fact-retirement.ts` (1): the `retire_connector_facts` preparer expires a connector's own facts rows inside the page's coordinated publication.
 - `src/core/persistence/connector-google-receipts.ts` (2): request preparer.
-- `src/core/persistence/connector-sync.ts` (1): connector publication inside `withCoordinatedWrite`.
 - `src/core/persistence/derived-facts.ts` (1): the gated conversation fact insert (`insertDerivedFacts`) on unmanaged brains, in `writeDerivedFacts`' `maintenanceTransaction` at the page's derived tier.
 - `src/core/persistence/derived-retirement-hold.ts` (3): `retireDerivedPages` versions, soft-deletes and stamps retired derived pages (unmanaged extract_atoms stale atoms) in 500-page `maintenanceTransaction` chunks. `stampDerivedRetirement` is the one retirement stamp (`retired_by`, `retired_at`) every derived writer calls inside its own attributed or coordinated write (managed atom and generation retirements, `gbrain repair stale-atoms`, a journaled chronicle retire); it keeps the page's stored trust tier and write origin (#9456).
 - `src/core/persistence/facts-prepare.ts` (3): managed `extract_facts` request preparer.
@@ -306,7 +305,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/page-purge.ts` (2): the purge's in-transaction recheck (GST-2689) versions and soft-deletes a live page whose derived page was written mid-purge; it runs inside the `delete_page` request's coordinated publication (`page-prepare.ts` apply) and carries that request.
 - `src/core/persistence/prepared-maintenance.ts` (5): managed maintenance request preparer (consolidation closes an unfenced fact in the database and a fenced one from its published fence cell; a held move clears the row number of the struck held rows it removes from their holding page).
 - `src/core/persistence/semantic-pages.ts` (1): `add_timeline_entry` request preparer.
-- `src/core/persistence/source-delete-tombstones.ts` (1): the soft delete of a page whose item is gone at its source, with its record (#13632): inside the connector request's coordinated publication on managed brains, in one `maintenanceTransaction` on unmanaged brains.
+- `src/core/persistence/source-delete-tombstones.ts` (2): the soft delete of a page whose item is gone at its source, with its record and the version saved first (#13632): inside the connector request's coordinated publication on managed brains, in one `maintenanceTransaction` on unmanaged brains.
 - `src/core/persistence/sync-delete-tombstones.ts` (1): `keepDeletedPages`, a connector's deletions kept for review during a classic sync under a claim (#13375); the soft delete and its records run in one `maintenanceTransaction`.
 - `src/core/persistence/sync-image.ts` (2): managed sync image request preparer; a Git rename retires the old page inside the same publication.
 - `src/core/persistence/sync-prepare.ts` (4): managed sync request preparer.
