@@ -186,7 +186,7 @@ import { assertEmbeddedEmbedding, embeddedSchemaEmbedding, isEmbeddedEngine } fr
 import { DELETE_BATCH_SIZE, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from './engine-constants.ts';
 import { PageMissingError } from './engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
-import { acquireLock, pgliteLockDirFor, releaseLock, type LockHandle } from './pglite-lock.ts';
+import { acquireLock, pgliteLockDirFor, publishHeldOwner, releaseLock, type LockHandle } from './pglite-lock.ts';
 import { assertPgliteGraduationOpenable } from './persistence/graduation-custody.ts';
 import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
@@ -1024,6 +1024,7 @@ export class PGLiteEngine implements BrainEngine {
     if (!config.database_path || !lock.acquired) throw new Error('A held-lock open needs a persistent datastore and its held kernel lock');
     if (lock.lockDir !== pgliteLockDirFor(config.database_path)) throw new Error('The held kernel lock does not belong to this datastore');
     if (this._db || this._connectPromise) throw new Error('PGLite engine is already connected or connecting');
+    publishHeldOwner(config.database_path, lock);
     this._adoptedLock = lock;
     return this._connectWithRootRegistration(config, true);
   }
