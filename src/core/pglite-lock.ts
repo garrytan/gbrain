@@ -154,7 +154,7 @@ export function readProcessArgs(pid: number, deps?: ProcessCommandProbeDeps): st
   if ((deps?.platform ?? process.platform) === 'win32') return readProcessCommand(pid, deps);
   const exec = deps?.execFile ?? execFileSync;
   try {
-    const out = exec('ps', ['-p', String(pid), '-o', 'args='], {
+    const out = exec('ps', ['-ww', '-p', String(pid), '-o', 'args='], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 1000,

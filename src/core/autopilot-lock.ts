@@ -66,7 +66,7 @@ export function readProcessCommand(pid: number, deps: ProcessCommandProbeDeps = 
     // Not Linux (no /proc) or unreadable — fall through to ps.
   }
   try {
-    const out = exec('ps', ['-p', String(pid), '-o', 'args='], {
+    const out = exec('ps', ['-ww', '-p', String(pid), '-o', 'args='], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 1000,

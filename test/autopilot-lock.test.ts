@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import {
@@ -8,6 +8,7 @@ import {
   isPidAlive,
 } from '../src/commands/autopilot.ts';
 import { looksLikeGbrainAutopilotCommand, readProcessCommand } from '../src/core/autopilot-lock.ts';
+import { readProcessArgs } from '../src/core/pglite-lock.ts';
 
 let tmp: string;
 let lockPath: string;
@@ -171,6 +172,16 @@ describe('readProcessCommand', () => {
     });
     expect(cmd).not.toBeNull();
     expect((cmd ?? '').length).toBeGreaterThan(0);
+  });
+
+  test('ps is asked for the whole command: without a terminal, macOS ps cuts it at 79 columns, inside the flags of the gbrain start line', () => {
+    const flags = readFileSync(join(import.meta.dir, '..', 'src', 'cli.ts'), 'utf8').split('\n')[0]!.slice('#!/usr/bin/env -S '.length);
+    const command = `${flags} /Users/alice-example/.bun/bin/gbrain/src/cli.ts autopilot --repo /Users/alice-example/brain`;
+    const execFile = (file: string, args: string[]) => { expect(file).toBe('ps'); return args.includes('-ww') ? command : command.slice(0, 79); };
+    const readCmdlineFile = () => { throw new Error('ENOENT'); };
+    expect(readProcessCommand(1234, { platform: 'darwin', readCmdlineFile, execFile })).toBe(command);
+    expect(readProcessArgs(1234, { platform: 'darwin', readCmdlineFile, execFile })).toBe(command);
+    expect(looksLikeGbrainAutopilotCommand(command)).toBe(true);
   });
 
   test('falls back to ps when the cmdline file is empty (zombie)', () => {
