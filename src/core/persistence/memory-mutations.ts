@@ -30,10 +30,10 @@ import { readOnlyMirrorForgetError } from './unbound-source.ts';
 import { clientRequestIdOf, parseMutationPrecondition } from './preconditions.ts';
 import { grantedWriteSource, readsButWritesOnly, writeGrantRefusal } from './write-grant.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
-import { activeUnlinkedCopy, prepareMemoryMutation } from './memory-prepare.ts';
+import { activeUnlinkedCopy, prepareMemoryMutation, unstatedFactDate } from './memory-prepare.ts';
+import { statedDetails } from '../facts/restatement.ts';
 import { requestChannelTrust } from '../trust/channel.ts';
 import type { FactCandidate, SingleFactIntent } from '../facts/single-prepare.ts';
-import { storedClaim } from '../facts/typed-claim.ts';
 import { moreTrustedCopyTier, ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies, refuseMemberForgetReachingOtherCopies, refuseUndoReachingOtherFacts } from './forget-prepare.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -253,9 +253,7 @@ async function resolveRememberCompanionBinding(
   const { sourceId, source, slug, entitySlug, memberPage, p, factIntent, authority, excludePrivate, heldFor, sandbox, writeThrough, inferred } = input;
   const { binding } = input;
   if (heldFor) return binding;
-  const claim = storedClaim(p);
-  const retires = (d: { status: string; candidate: FactCandidate | null } | null) =>
-    d && (d.status === 'superseded' || (claim !== null && d.status === 'duplicate' && !storedClaim(d.candidate))) ? d.candidate : null;
+  const retires = (d: { status: string; candidate: FactCandidate | null } | null) => d?.status === 'superseded' ? d.candidate : null;
   let candidate = input.replacedCandidate;
   if (!candidate && p.replaces == null && entitySlug !== null && !memberPage) {
     const { decideReplacement, decideSingleFact } = await import('../facts/single-prepare.ts');
@@ -265,7 +263,7 @@ async function resolveRememberCompanionBinding(
         { pageSlug: slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: authority.slugPrefixes }).catch(() => null);
       candidate = linked?.restatedBy ? null : retires(linked);
     }
-    if (!candidate && claim !== null) {
+    if (!candidate) {
       const exact = await decideSingleFact(ctx.engine, sourceId, factIntent, null, null, undefined, { excludePrivate });
       candidate = retires(exact);
     }
@@ -340,7 +338,6 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   let entitySlug = linked?.target.slug ?? resolved?.slug ?? null;
   const { assertFactNotWithdrawn, decideReplacement, replacementVisibility } = await import('../facts/single-prepare.ts');
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  const claim = storedClaim(p);
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   let plan!: Awaited<ReturnType<typeof planRememberTarget>>;
   let visibility!: 'world' | 'private';
@@ -368,15 +365,14 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     }
     // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it.
     heldFor = p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null;
-    const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}) };
+    const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}),
+      stated: statedDetails({ ...p, valid_until: validUntil }, await unstatedFactDate(ctx.engine, p, plan.slug, plan.snapshot)) };
     let replacedCandidate: FactCandidate | null = null;
     // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
     if (p.replaces !== undefined && p.replaces !== null) {
       const replaced = await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
         { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes });
-      if (replaced.status === 'superseded' || (claim !== null && replaced.status === 'duplicate' && !storedClaim(replaced.candidate))) {
-        replacedCandidate = replaced.candidate;
-      }
+      if (replaced.status === 'superseded') replacedCandidate = replaced.candidate;
     }
     await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate, remote: ctx.remote !== false });
     try {

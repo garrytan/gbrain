@@ -16,7 +16,71 @@
  */
 import type { NewFact } from '../engine.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { facetOfMetric, PROFILE_METRIC_PREFIX } from '../profile/facets.ts';
 import { parseFactsFence, parseNumericCell, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+
+/**
+ * v0.35.4 (D-ENG-4) — normalized metric vocabulary.
+ *
+ * Seed map for common founder/company metrics. Free-text labels normalize
+ * to lowercase snake_case so trajectory queries don't fragment across
+ * capitalization variants. Unknown labels still pass through (lowercased
+ * + spaces → underscores) so the user can author arbitrary metrics
+ * without a code change. Exported so tests can pin the map.
+ */
+export const METRIC_NORMALIZATION_MAP: ReadonlyMap<string, string> = new Map([
+  // Revenue / financial
+  ['mrr', 'mrr'],
+  ['monthly recurring revenue', 'mrr'],
+  ['arr', 'arr'],
+  ['annual recurring revenue', 'arr'],
+  ['revenue', 'revenue'],
+  ['burn', 'burn_rate'],
+  ['burn rate', 'burn_rate'],
+  ['runway', 'runway'],
+  ['cash', 'cash'],
+  ['gross margin', 'gross_margin'],
+  // Funding
+  ['fundraise', 'fundraise'],
+  ['raise', 'fundraise'],
+  // People
+  ['headcount', 'headcount'],
+  ['team size', 'team_size'],
+  ['team', 'team_size'],
+  // Users / engagement
+  ['users', 'users'],
+  ['mau', 'mau'],
+  ['monthly active users', 'mau'],
+  ['dau', 'dau'],
+  ['daily active users', 'dau'],
+  ['churn', 'churn_rate'],
+  ['churn rate', 'churn_rate'],
+  // Unit economics
+  ['cac', 'cac'],
+  ['ltv', 'ltv'],
+]);
+
+/**
+ * Normalize a free-text metric label to lowercase snake_case. Known
+ * labels (seed map above) map to canonical names; unknown labels are
+ * lowercased + whitespace-collapsed → underscores. Returns undefined for
+ * empty / whitespace-only input so the caller can treat it as "no
+ * metric set" without an extra null check.
+ */
+export function normalizeMetricLabel(raw: string | undefined | null): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  // Lane 3 P1: a profile.<facet> metric with a valid facet (profile/facets.ts) is kept as written; any other profile.* label normalizes as before.
+  const facet = facetOfMetric(trimmed);
+  if (facet) return PROFILE_METRIC_PREFIX + facet;
+  const seed = METRIC_NORMALIZATION_MAP.get(trimmed);
+  if (seed) return seed;
+  // Collapse runs of whitespace to single underscore, strip non-alphanumeric
+  // edges. Allows users to write "Net Promoter Score" → `net_promoter_score`
+  // without registering it.
+  return trimmed.replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+}
 
 export const CLAIM_PARAM_KEYS = ['claim_metric', 'claim_value', 'claim_unit', 'claim_period'] as const;
 export type ClaimParamKey = typeof CLAIM_PARAM_KEYS[number];
@@ -107,6 +171,8 @@ export function storedClaim(row: ClaimRow | null | undefined): TypedClaim | null
 const CADENCE: Record<string, 'week' | 'month' | 'quarter' | 'year'> = {
   weekly: 'week', monthly: 'month', quarterly: 'quarter', annual: 'year', annually: 'year', yearly: 'year',
 };
+/** Whether a claim period names a calendar cadence, so each week, month, quarter or year has its own figure. */
+export const hasCadence = (period: string | null | undefined): boolean => Object.hasOwn(CADENCE, (period ?? '').trim().toLowerCase());
 const SQL_FORMAT = { year: 'YYYY', quarter: 'YYYY-"Q"Q', month: 'YYYY-MM', week: 'IYYY-"W"IW' } as const;
 const pad = (n: number): string => String(n).padStart(2, '0');
 

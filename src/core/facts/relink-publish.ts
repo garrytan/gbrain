@@ -14,9 +14,10 @@
  * Each fact's whole row is pinned by hash at admission. Preparation and the
  * locked validation classify every pinned fact the same way or the request
  * is refused as `revision_conflict`. An exact duplicate of an active fact on
- * the page (or of an earlier fact in the same request) is retired the way
- * phantom merge retires duplicates: moved to the entity, expired and
- * detached, never deleted. Relink never supersedes anything; similar facts
+ * the page (or of an earlier fact in the same request) that also says its
+ * dates and typed claim (restatement.ts) is retired the way phantom merge
+ * retires duplicates: moved to the entity, expired and detached, never
+ * deleted. Relink never supersedes anything; similar facts
  * stay active for the conflict sweep, which the request queues in the same
  * transaction.
  */
@@ -33,6 +34,8 @@ import type { WriteRequest } from '../persistence/model.ts';
 import { readFacts, type FactSnapshot } from '../persistence/prepared-maintenance.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { decideSingleFact } from './single-prepare.ts';
+import { isExtractedSource } from './audit-sources.ts';
+import { savedDetails, saysAllOf, type SavedFact } from './restatement.ts';
 import { isFactWithdrawn } from './withdrawal.ts';
 import { appendContextNote } from './subject-infer.ts';
 import { normalizeTargetFences } from '../fence-repair/import-step.ts';
@@ -117,7 +120,7 @@ function isActiveUnlinked(v: Record<string, unknown>, now: number): boolean {
 async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent, lock: boolean): Promise<Classified[]> {
   const current = await readFacts(db, row.source_id, intent.facts.map(f => f.id), lock, 'target', row.slug);
   const now = Date.now();
-  const seen = new Map<string, { id: number; visibility: string }>();
+  const seen = new Map<string, Array<{ id: number; visibility: string; saved: SavedFact }>>();
   const out: Classified[] = [];
   for (const f of intent.facts) {
     const snap = current.find(c => c.id === f.id);
@@ -135,12 +138,14 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
       out.push({ id: f.id, action: 'skip', reason: 'withdrawn' });
       continue;
     }
-    // The page projection indexes one active fence row per (claim, source), whatever
+    // The page projection indexes one active fence row per (claim, source, dates, typed claim), whatever
     // its visibility; a second one would be expired right after it was linked.
-    const [same] = await db.executeRaw<{ id: number | string; visibility: string }>(
-      `SELECT id, visibility FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL
-         AND expired_at IS NULL AND fact=$3 AND source IS NOT DISTINCT FROM $4 ORDER BY id LIMIT 1`,
-      [row.source_id, row.slug, String(v.fact), v.source ?? null]);
+    const saved = v as unknown as SavedFact;
+    const extracted = isExtractedSource(v.source as string | null);
+    const same = (await db.executeRaw<SavedFact & { id: number | string; visibility: string }>(
+      `SELECT id, visibility, fact, valid_from, valid_until, created_at, claim_metric, claim_value, claim_unit, claim_period FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL
+         AND expired_at IS NULL AND fact=$3 AND source IS NOT DISTINCT FROM $4 ORDER BY id`,
+      [row.source_id, row.slug, String(v.fact), v.source ?? null])).find(r => extracted || saysAllOf(r, saved));
     if (same) {
       out.push(same.visibility === visibility ? { id: f.id, action: 'retire', duplicateOf: Number(same.id) }
         : { id: f.id, action: 'skip', reason: 'visibility_conflict' });
@@ -160,19 +165,19 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
       }
     }
     const exact = await decideSingleFact(db, row.source_id,
-      { entity_slug: row.slug, fact: String(v.fact), kind: v.kind as never, visibility }, null);
+      { entity_slug: row.slug, fact: String(v.fact), kind: v.kind as never, visibility, ...(extracted ? {} : { stated: savedDetails(saved) }) }, null);
     if (exact.status === 'duplicate' && exact.candidate) {
       out.push({ id: f.id, action: 'retire', duplicateOf: Number(exact.candidate.id) });
       continue;
     }
     const key = JSON.stringify([String(v.fact), v.source ?? null]);
-    const earlier = seen.get(key);
+    const earlier = seen.get(key)?.find(e => extracted || saysAllOf(e.saved, saved));
     if (earlier !== undefined) {
       out.push(earlier.visibility === visibility ? { id: f.id, action: 'retire', duplicateOf: earlier.id }
         : { id: f.id, action: 'skip', reason: 'visibility_conflict' });
       continue;
     }
-    seen.set(key, { id: f.id, visibility });
+    seen.set(key, [...(seen.get(key) ?? []), { id: f.id, visibility, saved }]);
     out.push({ id: f.id, action: 'link', value: v, ...(isTrustTier(snap.trust_tier) ? { trustTier: snap.trust_tier } : {}), ...(snap.flagged ? { flagged: true } : {}) });
   }
   return out;
