@@ -8,29 +8,27 @@
  * reader below keeps using the real process.
  *
  * Nothing in the scope can end the serve or write to its stdout, which is JSON-RPC: `process.exit` ends the command, and
- * writes go to the caller. `process.env` answers with the caller's settings (`callerSettings`, its unset ones too) and
- * this process's other variables, provider keys included: the serve holds the brain's provider connections.
+ * writes go to the caller. `process.env` answers with the caller's settings (`callerSettings`, its unset ones too; they
+ * include the marks of an agent's shell, so an owner-only step sees who asks) and this process's other variables,
+ * provider keys included: the serve holds the brain's provider connections. `isTTY` tells of the caller's terminal.
  *
  * Not carried, because the runtime reads them from the process itself: a relative path given to `fs` (resolve it against
  * `hookSessionCwd()`), `os.homedir()` (the serve takes no command from another home) and the local time zone (`timeZone`).
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { CliOptions } from './cli-options.ts';
-import { hookSessionCwd } from './session-cwd.ts';
 
 /** What the calling CLI knows about itself; it travels with the command. */
 export interface HostedCaller {
   /** The command word and its arguments, global flags removed. */
   argv: string[];
   cliOptions: CliOptions;
-  /** Someone can answer a prompt in the caller's terminal. */
-  interactive: boolean;
-  humanStdout: boolean;
-  humanStderr: boolean;
+  /** Which of the caller's streams are a terminal. */
+  tty: { stdin: boolean; stdout: boolean; stderr: boolean };
   jsonGuard: 'document' | 'ndjson' | null;
-  /** The agent the caller runs under (interaction.ts ownerWriteAgentMarker). */
-  agentMarker?: string;
   hostBrain: boolean;
+  /** The directory the command was typed in. */
+  cwd: string;
   /** `callerSettings()` of the calling CLI. */
   env: Record<string, string>;
   /** The time zone the caller's process runs in. */
@@ -39,7 +37,7 @@ export interface HostedCaller {
   slowReadStartedAt?: number;
 }
 
-const SETTING = /^(GBRAIN_\w+|PATH|TZ|HERMES_HOME|GROK_HOME|CODEX_HOME|CLAUDE_CONFIG_DIR|GEMINI_\w+_(DIR|HOME))$/;
+const SETTING = /^(GBRAIN_\w+|CI|CLAUDECODE|(CLAUDE|CODEX|OPENCODE|OPENCLAW)_\w+|OPENCODE|PATH|TZ|TERM|NO_COLOR|FORCE_COLOR|HERMES_HOME|GROK_HOME|GEMINI_\w+_(DIR|HOME))$/;
 
 /** The variables of this process that say how a command behaves, as opposed to a provider's key: what a command run elsewhere has to see. */
 export function callerSettings(): Record<string, string> {
@@ -53,6 +51,8 @@ export class HostedCommand {
   exited = false;
   /** Over: what it left running in this process no longer acts for the caller. */
   settled = false;
+  /** interaction.ts said once that prompts are off. */
+  promptsOffNoted = false;
   /** What `process.env` is inside the scope. */
   readonly env: Record<string, string | undefined>;
   private readonly exitHooks: Array<(code: number) => void> = [];
@@ -126,7 +126,7 @@ export function withHostedCommand<T>(command: HostedCommand, fn: () => Promise<T
 
 let uninstall: (() => void) | undefined;
 
-/** `process.exit`, `process.stdout.write`, `process.env` and `process.cwd` ask the scope first; outside it they are what they were. Idempotent. */
+/** `process.exit`, `process.stdout.write`, `process.env`, `process.cwd` and `isTTY` ask the scope first; outside it they are what they were. Idempotent. */
 function installHostedProcess(): void {
   if (uninstall) return;
   const exit = process.exit, write = process.stdout.write, env = process.env, cwd = process.cwd;
@@ -141,7 +141,7 @@ function installHostedProcess(): void {
     ownKeys: () => Reflect.ownKeys(settings()),
     getOwnPropertyDescriptor: (_, key) => Reflect.getOwnPropertyDescriptor(settings(), key),
   });
-  process.cwd = () => active() ? hookSessionCwd() : cwd.call(process);
+  process.cwd = () => active()?.caller.cwd ?? cwd.call(process);
   process.exit = ((code?: number | string | null): never => {
     const command = store.getStore();
     if (!command) return exit.call(process, code as number);
@@ -156,7 +156,12 @@ function installHostedProcess(): void {
     if (callback) queueMicrotask(callback);
     return true;
   } as typeof process.stdout.write;
-  uninstall = () => { process.exit = exit; process.stdout.write = write; process.env = env; process.cwd = cwd; };
+  const terminals = (['stdin', 'stdout', 'stderr'] as const).map(name => {
+    const stream = process[name], was = stream.isTTY, own = Object.getOwnPropertyDescriptor(stream, 'isTTY');
+    Object.defineProperty(stream, 'isTTY', { configurable: true, enumerable: true, get: () => { const command = active(); return command ? command.caller.tty[name] : was; } });
+    return () => { if (own) Object.defineProperty(stream, 'isTTY', own); else delete (stream as { isTTY?: boolean }).isTTY; };
+  });
+  uninstall = () => { for (const restore of terminals) restore(); process.exit = exit; process.stdout.write = write; process.env = env; process.cwd = cwd; };
 }
 
 /** Test-only: the patches are process-global, so a test that hosts a command in its own process takes them back out. */

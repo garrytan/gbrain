@@ -11,7 +11,7 @@ import { jsonGuardActive } from '../core/cli-force-exit.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { gbrainPath, isThinClient, type GBrainConfig } from '../core/config.ts';
 import { callerSettings, processTimeZone } from '../core/hosted-command.ts';
-import { isHumanStderr, isHumanStdout, isInteractive, ownerWriteAgentMarker, promptLineStderr } from '../core/interaction.ts';
+import { promptLineStderr } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
 import { isHostedCommand } from '../core/persistence/hosted-commands.ts';
 import { persistenceConfigForBrain } from '../core/persistence/local-client.ts';
@@ -32,10 +32,10 @@ export async function maybeHostCommand(hostConfig: GBrainConfig | null, command:
     'Run the same command again. What it had written is saved.',
     { fix: { argv: ['gbrain', ...argv], consent: [], actor: 'agent', requires_exclusive: false, why: 'The same command reads what is saved and continues from there.' } });
   const send = hostedRunSender('writer_command', randomUUID(), config, ownerGone);
-  const interactive = isInteractive(), marker = ownerWriteAgentMarker(), readStarted = slowReadStartedAt();
-  const start = await send({ ...hostedStart(argv, cli.brain ?? null, brainId, interactive), home: gbrainPath(), user_home: homedir(), caller: {
-    cli_options: cli, interactive, human_stdout: isHumanStdout(), human_stderr: isHumanStderr(), json_guard: jsonGuardActive(), host_brain: brainId === HOST_BRAIN_ID, settings: callerSettings(), time_zone: processTimeZone(),
-    ...(marker ? { agent_marker: marker } : {}), ...(readStarted !== undefined ? { slow_read_started_at: readStarted } : {}),
+  const tty = { stdin: process.stdin.isTTY === true, stdout: process.stdout.isTTY === true, stderr: process.stderr.isTTY === true }, readStarted = slowReadStartedAt();
+  const start = await send({ ...hostedStart(argv, cli.brain ?? null, brainId, tty.stdin), home: gbrainPath(), user_home: homedir(), caller: {
+    cli_options: cli, tty, json_guard: jsonGuardActive(), host_brain: brainId === HOST_BRAIN_ID, settings: callerSettings(), time_zone: processTimeZone(),
+    ...(readStarted !== undefined ? { slow_read_started_at: readStarted } : {}),
   } });
   if (start.hosted !== true) return false;
   await followHostedRun(owner, send, { ownerGone, ask: async question => ({ text: await promptLineStderr(question) }), passSignals: true });

@@ -12,6 +12,7 @@ import { gbrainPath } from '../config.ts';
 import { getFtsLanguage } from '../fts-language.ts';
 import { HostedCommand, HostedCommandExit, processTimeZone, withHostedCommand, type HostedCaller } from '../hosted-command.ts';
 import { opError } from '../ops/contract.ts';
+import { holdSavedRulesOrRefuse } from '../policy/saved-rules.ts';
 import { withCallerShell } from '../session-cwd.ts';
 import { isHostedCommand } from './hosted-commands.ts';
 import { controlHostedRun, hasHostedRun, hostedCaller, hostedClientVisible, hostRun, readHostedStart, type HostedRun } from './hosted-run.ts';
@@ -30,7 +31,7 @@ export async function runCommandAdministration(engine: BrainEngine, params: Reco
   const writer = hostedCaller('A command run by the owner');
   const owner = writer.principal.id;
   if (params.action !== 'start') return controlHostedRun(params, owner, { invalid, gone });
-  const id = params.run_id, start = readHostedStart(params), caller = readCaller(params);
+  const id = params.run_id, start = readHostedStart(params), caller = readCaller(params, start?.cwd ?? '');
   if (!isWriteRequestId(id) || !start || !caller || typeof params.home !== 'string') throw invalid();
   const [command, ...args] = caller.argv;
   if (hasHostedRun(id)) return { hosted: true };
@@ -45,16 +46,17 @@ export async function runCommandAdministration(engine: BrainEngine, params: Reco
   return { hosted: true };
 }
 
-function readCaller(params: Record<string, unknown>): HostedCaller | null {
+function readCaller(params: Record<string, unknown>, cwd: string): HostedCaller | null {
   const { caller, args } = params;
   if (typeof caller !== 'object' || caller === null || !Array.isArray(args)) return null;
-  const { cli_options, interactive, human_stdout, human_stderr, json_guard, agent_marker, host_brain, settings, time_zone, slow_read_started_at } = caller as Record<string, unknown>;
-  if (typeof cli_options !== 'object' || cli_options === null || [interactive, human_stdout, human_stderr, host_brain].some(flag => typeof flag !== 'boolean')
-    || json_guard !== null && json_guard !== 'document' && json_guard !== 'ndjson' || agent_marker !== undefined && typeof agent_marker !== 'string'
+  const { cli_options, tty, json_guard, host_brain, settings, time_zone, slow_read_started_at } = caller as Record<string, unknown>;
+  if (typeof cli_options !== 'object' || cli_options === null || typeof host_brain !== 'boolean'
+    || typeof tty !== 'object' || tty === null || ['stdin', 'stdout', 'stderr'].some(name => typeof (tty as Record<string, unknown>)[name] !== 'boolean')
+    || json_guard !== null && json_guard !== 'document' && json_guard !== 'ndjson'
     || typeof settings !== 'object' || settings === null || Object.values(settings).some(value => typeof value !== 'string') || typeof time_zone !== 'string'
     || slow_read_started_at !== undefined && typeof slow_read_started_at !== 'number') return null;
-  return { argv: args as string[], cliOptions: cli_options as unknown as CliOptions, interactive: interactive as boolean, humanStdout: human_stdout as boolean, humanStderr: human_stderr as boolean,
-    jsonGuard: json_guard, hostBrain: host_brain as boolean, env: settings as Record<string, string>, timeZone: time_zone, ...(agent_marker !== undefined ? { agentMarker: agent_marker } : {}), ...(slow_read_started_at !== undefined ? { slowReadStartedAt: slow_read_started_at } : {}) };
+  return { argv: args as string[], cwd, cliOptions: cli_options as unknown as CliOptions, tty: tty as HostedCaller['tty'],
+    jsonGuard: json_guard, hostBrain: host_brain, env: settings as Record<string, string>, timeZone: time_zone, ...(slow_read_started_at !== undefined ? { slowReadStartedAt: slow_read_started_at } : {}) };
 }
 
 async function runCommand(engine: BrainEngine, command: string, args: string[], caller: HostedCaller, run: HostedRun): Promise<number> {
@@ -64,6 +66,7 @@ async function runCommand(engine: BrainEngine, command: string, args: string[], 
   const hosted = new HostedCommand(caller, { signal: run.controller.signal, print: (stream, text) => run.push(stream, text), ask: question => run.ask(question), stopsItself: yes => { run.stops = yes; }, callerGone: () => run.orphaned });
   return withHostedCommand(hosted, async () => {
     try {
+      if (!connect?.readOnly) await holdSavedRulesOrRefuse(engine);
       await dispatchConnectedCommand(command, brain, args);
     } catch (error) {
       // An exit that something in between turned into another error is still the exit.

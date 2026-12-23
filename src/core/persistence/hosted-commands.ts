@@ -5,7 +5,7 @@
  */
 const HOSTED_COMMANDS: Readonly<Record<string, (args: readonly string[]) => boolean>> = {
   sources: ([sub]) => sub === 'status' || sub === 'list',
-  repair: ([kind]) => kind === 'file-drift',
+  repair: args => (args[0] === '--source' ? args[2] : args[0]) === 'file-drift',
   recall: args => !args.includes('--watch'),
   config: args => args[0] === 'get' || (args[0] === 'set' || args[0] === 'unset') && args[1]?.startsWith('memory.') === true && !args.some(arg => arg.startsWith('--pattern')),
   transcripts: ([group, sub]) => group === 'archive' && sub !== undefined && sub !== 'setup-import',

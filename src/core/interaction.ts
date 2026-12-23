@@ -43,8 +43,6 @@ const AGENT_CHILD_MARKER_VARS = ['GBRAIN_JOB_CHILD', 'GBRAIN_JOB_CHILD_CLI', 'GB
  * A marker can only add a refusal; its absence never proves the owner is at the keyboard.
  */
 export function ownerWriteAgentMarker(given?: NodeJS.ProcessEnv): string | null {
-  const hosted = given === undefined ? hostedCommand() : undefined;
-  if (hosted) return hosted.caller.agentMarker ?? null;
   const env = ambientEnv(given);
   const direct = agentProcessMarker(env);
   if (direct) return direct;
@@ -76,8 +74,10 @@ let forcedNoticePrinted = false;
 
 /** One stderr line per process when an agent marker or CI turns off prompts on two TTYs. */
 function noteForcedNonInteractive(cause: string): void {
-  if (forcedNoticePrinted) return;
-  forcedNoticePrinted = true;
+  const hosted = hostedCommand();
+  if (hosted ? hosted.promptsOffNoted : forcedNoticePrinted) return;
+  if (hosted) hosted.promptsOffNoted = true;
+  else forcedNoticePrinted = true;
   process.stderr.write(
     `[gbrain] prompts are off: ${cause} is set, so confirmations decline by default. ` +
     `A human at this terminal can set GBRAIN_INTERACTIVE=1 to answer prompts.\n`,
@@ -85,8 +85,6 @@ function noteForcedNonInteractive(cause: string): void {
 }
 
 export function isInteractive(probe: InteractiveProbe = {}): boolean {
-  const hosted = hostedCommand();
-  if (hosted) return hosted.caller.interactive;
   const env = ambientEnv(probe.env);
   const stdinTTY = probe.stdinIsTTY ?? process.stdin.isTTY === true;
   const stdoutTTY = probe.stdoutIsTTY ?? process.stdout.isTTY === true;
@@ -127,8 +125,6 @@ export function isHumanTerminal(probe: HumanTerminalProbe = {}): boolean {
 
 /** True when stdout (or stderr while the `--json` guard routes `console.log` there) is a human TTY. */
 export function isHumanStdout(env?: NodeJS.ProcessEnv): boolean {
-  const hosted = hostedCommand();
-  if (hosted) return hosted.caller.humanStdout;
   return isHumanTerminal({
     streamIsTTY: (isConsoleLogOnStderr() ? process.stderr.isTTY : process.stdout.isTTY) === true,
     env,
@@ -137,8 +133,6 @@ export function isHumanStdout(env?: NodeJS.ProcessEnv): boolean {
 
 /** True when stderr is an interactive human terminal (no agent marker or override). */
 export function isHumanStderr(env?: NodeJS.ProcessEnv): boolean {
-  const hosted = hostedCommand();
-  if (hosted) return hosted.caller.humanStderr;
   return isHumanTerminal({ streamIsTTY: process.stderr.isTTY === true, env });
 }
 

@@ -60,7 +60,7 @@ async function stopServe() {
 
 /** Clock readings, places in the write journal, which of the twins ran, and whether a serve is there to work the journal off. */
 const plain = (text: string, twin: 'a' | 'b') => text.replaceAll(`drift-${twin}`, 'drift-X').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z?/g, 'TIME').replace(/"(elapsed_ms|lag_seconds|oldest_age_seconds)": \d+/g, '"$1": 0')
-  .replace(/\b[0-9a-f]{64}\b/g, 'HASH').replace(/\b[0-9a-f]{8}-[0-9a-f-]{27}\b/g, 'UUID').replace(/\b[0-9a-f]{12}\b/g, 'HASH12').replace(/"(lifetime_ids|receipt_bytes|used|committed_through_request)": \d+/g, '"$1": 0').replace('"consumer": "local"', '"consumer": null');
+  .replace(/\b[0-9a-f]{64}\b/g, 'HASH').replace(/\b[0-9a-f]{8}-[0-9a-f-]{27}\b/g, 'UUID').replace(/\b[0-9a-f]{12}\b/g, 'HASH12').replace(/"(lifetime_ids|receipt_bytes|used|committed_through_request)": \d+/g, '"$1": 0').replace('"consumer": "local"', '"consumer": null').replace(/\b\d+s\b */g, 'AGE ');
 const drift = (twin: 'a' | 'b', ...args: string[]) => ['repair', 'file-drift', '--source', 'notes', '--slug', `drift-${twin}`, '--prefer', 'file', ...args];
 /** Pages whose files were removed: more of them than a sync or a repair deletes without GBRAIN_ALLOW_MASS_RECONCILE. */
 const GONE = Array.from({ length: 21 }, (_, i) => `bulk/page-${i + 1}`);
@@ -82,6 +82,7 @@ const COMMANDS: Array<(twin: 'a' | 'b') => string[]> = [
   twin => drift(twin),
   twin => drift(twin, '--json'),
   twin => drift(twin, '--json', '--dry-run'),
+  twin => ['repair', '--source', 'notes', 'file-drift', '--slug', `drift-${twin}`, '--prefer', 'file', '--json'],
   twin => drift(twin, '--json', '--apply', '--expect', '{hash}'),
   twin => drift(twin, '--apply', '--expect', '{hash}'),
   twin => drift(twin, '--json', '--apply', '--expect', '{hash}', '--yes'),
@@ -132,12 +133,12 @@ afterAll(async () => { await stopServe(); rmSync(home, { recursive: true, force:
 test('the direct runs are the behavior to match', () => {
   const status = JSON.parse(direct[0]!.out);
   expect(status.sources[0].git_holds).toMatchObject({ count: 1, items: [{ path: 'held.md', code: 'invalid_frontmatter', reason: 'needs_interpretation' }] });
-  expect(direct.slice(12).map(run => run.code)).toEqual([0, 0, 0, 3, 3, 0, 0, 12, 0, 0, 2, 0, 1, 0]);
-  expect(JSON.parse(direct[17]!.out).results[0]).toMatchObject({ applied: 1, complete: true });
+  expect(direct.slice(12).map(run => run.code)).toEqual([0, 0, 0, 0, 3, 3, 0, 0, 12, 0, 0, 2, 0, 1, 0]);
+  expect(JSON.parse(direct[18]!.out).results[0]).toMatchObject({ applied: 1, complete: true });
   expect(direct[9]!.out).toContain('Pacific/Honolulu');
-  expect(direct[20]!.out).toContain('openai:example-chat');
-  expect(JSON.parse(direct[21]!.out).covered).toEqual([{ harness: '*', day: '2026-01-01', file: '2026-01-01.md' }]);
-  expect(direct[24]!.out + direct[24]!.err).toContain('ghost_mass_delete_refused');
+  expect(direct[21]!.out).toContain('openai:example-chat');
+  expect(JSON.parse(direct[22]!.out).covered).toEqual([{ harness: '*', day: '2026-01-01', file: '2026-01-01.md' }]);
+  expect(direct[25]!.out + direct[25]!.err).toContain('ghost_mass_delete_refused');
 });
 
 test('every command answers the same beside a live serve, whose stdout stays JSON-RPC', async () => {
@@ -182,7 +183,7 @@ test('a question is asked in the caller\'s terminal: yes applies, no and a stop 
   const run_id = () => crypto.randomUUID();
   const send = (params: Record<string, unknown>, as = registration) => requestPersistenceAdministration(socket, { version: 1, kind: 'administration', brain_id, operation: 'writer_command', registration: { ...as, lane: 'cli' }, params }) as Promise<Record<string, any>>;
   const begin = (id: string, args: string[], over: Record<string, unknown> = {}) => send({ action: 'start', run_id: id, args, cwd: home, env: {}, brain: null, brain_id: 'host', pid: process.pid, interactive: true, home: join(home, '.gbrain'), user_home: home,
-    caller: { cli_options: { quiet: false, progressJson: false, progressInterval: 1000, timeoutMs: null, explain: false, brain: null }, interactive: true, human_stdout: true, human_stderr: true, json_guard: null, host_brain: true, settings: {}, time_zone: 'UTC' }, ...over });
+    caller: { cli_options: { quiet: false, progressJson: false, progressInterval: 1000, timeoutMs: null, explain: false, brain: null }, tty: { stdin: true, stdout: true, stderr: true }, json_guard: null, host_brain: true, settings: {}, time_zone: 'UTC' }, ...over });
   const poll = async (id: string, until: 'question' | 'done') => {
     for (let after = 0; ;) { const answer = await send({ action: 'poll', run_id: id, after }); after = answer.next; if (answer[until]) return answer; }
   };

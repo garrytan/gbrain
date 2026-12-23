@@ -13,7 +13,7 @@ import { requestPersistenceCapabilities, ownerAdministers, PersistenceIpcTranspo
 import { maybeDelegateLocalAdministration, OWNER_STARTUP_WAIT_MS } from '../core/persistence/local-client.ts';
 import type { ResidentOwner } from '../core/persistence/resident-owner.ts';
 import { registerCleanup, registerSignalOwner } from '../core/process-cleanup.ts';
-import { endSlowRead } from '../core/read-heartbeat.ts';
+import { endSlowRead, noteInterrupted } from '../core/read-heartbeat.ts';
 import { CALLER_ENV, hookSessionCwd } from '../core/session-cwd.ts';
 import { SyncLockBusyError } from '../core/sync-lock.ts';
 
@@ -61,9 +61,10 @@ export async function followHostedRun(owner: ResidentOwner, send: HostedSend, cl
   let interrupted = false, stopped = false, asking = false, stops = !client.passSignals;
   const tell = () => send({ action: 'stop' }).then(() => { stopped = true; }, () => undefined);
   // The first signal stops the work and waits for what it reports; at a question, a second time, or when the work does not stop by itself, it ends this process.
-  const onSignal = (code: number) => {
+  const onSignal = (code: number, signal?: string) => {
     if (interrupted) process.exit(code);
     interrupted = true;
+    if (signal && !stops) noteInterrupted(signal);
     const told = tell();
     if (asking || !stops) void told.then(() => process.exit(code));
   };
@@ -71,7 +72,7 @@ export async function followHostedRun(owner: ResidentOwner, send: HostedSend, cl
   process.on('SIGINT', onSigint);
   // Otherwise SIGTERM, SIGHUP and a hard deadline's own exit end this process at once, as they end a direct run. An owner
   // too busy to take the stop sees that this process is gone.
-  const release = client.passSignals ? registerSignalOwner('hosted-run', signal => onSignal(signal === 'SIGHUP' ? 129 : 143), ['SIGTERM', 'SIGHUP'])
+  const release = client.passSignals ? registerSignalOwner('hosted-run', signal => onSignal(signal === 'SIGHUP' ? 129 : 143, signal), ['SIGTERM', 'SIGHUP'])
     : registerCleanup('hosted-run', async () => { await tell(); });
   try {
     let after = 0, committed = 0, progressed = 0;
