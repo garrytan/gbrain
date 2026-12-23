@@ -15,6 +15,7 @@ import { existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { recordDerivationInputs, type DerivationRef } from '../src/core/facts/derivation-inputs.ts';
 import { SEGMENT_MAX_BYTES } from '../src/core/page-body/limits.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { keepPages } from '../src/core/persistence/kept-pages.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { admitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -234,6 +235,26 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     try { await (managed ? order() : at.raw(order)); } finally { engine.executeRaw = read; }
     expect(nightly).toBe(true);
     expect(await at.copies()).toHaveLength(4);
+  });
+
+  it('a bulk purge takes no copy of a page written while it ran', async at => {
+    for (const slug of [PAGE, OTHER]) { await at.put(slug, note(`The plan of ${slug}.`)); await at.remove(slug); }
+    const nightly = (slug: string) => purgeDeletedPagesCoordinated(at.engine, 72, { automatic: true, allowBulkPurge: true, only: page => page.slug === slug });
+    let between = false;
+    installFaultHook(async point => {
+      if (point !== 'purge:after_carry' || between) return;
+      between = true;
+      await nightly(PAGE);
+      await at.put(PAGE, note('The new plan.'));
+      await at.remove(PAGE);
+      await nightly(PAGE);
+      await nightly(OTHER);
+    });
+    const order = () => purgeDeletedPagesCoordinated(at.engine, 72, { byOrder: true, allowBulkPurge: true, only: page => !between || page.slug !== PAGE });
+    try { await (managed ? order() : at.raw(order)); } finally { installFaultHook(undefined); }
+    const copies = await at.copies();
+    expect(copies).toMatchObject([{ slug: PAGE }]);
+    expect(JSON.stringify(copies)).toContain('The new plan.');
   });
 
   for (const [name, order, renamed] of [...Object.entries(orders), ['gbrain delete --purge of a renamed page', orders['gbrain delete --purge']!, 'people/alice-renamed'] as const]) it(`${name} takes a claim out of the copy that notes it was withdrawn with its page`, async at => {

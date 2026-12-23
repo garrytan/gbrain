@@ -41,9 +41,12 @@ async function settle(tx: BrainEngine, sourceId: string, kept: ReadonlyArray<{ i
   const rows = await tx.executeRaw<{ tbl: string; data: { refs?: string[]; claim?: string } }>(`SELECT tbl, data FROM kept_page_rows WHERE kept_id = ANY($1::bigint[]) AND tbl IN ('erased_refs', 'erased_claims')`, [kept.map(copy => Number(copy.id))]);
   await closeKeptDerived(tx, rows.flatMap(row => row.data.refs ?? []).map(ref => { const at = ref.indexOf(':'); return { table: ref.slice(0, at), id: ref.slice(at + 1) } as unknown as DerivationRef; }));
   await redactKeptClaims(tx, sourceId, rows.flatMap(row => row.data.claim ?? []));
-  // A page written at the name since isn't part of the order, so other copies keep what they say about it.
-  const live = new Set((await tx.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [sourceId, kept.map(copy => copy.slug)])).map(page => page.slug));
-  return (await dropKeptPages(tx, sourceId, { slugs: kept.map(copy => copy.slug), pageIds: kept.map(copy => Number(copy.page_id)), upTo: Math.max(...kept.map(copy => Number(copy.id))), rowsOf: kept.map(copy => copy.slug).filter(slug => !live.has(slug)) })).blobs;
+  // Each matched copy takes only older ones of its page or name along. A page written at the name since, live or copied, isn't part of the order.
+  const matched = `unnest($2::text[], $3::bigint[], $4::bigint[]) AS m(slug, page_id, id)`, params = [sourceId, kept.map(copy => copy.slug), kept.map(copy => Number(copy.page_id)), kept.map(copy => Number(copy.id))];
+  const older = await tx.executeRaw<{ id: number }>(`SELECT DISTINCT k.id FROM kept_pages k JOIN ${matched} ON k.id <= m.id AND (k.slug = m.slug OR k.page_id = m.page_id) WHERE k.source_id = $1`, params);
+  const names = await tx.executeRaw<{ slug: string }>(`SELECT m.slug FROM ${matched} WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = m.slug)
+    AND NOT EXISTS (SELECT 1 FROM kept_pages k WHERE k.source_id = $1 AND k.slug = m.slug AND k.id > m.id)`, params);
+  return (await dropKeptPages(tx, sourceId, { ids: older.map(copy => Number(copy.id)), rowsOf: { slugs: names.map(name => name.slug), pageIds: kept.map(copy => Number(copy.page_id)) } })).blobs;
 }
 
 /** The stored files only those copies still needed. Call it after the transaction that dropped them. */
