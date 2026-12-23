@@ -84,7 +84,7 @@ import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-
 import { orderEmbeddingRowsByIndex, wrapEmbeddingResponseOrderFetch } from './embedding-response-order.ts';
 import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
-import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError } from './invocation-guard.ts';
+import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError, passAISendCheck } from './invocation-guard.ts';
 import { installAICallLogFromEnv } from './call-log.ts';
 import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, storeQueryEmbedding } from './query-embed-cache.ts';
 import { createGuardedGeneration, chatInvocation } from './guarded-generation.ts';
@@ -3429,10 +3429,11 @@ function applyConfiguredChatProviderOptions(
 }
 
 /**
- * Gateway-side guardrail wrapper. Observe-only, fail-open, never throws into
- * the gateway. No-op when no guardrail is registered. The guardrail boundary
- * intentionally sees ONLY the user/query/tool-input text — never system
- * prompts, assistant/tool messages, full history, tool output, or LLM output.
+ * Gateway-side guardrail wrapper. Observe-only, fail-open; only a refused send
+ * check (withAISendCheck) throws, before the guardrail sees the text. No-op
+ * without a registered guardrail. The boundary intentionally sees ONLY the
+ * user/query/tool-input text — never system prompts,
+ * assistant/tool messages, full history, tool output, or LLM output.
  */
 async function classifyGatewayGuardrail(input: {
   hook: GuardrailHook;
@@ -3442,6 +3443,7 @@ async function classifyGatewayGuardrail(input: {
   if (!hasGuardrails()) return;
   const content = input.content.trim();
   if (!content) return;
+  await passAISendCheck();
   try {
     await runGuardrails({ hook: input.hook, content, metadata: input.metadata });
   } catch {
