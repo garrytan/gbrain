@@ -20,6 +20,8 @@ GBrain keeps outbound provider credentials in one provider-agnostic vault at `~/
 | `gbrain creds export --out <file> [--ids a,b] [--passphrase-env VAR] [--json]` | Write a passphrase-encrypted transfer bundle (`0600`) |
 | `gbrain creds import <file> [--passphrase-env VAR] [--json]` | Import an encrypted transfer bundle with fresh grant generations |
 
+The owner can do the same in a browser, and look at a saved key, on the dashboard's [Keys page](../mcp/ADMIN.md#saved-keys-on-the-dashboard). `gbrain creds` itself never prints a key.
+
 Provider-specific OAuth flows remain in their own commands (for example `gbrain google connect`).
 
 ## Storing credentials (`gbrain creds set`)

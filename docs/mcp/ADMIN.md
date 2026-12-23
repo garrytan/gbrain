@@ -565,6 +565,24 @@ Fix it by binding first:
   credential's full grant. Never bind a shared agent's credential to one
   person: it then reads as that person for everyone who talks to it.
 
+## Saved keys on the dashboard
+
+**Say to your agent:** *"I want to give you my Exa key without pasting it here."* The agent sends you a link such as
+`https://brain.example.com/admin/#keys?add=exa`. You sign in as the owner, type the key into the form and save it. A sign-in link from `gbrain mcp admin login-link` opens the dashboard, so open the key link again after it.
+
+The **Keys** page lists the API keys and passwords in the [credential vault](../guides/credential-vault.md). There the signed-in owner can:
+
+- **Save** one, for a known provider or under any name. A name that is already used is refused, so nothing is replaced by accident.
+- **Replace** or **remove** one. The old value is gone for good.
+- **Switch** a key GBrain uses itself on or off.
+- **Show** one. It hides again after 30 seconds. Google and chat sign-ins are never shown.
+
+Only the dashboard's sign-in opens this page. An MCP login can't use it, not even one with the `admin` scope.
+
+**Keys are shown only on a private address:** this computer, the local network, or a tailnet. On a public address, and through Tailscale Funnel, the page still saves keys and refuses to show them. To allow it anyway, start the server with `GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY=1`; whoever gets hold of an owner session can then read every saved key from the internet. A proxy that rewrites the `Host` header to a private name hides the public address from GBrain, so give the server its real address with `--public-url`.
+
+**Every look is in the request log** as `saved_key`, with the name of the key, the action, the web sign-in and the time, never the key. If GBrain can't write that row, it doesn't show the key. Saving, replacing, switching and removing are logged too; if that row can't be written, the change stays and the server's own log says so. These rows are never pruned. Changes made with `gbrain creds` on the computer itself aren't in this log.
+
 ## Dashboard API keys
 
 **Say to your agent:** *"Make a read-only API key for my notes app."* The
@@ -916,7 +934,7 @@ next run continues.
 
 The prune keeps these:
 
-- `surface_change`, `memory_setting_change` and `access_admin` audit rows,
+- `surface_change`, `memory_setting_change`, `access_admin` and `saved_key` audit rows,
   which are never pruned.
 - Per-client lifetime totals. Pruned rows are counted per token in
   `mcp_request_log_rollup`, so the dashboard's total requests and last-used
