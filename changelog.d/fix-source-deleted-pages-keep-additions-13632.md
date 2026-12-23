@@ -15,6 +15,8 @@ important: data-loss
 
 Your own text counts when you or your agent saved the page at any time, even if the source changed it later. On pages from before GBrain recorded who wrote what, and on some pages over 1 MiB, it can't always tell your edits from the source's. It then keeps the page, so pages you never changed may show up in the list.
 
+One exception: `gbrain migrate --to` before 0.60.273.0 copied pages without their history or who wrote them. If you had edited such a page before the move and it has saved a version since, GBrain can't see your edit. When the item is deleted at its source, that page is still erased after 72 hours, as it is today.
+
 Google mail, calendar and contacts and Apple Contacts work as before. A page you delete yourself is still erased after 72 hours.
 
 <!-- behavior-change: source_deleted_pages_kept_13632 -->
