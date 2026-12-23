@@ -47,6 +47,7 @@
  * ledger is refused. A git-publish clear is not fully undone: restore re-adds the label and the file
  * leaves the checkout, but the commits that held it keep the page's content.
  */
+import { filedFrontmatterSql } from '../connectors/private-pending.ts';
 import type { BrainEngine } from '../engine.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { openTwins, openTwinsLines, openTwinsWarning, type OpenTwins } from '../access/open-twins.ts';
@@ -300,13 +301,13 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
         WHERE h.kind = 'declared'${live(' AND r.deleted_at IS NULL')}
       UNION ALL SELECT p.id, t.cleared_id FROM provenance t JOIN pages p ON p.id = t.from_page_id AND p.source_id = t.source_id${live(' AND p.deleted_at IS NULL')}),
     candidates AS MATERIALIZED (SELECT DISTINCT t.id, t.cleared_id FROM ties t WHERE ${remove ? 't.id <> t.cleared_id' : 'NOT EXISTS (SELECT 1 FROM cleared x WHERE x.id = t.id)'}),${remove ? `
-    candidate_rows AS MATERIALIZED (SELECT a.id, a.source_id, a.slug, a.type, a.frontmatter FROM (SELECT DISTINCT id FROM candidates) k
+    candidate_rows AS MATERIALIZED (SELECT a.id, a.source_id, a.slug, a.type, ${filedFrontmatterSql('a.frontmatter')} AS frontmatter FROM (SELECT DISTINCT id FROM candidates) k
       JOIN LATERAL (SELECT pages.id, pages.source_id, pages.slug, pages.type, pages.frontmatter FROM pages WHERE pages.id = k.id OFFSET 0) a ON true),` : ''}
-    public_after AS MATERIALIZED (WITH pages AS NOT MATERIALIZED (${remove ? `SELECT pg.id, pg.source_id, pg.slug, pg.type, pg.deleted_at, pg.frontmatter
+    public_after AS MATERIALIZED (WITH pages AS NOT MATERIALIZED (${remove ? `SELECT pg.id, pg.source_id, pg.slug, pg.type, pg.deleted_at, ${filedFrontmatterSql('pg.frontmatter')} AS frontmatter
         FROM pages pg WHERE pg.id <> ALL($1::integer[])` : `SELECT pg.id, pg.source_id, pg.slug, pg.type, pg.deleted_at,
-          CASE WHEN c.id IS NULL THEN pg.frontmatter ELSE pg.frontmatter - string_to_array(c.keys, ',') END AS frontmatter
+          CASE WHEN c.id IS NULL THEN ${filedFrontmatterSql('pg.frontmatter')} ELSE pg.frontmatter - string_to_array(c.keys, ',') END AS frontmatter
         FROM pages pg LEFT JOIN cleared c ON c.id = pg.id`})
-      SELECT after_clear.id FROM (${remove ? 'SELECT * FROM candidate_rows' : `SELECT a.id, a.source_id, a.slug, a.type, a.frontmatter FROM (SELECT DISTINCT id FROM candidates) k
+      SELECT after_clear.id FROM (${remove ? 'SELECT * FROM candidate_rows' : `SELECT a.id, a.source_id, a.slug, a.type, ${filedFrontmatterSql('a.frontmatter')} AS frontmatter FROM (SELECT DISTINCT id FROM candidates) k
         JOIN pages a ON a.id = k.id`} OFFSET 0) after_clear WHERE ${privacyPartSql('after_clear', true)})
     SELECT cand.id, cand.cleared_id, CASE WHEN p.type = 'event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN 'life_chronicle'
         WHEN p.type = 'atom' THEN 'atom' WHEN p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL THEN 'concept' ELSE 'derived_from' END AS category

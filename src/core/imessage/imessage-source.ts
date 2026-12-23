@@ -244,6 +244,7 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       if (stopsRun(error)) throw error;
       summary.failedFiles++;
       await holds.fail(key, error, { slug });
+      process.stderr.write(`[imessage] ${sourceId}: item ${key} failed: ${error instanceof Error ? error.message : String(error)}\n`);
       return false;
     }
   };

@@ -34,6 +34,9 @@ import { parsePrivateSenders, type PrivateSenders } from './ingest-tiers.ts';
 import { CredentialError } from '../creds/errors.ts';
 import { jsonbSafeJson, truncateUtf8 } from '../text-safe.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
+import { assertNoHeaderComment } from '../connectors/header-comment.ts';
+import { hidePagesOfPrivateSource } from '../connectors/source-private.ts';
+import { frontmatterBeforePrivate, rendersPrivate } from '../connectors/private-pending.ts';
 
 export function googleStateFile(dir: string): string {
   return join(dir, '.google-source.json');
@@ -246,6 +249,12 @@ function withStoredFactsFence(fileBytes: string, state: StoredBody): string | nu
   return block === null || hasFence(fileBytes) ? null : replaceOrInsertFactsFence(fileBytes, block);
 }
 
+/** A stored page that stays private whatever Google says now; one that only waits for its private copy follows Google. */
+export function isPrivateEmailOrEvent(page: { type?: string | null; frontmatter?: unknown }): boolean {
+  const frontmatter = (typeof page.frontmatter === 'string' ? JSON.parse(page.frontmatter) : page.frontmatter) as Record<string, unknown> | null | undefined;
+  return isPrivatePage({ type: page.type, frontmatter: frontmatterBeforePrivate(frontmatter) ?? frontmatter });
+}
+
 export async function importRendered(
   deps: GoogleSyncDeps,
   relPath: string,
@@ -261,10 +270,11 @@ export async function importRendered(
   const slug = slugifyPath(relPath);
   const [labels] = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
     'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [deps.sourceId, slug]);
-  if (labels && isPrivatePage(labels)) markdown = withPrivateVisibility(markdown);
+  const staysPrivate = labels !== undefined && isPrivateEmailOrEvent(labels);
+  if (staysPrivate) markdown = withPrivateVisibility(markdown);
   if (legacyPurgeCheckMarkdown) {
     let legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
-    if (labels && isPrivatePage(labels)) legacy = withPrivateVisibility(legacy);
+    if (staysPrivate) legacy = withPrivateVisibility(legacy);
     const privateLegacy = withPrivateVisibility(legacy);
     const legacyVariants = privateLegacy === legacy ? [legacy] : [legacy, privateLegacy];
     for (const candidate of legacyVariants) {
@@ -290,6 +300,7 @@ export async function importRendered(
   }
   const filePath = join(deps.cfg.dir, relPath);
   assertContained(deps.cfg.dir, filePath);
+  if (rendersPrivate(markdown)) await hidePagesOfPrivateSource(deps.engine, deps.sourceId, { slugs: [slug] }, null);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (existing) assertInlineBody(existing, 'Google connector materialization');
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
@@ -304,6 +315,7 @@ export async function importRendered(
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
   if (guard && !guard.ok) throw drift();
+  if (guard) assertNoHeaderComment(guard.expectedFileBytes, deps.sourceId, slug, false);
   const before = databaseOnly ? !!existing : existsSync(filePath);
   // Temp-write → import → rename: a failed import never destroys the
   // previously-good page (github-source pattern).

@@ -1,3 +1,4 @@
+import { frontmatterBeforePrivate, PRIVATE_PENDING_KEY } from '../connectors/private-pending.ts';
 import { ownerImportTrust, ownerSourceGateInput } from '../trust/channel.ts';
 import { basename } from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -26,7 +27,7 @@ import { digest, sha256 } from './digest.ts';
 import { mergeReconcile, reconcileCanonical, type ReconcileDecision } from './reconcile-merge.ts';
 import { stabilizeSafetyAssessments } from './reconcile-safety.ts';
 import { fileWinsContent } from './file-wins-content.ts';
-import { ABSENT_FILE_HASH, assertReconcilePins, readCanonicalFileText, readReconcileState, reconcileFileReading, reconcileReadOptions, staleReconcile, validateReconcileArtifact, type ReconcileState } from './reconcile-state.ts';
+import { ABSENT_FILE_HASH, assertReconcilePins, canonicalWhilePrivatePending, readCanonicalFileText, readReconcileState, reconcileFileReading, reconcileReadOptions, staleReconcile, validateReconcileArtifact, type ReconcileState } from './reconcile-state.ts';
 import { verifyReconcileBackup } from './reconcile-backup.ts';
 import { assertAutoDecisions } from './reconcile-additive.ts';
 import { admissionAllows, readSyncAdmission } from './sync-admission.ts';
@@ -221,17 +222,20 @@ export async function prepareReconcileMutation(engine: BrainEngine, row: WriteRe
   // the protected parts reconcile kept (appended keys and timeline rows), and refuses any result that would re-render the file.
   // #6712 wave: a preview that observed the file absent recreates it from the page and expects no bytes there.
   const absent = state.pins.raw_file_hash === ABSENT_FILE_HASH;
+  const publicCopy = frontmatterBeforePrivate(prepared.result.frontmatter);
   const content = !absent && row.intent.keep_file_bytes === true
     ? fileWinsContent(state.raw.toString('utf8'), state.file, prepared.result, text => readCanonicalFileText(state, row.slug, text), { sourceId: row.source_id, slug: row.slug })
-    : serializePageToMarkdown({ ...state.snapshot.page, ...prepared.result }, prepared.result.tags);
+    : serializePageToMarkdown({ ...state.snapshot.page, ...prepared.result, frontmatter: publicCopy ?? prepared.result.frontmatter }, prepared.result.tags);
   const ready = prepared.ready;
+  // The file of a page that is private by now is not committed again on a git-canonical source: the page keeps the result and the file goes, as a page turning private publishes.
+  const removal = PRIVATE_PENDING_KEY in prepared.result.frontmatter && state.binding.canonical_git === true;
   // A read-only mirror's checkout is never written: a file-wins result that keeps the file's exact bytes imports into the page database-only.
   const mirror = row.intent.keep_file_bytes === true && !absent && sha256(content) === state.pins.raw_file_hash && await sourceMirrorReadOnly(engine, row.source_id);
   return {
     observedRevision: state.snapshot.revision, trust: await ownerImportTrust(engine, row, prepared.result.frontmatter, state.path),
-    ...(mirror ? { databaseOnlyReason: 'mirror_read_only' as const } : { file: { path: state.path, root: state.root, content, expectedBeforeHash: absent ? null : state.pins.raw_file_hash } }),
+    ...(mirror ? { databaseOnlyReason: 'mirror_read_only' as const } : { file: { path: state.path, root: state.root, content: removal ? null : content, expectedBeforeHash: absent ? null : state.pins.raw_file_hash } }),
     // A database-only page matched by its slug path always records that file as its origin.
-    noop: ready.noop && sha256(content) === state.pins.raw_file_hash && state.origin === 'recorded',
+    noop: !removal && ready.noop && sha256(content) === state.pins.raw_file_hash && state.origin === 'recorded',
     ...(ready.afterCommit ? { afterCommit: (target: BrainEngine) => ready.afterCommit!(target) } : {}),
     validate: async tx => {
       await authorizeStoredRequest(tx, row, true);
@@ -252,10 +256,10 @@ export async function prepareReconcileMutation(engine: BrainEngine, row: WriteRe
       if (!ready.noop) { await prepared.project!(tx); if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id); }
       const final = await materializedSnapshot(tx, await tx.readPageSnapshot(row.slug, { sourceId: row.source_id }));
       const scanStateTransferred = final ? await transferLegacyAtomPageState(tx, state.snapshot, final) : false;
-      const reading = reconcileFileReading(readFileSync(state.path, 'utf8'), state.importPath, final?.page ?? state.snapshot.page);
+      const reading = reconcileFileReading(removal ? content : readFileSync(state.path, 'utf8'), state.importPath, final?.page ?? state.snapshot.page);
       const file = parseMarkdown(reading.content, row.slug);
       if (final) alignWithStored(file, final.page, reading.inferred);
-      if (!sameCanonicalImport(final, prepared.result) || digest(reconcileCanonical(file, file.tags)) !== artifact.result_digest) {
+      if (!sameCanonicalImport(final, prepared.result) || digest(canonicalWhilePrivatePending(file, final?.page.frontmatter)) !== artifact.result_digest) {
         throw opError('storage_error', 'Reconciliation canonical readback did not match the reviewed result.',
           `After publishing, ${row.slug} in source ${row.source_id} read back differently from the reviewed result, so the database change rolled back and the owner's recovery restores the file. Inspect request ${row.request_id}'s receipt before anything else and do not apply the preview again until it is terminal.`,
           { fix: receiptFix(row) });

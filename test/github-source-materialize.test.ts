@@ -1,5 +1,5 @@
 import { describe, expect, test, beforeAll, afterAll, beforeEach, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -297,6 +297,33 @@ describe('github-source materialize', () => {
         expect(third.status).toBe('synced');
         expect(third.modified).toBe(2);
         expect(third.pagesAffected).toContain('gh/acme/app/1');
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a comment in the header of an item\'s file is an edit: the file is left alone until it is taken out', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghsrc-comment-'));
+    const fx = makeFixture();
+    const fetchImpl = buildFetch(fx);
+    try {
+      await insertSource(engine, dir);
+      await withEnv({ GH_TOKEN: 'test-token' }, async () => {
+        const sync = () => runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc' }, fetchImpl);
+        await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, fetchImpl);
+        const file = join(dir, 'gh', REPO, '1.md');
+        const original = readFileSync(file, 'utf-8');
+        const annotated = original.replace('---\n', '---\n# Alice Example needs the budget before Friday.\n');
+        writeFileSync(file, annotated);
+        fx.items.get(1)!.body = 'The quokkaberry build is broken.';
+        fx.items.get(1)!.updated_at = '2026-08-04T00:00:00Z';
+        await sync();
+        expect(readFileSync(file, 'utf-8')).toBe(annotated);
+        expect((await engine.getPage('gh/acme/app/1', { sourceId: 'ghsrc' }))!.compiled_truth).not.toContain('quokkaberry');
+        writeFileSync(file, original);
+        await sync();
+        expect(readFileSync(file, 'utf-8')).toContain('quokkaberry');
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });

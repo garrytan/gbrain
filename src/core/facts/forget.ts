@@ -83,11 +83,13 @@ export function supersededFact(fact: ParsedFact, today: string, newRowNum: numbe
   return { ...fact, active: false, validUntil, context };
 }
 
-/** A retired row: struck and dated like a superseded one, with the retirement reason instead of a withdrawal marker. */
-export function retiredFact(fact: ParsedFact, today: string, reason: string): ParsedFact {
+/** A retired row: struck and dated like a superseded one, with the retirement reason instead of a withdrawal marker; `makePrivate` when its source is private now. */
+export function retiredFact(fact: ParsedFact, today: string, reason: string, makePrivate = false): ParsedFact {
+  const visibility = makePrivate ? 'private' as const : fact.visibility;
+  if (!fact.active && makePrivate) return { ...fact, visibility };
   const context = [`retired: ${reason}`, fact.context?.trim()].filter(Boolean).join(' | ');
   const validUntil = fact.validUntil && /^\d{4}-\d{2}-\d{2}$/.test(fact.validUntil) && fact.validUntil < today ? fact.validUntil : today;
-  return { ...fact, active: false, validUntil, context };
+  return { ...fact, active: false, validUntil, context, visibility };
 }
 
 /**
@@ -187,6 +189,8 @@ export async function forgetFactInFence(
      * re-extraction of the current source may assert the claim again.
      */
     retired?: string;
+    /** With `retired`: the struck row also becomes private, since a struck claim is still readable; an expired fact is struck too. */
+    retiredPrivate?: boolean;
   } = {},
 ): Promise<ForgetFactResult> {
   const reason = opts.reason ?? 'forgotten';
@@ -194,7 +198,7 @@ export async function forgetFactInFence(
   const supersession = opts.supersededBy;
   const strike = (fact: ParsedFact) => supersession
     ? supersededFact(fact, today, supersession.rowNum, supersession.validUntil && formatFenceDate(supersession.validUntil))
-    : opts.retired !== undefined ? retiredFact(fact, today, opts.retired) : withdrawnFact(fact, today, reason);
+    : opts.retired !== undefined ? retiredFact(fact, today, opts.retired, opts.retiredPrivate) : withdrawnFact(fact, today, reason);
 
   const readFact = (db: BrainEngine) => db.executeRaw<FactDbRow>(
     `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility
@@ -223,10 +227,10 @@ export async function forgetFactInFence(
   let reassertExpiry = async (): Promise<ReassertOutcome> => true;
   if (expiresOnly) {
     const expire = (tx: BrainEngine, validUntil: string | null) => tx.executeRaw<{ valid_until: Date | string; token: string }>(
-      `UPDATE facts SET valid_until = COALESCE($2::timestamptz, GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now()))), expired_at = now()
-        WHERE id = $1 AND source_id = $3 AND ($4::boolean = false OR visibility = 'world') AND expired_at IS NULL
+      `UPDATE facts SET valid_until = COALESCE($2::timestamptz, GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now()))), expired_at = COALESCE(expired_at, now())
+        WHERE id = $1 AND source_id = $3 AND ($4::boolean = false OR visibility = 'world') AND (expired_at IS NULL OR $5::boolean)
         RETURNING valid_until, ${EXPIRY_TOKEN_SQL('facts')} AS token`,
-      [factId, validUntil, opts.sourceId ?? row.source_id, opts.worldOnly === true]);
+      [factId, validUntil, opts.sourceId ?? row.source_id, opts.worldOnly === true, opts.retiredPrivate === true]);
     const claim = { until: null as string | null, token: '' };
     const outcome = await maintenanceTransaction(engine, async tx => {
       const [updated] = await expire(tx, supersession?.validUntil?.toISOString() ?? null);

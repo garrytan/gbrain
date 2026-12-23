@@ -59,6 +59,7 @@ import { assertSourceFilePath, assertSourceFilesystemActive } from '../minions/s
 import { assertUnmanagedCanonicalWriter } from '../persistence/maintenance.ts';
 import { maintenanceAttribution, maintenanceTransaction, ownerSourceGateInput, trustMarkerChanged, writeTrustOfGate } from '../persistence/attribution.ts';
 import { assertImportBase } from '../page-state/import-guard.ts';
+import { keepPrivatePending, privatePendingEnds } from '../connectors/private-pending.ts';
 import { stabilizeSafetyAssessments } from '../persistence/reconcile-safety.ts';
 import { collidingSlugOwner, decideImportIdentity, fileOriginUri } from '../import-identity.ts';
 import { classifyStoredType } from '../schema-pack/type-usage.ts';
@@ -396,7 +397,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     { slug, sourceId, stripped: false, writeGate, bodyBytes, defaultBytesBlock: input.policy.maxBytes });
   const existing = opts.coordinated ? opts.coordinated.snapshot?.page ?? null : await engine.getPage(slug, { sourceId, includeDeleted: true });
   if (existing?.deleted_at) return hold(slug, size, 'restoring a deleted page rewrites its body through the inline writer');
-  if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
+  if (existing) { stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter); keepPrivatePending(parsed.frontmatter, existing.frontmatter, opts.content_author); }
   const sourceRoot = resolve(input.filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
   const collisionOwner = opts.content ? null : collidingSlugOwner(existing, slug, sourceRoot, relativePath);
   if (collisionOwner) {
@@ -451,7 +452,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   if (fenced) { await abort(); return hold(slug, size, 'facts and takes fences are normalized and checked against withdrawals over the whole body'); }
   const hash = prepared.body.content_hash;
   if (existing && !existing.deleted_at && !opts.forceRechunk && existing.content_hash === hash && existing.text_projection_revision === existing.knowledge_revision
-    && isEmbedSkipped(existing.frontmatter) === isEmbedSkipped(parsed.frontmatter) && !trustMarkerChanged(existing.frontmatter, parsed.frontmatter)) {
+    && isEmbedSkipped(existing.frontmatter) === isEmbedSkipped(parsed.frontmatter) && !trustMarkerChanged(existing.frontmatter, parsed.frontmatter) && !privatePendingEnds(existing.frontmatter, parsed.frontmatter)) {
     await abort();
     const skipped: ImportResult = { slug, status: 'skipped', chunks: 0, ...(typeWarning ? { type_warning: typeWarning } : {}) };
     return opts.coordinated ? opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: true, result: skipped, frontmatter: parsed.frontmatter,

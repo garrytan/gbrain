@@ -14,6 +14,7 @@
  * origin, and when the origin lookup itself fails it soft-deletes and keeps any park (purge_held derived_origin_unchecked). Every expiry (carryPrivateBeforePurge, from purgeDeletedPagesCoordinated) labels the dependents of each expired
  * private origin and parks the ones it could not (persistence/derived-origin-hold.ts), so no purge removes them.
  */
+import { filedFrontmatter } from '../connectors/private-pending.ts';
 import { normalizeSlug } from '../utils.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
@@ -60,7 +61,7 @@ async function stamp(engine: BrainEngine, pages: Dependent[], batch: string): Pr
     if (!snapshot || Number(snapshot.page.id) !== page.id) { failed.set(page.id, { code: 'page_identity_changed', reason: `${page.slug} changed identity while it was being labelled private.` }); continue; }
     if (isSegmentedPage(snapshot.page)) { failed.set(page.id, { code: 'segmented_page', reason: `${page.slug} is stored in segments, which a label write does not rewrite.` }); continue; }
     ready.push({ page, revision: snapshot.revision,
-      content: serializePageToMarkdown({ ...snapshot.page, frontmatter: { ...snapshot.page.frontmatter, visibility: 'private' } }, snapshot.tags) });
+      content: serializePageToMarkdown({ ...snapshot.page, frontmatter: { ...filedFrontmatter(snapshot.page.frontmatter), visibility: 'private' } }, snapshot.tags) });
   }
   for (const sourceId of new Set(ready.map(entry => entry.page.source_id))) {
     const group = ready.filter(entry => entry.page.source_id === sourceId);

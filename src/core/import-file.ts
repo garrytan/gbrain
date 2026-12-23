@@ -79,6 +79,7 @@ import type { SegmentedStagingOwner } from './page-body/ingest.ts';
 import type { PageBodyPolicy } from './page-body/limits.ts';
 import { assertOriginUnclaimed, isOriginClaimRefusal } from './persistence/origin-guard.ts';
 import { fileBodyMatchesStored, readStoredBody } from './facts/file-body-guard.ts';
+import { keepPrivatePending, privatePendingEnds } from './connectors/private-pending.ts';
 import { currentEngineScope, needsEngineScope, runInEngineScope, withEngineScope } from './engine-scope.ts';
 
 /**
@@ -429,7 +430,7 @@ export async function importFromContent(
     const existingSnapshot = !opts.prepare ? null : await materializedSnapshot(engine, opts.coordinated && opts.existingSnapshot !== undefined ? opts.existingSnapshot : await engine.readPageSnapshot(slug, { sourceId: sourceId ?? 'default', includeDeleted: true }));
     const existing = opts.prepare ? existingSnapshot?.page ?? null : await materializedPage(engine, await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true }));
     if (opts.expectedBaseRevision !== undefined) assertPageRevision(existing ? { revision: existing.knowledge_revision! } : null, { expectedRevision: opts.expectedBaseRevision });
-    if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
+    if (existing) { stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter); keepPrivatePending(parsed.frontmatter, existing.frontmatter, opts.content_author); }
     if (opts.preserveDbOnlyFences === true && existing && !existing.deleted_at) carryStoredDbOnlyLabels(parsed.frontmatter, existing.frontmatter);
 
     const collisionOwner = collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath);
@@ -558,7 +559,7 @@ export async function importFromContent(
         frontmatter: parsed.frontmatter,
       });
     const unchangedAs = async (page: ParsedPage) => !!existing && !existing.deleted_at && !opts.forceRechunk && !needsProjectionRebuild && !embedSkipChanged
-      && !trustMarkerChanged(existing.frontmatter, page.frontmatter) && (existing.content_hash === hash
+      && !trustMarkerChanged(existing.frontmatter, page.frontmatter) && !privatePendingEnds(existing.frontmatter, page.frontmatter) && (existing.content_hash === hash
         ? !opts.prepare || sameCanonicalImport(existingSnapshot, page)
         : !legacyHashMatch && await sameContentAnyKeyOrder(engine, existing, existingSnapshot?.tags ?? null, page, sourceId ?? 'default'));
     const unchanged = await unchangedAs(parsedPage) || (suppliedTrustMarker !== parsed.frontmatter.trust_tier

@@ -1,3 +1,4 @@
+import { exportedFrontmatter } from './connectors/private-pending.ts';
 import type { BrainEngine } from './engine.ts';
 import { overlayWithdrawalBody } from './facts/withdrawal-overlay.ts';
 import type { PageWithdrawal } from './page-state/types.ts';
@@ -64,7 +65,8 @@ export async function readExportPages(tx: BrainEngine, keys: ReadonlyArray<{ id:
  */
 function exportHeader(snapshot: ExportSnapshot, escaped: boolean) {
   const { page } = snapshot;
-  const frontmatter = escaped ? { ...(page.frontmatter ?? {}), slug: page.slug } : slugStampedFrontmatter(page.slug, page.frontmatter ?? {});
+  const exported = exportedFrontmatter(page.frontmatter ?? {});
+  const frontmatter = escaped ? { ...exported, slug: page.slug } : slugStampedFrontmatter(page.slug, exported);
   return { frontmatter, meta: { type: page.type, title: page.title, tags: snapshot.tags } };
 }
 

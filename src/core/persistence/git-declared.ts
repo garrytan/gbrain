@@ -30,6 +30,7 @@ import type { Action } from '../agent-output.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { execFile } from '../spawn.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage, privacyPartSql, readHonorAliases } from '../search/private-visibility.ts';
+import { filedFrontmatter } from '../connectors/private-pending.ts';
 import { isNeverFiledDerivedPage, keepsCanonicalFile, type RecordedFile } from '../storage-config.ts';
 export { isNeverFiledDerivedPage, keepsCanonicalFile, type RecordedFile };
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -78,6 +79,7 @@ export function declaredPathClass(root: string, slug: string, page: RecordedFile
  */
 export async function privacyClass(engine: BrainEngine, sourceId: string, page: { id?: number | null; slug: string; type?: string | null; frontmatter?: unknown }): Promise<PrivacyClass | null> {
   await readHonorAliases(engine);
+  page = { ...page, frontmatter: filedFrontmatter(page.frontmatter) };
   if (isPrivacyPrivatePage(page)) return 'private';
   if (isPrivacyDerivationPrivate(page)) return 'alias_private';
   const frontmatter = typeof page.frontmatter === 'object' && page.frontmatter !== null ? page.frontmatter as Record<string, unknown> : {};

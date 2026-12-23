@@ -103,6 +103,7 @@ import { pageFencesNormalized } from '../fence-repair/report.ts';
 import { parseFenceRepairReceipt } from '../fence-repair/receipt.ts';
 import { fenceRepairCommit } from './effect-model.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
+import { frontmatterBeforePrivate } from '../connectors/private-pending.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
 import { readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
@@ -292,7 +293,8 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
   sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[]): Promise<string[]> {
   snapshot = (await materializedSnapshot(engine, snapshot))!;
   const stored = { ...snapshot.page, frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}) };
-  const expected = storedReadings(stored).map(page => canonical(page, snapshot.tags));
+  const before = frontmatterBeforePrivate(stored.frontmatter);
+  const expected = [stored, ...(before ? [{ ...stored, frontmatter: before }] : [])].flatMap(page => storedReadings(page)).map(page => canonical(page, snapshot.tags));
   const difference = async (content: string, inferred: boolean) => {
     const parsed = parseMarkdown(content, slug, { activePack });
     const type = importedFileType(parsed, snapshot.page, inferred);
@@ -447,8 +449,9 @@ export async function segmentedFileMatches(engine: BrainEngine, slug: string, by
     const same = (fileDigests: RegionDigests, storedDigests: RegionDigests) => {
       const parsed = { ...file.parsed, compiled_truth: fileDigests.truth, timeline: fileDigests.timeline };
       const type = importedFileType(parsed, snapshot.page, inferred);
-      return digest(canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags))
-        === digest(canonical({ ...withoutBody(snapshot.page), frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}), compiled_truth: storedDigests.truth, timeline: storedDigests.timeline }, snapshot.tags));
+      const actual = digest(canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags));
+      return [snapshot.page.frontmatter ?? {}, frontmatterBeforePrivate(snapshot.page.frontmatter)].some(frontmatter => frontmatter !== null
+        && actual === digest(canonical({ ...withoutBody(snapshot.page), frontmatter: withoutSafetyAssessments(frontmatter), compiled_truth: storedDigests.truth, timeline: storedDigests.timeline }, snapshot.tags)));
     };
     if (!file.factsFence || !needsOverlay) {
       stored ??= await storedBodyDigests(engine, Number(snapshot.page.id), ledger, between);

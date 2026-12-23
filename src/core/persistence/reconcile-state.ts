@@ -1,3 +1,4 @@
+import { keepPrivatePending } from '../connectors/private-pending.ts';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -309,7 +310,14 @@ export async function readReconcileState(engine: BrainEngine, sourceId: string, 
       `Nothing changed. Fix the frontmatter of the canonical file of ${slug} in '${sourceId}' (close the --- block, keep its slug), then preview the page again.`);
   }
   const pins = await reconcilePins(engine, { brain_id: brain.brain_id, sourceId, binding, snapshot, slug, assessmentAt, root, path, canonicalPath, rawFileHash: sha256(raw) });
-  return { binding, root, path, importPath, raw, snapshot, storedPage, file: reconcileCanonical(parsed, parsed.tags), pins, origin, originSourcePath: derived?.sourcePath ?? null };
+  return { binding, root, path, importPath, raw, snapshot, storedPage, file: canonicalWhilePrivatePending(parsed, snapshot.page.frontmatter), pins, origin, originSourcePath: derived?.sourcePath ?? null };
+}
+/** A file's canonical form. On a page that is private while its file still holds the public copy, both sides state that, so only the person's edit is left to settle. */
+export function canonicalWhilePrivatePending(file: ParsedPage, stored: Record<string, unknown> | null | undefined): ParsedPage {
+  const canonical = reconcileCanonical(file, file.tags);
+  const frontmatter = { ...canonical.frontmatter };
+  keepPrivatePending(frontmatter, stored ?? {}, null);
+  return { ...canonical, frontmatter };
 }
 async function reconcilePins(engine: BrainEngine, input: { brain_id: string; sourceId: string; binding: WorktreeBinding; snapshot: PageSnapshot; slug: string; assessmentAt: string;
   root: string; path: string; canonicalPath: string; rawFileHash: string }): Promise<ReconcilePins> {
@@ -418,7 +426,7 @@ export function readCanonicalFileText(state: Pick<ReconcileState, 'importPath' |
   const reading = reconcileFileReading(text, state.importPath, state.snapshot.page);
   const parsed = parseMarkdown(reading.content, `${slug}.md`, { validate: true, expectedSlug: slug });
   alignWithStored(parsed, state.snapshot.page, reading.inferred);
-  return reconcileCanonical(parsed, parsed.tags);
+  return canonicalWhilePrivatePending(parsed, state.snapshot.page.frontmatter);
 }
 export function reconcileFileReading(text: string, sourcePath: string, stored: { frontmatter?: Record<string, unknown> | null }): { content: string; inferred: boolean } {
   const reading = readCanonicalAsImported(text, sourcePath);

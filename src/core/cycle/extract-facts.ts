@@ -53,6 +53,7 @@
 
 import { withUnmanagedBeliefs } from '../belief/projection-point.ts';
 import { sqlEngineKind } from '../sql-engine-kind.ts';
+import { claimKey, privateClaimsOnPage } from '../connectors/private-facts.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -538,13 +539,9 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   const pageEffectiveDate = page.effective_date && FACT_DATE_SOURCES.has(page.effective_date_source ?? '') ? new Date(page.effective_date) : null;
   // #1781: duplicate ACTIVE rows (same claim and source) index once.
   const duplicates = duplicateActiveFenceRows(parsed.facts);
-  const extracted = await filterPurgedExtractedFacts(
-    db,
-    sourceId,
-    slug,
-    extractFactsFromFenceText(parsed.facts, slug, sourceId, { pageEffectiveDate })
-      .filter(f => !duplicates.has(f.row_num)),
-  );
+  const sourcePrivate = await privateClaimsOnPage(db, sourceId, slug);
+  const extracted = await filterPurgedExtractedFacts(db, sourceId, slug, extractFactsFromFenceText(parsed.facts, slug, sourceId, { pageEffectiveDate })
+    .filter(f => !duplicates.has(f.row_num)).map(f => sourcePrivate.has(claimKey(f.fact, f.source)) ? { ...f, visibility: 'private' as const } : f));
   // Reconcile by row number, the fence's own unique identity. A DB row whose
   // (row_num, claim) is still in the fence keeps its id and has its other
   // cells updated in place; a row whose number disappeared or whose claim

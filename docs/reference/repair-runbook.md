@@ -753,6 +753,16 @@ after three consecutive failed syncs. It is not a repair kind: fix the cause
 the item's error code names, then re-attempt. See
 [held items](../guides/google-connect.md#held-items) for the rules.
 
+`details.private_facts_waiting` in the same check counts facts taken from a
+source that is private now which another page still states, and
+`details.withheld_pages` counts those pages. gbrain strikes the facts there, but
+leaves a page whose file has an edit of its own. Until that is settled only the
+owner can read the page, in reads, search and its history; its text and its file
+stay as they are. `gbrain sync --source <source>` names each such page. Bring its
+edit into the brain or undo it in the file, then sync the source again: the
+facts are struck, both counts go away, and the page has its own visibility back.
+Earlier versions of the page that state the fact stay private.
+
 <a id="repair-connector-symptoms"></a>
 
 **Who acts** and **Consent** follow the [troubleshooting legend](../guides/troubleshooting.md#symptom-table): Preview and Verify are read-only; run Apply only once the named actor has it and the user agreed to the listed effects.

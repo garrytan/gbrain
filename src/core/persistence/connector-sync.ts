@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { realpathSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -42,6 +42,9 @@ import { LockStolenError, syncLockId, withRefreshingLock, type DbLockHandle } fr
 import { ownedGoogleReceipts, prepareGoogleReceiptPatch, type GoogleReceipts } from './connector-google-receipts.ts';
 import { connectorCheckpointKeys, connectorIdentity, connectorIdentityMatches, type ConnectorIdentity, type ConnectorKind } from './connector-identity.ts';
 import { connectorDirKey } from './connector-kinds.ts';
+import { hidePagesOfPrivateSource } from '../connectors/source-private.ts';
+import { assertNoHeaderComment } from '../connectors/header-comment.ts';
+import { frontmatterBeforePrivate, privateByItself, rendersPrivate } from '../connectors/private-pending.ts';
 import { CONNECTOR_PURGED_LIMIT, readManagedConnectorState, recordConnectorSyncAttempt, sameConnectorAccount, writeManagedConnectorState, type ConnectorAccount, type ConnectorPendingEntry, type ConnectorPurgedItem, type ConnectorRunCounts, type ConnectorState } from './connector-state.ts';
 import { connectorConfigDigest } from './connector-account-mismatch.ts';
 import { connectorAccountChanged, connectorFenceHint, docsAnchor, receiptDeliveredHint, CONNECTOR_INTENT_OUTDATED_OLD_HOST, CONNECTOR_INTENT_OUTDATED_PRE_UPGRADE } from './connector-errors.ts';
@@ -318,7 +321,7 @@ async function connectorFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 
  */
 async function strictPrivateImport(engine: BrainEngine, sourceId: string, content: string, sourcePath: string, snapshot: PageSnapshot | null): Promise<boolean> {
   const parsed = parseMarkdown(content, sourcePath);
-  const frontmatter = snapshot?.page.frontmatter.visibility === 'private' ? { ...parsed.frontmatter, visibility: 'private' } : parsed.frontmatter;
+  const frontmatter = privateByItself(snapshot?.page.frontmatter) ? { ...parsed.frontmatter, visibility: 'private' } : parsed.frontmatter;
   return isPrivacyPrivatePage({ type: parsed.type, frontmatter }) && await sourceCanonicalGit(engine, sourceId);
 }
 
@@ -331,7 +334,7 @@ async function strictPrivateImport(engine: BrainEngine, sourceId: string, conten
 async function strictPrivateFile(engine: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'worktree_id' | 'slug'>, content: string, sourcePath: string,
   snapshot: PageSnapshot | null): Promise<{ file: PreparedMutation['file'] } | null> {
   if (!await strictPrivateImport(engine, row.source_id, content, sourcePath, snapshot)) return null;
-  const turning = snapshot && !snapshot.page.deleted_at && !isPrivacyPrivatePage({ type: snapshot.page.type, frontmatter: snapshot.page.frontmatter });
+  const turning = snapshot && !snapshot.page.deleted_at && !isPrivacyPrivatePage({ type: snapshot.page.type, frontmatter: frontmatterBeforePrivate(snapshot.page.frontmatter) ?? snapshot.page.frontmatter });
   return { file: turning ? await preparePrivateTransition(engine, row, snapshot) : undefined };
 }
 
@@ -396,7 +399,9 @@ export async function withConnectorSync<T>(engine: BrainEngine, sourceId: string
     if (opts.resetCheckpoint) throw new OperationError('invalid_params', '--reset-checkpoint applies to managed connector sources.',
       `This brain does not use managed persistence; re-walk this connector with: gbrain sync --source ${sourceId} --full`);
     // A preview never opens the autopilot dispatch gate (#5673).
-    if (!opts.dryRun) await recordConnectorSyncAttempt(engine, sourceId);
+    if (opts.dryRun) return work(null, opts);
+    await recordConnectorSyncAttempt(engine, sourceId);
+    await (await import('../connectors/private-facts.ts')).retirePrivateFacts(engine, sourceId, null);
     return work(null, opts);
   }
   opts.signal?.throwIfAborted();
@@ -417,6 +422,7 @@ export async function withConnectorSync<T>(engine: BrainEngine, sourceId: string
     session.markSyncAttempted();
     let result: T;
     try {
+      await (await import('../connectors/private-facts.ts')).retirePrivateFacts(engine, sourceId, session);
       result = await work(session, options);
     } catch (error) {
       // Only the abort the deadline caused ends the run partial; a real failure thrown after the deadline is still recorded.
@@ -771,6 +777,7 @@ export class ManagedConnectorSync {
   /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
   async importMarkdown(sourcePath: string, content: string): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
     const slug = slugifyPath(sourcePath);
+    if (rendersPrivate(content)) await hidePagesOfPrivateSource(this.engine, this.sourceId, { slugs: [slug] }, this);
     const done = await this.submit('connector_v2_import', slug, sourcePath, { content });
     if (!done.row) return { slug, chunks: 0, status: 'skipped', created: false, ...(done.purged ? { purged: true as const } : {}) };
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };
@@ -1147,6 +1154,7 @@ export class ManagedConnectorSync {
       ? await strictPrivateFile(reads, target, extra.content, sourcePath, snapshot) : null;
     const file = kind === 'connector_v2_checkpoint' ? undefined : strictPrivate ? strictPrivate.file
       : await connectorFileTarget(reads, target, snapshot, extra.content ?? null, sourcePath, this.canonicalRoot);
+    if (file?.expectedBeforeHash) assertNoHeaderComment(readFileSync(file.path, 'utf8'), this.sourceId, slug, true);
     if (file && sourcePath && resolve(file.path) !== resolve(this.canonicalRoot!, sourcePath)) {
       throw opError('source_changed', 'The connector source path no longer names its canonical file.',
         `The recorded path of ${slug} no longer resolves to its canonical file under the root of ${this.sourceId}, so nothing was submitted. Inspect the root and binding before running gbrain sync --source ${this.sourceId} again.`,
@@ -1426,7 +1434,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     // #5575 A3: connector free text (mail bodies, invite descriptions, issue text) is external and gated.
     writeGate: { tier, origin: { channel: `connector:${p.connector}`, connector: String(p.connector), source_uri: p.sourcePath }, requestId: row.id },
     prepareFrontmatter: page => {
-      if (snapshot?.page.frontmatter.visibility === 'private') page.frontmatter.visibility = 'private';
+      if (privateByItself(snapshot?.page.frontmatter)) page.frontmatter.visibility = 'private';
       // #9676: every import renders the marker (#8052 carried an existing one only), as the least trusted of the stored marker
       // and this import's tier, so the file and the stored tier agree from the first write and a marker never raises the page.
       const stored = snapshot?.page.frontmatter.trust_tier;
@@ -1496,5 +1504,6 @@ export function connectorFenceRefusal(sourceId: string, slug: string, hold: stri
 }
 
 export function rethrowConnectorWriteError(error: unknown): void {
-  if (error instanceof OperationError || error instanceof LockStolenError || error instanceof ConnectorWaitBudgetStop) throw error;
+  const pageFileOnly = error instanceof OperationError && error.code === 'file_database_drift' && !error.writeRequest;
+  if (!pageFileOnly && (error instanceof OperationError || error instanceof LockStolenError || error instanceof ConnectorWaitBudgetStop)) throw error;
 }

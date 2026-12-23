@@ -16,6 +16,7 @@ import { hardenedGitStream, hardenedGitSync, HISTORY_LOG_OPTIONS, NulRecordSplit
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { exportBodyLedger, readExportPages, readExportWithdrawals, segmentedExportHead, segmentedExportMarkdown, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
 import { parseMarkdown } from '../markdown.ts';
+import { filedFrontmatter } from '../connectors/private-pending.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { alignWithStored } from './align-stored.ts';
 import { digest } from './digest.ts';
@@ -51,6 +52,7 @@ export function declaredDatabaseOnly(page: { slug: string; type?: string | null;
   lineage_private?: boolean; source_path?: string | null; source_uri?: string | null; withheld_source_path?: string | null }, relativePath: string | null, policy: GitHomePolicy): DeclaredClass | null {
   if (policy.mirror) return 'mirror_source';
   if (policy.databaseOnlySource) return 'database_only_source';
+  page = { ...page, frontmatter: filedFrontmatter(page.frontmatter) };
   if (isPrivacyPrivatePage(page)) return 'private';
   if (isPrivacyDerivationPrivate(page)) return 'alias_private';
   if (page.lineage_private) return 'lineage_private';

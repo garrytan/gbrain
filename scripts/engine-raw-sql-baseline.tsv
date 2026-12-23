@@ -383,6 +383,8 @@ src/core/connectors/api-source.ts	execute_raw	2
 src/core/connectors/connector-hold-session.ts	execute_raw	1
 src/core/connectors/db-cursor.ts	execute_raw	2
 src/core/connectors/item-holds-store.ts	execute_raw	12
+src/core/connectors/private-facts.ts	execute_raw	18	the pages and facts of a source that turned private are hidden in one coordinated transaction; it moves with the connector area
+src/core/connectors/source-private.ts	execute_raw	2	the pages and facts of a source that turned private are hidden in one coordinated transaction; it moves with the connector area
 src/core/content-drift-sweep.ts	execute_raw	2
 src/core/context/compile-view.ts	execute_raw	1
 src/core/context/compiled-withdrawal-digest.ts	execute_raw	9	GST-5458 sb2-01 pure-TS compiled summary withdrawal/purge digest, doctor Stage-1/2 scoped confirmation, and empty-manifest restored-file fallback (zero disk text sent to DB; zero Rust/engine edits)
@@ -564,7 +566,7 @@ src/core/google/loop-catchup.ts	execute_raw	8
 src/core/google/loops-exclusion.ts	execute_raw	4
 src/core/google/loops-extract.ts	execute_raw	1
 src/core/google/loops-reciprocity.ts	execute_raw	1
-src/core/google/people-calendar-sweep.ts	execute_raw	3
+src/core/google/people-calendar-sweep.ts	execute_raw	4	the earlier pages of a private event are looked up by event id
 src/core/google/provenance.ts	execute_raw	1	GST-3849: which pages came from Google (one read of pages keyed by Google source ids, for purge and eval suppression, until the Google connector moves behind engine methods)
 src/core/google/sweep-shared.ts	execute_raw	2
 src/core/grants/legacy-token.ts	execute_raw	10	+1: rescope stamps access_tokens.read_shared_revision at the new grant_revision or clears it (GST-2898 read-shared switch, #9590, open before this ratchet landed); no typed engine method exists yet
@@ -619,7 +621,7 @@ src/core/maintenance/run.ts	execute_raw	1
 src/core/maintenance/status.ts	execute_raw	1
 src/core/mcp-request-log-retention.ts	execute_raw	4
 src/core/mcp-usage.ts	execute_raw	3
-src/core/meetings/meetings-source.ts	execute_raw	3
+src/core/meetings/meetings-source.ts	execute_raw	4	the pages that still wait for their private copy are listed
 src/core/mentions/coverage.ts	execute_raw	4
 src/core/mentions/newer-mentions.ts	execute_raw	1
 src/core/mentions/pass.ts	execute_raw	34
@@ -1175,7 +1177,7 @@ src/core/shared-skills/setup.ts	execute_raw	4
 src/core/shared-skills/source-opt-out.ts	execute_raw	3
 src/core/similar-pages.ts	execute_raw	1
 src/core/skillpack/shared-brain-bridge.ts	execute_raw	4
-src/core/slack/slack-source.ts	execute_raw	4
+src/core/slack/slack-source.ts	execute_raw	5	the days that still wait for their private copy are listed
 src/core/slug-spelling-key.ts	execute_raw	1	Reads the server encoding (SHOW server_encoding) so the spelling index migration and the slug-spelling repair skip or refuse on a database that cannot evaluate the key; like the database_encoding doctor check.
 src/core/source-default-search.ts	execute_raw	2
 src/core/source-delete.ts	execute_raw	2

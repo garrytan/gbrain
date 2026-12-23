@@ -99,9 +99,10 @@ in the page, so a meeting summary cannot plant facts tables, timeline rows,
 citations or speaker lines.
 
 A meeting the key's owner did not attend (their email is not the organizer's
-or an attendee's) becomes a private page. A meeting the provider is still
-processing (no summary yet) is re-checked on every sync and published once
-its summary arrives, or after 48 hours without one.
+or an attendee's) becomes a private page. When the source is switched to
+`--visibility private`, the meetings imported before become private too. A
+meeting the provider is still processing (no summary yet) is re-checked on every
+sync and published once its summary arrives, or after 48 hours without one.
 
 When a meeting changes upstream, its page is updated and the facts extracted
 from the old version are retired (struck where they are fenced, and expired
@@ -218,10 +219,18 @@ rebuilt for another change.
 
 A private channel's pages are `visibility: private`, and on a Git-recorded
 source they are kept in the database only. When a channel becomes private, or
-the source is switched to `--visibility private`, every page of it is
-re-stamped private from its stored copy (a day Slack no longer returns is kept),
-its files are removed from the checkout with a commit, and the facts extracted
-from it are retired.
+the source is switched to `--visibility private`, every page of it is private
+in the brain as soon as the sync sees it, before any file is touched. Then each
+page is re-stamped private from its stored copy (a day Slack no longer returns
+is kept), its files are removed from the checkout with a commit, and the facts
+extracted from it are retired.
+
+A person's or company's page that still states such a fact is readable only by
+the owner until the fact is struck there. That takes one sync, or longer when
+the page's file has an edit of its own: bring the edit into the brain or undo
+it, then sync the source again. Facts saved from the page in the meantime, and
+pages made from it, may stay private. `gbrain doctor` counts these pages under
+[`connector_held_items`](../reference/repair-runbook.md#connector-held-items).
 
 A channel the app can no longer read (it was removed from the channel) is held
 on later syncs while the other channels keep syncing; invite the app back and

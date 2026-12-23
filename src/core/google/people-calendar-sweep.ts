@@ -16,6 +16,8 @@
  * deletion as a contact tombstone or a cancelled event, and its hold clears only once that deletion lands.
  * Run-scoped failures stop the sweep as before.
  */
+import { rendersPrivate } from '../connectors/private-pending.ts';
+import { hidePagesOfPrivateSource } from '../connectors/source-private.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -570,6 +572,10 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   const page = renderCalendarEventPage(ev);
   const side = page ? range.side(ev.startIso, ev.endIso) : 'inside';
   if (side !== 'inside') tally.outside++;
+  if (page && rendersPrivate(page.markdown)) {
+    const stored = await deps.engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id=$1 AND slug LIKE 'calendar/%' AND frontmatter->>'event_id'=$2`, [deps.sourceId, ev.id]);
+    await hidePagesOfPrivateSource(deps.engine, deps.sourceId, { slugs: stored.map(p => p.slug) }, deps.managed ?? null);
+  }
   // Nothing is written or removed for an event that already ended before
   // the window, so skip the page lookup.
   if (side === 'before') return;

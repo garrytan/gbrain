@@ -26,6 +26,9 @@ import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { carryStoredFences } from './fence-carry.ts';
+import { hidePagesOfPrivateSource } from './source-private.ts';
+import { frontmatterBeforePrivate, rendersPrivate } from './private-pending.ts';
+import { connectorRender } from './connector-text.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -329,6 +332,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let markdown = page.markdown;
   let status: 'imported' | 'skipped';
   let created: boolean;
+  if (!managed && rendersPrivate(markdown)) summary.factsRetired += await hidePagesOfPrivateSource(engine, sourceId, { slugs: [slug] }, null);
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
     const result = await managed.importMarkdown(relPath, markdown);
@@ -430,7 +434,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   } else {
     const existing = await engine.getPage(slug, { sourceId });
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
-    const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
+    const isPrivate = rendersPrivate(markdown);
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
@@ -438,7 +442,11 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
       const { commitPathsLocked } = await import('../git/commit-push.ts');
       if (isPrivate) {
-        if (existsSync(filePath)) { rmSync(filePath); commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000 }); }
+        const file = checkoutPath(root, ctx.dir, relPath);
+        const { git } = await import('../git/git-run.ts');
+        // A page that waits without its file: an earlier sync removed it and that commit failed, so the removal is committed now.
+        const removed = frontmatterBeforePrivate(existing?.frontmatter) !== null && git(root, ['cat-file', '-e', `HEAD:${file}`]).code === 0;
+        if (existsSync(filePath) || removed) { rmSync(filePath, { force: true }); commitPathsLocked(ctx.dir, [file], page.privateMessage, { lockWaitMs: 30_000 }); }
       } else {
         mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
         atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
@@ -461,6 +469,21 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
   return 'modified';
+}
+
+/**
+ * Publishes a page again from its stored copy, as private, without asking the provider: a page of a source that turned
+ * private whose item the sync does not read again (it is older than the window, or gone upstream).
+ */
+export async function publishStoredPagePrivate(ctx: ConnectorPublishCtx, slug: string, identity: Record<string, string>,
+  page: Pick<ConnectorPage, 'commitMessage' | 'privateMessage' | 'retireReason'> & { relPath?: string }): Promise<void> {
+  const stored = await ctx.engine.getPage(slug, { sourceId: ctx.sourceId });
+  if (!stored) return;
+  assertInlineBody(stored, `${ctx.tag} private re-stamp`);
+  const relPath = page.relPath ?? stored.source_path ?? `${slug}.md`;
+  const frontmatter = frontmatterBeforePrivate(stored.frontmatter) ?? stored.frontmatter;
+  const markdown = serializePageToMarkdown({ ...stored, frontmatter }, await ctx.engine.getTags(slug, { sourceId: ctx.sourceId }), { frontmatterOverrides: { visibility: 'private' } });
+  await publishConnectorPage(ctx, { ...page, relPath, markdown: connectorRender(markdown, { path: relPath, ...identity }) });
 }
 
 /**

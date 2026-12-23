@@ -17,6 +17,7 @@ import { parseMarkdown, parseMarkdownHead } from '../markdown.ts';
 import { contentHash, contentHashFrontmatterAndTags } from '../utils.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { classifyItemFailure } from '../item-failure.ts';
+import { frontmatterBeforePrivate } from '../connectors/private-pending.ts';
 
 export interface StoredBody {
   compiled_truth: string | null;
@@ -147,6 +148,8 @@ export async function replaceableFile(engine: BrainEngine, sourceId: string, slu
      (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id
        WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
     [sourceId, slug]);
+  const before = frontmatterBeforePrivate(states[0]?.frontmatter);
+  if (before) states.push({ ...states[0]!, frontmatter: before });
   return states.some(state => {
     if (fileHeldBy(bytes, slug, state)) return true;
     const candidate = alsoHeldAs?.(bytes, state) ?? null;

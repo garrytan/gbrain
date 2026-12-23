@@ -1,3 +1,5 @@
+import { PRIVATE_PENDING_KEY, WITHHELD_KEY, rendersPrivate } from '../connectors/private-pending.ts';
+import { hidePagesOfPrivateSource } from '../connectors/source-private.ts';
 import { withConnectorSync, rethrowConnectorWriteError, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { resolveGoogleAccount } from '../persistence/connector-account.ts';
 import { googleApiProblem, googleUserinfo } from './api-access.ts';
@@ -42,7 +44,7 @@ import { credentialId, openVault, type CredentialEntry, type CredentialVault } f
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
-import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { emptyGoogleState as emptyState, googleStateFile, importRendered, isPrivateEmailOrEvent, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 export { googleStateFile, loadPrivateSenders, myAddressSet, readGoogleState } from './sweep-shared.ts';
@@ -60,7 +62,6 @@ import {
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
 import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
-import { isPrivatePage } from '../search/private-visibility.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -224,13 +225,26 @@ const BACKFILL_BATCH_THREADS = 25;
 async function querySourceEmailPages(
   deps: GoogleSyncDeps,
   threadId: string,
+  includeDeleted = false,
 ): Promise<Array<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }>> {
   return deps.engine.executeRaw<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }>(
     `SELECT slug, source_path, type, frontmatter FROM pages
-      WHERE source_id = $1 AND type = 'email' AND deleted_at IS NULL
+      WHERE source_id = $1 AND type = 'email'${includeDeleted ? '' : ' AND deleted_at IS NULL'}
         AND frontmatter @> jsonb_build_object('thread_id', $2::text)`,
     [deps.sourceId, threadId],
   );
+}
+
+/** Every page of a thread that is private now, deleted ones too, so a restore does not open one. */
+async function hideThreadPages(deps: GoogleSyncDeps, threadId: string): Promise<void> {
+  const pages = await querySourceEmailPages(deps, threadId, true);
+  if (pages.length) await hidePagesOfPrivateSource(deps.engine, deps.sourceId, { slugs: pages.map((p) => p.slug) }, deps.managed ?? null);
+}
+
+async function threadTier(deps: GoogleSyncDeps, thread: GmailThreadData): Promise<IngestTier> {
+  const privateSenders = deps.privateSenders ?? null;
+  return deps.cfg.ingestTiers ? classifyThreadTier(deps.engine, thread, myAddressSet(deps.entry), privateSenders)
+    : privateSenders && isPrivateThread(thread, privateSenders) ? 'private' : 'full';
 }
 
 async function processThread(
@@ -280,23 +294,24 @@ async function processThread(
   let existingPages: Array<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }> | undefined;
   if (cutoffMs !== undefined && newestMs < cutoffMs) {
     existingPages = await querySourceEmailPages(deps, thread.threadId);
-    if (existingPages.length === 0) return null;
+    if (existingPages.length === 0) {
+      if (await threadTier(deps, thread) === 'private') await hideThreadPages(deps, thread.threadId);
+      return null;
+    }
   }
   const ownerStamp = await sourceSpeakerOwnerStamp(deps.engine, deps.sourceId);
   const rendered = renderThreadPage(thread, ownerStamp ?? undefined);
   // Pure noise renders no page AND skips detection — an all-noise thread
   // produces an empty verdict anyway, so nothing opens and nothing closes.
   if (!rendered) {
+    if (await threadTier(deps, thread) === 'private') await hideThreadPages(deps, thread.threadId);
     await settleExcluded();
     return thread;
   }
   let markdown = rendered.markdown;
   let tier: IngestTier = 'full';
   if (deps.cfg.ingestTiers || deps.privateSenders) {
-    const privateSenders = deps.privateSenders ?? null;
-    tier = deps.cfg.ingestTiers
-      ? await classifyThreadTier(deps.engine, thread, myAddressSet(deps.entry), privateSenders)
-      : privateSenders && isPrivateThread(thread, privateSenders) ? 'private' : 'full';
+    tier = await threadTier(deps, thread);
     summary.ingestTiers = { ...summary.ingestTiers, [tier]: (summary.ingestTiers?.[tier] ?? 0) + 1 };
     seen.tier = tier;
     if (tier === 'none') {
@@ -306,7 +321,8 @@ async function processThread(
     markdown = applyTierFrontmatter(markdown, tier);
   }
   const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
-  if (priorPages.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
+  if (priorPages.some((p) => isPrivateEmailOrEvent(p))) markdown = withPrivateVisibility(markdown);
+  if (rendersPrivate(markdown)) await hideThreadPages(deps, thread.threadId);
   const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
@@ -780,16 +796,20 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
   const domains = [...list.domains].filter((d) => !banked.has(entryHash('@' + d)));
   let rows: Array<{ slug: string; source_path: string | null; tid: string | null }> = [];
   if (addresses.length > 0 || domains.length > 0) {
-    rows = await deps.engine.executeRaw<{ slug: string; source_path: string | null; tid: string | null }>(
-      `SELECT slug, source_path, frontmatter->>'thread_id' AS tid FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'emails/%'
-          AND NOT (COALESCE(frontmatter->>'visibility', '') = 'private' AND COALESCE(frontmatter->>'extract_atoms', '') = 'false'
+    const matching = await deps.engine.executeRaw<{ slug: string; source_path: string | null; tid: string | null; deleted: boolean }>(
+      `SELECT slug, source_path, frontmatter->>'thread_id' AS tid, deleted_at IS NOT NULL AS deleted FROM pages
+        WHERE source_id = $1 AND slug LIKE 'emails/%'
+          AND NOT (COALESCE(frontmatter->>'visibility', '') = 'private' AND frontmatter->>'${PRIVATE_PENDING_KEY}' IS NULL
+                   AND COALESCE(frontmatter->>'${WITHHELD_KEY}', 'private') = 'private' AND COALESCE(frontmatter->>'extract_atoms', '') = 'false'
                    AND COALESCE(frontmatter->>'facts_backstop', '') = 'false')
           AND jsonb_typeof(frontmatter->'participants') = 'array'
           AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(frontmatter->'participants') a
                        WHERE lower(a) = ANY($2::text[]) OR split_part(lower(a), '@', 2) = ANY($3::text[]))`,
       [deps.sourceId, addresses, domains],
     );
+    // Private in the brain before any thread is read, so one Gmail no longer has, refuses or leaves for a later sweep is hidden too.
+    await hidePagesOfPrivateSource(deps.engine, deps.sourceId, { slugs: matching.map((r) => r.slug) }, deps.managed ?? null);
+    rows = matching.filter((r) => !r.deleted);
   }
   const byThread = new Map<string, Array<{ slug: string; source_path: string | null }>>();
   for (const r of rows) {

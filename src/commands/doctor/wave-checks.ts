@@ -151,7 +151,7 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
   },
   {
     id: 'connector_held_items', resolution: 'operator', registration: 'wave',
-    count: d => Number(d.held ?? 0),
+    count: d => Number(d.held ?? 0) + Number(d.private_facts_waiting ?? 0),
     impact: 'Some connector items are held after repeated failures and are not imported',
     instruction: 'Inspect them with `gbrain sources status <source>`, fix the cause, then run `gbrain sources retry-held <source>` and `gbrain sync --source <source>` (docs/guides/repair.md#connector-held-items).',
     run: async (engine, scope) => (await import('./checks/connector-holds.ts')).connectorHeldItemsCheck(engine, scope.sourceIds),

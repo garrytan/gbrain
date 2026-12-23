@@ -32,14 +32,16 @@ import { withConnectorSync, pendingConnectorResult, type ManagedConnectorSync } 
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { connectorAccountChanged } from '../persistence/connector-errors.ts';
 import { sameConnectorAccount, type ConnectorAccount } from '../persistence/connector-state.ts';
-import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
+import { abortsManagedRun, ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
 import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
+import { hidePagesOfPrivateSource } from '../connectors/source-private.ts';
+import { PRIVATE_PENDING_KEY } from '../connectors/private-pending.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
-  type ConnectorPublishCtx, type PublishSummary,
+  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, publishStoredPagePrivate,
+  recordRateLimit, runScoped, type ConnectorPublishCtx, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { VERSION } from '../../version.ts';
 import { meetingProvider } from './providers/index.ts';
@@ -169,16 +171,20 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   };
 
   const ctx: PublishCtx = { engine, sourceId, cfg, managed, account, summary, now, label: 'Meetings', tag: 'meetings', record: cfg.record, dir: cfg.dir };
+  const tried = new Set<string>();
   const handle = async (key: string, work: () => Promise<void>, slug: string | null): Promise<boolean> => {
+    tried.add(key);
     try { await work(); holds.succeed(key); return true; } catch (error) {
       if (runScoped(error)) throw error;
       summary.failedFiles++;
       await holds.fail(key, error, { slug });
+      process.stderr.write(`[meetings] ${sourceId}: item ${key} failed: ${error instanceof Error ? error.message : String(error)}\n`);
       return false;
     }
   };
 
   try {
+    if (cfg.privateOnly) await hidePagesOfPrivateSource(engine, sourceId, { connector: 'meetings' }, managed);
     // Deferred meetings first, independent of the listing window (autoplan T32).
     for (const [id, entry] of Object.entries(state.pending)) {
       if (!holds.shouldAttempt(id)) continue;
@@ -241,6 +247,24 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       summary.status = 'partial';
       process.stderr.write(`[meetings] ${sourceId}: the meeting list kept changing across ${MAX_LISTING_PASSES} passes; the window stays open and is re-read next run\n`);
     }
+    // Meetings whose source turned private and that this run did not read: their files leave the checkout too. One that cannot be
+    // finished yet is private already, so it waits without stopping the source, and every sync names it. When the source is no longer
+    // private, the provider's own answer decides.
+    const waiting = await engine.executeRaw<{ slug: string; id: string }>(`SELECT slug,frontmatter->>'meeting_id' AS id FROM pages WHERE source_id=$1
+      AND deleted_at IS NULL AND frontmatter->>'${PRIVATE_PENDING_KEY}' IS NOT NULL AND frontmatter->>'connector'='meetings' AND frontmatter->>'meeting_id' IS NOT NULL ORDER BY slug`, [sourceId]);
+    for (const { slug, id } of waiting) {
+      if (tried.has(id) || state.pending[id] || (listed.stubs.has(id) && !holds.isHeld(id))) continue;
+      try {
+        const record = cfg.privateOnly ? null : await provider!.fetchMeeting(id, { transcript: cfg.transcript === 'full', signal });
+        if (record?.isFinal) await publishMeeting(ctx, record);
+        else await publishStoredPagePrivate(ctx, slug, { meeting_id: id }, { commitMessage: `meetings(${sourceId}): ${id} is private`,
+          privateMessage: `meetings(${sourceId}): ${id} is private; database only`, retireReason: 'the meeting became private' });
+      } catch (error) {
+        if (runScoped(error) || managed && abortsManagedRun(error) && !fileLeftAlone(error)) throw error;
+        summary.failedFiles++;
+        process.stderr.write(`[meetings] ${sourceId}: ${slug} is private in the brain, but its file was left as it is: ${(error as Error).message}\n`);
+      }
+    }
     if (summary.failedFiles > 0) summary.status = 'partial';
     state.item_holds = holds.finish();
     await save(true);
@@ -292,6 +316,10 @@ async function enumerateWindow(provider: MeetingProvider, from: string, to: stri
 interface PublishCtx extends ConnectorPublishCtx {
   cfg: MeetingsSourceConfig; account: MeetingAccount; summary: Summary; now: () => number;
 }
+
+/** A managed write refused before it was submitted because of the page's own file. */
+const fileLeftAlone = (error: unknown) => error instanceof OperationError && error.code === 'source_changed' && !error.writeRequest
+  && (error.detail === 'file_database_drift' || error.detail === 'canonical_file_missing');
 
 async function existingPath(engine: BrainEngine, sourceId: string, meetingId: string): Promise<string | null> {
   const [row] = await engine.executeRaw<{ slug: string; source_path: string | null }>(

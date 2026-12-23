@@ -31,12 +31,12 @@ import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connec
 import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
 import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
-import { serializePageToMarkdown } from '../markdown.ts';
-import { assertInlineBody } from '../page-body/page-shape.ts';
+import { hidePagesOfPrivateSource } from '../connectors/source-private.ts';
+import { PRIVATE_PENDING_KEY } from '../connectors/private-pending.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
-  type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
+  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, publishStoredPagePrivate,
+  recordRateLimit, runScoped, type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { slugifyPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
@@ -184,6 +184,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       if (runScoped(error)) throw error;
       summary.failedFiles++;
       await holds.fail(key, error, { slug });
+      process.stderr.write(`[slack] ${sourceId}: item ${key} failed: ${error instanceof Error ? error.message : String(error)}\n`);
       return false;
     }
   };
@@ -237,19 +238,17 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
    * Slack no longer returns (a free plan's retention) is kept, never deleted. Days inside the window re-render as usual.
    */
   const makeChannelPrivate = async (channelId: string) => {
+    await hidePagesOfPrivateSource(engine, sourceId, { connector: 'slack', channel: channelId }, managed);
     const rows = await engine.executeRaw<{ day: string }>(
-      `SELECT DISTINCT frontmatter->>'date' AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'slack_channel_id'=$2
-        AND COALESCE(frontmatter->>'visibility','') <> 'private' AND frontmatter->>'date' IS NOT NULL ORDER BY 1`, [sourceId, channelId]);
+      `SELECT DISTINCT frontmatter->>'date' AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'connector'='slack' AND frontmatter->>'slack_channel_id'=$2
+        AND (COALESCE(frontmatter->>'visibility','') <> 'private' OR frontmatter->>'${PRIVATE_PENDING_KEY}' IS NOT NULL)
+        AND frontmatter->>'date' IS NOT NULL ORDER BY 1`, [sourceId, channelId]);
     for (const { day } of rows) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
       const relPath = slackPagePath(channelId, day);
       const slug = slugifyPath(relPath);
       await handle(`${channelId}/${day}`, async () => {
-        const page = await engine.getPage(slug, { sourceId });
-        if (!page) return;
-        assertInlineBody(page, 'slack private re-stamp');
-        const markdown = serializePageToMarkdown(page, await engine.getTags(slug, { sourceId }), { frontmatterOverrides: { visibility: 'private' } });
-        await publishConnectorPage(ctx, { relPath, markdown: connectorRender(markdown, { path: relPath, slack_channel_id: channelId }),
+        await publishStoredPagePrivate(ctx, slug, { slack_channel_id: channelId }, { relPath,
           commitMessage: `slack(${sourceId}): ${channelId} ${day} is private`, privateMessage: `slack(${sourceId}): ${channelId} ${day} is private; database only`,
           retireReason: 'the Slack channel became private' });
       }, slug);
@@ -282,11 +281,14 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       const day = slackDayKey(Number(m.ts) * 1000, cfg.timezone);
       byDay.set(day, [...byDay.get(day) ?? [], m]);
     }
+    // A channel that is public again before its page was finished as private: the day is written again although nothing in it changed.
+    const waiting = new Set(info.isPrivate || cfg.privateOnly ? [] : (await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages
+      WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'${PRIVATE_PENDING_KEY}' IS NOT NULL`, [sourceId])).map(page => page.slug));
     for (const [day, messages] of [...byDay].sort(([a], [b]) => a.localeCompare(b))) {
       const key = `${channelId}/${day}`;
       if (!holds.shouldAttempt(key) || slackDayStartMs(day, cfg.timezone) < from) continue;
       const fp = slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly });
-      if (!opts.full && ch.days[day]?.fp === fp) continue;
+      if (!opts.full && ch.days[day]?.fp === fp && !waiting.has(slugifyPath(slackPagePath(channelId, day)))) continue;
       await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day)));
     }
     for (const day of Object.keys(ch.days)) {
@@ -305,6 +307,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   };
 
   try {
+    if (cfg.privateOnly) await hidePagesOfPrivateSource(engine, sourceId, { connector: 'slack' }, managed);
     for (const channelId of cfg.channels) {
       if (!holds.shouldAttempt(channelId)) continue;
       await handle(channelId, () => syncChannel(channelId), null);

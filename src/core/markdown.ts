@@ -7,6 +7,7 @@ import {
 } from './frontmatter-recovery.ts';
 import { findLineOutsideFencedCode } from './fence-scan.ts';
 import { tagLengthHold } from './tag-limit.ts';
+import { filedFrontmatter } from './connectors/private-pending.ts';
 
 export {
   recoverFrontmatter, RECOVERY_VERSION, PROTECTED_FRONTMATTER_KEYS, IDENTITY_FRONTMATTER_KEYS,
@@ -1028,7 +1029,7 @@ export function serializeMarkdown(
   const fullFrontmatter: Record<string, unknown> = {
     type: meta.type,
     title: meta.title,
-    ...frontmatter,
+    ...filedFrontmatter(frontmatter),
   };
   if (meta.tags.length > 0) {
     fullFrontmatter.tags = meta.tags;
