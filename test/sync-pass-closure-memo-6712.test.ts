@@ -24,6 +24,7 @@ import { passClosureMemo, passEpisodeClosure } from '../src/core/persistence/syn
 import { MANAGED_SYNC_PASS_OP, type PassEpisode, type SyncSelection } from '../src/core/persistence/sync-pass-row.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
+import { REPAIRED_BY_IMPORT } from './helpers/repaired-note.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -80,7 +81,7 @@ for (const backend of testBackends()) {
         inherited: { noEmbed: true, noExtract: true, noSchemaPack: false, from: 'flag' } };
       await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_build_array(jsonb_set(completed_keys->0, '{obligations,episode}', $2::text::jsonb, true)) WHERE op=$1`,
         [MANAGED_SYNC_PASS_OP, JSON.stringify(wider)]);
-      writeFileSync(join(root, 'notes/a.md'), '---\ntitle: notes/a\n---\nA committed change of notes/a.\n'); commit(root, 'change a, not canonical');
+      writeFileSync(join(root, 'notes/a.md'), REPAIRED_BY_IMPORT); commit(root, 'change a, one cell to correct');
       const seen = countWalks(), before = await lastSequence(engine);
       expect((await performManagedSync(engine, OPTS)).status).toBe('synced');
       await expectFoldedWriteback(engine, before);
@@ -90,7 +91,7 @@ for (const backend of testBackends()) {
 
     test('a writeback one-file commit whose episode shares the pass\'s universe stamps once, folded, and walks no tree (fix 2)', () => managedBrain(async ({ engine, root }) => {
       expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
-      writeFileSync(join(root, 'notes/a.md'), '---\ntitle: notes/a\n---\nA committed change of notes/a.\n'); commit(root, 'change a, not canonical');
+      writeFileSync(join(root, 'notes/a.md'), REPAIRED_BY_IMPORT); commit(root, 'change a, one cell to correct');
       const seen = countWalks(), before = await lastSequence(engine);
       expect((await performManagedSync(engine, OPTS)).status).toBe('synced');
       await expectFoldedWriteback(engine, before);
