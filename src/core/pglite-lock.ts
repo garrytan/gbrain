@@ -1,5 +1,5 @@
 /** Kernel ownership for a persistent PGLite datastore; metadata is diagnostic. */
-import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, renameSync, realpathSync, readlinkSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, renameSync, realpathSync, readlinkSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from './spawn.ts';
@@ -27,6 +27,8 @@ const retainedOwners = new Set<LockHandle>();
 export class PgliteBusyError extends Error {
   readonly code = 'pglite_busy';
   readonly retryable: boolean = true;
+  /** The brain folder that was held when this was thrown (`brainFolder`). */
+  brainFolder?: string;
   constructor(message: string, public reason: 'timeout' | 'live_serve' | 'legacy_owner_unverified' = 'timeout') {
     super(message); this.name = 'PgliteBusyError';
   }
@@ -357,7 +359,21 @@ function startHeartbeat(path: string, ownerToken: string): ReturnType<typeof set
   timer.unref?.();
   return timer;
 }
+/** Which folder holds the brain now (device and inode); undefined when no PGLite brain is there. */
+export function brainFolder(path: string): string | undefined {
+  try {
+    const st = statSync(path);
+    return existsSync(join(path, 'PG_VERSION')) ? `${st.dev}:${st.ino}` : undefined;
+  } catch { // silent-read-ok: no folder there, so nothing to open
+    return undefined;
+  }
+}
+
 function busy(lockDir: string): PgliteBusyError {
+  return Object.assign(busyError(lockDir), { brainFolder: brainFolder(dirname(lockDir)) });
+}
+
+function busyError(lockDir: string): PgliteBusyError {
   const metadata = readMetadata(lockDir);
   if (metadata && isServeCommand(metadata) && isProcessAlive(metadata.pid!)) {
     const args = Array.isArray(metadata.argv) ? metadata.argv : (metadata.command ?? '').split(/\s+/);

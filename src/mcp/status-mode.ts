@@ -15,14 +15,13 @@
  *
  * Dependency-light on purpose: server.ts imports it on every boot.
  */
-import { existsSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
 import { renderAction, toAgentError, toolErrorResult, type Action, type Decision, type RenderContext, type ToolResultShape } from '../core/agent-output.ts';
 import { isEngineDegraded, reopenUnasked } from '../core/degraded-marker.ts';
 import { opError } from '../core/ops/contract.ts';
 import { configPath, gbrainPath, loadConfig, type GBrainConfig } from '../core/config.ts';
 import { installPgliteCreateGuard } from '../core/pglite-create-guard.ts';
-import { inspectLockHolder, peekLock } from '../core/pglite-lock.ts';
+import { brainFolder, inspectLockHolder, peekLock } from '../core/pglite-lock.ts';
 import { inspectPgliteDatabasePath } from '../core/pglite-path-guard.ts';
 import { HANDS_OFF_BRAIN_FILES, readRepairFailedMarker, type RepairFailedMarker } from '../core/pglite-repair.ts';
 import { engineGraduatedFor, graduationHandoffRequested, graduationStatusReason, hostPgliteDataDir } from '../core/persistence/graduation-serve-guard.ts';
@@ -67,16 +66,6 @@ function brainPathFor(cfg: GBrainConfig | null): string | undefined {
   if (!cfg || cfg.engine !== 'pglite') return undefined;
   if (cfg.database_url && cfg.database_path === undefined) return '';
   return cfg.database_path !== undefined ? (cfg.database_path as string) : gbrainPath('brain.pglite');
-}
-
-/** Which folder holds the brain now (device and inode); undefined when no PGLite brain is there. */
-function brainFolder(path: string): string | undefined {
-  try {
-    const st = statSync(path);
-    return existsSync(join(path, 'PG_VERSION')) ? `${st.dev}:${st.ino}` : undefined;
-  } catch { // silent-read-ok: no folder there, so nothing to open
-    return undefined;
-  }
 }
 
 /**
@@ -132,12 +121,11 @@ export function probeStatus(): Omit<StatusModeState, 'recovered'> | null {
  * Initial state for a startup failure. `lock_held` comes from the connect
  * error itself when the re-probe races the holder's exit.
  */
-export function initialStatusState(fallback: StatusReason): StatusModeState {
+export function initialStatusState(fallback: StatusReason, connectError?: unknown): StatusModeState {
   const probed = probeStatus();
   if (probed) return { ...probed, recovered: false };
-  const heldPath = fallback === 'lock_held' ? brainPathFor(safeLoadConfig()) : undefined;
   return { reason: fallback, config_path: configPath(), recovered: false, checked_at: Date.now(),
-    ...(fallback === 'lock_held' ? { brain_path: heldPath, brain_folder: heldPath ? brainFolder(heldPath.trim()) : undefined, lock_owner: { transport: 'unknown' as const, serve: false } } : {}),
+    ...(fallback === 'lock_held' ? { brain_path: brainPathFor(safeLoadConfig()), brain_folder: (connectError as { brainFolder?: string } | null | undefined)?.brainFolder, lock_owner: { transport: 'unknown' as const, serve: false } } : {}),
     ...(fallback === 'brain_unopenable' ? { brain_path: brainPathFor(safeLoadConfig()) } : {}) };
 }
 

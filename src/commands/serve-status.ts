@@ -91,7 +91,7 @@ export async function runStatusModeServe(
   reason: StatusReason, initialError: unknown, args: string[], connect: (why?: ReconnectReason) => Promise<BrainEngine>,
 ): Promise<void> {
   (await import('../core/serve-log.ts')).installServeLogSink({ http: args.includes('--http') });
-  const state = initialStatusState(reason);
+  const state = initialStatusState(reason, initialError);
   const transport: StatusTransport = args.includes('--http') ? 'http' : 'stdio';
   const enteredAt = Date.now();
   logStatusTransition('serve_status_mode_enter', state, transport, enteredAt);

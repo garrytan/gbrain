@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DEGRADED_REOPEN, DEGRADED_STATE } from '../src/core/degraded-marker.ts';
+import { acquireLock, type PgliteBusyError } from '../src/core/pglite-lock.ts';
 import { runPgliteCreateGuard } from '../src/core/pglite-create-guard.ts';
 import { initialStatusState, statusPayload, watchForRelease } from '../src/mcp/status-mode.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -159,6 +160,10 @@ describe('watchForRelease', () => {
       await settle();
       early.stop();
       expect(refused).toBeNull();
+      const refusedConnect = watchForRelease(engine, initialStatusState('lock_held', new Error('held when the connect was refused')), { isShuttingDown: () => false, intervalMs: TICK });
+      await settle();
+      refusedConnect.stop();
+      expect(refused).toBeNull();
       unlinkSync(link);
       symlinkSync(join(home, 'a'), link, 'junction');
       const watch = watchForRelease(engine, state, { isShuttingDown: () => false, intervalMs: TICK });
@@ -166,6 +171,21 @@ describe('watchForRelease', () => {
       watch.stop();
       expect(refused as string | null).toBe('serve_status_only');
       expect(state.reason).toBe('lock_held');
+    });
+  });
+
+  test('a holder that lets go right after the connect was refused: the error says which folder was held, and that one is opened', async () => {
+    await waiting(async h => {
+      const held = await acquireLock(h.brain, { timeoutMs: 0 }).then(() => null, e => e as PgliteBusyError);
+      expect(held?.code).toBe('pglite_busy');
+      h.stop();
+      h.release();
+      let opened = 0;
+      const watch = watchForRelease({ [DEGRADED_STATE]: () => opened === 0, [DEGRADED_REOPEN]: async () => { opened++; } },
+        initialStatusState('lock_held', held), { isShuttingDown: () => false, intervalMs: TICK });
+      await settle();
+      watch.stop();
+      expect(opened).toBe(1);
     });
   });
 
