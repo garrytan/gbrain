@@ -140,6 +140,15 @@ describe('a Gemini CLI chat that compressed itself', () => {
       expect(await turns(back)).toEqual(said([...early, ...pair, later]));
       expect(await unclear(back)).toBe(0);
     }
+    // With only the tool call copied, what was asked after it goes too, a cancelled request included.
+    const only = [...live2, ...swap(['s1', 'a1', 'c5', 'c6', 'p1', 'p2', 'p3', 'p4', 'n3', 'n4'], copies.slice(0, 4), 30)];
+    const letter = say('q1', 31, 'user', 'Write a letter.');
+    const email = [say('q2', 32, 'user', 'Write an email.'), say('q3', 33, 'gemini', 'Written.')];
+    for (const cancel of [{ $patch: { removeIds: ['q1'] } }, { $set: { messages: copies.slice(0, 4) } }]) {
+      const asked = [...only, ...live([letter]), cancel, ...live(email)];
+      expect(await turns(asked)).toEqual(said([...early, ...pair, ...after, letter, ...email]));
+      expect(await turns([...asked, { $rewindTo: 's2' }, ...live([say('q4', 34, 'user', 'Never mind.')])])).toEqual(said([...early, ...pair, ...after, say('q4', 34, 'user', 'Never mind.')]));
+    }
   });
 
   test('a rewind after a compression takes back what the user chose, also past the copy of a tool call or of two messages sent as one', async () => {

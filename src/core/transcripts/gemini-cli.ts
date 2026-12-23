@@ -608,7 +608,7 @@ class GeminiLog {
     const says = (id: string) => saidBy(this.messages.get(id)) !== '';
     const ids = [...this.messages.keys()];
     const still = new Set(this.sent.map(turnOf));
-    const named = dropped.length ? ids.indexOf(dropped.find(says) ?? dropped[0]!) : -1;
+    const named = dropped.length ? Math.min(...[dropped[0]!, dropped.find(says) ?? dropped[0]!].map((id) => ids.indexOf(id))) : -1;
     const from = Math.max(named, ids.findLastIndex((id) => still.has(id) && says(id)) + 1);
     const later = named < 0 ? [] : ids.slice(from).filter((id) => !still.has(id));
     // A history written anew left out only turns before those it copies. With one of them after the turn named here, a copy
