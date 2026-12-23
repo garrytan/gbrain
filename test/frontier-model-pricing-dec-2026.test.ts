@@ -55,7 +55,9 @@ const DEC_1_FRONTIER_MODELS: readonly ExpectedFrontierRow[] = [
   { provider: 'google', model: 'gemini-3.8-flash', input: 0.75, output: 3.75, cache_read: 0.075 },
   // Anthropic
   { provider: 'anthropic', model: 'claude-fable-5-2', input: 8.00, output: 40.00, cache_read: 0.20 },
+  { provider: 'anthropic', model: 'claude-opus-5-6', input: 4.00, output: 20.00, cache_read: 0.20 },
   { provider: 'anthropic', model: 'claude-opus-5-5', input: 4.00, output: 20.00, cache_read: 0.20 },
+  { provider: 'anthropic', model: 'claude-sonnet-5-6', input: 2.00, output: 10.00, cache_read: 0.10 },
   { provider: 'anthropic', model: 'claude-sonnet-5-5', input: 2.00, output: 10.00, cache_read: 0.10 },
   { provider: 'anthropic', model: 'claude-haiku-5-5', input: 0.10, output: 0.50, cache_read: 0.01 },
   // OpenAI

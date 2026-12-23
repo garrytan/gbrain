@@ -23,6 +23,11 @@
  * Claude Opus 5.5 cannot turn thinking off and still gets `disabled` here:
  * pricing it with the thinking headroom puts the default fence-repair model
  * over its default per-page cap, so that row waits on its own fix.
+ * Claude Opus 5.6 and Sonnet 5.6 cannot turn thinking off either (#13105):
+ * every thinking type but `adaptive` is a 400, so they get adaptive thinking
+ * at effort low and a cap of at least `ANTHROPIC_ADAPTIVE_HEADROOM`. At that
+ * effort they think little, and the full thinking-model headroom would price
+ * short budgeted calls (people labels, fence repair) over their default caps.
  * Other routes whose option turns reasoning off keep the requested cap:
  *   - DeepSeek (`deepseek`; thinking is on by default for v4):
  *     `thinking: { type: 'disabled' }`
@@ -89,13 +94,17 @@ export interface ThinkingOffControl {
   disables: boolean;
   /** True when a non-disabling route keeps the caller's requested cap instead of raising to headroom. */
   keepRequestedCap?: boolean;
+  /** Output room this route needs instead of the caller's thinking-model headroom. */
+  headroom?: number;
 }
 
 const THINKING_DISABLED: Record<string, unknown> = { thinking: { type: 'disabled' } };
 
 const CLAUDE_55_RE = /^claude-(sonnet|haiku)-5-5(?:-\d{8})?$/;
 const CLAUDE_55_THINKING: Readonly<Record<string, string>> = { sonnet: 'between_tools', haiku: 'disabled' };
-const NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE = /^claude-(?:opus-5-5|fable-5(?:-\d{1,2})?)(?:-\d{8})?$/;
+const NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE = /^claude-(?:opus-5-[56]|sonnet-5-6|fable-5(?:-\d{1,2})?)(?:-\d{8})?$/;
+const CLAUDE_56_RE = /^claude-(?:opus|sonnet)-5-6(?:-\d{8})?$/;
+const ANTHROPIC_ADAPTIVE_HEADROOM = 4096;
 
 /** True for native Anthropic ids that reject `thinking: { type: 'disabled' }` and require adaptive thinking steered by effort. */
 export function isNativeAnthropicAdaptiveOnly(modelStr: string): boolean {
@@ -103,7 +112,23 @@ export function isNativeAnthropicAdaptiveOnly(modelStr: string): boolean {
   return provider === 'anthropic' && NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE.test(model.trim().toLowerCase());
 }
 
+/**
+ * Replace a configured thinking type Claude Opus 5.6 and Sonnet 5.6 reject
+ * with adaptive thinking (#13105); the SDK does this only for the ids it
+ * knows. A setting that meant no thinking gets effort low unless one is set.
+ */
+export function normalizeAnthropicThinking(providerOptions: Record<string, any>, modelStr: string): void {
+  const { provider, model } = splitProviderModelId(modelStr);
+  const options = providerOptions.anthropic;
+  const type = options?.thinking?.type;
+  if (provider !== 'anthropic' || !CLAUDE_56_RE.test(model.trim().toLowerCase()) || !type || type === 'adaptive') return;
+  providerOptions.anthropic = { ...(type === 'enabled' ? {} : { effort: 'low' }), ...options, thinking: { type: 'adaptive' } };
+}
+
 function anthropicControl(model: string): ThinkingOffControl {
+  if (CLAUDE_56_RE.test(model)) {
+    return { set: { namespace: 'anthropic', options: { thinking: { type: 'adaptive' }, effort: 'low' } }, disables: false, headroom: ANTHROPIC_ADAPTIVE_HEADROOM };
+  }
   const family = CLAUDE_55_RE.exec(model)?.[1];
   if (!family) return { set: { namespace: 'anthropic', options: THINKING_DISABLED }, disables: true };
   return { set: { namespace: 'anthropic', options: { thinking: { type: CLAUDE_55_THINKING[family] }, effort: 'low' } }, disables: true };
@@ -195,8 +220,8 @@ export function applyThinkingOff(
 
 /**
  * A `thinking: 'off'` call's output cap: the requested cap where the route's
- * option turns reasoning off, otherwise at least `headroom` for a model that
- * keeps reasoning (a table row without a full off switch, or a route with no
+ * option turns reasoning off, otherwise at least the row's own headroom, or
+ * `headroom` when it names none, for a model that keeps reasoning (a table row without a full off switch, or a route with no
  * row whose model thinks by default, `thinkingByDefault`).
  */
 export function thinkingOffMaxOutputTokens(
@@ -207,5 +232,5 @@ export function thinkingOffMaxOutputTokens(
 ): number {
   const control = thinkingOffControl(modelStr);
   const keepsReasoning = control ? (!control.disables && !control.keepRequestedCap) : thinkingByDefault;
-  return keepsReasoning ? Math.max(requested, headroom) : requested;
+  return keepsReasoning ? Math.max(requested, control?.headroom ?? headroom) : requested;
 }

@@ -59,7 +59,7 @@ function configure(model: string): void {
 }
 
 describe('Claude 5-generation models on the native Anthropic lane', () => {
-  for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-8']) {
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-8']) {
     test(`${model}: chat() drops temperature instead of sending a field the model rejects`, async () => {
       configure(model);
       await chat({ model: `anthropic:${model}`, messages: [{ role: 'user', content: 'hi' }], temperature: 0, maxTokens: 16 });
@@ -69,7 +69,7 @@ describe('Claude 5-generation models on the native Anthropic lane', () => {
     });
   }
 
-  for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5']) {
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5']) {
     test(`${model}: expand() uses native structured output, never a forced tool_choice`, async () => {
       configure(model);
       const out = await expand('alpha');
