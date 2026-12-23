@@ -115,9 +115,44 @@ runtime compactor, set any of:
 - `"context_folding": false` in `~/.gbrain/config.json`
 - `GBRAIN_CONTEXT_FOLDING=0` in the OpenClaw gateway environment
 
-### Prompt-cache frozen prefix and ephemeral dynamic tail (default)
+### Claude keeps its earlier thinking (default)
 
-By default (`tail_ephemeral` mode), `gbrain-context-engine` keeps
+Claude's thinking is tied to everything that came before it in the request. If
+the system prompt or an earlier message changes, Anthropic drops the thinking
+after it. So for Claude on OpenClaw's own runner (`openclaw-embedded`), GBrain
+adds text to a chat and doesn't move or change what it already added:
+
+- What GBrain has for a question (Live Context, page pointers, checkpoint and
+  notices) goes in once, as its own `<gbrain_turn_context>` message in front of
+  that question. Every later request carries it again, unchanged and in the same
+  place. Live Context and the checkpoint are sent again only when they changed,
+  and a page is pointed to again only when its pointer is no longer in the chat.
+- The system prompt holds only Core Memory and the memory SDK's text. A later
+  Core Memory edit is added as an update in the chat. The fourth edit moves Core
+  Memory back into the system prompt.
+- These messages live in the gateway's memory and are never written to
+  OpenClaw's transcript.
+- At each new question, GBrain asks the brain whether every page it pointed to
+  may still be shown. A page that is gone, was made private or has another trust
+  tier is taken out of the chat with the thinking that followed it. The gateway
+  log then says `[gbrain] took N earlier context block(s) out of a running chat`.
+  When the brain can't be asked within 2.5 seconds, that text is left out for
+  that question only.
+
+This needs no setting and no hook permission. It covers Claude in the default
+mode and with `promptCacheMode: "tail_ephemeral"`. `promptCacheMode: "legacy"`
+keeps the old layout, where every changed context costs the earlier thinking.
+
+Claude still loses earlier thinking once when Core Memory couldn't be read in
+time or its access rules changed, when a page is taken out, when a chat is
+folded or compacted, and when a chat continues after a gateway restart. After
+those, new thinking stays valid. To see how many blocks were lost, look for
+`replayed thinking dropped:` in the gateway log.
+
+### Prompt-cache frozen prefix and ephemeral dynamic tail (default for other models)
+
+For models other than Claude, and for Claude outside OpenClaw's own runner, the
+default (`tail_ephemeral` mode) works like this: `gbrain-context-engine` keeps
 `systemPromptAddition` byte-frozen across turns to maximize provider
 prompt-cache hits whenever `before_model_request` is granted, and falls back
 directly to `legacy` when `allowModelRequest` is unavailable or if

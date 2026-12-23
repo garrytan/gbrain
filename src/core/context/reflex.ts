@@ -51,9 +51,11 @@ import {
 import {
   volunteerStage,
   VOLUNTEER_DEFAULT_MAX_PAGES,
+  VOLUNTEER_MAX_PAGES_CAP,
   type VolunteeredPage,
 } from './volunteer.ts';
 import { resolveViaIpc, resolveSocketPathForConfig, IPC_UNAVAILABLE } from './resolve-ipc.ts';
+import type { ShownPage } from './kept-turns.ts';
 import { loadContextModule } from './load-warning.ts';
 
 /** Per-turn resolver options shared by every rung of the ladder. */
@@ -73,6 +75,8 @@ export interface ResolveEntitiesOpts {
    * an older serve ignores it too (accepted mixed-version stat noise, minor).
    */
   probe?: 'volunteer';
+  /** Hears about a read the resolver answered without; only the direct Postgres path calls it. */
+  onDegraded?: (stage: string, error: unknown) => void;
 }
 
 /**
@@ -192,6 +196,8 @@ export interface ReflexBuildResult {
   text: string | null;
   /** True when a timeout, IPC/engine unavailability, or error prevented a complete build. */
   degraded: boolean;
+  /** The pages the text names. */
+  pages?: ShownPage[];
 }
 
 const TIMEOUT_SENTINEL = Symbol('reflex_timeout');
@@ -300,9 +306,58 @@ export async function buildReflexAdditionWithMeta(params: ReflexParams): Promise
     }
 
     writeHeartbeat(cfg, pointers.length + volunteered.length);
-    return { text: renderReflexAddition(block?.text ?? null, volunteered), degraded };
+    return { text: renderReflexAddition(block?.text ?? null, volunteered), degraded, pages: [...pointers, ...volunteered].map(shownPage) };
   } catch {
     return { text: null, degraded: true }; // fail-open: the live-context block still ships
+  }
+}
+
+const PAGE_CHECK_TIMEOUT_MS = 2500;
+
+export const shownPageKey = (p: { source_id: string; slug: string }): string => `${p.source_id}\u0000${p.slug}`;
+
+function shownPage(p: { slug: string; source_id: string; display: string; synopsis: string; matchedNorm?: string; trust_tier?: string }): ShownPage {
+  return { slug: p.slug, source_id: p.source_id, display: p.display, synopsis: p.synopsis,
+    ...(p.matchedNorm ? { matchedNorm: p.matchedNorm } : {}), ...(p.trust_tier ? { trust_tier: p.trust_tier } : {}) };
+}
+
+/**
+ * Which of these pages gbrain would still show now, read through the same ladder and
+ * gates that showed them. A page missing from the map is deleted, private, withheld or
+ * no longer resolvable. Null when the brain could not be asked. Through a serve the
+ * requests keep the volunteer probe's shape, so it logs no delivery; a direct Postgres
+ * connection logs elsewhere and asks for every page at once to save round trips.
+ */
+export async function pagesStillShown(params: Pick<ReflexParams, 'workspaceDir' | 'resolveEntities'>, pages: readonly ShownPage[]): Promise<Map<string, ShownPage> | null> {
+  const wanted = [...new Map(pages.map((p) => [shownPageKey(p), p])).values()];
+  const found = new Map<string, ShownPage>();
+  if (!wanted.length) return found;
+  try {
+    const cfg = loadConfig();
+    const direct = !params.resolveEntities && isPostgres(cfg);
+    let failed = false;
+    const ask = async (group: readonly ShownPage[], queries: (p: ShownPage) => string[]): Promise<void> => {
+      const candidates = group.flatMap(queries).filter(Boolean).map((query) => ({ display: query, query }));
+      if (!candidates.length) return;
+      const r = await resolveWithStatus({ ...params, currentUserText: '', priorContextText: '' }, cfg, candidates, {
+        maxPointers: direct ? candidates.length * 10 : VOLUNTEER_MAX_PAGES_CAP * 2,
+        suppression: 'slug-only', lexicalArms: false, probe: 'volunteer', onDegraded: () => { failed = true; },
+      }, PAGE_CHECK_TIMEOUT_MS);
+      if (r.degraded || failed) throw new Error('page check unavailable');
+      for (const p of r.block?.pointers ?? []) found.set(shownPageKey(p), shownPage(p));
+    };
+    const askAll = async (list: readonly ShownPage[], size: number, queries: (p: ShownPage) => string[]) => {
+      for (let i = 0; i < list.length; i += size) await ask(list.slice(i, i + size), queries);
+    };
+    const done = await withTimeoutSentinel((async () => {
+      await askAll(wanted, direct ? wanted.length : VOLUNTEER_MAX_PAGES_CAP, (p) => [p.slug.slice(p.slug.lastIndexOf('/') + 1)]);
+      // A slug the resolver cannot match by its tail (accents, dots, another script) is asked for by the names that found it.
+      const missing = wanted.filter((p) => !found.has(shownPageKey(p)));
+      await askAll(missing, direct ? wanted.length : 1, (p) => [p.display, p.matchedNorm ?? '']);
+    })(), PAGE_CHECK_TIMEOUT_MS);
+    return done === TIMEOUT_SENTINEL ? null : found;
+  } catch { // silent-read-ok: null tells the caller the pages could not be confirmed, so their text is left out this turn
+    return null;
   }
 }
 
@@ -341,6 +396,7 @@ async function resolveWithStatus(
   cfg: GBrainConfig | null,
   candidates: EntityCandidate[],
   opts: ResolveEntitiesOpts,
+  ipcTimeoutMs?: number,
 ): Promise<{ block: PointerBlock | null; degraded: boolean }> {
   if (params.resolveEntities) {
     return { block: await params.resolveEntities(candidates, opts), degraded: false };
@@ -348,7 +404,7 @@ async function resolveWithStatus(
   if (cfg?.engine === 'pglite' && cfg.database_path) {
     const sock = resolveSocketPathForConfig(cfg);
     if (!sock) return { block: null, degraded: true };
-    const r = await resolveViaIpc(sock, { candidates, ...opts });
+    const r = await resolveViaIpc(sock, { candidates, ...opts }, ipcTimeoutMs ? { timeoutMs: ipcTimeoutMs } : {});
     return r === IPC_UNAVAILABLE ? { block: null, degraded: true } : { block: r, degraded: false };
   }
   if (isPostgres(cfg)) {
