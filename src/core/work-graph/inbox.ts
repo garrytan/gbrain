@@ -16,7 +16,7 @@ import {
   selectWorkEventByIdempotencyKey,
   type WorkGraphSqlExec,
 } from '../engine-sql/work-graph.ts';
-import { createWork, limitsFor, lockWork, lockWorkForAlert, permitCreate, type UnresolvedWork, type WorkHandle } from './access.ts';
+import { createWork, limitsFor, lockWork, lockWorkForAlert, mayOpen, permitCreate, type UnresolvedWork, type WorkHandle } from './access.ts';
 import { DEFAULT_PICKUP_GRACE_SECONDS } from './routing.ts';
 import {
   isProjectCoordinator,
@@ -177,7 +177,10 @@ export async function handleMessageEvent(
 
   const handledKey = `message:${obj.objective_id}:${messageId}`;
   const already = await prior(handledKey);
-  if (already) return already;
+  if (already) {
+    const { follow_up_objective_id: followUp, ...rest } = already;
+    return typeof followUp === 'string' && await mayOpen(tx, principal, work, followUp) ? already : rest;
+  }
   const arrived = (await selectWorkEventByIdempotencyKey(tx, work, inboxKey))[0];
   if (!arrived) throw zeroDisclosureError();
   if (ctx.revision < Number(obj.revision)) {

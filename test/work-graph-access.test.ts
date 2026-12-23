@@ -517,6 +517,10 @@ for (const kind of testBackends()) {
       }
       const { result, added, removed } = await handle('whole-captain', taken);
       expect([result.follow_up_objective_id, added.map((row) => row.project_id), removed]).toEqual([taken, added.map(() => HOME), []]);
+      const repeat = await handle('follow-only', taken);
+      expect([repeat.result.ok, repeat.result.duplicate_suppressed, repeat.added]).toEqual([true, true, []]);
+      expect(JSON.stringify(repeat.result)).not.toContain(taken);
+      expect((await handle('whole-captain', taken)).result.follow_up_objective_id).toBe(taken);
     }, TIMEOUT);
 
     describe('the id of new work', () => {

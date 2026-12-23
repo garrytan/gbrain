@@ -146,6 +146,11 @@ export async function openablePrerequisites(exec: WorkGraphSqlExec, principal: W
   return work.row.depends_on.filter((id) => openable.has(id));
 }
 
+/** Whether this login may open an item that a reply to someone else names. */
+export async function mayOpen(exec: WorkGraphSqlExec, principal: WorkPrincipal, work: WorkHandle, objectiveId: string): Promise<boolean> {
+  return (await selectOpenableWorkIds(exec, limitsFor(principal, work.project_id), [objectiveId])).length > 0;
+}
+
 /** An alert is kept even when its work cannot be opened, so that case has a value of its own that names no work item. */
 export async function lockWorkForAlert(
   exec: WorkGraphSqlExec,
