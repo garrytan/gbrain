@@ -3,7 +3,7 @@
  * everything in it came from the sync or from gbrain; a file that holds the user's own text stays, byte for byte, and the
  * sync names it. Real importers against made-up Google and GitHub answers.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +14,7 @@ import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { asUserFolder, contact, githubConfig, githubFetch, issueFixture, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -96,12 +97,14 @@ const kinds: Record<string, (engine: BrainEngine, source: string, dir: string, b
 
 interface Brain { engine: BrainEngine; source: string; item: Item; file: string; slug: string; livePages(): Promise<number> }
 
-async function withBrain(kind: string, databaseUrl: string | undefined, run: (b: Brain) => Promise<void>, body?: string): Promise<void> {
+type OpenBrain = () => Promise<{ engine: BrainEngine; close(): Promise<void> }>;
+
+async function withBrain(kind: string, open: OpenBrain, run: (b: Brain) => Promise<void>, body?: string): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-upstream-delete-'));
   try {
     await withEnv({ GBRAIN_HOME: root, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, CONNECTOR_TEST_TOKEN: 'synthetic-local-fixture' }, async () => {
       _resetWriteThroughCacheForTest();
-      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      const { engine, close } = await open();
       try {
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
         const source = 'provider-example', dir = join(root, 'provider');
@@ -156,8 +159,12 @@ async function goes(b: Brain): Promise<void> {
 }
 
 for (const backend of testBackends()) describe(`[${backend}] an item gone upstream, on an unmanaged brain`, () => {
-  const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
-  const on = (name: string, kind: string, run: (b: Brain) => Promise<void>, body?: string) => test(`${kind}: ${name}`, () => withBrain(kind, databaseUrl, run, body), 180_000);
+  // Each case gets a database of its own; on Postgres it is a copy of one migrated database, so 95 cases do not run every migration 95 times.
+  let template: Awaited<ReturnType<typeof persistencePostgresTemplate>> | undefined;
+  beforeAll(async () => { if (backend === 'postgres') template = await persistencePostgresTemplate(requirePostgresTestDatabase()); }, 60_000);
+  afterAll(() => template?.dispose());
+  const open: OpenBrain = () => template ? template.clone() : isolatedSharedSkillsEngine();
+  const on = (name: string, kind: string, run: (b: Brain) => Promise<void>, body?: string) => test(`${kind}: ${name}`, () => withBrain(kind, open, run, body), 180_000);
 
   for (const kind of Object.keys(kinds)) {
     on('a file with notes stays and the sync names it, also when the provider reports the item again', kind, async b => {
