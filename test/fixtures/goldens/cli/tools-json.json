@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366180,
-    "stdoutSha256": "5c0b210d743adbd77c18efc78d6b6b19ab6bc01b6174a8ab21c2af964b377035",
+    "stdoutBytes": 366679,
+    "stdoutSha256": "458b6804a373334449d52eef681871456266d20c310a036188c05ed33544a20f",
     "toolNames": [
       "remember",
       "entity",
@@ -481,6 +481,7 @@
         "mutating": true,
         "name": "forget",
         "parameters": {
+          "also": "array?",
           "fact_id": "string?",
           "id": "string?",
           "reason": "string?",
@@ -490,6 +491,13 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "also": {
+              "description": "After a claim_similar refusal: ids the user agreed to end too.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "fact_id": {
               "description": "From remember/recall.",
               "type": "string"
@@ -8980,6 +8988,7 @@
         "mutating": true,
         "name": "forget_fact",
         "parameters": {
+          "also": "array?",
           "id": "number",
           "reason": "string?",
           "request_id": "string?"
@@ -8987,6 +8996,13 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "also": {
+              "description": "After a claim_similar refusal: the ids of the other facts the user agreed to end with this one.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "id": {
               "description": "Fact id to forget.",
               "type": "number"

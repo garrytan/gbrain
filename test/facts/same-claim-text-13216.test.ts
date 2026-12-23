@@ -288,10 +288,9 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
     expect(await active()).toEqual([]);
   }, 60_000);
 
-  test('facts relink ends no fact as the copy of a different one', async () => {
+  for (const claims of [['Acme Example measured 5 degrees.', 'Acme Example measured -5 degrees.'], ['Acme Example said no, more tests are needed.', 'Acme Example said no more tests are needed.']]) test(`facts relink ends no fact as the copy of a different one: "${claims[1]}"`, async () => {
     const unlinked = async (fact: string) => (await engine.insertFact({ fact, kind: 'fact', entity_slug: null, visibility: 'world', source: 'chat' }, { source_id: 'default' })).id;
-    const claims = ['Acme Example measured 5 degrees.', 'Acme Example measured -5 degrees.'];
-    const measured = async () => (await active()).filter(fact => fact.includes('measured'));
+    const measured = async () => (await active()).filter(fact => fact.startsWith(claims[0]!.split(' ').slice(0, 3).join(' ')));
     for (const claim of claims) {
       await unlinked(claim);
       expect(await runFactsRelink(engine, { sourceId: 'default', config: { engine: engine.kind } as never, llm: false })).toMatchObject({ linked: 1, deduped: 0 });
