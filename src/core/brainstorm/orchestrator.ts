@@ -869,6 +869,9 @@ async function _runBrainstormInner(
     stderr(`[${profile.label}] resuming run ${runId}: ${completedFromDisk.size}/${crosses.length} crosses already done\n`);
   }
 
+  const readsHidden = async (): Promise<boolean> => activeBiasTags !== null || readsHiddenInput(engine, [...closeFull.flatMap(c => c.page_id === undefined ? [] : [c.page_id]), ...farResult.pages.map(f => f.page_id)]
+    .map(id => ({ table: 'pages' as const, id: Number(id) })), 'default', { rawPages: true });
+
   // Live checkpoint state — appended to as crosses succeed/fail; flushed
   // every 5 crosses.
   const liveCheckpoint: BrainstormCheckpoint = {
@@ -882,6 +885,7 @@ async function _runBrainstormInner(
     judge_done: false,
     idea_slug: prevCheckpoint?.idea_slug ?? opts.ideaSlug,
     ...(prevCheckpoint?.idea_private || opts.ideaPrivate ? { idea_private: true } : {}),
+    ...(prevCheckpoint?.reads_hidden || await readsHidden() ? { reads_hidden: true } : {}),
   };
   let crossesSinceFlush = 0;
   const flush = (): void => {
@@ -1084,8 +1088,7 @@ async function _runBrainstormInner(
     embedding_model: config.embedding_model ?? null,
     ideas,
     close_set: closeFull.map((c) => ({ slug: c.slug, title: c.title })),
-    reads_hidden: activeBiasTags !== null || await readsHiddenInput(engine, [...closeFull.flatMap(c => c.page_id === undefined ? [] : [c.page_id]), ...farResult.pages.map(f => f.page_id)]
-      .map(id => ({ table: 'pages' as const, id: Number(id) })), 'default', { rawPages: true }),
+    reads_hidden: liveCheckpoint.reads_hidden === true || await readsHidden(),
     far_set: farResult.pages.map((f) => ({
       slug: f.slug,
       title: f.title,

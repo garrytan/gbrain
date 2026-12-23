@@ -71,6 +71,8 @@ export interface BrainstormCheckpoint {
   idea_slug?: string;
   /** The run was asked to save its page as private. */
   idea_private?: boolean;
+  /** The stored ideas were made from something other readers don't get, so the page of a `--resume` is private too. */
+  reads_hidden?: boolean;
 }
 
 const CURRENT_SCHEMA: 2 = 2;

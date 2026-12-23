@@ -195,10 +195,11 @@ for (const kind of testBackends()) {
       }
     }, 60_000);
 
-    test.each([['brainstorm', runBrainstormCommand, []], ['lsd', runLsdCommand, ['--save']]] as const)('a %s run about a private page is private when it is resumed', async (name, run, flags) => {
+    test.each([['brainstorm', 'still private', runBrainstormCommand, []], ['lsd', 'still private', runLsdCommand, ['--save']], ['brainstorm', 'opened since', runBrainstormCommand, []]] as const)('%s ideas made from a private page are private when the run is resumed, that page %s', async (name, since, run, flags) => {
       await putNote(0, NOTE, { visibility: 'private' });
       const stopped = await cli(() => withFailingSave(() => run(engine, [QUESTION, ...flags])));
       expect(await saved('wiki/ideas/%')).toEqual([]);
+      if (since === 'opened since') await putNote(0, NOTE);
       await cli(() => run(engine, [QUESTION, ...flags, '--resume', /--resume (\S+)/.exec(stopped.said)![1]!]));
       const [slug] = await saved(`wiki/ideas/%-${name}-%`);
       expect(await storedLabels(engine, slug!)).toEqual(['private']);
