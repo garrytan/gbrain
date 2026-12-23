@@ -1,6 +1,6 @@
 /** Private, bounded, streaming backup container. Paths are data, never shell arguments. */
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, fsyncSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AgentInstallError, assertNoSymlinks, checkedRelativePath, confinedPath, syncDirectory } from '../agent-install/state.ts';
 import { isHardlinkUnsupportedCode } from '../fs-durable.ts';
@@ -70,10 +70,13 @@ function publishArchive(temporary: string, output: string): void {
   const fd = openSync(output, 'wx', 0o600);
   const empty = fstatSync(fd);
   closeSync(fd);
-  const now = lstatSync(output, { throwIfNoEntry: false });
-  if (now?.size !== 0 || now.ino !== empty.ino || now.dev !== empty.dev) throw Object.assign(new Error(`EEXIST: another program wrote to '${output}'`), { code: 'EEXIST', path: output });
+  const stillOurs = () => {
+    const now = lstatSync(output, { throwIfNoEntry: false });
+    return now?.size === 0 && now.ino === empty.ino && now.dev === empty.dev;
+  };
+  if (!stillOurs()) throw Object.assign(new Error(`EEXIST: another program wrote to '${output}'`), { code: 'EEXIST', path: output });
   try { renameSync(temporary, output); }
-  catch (error) { if (lstatSync(output, { throwIfNoEntry: false })?.size === 0) unlinkSync(output); throw error; }
+  catch (error) { if (stillOurs()) rmSync(output, { force: true }); throw error; }
 }
 
 /** The finished archive gets its name last, and never replaces a file that has it. */

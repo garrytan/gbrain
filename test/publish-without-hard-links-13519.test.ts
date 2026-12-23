@@ -114,6 +114,20 @@ test('when the finished archive cannot take the name, no empty file stays behind
   expect(fs.readdirSync(join(root, 'drive'))).toEqual([]);
 });
 
+test('when the archive cannot take the name, the empty file another program put there is kept', async () => {
+  noHardLinks();
+  const theirs = join(root, 'drive', 'theirs');
+  fs.writeFileSync(theirs, '');
+  const inode = fs.statSync(theirs).ino;
+  const rename = fs.renameSync;
+  spies.push(spyOn(fs, 'renameSync').mockImplementation(() => {
+    rename(theirs, output);
+    throw Object.assign(new Error('EIO'), { code: 'EIO' });
+  }));
+  await expect(backUp()).rejects.toThrow('EIO');
+  expect(fs.statSync(output).ino).toBe(inode);
+});
+
 test('when a small file cannot be written under its name, no part of it stays behind', () => {
   noHardLinks();
   const temporary = join(root, 'drive', 'finished');
@@ -186,6 +200,20 @@ test('a process whose usage lock was taken away does not go on as if it had it',
   expect(() => appendSpoolEvent(EVENT, { spoolDir, nowMs: EVENT_TIME })).toThrow('Timed out');
   expect(fs.readFileSync(lock, 'utf8')).toBe(`${process.pid}:other`);
   expect(fs.existsSync(join(spoolDir, 'pending.jsonl'))).toBe(false);
+});
+
+test('a usage lock that cannot be read back once does not stay behind', () => {
+  const spoolDir = join(root, 'spool');
+  const lock = join(spoolDir, '.spool.lock');
+  const read = fs.readFileSync;
+  let failed = false;
+  spies.push(spyOn(fs, 'readFileSync').mockImplementation(((path, options) => {
+    if (path === lock && !failed) { failed = true; throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' }); }
+    return read(path, options);
+  }) as typeof fs.readFileSync));
+  appendSpoolEvent(EVENT, { spoolDir, nowMs: EVENT_TIME });
+  expect(failed).toBe(true);
+  expect(fs.existsSync(lock)).toBe(false);
 });
 
 test('a usage event, a relay token and a reconcile preview are written, and none replaces a file', () => {

@@ -92,7 +92,8 @@ function tryAtomicLinkLock(lockPath: string, token: string): boolean {
     ensureSecureFileMode(tmpPath);
     publishExclusive(tmpPath, lockPath);
     // Without hard links the lock is empty for an instant, so another process may have taken it for an abandoned one.
-    try { return readFileSync(lockPath, 'utf8').trim() === token; } catch { return false; } // silent-read-ok: another process removed the lock, so it isn't ours
+    try { return readFileSync(lockPath, 'utf8').trim() === token; }
+    catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; } // silent-read-ok: only a missing lock isn't ours; giving up one we hold would block everybody
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'EEXIST') return false;

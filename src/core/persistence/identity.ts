@@ -53,8 +53,8 @@ function readPrivateJson<T>(path: string): T {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     text = readFileSync(path, 'utf8');
   }
-  if (text === '') throw opError('writer_identity_invalid', `${path} is empty.`,
-    'gbrain keeps its own identity or credential in this file, and there is nothing in it; nothing was changed. It is left behind when gbrain is stopped just as it creates the file. If gbrain worked here before, restore the file from a backup. Otherwise delete the empty file and run the command again.',
+  if (text === '') throw opError('writer_identity_invalid', `${path} is empty. If gbrain worked here before, restore it from a backup; otherwise delete it and run the command again.`,
+    'gbrain keeps its own identity or credential in this file, and there is nothing in it; nothing was changed. It is left behind when gbrain is stopped just as it creates the file.',
     { fix: doctorFix('Checks this installation\'s persistence identity and owner state without changing anything.') });
   return JSON.parse(text) as T;
 }
