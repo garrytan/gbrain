@@ -51,7 +51,7 @@ import {
   readInterviewState,
   routeProviderKeyToConfig,
 } from '../core/bootstrap/interview.ts';
-import { renderWorkspace, BootstrapRenderError } from '../core/bootstrap/render.ts';
+import { describeFilled, renderWorkspace, BootstrapRenderError } from '../core/bootstrap/render.ts';
 import { acquireBootstrapLock, BootstrapError } from '../core/bootstrap/lock.ts';
 import { createPrivateRepo, defaultRunner, type ExecRunner, type RepoReceipt } from '../core/bootstrap/repo.ts';
 import { attachWorkspace } from '../core/bootstrap/attach.ts';
@@ -970,6 +970,7 @@ async function runRender(ws: string, rest: string[], home: string): Promise<numb
     abortIfInjected('render');
 
     console.log(`${res.note ? `${res.note}\n` : ''}rendered: ${res.written.join(', ') || '(nothing new)'}`);
+    for (const line of describeFilled(res.filled)) console.log(line);
     if (res.skipped.length > 0) console.log(`kept (already present — use --force to overwrite): ${res.skipped.join(', ')}`);
     if (res.backups.length > 0) console.log(`backups: ${res.backups.join(', ')}`);
     return 0;
