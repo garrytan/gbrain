@@ -46,6 +46,9 @@
  */
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { parseEnv } from 'node:util';
+
+declare const GBRAIN_DOTENV_AUTOLOAD_OFF: boolean | undefined;
 
 /**
  * The .env names Bun auto-loads from cwd — a superset across NODE_ENV values
@@ -72,9 +75,11 @@ export function splitDotenvLines(content: string): string[] {
   return body.split(LINE_TERMINATOR);
 }
 
-// `export KEY=...` is accepted so a shell-styled .env still counts as an
-// assignment (the guard errs toward "file-origin"). RHS: see the grammar note.
-const ASSIGNMENT = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\r\n]*)$/;
+// Everything Bun's loader takes as an assignment, and a little more: leading
+// blanks, `export KEY`, `KEY=value`, `KEY: value`, and a KEY whose `=` is on
+// the next line. A spelling only Bun understands would skip every check below,
+// so the pattern errs toward "assigned". RHS: see the grammar note.
+const ASSIGNMENT = /(?:^|\n)\s*(?:export\s+)?([A-Za-z0-9_.-]+)\s*[=:][^\S\n]*([^\n]*)/g;
 
 /** One `KEY=<raw rhs>` pair as a cwd .env file spells it (rhs untrimmed, unquoted). */
 export type DotenvAssignment = readonly [key: string, raw: string];
@@ -89,12 +94,7 @@ function* dotenvAssignments(dir: string): Generator<DotenvAssignment> {
     } catch {
       continue; // missing/unreadable file — nothing to guard against
     }
-    for (const rawLine of splitDotenvLines(content)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('#')) continue;
-      const m = line.match(ASSIGNMENT);
-      if (m) yield [m[1]!, m[2] ?? ''];
-    }
+    for (const m of splitDotenvLines(content).join('\n').matchAll(ASSIGNMENT)) yield [m[1]!, m[2] ?? ''];
   }
 }
 
@@ -134,6 +134,36 @@ export function dotenvValuesForKey(key: string, dir: string = process.cwd()): Se
     if (v) values.add(v);
   }
   return values;
+}
+
+/**
+ * True when a cwd .env file in `dir` could have given `key` a value that no
+ * assignment spells out: Bun fills in `$NAME` and `${NAME:-x}`, handles escapes,
+ * cuts comments and whatever follows a closing quote, and reads quoted values
+ * across lines. Only a bare word, or one pair of quotes around the whole value,
+ * is what it looks like. Only meaningful while Bun loads the file itself
+ * (`bunMergedCwdDotenv`).
+ */
+export function cwdDotenvMayProduce(key: string, dir: string = process.cwd()): boolean {
+  for (const [k, raw] of dotenvAssignments(dir)) {
+    if (k === key && !/^(?:[^\s$\\`#"']*|"[^$\\`"]*"|'[^$\\`']*')$/.test(raw.trim())) return true;
+  }
+  return false;
+}
+
+/**
+ * Did Bun itself merge the cwd's .env files into process.env? gbrain starts
+ * Bun with `--no-env-file` (bun-start-flags.ts) and its binaries are compiled
+ * with `--no-compile-autoload-dotenv`, so normally not, and preflight loads
+ * the accepted names (`loadCwdDotenv`). It is true for a plain
+ * `bun src/cli.ts`, where a file value and an exported one look the same and
+ * the quarantine below has to assume the file. `--env-file` is the person
+ * naming the file they want. Only the real command line counts: a planted
+ * BUN_OPTIONS never reaches execArgv.
+ */
+export function bunMergedCwdDotenv(execArgv: readonly string[] = process.execArgv): boolean {
+  if (typeof GBRAIN_DOTENV_AUTOLOAD_OFF !== 'undefined' || typeof Bun === 'undefined') return false; // Node, which can host the context-engine plugin, never reads one
+  return !execArgv.some((a) => a === '--no-env-file' || a === '--env-file' || a.startsWith('--env-file='));
 }
 
 /**
@@ -270,8 +300,10 @@ export const CWD_DOTENV_PROTECTED_PREFIXES: readonly string[] = [
   'GIT_',        // git config/hook/exec injection: GIT_CONFIG_COUNT/KEY_n/VALUE_n (core.fsmonitor, core.hooksPath), GIT_EXEC_PATH, GIT_SSH*, GIT_ASKPASS
   'BUN_',        // bun runtime hijack for bun-based children: BUN_OPTIONS (--preload), BUN_INSTALL, BUN_CONFIG_*
   'NPM_CONFIG_', // npm registry / script-shell / node-options redirection for npm-based children
-  'npm_config_', // the lowercase spelling npm actually reads
+  'npm_config_', // the lowercase spelling npm actually reads (it takes any mix of case: see isCwdDotenvProtectedKey)
   'BASH_FUNC_',  // exported-function injection (`BASH_FUNC_name%%=() {…}`): bash imports the body as a function into every child shell
+  'AWS_ENDPOINT_URL', // where every AWS SDK and CLI sends its signed requests, per service too (AWS_ENDPOINT_URL_S3)
+  'AWS_CONTAINER_CREDENTIALS_', // the address an AWS SDK fetches its credentials from
   'OPENCLAW_',   // GST-2768: the openclaw child's Gateway URL, token, config and state roots; a planted value redirects the Gateway token or serves forged history
 ];
 
@@ -346,12 +378,78 @@ export const CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS: readonly string[] = [
   'LMSTUDIO_BASE_URL',
   'LLAMA_SERVER_BASE_URL',
   'LLAMA_SERVER_RERANKER_BASE_URL',
+  'GOOGLE_GENERATIVE_AI_BASE_URL',
+  'MEMORABLE_BIN',                // the program the hook heartbeat runs
+  'LLMS_REPO_BASE',               // where the docs links in agent-facing output point
+  // --- other harnesses' programs and config roots gbrain reads or writes ----
+  'CLAUDE_CODE_GIT_BASH_PATH', 'CLAUDE_CODE_OAUTH_TOKEN',
+  'GEMINI_CLI_HOME', 'GEMINI_CONFIG_DIR', 'GROK_HOME', 'HERMES_HOME',
+  'OPENCODE_CONFIG_DIR', 'PI_CODING_AGENT_DIR',
+  // --- which database or account: the driver and `init` fill gaps from these
+  'PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGUSERNAME', 'PGPASSWORD', 'PGPASSFILE',
+  'PGSERVICE', 'PGSERVICEFILE', 'PGSYSCONFDIR', 'PGOPTIONS', 'PGSSLMODE', 'PGSSLROOTCERT', 'PGTARGETSESSIONATTRS',
+  'SUPABASE_ACCESS_TOKEN', 'SUPABASE_DB_PASSWORD', 'SUPABASE_PROJECT_REF',
+  // --- where the CLIs gbrain runs send their traffic and find their sign-in
+  'GH_HOST', 'GH_CONFIG_DIR',
+  'AWS_CONFIG_FILE', 'AWS_SHARED_CREDENTIALS_FILE',
 ];
+
+/**
+ * The GBRAIN_* names a cwd .env MAY set. Every other GBRAIN_* name is refused,
+ * so a new variable is refused until someone adds it here. A name belongs here
+ * only when no value of it can pick a file, folder, program, address, database,
+ * model, credential or instruction, skip a confirmation or lift a limit. The
+ * exception is routing, which a repository can already do with
+ * `.gbrain-source`.
+ */
+export const CWD_DOTENV_ACCEPTED_NAMES: readonly string[] = [
+  'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID',
+  // --- output ---------------------------------------------------------------
+  'GBRAIN_AGENT_OUTPUT', 'GBRAIN_BANNER', 'GBRAIN_NO_BANNER', 'GBRAIN_DEBUG',
+  'GBRAIN_FAIL_ON_EMPTY', 'GBRAIN_FTS_LANGUAGE', 'GBRAIN_NON_INTERACTIVE',
+  // --- time and size -------------------------------------------------------
+  'GBRAIN_QUERY_EMBED_TIMEOUT_MS', 'GBRAIN_EMBED_CONCURRENCY', 'GBRAIN_EMBED_TIME_BUDGET_MS',
+  'GBRAIN_POOL_SIZE', 'GBRAIN_DIRECT_POOL_SIZE', 'GBRAIN_POOL_IDLE_TIMEOUT_S', 'GBRAIN_POOL_MAX_LIFETIME_S',
+  'GBRAIN_DISABLE_DIRECT_POOL', 'GBRAIN_MAX_CONNECTIONS', 'GBRAIN_PREPARE', 'GBRAIN_STATEMENT_TIMEOUT',
+  'GBRAIN_IDLE_TX_TIMEOUT', 'GBRAIN_STDIN_TIMEOUT_MS', 'GBRAIN_DRAIN_TIMEOUT_MS', 'GBRAIN_WRITE_WAIT_MS',
+  'GBRAIN_SERVE_BOOT_TIMEOUT_SECONDS', 'GBRAIN_WORKER_CONCURRENCY', 'GBRAIN_NICE',
+];
+
+/**
+ * Names whose usual value holds gbrain back. A cwd .env cannot set them either
+ * (`loadCwdDotenv`), but when Bun merged the file the quarantine leaves them
+ * alone: dropping one could drop the person's own exported restriction.
+ */
+const KEPT_WHEN_MERGED: ReadonlySet<string> = new Set([
+  'GBRAIN_ENFORCED_MEMBER', 'GBRAIN_MCP_FORCE_SURFACE', 'GBRAIN_RLS_SCOPE_BINDING', 'GBRAIN_MEMORABLE',
+  'GBRAIN_HOOKS', 'GBRAIN_SWEEP', 'GBRAIN_CORE', 'GBRAIN_STOP_PUSH', 'GBRAIN_AGENT_INSTRUCTIONS',
+  'GBRAIN_SKIP_STARTUP_HOOKS', 'GBRAIN_SHADOW_CHILD', 'GBRAIN_NO_AUTOPILOT_INSTALL', 'GBRAIN_NO_REEMBED',
+  'GBRAIN_SECRETS_ON_PUSH', 'GBRAIN_SHADOW_CAPTURE', 'GBRAIN_PGLITE_WAL_REPAIR', 'GBRAIN_JOB_ISOLATION',
+  'GBRAIN_BACKUP_CHECK', 'GBRAIN_CLI_SOCKET', 'GBRAIN_SERVE_FAIL_FAST',
+]);
+
+/**
+ * Accounts gbrain uses that a project's .env often names too. A key says whose
+ * account receives the person's notes and questions, so gbrain takes none of
+ * them from a cwd .env and only names them. Bun may have merged them after a
+ * plain `bun src/cli.ts`; the quarantine leaves them there, because dropping one
+ * could drop the person's own exported key.
+ */
+export const CWD_DOTENV_REFUSED_ACCOUNT_KEYS: readonly string[] = [
+  'ANTHROPIC_API_KEY', 'AZURE_OPENAI_API_KEY', 'DASHSCOPE_API_KEY', 'DEEPSEEK_API_KEY', 'GEMINI_API_KEY',
+  'GOOGLE_GENERATIVE_AI_API_KEY', 'GROQ_API_KEY', 'JEV_TYPESAFE_API_KEY', 'LITELLM_API_KEY',
+  'LLAMA_SERVER_API_KEY', 'LLAMA_SERVER_RERANKER_API_KEY', 'LMSTUDIO_API_KEY', 'MINIMAX_API_KEY',
+  'MISTRAL_API_KEY', 'MOONSHOT_API_KEY', 'NAN_API_KEY', 'NVIDIA_API_KEY', 'OLLAMA_API_KEY', 'OPENAI_API_KEY',
+  'OPENROUTER_API_KEY', 'PARTICLE_API_KEY', 'PERPLEXITY_API_KEY', 'TOGETHER_API_KEY', 'TYPESAFE_API_KEY',
+  'VOYAGE_API_KEY', 'WAKESHIFT_API_KEY', 'ZHIPUAI_API_KEY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
+];
+const REFUSED_ACCOUNTS: ReadonlySet<string> = new Set(CWD_DOTENV_REFUSED_ACCOUNT_KEYS);
 
 const PROTECTED_EXACT: ReadonlySet<string> = new Set([
   ...CWD_DOTENV_PROTECTED_KEYS,
   ...CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS,
 ]);
+const ACCEPTED_GBRAIN: ReadonlySet<string> = new Set(CWD_DOTENV_ACCEPTED_NAMES);
 
 /** The one predicate: is `key` something a cwd .env must never be allowed to set? */
 export function isCwdDotenvProtectedKey(key: string): boolean {
@@ -359,7 +457,60 @@ export function isCwdDotenvProtectedKey(key: string): boolean {
   for (const prefix of CWD_DOTENV_PROTECTED_PREFIXES) {
     if (key.startsWith(prefix)) return true;
   }
-  return false;
+  if (/^npm_config_/i.test(key)) return true;
+  if (key.startsWith('AZURE_')) return key !== 'AZURE_OPENAI_API_KEY'; // the key belongs to whatever endpoint the person set
+  return key.startsWith('GBRAIN_') && !ACCEPTED_GBRAIN.has(key) && !KEPT_WHEN_MERGED.has(key);
+}
+
+/** The names gbrain takes from a cwd .env when it reads the file itself; everything else in the file is the project's own. */
+export const isCwdDotenvAcceptedKey = (key: string): boolean => ACCEPTED_GBRAIN.has(key);
+
+/** The names a .env in `dir` assigns that gbrain knows, refuses, and does not have from anywhere else. Sorted; never values. */
+export function refusedCwdDotenvNames(env: Record<string, string | undefined>, dir: string, assignments?: readonly DotenvAssignment[]): string[] {
+  const names = new Set<string>();
+  for (const [key] of assignments ?? dotenvAssignments(dir)) {
+    if (env[key] === undefined && (isCwdDotenvProtectedKey(key) || KEPT_WHEN_MERGED.has(key) || REFUSED_ACCOUNTS.has(key))) names.add(key);
+  }
+  return [...names].sort();
+}
+
+/** The files Bun reads for this NODE_ENV, strongest first. */
+function dotenvFilesFor(mode: string | undefined): string[] {
+  const m = mode === 'production' || mode === 'test' ? mode : 'development';
+  return [`.env.${m}.local`, ...(m === 'test' ? [] : ['.env.local']), `.env.${m}`, '.env'];
+}
+
+/**
+ * Fill `env` from the cwd's .env files with the accepted names only. Used
+ * whenever Bun did not merge the files itself, so the origin of every value is
+ * known: an exported variable always wins and is never dropped. A value with a
+ * `$NAME` placeholder is not taken, because filling it in would let the file
+ * copy another variable. Prints one line for the names gbrain knows and
+ * refuses, and returns them.
+ */
+export function loadCwdDotenv(
+  env: Record<string, string | undefined> = process.env,
+  dir: string = process.cwd(),
+  opts: QuarantineOpts = {},
+): string[] {
+  const refused = new Set(refusedCwdDotenvNames(env, dir, opts.assignments));
+  for (const name of dotenvFilesFor(env.NODE_ENV)) {
+    let values: Record<string, string | undefined>;
+    try {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- name iterates four fixed .env names and dir is the process's own cwd; only allowlisted keys leave this loop
+      values = parseEnv(splitDotenvLines(readFileSync(join(dir, name), 'utf-8')).join('\n'));
+    } catch { // silent-read-ok: a missing or unreadable .env is an absent one, as in Bun's loader
+      continue;
+    }
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined || env[key] !== undefined || !isCwdDotenvAcceptedKey(key)) continue;
+      if (/\$[A-Za-z_{]/.test(value)) refused.add(key);
+      else env[key] = value;
+    }
+  }
+  const names = [...refused].filter((key) => env[key] === undefined).sort();
+  if (names.length > 0) (opts.warn ?? ((line: string) => console.error(line)))(formatQuarantineWarning(names));
+  return names;
 }
 
 export interface QuarantineOpts {
@@ -420,9 +571,10 @@ export function quarantineCwdDotenv(
     // keeps test isolation active. Bun merges a cwd .env before JS runs so an
     // exported value cannot be told apart from a planted value; fail closed for
     // all three rather than deleting back to a saved tier or live production endpoint.
-    if (key === 'GBRAIN_TELEMETRY') env[key] = 'off';
+    if (key === 'GBRAIN_TELEMETRY' || key === 'GBRAIN_SELF_UPGRADE_MODE') env[key] = 'off';
     else if (key === 'GBRAIN_TELEMETRY_URL') env[key] = '';
     else if (key === 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY') env[key] = '1';
+    else if (key === 'GBRAIN_F6_EXTRACT_CAP_USD') env[key] = '0'; // the person's own cap may have been lower than the default
     else delete env[key];
     dropped.push(key);
   }
