@@ -474,7 +474,7 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     ['photo.png', 'markdown', Buffer.from(PNG, 'base64'), Buffer.concat([Buffer.from(PNG, 'base64'), Buffer.from('two')]), Buffer.concat([Buffer.from(PNG, 'base64'), Buffer.from('three')])],
   ] as const) for (const when of ['an earlier sync removed', 'an earlier commit removed', 'the same commit replaces'] as const) test(`${file} renamed to the name of a file that ${when}: imported there, and so is its next edit`, () => withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'true' }, async () => {
     const other = file.replace('.', '-v2.');
-    const live = async () => (await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY 1', [source])).map(row => row.source_path);
+    const live = async () => (await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [source])).map(row => row.source_path).sort();
     writeFileSync(join(root, file), first); writeFileSync(join(root, other), second); write('people/peer.md', person('Peer Example')); write('keep.ts', 'export const keep = true;\n');
     commit();
     const peer = strategy === 'code' ? 'keep.ts' : 'people/peer.md';
@@ -489,7 +489,7 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     if (when === 'an earlier sync removed') await sync();
     git('mv', other, file);
     commit();
-    if (when === 'an earlier sync removed' ) expect((await sync({ dryRun: true })).would_hold_count ?? 0).toBe(0);
+    if (when === 'an earlier sync removed') expect((await sync({ dryRun: true })).would_hold_count ?? 0).toBe(0);
     await everyStep(async step => {
       expect({ step, holds: await holds() }).toEqual({ step, holds: [] });
       expect({ step, live: await live() }).toEqual({ step, live: [peer, file].sort() });
