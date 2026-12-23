@@ -1451,7 +1451,8 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
       // in core/sync.ts) instead of a hand-maintained inline list that drifted
       // from it. Skips hidden dirs (`.git`, `.raw`, etc.), `node_modules`,
       // `vendor`, `dist`, `build`, `venv` (#2020), `ops`, and git submodules.
-      if (!pruneDir(entry, d)) { opts.onSkipped?.(relative(dir, join(d, entry)).split(sep).join('/'), true); continue; }
+      const full = join(d, entry);
+      if (!pruneDir(entry, d)) { opts.onSkipped?.(relative(dir, full).split(sep).join('/'), true); continue; }
       // Control-char SEGMENT check at descent time (never legitimate). The
       // bracket check moved to the per-file RELATIVE-path test below: a
       // bracket-named DIRECTORY must still be descended for code strategies
@@ -1461,7 +1462,6 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
       // eslint-disable-next-line no-control-regex
       if (/[\x00-\x1f]/.test(entry)) continue;
 
-      const full = join(d, entry);
       let stat;
       try { stat = lstatSync(full, { bigint: true }); } catch (err) {
         const code = errnoCodeOf(err);
