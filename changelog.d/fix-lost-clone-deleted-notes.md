@@ -8,7 +8,9 @@ important: data-loss
 - When the history can't be fetched, or upstream rewrote it, sync keeps the pages, names them, says that it can't know whether they were deleted, and writes no file for them. (#13778)
 - `gbrain sync --full` on such a clone also fetches the history before it decides that a file was never committed. (#13778)
 - `gbrain sync --full` deletes a page whose file is gone only when the commit last synced, or the newest one, holds that file, or when Git's history has the file with exactly the page's text. Before, any file of the same name was enough, also one from long ago or from another branch. Such a page is now kept and named. A file whose commit upstream took back is now deleted as usual instead of written back. (#13778)
-- When a file is deleted or renamed, or edited while it is left out of the sync, and its name only leads to a page that records no file, `gbrain sync` deletes or moves that page only if it holds the file's text. Otherwise it keeps and names the page, and imports a renamed file as its own page. (#13778)
+- When a file is deleted or renamed, or edited while it is left out of the sync, and its name only leads to a page that records no file, `gbrain sync` deletes or moves that page only if it holds the file's text. Otherwise it keeps and names the page, and imports a renamed file as its own page. When two such files lead to one page, the page follows the file it holds the text of. (#13778)
+
+Not fixed yet: when a file is added upstream, or renamed, to the name of a page only the brain has, sync still replaces the page's text with the file's. The old text stays in `gbrain history <slug>` until the page itself is deleted for good. Copy it from there if you need it.
 
 If this already happened to you, run `git status` in the clone: old notes that came back are listed there as untracked files. Remove the ones that were deleted upstream, then run `gbrain sync --source <id> --full`. If gbrain made the clone itself, `gbrain sync --source <id> --full` is enough. A page that was never committed is still kept.
 

@@ -34,7 +34,7 @@ export async function stalePageOrigins(engine: BrainEngine, input: {
   const read = async () => {
     const { found, missing } = await lostHistory(engine, sid, root);
     const versions = committedFileVersions(root, [...lastSynced ? [lastSynced] : [], ...found]);
-    return versions && { versions, lost: missing, same: await pagesWithTextOf(engine, sid, root, open.map(page => ({ ...page, objects: [...versions.get(page.gitPath) ?? []] }))) };
+    return versions && { versions, lost: missing, same: new Set((await pagesWithTextOf(engine, sid, root, open.map(page => ({ ...page, objects: [...versions.get(page.gitPath) ?? []] })))).map(page => page.slug)) };
   };
   let history = await read();
   if (!history) return null;
@@ -66,38 +66,39 @@ export async function resolveOwnPages(
   engine: BrainEngine, plan: Pick<SyncPlan, 'company' | 'gitContextRoot' | 'lastCommit' | 'syncScopeRelPath' | 'modePath'>,
   sourceId: string | undefined, paths: string[], what: string,
 ): Promise<{ slugs: Map<string, string>; refused: RefusedSlugResolution[]; kept: Set<string> }> {
-  const { slugs, refused, derived } = await resolveSlugsForRemovedPaths(engine, paths, sourceId);
+  const sid = sourceId ?? DEFAULT_SOURCE_ID;
+  const { slugs, refused, derived } = await resolveSlugsForRemovedPaths(engine, paths, sid);
   const kept = new Set<string>();
   if (plan.company || !derived?.size) return { slugs, refused, kept };
-  const sid = sourceId ?? DEFAULT_SOURCE_ID;
   const gitPath = (path: string) => { const inScope = `${plan.syncScopeRelPath}/${path}`; return plan.syncScopeRelPath && plan.modePath(inScope) === path ? inScope : path; };
   const pages = [...derived].map(path => ({ slug: slugs.get(path)!, path, gitPath: gitPath(path), objects: [`${plan.lastCommit}:${gitPath(path)}`] }));
-  const same = await pagesWithTextOf(engine, sid, plan.gitContextRoot, pages);
-  const others = pages.filter(({ slug }) => !same.has(slug));
+  const own = new Set(await pagesWithTextOf(engine, sid, plan.gitContextRoot, pages));
+  const others = pages.filter(page => !own.has(page));
   for (const { path } of others) { kept.add(path); slugs.delete(path); }
   reportKeptPages(sid, others.map(({ slug }) => slug), `A file whose name leads to the same page ${what}, but the page records no file and has another text.`);
   return { slugs, refused, kept };
 }
 
-/** The pages whose text is the text of one of their Git `objects`: a blob, or `<commit>:<path>`. */
-export async function pagesWithTextOf(
-  engine: BrainEngine, sid: string, root: string, pages: ReadonlyArray<{ slug: string; path?: string; gitPath: string; objects: readonly string[] }>,
-): Promise<Set<string>> {
-  const same = new Set<string>();
+/** Those of `pages` whose text is the text of one of their Git `objects`: a blob, or `<commit>:<path>`. Two files can name one page. */
+async function pagesWithTextOf<P extends { slug: string; path?: string; gitPath: string; objects: readonly string[] }>(
+  engine: BrainEngine, sid: string, root: string, pages: readonly P[],
+): Promise<P[]> {
+  const same: P[] = [];
   const wanted = pages.filter(page => page.objects.length);
   for (let i = 0; i < wanted.length; i += 100) {
     const batch = wanted.slice(i, i + 100);
     const texts = readObjects(root, batch.flatMap(page => page.objects));
     const stored = await readPageTextIdentity(engine, sid, batch.map(page => page.slug));
-    for (const { slug, path, gitPath, objects } of batch) {
+    for (const file of batch) {
+      const { slug, path, gitPath, objects } = file;
       const row = stored.get(slug);
-      if (path !== undefined && row?.code_file === path) { same.add(slug); continue; }
+      if (path !== undefined && row?.code_file === path) { same.push(file); continue; }
       if (row && objects.some(object => {
         const text = texts.get(object);
         if (text === undefined) return false;
         const page = { ...parseMarkdown(text, gitPath), type: row.type };
         return contentHash(page) === row.content_hash || contentHashLegacy(page) === row.content_hash;
-      })) same.add(slug);
+      })) same.push(file);
     }
   }
   return same;

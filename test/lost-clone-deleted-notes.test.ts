@@ -259,6 +259,43 @@ exec '${realGit}' "$@"
     expect(await slugs()).toContain('diary');
   }, 90_000);
 
+  test('two files whose names lead to the same page are renamed together: the page follows its own file', async () => {
+    const code = (name: string) => `export function ${name}(): string {\n  return 'the ${name} file';\n}\n`;
+    writeFileSync(join(seed, 'diary.md'), note('diary')); writeFileSync(join(seed, 'foo.ts'), code('foo')); upstream('own files');
+    await sync({ strategy: 'auto' });
+    await engine.executeRaw("UPDATE pages SET source_path = NULL WHERE source_id = 'notes'", []);
+    writeFileSync(join(seed, 'diary-.md'), note('another')); writeFileSync(join(seed, 'foo-.ts'), code('another')); upstream('other files');
+    const exclude = ['diary-.md', 'foo-.ts'];
+    await sync({ strategy: 'auto', exclude });
+    const before = await pages();
+    for (const [from, to] of [['diary-.md', 'junk.md'], ['diary.md', 'moved.md'], ['foo-.ts', 'junk.ts'], ['foo.ts', 'moved.ts']]) git(seed, 'mv', from, to);
+    upstream('rename all four');
+    loseClone();
+    await sync({ strategy: 'auto', exclude });
+    const after = await pages();
+    const id = (list: typeof before, slug: string) => list.find(page => page.slug === slug)?.id;
+    expect([id(after, 'moved'), id(after, 'moved-ts')]).toEqual([id(before, 'diary'), id(before, 'foo-ts')]);
+    for (const slug of ['junk', 'junk-ts']) expect((await engine.getPage(slug, { sourceId: 'notes' }))!.compiled_truth).toContain('another');
+  }, 90_000);
+
+  test('a page of that name in another source says nothing about the page of the default source', async () => {
+    await engine.executeRaw("DELETE FROM pages WHERE source_id = 'default'", []);
+    const repoPath = join(work, 'default-notes');
+    git(work, 'clone', '-q', bare, repoPath);
+    const opts = { sourceId: undefined, repoPath, noPull: true };
+    for (const name of ['diary-', 'draft-']) writeFileSync(join(repoPath, `${name}.md`), note(name));
+    git(repoPath, 'add', '-A'); git(repoPath, 'commit', '-qm', 'left out');
+    await sync({ ...opts, exclude: ['diary-.md', 'draft-.md'] });
+    for (const slug of ['diary', 'draft']) {
+      await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'Only the brain has this.', timeline: '', frontmatter: {} });
+      await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'Of the other source.', timeline: '', frontmatter: {}, source_path: `${slug}-.md` }, { sourceId: 'notes' });
+    }
+    git(repoPath, 'rm', '-q', 'diary-.md'); writeFileSync(join(repoPath, 'draft-.md'), note('edited')); git(repoPath, 'commit', '-qam', 'delete and edit');
+    const said = await sync({ ...opts, exclude: ['draft-.md'] });
+    expect(said).toContain('has another text');
+    for (const slug of ['diary', 'draft']) expect((await engine.getPage(slug))!.compiled_truth).toContain('Only the brain has this.');
+  }, 90_000);
+
   test('an excluded file whose name leads to the slug of a page that is not its own is edited', async () => {
     writeFileSync(join(seed, 'diary-.md'), note('not for the brain')); upstream('diary');
     const opts = { exclude: ['diary-.md'] };
