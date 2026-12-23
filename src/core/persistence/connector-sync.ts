@@ -195,8 +195,8 @@ interface ConnectorIntent extends Record<string, unknown> {
   googlePageId?: number;
   noEmbed: boolean;
   noSchemaPack: boolean;
-  /** #9552: a Slack or meetings import queues no automatic fact extraction (`--no-extract`, or past the run's limit). Not part of the request identity. */
-  noExtract?: true;
+  /** True opts out of extraction. Past the run limit, defer only the job. Neither affects request identity. */
+  noExtract?: true | 'until_drain';
   checkpointKey: string;
   checkpointBefore: unknown[];
   /** #9681: the run that admitted a page write; its own later cursor saves do not conflict with it. Not part of the request identity. */
@@ -1158,8 +1158,9 @@ export class ManagedConnectorSync {
       checkpointBefore: kind === 'connector_v2_checkpoint' ? this.checkpointRow : cursorOnly(this.checkpointRow),
       ...(kind === 'connector_v2_checkpoint' ? {} : { checkpointRun: this.runId }),
       ownerEpoch: this.binding ? String(this.binding.owner_epoch) : null, canonicalRoot: this.canonicalRoot,
-      filePath: file?.path ?? null, fileBeforeHash: file?.expectedBeforeHash ?? null, ...extra,
-      ...(kind === 'connector_v2_import' && factsConnector(this.connector) && (!this.extractFacts || this.factsOffered >= CONNECTOR_FACTS_PAGE_LIMIT) ? { noExtract: true as const } : {}) };
+      filePath: file?.path ?? null, fileBeforeHash: file?.expectedBeforeHash ?? null, ...extra };
+    if (kind === 'connector_v2_import' && factsConnector(this.connector) && (!this.extractFacts || this.factsOffered >= CONNECTOR_FACTS_PAGE_LIMIT))
+      intent.noExtract = this.extractFacts ? 'until_drain' : true;
     // #9681: the run stamp on a saved cursor entry is not part of the request identity, so a cursor save replays across runs.
     const callerIntent = { ...intent, syncAuthority: undefined, newestContentAt: undefined, noExtract: undefined, checkpointRun: undefined,
       ...(kind === 'connector_v2_checkpoint' ? { receipts: undefined, checkpointAfter: intent.checkpointAfter?.map(entry => ({ ...entry as object, run: undefined })) } : {}) };
@@ -1439,8 +1440,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (ready.observedRevision !== (snapshot?.revision ?? null)) throw connectorPublicationRefusal('revision_conflict', 'The connector page changed during preparation.', row,
     `Page ${row.slug} in ${row.source_id} changed while this connector write was being prepared.`);
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, snapshot, 'preserving');
-  // #9552: the publication outbox queues the page's fact extraction, as it does for a page write.
-  const facts = ready.noop || p.noExtract || !factsConnector(p.connector) ? undefined
+  const facts = ready.noop || p.noExtract === true || !factsConnector(p.connector) ? undefined
     : await prepareFactsBackstop(engine, row, ready.parsedPage, snapshot).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));
   const tags = [...new Set([...(snapshot?.tags ?? []), ...ready.parsedPage.tags])].sort();
   const page: Page = { ...(snapshot?.page ?? { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(row.created_at), updated_at: new Date(row.created_at) }), ...ready.parsedPage };

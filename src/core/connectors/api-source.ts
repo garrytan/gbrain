@@ -624,7 +624,7 @@ export async function restoreConnectorPage(engine: BrainEngine, sourceId: string
   return maintenanceTransaction(engine, tx => tx.restorePage(slug, { sourceId }));
 }
 
-/** A connector run queues fact extraction for at most this many pages; the cycle's backfill covers the rest. */
+/** Maximum pages offered for immediate extraction. The facts drain picks up eligible overflow. */
 export const CONNECTOR_FACTS_PAGE_LIMIT = 50;
 
 /** Facts and embeddings for the pages a run published (the connector path has no sync finalize). */
@@ -633,16 +633,17 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
   if (!summary.pagesAffected.length) return;
   const overLimit = summary.pagesAffected.length > CONNECTOR_FACTS_PAGE_LIMIT;
   // #9552: on a managed brain each import's publication queued its own fact extraction (connector-sync.ts).
-  if (!opts.noExtract && !overLimit && !managed) {
+  if (!opts.noExtract && !managed) {
     const { runFactsBackstop } = await import('../facts/backstop.ts');
     let failed = 0;
     let firstError = '';
-    for (const slug of summary.pagesAffected) {
+    for (const [index, slug] of summary.pagesAffected.entries()) {
       try {
         const page = await engine.getPage(slug, { sourceId });
         if (!page || isSegmentedPage(page)) continue;
         await runFactsBackstop({ slug, type: page.type, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {} },
-          { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', durable: true, ...(opts.remote === true ? { remote: true } : {}), notabilityFilter: 'high-only', sourceSlug: slug });
+          { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', durable: true,
+            ...(opts.remote === true ? { remote: true } : {}), notabilityFilter: 'high-only', sourceSlug: slug, deferToDrain: index >= CONNECTOR_FACTS_PAGE_LIMIT });
       } catch (error) {
         failed++;
         firstError ||= error instanceof Error ? error.message : String(error);
@@ -651,8 +652,9 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
       }
     }
     if (failed) process.stderr.write(`[${ctx.tag}] ${sourceId}: fact extraction was not queued for ${failed} page(s): ${firstError}\n`);
-  } else if (!opts.noExtract && overLimit) {
-    process.stderr.write(`[${ctx.tag}] ${summary.pagesAffected.length} pages changed; ${managed ? `facts were queued for the first ${CONNECTOR_FACTS_PAGE_LIMIT}, the rest` : 'facts'} are extracted by the cycle's backfill\n`);
+  }
+  if (!opts.noExtract && overLimit) {
+    process.stderr.write(`[${ctx.tag}] ${summary.pagesAffected.length} pages changed. Immediate fact extraction is limited to ${CONNECTOR_FACTS_PAGE_LIMIT} pages. Eligible overflow waits for facts_drain.\n`);
   }
   if (managed || opts.noEmbed || summary.pagesAffected.length > 100) return;
   try {
