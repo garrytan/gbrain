@@ -1274,7 +1274,7 @@ export async function finalizeReplayedPurgeRestore(
   }
 }
 
-export async function replayPurges(restored: BrainEngine, input: { lines: PurgeMirrorLine[] | null; record?: PurgeRecord; confirmed?: boolean; archivedAt: string; apply: boolean }): Promise<PurgeReplayResult> {
+export async function replayPurges(restored: BrainEngine, input: { lines: PurgeMirrorLine[] | null; record?: PurgeRecord; confirmed?: boolean; live?: PurgeMirrorLine[] | 'unreadable'; archivedAt: string; apply: boolean }): Promise<PurgeReplayResult> {
   const preview = new Error('replay preview rolled back');
   const restoreId = randomUUID();
   const archivedAt = new Date(input.archivedAt).toISOString();
@@ -1286,6 +1286,7 @@ export async function replayPurges(restored: BrainEngine, input: { lines: PurgeM
       result = await replayPurgesInRestore(tx, {
         lines: input.lines,
         ...(input.record ? { record: input.record, confirmed: input.confirmed } : {}),
+        ...(input.live ? { live: input.live } : {}),
         archivedAt,
         restoreId,
         allTimes: true,

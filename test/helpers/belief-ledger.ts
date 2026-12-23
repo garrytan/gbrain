@@ -117,8 +117,8 @@ export async function openFileBeliefBrain(databasePath: string, sourceId: string
   return { brain: brainApi(engine, ctx, root, sourceId), close: async () => { await disposePersistenceConsumer(engine); await engine.disconnect(); } };
 }
 
-/** Runs `run` with GBRAIN_HOME at a new file-configured PGLite brain whose source `sourceId` has coverage enabled. */
-export async function withFileBeliefBrain(sourceId: string, run: (brain: FileBeliefBrain) => Promise<void>): Promise<void> {
+/** Runs `run` with GBRAIN_HOME at a new file-configured PGLite brain whose source `sourceId` has coverage enabled, unless `enable: false`. */
+export async function withFileBeliefBrain(sourceId: string, run: (brain: FileBeliefBrain) => Promise<void>, opts: { enable?: boolean } = {}): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-belief-file-'));
   const databasePath = join(home, '.gbrain', 'brain.pglite');
   const root = join(home, 'content');
@@ -135,7 +135,7 @@ export async function withFileBeliefBrain(sourceId: string, run: (brain: FileBel
         await brain.engine.initSchema();
         await brain.engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
         await claimWorktree(brain.engine, sourceId, root);
-        await enableBeliefLedger(brain.engine, sourceId);
+        if (opts.enable !== false) await enableBeliefLedger(brain.engine, sourceId);
       });
       await run({ home, open });
     });
