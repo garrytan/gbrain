@@ -9,9 +9,9 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { invokeAI, withAIAttribution, type AIInvocation, type AIInvocationUsage } from '../src/core/ai/invocation-guard.ts';
@@ -260,10 +260,13 @@ for (const kind of testBackends()) {
 
       // Killed between setting the file aside and writing the new one.
       renameSync(file, `${file}.taken`);
-      writeFileSync(`${file}.old`, 'a backup of the user\'s');
+      const taken = readFileSync(`${file}.taken`, 'utf8');
+      const mine = `${file}.before-gbrain-1`;
+      writeFileSync(mine, 'a backup of the user\'s');
       await here(() => editLimits(f => { f.limits[0]!.usd = 9; return true; }));
       expect(JSON.parse(text())).toMatchObject({ notes: expect.arrayContaining([0]), limits: [{ usd: 9 }] });
-      expect([readFileSync(`${file}.old`, 'utf8'), existsSync(`${file}.before-gbrain`)]).toEqual(['a backup of the user\'s', true]);
+      expect(readFileSync(mine, 'utf8')).toBe('a backup of the user\'s');
+      expect(readdirSync(dirname(file)).filter(name => name.includes('.before-gbrain-')).map(name => readFileSync(join(dirname(file), name), 'utf8'))).toContain(taken);
     }, 60_000);
 
     test('a program named while the example is tried stays, and a config.json nobody can read is not replaced', async () => {

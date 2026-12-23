@@ -97,12 +97,14 @@ function place(from: string, file: string): boolean {
   try { linkSync(from, file); return true; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; }
 }
-/** Puts a version that was set aside back when nothing took its place, and keeps it as `<file>.before-gbrain`. */
+/** Puts a version that was set aside back when nothing took its place, and keeps it under a name nothing has yet. */
 function settleTaken(file: string): void {
   const taken = `${file}.taken`;
   if (!existsSync(taken)) return;
   try { place(taken, file); } catch { if (!existsSync(file)) return renameSync(taken, file); }
-  renameSync(taken, `${file}.before-gbrain`);
+  let n = 1;
+  while (existsSync(`${file}.before-gbrain-${n}`)) n++;
+  renameSync(taken, `${file}.before-gbrain-${n}`);
   rmSync(taken, { force: true });
 }
 /**
