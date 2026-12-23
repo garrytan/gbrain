@@ -25,6 +25,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { factsFenceSection, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { heldFenceFactRows } from '../facts/unfenced-facts.ts';
 import { isFactWithdrawn } from '../facts/withdrawal.ts';
 import { readFenceBlocks } from '../generations/fence.ts';
@@ -160,7 +161,7 @@ async function plannedPage(engine: BrainEngine, entry: { source_id: string; slug
   if (facts.length) {
     const section = factsFenceSection(halves);
     const parsed = parseFactsFence(halves[section]);
-    if (parsed.warnings.length) return 'fence_unreadable';
+    if (fenceRewriteWarnings(parsed).length) return 'fence_unreadable';
     const current = hasFence(halves, 'facts') ? parsed.facts : await heldFenceFactRows(engine, entry.source_id, entry.slug);
     const stored = (await engine.executeRaw<{ n: number }>('SELECT row_num AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL', [entry.source_id, entry.slug])).map(r => Number(r.n));
     const taken = new Set([...current.map(f => f.rowNum), ...stored]);
@@ -173,7 +174,7 @@ async function plannedPage(engine: BrainEngine, entry: { source_id: string; slug
   const takes = entry.rows.filter(row => row.kind === 'take');
   if (takes.length) {
     const parsed = parseTakesFence(content);
-    if (parsed.warnings.length) return 'fence_unreadable';
+    if (fenceRewriteWarnings(parsed).length) return 'fence_unreadable';
     const current = hasFence(halves, 'takes') ? parsed.takes : await heldTakeRows(engine, entry.source_id, entry.slug, pageId);
     const stored = (await engine.executeRaw<{ n: number }>('SELECT row_num AS n FROM takes WHERE page_id=$1', [pageId])).map(r => Number(r.n));
     const taken = new Set([...current.map(t => t.rowNum), ...parsed.reservedRowNums, ...stored]);
