@@ -451,6 +451,8 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
     'bundled-skill': ['--skill-loading', '--skills-index-only', '--install'],
     // propose's job hints name other commands' flags (skillify scaffold's --description); propose never reads it.
     propose: ['--description'],
+    // the messages about a purge record name `gbrain forget --purge --match`; these commands print them and never read it.
+    ...Object.fromEntries(['backup', 'doctor', 'migrate'].map(command => [command, ['--match']])),
   };
   const consumes = (text: string, flag: string): boolean =>
     new RegExp(`['"\`]${flag}['"\`]`).test(text);
