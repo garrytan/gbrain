@@ -1381,6 +1381,8 @@ src/core/facts/noise-scrubber-config.ts	process_env	1	W6: settings plane out of 
 src/core/memory-moment/contract-envelope.ts	process_env	1	W6: settings plane out of the core (GST-7076: process-local GBRAIN_MEMORY_MOMENT_* emergency kill-switch default when callers omit env)
 src/core/converters/budget.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-5463: per-conversion sticky-latch wall-clock/output budget preventing state bleed across concurrent document conversions)
 src/core/converters/guards/image-guard.ts	spawn_import	1	W7: killable subprocess isolation for HEIC/AVIF decode wall-clock timeout (GST-5463)
+src/core/creds/vault-custody.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
+src/core/custody/key-file.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/ingestion/snapshot-store.ts	fs_import	2	W7: filesystem boundary moves to the local app (GST-5463: private 0600 content-addressed .snapshots/ store for InboxFolderSource and ingest_capture)
 src/core/usage-ledger/claude-code-ingestor.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: reads local Claude Code JSONL/OTel files; stays
 src/core/usage-ledger/import-alphaclaw.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: WAL-snapshot copy of local AlphaClaw usage.db; stays
