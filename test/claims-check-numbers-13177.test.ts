@@ -94,7 +94,7 @@ test.each([
   ['Revenue is $1,250,000.50 this year.', 'Revenue is $1.2500005 million this year.', 'supported'],
   ['We signed 5 B2B customers.', 'We signed 5 customers in B2B.', 'supported'],
   ['Phase 2 100 users joined.', 'Phase 2 joined 100 users.', 'supported'],
-])('English is read as before: %s', (draft, allowed, status) => expect(verdicts(draft, allowed)).toEqual([status]));
+])('English is read as before: %s', (draft, allowed, status) => expect(verdicts(draft, allowed)).toEqual([status] as ReturnType<typeof verdicts>));
 
 for (const backend of testBackends()) describe(`[${backend}] check_claims`, () => {
   let engine: BrainEngine;
