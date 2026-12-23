@@ -32,6 +32,7 @@ import { runPolicy } from '../src/commands/policy.ts';
 import { mountAdminPolicy } from '../src/commands/serve-http-access.ts';
 import { runPolicyHookDoctor } from '../src/commands/doctor/checks/policy-hook.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
+import { CORRECTION_MODE_CONFIG_KEY } from '../src/core/memory-moment/correction-mode.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const roots: string[] = [];
@@ -736,6 +737,23 @@ describe('setup, enforce and doctor (PGLite)', () => {
         expect(await res.json()).toMatchObject({ applied: true, mode: 'enforced', hooks: [{ harness: 'claude-code', state: 'updated' }] });
       } finally { server.close(); }
       expect(inspectPolicyHook('claude-code').mark).toBe('enforced');
+    });
+  });
+
+  for (const mode of ['enforced', 'advisory'] as const) test(`an enforcement change to ${mode} reaches the hooks although the saved send rules could not be copied or dropped`, async () => {
+    const r = root();
+    await setEnforcement(engine, mode === 'enforced' ? 'advisory' : 'enforced', { probe: owner });
+    const broken = new Proxy(engine, { get(target, key) {
+      if (key === 'getConfig') return async (name: string) => { if (name === CORRECTION_MODE_CONFIG_KEY) throw new Error('connection lost'); return target.getConfig(name); };
+      if (key === 'listConfigKeys') return async () => { throw new Error('connection lost'); };
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    } }) as unknown as BrainEngine;
+    await withEnv({ GBRAIN_HOME: r, CLAUDE_CONFIG_DIR: join(r, 'claude'), CODEX_HOME: join(r, 'codex') }, async () => {
+      syncPolicyHook({ harness: 'claude-code', enforcement: says(mode !== 'enforced', (await policyHookEnforcement(engine)).brain), gbrainBin: '/usr/local/bin/gbrain', rerun: 'x' });
+      await expect(setEnforcement(broken, mode, { probe: owner })).rejects.toThrow(mode === 'enforced' ? 'could not be read' : 'connection lost');
+      expect((await policyHookEnforcement(engine)).enforced).toBe(mode === 'enforced');
+      expect(inspectPolicyHook('claude-code').mark).toBe(mode === 'enforced' ? 'enforced' : 'not_enforced');
     });
   });
 

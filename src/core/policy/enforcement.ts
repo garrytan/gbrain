@@ -93,6 +93,11 @@ export async function setEnforcement(engine: BrainEngine, mode: EnforcementMode,
   if (proof.digest !== digest || proof.method === 'narrowing_only') throw confirmRequiredError(argv, { reason: 'declined' }, '', OWNER_SESSION_ENFORCE_ROUTE);
   await withOwnerProof(proof, () => engine.setConfig(POLICY_ENFORCEMENT_KEY, JSON.stringify({ mode, proof } satisfies StoredEnforcement)));
   const saved = await import('./saved-rules.ts');
-  await (mode === 'enforced' ? saved.holdSavedRules(engine) : saved.dropSavedRuleCopies(engine));
+  try { await (mode === 'enforced' ? saved.holdSavedRules(engine) : saved.dropSavedRuleCopies(engine)); } catch (e) {
+    // The mode is saved, so the harness hooks must say it although the caller only sees this error.
+    const { reconcilePolicyHooks } = await import('../setup/policy-hook.ts');
+    await reconcilePolicyHooks(engine, { confirmed: was === 'enforced' }).catch(() => { /* the error below stops the caller; doctor names a hook that is out of date */ });
+    throw e;
+  }
   return { status: 'changed', mode, was };
 }
