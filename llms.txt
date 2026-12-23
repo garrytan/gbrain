@@ -112,6 +112,7 @@ Repo: https://github.com/garrytan/gbrain
 
 ## Contributing
 
+- [docs/guides/reporting-bugs-with-an-agent.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/guides/reporting-bugs-with-an-agent.md): How to report and fix GBrain bugs with a coding agent: what to check before filing, how to validate a fix, report order, and follow-up.
 - [docs/TESTING.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/TESTING.md): Test command tiers, the test-isolation lint (R1-R4), the canonical PGLite block, withEnv, the E2E DB lifecycle, and the file taxonomy. Maintainer-facing.
 - [docs/RELEASING.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/RELEASING.md): Full release + contributor process: pre-ship test requirements, the CHANGELOG voice + release-summary template, the 'To take advantage of vX' block, version migrations, GitHub Actions SHA refresh, PR conventions, community-PR-wave. (Ship IRON RULES stay inline in CLAUDE.md.)
 
