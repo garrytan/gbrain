@@ -80,9 +80,10 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
   };
   try {
     if (!opts.dryRun && result.status !== 'dry_run') {
+      if (await runTail(() => classifyOnly(engine))) return result;
       const slugs = result.status === 'first_sync' ? 'all' : await runTail(() => changedSlugs(engine, sourceId, result, since, tailSignal));
       if (stopped()) return result;
-      if (!(await runTail(() => classifyOnly(engine)))) await runTail(() => syncIdentityDecisions(engine, sourceId, serr, slugs));
+      await runTail(() => syncIdentityDecisions(engine, sourceId, serr, slugs));
     }
     if (stopped()) return result;
     const effectiveNoExtract = Boolean(opts.noExtract || result.inherited_options?.includes('noExtract') || currentCompanyBrainSync(sourceId));

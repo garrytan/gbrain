@@ -22,6 +22,7 @@ import { submitRememberMutation } from '../src/core/persistence/memory-mutations
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { runAuthenticatedSyncSlice } from '../src/core/persistence/sync-administration.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { syncAdmissionStatus } from '../src/core/persistence/sync-admission.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { readSyncTail, recordPassTail, SYNC_TAIL_REST } from '../src/core/persistence/sync-tail-record.ts';
 import { drainSyncTailBacklog, runSyncTail } from '../src/core/persistence/sync-tail.ts';
@@ -270,15 +271,22 @@ for (const [lane, sync] of [['by itself', direct], ['handed to the server', hand
     expect((await sync(engine, root)).result).toMatchObject({ status: 'synced', origin_twins_resolved: { skipped: 'deletes_paused', twins_merged: 0 } });
     expect(await deleted()).toBe(false);
     // Paused while the merge waits for its turn: it stops before it publishes.
-    let stopped = 0;
+    let stopped = 0, inForce: boolean | null = null;
     installFaultHook(async (point, detail) => {
       if (point !== 'consumer:prepared' || stopped) return;
       const [row] = await engine.executeRaw<{ kind: string }>("SELECT intent->>'kind' AS kind FROM persistence_requests WHERE request_id=$1::uuid", [detail.requestId]);
-      if (row?.kind === 'managed_maintenance_resolve_origin_twin') { stopped++; await engine.setConfig('sync.admission', 'imports_only'); }
+      if (row?.kind === 'managed_maintenance_resolve_origin_twin') {
+        stopped++;
+        await engine.setConfig('sync.admission', 'imports_only');
+        const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
+        inForce = (await syncAdmissionStatus(engine, 'default', source!.incarnation)).effective;
+      }
     });
     await engine.setConfig('sync.admission', 'normal');
     expect((await sync(engine, root)).result).toMatchObject({ origin_twins_resolved: { twins_merged: 0, failed: 0, left_by_reason: { deletes_paused: 1 } } });
     expect(stopped).toBe(1);
+    // `sync status` doesn't call the pause effective while the merge is still on its way.
+    expect(inForce).toBe(false);
     installFaultHook(undefined);
     expect(await deleted()).toBe(false);
     await engine.setConfig('sync.admission', 'normal');
