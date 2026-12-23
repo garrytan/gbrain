@@ -258,6 +258,17 @@ for (const backend of testBackends()) {
         expect(await engine.executeRaw(`SELECT 1 FROM page_extraction_state WHERE outcome = 'pending'`)).toEqual([]);
       }, 120_000);
 
+      test('a stopped sync that a remote caller asked for: the day is queued under that caller, once', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(2);
+        await expect(slackRun(id, fake, { remote: true }, { days: 1, how: STOPS['the loss of its lock']! })).rejects.toThrow();
+        await slackRun(id, fake, { remote: true });
+        const jobs = await engine.executeRaw<{ remote: boolean; visibility: string }>(
+          `SELECT (data->>'remote_write')::boolean AS remote, data->>'visibility' AS visibility FROM minion_jobs WHERE name = 'facts-absorb' AND data->>'sourceId' = $1`, [id]);
+        expect(jobs).toEqual([{ remote: true, visibility: 'private' }, { remote: true, visibility: 'private' }]);
+        await work();
+        expect([await orders(id), paid()]).toEqual([[100, 101], [100, 101]]);
+      }, 60_000);
+
       test('a stopped sync with --no-extract stays free, also after a later sync', async () => {
         const id = await connectorSource(SLACK), fake = workspace(4);
         await expect(slackRun(id, fake, { noExtract: true }, { days: 2, how: STOPS['its rate limit']! })).rejects.toThrow();

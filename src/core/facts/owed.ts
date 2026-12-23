@@ -8,6 +8,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { inlineRegions } from '../page-body/tail-digest.ts';
 import { isFactsBackstopEligible } from './eligibility.ts';
 
 /** A sync or connector run offers at most this many pages for extraction, and none when it changed more. */
@@ -38,7 +39,7 @@ async function prepareOwedFacts(engine: BrainEngine, run: FactsOwingRun): Promis
     if (!snapshot || snapshot.page.deleted_at || isSegmentedPage(snapshot.page) || !isFactsBackstopEligible(slug, snapshot.page).ok) return;
     const { page, revision } = snapshot;
     const visibility = await tightenToStoredPage(tx, sourceId, defaultVisibility, page);
-    await markFactsPending(tx, { pageId: Number(page.id), revision, compiledTruth: page.compiled_truth, inTransaction: true,
+    await markFactsPending(tx, { pageId: Number(page.id), revision, compiledTruth: (await inlineRegions(tx, Number(page.id))).truth, inTransaction: true,
       policyHash: computeFactsPolicyHash({ notabilityFilter: 'high-only', visibility, originKind: 'sync:import' }),
       writePolicy: { origin_kind: 'sync:import', notability_filter: 'high-only', visibility, remote_write: run.remote === true, session_key: run.sessionId(slug) },
       lockedPage: { id: Number(page.id), knowledgeRevision: revision, deletedAt: null } });
@@ -79,7 +80,7 @@ export async function settleOwedFacts(engine: BrainEngine, run: FactsOwingRun & 
   for (const { slug, write_policy: policy } of due.filter(row => !offered.has(row.slug)).slice(0, limit)) {
     const snapshot = await engine.readPageSnapshot(slug, { sourceId: run.sourceId });
     if (!policy || !snapshot || snapshot.page.deleted_at || isSegmentedPage(snapshot.page)) continue;
-    const { page, revision } = snapshot, compiled_truth = page.compiled_truth ?? '';
+    const { page, revision } = snapshot, compiled_truth = (await inlineRegions(engine, Number(page.id))).truth;
     // Text a later --no-extract run stored was never offered.
     if (!offerCoversBody(policy, { revision, extractableHash: computeExtractableContentHash(compiled_truth) })) continue;
     const sessionId = policy.session_key ?? run.sessionId(slug);
