@@ -75,6 +75,10 @@ export type BootstrapErrorCode =
   | 'NO_RECEIPT'
   /** The receipt on this machine belongs to a different workspace. */
   | 'RECEIPT_MISMATCH'
+  /** The machine-level harness record exists but cannot be read. */
+  | 'RECEIPT_UNREADABLE'
+  /** The harness record is readable but does not say which token an app uses, so its sources are unknown. */
+  | 'RECEIPT_INCOMPLETE'
   /** A live process (serve or other) holds the PGLite data-dir lock. */
   | 'LIVE_SERVE'
   /** --delete-brain requested but bootstrap did not create this brain [G2]. */

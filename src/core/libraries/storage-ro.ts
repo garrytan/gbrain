@@ -245,7 +245,7 @@ export class ReadOnlyLibraryStorage {
     return { requests: this.requests, bytesRead: this.bytesRead };
   }
 
-  async listWithMeta(prefix = '', opts?: { maxPages?: number; maxKeys?: number; includeDirectoryMarkers?: boolean }): Promise<StorageObjectMeta[]> {
+  async listWithMeta(prefix = '', opts?: { maxPages?: number; maxKeys?: number; includeDirectoryMarkers?: boolean; fileIdentity?: boolean }): Promise<StorageObjectMeta[]> {
     try {
       if (this.backend.listWithMeta) {
         let sawPage = false;
