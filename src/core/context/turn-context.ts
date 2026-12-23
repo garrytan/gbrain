@@ -835,6 +835,7 @@ async function assemblePack(
   let factsRead = 'pending' as 'pending' | 'ok' | 'incomplete';
   let mentionsDone = false;
   const unreadCards = new Set(requested);
+  let lastLookup: (typeof requested)[number] | null = null;
   let partialCards = 0;
   const readFacts = async () => {
     const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack, packSuppressRuleMeta);
@@ -873,6 +874,7 @@ async function assemblePack(
     for (const entity of entities) {
       const { name, sources: nameSources, isRef } = entity;
       const trace: LookupTrace = {};
+      lastLookup = entity === entities[entities.length - 1] ? entity : null;
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
         const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, trace, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
@@ -885,9 +887,10 @@ async function assemblePack(
       } catch (err) { // silent-read-ok: skip a single failing entity lookup unless an engine capability refusal fires
         rethrowCapabilityRefusal(err);
         packArmFailures.push(mapErrorToCoverageFailure(err, 'entity_card_lookup'));
-        if (remote && trace.matched && !trace.failed) unreadCards.delete(entity);
+        if (remote && (trace.matched || trace.later) && !trace.failed) unreadCards.delete(entity);
       }
     }
+    lastLookup = null;
     // GST-6367: explicit context_pack calls naming repos/projects/topics on a code/PR/conversation brain
     // miss exact alias/title/slug lookup. Fall back to zero-LLM scoped title+keyword search (and matching
     // authorized source names) within the caller's readable sources so cards are non-empty while keeping
@@ -1039,6 +1042,8 @@ async function assemblePack(
   // response could diverge from the rendered text after the first await
   // downstream. Copies freeze the delivered view.
   const mentions = new Map(acc.mentions);
+  // When only this lookup outlasted the budget, saying so would tell a slow hidden page from a name that does not exist.
+  if (remote && lastLookup) unreadCards.delete(lastLookup);
   const cards = acc.cards.map((c) => (mentions.has(keyOf(c)) ? copyRecordVisibility(c, { ...c, newer_mentions: mentions.get(keyOf(c)) }) : c));
   const facts = [...acc.facts];
   const unread: PackGaps = { facts: factsRead !== 'ok', cards: new Set([...unreadCards].map((e) => JSON.stringify([e.name.trim().toLowerCase(), e.sources]))).size + partialCards, mentions: cards.length > 0 && !mentionsDone, ...(opts.entitiesUnread ? { someEntities: true } : {}) };

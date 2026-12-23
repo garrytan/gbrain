@@ -15,6 +15,7 @@ import { buildQuarantineMarker, QUARANTINE_KEY } from '../src/core/quarantine.ts
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { __resetHotMemoryCacheForTests } from '../src/core/facts/meta-hook.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { installFixtureChunks } from './helpers/page-projection.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const NAMES = ['Alice', 'Bob', 'Carol', 'Dave', 'Erin', 'Frank', 'Grace', 'Heidi'].map((n) => `${n} Example`);
@@ -133,8 +134,40 @@ for (const backend of testBackends()) describe(`context_pack facts and cards (${
     // A read every name gets is told for every name alike, and the brain's owner is told each failure.
     for (const name of ['quiet falcon', 'Hidden Example', 'Nobody Example', 'Bob Example'])
       expect(gapsOf((await assembleContextPack(withReads(engine, ['resolveAliases'], fails), { ...floor, entities: [name] })).text), name).toEqual([packGapLine({ facts: false, cards: 1, mentions: false })]);
+    // A later source is read only for a name the first one missed, so a failure there is told for none of them.
+    const inSecond = (methods: RegExp) => new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => methods.test(String(key)) && JSON.stringify(args)?.includes('"second"') ? fails() : value.apply(target, args);
+    } });
+    for (const broken of [/^resolveAliases$/, /^executeRaw$/, /^(?!capabilities)/]) for (const name of ['Bob Example', 'Hidden Example', 'Nobody Example'])
+      expect(gapsOf((await assembleContextPack(inSecond(broken), { ...floor, sources: ['default', 'second'], entities: [name] })).text), `${name} ${broken}`).toEqual([]);
     const owner = await assembleContextPack(withReads(engine, ['readPageTrustRows'], fails), { sourceId: 'default', includePrivate: true, entities: ['Bob Example'] });
     expect(gapsOf(owner.text)).toEqual([packGapLine({ facts: false, cards: 1, mentions: false })]);
+  }, 60_000);
+
+  test('a read that outlasts the budget only because a hidden page matched does not give the page away', async () => {
+    await engine.setPageAliases('people/hidden-example', 'default', ['quiet falcon']);
+    await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || $1::text::jsonb WHERE slug = 'people/ivan-example'`, [JSON.stringify({ [QUARANTINE_KEY]: buildQuarantineMarker('junk_pattern', 'test-marker') })]);
+    const hydration = (result: () => Promise<never>) => new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key === 'executeRaw') return (sql: string, ...rest: unknown[]) => /slug = ANY\(\$2::text\[\]\)/.test(sql) ? result() : (value as (...a: unknown[]) => unknown).call(target, sql, ...rest);
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const slow: Array<[string, BrainEngine]> = [
+      ['quiet falcon', hydration(never)], ['Bob Example', withReads(engine, ['readPageTrustRows'], never)], ['Bob Example', withReads(engine, CARD_READ, never)], ['Ivan Example', withReads(engine, ['searchKeyword'], never)],
+    ];
+    for (const [hidden, stalled] of slow) for (const name of [hidden, 'Nobody Example']) {
+      const got = await assembleContextPack(stalled, { sourceId: 'default', untrusted: true, eligibility: { floor: 'user_confirmed' }, deadlineMs: 700, entities: [name] });
+      expect(got.cards, name).toEqual([]);
+      expect(gapsOf(got.text), `${name}, asked for ${hidden}`).toEqual([]);
+    }
+    // The alias of a private page is not followed at all, so its name still gets the pages that only mention it.
+    await engine.putPage('notes/quiet-falcon-report', { type: 'note', title: 'Quiet Falcon Report', compiled_truth: 'The quiet falcon report.', timeline: '' });
+    await installFixtureChunks(engine, 'notes/quiet-falcon-report', [{ chunk_index: 0, chunk_text: 'The quiet falcon report.', chunk_source: 'compiled_truth' }], { sourceId: 'default' });
+    const mentioned = await assembleContextPack(hydration(fails), { sourceId: 'default', untrusted: true, fallbackToKeyword: true, boundedMemory: { enabled: false, surface: 'context_pack_pull' }, entities: ['quiet falcon'] });
+    expect(mentioned.cards.map((c) => c.entity.slug)).toEqual(['notes/quiet-falcon-report']);
+    expect(mentioned.degradedStages ?? []).toEqual([]);
   }, 60_000);
 
   test('newer mentions that fail are named, and nothing is read once the budget is spent', async () => {

@@ -330,9 +330,9 @@ export type EntityCandidates =
 /**
  * What a caller may say about a lookup that failed without telling a page it must not name from one that does not exist
  * (#13257): `failed` when a read that every name gets failed; `matched` once a page was picked, so what fails after that
- * fails only because there is one.
+ * fails only because there is one; `later` once a source after the first is read, which a name found in an earlier one never is.
  */
-export interface LookupTrace { failed?: true; matched?: true }
+export interface LookupTrace { failed?: true; matched?: true; later?: true }
 
 /** Resolve a trimmed, non-empty name to its candidates. A failed read is reported through `opts.degraded`, never as a miss. */
 export async function selectEntityCandidates(
@@ -368,7 +368,8 @@ export async function selectEntityCandidates(
   // Arm 1 — alias-first. Guarded: pre-migration brains lack page_aliases.
   if (norm) {
     try {
-      const aliasMap = await engine.resolveAliases([norm], { sourceId });
+      // A private page's alias stays out here, or the hydration below would be a read only such a name gets.
+      const aliasMap = await engine.resolveAliases([norm], { sourceId, ...(scope.excludePrivate ? { excludePrivate: true } : {}) });
       for (const hit of aliasMap.get(norm) ?? []) consider(hit.slug, ARM_ALIAS);
     } catch (err) {
       // An engine that cannot serve the read refuses the lookup; degrading would print "not found".
@@ -376,7 +377,7 @@ export async function selectEntityCandidates(
       // Only the pre-migration brain (no page_aliases table yet) has an empty alias arm by design [E3]; any other
       // failure leaves the alias arm unread and says so.
       if (!isMissingSchemaObject(err, 'table', 'page_aliases')) {
-        if (opts.trace) opts.trace.failed = true;
+        if (opts.trace && !opts.trace.later) opts.trace.failed = true;
         lookupReadFailed(err, opts.degraded);
       }
     }
@@ -398,7 +399,7 @@ export async function selectEntityCandidates(
     );
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    if (opts.trace) opts.trace.failed = true;
+    if (opts.trace && !opts.trace.later) opts.trace.failed = true;
     lookupReadFailed(err, opts.degraded);
     rows = [];
   }
@@ -506,9 +507,10 @@ export async function selectAcrossSources(
   const variantHits: Array<{ sourceId: string; scope: EntityLookupScope; selected: Extract<EntityCandidates, { kind: 'hit' }> }> = [];
   let variantAmbiguous = false;
   for (const sourceId of sources) {
+    if (first && opts.trace) opts.trace.later = true;
     if (opts.scopes && !opts.scopes.has(sourceId)) opts.scopes.set(sourceId, entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate));
     const scope = await (opts.scopes?.get(sourceId) ?? entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate)).catch((err) => {
-      if (opts.trace) opts.trace.failed = true;
+      if (opts.trace && !opts.trace.later) opts.trace.failed = true;
       throw err;
     });
     const selected = await selectEntityCandidates(engine, sourceId, trimmed, scope, { omitQuarantined: opts.omitQuarantined, suggest: first === undefined, variants: opts.variants, degraded: opts.degraded, trace: opts.trace });

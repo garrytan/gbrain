@@ -755,7 +755,7 @@ function scanPackSegments(
     const rawKnown = canSplit ? classifyPackHeading(line.content) : null;
     // The not-loaded line opens its pack; the same words further down are page text.
     const misplaced = rawKnown?.isBrief ? seenNonBriefSection : rawKnown?.key === 'pack:gaps' && !(pendingEnvLine && !current);
-    const known = misplaced ? null : rawKnown;
+    const known: ReturnType<typeof classifyPackHeading> = misplaced ? null : rawKnown;
     const isUnknownH2 = canSplit && !known && /^## /.test(line.content) && !(current && current.isBrief);
 
     if (known?.isBrief) {
