@@ -93,6 +93,13 @@ test('pathMoves reads what a range of commits did to a path, a merged branch inc
     expect(moves.get('a b.md')!.from).toEqual({ path: 'a.md', exact: true });
     expect(moves.get('d.md')!.added[0]).toBeGreaterThan(0);
     expect(moves.get('d.md')!.from).toBeUndefined();
+    git('mv', 'e.md', 'staged.md');
+    writeFileSync(join(root, 'staged.md'), 'edited on disk\n');
+    const staged = (await pathMoves(root, head, start, ['b.md', 'e.md', 'staged.md'], { staged: true }))!;
+    expect(staged.get('b.md')).toEqual({ added: [], removed: [1], to: 'staged.md' });
+    expect(staged.get('staged.md')).toEqual({ added: [0], removed: [], blob: blob('HEAD:e.md'), from: { path: 'b.md', exact: true } });
+    expect((await pathMoves(root, head, head, ['e.md'], { staged: true }))!.get('e.md')).toEqual({ added: [], removed: [0], to: 'staged.md' });
+    expect((await pathMoves(root, head, head, ['e.md']))!.size).toBe(0);
     expect(await pathMoves(root, head, 'not-a-commit', ['a.md'])).toBeNull();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

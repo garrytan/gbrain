@@ -138,10 +138,11 @@ for (const backend of testBackends()) describe(`[${backend}] a note that only mo
     expect([...before.values()]).not.toContain(after.get('notes/q')!);
   });
 
-  moved('a copy made on disk after the note was moved in a commit takes no page', files, { 'notes/b.md': X, 'notes/c.md': Z }, async ({ engine, root, before }) => {
-    git(root, 'mv', 'notes/b.md', 'notes/f.md');
+  for (const how of ['moved in a commit', 'moved with git mv', 'moved in a commit and moved on with git mv']) moved(`a copy made on disk after the note was ${how} takes no page`, files, { 'notes/b.md': X, 'notes/c.md': Z }, async ({ engine, root, before }) => {
+    git(root, 'mv', 'notes/b.md', how.includes('moved on') ? 'notes/m.md' : 'notes/f.md');
     git(root, 'rm', '-q', 'notes/c.md');
-    commit(root, 'move b, remove c');
+    if (how.includes('commit')) commit(root, 'move b, remove c');
+    if (how.includes('moved on')) git(root, 'mv', 'notes/m.md', 'notes/f.md');
     write(root, 'notes/q.md', Y);
     write(root, 'notes/f.md', X);
     await sync(engine, working);

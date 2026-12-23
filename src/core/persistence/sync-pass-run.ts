@@ -359,7 +359,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     await step.pause();
     assertActive?.();
     const git = await gitRenames(), from = level.baselineCommit, files = arrivals.map(([entry]) => entry), pages = [...lost, ...pageOf.values()];
-    const moves = !from || from === level.head ? new Map() : await pathMoves(level.gitRoot, level.head, from, [...files, ...pages].map(({ path }) => path), signal);
+    const moves = from ? await pathMoves(level.gitRoot, level.head, from, [...files, ...pages].map(({ path }) => path), { staged: level.mode === 'working', ...(signal ? { signal } : {}) }) : new Map();
     const baseline = new Map(from ? [...readTreeBlobs(level.gitRoot, from, pages.map(({ path }) => path))].map(([path, { oid }]) => [path, oid]) : []);
     if (moves) keepMovedPages(lost, pageOf, moveClaims(files, pages, { git, baseline, moves }));
   }

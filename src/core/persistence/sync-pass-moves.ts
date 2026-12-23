@@ -28,12 +28,17 @@ const LOG_OPTIONS = ['-z', '--raw', '--no-abbrev', '--topo-order', '--diff-merge
 const LOG_MAX_BYTES = 256 * 1024 ** 2;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/** What the commits `head` has and `after` has not did to `paths` (a path they left alone has no entry); null when the range was not read in full. */
-export async function pathMoves(gitRoot: string, head: string, after: string, paths: Iterable<string>, signal?: AbortSignal): Promise<Map<string, PathMoves> | null> {
+/**
+ * What the commits `head` has and `after` has not did to `paths` (a path they left alone has no entry), and with `staged` what is
+ * staged since, as if it were the newest commit; null when that was not read in full.
+ */
+export async function pathMoves(gitRoot: string, head: string, after: string, paths: Iterable<string>, { staged = false, signal }: { staged?: boolean; signal?: AbortSignal } = {}): Promise<Map<string, PathMoves> | null> {
   if (!OID.test(head) || !OID.test(after)) return null;
-  const read = await execFileBounded('git', [...HARDENED_GIT_ARGS, '-C', gitRoot, 'log', ...LOG_OPTIONS, '--end-of-options', head, `^${after}`, '--'],
+  const git = (...args: string[]) => execFileBounded('git', [...HARDENED_GIT_ARGS, '-C', gitRoot, ...args],
     { env: gitChildEnv({ ...GIT_READ_ENV, ...noLazyFetchEnv(), LC_ALL: 'C' }), timeout: 120_000, maxBuffer: LOG_MAX_BYTES, encoding: 'buffer', ...(signal ? { signal } : {}) });
-  if (read.error) return null;
+  const log = await git('log', ...LOG_OPTIONS, '--end-of-options', head, `^${after}`, '--'), index = staged ? await git('diff-index', '--cached', '-z', '--raw', '--find-renames', '--no-ext-diff', '--no-textconv', head, '--') : null;
+  if (log.error || index?.error) return null;
+  const raw = Buffer.concat([...(index ? [Buffer.from('\x1e\0'), index.stdout] : []), log.stdout]);
   const wanted = new Set(paths), moves = new Map<string, PathMoves>(), step = loopYield();
   // Where the file at each path is at `head`, as of the commit being read: itself when no commit read so far touched the path, null when it is gone.
   const trail = new Map<string, { to: string; exact: boolean } | null>(), renames: Array<{ from: string; to: string; exact: boolean }> = [];
@@ -46,8 +51,8 @@ export async function pathMoves(gitRoot: string, head: string, after: string, pa
   };
   const at = (path: string) => { const known = moves.get(path) ?? { added: [], removed: [] }; if (wanted.has(path)) moves.set(path, known); return known; };
   let start = 0;
-  const next = () => { const end = read.stdout.indexOf(0, start), token = read.stdout.toString('utf8', start, end); start = end + 1; return token; };
-  while (read.stdout.indexOf(0, start) >= 0) {
+  const next = () => { const end = raw.indexOf(0, start), token = raw.toString('utf8', start, end); start = end + 1; return token; };
+  while (raw.indexOf(0, start) >= 0) {
     if (step.due()) await step.pause();
     const text = next().replace(/^\n+/, '');
     if (text.startsWith('\x1e')) { endCommit(); commit++; merge = text.includes(' '); }
@@ -80,7 +85,7 @@ export interface MoveEvidence {
   git: ReadonlyMap<string, { from: string; at: 'commit' | 'disk' }> | null;
   /** The blob of each path at the last synced commit. */
   baseline: ReadonlyMap<string, string>;
-  /** What the commits since did to each path. */
+  /** What the commits since, and what is staged, did to each path. */
   moves: ReadonlyMap<string, PathMoves>;
 }
 
@@ -96,7 +101,7 @@ export function moveClaims(files: readonly ShadowPath[], pages: readonly ShadowP
   const filesAt = new Map<string, ShadowPath[]>(), pagesAt = new Map<string, number>(), renamedTo = new Map<string, ShadowPath>(), movedTo = new Map<string, ShadowPath>();
   // Read one by one, the commits show where a file came from, whatever it or a copy of it was made to say later. It is that page's alone.
   const leaving = new Set(pages.map(({ path }) => path)), origin = (file: ShadowPath) => {
-    const from = file.state.level === file.state.tree ? moves.get(file.path)?.from : undefined;
+    const move = moves.get(file.path), from = file.state.level === (move?.blob ?? file.state.tree) ? move?.from : undefined;
     return from && leaving.has(from.path) ? from : undefined;
   };
   for (const file of files) {
@@ -113,7 +118,7 @@ export function moveClaims(files: readonly ShadowPath[], pages: readonly ShadowP
     if (known) return known;
     const oid = committed(page), same = (oid !== undefined && filesAt.get(oid)) || [], to = renamedTo.get(page.path), moved = movedTo.get(page.path);
     const open = (file: ShadowPath) => (origin(file)?.path ?? page.path) === page.path && after(page, file);
-    // While the file the commits show it became is still there, or once a new file is committed, any other file is a copy as far as Git can tell.
+    // While the file the commits show it became is still there, or once a new file is committed or staged, any other file is a copy as far as Git can tell.
     const own = moves.get(page.path)?.to, copy = (file: ShadowPath) => own !== file.path && (paths.has(own ?? '') || !!moves.get(file.path)?.added.length);
     const found = same.length > SAME_BYTES_MAX ? [] : same.filter(open), bytes = found.filter(file => !copy(file)).map(file => file.path);
     // Nor does Git's pair count when it rests on bytes the page's file no longer had when it left.
