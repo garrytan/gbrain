@@ -156,11 +156,11 @@ test.each([
 }, 240_000);
 
 test.each([
-  ['deleted', () => source.softDeletePage('notes/copied')],
-  ['edited', () => source.putPage('notes/copied', note({ visibility: 'private' }))],
-  ['purged', () => source.executeRaw("DELETE FROM pages WHERE slug = 'notes/copied'"), '--force'],
-  ['added', () => source.putPage('notes/added', note())],
-] as Array<[string, () => Promise<unknown>, string?]>)('a page %s during the copy, after it was read, stops the switch, and the next run gets it right', async (_what, change, extra) => {
+  ['deleted', () => source.softDeletePage('notes/copied'), []],
+  ['edited', () => source.putPage('notes/copied', note({ visibility: 'private' })), []],
+  ['purged', () => source.executeRaw("DELETE FROM pages WHERE slug = 'notes/copied'"), ['--force']],
+  ['added', () => source.putPage('notes/added', note()), []],
+] as Array<[string, () => Promise<unknown>, string[]]>)('a page %s during the copy, after it was read, stops the switch, and the next run gets it right', async (_what, change, extra) => {
   for (const slug of ['notes/copied', 'notes/in-trash']) { await source.putPage(slug, note()); await about(slug); }
   await source.softDeletePage('notes/in-trash'); // copied after the live pages
   await source.executeRaw("UPDATE pages SET updated_at = '2026-01-01' WHERE slug = 'notes/copied'");
@@ -171,7 +171,7 @@ test.each([
   } as typeof originalGetRawData;
   expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
   const before = await readAsEveryone(source), now = await pagesOf(source);
-  expect(await migrate(...(extra ? [extra] : []))).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await migrate(...extra)).toEqual({ exit: 0, engine: 'pglite' });
   expect(await onTarget(readAsEveryone)).toEqual(before);
   expect(await onTarget(pagesOf)).toEqual(now);
 }, 240_000);
