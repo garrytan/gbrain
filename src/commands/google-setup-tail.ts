@@ -12,13 +12,14 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
-import { deriveSourceId } from '../core/google/types.ts';
+import { deriveSourceId, type GoogleService } from '../core/google/types.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 
 export interface SetupTailInput {
   account: string;
   json: boolean;
   args: string[];
+  services: GoogleService[];
 }
 
 // deriveSourceId is shared with connect's next-step hint (types.ts) so the
@@ -60,22 +61,23 @@ export async function runGoogleSetupTail(input: SetupTailInput): Promise<void> {
       const historyIdx = input.args.indexOf('--history-days');
       const historyDays = historyIdx !== -1 ? Number(input.args[historyIdx + 1]) || 90 : 90;
       const { addSource, defaultCloneDir } = await import('../core/sources-ops.ts');
-      // Register only the services the credential's grant actually covers —
-      // a connect --scopes gmail must not create a source whose calendar/
-      // contacts sweeps fail scope_missing forever.
+      // A broader grant must not add services beyond the setup probe.
       const { openVault, credentialId } = await import('../core/creds/vault.ts');
       const { GOOGLE_SERVICE_SCOPES } = await import('../core/creds/providers/google.ts');
       const entry = await openVault().get(credentialId('google', input.account));
       const granted = entry?.meta.scopes ?? [];
-      const allServices = ['gmail', 'calendar', 'contacts'] as const;
       const services = granted.length > 0
-        ? allServices.filter((svc) => granted.includes(GOOGLE_SERVICE_SCOPES[svc]))
-        : [...allServices];
+        ? input.services.filter(svc => granted.includes(GOOGLE_SERVICE_SCOPES[svc]))
+        : input.services;
+      if (!services.length) {
+        const { CredentialError } = await import('../core/creds/errors.ts');
+        throw new CredentialError('scope_missing', undefined, `services without grant: ${input.services.join(', ')}`);
+      }
       await addSource(engine, {
         id: sourceId,
         google: {
           account: input.account,
-          services: services.length > 0 ? [...services] : [...allServices],
+          services,
           historyDays,
           dir: defaultCloneDir(`${sourceId}-google`),
         },
