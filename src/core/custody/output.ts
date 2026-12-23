@@ -4,7 +4,7 @@
  * the work ends, so later commands name it. They never delete it.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
@@ -193,17 +193,29 @@ function requireNoRowsBeside(path: string): void {
   const beside = rowsBeside(path);
   if (beside) throw custodyError('custody_destination_unsafe', `${shellPath(beside)} holds rows of a database at the output path, which would be mixed into this file. Nothing was written.`, { reason: 'database_in_use', next: 'Close the program that uses the database. If that file is still there then, move it away with the old database that it belongs to, or write to a new path instead.', detail: { field: 'out' } });
 }
-/** The same look once more, when the files have their names. Rows that arrived since the first one aren't a success. A file that gbrain wrote itself can have such a name. */
-function requireNoRowsArrived(paths: readonly string[]): void {
-  for (const path of paths) {
-    const beside = rowsBeside(path);
-    if (beside && !paths.includes(beside)) throw custodyError('custody_storage_error', `${shellPath(path)} was written, but ${shellPath(beside)} arrived beside it at the same time. That file holds rows of another database, and SQLite would mix them into this one when a program opens it.`, { changed: 'partial', next: `Do not open ${shellPath(path)} yet. Close the program that uses that database, and move ${shellPath(beside)} to another folder first.` });
-  }
+/** Rows that arrived since the first look are no success. They are looked for first, because a reader that merges them into the file deletes them. */
+function requireAsWritten(file: Written[number]): void {
+  const beside = rowsBeside(file.path), at = shellPath(file.path);
+  if (beside) throw custodyError('custody_storage_error', `${at} was written, but ${shellPath(beside)} arrived beside it at the same time. That file holds rows of another database, and SQLite would mix them into this one when a program opens it.`, { changed: 'partial', next: `Do not open ${at} yet. Close the program that uses that database, and move ${shellPath(beside)} to another folder first.` });
+  if (!isAsWritten(file)) throw custodyError('custody_storage_error', `The file was written, but what is at ${at} now is something else. Another program changed or replaced it at the same time. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: `Look at ${at} and move it to another folder. It can hold a part of the secret. Then run the same command again.` });
+}
+type Written = ReadonlyArray<{ path: string; bytes: Uint8Array }>;
+function isAsWritten({ path, bytes }: Written[number]): boolean {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return false; } // silent-read-ok: it is named then
+  try { const now = fstatSync(fd); return now.isFile() && now.size === bytes.length && readFileSync(fd).equals(bytes); } catch { return false; } finally { closeSync(fd); } // silent-read-ok: it is named then
+}
+/** What is in the folder of `--write-files` besides the files that were written, each exactly as it was written. */
+export function othersIn(folder: string, written: Written): string[] {
+  const own = new Map(written.map(file => [file.path, file]));
+  try { return readdirSync(folder).map(name => join(folder, name)).filter(path => { const file = own.get(path); return !file || !isAsWritten(file); }); }
+  catch { return [folder]; } // silent-read-ok: it is named then
 }
 
 /**
  * Writes new private files. All of them are written and checked first, without a name, and then named one right after
- * another. No existing file is ever touched. A file that has its name stays when something fails later.
+ * another. No existing file is ever touched. A file that has its name stays when something fails later. The last look says
+ * whether each file is still exactly what was written, because another program can have changed it as soon as it had a name.
  */
 export async function writeOutputs(files: ReadonlyArray<{ path: string; bytes: Uint8Array }>, options: { mode?: number; /** The private folder that they go into. It holds each one from its name on. */ made?: Made; /** Files that got their name. */ named?: Set<string> } = {}): Promise<void> {
   const { mode = 0o600, made, named = new Set<string>() } = options;
@@ -227,8 +239,8 @@ export async function writeOutputs(files: ReadonlyArray<{ path: string; bytes: U
         if (fd !== null) made!.addFile(fd, bytes);
       }
       for (const folder of folders) { reachedStep(`sync ${folder}`); flushDirectory(folder); }
-      requireNoRowsArrived(files.map(file => file.path));
       await noticeStops();
+      if (!made) for (const file of files) requireAsWritten(file);
     } finally { for (const file of ready) file.close(); }
   });
 }

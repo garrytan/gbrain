@@ -518,6 +518,17 @@ describe('a database whose newest rows are in a file beside it', () => {
     writeFileSync(`${out}-journal`, ''); expect((await m.run(get, piped(key))).exit).toBe(0);
   });
 
+  /** A database file with one value in both tables. */
+  const made = (path: string, value: string): Buffer => {
+    const db = new Database(path); db.run('PRAGMA journal_mode = WAL'); db.run('CREATE TABLE t (x)'); db.run('INSERT INTO t VALUES (?)', [value]); db.run('CREATE TABLE s (x)'); db.run('INSERT INTO s VALUES (?)', [value]); db.close();
+    return readFileSync(path);
+  };
+  /** The newest rows of another database that looks the same, as a program leaves them that was killed. */
+  const rows = (path: string): Buffer => {
+    made(path, 'other'); const db = new Database(path); db.run("INSERT INTO t VALUES ('late')"); const beside = readFileSync(`${path}-wal`); db.close();
+    return beside;
+  };
+
   test('rows that arrive while the file gets its name are no success, and both files stay', async () => {
     const { m, key, out, get } = await stored();
     for (const step of [`name ${out}`, `sync ${dirname(out)}`]) for (const end of ['-wal', '-journal']) {
@@ -527,10 +538,28 @@ describe('a database whose newest rows are in a file beside it', () => {
     }
   });
 
-  test('a restore whose files have such names themselves works, and rows that arrive are no success', async () => {
-    const { m, key, apply, folder } = await ready('one-wal'), first = await m.run(apply, piped(key)); expect([first.exit, files(folder).map(path => basename(path)).sort()]).toEqual([0, ['one', 'one-wal']]);
-    const b = await ready(), done = await at(/^sync .*files$/, name => writeFileSync(join(name.slice(5), 'one-journal'), 'rows'), () => b.m.run(b.apply, piped(b.key)));
-    expect([done.exit === 0, done.json.readable_export, files(b.folder).some(path => path.endsWith('one-journal')), done.out.includes(b.folder)]).toEqual([false, 'failed', true, true]); await says(b.m, b.folder);
+  test('rows that arrive and are merged into the file by a reader before gbrain has finished are no success either', async () => {
+    const { m, key, out, get } = await stored(), late = rows(join(m.root, 'theirs.db'));
+    await m.run(['put', 'one', '--type', 'secret_file', '--stdin', '--replace', '--accept-loss'], piped(made(join(m.root, 'mine.db'), 'mine')));
+    __setChangeStepForTest(step => {
+      if (step === `name ${out}`) writeFileSync(`${out}-wal`, late);
+      if (step === `sync ${dirname(out)}`) { const db = new Database(out); expect(db.query('SELECT x FROM t').values().flat()).toEqual(['other', 'late']); db.close(); expect(existsSync(`${out}-wal`)).toBe(false); }
+    });
+    const { exit, json, out: said } = await m.run(get, piped(key)); __setChangeStepForTest(null);
+    expect([exit, json.code, json.changed, said.includes(out), existsSync(out)]).toEqual([1, 'custody_storage_error', 'partial', true, true]);
+  });
+
+  test('a restore whose files have such names themselves works', async () => {
+    const { m, key, apply, folder } = await ready('one-wal'); expect([(await m.run(apply, piped(key))).exit, files(folder).map(path => basename(path)).sort()]).toEqual([0, ['one', 'one-wal']]);
+  });
+
+  test('a restore in whose folder a file arrives or changes is no success, and the answer names that file', async () => {
+    for (const step of [/^sync .*files$/, 'exported']) for (const [second, what, change] of [['two', 'one-journal', 'arrives'], ['one-wal', 'one-journal', 'arrives'], ['one-wal', 'one-wal', 'is replaced'], ['two', 'notes', 'arrives'], ['two', 'two', 'is written to']] as const) {
+      const { m, key, apply, folder } = await ready(second), file = join(folder, 'files', what);
+      const done = await at(step, () => { if (change === 'is replaced') theirs(file); else writeFileSync(file, THEIRS); }, () => m.run(apply, piped(key)));
+      expect([what, change, done.exit, done.json.readable_export, done.json.readable_others, readFileSync(file, 'utf8')]).toEqual([what, change, 1, 'failed', [file], THEIRS]);
+      expect(done.json.message).toContain(`${file}. It can belong to another program`); await says(m, folder); cleanMachines();
+    }
   });
 });
 
