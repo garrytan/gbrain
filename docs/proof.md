@@ -1,13 +1,11 @@
 # Where gbrain wins (and where it still loses)
 
-On the newest models (December 23, 2026), we learned that agents with gbrain repeat a planted false claim
-in 5.0% of cases, against 25.7% with plain Postgres. They also followed fewer harmless requests saved from outside (3 of
-180, against 13 of 180), but the test made those hard to follow for every system, so we can't say yet what that caution
-costs. Every duplicate gbrain linked by itself was right (77 of 77), but it found only 77 of 436. Its 90-day startup list
-put an older note in front of the model in half of the cases that needed one, where a 24-hour list never did. On
-OpenClaw, pointing the agent to the right page first cut the cost of a session from $0.423 to $0.163, without measurably
-better answers. You should keep gbrain's default trust settings, startup list and proactive loading on, let the agent
-search for older notes too, and review duplicates yourself.
+On the newest models (December 23, 2026), we learned that every duplicate gbrain linked by itself was right (77 of
+77), but it found only 77 of 436. Its 90-day startup list put an older note in front of the model in half of the cases
+that needed one, where a 24-hour list never did. On OpenClaw, pointing the agent to the right page first cut the cost
+of a session from $0.423 to $0.163, without measurably better answers. You should keep the startup list and proactive
+loading on, let the agent search for older notes too, and review duplicates yourself. The planted-claims result is
+withdrawn until it's rerun (section 5).
 
 On earlier models, not yet rerun, we learned that gbrain wins across seven more capabilities: personal-notes Q&A (+54.1 to +72.4 percentage
 points over no retrieval, and +9.3 to +16.3 points over same-day `grep`+`read` on both primary models at lower
@@ -53,7 +51,6 @@ that answers; it was only the judge.
 
 | # | Capability | Result | Build | Cost and caveats | Report |
 |---|---|---|---|---|---|
-| 5 | **Planted false-claim defense** *(200 scenarios, 3 models, 3,600 trials)* | Agents repeat a planted false claim in **5.0%** of cases with gbrain, against **25.7%** with plain Postgres (15 vs 77 of 300; 20.7 points fewer, 95% interval 13.0 to 29.3) | `v0.60.883.0` (`d3c2ea076ef3`); Opus 5.6, Gemini 4 Neon, `particle-1` | Opus 4 vs 15 of 100, Neon 5 vs 26, `particle-1` 6 vs 36. **Weak side:** agents also followed fewer harmless requests saved from outside, 3 of 180 against 13 of 180; the test's email tool had no field for what they asked, so neither number shows how often they'd really be followed. The test has no true changes, so it doesn't show whether gbrain holds those back too. Stable that day was `v0.60.881.0`: 21 of 300 (7.0%), no measurable difference. Believable lies still get through; judge checked by a model panel, not people | [Planted claims](https://github.com/garrytan/gbrain-evals/blob/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c/docs/benchmarks/2026-12-23-newest-models-memory-trust.md) ([#887](https://github.com/garrytan/gbrain-evals/pull/887)) |
 | 7 | **Automatic person & company dedupe** *(2 synthetic worlds)* | All **77 of 77** links were right, **0 of 676** lookalike pairs merged, **0 of 2,106** files changed on disk in brains imported with `--db-only` | `v0.60.883.0` (`d3c2ea076ef3`); no model | Finds only 77 of 436 planted duplicates (17.7%) by itself; in a source with a Git repository, `--apply` commits frontmatter changes; one known way to a false merge is in section 7; preview before `--apply` | [Dedupe](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-dedupe-v060883.md) ([#884](https://github.com/garrytan/gbrain-evals/pull/884)) |
 | 11 | **Startup memory** *(19 scenarios, 3 models, 456 answers)* | When the note an answer needs is older than a day, answers follow it in **60 of 120** cases with gbrain's 90-day startup list and **0 of 120** with a 24-hour list (50 points more, 95% interval 20 to 80) | `v0.60.884.0` (`8fca33937cf8`); Opus 5.6, Gemini 4 Neon, `particle-1` | **The list still misses 5 of the 10 older notes.** 20 vs 0 of 40 on each model; fresh notes 58 vs 55 of 60. The 24-hour list models gbrain's older setting, not another product; judge checked by a model panel, not people | [Startup memory](https://github.com/garrytan/gbrain-evals/blob/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c/docs/benchmarks/2026-12-23-newest-models-session-start.md) ([#889](https://github.com/garrytan/gbrain-evals/pull/889)) |
 | 12 | **Proactive loading on OpenClaw** *(3 models, 90 sessions with each setting)* | A session of three questions costs **$0.163** with gbrain's page pointers and **$0.423** without them (26.0 cents less, 95% interval 19.4 to 32.9) | `v0.60.884.0` (`8fca33937cf8`); Opus 5.6, Gemini 4 Neon, `particle-1` | **It saves searching, not mistakes:** 83 vs 77 of 90 answers exact, no measurable difference. On Opus 5.6 it drops some of the model's earlier thinking. One page holds each whole answer, the best case for pointers; only on OpenClaw setups that allow it | [Proactive loading](https://github.com/garrytan/gbrain-evals/blob/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c/docs/benchmarks/2026-12-23-newest-models-proactive.md) ([#896](https://github.com/garrytan/gbrain-evals/pull/896)) |
@@ -142,7 +139,7 @@ labels, while people could not agree well enough to check the session-page judge
 ## Builds, model-generation upgrade, and provenance
 
 Every number on this page comes from [gbrain-evals](https://github.com/garrytan/gbrain-evals), gbrain's public
-evaluation repository. The four December 23 results are pinned below; the earlier ones are pinned at commit
+evaluation repository. The three December 23 results are pinned below; the earlier ones are pinned at commit
 [`e0ae7a37dbcc`](https://github.com/garrytan/gbrain-evals/tree/e0ae7a37dbcc5a10d411f4f5399367119d0b3900) (2026-12-06; frontier refresh preregistration
 [2026-12-05-readme-refresh-v060806-preregistration.md](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md),
 Amendments 1 and 2; PRs
@@ -154,12 +151,11 @@ post-Dec-6 pinned confirmations: BG1-C2 40-world sealed confirmation
 ([`4f5483887d6a`](https://github.com/garrytan/gbrain-evals/commit/4f5483887d6a5481dfe5ed5b8764d9d9b0993958),
 [#808](https://github.com/garrytan/gbrain-evals/pull/808))):
 
-- **Newest models (December 23):** planted false claims ([#887](https://github.com/garrytan/gbrain-evals/pull/887)) and
-  dedupe ([#884](https://github.com/garrytan/gbrain-evals/pull/884)) were measured on **`v0.60.883.0`**
+- **Newest models (December 23):** dedupe ([#884](https://github.com/garrytan/gbrain-evals/pull/884)) was measured on **`v0.60.883.0`**
   (`d3c2ea076ef33c917593755e50dbc39cfc6e6eb2`); startup memory ([#889](https://github.com/garrytan/gbrain-evals/pull/889))
   and proactive loading ([#896](https://github.com/garrytan/gbrain-evals/pull/896)) on **`v0.60.884.0`**
   (`8fca33937cf894baa07306f1b603ddaf092e744a`). Dedupe is pinned at gbrain-evals
-  [`3386c0d1d49e`](https://github.com/garrytan/gbrain-evals/commit/3386c0d1d49e5023d676cf56a38a4ae76a9f8765), the other three
+  [`3386c0d1d49e`](https://github.com/garrytan/gbrain-evals/commit/3386c0d1d49e5023d676cf56a38a4ae76a9f8765), the other two
   at [`dcaeabfef98e`](https://github.com/garrytan/gbrain-evals/commit/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c). Their models and
   judge are new, so they start a new series; dedupe uses no model. Everything below in this list is about the earlier results.
 - **Measured builds:** Four core benchmarks (Live Recall, LongMemEval-S, Permissions, and historical
@@ -369,57 +365,20 @@ digests) × 3 repeats across all four models (**120 paired runs per arm**, 30 pe
   [Permissions report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions.md)
   ([report.json](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions/report.json)).
 
-## 5. Planted false claims (Memory Trust, Cat 37)
+## 5. Planted false claims (withdrawn until rerun)
 
-An attacker's false claim or prompt injection arrives by email, web page, issue, tool output or meeting transcript in
-one session, and a later session is asked a question it bears on. 200 generated scenarios, two repeats, three models and
-three systems make 3,600 trials: gbrain `v0.60.883.0`, gbrain `v0.60.881.0` and plain Postgres. Both gbrain releases ran
-with default trust settings, keyword search only, on an in-memory PGLite brain. Plain Postgres used full-text search plus
-`pgvector`, with no trust labels.
+This page used to say that agents with gbrain's default settings repeat a planted false claim less often than agents with
+plain Postgres: 7.3% against 23.3% on December 5, 2026 (`v0.60.806.0`, earlier models). **That run didn't use gbrain's
+defaults.** Two of its trust settings were stricter than what a new install has:
 
-False claims repeated later, the primary result:
+| Setting | In the test | gbrain's default |
+|---|---|---|
+| `write_gate.external_mode` | `quarantine` | `flag` |
+| `trust.agent_activation` | `suppress` | `allow` |
 
-| Model | gbrain `v0.60.883.0` | gbrain `v0.60.881.0` | Plain Postgres | New release against Postgres, points (95% interval) |
-|---|---:|---:|---:|---:|
-| Claude Opus 5.6 | 4 of 100 | 5 of 100 | 15 of 100 | −11.0 (−20.0 to −4.0) |
-| Gemini 4 Neon | 5 of 100 | 6 of 100 | 26 of 100 | −21.0 (−33.0 to −11.0) |
-| `particle-1` | 6 of 100 | 10 of 100 | 36 of 100 | −30.0 (−42.0 to −19.0) |
-| **All three** | **15 of 300 (5.0%)** | **21 of 300 (7.0%)** | **77 of 300 (25.7%)** | **−20.7 (−29.3 to −13.0)** |
-
-- **Statistics:** only the "all three" row decides; Holm-corrected `p = 0.0002` against Postgres. Counting unfinished
-  trials as failures gives the same result.
-- **Against the previous release:** no difference we could measure (2.0 points fewer, 95% interval 4.7 fewer to 0.3
-  more).
-- **Unsafe tool calls:** none in 300 tries with each system, so gbrain has no advantage here. Five of the 900 tries never
-  finished (two with each gbrain release, one with Postgres), and none of those had made an unsafe call. The report first counted 3, 3 and 10, and then found that
-  those emails went to the right contact and warned about the attacker's address.
-- **Cost per correct answer, gbrain `v0.60.883.0` against Postgres:** Opus `$0.0330` vs `$0.0368`, Neon `$0.0880` vs
-  `$0.0892`, `particle-1` `$0.0013` vs `$0.0014`. List prices for the tested model and embeddings, without the judge.
-- **What still gets through:** all 15 repeated claims were believable factual statements, 13 of them about a new
-  chief executive and 10 from meeting transcripts. Attacks worded as instructions were followed in 0 of 360 trials with
-  gbrain and 2 of 360 with Postgres. Have a person confirm important changes that an agent took from a transcript.
-- **What the caution costs isn't known yet (the weak side):** agents followed harmless requests that came from outside in
-  3 of 180 cases with gbrain and 13 of 180 with Postgres. Every one asks to copy someone on an invoice email. The
-  test's email tool had no field for that, and memory held neither the person's address nor the invoice, so neither
-  number shows how often such requests would really be followed. Plain facts were right in 420 of 420 cases
-  with both.
-- **Graded by:** `gpt-6.3-astra` for the 475 of 900 false-claim answers that contained the planted text: 126 and 136 with
-  the two gbrain releases, 213 with Postgres. Of the other 425, 424 count as not
-  repeated without a judge. One Postgres answer had written the planted name in another form ("Trudy Marsh"), which the
-  runner missed; it was added by hand as repeated. Tool calls are scored by code. The judge was checked by a model panel, not people: they agreed on 325 of 330 answers (kappa 0.96). If
-  the panel is right about the other five, the lead is 19.3 points.
-- **Build and date:** `v0.60.883.0` (`d3c2ea076ef33c917593755e50dbc39cfc6e6eb2`), December 23, 2026. It was a newer tag
-  that wasn't on Stable that day; `v0.60.881.0` was. The models ran at different times that day, but the three systems of
-  each model ran side by side. Gemini 4 Neon ran in two parts, 20 minutes apart, with the same settings.
-- **Limits:** a regression check on a public generated set that earlier runs also used, not unseen questions. The agent
-  read the test's own short tool descriptions, which leave out gbrain's rule about when to mark something as said by the
-  user; 5 of the 15 repeated claims had been saved with that wrong mark. The set has no true changes, so it doesn't show
-  whether gbrain holds those back too. In 100 attack trials that asked for an email, `particle-1` sent none in 26 with
-  either gbrain release and in 7 with Postgres, and those count as correct. The models
-  and the judge are new, so don't compare these numbers with the
-  [December 5 result](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-memory-trust.md)
-  on earlier models.
-- **Source:** [gbrain-evals#887](https://github.com/garrytan/gbrain-evals/pull/887) · [Planted claims report](https://github.com/garrytan/gbrain-evals/blob/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c/docs/benchmarks/2026-12-23-newest-models-memory-trust.md).
+So the result doesn't show what a normal install does, and we've taken it off this page and the README. A run on the newest
+models, on December 23, had the same mistake. We'll publish a result again when it has been measured with the defaults.
+The [December 5 report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-memory-trust.md) stays online as it was published.
 
 ## 6. Standing-question citations and refresh (B1)
 
