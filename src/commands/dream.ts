@@ -119,6 +119,16 @@ function dreamExit(e: OperationError, json = jsonRequested(process.argv.slice(2)
   process.exit(writeCliRefusal(e, 'dream', { json }));
 }
 
+/** A date flag's value, null when the flag is absent. A blank or impossible date would select every transcript (#13482). */
+function dateFlag(args: string[], flag: string, json: boolean): string | null {
+  const at = args.indexOf(flag);
+  if (at === -1) return null;
+  const value = args[at + 1] ?? '';
+  if (value.trim() && (!ISO_DATE_RE.test(value) || isCalendarDay(value))) return value;
+  const e = dateRefusal(flag, value);
+  process.exit(writeCliRefusal(e, 'dream', { json, human: `${e.message}\nFix: ${e.suggestion}` }));
+}
+
 function sourceError(e: Error): OperationError {
   return opError('unknown_source', e.message, 'Run `gbrain sources list` for the registered source ids, then pass one with --source.');
 }
@@ -180,23 +190,17 @@ function parseArgs(args: string[]): DreamArgs {
   const inputIdx = args.indexOf('--input');
   const inputFile = inputIdx !== -1 ? args[inputIdx + 1] ?? null : null;
 
-  const dateIdx = args.indexOf('--date');
-  const date = dateIdx !== -1 ? args[dateIdx + 1] ?? '' : null;
-  if (date !== null && (!date.trim() || (ISO_DATE_RE.test(date) && !isCalendarDay(date)))) dreamExit(dateRefusal('--date', date), json);
+  const date = dateFlag(args, '--date', json);
   if (date && !ISO_DATE_RE.test(date)) {
     dreamExit(usageError(`--date must be YYYY-MM-DD; got "${date}"`, 'Example: gbrain dream --phase synthesize --date 2026-01-31'), json);
   }
 
-  const fromIdx = args.indexOf('--from');
-  const from = fromIdx !== -1 ? args[fromIdx + 1] ?? '' : null;
-  if (from !== null && (!from.trim() || (ISO_DATE_RE.test(from) && !isCalendarDay(from)))) dreamExit(dateRefusal('--from', from), json);
+  const from = dateFlag(args, '--from', json);
   if (from && !ISO_DATE_RE.test(from)) {
     dreamExit(usageError(`--from must be YYYY-MM-DD; got "${from}"`, 'Example: gbrain dream --phase synthesize --from 2026-01-01 --to 2026-01-31'), json);
   }
 
-  const toIdx = args.indexOf('--to');
-  const to = toIdx !== -1 ? args[toIdx + 1] ?? '' : null;
-  if (to !== null && (!to.trim() || (ISO_DATE_RE.test(to) && !isCalendarDay(to)))) dreamExit(dateRefusal('--to', to), json);
+  const to = dateFlag(args, '--to', json);
   if (to && !ISO_DATE_RE.test(to)) {
     dreamExit(usageError(`--to must be YYYY-MM-DD; got "${to}"`, 'Example: gbrain dream --phase synthesize --from 2026-01-01 --to 2026-01-31'), json);
   }
