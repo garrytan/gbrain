@@ -29,7 +29,7 @@ export type PaidStep = (typeof PAID_STEPS)[number];
 
 export interface PaidStepBrain {
   /** Runs one step on fresh work and returns the kinds of model calls it made. */
-  run(step: PaidStep): Promise<string[]>;
+  run(step: PaidStep, opts?: { /** As `gbrain dream --phase <name> --once` does it. */ once?: boolean }): Promise<string[]>;
   /** The first words of the instructions of every chat call the last run made. */
   asked(): string[];
   /** The conversations of the last `dream sorting` run once more, with no new one. */
@@ -69,7 +69,8 @@ export async function paidStepBrain(engine: BrainEngine): Promise<PaidStepBrain>
   }
   const page = (slug: string, type: string, body: string, frontmatter: Record<string, unknown> = {}) => engine.putPage(slug, { type: type as never, title: slug, compiled_truth: body, frontmatter: { type, ...frontmatter } });
   const pageId = async (slug: string) => (await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug=$1 AND source_id='default'", [slug]))[0]!.id;
-  const cycle = async (...phases: CyclePhase[]) => { await runCycle(engine, { brainDir, phases }); };
+  let once = false;
+  const cycle = async (...phases: CyclePhase[]) => { await runCycle(engine, { brainDir, phases, ...(once ? { onceForPhase: phases[0] } : {}) }); };
 
   async function sort() {
     // A second source would hold a transcript nobody stamped.
@@ -151,7 +152,7 @@ export async function paidStepBrain(engine: BrainEngine): Promise<PaidStepBrain>
   });
 
   return {
-    run(step) { n++; return observed(step, steps[step]); },
+    run(step, opts = {}) { n++; once = opts.once === true; return observed(step, steps[step]); },
     async sortAgain() { await observed('dream sorting', () => cycle('synthesize')); },
     asked: () => [...asked],
     close() {

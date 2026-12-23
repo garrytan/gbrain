@@ -89,6 +89,15 @@ for (const kind of testBackends()) {
       expect((await brain.run(step)).length).toBeGreaterThan(0);
     }, 120_000);
 
+    test.each(['grade_takes', 'calibration_profile'] as const)('%s: --once runs it while its switch is off; a 0 the user set himself still stops it', async (step) => {
+      await config('set', SWITCH[step], 'false');
+      expect((await brain.run(step, { once: true })).length).toBeGreaterThan(0);
+      expect(await engine.getConfig(OLD_ZERO[SWITCH[step]]!)).toBe('0');
+      expect(await brain.run(step)).toEqual([]);
+      await engine.unsetConfig(SWITCH[step]);
+      expect(await brain.run(step, { once: true })).toEqual([]);
+    }, 120_000);
+
     test.each(Object.entries(OLD_ZERO))('%s off: %s stays 0 until the switch goes', async (name, old) => {
       await engine.setConfig(old, '0.5');
       const off = await config('set', name, 'off');

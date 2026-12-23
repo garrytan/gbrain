@@ -197,7 +197,7 @@ export abstract class BaseCyclePhase {
    * the plane every other paid dream phase reads), then the default. The cycle
    * hands these phases file-only config, so without the stored read an
    * operator's cap, a 0 included, never bound. An unreadable stored value keeps
-   * the default.
+   * the default. The 0 that turning the phase's switch off saved doesn't bind a `--once` run, which passes that switch.
    */
   private async resolveBudgetUsd(ctx: OperationContext, opts: BasePhaseOpts): Promise<number> {
     if (typeof opts.budgetUsd === 'number') return opts.budgetUsd;
@@ -205,7 +205,8 @@ export abstract class BaseCyclePhase {
     const raw = config[this.budgetUsdKey] ?? (config.cycle as Record<string, unknown> | undefined)?.[this.budgetUsdKey.replace(/^cycle\./, '')];
     if (typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '')) return parseBudgetUsd(raw, this.budgetUsdDefault);
     const stored = await Promise.resolve(ctx.engine.getConfig?.(this.budgetUsdKey)).catch(() => null);
-    return parseBudgetUsd(stored, this.budgetUsdDefault);
+    const cap = parseBudgetUsd(stored, this.budgetUsdDefault);
+    return cap === 0 && opts.once && this.enabledKey && await paidStepOff(ctx.engine, this.enabledKey) ? this.budgetUsdDefault : cap;
   }
 
   /**
