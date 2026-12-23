@@ -100,6 +100,10 @@ const RECORDS_READABLE_SQL = tablesReadableUnderRlsSql(['op_checkpoints', 'persi
 /** SQL: `alias` (a `pages` row) is hidden because its item is gone at the source: an open record or receipt names this soft delete. */
 export const sourceDeletedSql = (alias: string): string => `(${alias}.deleted_at IS NOT NULL AND (EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE ${recordSql(alias)})
     OR EXISTS (SELECT 1 FROM persistence_requests sdr WHERE ${receiptSql(alias)}) OR NOT ${RECORDS_READABLE_SQL}))`;
+/** Whether `slug` is a page hidden because its item is gone at the source. */
+export async function goneAtSource(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<boolean> {
+  return (await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ${sourceDeletedSql('p')}`, [sourceId, slug])).length > 0;
+}
 const TAKES_SQL = (alias: string) => `FROM takes sdk WHERE sdk.page_id = ${alias}.id AND ${channel('sdk')} NOT LIKE 'connector:%'`;
 const TIMELINE_SQL = (alias: string) => `FROM timeline_entries sdl WHERE sdl.page_id = ${alias}.id AND sdl.event_page_id IS NULL
       AND ${channel('sdl')} NOT LIKE 'connector:%' AND ${channel('sdl')} NOT IN ('derive:chronicle','derive:meeting_timeline')`;

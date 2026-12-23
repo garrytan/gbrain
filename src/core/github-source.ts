@@ -51,6 +51,7 @@ import { isWriteTargetContained } from './path-confine.ts';
 import { createProgress, startHeartbeat } from './progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
 import { replaceableFile } from './facts/file-body-guard.ts';
+import { fileWithoutPage, planPageFileRemovals } from './connectors/page-file-removal.ts';
 import { assertInlineBody } from './page-body/page-shape.ts';
 import { OperationError } from './ops/contract.ts';
 import { isWriteThroughDisabled } from './write-through.ts';
@@ -58,7 +59,7 @@ import { isSourceDbOnlySlug } from './persistence/source-storage.ts';
 import { neutralizeOutsideText } from './outside-content.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './persistence/content-author-schema.ts';
 import { softDeleteSourcePages } from './persistence/source-delete-tombstones.ts';
-import { markUnclearText } from './persistence/source-delete-hold.ts';
+import { goneAtSource, markUnclearText } from './persistence/source-delete-hold.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -958,7 +959,8 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
-  if (!guard.ok) throw drift();
+  // A deletion at the source leaves a file only when it holds the user's own text (#13395), also text no saved version shows.
+  if (!guard.ok || !existing && guard.expectedFileBytes !== null && await goneAtSource(deps.engine, deps.sourceId, slug)) throw existing ? drift() : fileWithoutPage(slug, filePath, deps.sourceId);
   const created = guard.expectedFileBytes === null;
   mkdirSync(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp`;
@@ -1002,6 +1004,9 @@ async function importPage(
   return { slug: result.slug, chunks: result.chunks, status: result.status === 'imported' ? 'imported' : 'skipped' };
 }
 
+const planItemFileRemovals = (deps: GitHubSyncDeps, files: Array<{ relPath: string; slugs: string[] }>) =>
+  planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'github', log: line => deps.client.log?.(line) }, files);
+
 async function deleteStalePages(
   deps: GitHubSyncDeps,
   keepPaths: Set<string>,
@@ -1043,17 +1048,11 @@ async function deleteStalePages(
   const batchSize = 500;
   for (let i = 0; i < plan.staleSlugs.length; i += batchSize) {
     const batch = plan.staleSlugs.slice(i, i + batchSize);
-    await softDeleteSourcePages(deps.engine, deps.sourceId, batch, { deletedBy: 'github' });
     // We own these files (unlike git sources): remove them so a re-add of
     // the same number starts from a clean page.
-    for (const slug of batch) {
-      const rel = bySlug.get(slug);
-      if (!rel) continue;
-      try {
-        const { rmSync } = await import('node:fs');
-        rmSync(join(deps.cfg.dir, rel), { force: true });
-      } catch { /* best-effort */ }
-    }
+    const removeFiles = await planItemFileRemovals(deps, batch.flatMap(slug => bySlug.get(slug) ? [{ relPath: bySlug.get(slug)!, slugs: [slug] }] : []));
+    await softDeleteSourcePages(deps.engine, deps.sourceId, batch, { deletedBy: 'github' });
+    removeFiles();
   }
   summary.deleted += plan.staleSlugs.length;
 }
@@ -1422,11 +1421,12 @@ async function refreshSingleItem(
       for (const row of rows) if (await deps.managed.delete(row.slug, relative(deps.cfg.dir, filePath).replace(/\\/g, '/'))) summary.deleted++;
       return;
     }
+    const removeFile = await planItemFileRemovals(deps, [{ relPath: relative(deps.cfg.dir, filePath).replace(/\\/g, '/'), slugs: [slug] }]);
     if (rows.length > 0) {
       await softDeleteSourcePages(deps.engine, deps.sourceId, [slug], { deletedBy: 'github' });
       summary.deleted += rows.length;
     }
-    rmSync(filePath, { force: true });
+    removeFile();
     return;
   }
   const data = await fetchItemData(repo, item.number, item.kind, deps.client, { signal: deps.opts.signal });

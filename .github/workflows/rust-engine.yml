@@ -286,7 +286,7 @@ jobs:
           checkout_tree=""
           wf_blob_sha=""
           dedup_eligible=false
-          self_mod_paths='^(\.github/workflows/(rust-engine|test|e2e|rust-addon-required|rust-master-preserved-base)\.yml$|scripts/(ci-dispatch-dedup|ci-reuse|ci-manifest|ci-executed-counts)\.ts$|scripts/ci-rust-|scripts/(ci-full-suite-tree|ci-manifest-diff|pregate-remote-gate)\.sh$|scripts/lib/gh-issue\.ts$|\.gstack/pregate\.json$)'
+          self_mod_paths='^(\.github/workflows/(rust-engine|test|e2e|rust-addon-required|fix-wave-gate)\.yml$|scripts/(ci-dispatch-dedup|ci-reuse|ci-manifest|ci-executed-counts)\.ts$|scripts/ci-rust-|scripts/(ci-full-suite-tree|ci-manifest-diff|pregate-remote-gate)\.sh$|scripts/lib/gh-issue\.ts$|\.gstack/pregate\.json$)'
           # What the checks job reads: rust/ (including rust/Cargo.{toml,lock} and rust/**/Cargo.{toml,lock},
           # excluding unrelated directories such as rust-next/), this workflow, the two files outside rust/
           # that cargo tests read (gbrain-store/tests/keys_registry.rs and src/seed/format_tests.rs),
@@ -693,7 +693,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
     # Pinned to Ubuntu 24.04 (free GitHub-hosted) so the dynamically linked .node cdylib matches the
     # glibc 2.39 floor of ubicloud-standard-8-ubuntu-2404 while remaining forward-compatible with newer ubuntu-latest forks.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     outputs:
       key: ${{ steps.addonkey.outputs.value }}
@@ -1538,7 +1538,7 @@ jobs:
     name: Keyword search goldens match PostgreSQL 18.6
     needs: [scope, reuse-join]
     if: ${{ !cancelled() && needs.scope.result == 'success' && github.event_name != 'schedule' && needs.scope.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - id: checkout
@@ -1578,7 +1578,7 @@ jobs:
     name: Builds and runs with no Rust installed
     needs: [scope, reuse-join]
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - id: checkout
@@ -1813,7 +1813,7 @@ jobs:
       && github.event_name == 'pull_request'
       && needs.reuse-join.result == 'success'
       && (needs.reuse-join.outputs.decision == 'reuse' || needs.reuse-join.outputs.decision == 'join' || needs.reuse-join.outputs.coordination_outcome == 'joined_then_rerun') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 8
     steps:
       - name: Record PR dedup receipt
