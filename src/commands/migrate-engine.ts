@@ -747,6 +747,17 @@ export async function copyMigrationPages(
   return { migrated, failures, vanished };
 }
 
+/** Runs once the live pages have landed, so it also gets a page deleted during their copy, and before anything that names a page. */
+async function copyDeletedPages(source: BrainEngine, target: BrainEngine, manifest: MigrateManifest, rowCounts: PageCopyCounts, progress: ProgressReporter) {
+  const refs = await deletedPageRefs(source);
+  forgetCopied(manifest, refs);
+  progress.start('migrate.copy_deleted_pages', refs.length);
+  const result = await copyMigrationPages(source, target, refs, manifest, rowCounts, progress, true);
+  await copySlugHistory(source, target);
+  progress.finish();
+  return { ...result, refs };
+}
+
 /**
  * Quiesce a running autopilot daemon for the duration of the copy.
  *
@@ -1191,19 +1202,11 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     progress.finish();
 
     if (vanished.length > 0) console.log(`${vanished.length} page(s) were deleted on the source during the copy. They move along as deleted pages.`);
-
-    // Listed after the live pages, so one deleted during the copy is here too, and before anything that names a page.
-    const deletedPages = await deletedPageRefs(sourceEngine);
-    forgetCopied(manifest, deletedPages);
-    progress.start('migrate.copy_deleted_pages', deletedPages.length);
-    const trash = await copyMigrationPages(sourceEngine, targetEngine, deletedPages, manifest, rowCounts, progress, true);
+    const trash = await copyDeletedPages(sourceEngine, targetEngine, manifest, rowCounts, progress);
     deletedCopied = trash.migrated;
     failures.push(...trash.failures);
-    await copySlugHistory(sourceEngine, targetEngine);
-    progress.finish();
-
     if (failures.length > 0) {
-      console.error(`\n${failures.length} of ${pagesToMigrate.length + deletedPages.length} page(s) FAILED to copy and were NOT migrated:`);
+      console.error(`\n${failures.length} of ${pagesToMigrate.length + trash.refs.length} page(s) FAILED to copy and were NOT migrated:`);
       for (const f of failures) {
         const key = f.source_id === 'default' ? f.slug : `${f.source_id}::${f.slug}`;
         console.error(`  - ${key}: ${f.reason}`);
@@ -1224,8 +1227,8 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // a retry that successfully copies the page also re-copies its links.
     const failedKeys = new Set(failures.map(f => makeManifestKey(f.source_id, f.slug)));
     console.log('Copying links...');
-    progress.start('migrate.copy_links', allPages.length + deletedPages.length);
-    for (const page of [...allPages, ...deletedPages]) {
+    progress.start('migrate.copy_links', allPages.length + trash.refs.length);
+    for (const page of [...allPages, ...trash.refs]) {
       if (failedKeys.has(makeManifestKey(page.source_id, page.slug))) {
         progress.tick(1);
         continue;

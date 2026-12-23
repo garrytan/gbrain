@@ -19,7 +19,7 @@ export async function assertReadRulesCanMove(source: BrainEngine): Promise<void>
   if ((await tableColumns(source, 'pages')).includes('folder_rule_ids')) rules.push('EXISTS (SELECT 1 FROM pages WHERE cardinality(folder_rule_ids) > 0)');
   if (rules.length > 0 && (await source.executeRaw<{ present: boolean }>(`SELECT ${rules.join(' OR ')} AS present`))[0]?.present) {
     refuse('This brain has folder rules that limit who can read some pages, and this move doesn\'t bring them along. Nothing was copied.',
-      'To move from PGLite to Postgres, use graduation, which carries folder rules: run `gbrain config unset migrate.graduation`, then the same migrate command. There is no move to PGLite for such a brain yet, so keep using it where it is.',
+      'To move from PGLite to Postgres, use graduation, which carries folder rules: run `gbrain config unset migrate.graduation`, then the same migrate command. On Windows, or to move to PGLite, there is no way for such a brain yet, so keep using it where it is.',
       'Without its folder rules, the new database would show those pages to everyone who can read the brain.', 'folder_rules_not_moved');
   }
   if (Number(await source.getConfig('version')) < OWNER_ONLY_LINEAGE_SINCE && await ownerOnlySourcesPresent(source)) {

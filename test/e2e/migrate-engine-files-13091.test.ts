@@ -15,8 +15,8 @@ import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { copyMigrationFiles, runMigrateEngine, verifyTarget } from '../../src/commands/migrate-engine.ts';
-import { countMigrationFiles } from '../../src/commands/migrate-files.ts';
+import { copyMigrationConfig, copyMigrationFiles, copyMigrationSources, copyPageToTarget, runMigrateEngine, verifyTarget } from '../../src/commands/migrate-engine.ts';
+import { countMigrationFiles, reportFileRowFailures, verifyFilesParity } from '../../src/commands/migrate-files.ts';
 import { loadConfigFileOnly } from '../../src/core/config.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cli-force-exit.ts';
 import { __aliasPolicyEngineCountForTests, __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../../src/core/search/private-visibility.ts';
@@ -36,6 +36,29 @@ interface SeededIds {
   maxFileId: number;
   expectedFiles: number;
   timestamps: Map<string, string>;
+}
+
+/**
+ * A whole move refuses a brain with folder rules before it copies anything, so the attachment guards behind that refusal
+ * run here on their own: this checks the refusal, then copies the live pages only, so a guard that needs a deleted page is missing, and runs the attachment step.
+ */
+async function refusedThenFilesStep(source: BrainEngine, target: BrainEngine, move: () => Promise<void>): Promise<void> {
+  await expect(move()).rejects.toMatchObject({ code: 'writer_coordinator_required', reason: 'folder_rules_not_moved' });
+  expect(await target.executeRaw('SELECT slug FROM pages')).toEqual([]);
+  await copyMigrationSources(source, target);
+  for (const { source_id, slug } of await source.listAllPageRefs()) await copyPageToTarget(source, target, (await source.getPage(slug, { sourceId: source_id }))!);
+  const files = await copyMigrationFiles(source, target);
+  await copyMigrationConfig(source, target);
+  reportFileRowFailures(files, { targetEngine: target.kind });
+  await verifyFilesParity(target, await countMigrationFiles(source));
+}
+
+/** The same for a PGLite target, opened once the move was refused. */
+async function refusedThenFilesStepAt(source: BrainEngine, path: string, move: () => Promise<void>): Promise<void> {
+  const target = new PGLiteEngine();
+  await refusedThenFilesStep(source, target, async () => {
+    try { await move(); } finally { await target.connect({ database_path: path }); }
+  }).finally(() => target.disconnect());
 }
 
 async function seedRichFilesBrain(engine: BrainEngine): Promise<SeededIds> {
@@ -772,7 +795,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       console.error = (...a: unknown[]) => errs.push(a.join(' '));
       console.warn = (...a: unknown[]) => warns.push(a.join(' '));
       try {
-        await runMigrateEngine(guardSource, ['--to', 'postgres', '--url', guardUrl]);
+        await refusedThenFilesStep(guardSource, pgTargetGuards.engine, () => runMigrateEngine(guardSource!, ['--to', 'postgres', '--url', guardUrl]));
       } finally {
         console.log = origLog;
         console.error = origErr;
@@ -964,7 +987,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       console.error = (...a: unknown[]) => errs.push(a.join(' '));
       console.warn = () => {};
       try {
-        await runMigrateEngine(pgMasked.engine, ['--to', 'pglite', '--path', maskedTargetPath]);
+        await refusedThenFilesStepAt(pgMasked.engine, maskedTargetPath, () => runMigrateEngine(pgMasked.engine, ['--to', 'pglite', '--path', maskedTargetPath]));
       } finally {
         console.log = origLog;
         console.error = origErr;
@@ -1050,7 +1073,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       console.error = (...a: unknown[]) => errs1.push(a.join(' '));
       console.warn = () => {};
       try {
-        await runMigrateEngine(pgAlias.engine, ['--to', 'pglite', '--path', aliasTargetPath]);
+        await refusedThenFilesStepAt(pgAlias.engine, aliasTargetPath, () => runMigrateEngine(pgAlias.engine, ['--to', 'pglite', '--path', aliasTargetPath]));
       } finally {
         console.log = origLog;
         console.error = origErr;
@@ -1077,8 +1100,10 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
         await tgt1.disconnect();
       }
 
-      // Now remove the 2 unmigrated-guard event attachments and retry (target ALREADY has visibility.honor_aliases='false')
+      // Now remove the 2 unmigrated-guard event attachments and the folder rule with its page, and move (target ALREADY has visibility.honor_aliases='false')
       await pgAlias.engine.executeRaw("DELETE FROM files WHERE page_slug IN ('events/ruled/e1', 'events/e2')");
+      await pgAlias.engine.executeRaw('DELETE FROM access_rules');
+      await pgAlias.engine.executeRaw("DELETE FROM pages WHERE slug = 'events/ruled/e1'");
       _resetCliExitVerdictForTests();
       __resetPrivateVisibilityCacheForTests();
       process.exitCode = 0;
@@ -1087,7 +1112,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       console.error = () => {};
       console.warn = () => {};
       try {
-        await runMigrateEngine(pgAlias.engine, ['--to', 'pglite', '--path', aliasTargetPath]);
+        await runMigrateEngine(pgAlias.engine, ['--to', 'pglite', '--path', aliasTargetPath, '--force']);
       } finally {
         console.log = origLog;
         console.error = origErr;
