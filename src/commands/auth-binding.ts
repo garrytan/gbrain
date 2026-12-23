@@ -1,6 +1,6 @@
 /** GBRA-218: the member-binding flags shared by auth create, rescope and register-client. */
 import type { BrainEngine } from '../core/engine.ts';
-import { memberIdentity, parseMayActFor, parseMemberFlag, type BindingPatch, type BindingResult } from '../core/access/members.ts';
+import { aboutOnPersonKey, getMember, memberIdentity, parseMayActFor, parseMemberFlag, type BindingPatch, type BindingResult } from '../core/access/members.ts';
 import { assertAbout } from '../core/access/person-line-text.ts';
 import { ATTEST_SYSTEMS, DEFAULT_ATTEST_OPS, parseAttestOps } from '../core/access/actor.ts';
 import { operationsByName } from '../core/operations.ts';
@@ -89,7 +89,9 @@ export function takeBindingFlags(args: string[]): { args: string[]; patch: Bindi
 
 /** Refuses a binding to a member that is not enabled before any credential is minted or changed. */
 export async function checkBindingTarget(engine: BrainEngine, patch: BindingPatch | null): Promise<void> {
-  if (patch?.member) await memberIdentity(engine, patch.member);
+  if (!patch?.member) return;
+  await memberIdentity(engine, patch.member);
+  if (patch.about != null && (await getMember(engine, patch.member))?.kind !== 'audience') throw aboutOnPersonKey(patch.member);
 }
 
 export function bindingLine(b: BindingResult, dryRun = false): string {

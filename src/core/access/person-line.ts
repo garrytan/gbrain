@@ -8,7 +8,8 @@
  * - one person (a bound connection, the one person a shared agent acts for, an attested person): that member's own line;
  * - a group (several people, a group or guest audience, a scope read, an answer going into a room): one line about the
  *   group and never a person's, from the connection's own member when that member is an audience member (access member
- *   kind), else from the connection itself;
+ *   kind), else from the connection itself; none when the connection belongs to a person, whose key may carry words
+ *   about someone who had it before;
  * - a connection bound to nobody: the connection's own line (auth rescope --about, serve --about);
  * - the brain owner: none.
  *
@@ -20,10 +21,11 @@
 import type { BrainEngine } from '../engine.ts';
 import type { AuthInfo } from '../ops/contract.ts';
 import { inertText } from '../agent-output.ts';
+import { withTimeout } from '../timeout.ts';
 import { PERSON_LINE_MARKER } from './person-line-text.ts';
 import { anyAboutWritten, readConnectionAbout, readMemberAbout, readPageWriters, type ConnectionRef, type PageWriterRow } from '../engine-sql/person-line.ts';
 
-/** Pages whose writer one block names; a longer result says how many it leaves out. */
+/** Pages whose writer one block names; a longer result says that it stops there. */
 export const PAGE_WRITERS_MAX = 25;
 
 /** Whom one read speaks to: a single person, a group (with the connection's own member, when bound), or a connection bound to nobody. */
@@ -44,9 +46,12 @@ function connectionRef(auth: Pick<AuthInfo, 'principal'> | undefined): Connectio
 /** The line a read for `target` carries, read live so a change counts from the next call; null when the owner wrote none. */
 export async function loadPersonLine(engine: Pick<BrainEngine, 'executeRaw'>, target: PersonLineTarget, connection: { auth?: Pick<AuthInfo, 'principal'>; stdioAbout?: string }): Promise<string | null> {
   if (!target) return null;
-  if ('person' in target) return readMemberAbout(engine, target.person, false);
-  const group = target.member ? await readMemberAbout(engine, target.member, true) : null;
-  if (group) return group;
+  if ('person' in target) return (await readMemberAbout(engine, target.person))?.about ?? null;
+  if (target.member) {
+    const member = await readMemberAbout(engine, target.member);
+    if (!member?.audience) return null;
+    if (member.about) return member.about;
+  }
   const ref = connectionRef(connection.auth);
   return ref ? readConnectionAbout(engine, ref) : connection.stdioAbout ?? null;
 }
@@ -87,7 +92,7 @@ const JUDGE = "Use your judgment on what someone in this role should see. Do the
 export async function personLineInstruction(engine: Pick<BrainEngine, 'executeRaw'>, who: { boundMember: string | null; owner: string | null; sameReader: boolean; auth?: Pick<AuthInfo, 'principal'>; stdioAbout?: string }): Promise<string> {
   const about = who.sameReader
     ? await loadPersonLine(engine, personLineTarget({ boundMember: who.boundMember, owner: who.owner, audience: null, attestedMember: null, scopeRead: false, room: false }), who) : null;
-  if (about !== null) return `Who you answer on this connection, in the brain owner's words: ${quoted(about)}\n${JUDGE} Results carry the current words in a \`${PERSON_LINE_MARKER}\` block after the data; it wins over this one.`;
+  if (about !== null) return `Who you answer on this connection, in the brain owner's words: ${quoted(about)}\n${JUDGE} It says nothing about anyone else, so leave it aside for an answer that goes to a room or a group. Results carry the current words in a \`${PERSON_LINE_MARKER}\` block after the data; it wins over this one.`;
   return await anyAboutWritten(engine) ? `Results can carry a \`${PERSON_LINE_MARKER}\` block after the data: who the answer is for, in the brain owner's words. When a script reads results, print that block too.` : '';
 }
 
@@ -98,12 +103,19 @@ export function personLineBlock(about: string, writers: string): string {
     JUDGE].join('\n');
 }
 
-/** The block for one answered read; a failed writer lookup drops only the writers. */
-export async function renderPersonLine(engine: Pick<BrainEngine, 'executeRaw'>, about: string, pageIds: readonly number[], asker: string | null, owner: string | null, warn: (message: string) => void): Promise<string> {
+/** How long an answered read waits for the page writers; the lookup takes about a millisecond, so only a lock or a stuck database reaches this. */
+const PAGE_WRITERS_WAIT_MS = 2_000;
+
+/**
+ * The block for one answered read. `pages`: the ids the read found and the text it answers with, so a page an answer
+ * dropped to fit its budget isn't named. A writer lookup that fails or takes too long drops only the writers.
+ */
+export async function renderPersonLine(engine: Pick<BrainEngine, 'executeRaw'>, about: string, pages: { ids: readonly number[]; result: string }, asker: string | null, owner: string | null, warn: (message: string) => void): Promise<string> {
   let writers = '';
   try {
-    writers = pageWritersText(await readPageWriters(engine, pageIds.slice(0, PAGE_WRITERS_MAX)), asker, owner);
-    if (writers && pageIds.length > PAGE_WRITERS_MAX) writers += ` ${pageIds.length - PAGE_WRITERS_MAX} more pages are not covered here.`;
+    const rows = await withTimeout(readPageWriters(engine, pages.ids.slice(0, PAGE_WRITERS_MAX)), PAGE_WRITERS_WAIT_MS, 'page writers');
+    writers = pageWritersText(rows.filter(r => pages.result.includes(r.slug)), asker, owner);
+    if (writers && pages.ids.length > PAGE_WRITERS_MAX) writers += ` Only the first ${PAGE_WRITERS_MAX} pages found were looked up.`;
   } catch (e) { warn(`[person-line] the page writers could not be read, so the block goes out without them: ${e instanceof Error ? e.message : String(e)}`); }
   return personLineBlock(about, writers);
 }

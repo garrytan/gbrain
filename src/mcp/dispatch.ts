@@ -34,7 +34,7 @@ import { QM_PERSONAL_OPS, qmMemoryToolResult, recallArguments, TEXT_RESULT_OPS, 
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { VERB_NAMES, MEMORY_VERBS_VERSION } from '../core/verbs.ts';
-import { cliRenderContext, orderNotices, redactForTransport, renderAction, renderNotice, toAgentError, toolErrorResult, toolResultWithNotices, type Notice, type RenderContext, type RenderedNotice } from '../core/agent-output.ts';
+import { inertText, cliRenderContext, orderNotices, redactForTransport, renderAction, renderNotice, toAgentError, toolErrorResult, toolResultWithNotices, type Notice, type RenderContext, type RenderedNotice } from '../core/agent-output.ts';
 import { cliOnlyRefusal, isCallable } from '../core/ops/callable.ts';
 import { hostFix, scopeDeniedError } from '../core/ops/op-fix.ts';
 import { mutedNoticeCodes, processNoticeLedger, __resetProcessNoticeLedgerForTests, type NoticeLedger, type NoticeAudience } from '../core/notice-ledger.ts';
@@ -490,7 +490,7 @@ export function retrievalNoticeBlocks(result: unknown, retrieval: unknown, tool 
   if (typeof r.type_filter_notice === 'string') blocks.push(r.type_filter_notice);
   if (r.other_names?.length) {
     const { text, more } = wholeItemsWithin('Other names in these results (documents may use either; search the one you have not tried): ',
-      r.other_names.map(n => `${n.alias} = ${n.name} (declared in ${n.slug})`), '; ', OTHER_NAMES_NOTICE_MAX_CHARS);
+      r.other_names.map(n => inertText(`${n.alias} = ${n.name} (declared in ${n.slug})`)), '; ', OTHER_NAMES_NOTICE_MAX_CHARS);
     blocks.push(`${text}${more ? ` (+${more} more)` : ''}.`);
   }
   const factsBlock = savedFactsNoticeBlock(r.saved_facts);
@@ -1125,7 +1125,7 @@ export async function dispatchToolCall(
       // The person line: the owner's words on who this read is for, as its own block right after the result (access/person-line.ts). Loaded beside the read, so it adds no wait.
       // QM's tools and an attested context_pack return one text of a fixed shape, so they carry none.
       const personRead = !!op && !currentScopedGrant() && !(TEXT_RESULT_OPS.has(name) && (name !== 'context_pack' || !!attested?.actor)) && requiresRequesterScope(op, opts.auth);
-      const personLine = personRead ? personLineFor(engine, opts, { audience, attestedMember: attested?.actor?.member ?? null, scopeRead: readMode === 'scope', room: !!roomDeclaration, owner: access.remotePolicy?.ownerMember ?? null }) : null;
+      const personLine = personRead ? personLineFor(engine, opts, { audience, attestedMember: attested?.actor?.member ?? null, scopeRead: readMode === 'scope', room: !!roomDeclaration }) : null;
       const { value: out, pageIds } = await collectReturnedPages(logged || personRead, () => withRequestIdentityMemo(() => withReadMode(readMode, () => dispatchResolvedCall(engine, name, callParams, scoped))));
       if (logged) recordAccessRead(engine, { member: readLogMember(access), audience: access.audience ? [...access.audience] : null, operation: name, transport: opts.enforcedMember ? 'cli' : opts.transport ?? 'unknown', result_code: resultCode(out), page_ids: pageIds });
       // _meta.access (MCP_META_CHANNELS.md): omitted for lean unbound single-user calls; active access or include_meta attaches it.

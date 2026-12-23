@@ -7,17 +7,16 @@ import type { MemberLookupRead } from './access-control.ts';
 /** Where a connection's own line is stored: its token row or its OAuth client row. */
 export type ConnectionRef = { kind: 'legacy_token' | 'oauth_client'; id: string };
 
-const MEMBER_ABOUT_SQL = 'SELECT about FROM access_members WHERE id = $1 AND disabled_at IS NULL AND tombstoned_at IS NULL';
-const AUDIENCE_MEMBER_ABOUT_SQL = "SELECT about FROM access_members WHERE id = $1 AND kind = 'audience' AND disabled_at IS NULL AND tombstoned_at IS NULL";
+const MEMBER_ABOUT_SQL = 'SELECT kind, about FROM access_members WHERE id = $1 AND disabled_at IS NULL AND tombstoned_at IS NULL';
 const CONNECTION_ABOUT_SQL: Record<ConnectionRef['kind'], string> = {
   legacy_token: 'SELECT about FROM access_tokens WHERE id::text = $1 AND revoked_at IS NULL',
   oauth_client: 'SELECT about FROM oauth_clients WHERE client_id = $1 AND deleted_at IS NULL',
 };
 
-/** An enabled member's line; with `audienceOnly`, only when the member stands for a group chat or shared assistant. */
-export async function readMemberAbout(exec: MemberLookupRead, member: string, audienceOnly: boolean): Promise<string | null> {
-  const [row] = await exec.executeRaw<{ about: string | null }>(audienceOnly ? AUDIENCE_MEMBER_ABOUT_SQL : MEMBER_ABOUT_SQL, [member]);
-  return row?.about ?? null;
+/** An enabled member's line, and whether the member stands for a group chat or shared assistant (`audience`); null for any other member. */
+export async function readMemberAbout(exec: MemberLookupRead, member: string): Promise<{ about: string | null; audience: boolean } | null> {
+  const [row] = await exec.executeRaw<{ kind: string; about: string | null }>(MEMBER_ABOUT_SQL, [member]);
+  return row ? { about: row.about ?? null, audience: row.kind === 'audience' } : null;
 }
 
 export async function readConnectionAbout(exec: MemberLookupRead, connection: ConnectionRef): Promise<string | null> {

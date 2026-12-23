@@ -34,7 +34,8 @@ Use your judgment on what someone in this role should see. Do the work with ever
 - **Who first saved a page** is named for `search`, `query`, `get_page`, `fetch`
   and `recall`. A later edit or a new tag doesn't change it. Pages you imported
   from files, and pages saved by a connection that belongs to nobody, have no
-  writer on record.
+  writer on record. gbrain knows a writer by their key: if you give someone's key
+  to another person, its earlier pages count as that person's.
 - **Some agents read results through a script** and print only a part (Codex does).
   They would miss the block, so the server's instructions carry the line too, when
   the connection always answers the same reader. The block in a result is the
@@ -61,12 +62,17 @@ gbrain auth rescope --token family-bot --about "Our family chat. The kids read a
 gbrain serve --about "Our family chat. The kids read along."                             # a local server an agent starts
 ```
 
+A key keeps its own line only while it belongs to nobody or to a group chat. When
+you give the key to someone else, or turn a person into a group, the old line is
+removed. For one person, write the line on the person.
+
 ## What it can't do
 
 - **It closes nothing.** The agent still gets every page that person may read,
   and a person can tell their own agent to ignore the line.
-- **Assume the person can read it.** It reaches their own agent. Write only what
-  you would say to their face.
+- **Assume the person can read it.** It reaches their own agent, and every agent
+  you let act for them (`--may-act-for`). Write only what you would say to their
+  face.
 - **Agents judge differently.** One leaves out too much, another too little.
 
 To really close something, put it in a [source](multi-source-brains.md) that
