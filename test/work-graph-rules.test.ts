@@ -29,6 +29,7 @@ const TIMEOUT = 60_000;
 type Body = Record<string, any>;
 interface Session {
   call(name: string, args: Record<string, unknown>): Promise<{ isError: boolean; body: Body; raw: string; meta: Body | undefined }>;
+  tools(): Promise<string[]>;
   close(): Promise<void>;
   sigkill(): Promise<void>;
 }
@@ -43,6 +44,8 @@ const children: ChildProcess[] = [];
 const PROJ = `proj-rules-${RUN}`;
 const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
 const HOUR = 3_600_000;
+const WORK_TOOLS = ['work_attach_evidence', 'work_block', 'work_claim', 'work_create_objective', 'work_get_decision_context', 'work_get_status', 'work_list_actionable',
+  'work_record_wake_event', 'work_report', 'work_request_judgment', 'work_verify_close'];
 const FORGED = '2030-01-01T00:00:00Z';
 const oid = (label: string) => `OBJ-RULES-${RUN}-${label}`;
 
@@ -65,6 +68,7 @@ async function open(principal: string, extra: Record<string, string> = {}): Prom
       const raw = (res.content as Array<{ text: string }>)[0]!.text;
       return { isError: res.isError === true, body: JSON.parse(raw) as Body, raw, meta: (res as { _meta?: Body })._meta };
     },
+    tools: async () => (await client.listTools()).tools.map((t) => t.name),
     close: () => client.close(),
     async sigkill() {
       process.kill(transport.pid!, 'SIGKILL');
@@ -454,6 +458,7 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
       };
       const unknownId = oid('P4-DOES-NOT-EXIST');
       const foreignVerifier = await open('verifier_elsewhere');
+      const refusals = new Set<string>();
       for (const [route, target] of [['repo-one', 'captain_one'], ['repo-two', 'captain_two']] as const) {
         const create = { source_repo: `${RUN}/${route}`, event_id: `evt-create-${route}`, title: 'routed task' };
         const made = await ok(liaison, 'work_create_objective', create);
@@ -470,19 +475,20 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
           expect(ids).not.toContain(obj);
           if (who === 'captain_three' || who === 'captain_four') expect(listed.total_count).toBe(0);
           const target_project = captains[target]![1];
-          const real = await denied(s, 'work_get_status', { project_id: target_project, objective_id: obj }, ['ERR_NOT_FOUND_OR_DENIED']);
-          const fake = await denied(s, 'work_get_status', { project_id: target_project, objective_id: unknownId }, ['ERR_NOT_FOUND_OR_DENIED']);
-          expect(real).toBe(fake);
-          expect(await denied(s, 'work_get_status', { project_id: project, objective_id: obj }, ['ERR_NOT_FOUND_OR_DENIED'])).toBe(real);
-          await denied(s, 'work_claim', claimArgs(obj, 1, who, { project_id: target_project }), ['ERR_NOT_FOUND_OR_DENIED']);
-          await denied(s, 'work_list_actionable', { project_id: target_project }, ['ERR_NOT_FOUND_OR_DENIED']);
+          for (const [name, args] of [
+            ['work_get_status', { project_id: target_project, objective_id: obj }],
+            ['work_get_status', { project_id: target_project, objective_id: unknownId }],
+            ['work_get_status', { project_id: project, objective_id: obj }],
+            ['work_claim', claimArgs(obj, 1, who, { project_id: target_project })],
+            ['work_claim', claimArgs(unknownId, 1, who, { project_id: target_project })],
+            ['work_list_actionable', { project_id: target_project }],
+          ] as const) refusals.add(await denied(s, name, args, ['ERR_NOT_FOUND_OR_DENIED']));
         }
         const home = captains[target]![1];
-        const closes = [];
         for (const [project_id, id] of [[home, obj], [home, unknownId], [`${PROJ}-elsewhere`, obj]] as const) {
-          closes.push(await denied(foreignVerifier, 'work_verify_close', { ...closeArgs(id, 1, SHA_A), project_id }, ['ERR_NOT_FOUND_OR_DENIED']));
+          refusals.add(await denied(foreignVerifier, 'work_verify_close', { ...closeArgs(id, 1, SHA_A), project_id }, ['ERR_NOT_FOUND_OR_DENIED']));
         }
-        expect(new Set(closes).size).toBe(1);
+        expect(refusals.size).toBe(1);
         const claimed = await ok(captains[target]![0], 'work_claim', claimArgs(obj, 1, target, { project_id: captains[target]![1], isolation_domain: made.isolation_domain }));
         expect([claimed.owner_principal, claimed.worker_principal, claimed.effect_count]).toEqual([target, target, 1]);
         for (const [who, [s, project]] of Object.entries(captains)) {
@@ -490,6 +496,12 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
           expect([who, listed.items.map((i: Body) => i.objective_id)]).toEqual([who, expect.not.arrayContaining([obj])]);
           if (who === target) expect((await ok(s, 'work_list_actionable', { project_id: project, bucket: 'unclaimed_ready' })).items).toEqual([]);
         }
+      }
+    }, TIMEOUT);
+
+    test('every role is offered the same work tools and nothing else', async () => {
+      for (const who of ['worker_a', 'captain', 'verifier', 'liaison']) {
+        expect([who, (await (await open(who)).tools()).toSorted()]).toEqual([who, WORK_TOOLS]);
       }
     }, TIMEOUT);
 
