@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import * as installState from '../src/core/agent-install/state.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
@@ -21,6 +21,7 @@ import { verifyStoreDir } from '../src/core/rust-engine/store.ts';
 import { hashFile, readBackupManifest } from '../src/core/backup/archive.ts';
 import { createBackup as create, readMirrorForRestore, restoreBackup as restore, type RustBackupResult, type RustRestoreResult } from '../src/core/backup/rust-snapshot.ts';
 import { PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeReplayExitCode, type PurgeReplayResult } from '../src/core/belief/purge-mirror.ts';
+import { appendPurgeWithdrawn, readPurgeRecord } from '../src/core/belief/purge-record.ts';
 import { brainDir, forgeArchive, liveAuthority, makeHome, queueWrite, seedBrain, QUEUED_REQUEST, WRITER } from './helpers/rust-backup-fixture.ts';
 
 const TARGET = detectAddonTarget();
@@ -474,8 +475,23 @@ describe('the purge mirror a Rust restore reads', () => {
   });
 
   test('a purge the owner withdrew is not there to check', () => {
-    const read = readMirrorForRestore(mirror([intent('r1'), committed('r1'), intent('r2'), committed('r2'), JSON.stringify({ kind: 'committed', request: 'r1', withdrawn: true })]));
+    const path = mirror([intent('r1'), committed('r1'), intent('r2'), committed('r2')]);
+    expect(appendPurgeWithdrawn('r1', dirname(path))).toBe(true);
+    const read = readMirrorForRestore(path);
     expect(read.state === 'ok' && read.lines.map(l => `${l.kind}:${l.request}`)).toEqual(['intent:r2', 'committed:r2']);
+  });
+
+  test('a damaged mark never takes out the purge it names', () => {
+    const purges = [intent('r1'), committed('r1'), intent('r2'), committed('r2')], path = mirror(purges);
+    appendPurgeWithdrawn('r1', dirname(path));
+    const mark = readFileSync(path, 'utf8').trimEnd().split('\n').at(-1)!;
+    for (const damaged of [mark.replace('"r1"', '"r2"'), mark.replace(/,"sum":"[^"]*"/, '')]) {
+      expect(damaged).not.toBe(mark);
+      const at = mirror([...purges, damaged]);
+      expect(readMirrorForRestore(at)).toEqual({ state: 'corrupt' });
+      const read = readPurgeRecord(at);
+      expect([read.lines.length, read.withdrawn, read.damaged.at(-1)?.line]).toEqual([4, undefined, 5]);
+    }
   });
 
   test('an absent mirror is "no purges" under a root that has a config, and "unavailable" when the root is gone', () => {

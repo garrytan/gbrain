@@ -23,12 +23,6 @@ export interface PurgeMirrorIntent {
 }
 /** `withdrawn`: the owner cleared the finished purge with `gbrain pages unpurge`, so no replay applies it. An earlier version reads such a line as an ordinary `committed` one. */
 export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed'; request: string; recorded_at: string; withdrawn?: true };
-const withdrawnIn = (lines: readonly PurgeMirrorLine[]): ReadonlySet<string> => new Set(lines.filter(l => l.kind === 'committed' && l.withdrawn === true).map(l => l.request));
-/** The lines of the purges that still stand. */
-export function standingLines(lines: readonly PurgeMirrorLine[]): PurgeMirrorLine[] {
-  const withdrawn = withdrawnIn(lines);
-  return lines.filter(l => !withdrawn.has(l.request));
-}
 
 export const PURGE_MIRROR_FILE = 'purge-events.jsonl';
 export const purgeMirrorPath = (home = configDir()) => join(home, PURGE_MIRROR_FILE);
@@ -163,7 +157,7 @@ function wholeLine(text: string): { line?: PurgeMirrorLine; cut?: string } {
   for (let at = 0; at >= 0; at = text.indexOf('{"kind":"', at + 1)) {
     try {
       const { sum, ...line } = JSON.parse(text.slice(at)) as PurgeMirrorLine & { sum?: string };
-      if (sum !== undefined && sum !== sumOf(line)) continue;
+      if (sum === undefined ? line.kind === 'committed' && line.withdrawn : sum !== sumOf(line)) continue;
       if (sum === undefined && line.kind === 'intent') { delete line.fact_ids; delete line.take_ids; delete line.page_id; for (const fact of line.facts ?? []) delete fact.page_id; }
       if (typeof line === 'object' && typeof line.request === 'string' && (line.kind === 'committed' || line.kind === 'intent')) return { line, ...(at ? { cut: text.slice(0, at) } : {}) };
     } catch { /* not from here */ }
@@ -176,8 +170,8 @@ const isPlaced = (line: PurgeMirrorIntent): boolean => [line.source_id, line.sou
 
 /** Reads what is left of a record. Only a whole `committed` line says that its purge finished: a damaged one may name another. */
 export function readPurgeRecord(path: string): PurgeRecord {
-  const record = readWholeRecord(path), withdrawn = withdrawnIn(record.lines);
-  return { ...record, lines: standingLines(record.lines), lost: record.lost.filter(p => !withdrawn.has(p.request)), ...(withdrawn.size ? { withdrawn: [...withdrawn] } : {}) };
+  const record = readWholeRecord(path), withdrawn = new Set(record.lines.filter(l => l.kind === 'committed' && l.withdrawn === true).map(l => l.request));
+  return { ...record, lines: record.lines.filter(l => !withdrawn.has(l.request)), lost: record.lost.filter(p => !withdrawn.has(p.request)), ...(withdrawn.size ? { withdrawn: [...withdrawn] } : {}) };
 }
 
 /** `readPurgeRecord` with the withdrawn purges, which the marker counts too. */
