@@ -9,6 +9,7 @@ import { RELINK_DEFAULT_LIMIT, RELINK_DEFAULT_MAX_USD, runFactsRelink, type Reli
 import { NON_NAME_TOKENS_ENV_VAR, parseNonNameTokens } from '../core/facts/subject-infer.ts';
 import { RELINK_REASONS, type RelinkReason } from '../core/facts/relink-reasons.ts';
 import { CONVERSATION_RELINK_PAGES, runConversationRelink, type ConversationRelinkReport } from '../core/facts/conversation-relink.ts';
+import { CATCH_UP_DEFAULT_LIMIT, runFactsCatchUp, type CatchUpOptions, type CatchUpReport } from '../core/facts/catch-up.ts';
 import { runOwnerFactRelink, runOwnerMoveEntity } from '../core/facts/owner-relink.ts';
 import { shellQuote } from '../core/agent-output.ts';
 import { DEFAULT_MAX_RESUBMITS, FACTS_ABSORB_RETRY_MAX_KEY, factsRetryDeadCommand, readDeadFactsAbsorbRetry, updateDeadFactsAbsorbKeys } from '../core/facts/dead-absorb-retry.ts';
@@ -21,6 +22,17 @@ Subcommands:
   relink      Link facts saved without an entity to the person, company or
               project they are about, onto that entity page's ## Facts fence.
   retry-dead  Show or reset the retry set of dead page-write facts-absorb jobs.
+  catch-up    Make the facts that were skipped while extraction was off.
+
+gbrain facts catch-up [--source <id>] [--since <ISO date>] [--limit <n>] [--json]
+gbrain facts catch-up --apply --max-usd <n> [same flags]
+  Without --apply it only counts: how many pages, why their facts are missing
+  and what they would cost. It takes pages recorded as skipped because
+  extraction was off, a conversation was excluded or a write had no authority,
+  and with --since also pages changed on or after that date that have no
+  record. Up to --limit pages a run (default ${CATCH_UP_DEFAULT_LIMIT}). Excluded conversations are
+  never sent. Saved sessions are not listed here: the maintenance sweep reads
+  the waiting ones once extraction is on, under the same exclusions.
 
 gbrain facts relink [flags]
   --source <id>          Source to repair (default: the resolved source)
@@ -432,12 +444,66 @@ async function runRetryDead(engine: BrainEngine, args: string[]): Promise<number
   return 0;
 }
 
+const CATCH_UP_WHY: Record<string, string> = {
+  extraction_disabled: 'extraction was off', excluded_conversation: 'excluded then, not any more', missing_write_authority: 'no write authority',
+  stale_write_authority: 'write authority out of date', catch_up_stopped: 'an earlier catch-up ran out of budget', changed_since: 'changed since the date, no record',
+};
+
+export function formatCatchUpReport(r: CatchUpReport, args: string[]): string {
+  const cost = r.estimated_usd === null ? `no price is known for ${r.model}` : `at most about $${r.estimated_usd.toFixed(2)} on ${r.model}`;
+  const total = r.pages + r.conversations;
+  const lines = [r.applied
+    ? `Made facts from ${r.done} of ${total} page(s) in source ${r.source_id}: ${r.facts_inserted} new fact(s), $${r.spent_usd.toFixed(4)} spent.`
+    : `${total} page(s) in source ${r.source_id} can be caught up (${r.pages} note(s), meeting(s) and message(s); ${r.conversations} conversation page(s)), ${cost}. Nothing was sent.`];
+  for (const [reason, n] of Object.entries(r.by_reason).sort((a, b) => b[1] - a[1])) lines.push(`  ${n}: ${CATCH_UP_WHY[reason] ?? reason}`);
+  if (r.excluded) lines.push(`${r.excluded} excluded conversation(s) ${r.applied ? 'were' : 'are'} left out.`);
+  for (const f of r.failed) lines.push(`  failed ${f.slug}: ${f.error}`);
+  if (r.stopped) lines.push('Stopped at --max-usd; run the same command again for the rest.');
+  if (!r.applied && total) lines.push(`Run it with the amount the user approves:\n  gbrain facts catch-up ${[...args.filter(a => a !== '--json'), '--apply', '--max-usd', '<N>'].join(' ')}`);
+  if (r.has_more) lines.push('More pages remain after this run; repeat the command, or raise --limit.');
+  return lines.join('\n');
+}
+
+async function runCatchUp(engine: BrainEngine, args: string[], sourceId: string): Promise<number> {
+  const opts: CatchUpOptions = { sourceId };
+  let json = false;
+  try {
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i]!;
+      if (a === '--json') { json = true; continue; }
+      if (a === '--apply') { opts.apply = true; continue; }
+      if (!['--source', '--since', '--limit', '--max-usd'].includes(a)) throw new Error(`unknown flag ${a}`);
+      const v = args[++i];
+      if (v === undefined || v.startsWith('--')) throw new Error(`${a} requires a value`);
+      if (a === '--source') opts.sourceId = v;
+      else if (a === '--since') {
+        opts.since = new Date(v);
+        if (!/^\d{4}-\d{2}-\d{2}/.test(v) || Number.isNaN(opts.since.getTime())) throw new Error('--since takes an ISO 8601 date, for example 2026-12-01');
+      } else {
+        const n = Number(v);
+        if (a === '--limit' ? !Number.isSafeInteger(n) || n < 1 : !(Number.isFinite(n) && n > 0)) throw new Error(`${a} takes a ${a === '--limit' ? 'positive whole number' : 'dollar amount above 0'}`);
+        if (a === '--limit') opts.limit = n; else opts.maxUsd = n;
+      }
+    }
+  } catch (err) {
+    console.error(`gbrain facts catch-up: ${(err as Error).message}`);
+    return 1;
+  }
+  const report = await runFactsCatchUp(engine, opts);
+  console.log(json ? JSON.stringify(report, null, 2) : formatCatchUpReport(report, args));
+  return 0;
+}
+
 /** Exit code: 0 for complete and partial runs (limit or budget), 1 for usage errors. */
 export async function runFactsCommand(engine: BrainEngine, args: string[], config: GBrainConfig, sourceId: string, brainFlag?: string): Promise<number> {
   const sub = args[0];
   if (!sub || sub === '--help' || sub === '-h') {
     console.log(factsHelpText());
     return 0;
+  }
+  if (sub === 'catch-up') {
+    if (args.includes('--help') || args.includes('-h')) { console.log(factsHelpText()); return 0; }
+    return runCatchUp(engine, args.slice(1), sourceId);
   }
   if (sub === 'retry-dead') return runRetryDead(engine, args.slice(1));
   if (sub !== 'relink') {

@@ -137,17 +137,15 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
       const extractionEnabled = enabledRaw == null || !['false', '0', 'no', 'off'].includes(enabledRaw.trim().toLowerCase());
       if (!extractionEnabled) {
         outcome.facts_backstop = { skipped: 'extraction_disabled' };
-        if (prepared?.observedRevision !== null) {
-          await clearStaleFactsAuthorityOnSkipSql(tx, {
-            pageId: Number(snapshot.page.id),
-            revision: snapshot.revision,
-            reason: 'extraction_disabled',
-            inTransaction: true,
-            lockedPage,
-          }).catch(err => {
-            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
-          });
-        }
+        await clearStaleFactsAuthorityOnSkipSql(tx, {
+          pageId: Number(snapshot.page.id),
+          revision: snapshot.revision,
+          reason: 'extraction_disabled',
+          inTransaction: true,
+          lockedPage,
+        }).catch(err => {
+          if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+        });
       } else {
         const visRaw = cfgMap.get(FACTS_DEFAULT_VISIBILITY_KEY);
         const visibility: FactVisibility = visRaw != null && visRaw.trim().toLowerCase() === 'world' ? 'world' : 'private';
@@ -190,7 +188,7 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           queue('facts-backstop', { visibility });
         }
       }
-    } else if (prepared?.observedRevision !== null) {
+    } else if (prepared?.observedRevision !== null || (outcome.facts_backstop as { skipped?: unknown } | undefined)?.skipped === 'extraction_disabled') { // #13603: a new page's skip is recorded too, for `gbrain facts catch-up`
       const skipReason = typeof (outcome.facts_backstop as { skipped?: unknown } | undefined)?.skipped === 'string'
         ? String((outcome.facts_backstop as { skipped: string }).skipped)
         : undefined;
