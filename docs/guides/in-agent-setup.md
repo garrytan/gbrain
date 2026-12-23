@@ -325,7 +325,8 @@ sync, native routine, or paid operation starts.
 
 A restore leaves out archived settings that you should choose on this machine:
 commands, addresses, provider keys, approvals given in advance and instructions for
-agents. Settings that only limit something come back. It also leaves out `.git`
+agents. Settings that only limit something come back, and so does every tool your own
+policy tool map gates. It also leaves out `.git`
 entries, folders Git treats as a repository, `.env` files, `bunfig.toml`,
 `tsconfig.json` and `jsconfig.json`, because programs started in the folder take
 their settings from them. The output names each one, and the backup file still holds them. Set

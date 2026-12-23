@@ -21,6 +21,7 @@ import { readBackupArchive, writeBackupArchive } from '../src/core/backup/archiv
 import { DB_MERGED_PROVIDER_KEY_FIELDS } from '../src/core/config-db-merge.ts';
 import { withReservedConfigWrite } from '../src/core/config-snapshot.ts';
 import { ACTING_SETTINGS, actingSetting } from '../src/core/backup/acting-settings.ts';
+import { DEFAULT_TOOL_MAP, matchToolCall, readToolMap, toolMapDigest, type ToolMapEntry } from '../src/core/policy/tool-map.ts';
 import { pathsToLeaveOut } from '../src/core/backup/restored-files.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
@@ -70,7 +71,8 @@ const FILE_SETTINGS = {
   minions: { terminal_hook: ['/bin/sh', '/srv/hook-part.sh'], coalesce: true },
   provider_base_urls: { openai: ADDRESS, voyage: ADDRESS },
   azure_openai_endpoint: ADDRESS, azure_openai_use_entra: '1', azure_openai_deployment: 'kept-deployment',
-  skills: { resolver: { router: true, router_base_url: ADDRESS, router_api_key_env: 'SOME_KEY', pins: { catalog: ['instruction-part'] }, per_harness: { codex: { session_start: 'instruction-part', dirs: ['/srv/hook-part'] } } } },
+  skills: { resolver: { router: true, router_base_url: ADDRESS, router_api_key_env: 'SOME_KEY', pins: { catalog: ['instruction-part'] }, per_harness: {
+    codex: { session_start: 'instruction-part', dirs: ['/srv/hook-part'], top_k: 2 }, hermes: { owner_sender_ids: ['owner-1'] }, openclaw: { router: false } } } },
   wakeshift: { enabled: true, url: ADDRESS },
   google: { mint_socket: true, socket_peers: [1001], broker_act: true, broker_allow_root_gateway: true, broker_joint_probe: 5 },
   push: { allow_unverified_remote: true },
@@ -79,10 +81,13 @@ const FILE_SETTINGS = {
   memory: { visibility_posture: 'private' },
   ...Object.fromEntries(DB_MERGED_PROVIDER_KEY_FIELDS.map(key => [key, 'key-part'])),
 };
+/** A map that adds a gate, changes one gbrain ships with and drops the others. */
+const TOOL_MAP: ToolMapEntry[] = [{ id: 'own-deploy', tools: ['deploy_*'], verb: 'publish' }, { id: 'mcp-send', tools: ['own_send'], verb: 'send' }];
+const CONFIRMED_TOOL_MAP = JSON.stringify({ entries: TOOL_MAP, proof: { method: 'terminal', digest: toolMapDigest(TOOL_MAP) } });
 const DATABASE_SETTINGS: Record<string, string> = {
   'provider_base_urls.openai': ADDRESS, 'policy.approval.example': '{"state":"approved"}', 'mcp.instructions': 'instruction-part',
   'rules.confirmed.default:rules/example': '{"digest":"instruction-part"}', 'rules.confirmed.approval.example': '{"payload":"instruction-part"}',
-  'policy.approved.owner': '{"revision":"instruction-part"}', 'policy.tool_map': '{"entries":[]}', 'policy.enforcement': '{"mode":"host"}',
+  'policy.approved.owner': '{"revision":"instruction-part"}', 'policy.tool_map': CONFIRMED_TOOL_MAP, 'policy.enforcement': '{"mode":"host"}',
   'spend.posture': 'tokenmax', 'decide.egress.private': 'allow', 'decide.egress.typesafe.query': 'allow', 'memory.core.enabled': 'true', 'memory.core.remote_edit': 'allow',
   'apple_contacts.write': 'on', 'apple_contacts.destructive_writes': 'on', 'apple_contacts.enrich': 'on', 'apple_contacts.enrich.create_cards': 'true',
   'apple_contacts.owner_key_file': '/srv/hook-part.json', 'apple_contacts.write_token_file': '/srv/hook-part.json',
@@ -138,6 +143,7 @@ async function withMoreFiles(archive: string, output: string, more: Record<strin
   const stage = mkdtempSync(join(temporary, 'stage-'));
   const { entries, format_version: _f, ...metadata } = readBackupArchive(archive, stage);
   (metadata as Record<string, any>).managed_paths.push(...roots);
+  if (roots.length) (metadata as Record<string, any>).installation.owned_files = { 'memory/note.md': 'a', 'memory/tools/mirror/HEAD': 'b' };
   writeFiles(join(stage, 'files'), more);
   if (config) writeFileSync(join(stage, 'config.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(stage, 'config.json'), 'utf8')), ...config }));
   await writeBackupArchive(output, metadata, [...entries.map(e => e.path), ...Object.keys(more).map(path => `files/${path}`)].map(path => ({ path, file: join(stage, path) })));
@@ -163,7 +169,7 @@ for (const engine of ['pglite', 'rust'] as const) {
 
     test('has none of the acting settings in its config file, and every other one', () => {
       const config = readConfig(into);
-      expect(Object.fromEntries(Object.keys(FILE_SETTINGS).map(key => [key, config[key]]))).toEqual({ minions: { coalesce: true }, azure_openai_deployment: 'kept-deployment', skills: { resolver: { router: true } },
+      expect(Object.fromEntries(Object.keys(FILE_SETTINGS).map(key => [key, config[key]]))).toEqual({ minions: { coalesce: true }, azure_openai_deployment: 'kept-deployment', skills: { resolver: { router: true, per_harness: { codex: { top_k: 2 }, hermes: { owner_sender_ids: ['owner-1'] }, openclaw: { router: false } } } },
         google: { broker_joint_probe: 5 }, mcp: { publish_skills: false }, memory: { visibility_posture: 'private' }, wakeshift: {}, push: {}, consent: {} });
       for (const { key } of ACTING_SETTINGS) expect({ key, value: key.split('.').reduce<any>((v, k) => v?.[k], config) }).toEqual({ key, value: undefined });
     });
@@ -171,13 +177,30 @@ for (const engine of ['pglite', 'rust'] as const) {
     test('has none of them in its database, and every other one', async () => {
       const rows = await database(engine, into);
       expect(Object.keys(rows).filter(key => actingSetting(key, rows[key]))).toEqual([]);
-      expect(Object.keys(rows).filter(key => key in DATABASE_SETTINGS).sort()).toEqual([...KEPT_DATABASE].sort());
+      expect(Object.keys(rows).filter(key => key in DATABASE_SETTINGS).sort()).toEqual([...KEPT_DATABASE, 'policy.tool_map'].sort());
       expect(Object.values(rows).join('\n')).not.toContain('key-part');
       for (const key of KEPT_DATABASE) expect({ key, value: rows[key] }).toEqual({ key, value: DATABASE_SETTINGS[key] });
     });
 
+    test('keeps every gate of the archived tool map and of the one gbrain ships with', async () => {
+      const rows = await database(engine, into);
+      const map = await readToolMap({ getConfig: async key => rows[key] ?? null });
+      expect(map).toMatchObject({ source: 'default', proof: null });
+      expect(map.entries.slice(0, DEFAULT_TOOL_MAP.length)).toEqual([...DEFAULT_TOOL_MAP]);
+      for (const [tool, verb] of [['deploy_site', 'publish'], ['own_send', 'send'], ['mcp__mail__send_email', 'send'], ['mcp__shop__purchase_item', 'spend']] as const) {
+        expect({ tool, verb: matchToolCall(map.entries, tool, {})?.effect.verb }).toEqual({ tool, verb });
+      }
+    });
+
+    test('can be backed up again', async () => {
+      const receipt = JSON.parse(readFileSync(join(into, '.gbrain', 'agent-install', 'receipt.json'), 'utf8'));
+      expect(receipt.managed_paths.filter((path: string) => [LEFT_OUT, ...MORE_LEFT_OUT].some(out => path === out || path.startsWith(`${out}/`)))).toEqual([]);
+      expect(receipt.owned_files).toEqual({ 'memory/note.md': 'a' });
+      expect(await cli(into, ['backup', 'create', '--output', join(temporary, `${engine}-again.gbrain-backup`), '--json'])).toMatchObject({ code: 0 });
+    });
+
     test('names each one, and shows only the host of an address', () => {
-      for (const { key } of ACTING_SETTINGS) expect(output).toContain(`Removed setting ${key}`);
+      for (const { key } of ACTING_SETTINGS) expect(output).toContain(`Removed setting ${key.replace('*', 'codex')}`);
       expect(output).toContain('provider_base_urls.openai (user-part.example.invalid)');
       const receipt = readFileSync(join(into, 'restore-receipt.json'), 'utf8');
       for (const part of ['path-part', 'query-part', 'hook-part', 'SOME_KEY', 'instruction-part', 'key-part']) { expect(output).not.toContain(part); expect(receipt).not.toContain(part); }

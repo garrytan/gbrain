@@ -73,8 +73,8 @@ export function pathsToLeaveOut(paths: readonly string[], managed: readonly stri
     .map(([path, why]) => ({ path, why })).sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
-/** Removes those paths from the unpacked archive before it is published; returns the lines the restore prints and the managed paths to create. */
-export function leaveOutActingFiles(files: string, paths: readonly string[], managed: readonly string[]): { notices: string[]; managed: string[] } {
+/** Removes those paths from the unpacked archive before it is published; returns the lines the restore prints, the managed paths to create and which paths it left out. */
+export function leaveOutActingFiles(files: string, paths: readonly string[], managed: readonly string[]): { notices: string[]; managed: string[]; leftOut: (path: string) => boolean } {
   const left = pathsToLeaveOut(paths, managed);
   for (const { path } of left) rmSync(join(files, path), { recursive: true, force: true });
   const kept = [...new Set(paths.filter(path => existsSync(join(files, path))).map(path => upTo(path, name => READ_BY_TOOLS.has(name.toLowerCase()))).filter(path => path !== null))].sort();
@@ -82,5 +82,6 @@ export function leaveOutActingFiles(files: string, paths: readonly string[], man
     ...left.map(({ path, why }) => `Left out ${path || 'every archived file'}: ${why}. It is still in the backup file.`),
     ...(kept.length ? [`Restored files that agents, editors or shells read. Look at them before you open this folder in one: ${kept.slice(0, NAMED_MAX).join(', ')}${kept.length > NAMED_MAX ? ` and ${kept.length - NAMED_MAX} more` : ''}.`] : []),
   ];
-  return { notices, managed: managed.filter(path => !left.some(({ path: out }) => out === '' || path === out || path.startsWith(`${out}/`))) };
+  const leftOut = (path: string): boolean => left.some(({ path: out }) => out === '' || path === out || path.startsWith(`${out}/`));
+  return { notices, managed: managed.filter(path => !leftOut(path)), leftOut };
 }

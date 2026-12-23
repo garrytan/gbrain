@@ -95,7 +95,7 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
     if (paths.has(setting.key)) next = rebaseRestorePath(setting.value, options.originalRoot, options.root, options.managedPaths);
     if (setting.key === 'storage') next = null; // file-plane managed local storage is restored separately
     const acting = actingSetting(setting.key, setting.value);
-    if (acting) next = null;
+    if (acting) next = acting.limits?.(setting.value) ?? null;
     if (next === undefined || next === setting.value) continue;
     inventory.settings.push(acting ? { ...setting, value: recordedValue(acting, setting.value) } : setting);
     if (next === null) await tx.executeRaw('DELETE FROM config WHERE key = $1', [setting.key]);
