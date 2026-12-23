@@ -45,6 +45,7 @@ import { fallbackSlugify } from '../entities/resolve.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { detectInstructionLike } from '../write-gate.ts';
 import { confirmOnTerminal, confirmRequiredError, terminalAuthorityProblem, type OwnerProof, type TerminalProbe } from '../policy/authority.ts';
+import { confirmWhileEnforced } from '../policy/saved-rules.ts';
 import { withRuleWriter } from './admission.ts';
 import { currentCliWriteWait } from '../persistence/write-wait.ts';
 import { approvalDigest, clearApproval, readApproval, readConfirmations, saveApproval, saveConfirmation, type ApprovedFact, type PendingApproval } from './confirm.ts';
@@ -967,11 +968,13 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
   });
 }
 
-/** Retire a rule (owner, local): it stops rendering at once and is never revived. */
-export async function retireRule(engine: BrainEngine, id: string, opts: { sourceId?: string } = {}): Promise<Record<string, unknown>> {
+/** Retire a rule (owner, local): it stops rendering at once and is never revived. While enforcement is on, the owner confirms it at their terminal. */
+export async function retireRule(engine: BrainEngine, id: string, opts: { sourceId?: string; probe?: TerminalProbe } = {}): Promise<Record<string, unknown>> {
   const slug = ruleSlugOf(id);
   if (!slug) throw opError('invalid_params', `"${id.slice(0, 80)}" is not a rule id (me/<name> or team/<name>).`, 'gbrain rules list shows each rule\'s id.');
   const sourceId = opts.sourceId ?? 'default';
+  await confirmWhileEnforced(engine, { argv: ['gbrain', 'rules', 'retire', ruleIdOf(slug), ...(sourceId === 'default' ? [] : ['--source', sourceId])],
+    subject: 'retirement of a standing rule', summary: `Retire standing rule ${ruleIdOf(slug)}`, probe: opts.probe });
   return withRuleLease(engine, sourceId, slug, () => retireHeld(engine, slug, sourceId));
 }
 

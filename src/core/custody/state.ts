@@ -5,7 +5,7 @@
  * then runs, so a command always starts from a whole set.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { mkdirPrivate } from '../atomic-write.ts';
@@ -14,7 +14,7 @@ import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { isOpenElsewhere } from './alone.ts';
 import { ChangeConflictError, digestAt, dropFrom, dropSealed, finishChange, fromRecord, isSealedAs, locateSealed, newFiles, placeNew, recordText, removeEmpty, STORED_PATH, reachedStep, statePath, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex, sealedDigest } from './envelope.ts';
-import { custodyError } from './errors.ts';
+import { custodyError, isCustodyError } from './errors.ts';
 import { holdFolder, isHolding } from './made.ts';
 import { requireStoreDisk } from './owner-only.ts';
 import { keyLeftAt, openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
@@ -152,24 +152,52 @@ export const awayFrom = (dirs: Pick<CustodyDirs, 'home'>, stamp: string): Away =
 /** The same for a name that ends in the stamp. */
 export const nameAway = (dirs: Pick<CustodyDirs, 'home'>, name: string): Away => awayFrom(dirs, name.slice(-16));
 
+function readSwitch(dirs: CustodyDirs): SwitchRecord | null {
+  try {
+    const record = JSON.parse(readFileSync(switchPath(dirs), 'utf8')) as SwitchRecord;
+    return /^custody\.new-[0-9a-f]{80}$/.test(record.building) && /^custody\.old-[\w-]+$/.test(record.previous) && record.credentials.every(name => name === basename(name)) ? record : null;
+  } catch { return null; } // silent-read-ok: every caller says that it can't be finished
+}
+/** Where the new store is. Only the very record that the start-over wrote counts, so a copy that lacks it is never taken for a finished one. */
+function newStoreOf(dirs: CustodyDirs, record: SwitchRecord): 'prepared' | 'in_place' | null {
+  const isNew = (folder: string): boolean => { const path = join(folder, 'state.json'); return existsSync(path) && digestAt(path) === recordOf(record.building); };
+  if (isNew(dirs.custody)) return 'in_place';
+  // A copy that was made file by file can have the old store in both places. Then the new one has nowhere to go.
+  return isNew(join(dirs.home, record.building)) && !(existsSync(dirs.custody) && existsSync(join(dirs.home, record.previous))) ? 'prepared' : null;
+}
+const cannotFinish = (): never => unusable('start_over_incomplete', 'A start-over was stopped, and it cannot be finished here: the new store that it had prepared is not here, or not whole. This can be a copy that was made in the middle of it.', 'If this is a copy, go back to the original folder. Otherwise run gbrain custody init --start-over with --recovery-out <file>. It moves everything that is here aside, and deletes no key and no credential. Then gbrain custody doctor says how to bring the old credentials back. Keep every recovery key and machine key until you have them.');
+/**
+ * Where a start-over puts the old set. After one that stopped half-way and can't be finished, the rest goes to what it had moved,
+ * because the record there names the key that opens it.
+ */
+export function previousFor(dirs: CustodyDirs, credentials: readonly string[], fresh: string): string {
+  const begun = existsSync(dirs.custody) ? undefined : readSwitch(dirs)?.previous;
+  return begun && isFolder(join(dirs.home, begun)) && !credentials.some(name => existsSync(join(movedCredentials(dirs, begun), name))) ? begun : fresh;
+}
+
 /** Finishes the folder moves of `init --start-over`. Each is skipped when it was already made. Call only under the lock. */
 export function finishSwitch(dirs: CustodyDirs, detail: Record<string, unknown> = {}): void {
   if (!existsSync(switchPath(dirs))) return;
-  const gone: string[] = [];
-  let record: SwitchRecord;
-  try { record = JSON.parse(readFileSync(switchPath(dirs), 'utf8')) as SwitchRecord; } catch { return unusable('malformed', 'The record of an unfinished start-over cannot be read.'); }
+  const gone: string[] = [], record = readSwitch(dirs), ready = record && newStoreOf(dirs, record);
+  if (!ready) return cannotFinish();
   const building = join(dirs.home, record.building);
-  const previous = join(dirs.home, record.previous);
-  if (!/^custody\.new-[0-9a-f]+$/.test(record.building) || !/^custody\.old-[\w-]+$/.test(record.previous) || !record.credentials.every(name => name === basename(name))) return unusable('malformed', 'The record of an unfinished start-over is damaged.');
-  if (existsSync(building)) {
-    reachedStep('switch_recorded');
-    if (!existsSync(previous)) { if (existsSync(dirs.custody)) renameSync(dirs.custody, previous); else mkdirSync(previous, { mode: 0o700 }); }
+  const previous = join(dirs.home, record.previous), moves = ready === 'prepared';
+  if (moves) reachedStep('switch_recorded');
+  if (moves && !existsSync(previous)) { if (existsSync(dirs.custody)) renameSync(dirs.custody, previous); else mkdirSync(previous, { mode: 0o700 }); }
+  // With the new store in place only a copy that was made file by file still has some of them here. The new store is empty, so they are the old one's.
+  if (moves || record.credentials.some(name => existsSync(join(dirs.creds, name)))) {
     const to = movedCredentials(dirs, record.previous);
     mkdirSync(to, { recursive: true, mode: 0o700 });
-    for (const name of record.credentials) if (existsSync(join(dirs.creds, name))) { if (!placeNew(join(dirs.creds, name), join(to, name))) inTheWay(join(to, name)); reachedStep('switch_credential'); } else if (!existsSync(join(to, name))) gone.push(join(dirs.creds, name));
+    for (const name of record.credentials) {
+      const from = join(dirs.creds, name), at = join(to, name);
+      if (existsSync(from)) { if (!placeNew(from, at) && moves) inTheWay(at); reachedStep('switch_credential'); }
+      else if (moves && !existsSync(at)) gone.push(from);
+    }
     flushDirectory(to); flushDirectory(dirname(to));
     if (existsSync(dirs.creds)) flushDirectory(dirs.creds);
     flushDirectory(dirs.home);
+  }
+  if (moves) {
     reachedStep('switch_moved');
     renameSync(building, dirs.custody);
     flushDirectory(dirs.home);
@@ -229,8 +257,21 @@ export function isState(value: unknown): value is CustodyState {
 /** Whether both keys in a record are the ones that their ids name. Otherwise nothing says which key the store uses. */
 const keysMatch = ({ recovery, machine_key: machine }: CustodyState): boolean => isRecipient(recovery.recipient) && recoveryIdOf(recovery.recipient) === recovery.recovery_id && isRecipient(machine.recipient) && machineKeyIdOf(machine.recipient) === machine.id;
 
+/** Says what a stopped `init --start-over` left. Its new keys are named, because the store needs them as soon as it is finished. */
+function unfinishedStartOver(dirs: CustodyDirs): never {
+  const record = readSwitch(dirs), ready = record && newStoreOf(dirs, record);
+  if (!ready) return cannotFinish();
+  const next = recordAt(ready === 'prepared' ? join(dirs.home, record.building, 'state.json') : statePath(dirs));
+  const recovery_key = next?.recovery.written_to ?? null, machine_key = next?.machine_key.path ?? null;
+  throw custodyError('custody_state_unusable', [
+    'A start-over was stopped before everything was in its new place. No credential is gone: the old store is kept whole.',
+    ...(recovery_key ? [`The new recovery key is in ${shellPath(recovery_key)}. Keep it.`] : []), ...(machine_key ? [`The new machine key is in ${shellPath(machine_key)}. Keep it.`] : []),
+  ].join(' '), { reason: 'start_over_unfinished', next: 'Run gbrain custody remove --leftover-notices. It finishes the start-over and deletes no key and no credential. Then gbrain custody doctor says how to bring the old credentials back.', detail: { recovery_key, machine_key } });
+}
+
 /** Reads the record without any key. Throws when there is no store, or when it cannot be trusted. */
 export function readState(dirs: CustodyDirs): CustodyState {
+  if (existsSync(switchPath(dirs))) return unfinishedStartOver(dirs);
   const status = storeStatus(dirs);
   if (status === 'absent') throw custodyError('custody_not_initialized', 'This gbrain home has no encrypted credential store yet.');
   if (status === 'damaged') return unusable('missing', 'The store\'s record is missing, but some of its files are still here.');
@@ -247,14 +288,29 @@ export function readState(dirs: CustodyDirs): CustodyState {
 }
 
 /** Opens the store with this machine's key and proves the recovery setting before anything relies on it. */
-export async function openStore(dirs: CustodyDirs): Promise<Session> {
-  const state = readState(dirs);
+export async function openStore(dirs: CustodyDirs): Promise<Session> { const state = readState(dirs); return { dirs, state, ...await openRecordKeys(state) }; }
+async function openRecordKeys(state: CustodyState): Promise<{ machine: OpenKey; authKey: Buffer }> {
   const machine = await openMachineKey(state.machine_key);
   let authKey: Buffer;
   try { authKey = await openRaw(Buffer.from(state.recovery.auth_key_sealed_b64, 'base64'), machine.identity, 1); }
   catch (error) { if (error instanceof EnvelopeError) return unusable('check_failed', 'The store\'s recovery setting cannot be opened with this machine\'s key.'); throw error; }
   if (!sameHex(state.recovery.check, recoveryCheck(authKey, state.recovery.recipient))) return unusable('check_failed', 'The store\'s recovery setting was changed or is damaged.');
-  return { dirs, state, machine, authKey };
+  return { machine, authKey };
+}
+/** The keys of a store that was moved aside here, as long as its machine key still opens it. Null for any other folder. */
+export async function keysOfOldStore(dirs: CustodyDirs, folder: string): Promise<{ key: OpenKey; authKey: Buffer; machine_key: string } | null> {
+  if (existsSync(switchPath(dirs)) || storeStatus(dirs) !== 'present' || !isFolder(folder)) return null;
+  const set = allOldStores(dirs).find(item => item.folders.some(path => realpathSync(path) === realpathSync(folder)));
+  if (!set) return null;
+  // A start-over that stopped half-way can leave files in another set than their record. The record knows them byte for byte.
+  const digests = new Set(set.folders.flatMap(filesIn).filter(({ path }) => lstatSync(path).isFile()).map(({ path }) => digestAt(path)));
+  const own = recordAt(join(dirs.home, set.name, 'state.json')), knows = (item: CustodyState | null): boolean => item !== null && recordsOf(item).some(({ sealed_sha256 }) => digests.has(sealed_sha256));
+  const record = knows(own) ? own : allOldStores(dirs).map(item => recordAt(join(dirs.home, item.name, 'state.json'))).find(knows) ?? own;
+  if (!record || !keysMatch(record)) return null;
+  try {
+    const { machine, authKey } = await openRecordKeys(record);
+    return { key: { id: record.recovery.recovery_id, recipient: record.recovery.recipient, identity: machine.identity }, authKey, machine_key: record.machine_key.path };
+  } catch (error) { if (isCustodyError(error)) return null; throw error; }
 }
 
 /** The names of the encrypted files are the credentials' names, so only the owner may list the folder. */
@@ -263,14 +319,22 @@ function keepPrivate(folder: string): void {
   if (process.platform !== 'win32' && stat?.isDirectory() && (stat.mode & 0o077) !== 0 && stat.uid === process.getuid?.()) chmodSync(folder, 0o700);
 }
 
-export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>): Promise<T> {
+export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>, /** `init --start-over` itself, which is also the way out of one that can't be finished. */ startsOver = false): Promise<T> {
   // Something else can be mounted deeper in the folder.
   for (const folder of [dirs.home, dirs.creds, dirs.custody, join(dirs.custody, 'versions'), join(dirs.custody, 'staged'), unfinishedFolder(dirs), join(dirs.home, 'custody-pending')]) requireStoreDisk(folder, dirs.home);
   mkdirSync(dirs.home, { recursive: true, mode: 0o700 });
   if (isHolding()) { holdFolder(dirs.home); writeNewPrivateFile(join(dirs.home, 'custody.lock'), Buffer.alloc(0)); }
   const lock = await acquireNativeLock(join(dirs.home, 'custody.lock'), { timeoutMs: LOCK_WAIT_MS });
   if (!lock) throw custodyError('custody_lock_busy', 'Another custody command is still running after 10 seconds.');
-  try { return await holdStops('change', async () => { requireStoreDisk(dirs.home, dirs.home); finishSwitch(dirs); await sweepStaged(dirs); keepPrivate(dirs.creds); const done = await work(); await sweepStaged(dirs); return done; }); } catch (error) { if (error instanceof ChangeConflictError) return arrivedMeanwhile(dirs, error); throw error; } finally { await lock.release(); }
+  try { return await holdStops('change', async () => {
+    requireStoreDisk(dirs.home, dirs.home);
+    try { finishSwitch(dirs); } catch (error) { if (!startsOver || !existsSync(switchPath(dirs))) throw error; }
+    const sweep = async (): Promise<void> => { if (!existsSync(switchPath(dirs))) await sweepStaged(dirs); };
+    await sweep(); keepPrivate(dirs.creds);
+    const done = await work();
+    await sweep();
+    return done;
+  }); } catch (error) { if (error instanceof ChangeConflictError) return arrivedMeanwhile(dirs, error); throw error; } finally { await lock.release(); }
 }
 
 const unpublishedStores = (dirs: CustodyDirs): string[] => existsSync(dirs.home) ? listFolder(dirs.home).filter(item => /^custody\.new-[0-9a-f]+$/.test(item)) : [];

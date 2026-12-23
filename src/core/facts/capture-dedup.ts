@@ -41,6 +41,7 @@ import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { NAME_BREAK_RE } from '../word-pattern.ts';
 import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
@@ -222,7 +223,7 @@ export function wouldDedupSamePage(
 }
 
 function nameKey(text: string): string {
-  return ` ${normalizeAlias(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+  return ` ${normalizeAlias(text).replace(NAME_BREAK_RE, ' ').trim()} `;
 }
 
 /** True when the claim contains one of the entity's names as whole words. */

@@ -10,4 +10,10 @@
 ### Changed
 - `gbrain custody list`, `status` and `doctor` also check the file that programs read. They say when it is missing, open to others or in a folder of pages.
 
+### Fixed
+- **An interrupted `gbrain custody init --start-over`** is named with its new keys, and the next command that writes finishes it. If its new store is missing, as in a folder that was copied halfway, every command refuses and changes nothing. `init --start-over` is the way out then.
+- **After a start-over without the old recovery key,** `gbrain custody doctor` prints how to bring the old credentials back with the old machine key.
+- **`gbrain custody get` no longer picks a version by itself** when copies from two backups wait for your yes. It lists them, and `--version` chooses.
+- **A `gbrain custody` command that is told to stop right after it starts** begins nothing new, so it leaves no folder behind.
+
 <!-- behavior-change: custody_program_access -->

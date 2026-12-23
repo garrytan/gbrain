@@ -64,7 +64,15 @@ async function runFastPath(path: 'help' | 'version' | 'skill-resolver-lane'): Pr
   else console.log(`gbrain ${VERSION}`);
 }
 
-if (import.meta.main && process.env.GBRAIN_INTERNAL_IMAGE_DECODE === '1') {
+if (import.meta.main && process.env.GBRAIN_INTERNAL_LIBRARY_SEARCH === '1') {
+  const keepAlive = setInterval(() => {}, 60_000);
+  void import('./libraries/search-child.ts')
+    .then((m) => m.runSearchChildSubprocess())
+    .then(
+      () => { clearInterval(keepAlive); process.exit(0); },
+      (err) => { clearInterval(keepAlive); process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`); process.exit(1); },
+    );
+} else if (import.meta.main && process.env.GBRAIN_INTERNAL_IMAGE_DECODE === '1') {
   const keepAlive = setInterval(() => {}, 60_000);
   void import('./core/converters/guards/image-decode-worker.ts')
     .then((m) => m.runImageDecodeSubprocess())

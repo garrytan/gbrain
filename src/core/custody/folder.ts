@@ -1,6 +1,6 @@
 /**
  * Reading a gbrain folder without trusting its record. A backup program that copies files one by one can save `state.json`
- * from one moment and the encrypted files from another. Each file proves itself with the recovery key, but nothing proves
+ * from one moment and the encrypted files from another. Each file proves itself with the key, but nothing proves
  * whose set it is, so everything found here is unverified. The record only tells what should have been here.
  */
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
@@ -29,8 +29,8 @@ function readRegular(path: string): Buffer | 'not_a_regular_file' | 'too_large' 
   finally { closeSync(fd); }
 }
 
-export async function openFolder(folder: string, key: OpenKey): Promise<OpenedBundle> {
-  const authKey = authKeyOf(key.identity);
+/** `authKey` is given with a machine key. A recovery key makes it by itself. */
+export async function openFolder(folder: string, key: OpenKey, authKey = authKeyOf(key.identity)): Promise<OpenedBundle> {
   const unreadable: Unreadable[] = [];
   const found = new Map<string, OpenedEntry & { inUse: boolean }>();
   const conflicting = new Set<string>();

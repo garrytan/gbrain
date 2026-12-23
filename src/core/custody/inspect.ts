@@ -6,7 +6,7 @@ import { keyFileNotices, keyFileStatus, openVersion, summaryOf, type Notice } fr
 import { custodyError, isCustodyError } from './errors.ts';
 import { filesHolding } from './keys.ts';
 import { isInside, nativePath } from './destination.ts';
-import { currentPath, damagedVersions, keyFilesPresent, nearlyFull, oldStores, openStore, readSealed, readState, storeStatus, strayFiles, usageOf, versionPath, whyUnprotected, type OldStore, type Session, type StoreUsage } from './state.ts';
+import { currentPath, damagedVersions, filesIn, keyFilesPresent, keysOfOldStore, nearlyFull, oldStores, openStore, readSealed, readState, storeStatus, strayFiles, usageOf, versionPath, whyUnprotected, type OldStore, type Session, type StoreUsage } from './state.ts';
 import type { ReservedPlaces } from './native.ts';
 import { leftovers, type Leftover } from './output.ts';
 import { reservedIfKnown } from './places.ts';
@@ -124,7 +124,7 @@ export async function examineStore(dirs: CustodyDirs, storage: string | null, so
   try { state = readState(dirs); await openStore(dirs); }
   catch (error) {
     if (!isCustodyError(error)) throw error;
-    found.push(finding(error.custodyCode, error.suggestion ?? '', { path: typeof error.facts.path === 'string' ? error.facts.path : null }));
+    found.push(finding(error.custodyCode, `${error.reason?.startsWith('start_over_') ? `${error.message} ` : ''}${error.suggestion ?? ''}`, { path: typeof error.facts.path === 'string' ? error.facts.path : null }));
     if (!isCustodyError(error, 'custody_machine_key_missing')) return found;
     state = readState(dirs);
   }
@@ -154,7 +154,11 @@ export async function examineStore(dirs: CustodyDirs, storage: string | null, so
   for (const path of keyFiles.other) found.push(finding('custody_other_file_at_key_path', 'The recovery key was once at this path. What is there now is not that key, or cannot be read, so do not delete it for this. Move it to another place, and confirm the recovery key again.', { path }));
   for (const path of keyFiles.held) found.push(finding(isInside(path, dirs.home) ? 'custody_key_in_gbrain_folder' : 'custody_key_on_machine', 'Save the recovery key in two places away from this machine, then delete this file.', { path }));
   for (const item of keptBundles(dirs)) found.push(finding('custody_pending_bundle', `Import it with gbrain custody restore ${shellPath(item.path)} and its recovery key.`, { path: item.path }));
-  for (const { name, folders } of oldStores(dirs)) found.push(finding('custody_old_store', `This store was moved aside, and no backup holds it. Bring back what it holds with gbrain custody restore ${shellPath(folders[0]!)} and its recovery key. If you need nothing from it, preview gbrain custody remove --old-set ${name}.`, { path: folders[0]! }));
+  for (const { name, folders } of oldStores(dirs)) {
+    // With the credentials folder on another disk a set is in two places, and each is restored by itself.
+    const old = await keysOfOldStore(dirs, folders[0]!), filled = folders.filter(path => filesIn(path).length > 0), [first, ...more] = (filled.length > 0 ? filled : folders).map(path => `gbrain custody restore ${shellPath(path)}`);
+    found.push(finding('custody_old_store', `This store was moved aside, and no backup holds it. Bring back what it holds with ${first} and its recovery key${old ? `, or without it as long as its old machine key is in ${shellPath(old.machine_key)}` : ''}.${more.length > 0 ? ` That is one part of it, and it ends with exit 1 because the other part is missing there. Then run ${more.join(' and ')} in the same way.` : ''} If you need nothing from it, preview gbrain custody remove --old-set ${name}.`, { path: folders[0]! }));
+  }
   for (const draft of state.drafts) found.push(finding('custody_draft', 'An interrupted edit is kept as an encrypted draft.', { id: draft.id }));
   if (state.managed_inventory === 'unknown') found.push(finding('custody_inventory_unknown', 'gbrain no longer knows which files hold credentials, because the older store could not be read. Keep that older folder and its key.'));
   return found;
