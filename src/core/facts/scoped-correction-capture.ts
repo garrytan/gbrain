@@ -3,11 +3,10 @@
  * fail-closed bounded active-rule resolution for memory_moment.correction_mode.
  */
 import type { BrainEngine, FactRow, FactVisibility } from '../engine.ts';
-import { brainShared } from '../access/serves.ts';
 import { withReservedConfigWrite } from '../config-snapshot.ts';
-import { OWNER_MEMBER_KEY, SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
+import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 import { ruleSlugOf } from '../rules/record.ts';
-import { classifyBrainAudience } from './writeback-audience.ts';
+import { personalBrainEligibility, type TenancyCheckDiagnostic } from './brain-eligibility.ts';
 import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { classifySessionOwnerScope, type SessionScopePolicy } from '../context/session-scope.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
@@ -218,13 +217,13 @@ function normalizeRuleRefAliases(rawRefs: string | readonly string[]): Set<strin
   return aliases;
 }
 
-function canonicalRuleRef(raw: string | undefined): string | undefined {
+export function canonicalRuleRef(raw: string | undefined): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const norm = raw.trim().toLowerCase();
   return norm.length > 0 ? norm : undefined;
 }
 
-function tokenizeStem(text: string): Set<string> {
+export function tokenizeStem(text: string): Set<string> {
   const words = text
     .toLowerCase()
     .replace(/['\u2019]/g, '')
@@ -927,7 +926,7 @@ export async function captureScopedCorrection(
   return withScopedCaptureLease(engine, sourceId, () => run(false));
 }
 
-function claimFingerprintKey(text: string): string {
+export function claimFingerprintKey(text: string): string {
   return normalizeLoweredClaim(text.toLowerCase().replace(/\s+/g, ' '));
 }
 
@@ -1196,64 +1195,6 @@ export async function findActiveScopedCorrection(engine: BrainEngine, sourceId: 
   if (!saved) return null;
   const replaced = rows.find((r) => r.superseded_by === saved.id);
   return { fact_id: saved.id, superseded_rule_ref: (replaced && refOf(replaced)) ?? null };
-}
-
-export interface SimilarCorrection { fact_id: number; claim: string; rule_ref: string | null; entity_slug: string | null; same_words: boolean }
-
-/** The owner's saved corrections that share at least two distinctive words with `claim`, or repeat it. Only listed for the owner; nothing acts on it. */
-export async function findSimilarScopedCorrections(engine: BrainEngine, sourceId: string, claim: string): Promise<SimilarCorrection[]> {
-  const { wire } = await resolveOwnerDirectRules(engine, {
-    source_id: sourceId, max_rules: 500, diagnostic_wildcard_omitted_filters: true,
-    session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
-  });
-  if (wire.outcome !== 'items') return [];
-  const words = tokenizeStem(claim);
-  return wire.items.flatMap((it) => {
-    const same_words = claimFingerprintKey(it.claim) === claimFingerprintKey(sanitizeRuleText(claim));
-    if (!same_words && [...tokenizeStem(it.claim)].filter((w) => words.has(w)).length < 2) return [];
-    return [{ fact_id: it.fact_id, claim: it.claim, rule_ref: canonicalRuleRef(it.rule_ref ?? undefined) ?? null, entity_slug: it.entity_slug, same_words }];
-  });
-}
-
-type TenancyCheckDiagnostic = 'non_personal_brain_private_ceiling_blocked' | 'personal_tenancy_lookup_failed';
-
-export type BrainEligibility =
-  | { eligible: true }
-  | { eligible: false; diagnostic: TenancyCheckDiagnostic; reason: string; why: string };
-
-/** Whether this brain has one owner and no one else a private correction could reach, and if not, what says so. */
-export async function personalBrainEligibility(engine: BrainEngine): Promise<BrainEligibility> {
-  // Typed config reads only (zero executeRaw); fileCfg=null ignores an ambient host config.json.
-  const no = (reason: string, why: string, diagnostic: TenancyCheckDiagnostic = 'non_personal_brain_private_ceiling_blocked'): BrainEligibility => ({ eligible: false, diagnostic, reason, why });
-  try {
-    const [explicitServes, derivedServes, shared, declaredAudience, owner, classified] = await Promise.all([
-      engine.getConfig(SERVES_KEY),
-      engine.getConfig(SERVES_DERIVED_KEY),
-      brainShared(engine),
-      engine.getConfig('brain.audience'),
-      engine.getConfig(OWNER_MEMBER_KEY),
-      classifyBrainAudience(engine, null),
-    ]);
-    const serves = servesPolicyFrom({
-      [SERVES_KEY]: explicitServes ?? undefined,
-      [SERVES_DERIVED_KEY]: derivedServes ?? undefined,
-    });
-    const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
-    if (serves.several) {
-      return serves.from === 'config' ? no('serves_several', 'access.serves is set to several') : no('several_members', 'two or more people are enabled as members');
-    }
-    if (shared) {
-      return owner?.trim() ? no('other_member', 'someone other than the owner is a member or holds a live access token')
-        : no('owner_not_named', 'it has a member but no owner is named, so that member may not be the owner');
-    }
-    if (audNorm !== '' && audNorm !== 'personal') return no('audience_declared', 'brain.audience is not set to personal');
-    if (classified.audience === 'shared') return no('shared_use', 'several different clients used it in the last 30 days, so it looks shared, and brain.audience is not set');
-    if (classified.audience !== 'personal' || classified.unproven) return no('unproven', 'gbrain could not read who uses it', 'personal_tenancy_lookup_failed');
-    return { eligible: true };
-  } catch (err) { // silent-read-ok: fail closed to not eligible when a tenancy read errors
-    rethrowCapabilityRefusal(err);
-    return no('unproven', 'gbrain could not read who uses it', 'personal_tenancy_lookup_failed');
-  }
 }
 
 async function verifyPersonalBrainTenancy(engine: BrainEngine): Promise<TenancyCheckDiagnostic | null> {

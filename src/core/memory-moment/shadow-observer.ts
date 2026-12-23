@@ -23,8 +23,8 @@ import {
   writeCorrectionShadowTelemetry,
   type HookHeartbeatEntry,
 } from '../context/hook-heartbeat.ts';
+import { personalBrainEligibility } from '../facts/brain-eligibility.ts';
 import {
-  personalBrainEligibility,
   resolveOwnerDirectRules,
   type ActiveScopedRuleItem,
   type ScopedSessionContext,

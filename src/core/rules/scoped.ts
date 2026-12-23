@@ -6,8 +6,9 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { personalBrainEligibility } from '../facts/brain-eligibility.ts';
 import type { ScopedTreatment } from './scoped-treatment.ts';
-import { captureScopedCorrection, findActiveScopedCorrection, findSimilarScopedCorrections, personalBrainEligibility, type NaturalCaptureInput, type NaturalCaptureResult } from '../facts/scoped-correction-capture.ts';
+import { canonicalRuleRef, captureScopedCorrection, claimFingerprintKey, findActiveScopedCorrection, resolveOwnerDirectRules, sanitizeRuleText, tokenizeStem, type NaturalCaptureInput, type NaturalCaptureResult } from '../facts/scoped-correction-capture.ts';
 
 /** Refuses a brain where a private correction could reach someone other than its owner. */
 export async function assertCorrectionEligible(engine: BrainEngine): Promise<void> {
@@ -34,6 +35,23 @@ function refused(r: NaturalCaptureResult): OperationError {
 
 const saveInput = (r: ScopedRule): NaturalCaptureInput =>
   ({ ...captureInput(r), explicit_loosening_confirmed: true, ...(r.treatment.replaces === undefined ? { create_new: true } : { replaces: r.treatment.replaces }) });
+
+interface SimilarCorrection { fact_id: number; claim: string; rule_ref: string | null; entity_slug: string | null; same_words: boolean }
+
+/** The owner's saved corrections that share at least two distinctive words with `claim`, or repeat it. Only listed for the owner; nothing acts on it. */
+async function findSimilarScopedCorrections(engine: BrainEngine, sourceId: string, claim: string): Promise<SimilarCorrection[]> {
+  const { wire } = await resolveOwnerDirectRules(engine, {
+    source_id: sourceId, max_rules: 500, diagnostic_wildcard_omitted_filters: true,
+    session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+  });
+  if (wire.outcome !== 'items') return [];
+  const words = tokenizeStem(claim);
+  return wire.items.flatMap((it) => {
+    const same_words = claimFingerprintKey(it.claim) === claimFingerprintKey(sanitizeRuleText(claim));
+    if (!same_words && [...tokenizeStem(it.claim)].filter((w) => words.has(w)).length < 2) return [];
+    return [{ fact_id: it.fact_id, claim: it.claim, rule_ref: canonicalRuleRef(it.rule_ref ?? undefined) ?? null, entity_slug: it.entity_slug, same_words }];
+  });
+}
 
 /**
  * What the owner is told before he confirms: the correction he named to be replaced, or the saved ones that share words with
