@@ -10,7 +10,8 @@
     },
     {
       "handlers": [
-        "cookieParser()"
+        "cookieParser()",
+        "adminSessions.readOwnCookie"
       ],
       "method": "use",
       "path": null,
@@ -201,6 +202,15 @@
       ],
       "method": "get",
       "path": "/metrics",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/sign-out",
       "when": []
     },
     {
@@ -709,6 +719,17 @@
       ],
       "method": "post",
       "path": "/admin/api/v1/connections/:id/use",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/connections/:id/details",
       "when": []
     },
     {
