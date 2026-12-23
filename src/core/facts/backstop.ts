@@ -490,10 +490,11 @@ export async function runFactsBackstop(
         const resolvedVis = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
         const pageRow = await ctx.engine.readPageSnapshot(parsedPage.slug, { sourceId: ctx.sourceId });
         let liveBodyForHash = parsedPage.compiled_truth;
-        let offered: string | undefined;
+        const { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
+        const { offeredText } = await import('../engine-sql/derived-coverage-state.ts');
+        // Without a snapshot (the page was deleted meanwhile) the job still names its text, so it never extracts what replaces it.
+        let offered = offeredText({ extractableHash: computeExtractableContentHash(parsedPage.compiled_truth) });
         if (pageRow && !pageRow.page.deleted_at) {
-          const { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
-          const { offeredText } = await import('../engine-sql/derived-coverage-state.ts');
           const { isSegmentedPage } = await import('../page-body/page-shape.ts');
           const seg = isSegmentedPage(pageRow.page);
           const liveCompiledTruth = seg ? null : pageRow.page.compiled_truth;

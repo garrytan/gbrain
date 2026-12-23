@@ -137,7 +137,7 @@ export interface FactsOffer {
   visibility: string;
   notabilityFilter: NonNullable<DerivedCoverageWritePolicy['notability_filter']>;
   remoteWrite: boolean;
-  /** Set for a job that does not say which text it was queued for (queued by hand or by an older gbrain): it asks for the page as it is now. */
+  /** Set for a job without a page revision (queued by hand or by an older gbrain): it asks for the page as it is now. */
   currentText?: boolean;
 }
 
@@ -733,12 +733,16 @@ export function transitionClaimLease(
   }
   // #13122: an unmanaged extraction publishes only the body and policy of the page's newest offer. Checked under the row
   // lock, so a waiting job cannot save a note that has since become private with its own earlier, wider visibility. Once
-  // the offer was withdrawn, a job from before that has nothing to send.
+  // the offer was withdrawn, a job from before that has nothing to send. A job that asks for the page as it is now still gets
+  // text newer than the last offer, or a page an upgrade marked as covered would lose the facts of its next edit.
   const recorded = existing?.write_policy ?? null;
   const covered = recorded !== null && (!input.offer || offerCoversBody(recorded, { ...input, revision: input.readRevision }));
-  if (input.offer && existing && !(recorded
-    ? offerMatches(recorded, input.offer) && (covered || input.offer.currentText === true)
-    : !offerWithdrawn(existing))) {
+  if (input.offer && existing && !(covered
+    ? offerMatches(recorded!, input.offer)
+    : input.offer.currentText
+      ? !(recorded?.visibility === 'private' && input.offer.visibility !== 'private')
+        && !(offerWithdrawn(existing) && [existing.covered_revision, existing.last_attempted_revision].includes(input.readRevision))
+      : recorded === null && !offerWithdrawn(existing))) {
     return { write: null, result: { claimed: false, reason: 'revision_changed', row: existing } };
   }
 

@@ -38,6 +38,7 @@ import {
   resetHeldDerivedCoverageForJobRetry,
 } from '../src/core/facts/durable-coverage.ts';
 import { __resetShortLivedCliForTests } from '../src/core/facts/cli-process-mode.ts';
+import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { startFactsDrainScheduler } from '../src/core/facts/drain-scheduler.ts';
 import { getFactsQueue, __resetFactsQueueForTests } from '../src/core/facts/queue.ts';
@@ -369,32 +370,81 @@ for (const backend of testBackends()) {
       expect(calls).toBe(1);
     });
 
-    test('a job that does not say which text it was queued for extracts the page as it is now, never under another visibility or after the offer was withdrawn', async () => {
+    const olderJob = (slug: string, visibility: 'world' | 'private', notabilityFilter = 'high-only') => new MinionQueue(engine).add('facts-absorb',
+      { slug, sourceId: 'default', source: 'sync:import', sessionId: `sync:${slug}`, notabilityFilter, visibility });
+
+    test('a job that does not say which text it was queued for extracts the page as it is now, whatever fact filter it names, but not once that text was set aside', async () => {
       const page = await insertPage('meetings/older-version-example');
       await publish(page.slug);
       expect((await runNextJob()).error).toBeNull();
-      const olderJob = (visibility: 'world' | 'private') => new MinionQueue(engine).add('facts-absorb',
-        { slug: page.slug, sourceId: 'default', source: 'sync:import', sessionId: `sync:${page.slug}`, notabilityFilter: 'high-only', visibility });
       await saveUnoffered(page.id);
-      await olderJob('world');
-      expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
-      expect(calls).toBe(1);
-      await olderJob('private');
-      expect((await runNextJob()).error).toBeNull();
+      await olderJob(page.slug, 'private', 'all');
+      expect((await runNextJob()).result).not.toHaveProperty('skipped');
       expect(calls).toBe(2);
       const { knowledge_revision: revision } = (await engine.executeRaw<{ knowledge_revision: string }>('SELECT knowledge_revision::text FROM pages WHERE id = $1', [page.id]))[0]!;
-      expect(await coverage(page.id)).toMatchObject({ outcome: 'covered_populated', covered_revision: revision });
-      await olderJob('private');
+      expect(await coverage(page.id)).toMatchObject({ outcome: 'covered_populated', covered_revision: revision, write_policy: { notability_filter: 'all' } });
+      await olderJob(page.slug, 'private', 'all');
       expect((await runNextJob()).result).toMatchObject({ skipped: 'already_covered' });
       await publish(page.slug);
       await saveUnoffered(page.id);
       await engine.executeRaw("DELETE FROM minion_jobs WHERE status = 'waiting'");
       await engine.executeRaw("UPDATE page_extraction_state SET outcome = 'pending', first_pending_at = now() - interval '1 hour' WHERE page_id = $1", [page.id]);
       expect((await reconcileDueFactsPages(engine)).skippedPolicy).toBe(1);
-      await olderJob('private');
+      await olderJob(page.slug, 'private');
       expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
       expect([calls, await visibilities()]).toEqual([2, [{ visibility: 'private' }]]);
     });
+
+    test('a page an upgrade marked as already extracted still gets the facts of an edit queued by an older gbrain', async () => {
+      const page = await insertPage('meetings/seeded-example');
+      // The row migration v358 leaves for a page extracted before it: covered, with no offer recorded.
+      await engine.executeRaw(`INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, covered_revision, outcome) VALUES ($1, 'facts_backstop', 1, $2, 'covered_populated')`, [page.id, page.revision]);
+      await olderJob(page.slug, 'private');
+      expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
+      expect(calls).toBe(0);
+      await saveUnoffered(page.id);
+      await olderJob(page.slug, 'private');
+      expect((await runNextJob()).result).not.toHaveProperty('skipped');
+      expect([calls, await harborFacts()]).toEqual([1, 1]);
+    });
+
+    for (const [narrowed, offeredAs, now] of [['the brain default became private', 'world', 'private'], ['the page was last offered as private', 'private', 'world']] as const) {
+      test(`a world job that names no text saves newer text as private after ${narrowed}`, async () => {
+        const page = await insertPage('meetings/older-world-example');
+        await underDefault(offeredAs, () => publish(page.slug));
+        expect((await runNextJob()).error).toBeNull();
+        await engine.executeRaw('DELETE FROM facts');
+        await saveUnoffered(page.id);
+        await olderJob(page.slug, 'world');
+        await underDefault(now, async () => expect((await runNextJob()).result).not.toHaveProperty('skipped'));
+        expect([calls, await visibilities()]).toEqual([2, [{ visibility: 'private' }]]);
+      });
+    }
+
+    test('a world job that names no text stays world when nothing made its page private', async () => {
+      const page = await insertPage('meetings/older-world-default-example');
+      await saveUnoffered(page.id);
+      await olderJob(page.slug, 'world');
+      await underDefault('world', async () => expect((await runNextJob()).result).not.toHaveProperty('skipped'));
+      expect(await visibilities()).toEqual([{ visibility: 'world' }]);
+    });
+
+    for (const restored of ['the same text', 'newer text saved without extraction'] as const) {
+      test(`a page deleted while its job was being queued, then restored with ${restored}, ${restored === 'the same text' ? 'is extracted' : 'is not sent'}`, async () => {
+        const page = await insertPage('meetings/deleted-while-queuing-example');
+        await engine.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [page.id]);
+        await withEnv({ GBRAIN_HOME: home }, () => runFactsBackstop(
+          { slug: page.slug, type: 'note', compiled_truth: BODY, frontmatter: {} },
+          { engine, sourceId: 'default', source: 'sync:import', sessionId: null, mode: 'queue', durable: true } as never));
+        expect((await jobs()).map(j => [j.data.revision, j.data.offered_text])).toEqual([[undefined, page.hash]]);
+        await engine.executeRaw('UPDATE pages SET deleted_at = NULL WHERE id = $1', [page.id]);
+        if (restored !== 'the same text') await saveUnoffered(page.id);
+        const { result } = await runNextJob();
+        if (restored === 'the same text') expect(result).not.toHaveProperty('skipped');
+        else expect(result).toMatchObject({ skipped: 'superseded' });
+        expect(calls).toBe(restored === 'the same text' ? 1 : 0);
+      });
+    }
 
     for (const parked of ['ambiguous_held', 'uncertain_reconciling'] as const) {
       test(`text nobody offered is not sent after reconciliation parked an interrupted page as ${parked}`, async () => {

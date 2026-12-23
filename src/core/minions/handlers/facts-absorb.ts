@@ -280,7 +280,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
 
     const { runFactsBackstop, coerceNotabilityFilter } = await import('../../facts/backstop.ts');
     const notabilityFilter = coerceNotabilityFilter(job.data.notabilityFilter);
-    const visibility = job.data.visibility === 'world' ? 'world' : 'private';
+    let visibility: 'world' | 'private' = job.data.visibility === 'world' ? 'world' : 'private';
     const { isSegmentedPage } = await import('../../page-body/page-shape.ts');
     const segmented = isSegmentedPage(page);
     const { truthLead } = await import('../../page-body/segment-blocks.ts');
@@ -308,6 +308,24 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
       ? String((page as { knowledge_revision?: unknown }).knowledge_revision)
       : (typeof job.data.revision === 'string' ? job.data.revision : '');
     const extractableHash = segmented ? null : computeExtractableContentHash(page.compiled_truth);
+    const initialBodyGeneration = segmented ? (input.bodyGeneration ?? null) : null;
+    const managedJob = typeof job.data.persistence_request_id === 'string';
+    // #13122: a job without a revision (queued by hand, by an older gbrain, or while its page was deleted) asks for the page as it is now.
+    const currentText = !managedJob && typeof job.data.revision !== 'string';
+    if (currentText) {
+      const { offerCoversBody, offeredText } = await import('../../engine-sql/derived-coverage-state.ts');
+      const body = { extractableHash, bodyGeneration: initialBodyGeneration };
+      if (typeof job.data.offered_text === 'string' && job.data.offered_text !== offeredText(body)) return { skipped: 'superseded', slug, sourceId };
+      if (visibility === 'world') {
+        const { readDerivedCoverageRowSql } = await import('../../engine-sql/derived-coverage.ts');
+        const { resolveDefaultVisibility } = await import('../../facts/visibility.ts');
+        const policy = (await readDerivedCoverageRowSql(engine, pageId, 'facts_backstop')
+          .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err))))?.write_policy ?? null;
+        // Nobody offered this text as world, so the page's last offer and the brain's default can each keep it private.
+        if (!(policy && offerCoversBody(policy, { ...body, revision: readRevision }))
+          && (policy?.visibility === 'private' || await resolveDefaultVisibility(engine) === 'private')) visibility = 'private';
+      }
+    }
     const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind: source });
 
     let attemptId: string | null = null;
@@ -317,7 +335,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
     let extractionCompleted = false;
     let leaseTimer: ReturnType<typeof setInterval> | null = null;
 
-    const initialBodyGeneration = segmented ? (input.bodyGeneration ?? null) : null;
     if (readRevision) {
       const bodyGeneration = initialBodyGeneration;
       const claim = await claimAndReconcileFactsAttempt(engine, {
@@ -333,10 +350,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
         bodySha256Candidates: segmented ? null : computeExtractableWatermarkSha256Variants(page.compiled_truth),
         owner: `job:${job.id}`,
         leaseMs: DEFAULT_IN_FLIGHT_LEASE_MS,
-        ...(typeof job.data.persistence_request_id === 'string' ? {} : { offer: {
-          visibility, notabilityFilter, remoteWrite: job.data.remote_write === true,
-          currentText: typeof job.data.revision !== 'string' && typeof job.data.offered_text !== 'string',
-        } }),
+        ...(managedJob ? {} : { offer: { visibility, notabilityFilter, remoteWrite: job.data.remote_write === true, currentText } }),
       }).catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
       if (claim) {
         if (claim.action === 'skip_lease_active') {
