@@ -551,8 +551,8 @@ export async function corpusFrontierKey(full: string, name: string): Promise<str
  * (#13438). An unreadable facts table stops it at once (`pages`), until the
  * table can be read. On a managed brain a refusal is stored with its facts and
  * replayed unpaid, thrown when no page of the batch took them; the facts of a
- * page deleted since have nowhere to go, so they hold nothing. #13259: `extract` is told when an earlier attempt at this
- * window failed, also when the session has grown since.
+ * page deleted since have nowhere to go, so they hold nothing. #13259: `extract` is told when the file has a failure on
+ * record, whose facts may never have been saved, also when the session was rewritten or has grown since.
  */
 export async function extractUnderFailureCount<T>(
   failure: { full: string; record: CorpusFailureRecord | null; key: string; incarnation: string | null; fingerprint: string | null; nowMs: () => number; signal?: AbortSignal },
@@ -570,7 +570,7 @@ export async function extractUnderFailureCount<T>(
     const value = await withAIInvocationGuard(async (call) => {
       if (call.kind === 'chat') paid = true;
       return { settle: async () => {} };
-    }, () => extract(failure.record?.key === failure.key && failure.record.source_incarnation === failure.incarnation), { inherit: true });
+    }, () => extract(failure.record !== null), { inherit: true });
     const refused = await refusal((value ?? {}) as Partial<PipelineResult>);
     return { value, paid, ...(refused ? { refused } : {}) };
   } catch (e) {
