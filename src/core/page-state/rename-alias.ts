@@ -1,3 +1,4 @@
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
@@ -159,6 +160,7 @@ export async function reusesName(tx: Pick<BrainEngine, 'transaction'>, sourceId:
       OR EXISTS (SELECT 1 FROM slug_rename_history WHERE source_id = $1 AND old_slug IN ($2, $3) AND new_slug <> $2)
       OR EXISTS (SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug IN ($2, $3) AND canonical_slug <> $2) AS reused`, [sourceId, oldSlug, newSlug]))[0]?.reused !== false);
   } catch (error) { // silent-read-ok: without the rename record nobody can tell, so the facts stay where they are
+    rethrowCapabilityRefusal(error);
     if (isMissingSchemaObject(error, 'table', ['slug_rename_history', 'slug_aliases'])) return true;
     throw error;
   }
