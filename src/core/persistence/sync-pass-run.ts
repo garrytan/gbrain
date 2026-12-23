@@ -189,11 +189,16 @@ async function readDriftHistories(level: ShadowLevel, chunk: PassEntry[], owed: 
   }
 }
 
+function heldRenameRowMatches(row: ShadowLevel['heldRenames'][number], winnerPath: string, blobOid: string | null | undefined, workingHash: string | null | undefined): boolean {
+  if (winnerPath === row.path) return false;
+  if (!((blobOid != null && row.blobOids?.includes(blobOid) === true) || (workingHash != null && row.workingHash === workingHash))) return false;
+  const sameAt = (lvl: string | null | undefined, sha: string | null | undefined) => (blobOid != null && lvl === blobOid) || (workingHash != null && sha === workingHash);
+  return !sameAt(row.heldLevel, row.heldSha) && !sameAt(row.originLevel, row.originSha);
+}
 function heldRenameByContent(heldRenames: ShadowLevel['heldRenames'], winnerPath: string, blobOid: string | null | undefined,
   workingHash: string | null | undefined, claimed: Set<number>): { sourcePath: string; slug: string; pageId: number; revision: string } | undefined {
   if (!blobOid && !workingHash) return undefined;
-  const matches = heldRenames.filter(row => row.gone === true
-    && ((blobOid != null && row.blobOids?.includes(blobOid) === true) || (workingHash != null && row.workingHash === workingHash)));
+  const matches = heldRenames.filter(row => heldRenameRowMatches(row, winnerPath, blobOid, workingHash));
   if (!matches.length) return undefined;
   const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
   const sameName = matches.filter(row => baseName(row.path) === baseName(winnerPath));
@@ -296,16 +301,33 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   })();
   const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
   const heldFrom = (from: string | undefined) => from === undefined ? undefined : heldAt(from) ?? level.heldRenames.find(row => gitPathOfOrigin(row.rename.sourcePath) === from || syncOriginPath(row.rename.sourcePath) === from)?.rename;
-  const resolveHeld = async (entry: ShadowPath, destTombstone = false) => {
-    if (!level.heldRenames.length) return null;
-    const held = heldAt(entry.path) ?? heldFrom((await gitRenames())?.get(entry.path)?.from) ?? heldRenameByContent(level.heldRenames, entry.path, entry.state.level, entry.state.levelSha256, claimedHeld);
-    const origin = held ? (await engine.executeRaw<{ source_path: string | null; revision: string; deleted: boolean; fm_id: string | null }>(
-      "SELECT source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND id=$2", [level.sourceId, held.pageId]))[0] : undefined;
-    if (held && origin && !origin.deleted && origin.source_path !== null && syncOriginPath(origin.source_path) === syncOriginPath(held.sourcePath)
-      && !explicitIdVeto(incomingId(discovery, named(entry)), origin.fm_id)) {
-      return !destTombstone && origin.revision === held.revision ? { renameFrom: held } : { renameHeld: held };
+  const contestedHeldPages = new Set<number>();
+  const movedOutHoldPaths = new Set<string>();
+  if (level.heldRenames.length) {
+    const heldCounts = new Map<number, number>();
+    for (const row of level.heldRenames) {
+      heldCounts.set(row.rename.pageId, (heldCounts.get(row.rename.pageId) ?? 0) + 1);
+      if (imports.some(imp => syncOriginPath(entryPaths(level, imp.path).sourcePath) !== syncOriginPath(row.rename.sourcePath) && heldRenameRowMatches(row, imp.path, imp.state.level, imp.state.levelSha256))) {
+        movedOutHoldPaths.add(row.path);
+      }
     }
-    return null;
+    for (const [id, n] of heldCounts) if (n > 1) contestedHeldPages.add(id);
+  }
+  const resolveHeld = async (entry: ShadowPath, destOccupied = false, holderPageId: number | null = entry.pageId) => {
+    if (!level.heldRenames.length) return null;
+    const byPath = heldAt(entry.path);
+    const held = byPath ?? heldFrom((await gitRenames())?.get(entry.path)?.from) ?? heldRenameByContent(level.heldRenames, entry.path, entry.state.level, entry.state.levelSha256, claimedHeld);
+    if (!held) return null;
+    if (holderPageId === held.pageId || syncOriginPath(entryPaths(level, entry.path).sourcePath) === syncOriginPath(held.sourcePath)) return null;
+    const origin = (await engine.executeRaw<{ source_path: string | null; revision: string; deleted: boolean; fm_id: string | null }>(
+      "SELECT source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND id=$2", [level.sourceId, held.pageId]))[0];
+    if (origin && explicitIdVeto(incomingId(discovery, named(entry)), origin.fm_id)) return null;
+    const contested = contestedHeldPages.has(held.pageId) || (byPath !== undefined && movedOutHoldPaths.has(entry.path));
+    if (!destOccupied && !contested && origin && !origin.deleted && origin.source_path !== null
+      && syncOriginPath(origin.source_path) === syncOriginPath(held.sourcePath) && origin.revision === held.revision) {
+      return { renameFrom: held };
+    }
+    return { renameHeld: held };
   };
   const claims = new Map<string, ShadowPath[]>();
   for (const entry of imports) {
@@ -313,8 +335,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const paths = entryPaths(level, entry.path);
     const base = { ...paths, ...committedOnly, action: 'import' as const, working: working(entry), level: entry.state.level, ...recheckOf(entry), ...(entry.result.cls === 'drift' && entry.result.side && entry.result.side !== 'deleted' ? { drift: entry.result.side, ...(driftBaseline(entry) ? { driftBaseline: driftBaseline(entry) } : {}) } : {}) };
     if (entry.state.page) {
-      const held = !entry.state.page.live ? await resolveHeld(entry, true) : null;
-      if (held) { entries.push({ ...base, slug: entry.slug!, pageId: null, revision: null, ...held }); continue; }
+      const held = await resolveHeld(entry, true);
+      if (held) { entries.push({ ...base, drift: undefined, driftBaseline: undefined, slug: entry.slug!, pageId: null, revision: null, ...held }); continue; }
       const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision };
       if (entry.result.cls === 'drift' && entry.result.side === 'unknown' && entry.pageId !== null) historyOwed.set(built, entry);
       entries.push(built); continue;
@@ -334,12 +356,10 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (!winner) continue;
     const paths = entryPaths(level, winner.path);
     const base = { ...paths, ...committedOnly, action: 'import' as const, working: working(winner), level: winner.state.level, slug, ...recheckOf(winner), ...legacySlugs.get(winner.path) };
-    // #5988: a held rename destination still owes its page the move (including onto a soft-deleted tombstone): re-bound while the origin page is unchanged, else held rename_held.
+    // #5988: a held rename destination still owes its page the move (including onto an occupied live or soft-deleted destination): re-bound while origin is unchanged & uncontested, else held rename_held.
     // A held destination renamed again (a Git rename or content-matched move of the held path) carries the held identity on.
-    if (!holder || holder.deleted) {
-      const held = await resolveHeld(winner, !!holder?.deleted);
-      if (held) { entries.push({ ...base, pageId: null, revision: null, ...held }); continue; }
-    }
+    const held = await resolveHeld(winner, !!holder, holder ? Number(holder.id) : null);
+    if (held) { entries.push({ ...base, pageId: null, revision: null, ...held }); continue; }
     if (holder) {
       // #6729: a file whose frontmatter id differs from the page's is another document; it inherits nothing. GBRA-130 B-4: it is
       // held alone and the page keeps its slug (its origin's deletion waits with it); discovery still refuses the source.

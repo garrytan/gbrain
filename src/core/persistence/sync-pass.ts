@@ -290,7 +290,7 @@ export interface ShadowLevel {
   /** Re-screen-due hold paths (Git-root paths): a hold-only round's candidates. */
   rescreenDue: string[];
   /** Held renames (#5988), by the held destination's Git path: the destination still owes its page the move, and the origin's deletion waits for the hold. */
-  heldRenames: Array<{ path: string; rename: { sourcePath: string; slug: string; pageId: number; revision: string }; gone?: true; blobOids?: string[]; workingHash?: string | null }>;
+  heldRenames: Array<{ path: string; rename: { sourcePath: string; slug: string; pageId: number; revision: string }; blobOids?: string[]; workingHash?: string | null; heldLevel?: string | null; heldSha?: string | null; originLevel?: string | null; originSha?: string | null }>;
   /** Holds on paths outside the level's domain (no file at L, no page, or no longer eligible): the stamp releases them, as discovery did (#6278 B7). */
   releasableHolds: string[];
   /**
@@ -1022,9 +1022,8 @@ function heldRenameLevels(holds: GitHoldRecord[], input: { toGit: (path: string)
     const gitPath = input.toGit(hold.path), originGitPath = input.originGit(rename);
     const blobOids = [...new Set([...(hold.meta.blob_oid ? [hold.meta.blob_oid] : []), ...input.originOids(originGitPath)])];
     const workingHash = hold.meta.working_hash ?? null;
-    const sameBytes = (p: string) => { const lvl = input.levelAt(p); return (lvl !== null && blobOids.includes(lvl)) || (workingHash !== null && input.shaAt(p) === workingHash); };
-    const gone = !sameBytes(gitPath) && !sameBytes(originGitPath);
-    return [{ path: gitPath, rename, ...(gone ? { gone: true as const } : {}), ...(blobOids.length ? { blobOids } : {}), ...(workingHash ? { workingHash } : {}) }];
+    return [{ path: gitPath, rename, ...(blobOids.length ? { blobOids } : {}), ...(workingHash ? { workingHash } : {}),
+      heldLevel: input.levelAt(gitPath), heldSha: input.shaAt(gitPath), originLevel: input.levelAt(originGitPath), originSha: input.shaAt(originGitPath) }];
   });
 }
 
