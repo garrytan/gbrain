@@ -137,7 +137,7 @@ export async function startCliSocketServer(opts: CliSocketServerOptions): Promis
     unlinkSync(path);
   }
 
-  const { env } = process;
+  const env = process.env;
   const identity = opts.identity ?? cliSocketIdentity({
     config: { engine: 'postgres', database_url: databaseUrl }, brainId, configDir: home, configFile: configPath(), version: VERSION, env,
     mergedConfig: MERGED_CONFIG_BY_ENGINE.get(opts.engine),
