@@ -1317,6 +1317,7 @@ test/think-save-managed.test.ts
 test/timeline-chunk-reuse.test.ts
 test/timeline-date-parity.test.ts
 test/timeline-placement-drift.test.ts
+test/timeline-save-matches-get-timeline.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
 test/transcripts-chatgpt-voice-canvas-12715.test.ts
