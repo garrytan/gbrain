@@ -58,6 +58,18 @@ import Testing
         #expect(try texts(fixture, "pair", .contact("+15550100")) == ["pair from them"])
     }
 
+    @Test func aThreadWithOnePersonIsTheirsUnderTheNumberAndTheAddress() throws {
+        let fixture = Fixture.standard()
+        fixture.handle(5, "+15550122")
+        fixture.handle(6, "second@example.invalid")
+        fixture.chat(7, guid: "iMessage;-;+15550122", identifier: "+15550122", handles: [6])
+        fixture.message(36, chat: 7, text: "solo from them", date: minutes(36), handle: 6)
+        fixture.message(37, chat: 7, text: "solo from me", date: minutes(37), fromMe: true)
+        for contact in ["+15550122", "second@example.invalid"] {
+            #expect(try texts(fixture, "solo", .contact(contact)) == ["solo from me", "solo from them"], "\(contact)")
+        }
+    }
+
     @Test func aThreadCoversAllItsChatsAndAnUnknownOneIsNotAnEmptyAnswer() throws {
         let fixture = Fixture.standard()
         #expect(try texts(fixture, "m", .thread("+15550100")) == ["sms msg", "from body"])

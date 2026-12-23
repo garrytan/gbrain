@@ -144,8 +144,9 @@ extension Reader {
             let participants = Set(chats.flatMap { handles[$0.rowid] ?? [] }).sorted()
             var onlyFrom: Set<Int64>?
             if let person {
+                let names = Set((participants + [id]).map(Self.contactKey))
                 let isTheirs = !chats.contains { $0.style == 43 }
-                    && (participants.isEmpty ? [id] : participants).allSatisfy { Self.contactKey($0) == person.key }
+                    && (participants.count <= 1 ? names.contains(person.key) : names == [person.key])
                 if isTheirs { known = true } else { onlyFrom = person.handles }
             } else {
                 known = true
