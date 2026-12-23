@@ -166,7 +166,9 @@ for (const kind of testBackends()) {
       expect(await refused(['put', 'notes/bytes', '--file', 'whole.md', ...BYTES, '--content=another text'])).toEqual({ exit: 2, code: 'invalid_params' });
       expect((await gbrain(['put', 'notes/empty', '--file', 'empty.md', '--expect-bytes', '0'], 'text nobody checked')).exit).toBe(0);
       expect(JSON.stringify(await stored('notes/empty'))).not.toContain('text nobody checked');
-      expect(await refused(['capture', '--slug', 'notes/bytes', '--file', '/dev/stdin', ...BYTES], PART)).toEqual({ exit: 2, code: 'input_mismatch' });
+      // A Blob on stdin reaches the command as a regular file, so a real pipe comes from the shell.
+      const piped = await shell(['sh', '-c', `cat part.md | gbrain capture --slug notes/bytes --file /dev/stdin ${BYTES.join(' ')} --json`]);
+      expect({ exit: piped.exit, code: JSON.parse(piped.stdout).code }).toEqual({ exit: 2, code: 'input_mismatch' });
       expect(await refused(['capture', '--slug', 'notes/bytes', '--file', 'part.csv', ...BYTES])).toEqual({ exit: 2, code: 'input_mismatch' });
       expect(await stored('notes/bytes')).toBeNull();
       expect((await gbrain(['report', '--help'])).stdout).toContain('--expect-sha256');
