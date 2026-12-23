@@ -1299,6 +1299,7 @@ test/sync-unknown-drift-rescreen-gbra133.test.ts
 test/sync-unreadable-file-gbra130.test.ts
 test/sync-waiver-budget.test.ts
 test/sync-waiver-run-imports.test.ts
+test/sync-working-tree-sparse-checkout.test.ts
 test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts

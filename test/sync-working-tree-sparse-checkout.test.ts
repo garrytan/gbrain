@@ -1,0 +1,170 @@
+/**
+ * A managed sync of the working tree (a detached HEAD, `--working-tree` or `sync.include_working_tree`) read every file
+ * a sparse checkout keeps off disk as deleted, soft-deleted its page and reported `synced`, although Git still had the
+ * file, committed and unchanged. A path the index marks skip-worktree is now read from its commit; a file that was
+ * really removed still takes its page with it.
+ *
+ * Runs on PGLite and, with DATABASE_URL, on Postgres.
+ */
+import { describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { SyncOpts } from '../src/commands/sync.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
+import { hashWorkingLevel, parseWorkingStatCache, readIndexLevel, readTreeLevel, workingChanged } from '../src/core/persistence/sync-git-stream.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { testBackends } from './helpers/test-backends.ts';
+
+const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args],
+  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const commit = (root: string, message: string) => { git(root, 'add', '-A', '--sparse'); git(root, 'commit', '-qm', message); };
+const write = (root: string, path: string, body: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), `---\ntype: concept\ntitle: ${path}\n---\n\n${body}\n`); };
+const OPTS = { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true } as SyncOpts;
+const setup = ({ root }: { root: string }) => {
+  git(root, 'init', '-q', '-b', 'main');
+  for (const path of ['notes/a.md', 'notes/b.md', 'far/c.md', 'far/d.md']) write(root, path, `The body of ${path}.`);
+  commit(root, 'notes');
+};
+/** `far/` stays committed and leaves the disk. */
+const hideFar = (root: string) => { git(root, 'sparse-checkout', 'set', '--no-cone', '/notes/'); expect(existsSync(join(root, 'far/c.md'))).toBe(false); };
+const live = async (engine: BrainEngine) => (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='default' AND deleted_at IS NULL ORDER BY slug")).map(row => row.slug);
+const idOf = async (engine: BrainEngine, slug: string) => (await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id='default' AND slug=$1 AND deleted_at IS NULL", [slug]))[0]?.id;
+const body = async (engine: BrainEngine, slug: string) => (await engine.getPage(slug, { sourceId: 'default' }))?.compiled_truth;
+const ALL = ['far/c', 'far/d', 'notes/a', 'notes/b'];
+
+type Entry = { arrange: (brain: { engine: BrainEngine; root: string }) => Promise<void> | void; opts: Partial<SyncOpts> };
+const WORKING: Record<string, Entry> = {
+  'a detached HEAD': { arrange: ({ root }) => { git(root, 'checkout', '-q', '--detach'); }, opts: {} },
+  '--working-tree': { arrange: () => {}, opts: { workingTree: true } },
+  'sync.include_working_tree': { arrange: ({ engine }) => engine.setConfig('sync.include_working_tree', 'true'), opts: {} },
+};
+
+test('the idle check settles on a hidden file and notices its skip-worktree bit', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-sparse-idle-')));
+  try {
+    setup({ root });
+    hideFar(root);
+    const tree = await readTreeLevel(root, 'HEAD', ''), index = await readIndexLevel(root), paths = ['far/c.md', 'far/d.md'];
+    const { probes, cache } = await hashWorkingLevel(root, root, paths, tree, { index });
+    expect(paths.map(path => probes.get(path)?.dp)).toEqual(['clean', 'clean']);
+    expect(workingChanged(cache, paths, index).changed).toEqual([]);
+    expect(parseWorkingStatCache(JSON.parse(JSON.stringify(cache)))).toEqual(cache);
+    git(root, 'update-index', '--no-skip-worktree', 'far/d.md');
+    const cleared = await readIndexLevel(root);
+    expect(workingChanged(cache, paths, cleared).changed).toEqual(['far/d.md']);
+    expect((await hashWorkingLevel(root, root, paths, tree, { index: cleared })).probes.get('far/d.md')?.dp).toBe('deleted');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+for (const backend of testBackends()) describe(`[${backend}] a working-tree sync of a sparse checkout`, () => {
+  const databaseUrl = backend === 'postgres' ? process.env.DATABASE_URL : undefined;
+
+  for (const [name, { arrange, opts }] of Object.entries(WORKING)) test(`${name}: files the checkout hides keep their pages, commits to them included`, () => managedBrain(async brain => {
+    const { engine, root } = brain;
+    await performManagedSync(engine, OPTS);
+    hideFar(root);
+    await arrange(brain);
+    const sync = (more: Partial<SyncOpts> = {}) => performManagedSync(engine, { ...OPTS, ...opts, ...more });
+    expect((await sync()).deleted ?? 0).toBe(0);
+    expect(await live(engine)).toEqual(ALL);
+    expect((await sync({ full: true })).deleted ?? 0).toBe(0);
+    expect(await live(engine)).toEqual(ALL);
+
+    const id = await idOf(engine, 'far/c');
+    write(root, 'far/c.md', 'Edited upstream.'); write(root, 'far/e.md', 'New upstream.');
+    git(root, 'add', '--sparse', 'far/c.md', 'far/e.md'); git(root, 'rm', '-q', '--sparse', 'far/d.md'); git(root, 'commit', '-qm', 'upstream');
+    git(root, 'sparse-checkout', 'reapply');
+    expect(existsSync(join(root, 'far'))).toBe(false);
+    expect(await sync()).toMatchObject({ status: 'synced', deleted: 1 });
+    expect(await live(engine)).toEqual(['far/c', 'far/e', 'notes/a', 'notes/b']);
+    expect(await idOf(engine, 'far/c')).toBe(id!);
+    expect(await body(engine, 'far/e')).toContain('New upstream.');
+    expect((await sync()).status).toBe('up_to_date');
+  }, { databaseUrl, setup }), 240_000);
+
+  test('a removed file still deletes its page, and clearing the skip-worktree bit alone is noticed', () => managedBrain(async ({ engine, root }) => {
+    await performManagedSync(engine, OPTS);
+    hideFar(root);
+    git(root, 'checkout', '-q', '--detach');
+    rmSync(join(root, 'notes/b.md'));
+    await performManagedSync(engine, OPTS);
+    expect(await live(engine)).toEqual(['far/c', 'far/d', 'notes/a']);
+    git(root, 'update-index', '--no-skip-worktree', 'far/d.md');
+    await performManagedSync(engine, OPTS);
+    expect(await live(engine)).toEqual(['far/c', 'notes/a']);
+    git(root, 'update-index', '--skip-worktree', 'far/d.md');
+    await performManagedSync(engine, OPTS);
+    expect(await live(engine)).toEqual(['far/c', 'far/d', 'notes/a']);
+  }, { databaseUrl, setup }), 240_000);
+
+  test('a rename outside the checkout keeps the page until it is committed, then moves it', () => managedBrain(async ({ engine, root }) => {
+    await performManagedSync(engine, OPTS);
+    const id = await idOf(engine, 'far/c');
+    hideFar(root);
+    git(root, 'checkout', '-q', '--detach');
+    git(root, 'mv', '--sparse', 'far/c.md', 'far/moved.md');
+    expect(existsSync(join(root, 'far/moved.md'))).toBe(false);
+    await performManagedSync(engine, OPTS);
+    expect(await live(engine)).toEqual(ALL);
+    git(root, 'commit', '-qm', 'rename');
+    await performManagedSync(engine, OPTS);
+    expect(await live(engine)).toEqual(['far/d', 'far/moved', 'notes/a', 'notes/b']);
+    expect(await idOf(engine, 'far/moved')).toBe(id!);
+  }, { databaseUrl, setup }), 240_000);
+
+  test('a hidden file whose commit was undone but which is still staged keeps its page', () => managedBrain(async ({ engine, root }) => {
+    write(root, 'far/e.md', 'Added last.');
+    commit(root, 'add e');
+    await performManagedSync(engine, OPTS);
+    hideFar(root);
+    git(root, 'checkout', '-q', '--detach');
+    git(root, 'reset', '-q', '--soft', 'HEAD~1');
+    await performManagedSync(engine, OPTS);
+    expect(await live(engine)).toEqual(['far/c', 'far/d', 'far/e', 'notes/a', 'notes/b']);
+  }, { databaseUrl, setup }), 240_000);
+
+  test('a sync that cannot read the index stops and deletes nothing', () => managedBrain(async ({ engine, root }) => {
+    await performManagedSync(engine, OPTS);
+    hideFar(root);
+    git(root, 'checkout', '-q', '--detach');
+    writeFileSync(join(root, '.git/index'), 'not an index');
+    // Whichever Git read fails first either rejects the sync or ends its pass as blocked.
+    expect(await performManagedSync(engine, OPTS).then(result => result.status, () => 'rejected')).toMatch(/^(rejected|blocked_by_failures)$/);
+    expect(await live(engine)).toEqual(ALL);
+  }, { databaseUrl, setup }), 240_000);
+
+  test('a remote job on a detached HEAD keeps the hidden pages too', () => managedBrain(async ({ engine, root }) => {
+    await performManagedSync(engine, OPTS);
+    hideFar(root);
+    git(root, 'checkout', '-q', '--detach');
+    write(root, 'notes/a.md', 'Edited on disk.');
+    const clientId = `sparse-client-${randomUUID()}`;
+    await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,client_secret_hash,scope,source_id,allowed_operations) VALUES($1,'example-client','test-only','admin','default',ARRAY['submit_job'])`, [clientId]);
+    const ctx = { engine, remote: true, sourceId: 'default', auth: { clientId, principal: { kind: 'oauth_client', id: clientId }, scopes: ['admin'], sourceId: 'default', allowedOperations: ['submit_job'] } } as unknown as OperationContext;
+    const accepted = await prepareRemoteJob(ctx, 'sync', { noPull: true });
+    await withSubmissionAuthority(accepted.authority, () => performManagedSync(engine, { ...accepted.data, noEmbed: true, noExtract: true } as SyncOpts));
+    expect(await body(engine, 'notes/a')).toContain('Edited on disk.');
+    expect(await live(engine)).toEqual(ALL);
+  }, { databaseUrl, setup }), 240_000);
+
+  test('a source in a folder of its repository keeps the hidden pages', () => managedBrain(async ({ engine, root }) => {
+    await performManagedSync(engine, OPTS);
+    const before = await live(engine);
+    expect(before.length).toBe(2);
+    git(root, 'sparse-checkout', 'set', '--no-cone', '/brain/near.md');
+    git(root, 'checkout', '-q', '--detach');
+    expect(existsSync(join(root, 'brain/far.md'))).toBe(false);
+    await performManagedSync(engine, OPTS);
+    expect(await live(engine)).toEqual(before);
+  }, { databaseUrl, sourceDir: 'brain', setup: ({ root }) => {
+    git(root, 'init', '-q', '-b', 'main');
+    write(root, 'brain/near.md', 'Near.'); write(root, 'brain/far.md', 'Far.');
+    commit(root, 'notes');
+  } }), 240_000);
+});

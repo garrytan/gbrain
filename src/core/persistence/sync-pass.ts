@@ -659,7 +659,7 @@ export async function workingIdleChange(context: Pick<ManagedSyncContext, 'root'
   const scope = relative(realpathSync.native(context.gitRoot), realpathSync.native(context.root)).split(sep).join('/');
   const [untracked, index] = await Promise.all([readUntracked(context.gitRoot, scope), readIndexLevel(context.gitRoot)]);
   const inScope = (path: string) => !scope || path.startsWith(`${scope}/`);
-  const checked = workingChanged(cache, [...untracked, ...[...index.keys()].filter(inScope)]);
+  const checked = workingChanged(cache, [...untracked, ...[...index.keys()].filter(inScope)], index);
   return { changed: checked.cache === null || checked.changed.length > 0, cache: checked.cache };
 }
 
@@ -825,7 +825,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
 
   // Working mode rehashes every path (the full round's unconditional rehash); committed mode probes candidates only.
   t = timer();
-  const hashed = mode === 'working' ? await hashWorkingLevel(root, gitRoot, [...domain], tree) : null;
+  const hashed = mode === 'working' ? await hashWorkingLevel(root, gitRoot, [...domain], tree, { index }) : null;
   const probes = hashed?.probes ?? new Map();
   timings.Dp = t();
 
@@ -862,6 +862,11 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     return level === baselineOf(path);
   });
 
+  // Working mode: a file no commit holds yet that the index keeps off disk (skip-worktree), and the old path of its uncommitted
+  // rename. Git still has the bytes but there is no level to import, so the page stays as it is until the commit.
+  const stagedHidden = new Set<string>();
+  for (const [path, entry] of index) if (entry.hidden && !tree.has(path) && eligible(path)) stagedHidden.add(entry.oid);
+  const heldByIndex = (path: string) => stagedHidden.size > 0 && (index.get(path)?.hidden === true || (!index.has(path) && stagedHidden.has(tree.get(path)?.oid ?? '')));
   const parserFor = syncImportParsers(pack?.identity ?? null);
   const fp = (path: string) => parserFor(sourceRelative(path));
   // The page's fields come straight from `pages` (no `PageRow` per path); `at` is its slot, undefined for a page-less path.
@@ -875,7 +880,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     // #5459 (`keptWorkingTreePages`): a page whose import provenance is the pinned Git blob follows Git, so a lingering
     // untracked copy of its file does not keep it.
     const fromGit = working === false || (working === undefined && record && !!pages.blobOid[at]);
-    const presentNow = mode === 'working' ? level !== null : level === null ? !fromGit && readPresent(root, path, scope) : true;
+    const presentNow = mode === 'working' ? level !== null || heldByIndex(path) : level === null ? !fromGit && readPresent(root, path, scope) : true;
     const recordBlobOids = row ? pages.oids(at, level) : [];
     const proof = row ? pages.attested.get(at) : undefined;
     const attested = proof && (proof.arm1 || proof.hash) ? { hash: proof.hash ?? null, arm1: proof.arm1 === true } : null;

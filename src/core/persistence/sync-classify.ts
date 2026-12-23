@@ -41,7 +41,7 @@ export interface SyncPathState {
   tree: string | null;
   /** `L(p)`: committed mode `T[p]`; working mode the physical bytes' blob id (CRLF-folded / LFS-resolved to `T[p]` when clean); null = absent. */
   level: string | null;
-  /** `workingTreeFilePresent`; committed mode, `L = absent`: false for a page whose import provenance is the Git blob (`keptWorkingTreePages`). */
+  /** `workingTreeFilePresent`; committed mode, `L = absent`: false for a page whose import provenance is the Git blob (`keptWorkingTreePages`); working mode, `L = absent`: true for a file only the index still holds. */
   present: boolean;
   /** Committed mode, `p ∈ T`: the candidate dirtiness; null when the pass did not probe it (only paths settled without it). */
   dirty: SyncDirtiness | null;
@@ -213,7 +213,7 @@ function afterHold(s: SyncPathState): Matched {
   }
   if (s.mode === 'committed' && s.tree === null && !live) return { cls: 'untracked', settled: true, action: 'none' };
   if (live && s.level === null) {
-    if (s.mode === 'committed' && s.present) return { cls: 'kept', settled: true, action: 'none' };
+    if (s.present) return { cls: 'kept', settled: true, action: 'none' };
     if (!s.present) {
       if (s.dbOnly === true) return { cls: 'kept', settled: true, action: 'none' };
       if (s.dbOnly === 'unknown') return { cls: 'delete_drift', settled: false, action: 'hold', side: 'deleted', state: 'file_gone', uncommitted: 'storage_invalid' };
