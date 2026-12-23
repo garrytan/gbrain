@@ -162,7 +162,7 @@ export async function performFullSync(
       noticeRun: 'sync',
       // #5988: a held rename destination whose old page changed is held, never imported as a new page.
       heldPaths: new Set(holds?.heldPaths),
-      importFile: (path, run) => importWithReceipt(workingTreePaths, path, run),
+      importFile: (path, run) => importWithReceipt(engine, workingTreePaths, path, run),
       // #5988: content refusals are held, not failed (never gating the bookmark).
       onFileResult: async (path, filePath, fileResult) => {
         noteScreenedImport(holds, path, fileResult);
@@ -705,6 +705,8 @@ async function reconcileFullSyncDeletes(
       const pathBySlug = new Map(rows.map(r => [r.slug, r.source_path]));
       let deletableSlugs = plan.staleSlugs;
       const dbOnlySlugs: string[] = [];
+      // #12483: the page of a moved file whose import at the new path did not land stays as it is.
+      const movedFrom = new Set([...workingTreePaths?.moved.values() ?? []].map(path => workingTreePaths!.pagePath(path)));
       const toGitPath = (p: string): string => {
         const norm = p.replace(/\\/g, '/');
         return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
@@ -713,6 +715,7 @@ async function reconcileFullSyncDeletes(
         deletableSlugs = [];
         for (const slug of plan.staleSlugs) {
           const sp = pathBySlug.get(slug);
+          if (sp && movedFrom.has(sp)) continue;
           if (sp && !everCommitted.has(toGitPath(sp)) && !workingTreePaths?.undo.has(sp)) dbOnlySlugs.push(slug);
           else deletableSlugs.push(slug);
         }

@@ -314,7 +314,7 @@ async function applyRename(
     try {
       // #2683: dispatch renamed images to importImageFile (binary bytes
       // through importFile threw UTF-8 errors). Same gate as import.ts.
-      const result = await importWithReceipt(plan.workingTreePaths, to, onStored => isImageImportPath(to) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
+      const result = await importWithReceipt(engine, plan.workingTreePaths, to, onStored => isImageImportPath(to) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? importImageFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, onStored })
         : importFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), onStored }));
       importResult = result;

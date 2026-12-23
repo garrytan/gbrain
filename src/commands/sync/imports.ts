@@ -356,7 +356,7 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     // Pre-fix, a committed .png went through importFile's UTF-8 text read
     // and failed — images only ever landed via `sync --full`.
     const result = await observed(pacer, () =>
-      importWithReceipt(ctx.workingTreePaths, path, onStored => isImageImportPath(path) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
+      importWithReceipt(eng, ctx.workingTreePaths, path, onStored => isImageImportPath(path) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? importImageFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, onStored })
         : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), onStored })));
     noteTypeWarning(run, result.type_warning);

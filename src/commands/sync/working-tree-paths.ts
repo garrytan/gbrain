@@ -11,30 +11,37 @@
  * anyone changed, deleted or replaced since stays as it is. Receipts are per checkout: another host has other files
  * (#2426), and a killed run leaves none. A staged rename moves a page with its history, which one receipt cannot undo, so it
  * leaves none. The page of a cleared `storage.db_only` file stays: the database holds its only copy.
+ *
+ * An untracked file that was moved is not a removed one. Its page goes to the new path with everything only the database
+ * holds for it (versions, timeline entries, attachments), and waits when the run does not import that path.
  */
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { basename, join, relative, sep } from 'node:path';
 import { serr } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
 import { relativeEscapesRoot } from '../../core/path-confine.ts';
 import { buildLosslessWorkingTreeManifest } from '../../core/sync-delta.ts';
+import { maintenanceBeliefTransaction } from '../../core/belief/writers.ts';
+import { parseMarkdown } from '../../core/markdown.ts';
 import { discoverGitRootAsync, gitAsync } from '../../core/sync-git.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import { sourceDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTrip } from '../../core/sync-reconcile.ts';
 import type { ImportResult, OnStored } from '../../core/import-file.ts';
-import { resolveSlugForPath, type SyncManifest } from '../../core/sync.ts';
+import { importSizeLimit } from '../../core/import-screen.ts';
+import { isMarkdownFilePath, resolveSlugForPath, type SyncManifest } from '../../core/sync.ts';
 import { isConfirmedMissingError } from './uncheckable.ts';
 
 const recordKey = (sourceId: string) => `sync.working_tree_paths.${sourceId}`;
 
-/** What a sync's write of an uncommitted file left: a page at a revision, which it may have created, or its tombstone. */
-interface Receipt { page: number; revision: string; created?: true; deleted?: true }
+/** What a sync's write of an uncommitted file left: a page at a revision, which it may have created, or its tombstone. `file`: the bytes of the untracked file. */
+interface Receipt { page: number; revision: string; created?: true; deleted?: true; file?: string }
 type CheckoutRecord = Record<string, Receipt>;
 type PathRecord = Record<string, CheckoutRecord>;
-interface PageRow { id: number | string; slug: string; revision: string; deleted: boolean; source_path: string | null; source_kind: string | null }
+interface PageRow { id: number | string; slug: string; revision: string; deleted: boolean; source_path: string | null; source_kind: string | null; title: string; external_id: string | null }
 
 export interface WorkingTreePaths {
   readonly sourceId: string;
@@ -42,6 +49,8 @@ export interface WorkingTreePaths {
   /** Recorded paths (Git-root relative) to undo: the committed file is there to import, or the file is gone and its page goes. */
   readonly present: readonly string[];
   readonly gone: readonly string[];
+  /** By page path of a file the source has no page for: the removed untracked file it was moved from. */
+  readonly moved: ReadonlyMap<string, string>;
   /** Recorded paths to forget as they are: their page is not what the write left. */
   readonly kept: readonly string[];
   /** The selected paths with uncommitted changes now, and those that are part of a staged rename. */
@@ -93,7 +102,7 @@ function onDisk(gitRoot: string, path: string): boolean | null {
 }
 
 const pageRows = async (exec: Pick<BrainEngine, 'executeRaw'>, sourceId: string, where: { ids: readonly number[] } | { slug: string }): Promise<PageRow[]> =>
-  exec.executeRaw<PageRow>(`SELECT id, slug, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, source_path, source_kind FROM pages
+  exec.executeRaw<PageRow>(`SELECT id, slug, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, source_path, source_kind, title, frontmatter->>'id' AS external_id FROM pages
     WHERE source_id=$1 AND (id = ANY($2::bigint[]) OR slug=$3)`, 'ids' in where ? [sourceId, [...where.ids], null] : [sourceId, [], where.slug]);
 
 /** A soft delete, a restore and a rename all move the revision, so the page is what the write left while both match. */
@@ -112,6 +121,41 @@ function dbOnlyFile(roots: ReadonlySet<string>, gitRoot: string, path: string): 
   return verdicts.includes(true) || (verdicts.includes('unknown') && 'unknown');
 }
 
+const fileDigest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+
+/**
+ * Which of `gone` were moved: a file without a page holds the same bytes, or carries the page's `id:` and its file name or
+ * title, the continuity an import asks of a moved note (import-identity.ts). `files` are the source's files now.
+ */
+async function movedFiles(engine: BrainEngine, at: { sourceId: string; gitRoot: string; pagePath: (path: string) => string },
+  gone: ReadonlyArray<{ path: string; receipt: Receipt; page: PageRow }>, files: Iterable<string>): Promise<Map<string, string>> {
+  const moved = new Map<string, string>(), left = new Set(gone);
+  if (!gone.length) return moved;
+  const paged = new Set((await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL', [at.sourceId])).map(row => row.source_path));
+  const byId = gone.some(({ page }) => page.external_id);
+  for (const path of files) {
+    if (!left.size) break;
+    const pagePath = at.pagePath(path);
+    if (paged.has(pagePath)) continue;
+    let bytes: Buffer;
+    try {
+      const stat = lstatSync(join(at.gitRoot, path));
+      if (!stat.isFile() || stat.size > importSizeLimit(path)) continue;
+      bytes = readFileSync(join(at.gitRoot, path));
+    } catch { continue; }
+    const digest = fileDigest(bytes);
+    let from = [...left].find(({ receipt }) => receipt.file === digest);
+    if (!from && byId && isMarkdownFilePath(path)) {
+      const text = bytes.toString('utf8'), { frontmatter, title } = parseMarkdown(text, pagePath);
+      // Frontmatter that does not parse still shows its id line: the import fails, and the page waits until the file is mended.
+      const id = frontmatter.id ?? /^id:[ \t]*["']?(.+?)["']?[ \t]*\r?$/m.exec(text)?.[1];
+      from = [...left].find(({ path: old, page }) => page.external_id && page.external_id === id && (basename(old) === basename(path) || page.title === title));
+    }
+    if (from) { moved.set(pagePath, from.path); left.delete(from); }
+  }
+  return moved;
+}
+
 /** `manifest` is the working tree against HEAD, null when it could not be read: then nothing is undone and nothing is recorded. */
 export async function openWorkingTreePaths(engine: BrainEngine, input: {
   sourceId: string; gitRoot: string; sourceRoot: string; manifest: SyncManifest | null; selected: (path: string) => boolean; pagePath: (path: string) => string;
@@ -120,7 +164,8 @@ export async function openWorkingTreePaths(engine: BrainEngine, input: {
   const roots = new Set([gitRoot, sourceRoot]), dbOnly = (path: string) => dbOnlyFile(roots, gitRoot, path);
   const checkout = checkoutId(gitRoot), record = await readRecord(engine, sourceId);
   const dirty = new Set(manifest ? manifestPaths(manifest) : []);
-  const present: string[] = [], gone: string[] = [], kept: string[] = [];
+  const present: string[] = [], kept: string[] = [], removed: Array<{ path: string; receipt: Receipt; page: PageRow }> = [];
+  let moved: ReadonlyMap<string, string> = new Map();
   const settled = manifest ? Object.entries(record[checkout] ?? {}).filter(([path]) => !dirty.has(path) && selected(path)) : [];
   if (settled.length) {
     const inHead = await headPaths(gitRoot);
@@ -131,11 +176,14 @@ export async function openWorkingTreePaths(engine: BrainEngine, input: {
       else if (there === false && !inHead.has(path)) {
         const ours = receipt.created && isLeft(receipt, page) && page!.source_path === pagePath(path) && (!page!.source_kind || page!.source_kind === 'code');
         const only = ours && dbOnly(path);
-        if (only !== 'unknown') (ours && !only ? gone : kept).push(path);
+        if (ours && only === false) removed.push({ path, receipt, page: page! });
+        else if (only !== 'unknown') kept.push(path);
       }
     }
+    moved = await movedFiles(engine, { sourceId, gitRoot, pagePath }, removed, new Set([...dirty, ...inHead].filter(selected)));
   }
-  return { sourceId, gitRoot, present, gone, kept, uncommitted: [...dirty].filter(selected), renamed: new Set(manifest?.renamed.flatMap(rename => [rename.from, rename.to])),
+  const waiting = new Set(moved.values()), gone = removed.map(({ path }) => path).filter(path => !waiting.has(path));
+  return { sourceId, gitRoot, present, gone, moved, kept, uncommitted: [...dirty].filter(selected), renamed: new Set(manifest?.renamed.flatMap(rename => [rename.from, rename.to])),
     checkout, record, dbOnly, pagePath, tracked: new Map(), undo: new Map(), receipts: new Map(), written: new Set() };
 }
 
@@ -213,14 +261,34 @@ class PageChangedSinceImport extends Error {
   constructor(pagePath: string) { super(`The page of ${pagePath} changed since sync imported its uncommitted file, so it stays as it is.`); }
 }
 
+/** Before the import of a moved file: its page goes to the new path as it is, unless it changed since or that slug has a page. */
+async function carryMovedPage(engine: BrainEngine, paths: WorkingTreePaths, pagePath: string): Promise<void> {
+  const from = paths.moved.get(pagePath), slug = resolveSlugForPath(pagePath), { sourceId } = paths;
+  const receipt = from === undefined ? undefined : paths.record[paths.checkout]?.[from];
+  const [page] = receipt ? await pageRows(engine, sourceId, { ids: [receipt.page] }) : [];
+  if (!page || !isLeft(receipt!, page)) return;
+  const carried = page.slug === slug ? page : await maintenanceBeliefTransaction(engine, { sourceId, slugs: [page.slug, slug], op: 'import_move' }, async tx => {
+    await tx.lockPageKeys([page.slug, slug].sort().map(key => ({ sourceId, slug: key })));
+    const [live] = await pageRows(tx, sourceId, { slug: page.slug });
+    if (!isLeft(receipt!, live) || (await pageRows(tx, sourceId, { slug })).length || await tx.updateSlug(page.slug, slug, { sourceId }) === 0) return null;
+    return (await pageRows(tx, sourceId, { slug }))[0]!;
+  });
+  if (!carried) return;
+  serr(`  ${from} was moved to ${pagePath} before its first commit: its page ${page.slug} is now ${slug}.`);
+  paths.receipts.set(from!, null);
+  const tracked = paths.tracked.get(pagePath);
+  if (tracked && !tracked.inHead) paths.receipts.set(tracked.path, { ...receipt!, revision: carried.revision });
+}
+
 /**
  * Imports one file with its receipt or, for an undo, its check. An untracked file leaves a receipt only when this
  * checkout's writes made its page live: gbrain also writes files for pages the database already had (the `sync --full`
  * re-export, a saved idea), and losing such a file must not delete the page. Nor does one in a `storage.db_only` folder leave
  * any, so the page also stays when the folder is no longer declared.
  */
-export async function importWithReceipt(paths: WorkingTreePaths | null | undefined, pagePath: string, run: (onStored?: OnStored) => Promise<ImportResult>): Promise<ImportResult> {
+export async function importWithReceipt(engine: BrainEngine, paths: WorkingTreePaths | null | undefined, pagePath: string, run: (onStored?: OnStored) => Promise<ImportResult>): Promise<ImportResult> {
   if (!paths) return run();
+  if (paths.moved.has(pagePath)) await carryMovedPage(engine, paths, pagePath);
   try {
     return await run(async (tx, slug, base) => {
       const before = base && { id: base.id, revision: base.knowledge_revision! };
@@ -232,7 +300,7 @@ export async function importWithReceipt(paths: WorkingTreePaths | null | undefin
       if (!tracked || !page || page.revision === before?.revision) return;
       const prior = paths.receipts.get(tracked.path) ?? paths.record[paths.checkout]?.[tracked.path];
       const created = (tracked.inHead || paths.dbOnly(tracked.path) === false) && (!base || !!base.deleted_at || (!!prior?.created && isLeft(prior, before)));
-      paths.receipts.set(tracked.path, tracked.inHead || created ? { page: Number(page.id), revision: page.revision, ...(created ? { created: true as const } : {}) } : null);
+      paths.receipts.set(tracked.path, tracked.inHead || created ? { page: Number(page.id), revision: page.revision, ...(created ? { created: true as const } : {}), ...(tracked.inHead ? {} : { file: await readFile(join(paths.gitRoot, tracked.path)).then(fileDigest) }) } : null);
     });
   } catch (error) {
     if (!(error instanceof PageChangedSinceImport)) throw error;
