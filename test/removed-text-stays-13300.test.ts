@@ -334,6 +334,8 @@ for (const backend of testBackends()) {
       const COMMENTS: Record<string, string> = {
         'beside a value and on its own line': note(['house']).replace('title: Garden', `# Mine, do not sort\n${REMINDER}`),
         'after blank lines at the top': `\n\n${note(['house']).replace('title: Garden', REMINDER)}`,
+        'after a byte order mark and a blank line': `\uFEFF\n${note(['house']).replace('title: Garden', REMINDER)}`,
+        'in a block opened with ---yaml': note(['house']).replace('---', '---yaml').replace('title: Garden', REMINDER),
         'beside a tag written as one word': note([]).replace('title: Garden', 'title: Garden\ntags: house  # Call the contractor before Friday'),
         'beside tags in an order of their own': note([]).replace('title: Garden', 'title: Garden\ntags:\n- zebra  # Call the contractor before Friday\n- house'),
       };
@@ -342,7 +344,7 @@ for (const backend of testBackends()) {
         writeFileSync(s.file('uncommitted'), text);
         for (const slug of ['committed', 'uncommitted']) {
           expect(await append(s, slug), slug).toBe('written');
-          expect(s.read(slug), slug).toStartWith(text.trimStart().split('\n---\n')[0]!);
+          expect(s.read(slug), slug).toContain(text.replace(/^[^]*?---(yaml)?\n/, '').split('\n---\n')[0]!);
           expect(s.read(slug), slug).toContain('Ask the builder.');
         }
       }), 120_000);
@@ -362,6 +364,21 @@ for (const backend of testBackends()) {
         s.git('add', '-A'); s.git('commit', '-qm', 'my comment'); await s.sync();
         expect(s.written(await s.call('add_tag', { slug: 'uncommitted', tag: 'garden' }))).toBe('written');
         expect(await s.tags('uncommitted')).toEqual(['garden', 'house']);
+      }), 120_000);
+
+      test('is kept or the write refused on a page over 1 MiB too', () => env(async () => {
+        const text = note(['house'], 'The garden needs a new fence.\n\n'.repeat(38_000)), mine = text.replace('title: Garden', REMINDER);
+        const s = await source({ committed: mine, uncommitted: text }, { segmented: true });
+        expect((await engine.readPageSnapshot('uncommitted', { sourceId: s.id }))!.page.body_storage).toBe('segmented');
+        writeFileSync(s.file('uncommitted'), mine);
+        const refused = await s.call('add_tag', { slug: 'uncommitted', tag: 'garden' });
+        expect({ code: refused.code, kept: s.read('uncommitted') === mine }).toEqual({ code: 'source_changed', kept: true });
+        expect(refused.message).toContain('Git does not hold that comment');
+        for (const slug of ['committed', 'uncommitted']) {
+          if (slug === 'uncommitted') { s.git('commit', '-qm', 'my comment', '--', 'uncommitted.md'); await s.sync(); }
+          expect(s.written(await s.call('add_tag', { slug, tag: 'garden' })), slug).toBe('written');
+          expect(await s.tags(slug), slug).toEqual(['garden', 'house']);
+        }
       }), 120_000);
 
       test("does not keep an agent's tag the user took out on the page", () => env(async () => {

@@ -4,21 +4,26 @@
  * it is. A comment it would still drop, in a value it changes, has to be in the file's version at HEAD: otherwise nothing
  * could bring it back, and the write is refused.
  */
+import { FRONTMATTER_CLOSE_RE } from '../data-frontmatter.ts';
 import { parseMarkdown, type ParseOpts } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
 import { digest } from './digest.ts';
-import { spliceLabelLines } from './label-edit.ts';
+import { FileBytes, type StreamedFileContent } from './large-file.ts';
 import { headBlob } from './pending-import.ts';
 import { sourceDbOnlyVerdict } from './source-storage.ts';
 import { readBlobs } from './sync-git-stream.ts';
 
 const MAY_COMMENT = /(?:^|\s)#/;
+/** A frontmatter block is read from at most this much of a file. */
+const HEAD_BYTES = 1024 * 1024, BLOB_BYTES = 256 * 1024 * 1024;
 type Read = (head: string) => Record<string, unknown>;
 
-/** The file's frontmatter lines, fences included, and what follows them. Blank lines before the block are no part of it. */
+/** The frontmatter lines, fences included, and what follows them, found as the Markdown reader finds them (a BOM, blank lines before the block, `---yaml`). */
 function split(text: string): { lines: string[]; body: string } | null {
-  const lifted = text.replace(/^(?:[ \t\r]*\n)+/, ''), head = spliceLabelLines(lifted, { set: {}, remove: [] })?.head;
-  return head ? { lines: head.split(/(?<=\n)/), body: lifted.slice(head.length) } : null;
+  const lifted = text.replace(/^\uFEFF/, '').replace(/^(?:[ \t\r]*\n)+/, ''), opening = /^---([^\r\n]*)\r?\n/.exec(lifted);
+  if (!opening || !['', 'yaml', 'yml'].includes(opening[1]!.trim().toLowerCase())) return null;
+  const rest = lifted.slice(opening[0].length), closing = FRONTMATTER_CLOSE_RE.exec(rest);
+  return closing && { lines: ['---\n', ...rest.slice(0, closing.index).split(/(?<=\n)/), '---\n'], body: rest.slice(closing.index + closing[0].length) };
 }
 
 /** A `#` starts a comment when the block reads the same without the rest of its line. */
@@ -62,19 +67,24 @@ function withFileLines(file: string, content: string, read: Read): string | null
   return [mine.lines[0], ...kept, ...added, mine.lines.at(-1), next.body].join('');
 }
 
-/** The file a write publishes over `before`, which holds its page: `content`, the render, with the file's comments. `readsAs`: whether a text reads back as the render. */
-export async function keepFileComments(at: { root: string; path: string; slug: string; sourceId: string; activePack?: ParseOpts['activePack'] },
-  before: Buffer, content: string, readsAs: (text: string, render: string) => boolean): Promise<string> {
+/**
+ * The file a write publishes over `before`, which holds its page: `content`, the render, with the file's comments. A file
+ * read in pieces, or a render that isn't one string, takes none in. `readsAs`: whether a text reads back as the render.
+ */
+export async function keepFileComments<T extends string | Uint8Array | StreamedFileContent>(at: { root: string; path: string; slug: string; sourceId: string; activePack?: ParseOpts['activePack'] },
+  before: Buffer | FileBytes, content: T, readsAs: (text: string, render: string) => boolean): Promise<T | string> {
   const read: Read = head => { const page = parseMarkdown(head, at.slug, { activePack: at.activePack }); return { ...page.frontmatter, title: page.title, type: page.type, tags: [...page.tags].sort() }; };
-  const file = before.toString('utf8'), mine = comments(file, read);
+  const headOf = (bytes: Pick<Uint8Array, 'subarray'> | FileBytes) => Buffer.from(bytes.subarray(0, HEAD_BYTES)).toString('utf8');
+  const mine = comments(headOf(before), read);
   if (!mine.length) return content;
-  const own = withFileLines(file, content, read), next = own !== null && readsAs(own, content) ? own : content;
-  const dropped = without(mine, comments(next, read));
-  if (!dropped.length || sourceDbOnlyVerdict(at.root, at.slug) !== false || await headBlob(at.root, at.root) === null) return next;
-  const oid = await headBlob(at.root, at.path), held = oid ? (await readBlobs(at.root, [oid], 4 * 1024 * 1024)).get(oid)?.toString('utf8') : undefined;
-  if (without(dropped, held === undefined ? [] : comments(held, read)).length) {
+  const own = before instanceof Buffer && typeof content === 'string' ? withFileLines(before.toString('utf8'), content, read) : null;
+  const next = own !== null && readsAs(own, content as string) ? own : content;
+  const dropped = without(mine, typeof next === 'string' ? comments(next, read) : next instanceof Uint8Array ? comments(headOf(next), read) : []);
+  if (!dropped.length || sourceDbOnlyVerdict(at.root, at.slug) === true || await headBlob(at.root, at.root) === null) return next;
+  const oid = await headBlob(at.root, at.path), held = oid ? (await readBlobs(at.root, [oid], BLOB_BYTES, BLOB_BYTES)).get(oid) : undefined;
+  if (without(dropped, held ? comments(headOf(held), read) : []).length) {
     throw opError('source_changed', 'The write would drop a comment from the frontmatter of the canonical file, and Git does not hold that comment.',
-      `The file of ${at.slug} in source ${at.sourceId} has a # comment in a value this write changes, and the comment was never committed, so nothing was written. Commit the file, or take the comment out, then retry with a new request_id.`,
+      `The frontmatter of ${at.slug}'s file in source ${at.sourceId} has a # comment that this write cannot keep (it changes the value beside it, or the page is stored in segments), and the comment was never committed, so nothing was written. Commit the file, or take the comment out, then retry with a new request_id.`,
       { detail: 'uncommitted_comment' });
   }
   return next;
