@@ -4,9 +4,12 @@
  * there. It refuses too now, and says which setting to change. PGLite and Postgres, no model. Made-up names.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { runSources } from '../src/commands/sources.ts';
 import { restoreSource, softDeleteSource } from '../src/core/destructive-guard.ts';
@@ -60,7 +63,7 @@ for (const kind of testBackends()) describe(`stdio MCP refuses an archived defau
     await softDeleteSource(engine, notes);
     const before = await saved();
     for (const [name, args] of [
-      ['search', { query: 'launch' }], ['get_page', { slug: 'launch' }], ['list_pages', {}],
+      ['search', { query: 'launch' }], ['search', { query: 'launch', all_sources: true }], ['search', { query: 'launch', source_id: '__all__' }], ['get_page', { slug: 'launch' }], ['list_pages', {}],
       ['put_page', { slug: 'notes/new', content: '# New\n\nSaved by the agent.\n' }],
       ['remember', { fact: 'alice-example likes tea', provenance: 'chat' }],
     ] as Array<[string, Record<string, unknown>]>) {
@@ -121,3 +124,34 @@ for (const kind of testBackends()) describe(`stdio MCP refuses an archived defau
     expect(await engine.getConfig('sources.default')).toBe('default');
   });
 });
+
+test('gbrain serve itself refuses, and says so in its capabilities', async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-13509-serve-'))), work = join(home, 'work'), notes = join(home, 'notes');
+  mkdirSync(work); mkdirSync(notes);
+  writeFileSync(join(notes, 'launch.md'), '# Launch\n\nThe launch code word is heron.\n');
+  const env = { PATH: process.env.PATH!, HOME: home, GBRAIN_HOME: home }, cli = join(import.meta.dir, '../src/cli.ts');
+  const gbrain = (...args: string[]) => {
+    const { status, stderr } = spawnSync(process.execPath, [cli, ...args], { cwd: work, env, encoding: 'utf8' });
+    expect({ args, status, stderr: status === 0 ? '' : stderr }).toEqual({ args, status: 0, stderr: '' });
+  };
+  const client = new Client({ name: 'test', version: '1' });
+  try {
+    gbrain('init', '--pglite', '--no-embedding');
+    gbrain('sources', 'add', 'notes', '--path', notes);
+    gbrain('sources', 'default', 'notes');
+    gbrain('sources', 'archive', 'notes');
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'serve'], cwd: work, env, stderr: 'ignore' }));
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: args }) as { isError?: boolean; content: Array<{ text: string }> };
+      return { error: result.isError === true, body: JSON.parse(result.content[0]!.text) };
+    };
+    const put = await call('put_page', { slug: 'notes/new', content: '# New\n\nSaved by the agent.\n' });
+    expect([put.error, put.body.code]).toEqual([true, 'unknown_source']);
+    expect((await call('sources_list', {})).body.sources).toEqual([expect.objectContaining({ id: 'default', page_count: 0 })]);
+    const { contents } = await client.readResource({ uri: 'gbrain://capabilities' });
+    expect(JSON.parse((contents[0] as { text: string }).text)).toMatchObject({ source_id: null, source_problem: expect.stringContaining('sources.default') });
+  } finally {
+    await client.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 180_000);

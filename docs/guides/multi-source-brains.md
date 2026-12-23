@@ -96,6 +96,14 @@ first):
 5. The brain-level default set via `gbrain sources default <id>`.
 6. The seeded `default` source.
 
+If the source that step 3, 4 or 5 names was archived or removed, commands
+and the stdio MCP server refuse with `unknown_source` and don't move on to the
+next step. The error says which setting names the source. Bring the source back
+with `gbrain sources restore <id>`, or change that setting: for the brain-level
+default, `gbrain sources default <id>` or `gbrain config unset sources.default`.
+An agent can still call `whoami` and `sources_list`, and tools that name a
+source in the call work.
+
 So inside `~/.gstack/plans/` on a brain that pinned `gstack` to
 `~/.gstack` via `.gbrain-source`, `gbrain put` implicitly writes to
 the `gstack` source. Otherwise, a put uses the source selected by routing.

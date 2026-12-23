@@ -78,10 +78,9 @@ export const SOURCE_FREE_TOOLS: ReadonlySet<string> = new Set([
   'run_doctor', 'get_health', 'get_brain_health', 'get_status_snapshot', 'get_write_request',
 ]);
 
-/** True when the call itself names the source it means. */
+/** True when the call itself names the source it means. "Every source" doesn't: this server would search only `default`. */
 export function namesSource(params: Record<string, unknown> | undefined): boolean {
   const scope = params?.scope as { source?: unknown } | null | undefined;
-  const named = (value: unknown) => typeof value === 'string' && value.trim() !== '';
-  return named(params?.source_id) || Array.isArray(params?.source_ids) && params.source_ids.some(named)
-    || params?.all_sources === true || typeof scope === 'object' && named(scope?.source);
+  const named = (value: unknown) => typeof value === 'string' && value.trim() !== '' && value !== ALL_SOURCES;
+  return named(params?.source_id) || Array.isArray(params?.source_ids) && params.source_ids.some(named) || typeof scope === 'object' && named(scope?.source);
 }

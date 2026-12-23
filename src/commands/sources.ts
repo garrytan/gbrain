@@ -108,6 +108,7 @@ interface SourceRow {
   last_sync_at: Date | null;
   config: Record<string, unknown> | string;
   created_at: Date;
+  archived?: boolean;
 }
 
 interface SourceListEntry {
@@ -132,7 +133,7 @@ const isFederated = isSourceFederated;
 
 async function fetchSource(engine: BrainEngine, id: string): Promise<SourceRow | null> {
   const rows = await engine.executeRaw<SourceRow>(
-    `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at
+    `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at, archived
        FROM sources WHERE id = $1`,
     [id],
   );
@@ -1163,7 +1164,7 @@ async function runDefault(engine: BrainEngine, args: string[]): Promise<void> {
     console.error(`Source "${id}" not found.`);
     process.exit(4);
   }
-  if ((await engine.readSourceRow(id))?.archived) {
+  if (src.archived) {
     console.error(`Source "${id}" is archived, so it can't be the default. Restore it first: gbrain sources restore ${id}`);
     process.exit(4);
   }
