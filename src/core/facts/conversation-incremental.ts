@@ -95,6 +95,8 @@ export interface SegmentedConversationCounters {
   facts_inserted: number; orphan_facts_cleaned: number; fallback_slugify_count: number; resolution_errors: number;
   failed_pages: Array<{ slug: string; error: string }>;
   /** GBRA-574: windows whose slot-tagging call failed; their facts were kept without slots. */
+  facts_skipped_purged?: number;
+  facts_skipped_withdrawn?: number;
   slot_tagging_failed?: number;
   /** GBRA-574: facts kept under a name key with no page (facts.unbacked_entity_keys). */
   unbacked_keys?: number;
