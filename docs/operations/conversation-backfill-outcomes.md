@@ -204,9 +204,11 @@ declines retain `pages_skipped_unrecognized_speaker`. These subsets explain a
 skip without adding a second page to the aggregate. `--since` filtering is not
 a checkpoint skip, and a parse miss remains retryable. `--json` lists the
 first 50 unparsed pages in `unparsed_pages`, each with its `reason` code
-(`no_format_line`, `below_floor`, `label_list`, `no_formats` or
-`no_message_lines`) and a `cause` that names the closest format and its
-score.
+(`no_format_line`, `below_floor`, `label_list`, `no_formats`,
+`no_message_lines` or `answer_too_long`) and a `cause` that names the closest
+format and its score. `answer_too_long` means the model could not repeat the
+page's messages within one answer; the page is not sent again until its text or
+the model changes.
 
 When the extraction model declines one window (a refusal or a content-filter
 stop), that window is retried once as two halves. Whatever still declines is
