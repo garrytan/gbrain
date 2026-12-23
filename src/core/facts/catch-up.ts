@@ -7,7 +7,7 @@
  * every page goes through the conversation exclusions, before it is counted
  * and again right before each call.
  */
-import { runExtractConversationFactsCore } from '../../commands/extract-conversation-facts.ts';
+import { findFreshExtractionOutcomes, runExtractConversationFactsCore } from '../../commands/extract-conversation-facts.ts';
 import { withBudgetTracker } from '../ai/gateway.ts';
 import { CHAT_INPUT_CHARS_PER_TOKEN } from '../ai/chat-input-estimate.ts';
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
@@ -22,6 +22,8 @@ import { truthLead } from '../page-body/segment-blocks.ts';
 import type { Page } from '../types.ts';
 import { runFactsBackstop } from './backstop.ts';
 import { conversationRunEstimate, OUTPUT_TOKENS_PER_SEGMENT } from './conversation-budget.ts';
+import { detectExcludedCronPage, resolveConversationNoisePolicy } from './conversation-noise-policy.ts';
+import { isConversationFactsEligiblePage, requireParseableConversationFlag } from './conversation-types.ts';
 import { CONVERSATION_PIPELINE_TYPES, isFactsBackstopEligible } from './eligibility.ts';
 import { computeExtractableContentHash, computeExtractableWatermarkSha256, computeExtractableWatermarkSha256Variants, computeFactsPolicyHash, markUnmanagedInProcessFactsPending, recordFactsSkip, runInProcessQueuedExtractionWithCoverage } from './durable-coverage.ts';
 import { pageSendCheck, isFactsHold, recordedOrigins } from './exclusions.ts';
@@ -66,12 +68,20 @@ export interface CatchUpReport {
 }
 
 interface Picked { row: CatchUpRow; page: Page }
-type Lane = { pipeline: 'facts_backstop' | 'conversation_facts'; types: readonly string[] | null; takes: (page: Page) => boolean };
+type Lane = { pipeline: 'facts_backstop' | 'conversation_facts'; types: readonly string[] | null; takes: (page: Page) => boolean | Promise<boolean> };
 
-const NOTES: Lane = { pipeline: 'facts_backstop', types: null, 
+const NOTES = { pipeline: 'facts_backstop', types: null,
   // A body stored in segments is never too short; the other rules still apply to it.
-  takes: page => isFactsBackstopEligible(page.slug, isSegmentedPage(page) ? { type: page.type, frontmatter: page.frontmatter ?? {}, compiled_truth: 'x'.repeat(1000) } : page).ok };
-const CONVERSATIONS: Lane = { pipeline: 'conversation_facts', types: CONVERSATION_PIPELINE_TYPES, takes: () => true };
+  takes: page => isFactsBackstopEligible(page.slug, isSegmentedPage(page) ? { type: page.type, frontmatter: page.frontmatter ?? {}, compiled_truth: 'x'.repeat(1000) } : page).ok } satisfies Lane;
+
+/** The conversations the extractor would read: not a page of the other lane, which would be paid for twice, and not one already done as it is now, which would fill the limit on every run. */
+async function conversationLane(engine: BrainEngine, sourceId: string): Promise<Lane> {
+  const policy = await resolveConversationNoisePolicy(engine);
+  const strict = await requireParseableConversationFlag(engine);
+  return { pipeline: 'conversation_facts', types: CONVERSATION_PIPELINE_TYPES,
+    takes: async page => !NOTES.takes(page) && isConversationFactsEligiblePage(page, CONVERSATION_PIPELINE_TYPES, strict) && !detectExcludedCronPage(page, policy).excluded
+      && !(await findFreshExtractionOutcomes(engine, sourceId, [page], { scrubberMode: policy.scrubberMode })).has(page.slug) };
+}
 
 /** Up to `limit` pages of one lane that may be sent, with the excluded ones counted beside them. */
 async function pick(engine: BrainEngine, opts: CatchUpOptions, lane: Lane, limit: number): Promise<{ picked: Picked[]; excluded: string[]; more: boolean }> {
@@ -82,7 +92,7 @@ async function pick(engine: BrainEngine, opts: CatchUpOptions, lane: Lane, limit
     for (const row of rows) {
       afterId = Number(row.page_id);
       const page = await engine.getPage(row.slug, { sourceId: opts.sourceId });
-      if (!page || Number(page.id) !== afterId || !lane.takes(page)) continue;
+      if (!page || Number(page.id) !== afterId || !await lane.takes(page)) continue;
       const decision = await pageSendCheck(engine, opts.sourceId, { slug: page.slug, type: page.type, title: page.title, frontmatter: page.frontmatter, texts: [] })();
       if (decision === 'exclusions_unreadable') {
         throw opError('config_error', 'The conversation exclusions cannot be read, so no page was sent.', 'Correct the setting named above, then run the command again.');
@@ -156,7 +166,8 @@ export async function runFactsCatchUp(engine: BrainEngine, opts: CatchUpOptions)
   }
   const limit = opts.limit ?? CATCH_UP_DEFAULT_LIMIT;
   const notes = await pick(engine, opts, NOTES, limit);
-  const talks = await pick(engine, opts, CONVERSATIONS, limit - notes.picked.length);
+  const conversations = await conversationLane(engine, opts.sourceId);
+  const talks = await pick(engine, opts, conversations, limit - notes.picked.length);
   const model = await getFactsExtractionModel(engine);
   const slugs = talks.picked.map(({ page }) => page.slug);
   const preview = slugs.length ? await runExtractConversationFactsCore(engine, { sourceId: opts.sourceId, slugs, dryRun: true, overrideDisabled: true, sleepMs: 0 }) : null;
@@ -170,7 +181,7 @@ export async function runFactsCatchUp(engine: BrainEngine, opts: CatchUpOptions)
   if (!opts.apply) return report;
   if (maxUsd !== undefined && report.estimated_usd === null) throw opError('no_pricing', `No price is known for ${model}, so the limit of $${maxUsd} can't be kept and nothing was sent.`, `Register its price first: ${pricingSetCommand(model, 'chat')}. Without --max-usd the run needs no price.`);
 
-  for (const [lane, list] of [[NOTES, notes.excluded], [CONVERSATIONS, talks.excluded]] as const) for (const slug of list) await recordFactsSkip(engine, opts.sourceId, slug, 'excluded_conversation', lane.pipeline);
+  for (const [lane, list] of [[NOTES, notes.excluded], [conversations, talks.excluded]] as const) for (const slug of list) await recordFactsSkip(engine, opts.sourceId, slug, 'excluded_conversation', lane.pipeline);
   const tracker = new BudgetTracker({ maxCostUsd: maxUsd, worstCaseInput: true, label: 'facts-catch-up', pricingOverrides: await loadPricingOverrides(engine) });
   await withBudgetTracker(tracker, async () => {
     for (const picked of notes.picked) {

@@ -557,6 +557,36 @@ for (const backend of testBackends()) {
       });
     }, 180_000);
 
+    test('facts catch-up: a conversation page both pipelines could read is paid for once', async () => {
+      await world(async w => {
+        await put(w, 'personal/chat', 'conversation', speakers('ordinary'));
+        const since = new Date(Date.now() - DAY);
+        await factsOn(w);
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', since })).toMatchObject({ pages: 1, conversations: 0 });
+        for (const done of [1, 0]) expect(await runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true })).toMatchObject({ done, failed: [] });
+        expect(w.sent).toEqual(['ordinary']);
+      });
+    }, 180_000);
+
+    test('facts catch-up: conversations already done do not fill --limit, and an edited one comes back', async () => {
+      await world(async w => {
+        for (const word of ['first', 'second', 'third']) await put(w, `conversations/${word}`, 'conversation', speakers(word));
+        const since = new Date(Date.now() - DAY);
+        await factsOn(w);
+        for (const word of ['first', 'second', 'third']) {
+          w.sent.length = 0;
+          expect(await runFactsCatchUp(w.engine, { sourceId: 'default', since, limit: 1, apply: true })).toMatchObject({ conversations: 1, done: 1, failed: [] });
+          expect(w.sent).toEqual([word]);
+        }
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', since, limit: 1 })).toMatchObject({ conversations: 0, has_more: false });
+        const before = (await w.engine.getPage('conversations/second', { sourceId: 'default' }))!;
+        await w.engine.putPage(before.slug, { ...before, content_hash: undefined, compiled_truth: speakers('edited') }, { sourceId: 'default' });
+        w.sent.length = 0;
+        await runFactsCatchUp(w.engine, { sourceId: 'default', since, limit: 1, apply: true });
+        expect(w.sent).toEqual(['edited']);
+      });
+    }, 180_000);
+
     test('facts catch-up: the amount is a hard stop, and the pages it did not reach stay listed', async () => {
       await world(async w => {
         for (const n of ['a', 'b', 'c']) { await put(w, `meetings/${n}`, 'meeting', `${body('weekly')} ${n}`); await backstop(w, `meetings/${n}`, 'queue'); }
