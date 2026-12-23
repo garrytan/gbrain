@@ -498,7 +498,8 @@ export interface KeptSession {
 
 /** Whether the page already has these messages, word for word. */
 export const sameWords = (saved: SavedTurns, messages: readonly TranscriptMessage[]) =>
-  saved.turns.map(turn => stripped(turn.text)).join('') === messages.map(m => stripped(m.text)).join('');
+  saved.turns.map(turn => stripped(turn.text)).join('') === messages.map(m => stripped(m.text)).join('')
+  && [...new Set(saved.turns.map(turn => turn.label))].sort().join('\n') === [...new Set(messages.map(speakerLabel))].sort().join('\n');
 
 /**
  * The session to write: the file's messages with the saved turns it no longer holds. Null when it holds every one of
@@ -536,7 +537,11 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   const joined: ParsedSession = { meta: session.meta, messages: [...lead, ...session.messages] };
   setScanOnlyTurns(joined, scanOnlyTurns(session) ?? new Map());
   const all = redact(joined);
-  const redactedTurns = turns.map((turn, i): SavedTurn => ({ ...turn, text: all.session.messages[i]!.text }));
+  const redactedTurns = turns.map((turn, i): SavedTurn => {
+    const label = speakerLabel(all.session.messages[i]!);
+    if (!roles.has(label)) roles.set(label, roleOf(turn.label));
+    return { ...turn, label, text: all.session.messages[i]!.text };
+  });
   const file = keepMarks(redactedTurns, pick(all, lead.length), times, dated, unexplained, onPage);
   const taken = removed.map((_, i) => all.session.messages[turns.length + 1 + 2 * i]!);
   const filtered = keepMarks(redactedTurns, taken, taken.map(m => m.timestamp || saved.turns[0]!.timestamp), dated, unexplained).messages;

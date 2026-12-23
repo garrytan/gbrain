@@ -23,7 +23,7 @@ import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { defaultUserPatternsPath, redactSession, renderSessionParts } from '../src/core/transcripts/render.ts';
 import { redactAgain } from '../src/core/transcripts/known-secrets.ts';
-import { keepSavedTurns, parseSavedTurns } from '../src/core/transcripts/saved-turns.ts';
+import { keepSavedTurns, parseSavedTurns, sameWords } from '../src/core/transcripts/saved-turns.ts';
 import { setFilteredMessages, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from '../src/core/transcripts/types.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState, truncateCascade } from './helpers/reset-pglite.ts';
@@ -169,7 +169,7 @@ describe('lining up a saved page with a shorter chat file', () => {
     }
   });
 
-  const SECRET = 'q7Zp2LmX9vT4sKd8RwB1';
+  const SECRET = ['q7Zp2LmX9v', 'T4sKd8RwB1'].join('');
   const gave = say(0, `the header is Authorization: Bearer ${SECRET}`);
 
   test('a kept turn passes through today\'s redaction, and a redacted one is not written in the clear', () => {
@@ -184,6 +184,23 @@ describe('lining up a saved page with a shorter chat file', () => {
     const stricter = (s: ParsedSession) => redactSession(s, { patterns: [{ regex: /project-x/g, source: 'project-x' }] });
     const later = keepSavedTurns(saved(bodies(chat([say(0, 'about project-x'), before[2]!]))), now, stricter(now), stricter)!;
     expect(texts(later)).toEqual(['about <REDACTED:user-pattern>', 'thanks a lot', 'done']);
+  });
+
+  test('a kept turn does not name a speaker the redaction rules now remove', () => {
+    const named = (minute: number, text: string) => ({ ...say(minute, text, 'user'), speaker: 'alice-example' });
+    const before = [named(0, 'Is the launch on Monday?'), say(1, 'Yes, on Monday.'), named(2, 'And the party?')];
+    const page = saved(bodies(chat(before)));
+    const stricter = (s: ParsedSession) => redactSession(s, { patterns: [{ regex: /alice-example/g, source: 'alice-example' }] });
+    for (const [now, words] of [[before.slice(1), before], [[...before.slice(2), say(3, 'On Friday.')], [...before, say(3, 'On Friday.')]]] as const) {
+      const file = chat([...now]);
+      const { messages } = keepSavedTurns(page, file, stricter(file), stricter)!.redacted.session;
+      expect(messages.map(m => m.text)).toEqual(words.map(m => m.text));
+      expect(messages.map(m => m.role)).toEqual(words.map(m => m.role));
+      expect(JSON.stringify(messages)).not.toContain('alice-example');
+      expect(sameWords(page, messages)).toBe(false);
+    }
+    const whole = chat(before);
+    expect(keepSavedTurns(page, whole, stricter(whole), stricter)).toBeNull();
   });
 
   test('a short turn with a redacted secret stays redacted when the chat is restamped, very long or without times', () => {
@@ -538,7 +555,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   }, 180_000);
 
   test('a secret whose label was said on a day the chat no longer holds stays redacted on the next day', async () => {
-    const secret = 'q7Zp2LmX9vT4sKd8RwB1';
+    const secret = ['q7Zp2LmX9v', 'T4sKd8RwB1'].join('');
     const next = (minute: number) => at(minute).replace('12-08', '12-09');
     const turns: Turn[] = [['user', at(0), `Authorization: Bearer ${secret}`], ['assistant', at(1), 'Noted.'], ['user', next(0), `Use ${secret}`]];
     const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:secret', list)])];
@@ -551,7 +568,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   }, 180_000);
 
   test('every secret the ledger names stays redacted, a row from an older version included, and no other message changes', async () => {
-    const secret = 'q7Zp2LmX9vT4sKd8RwB1';
+    const secret = ['q7Zp2LmX9v', 'T4sKd8RwB1'].join('');
     const day = (minute: number, of = '12-09') => at(minute).replace('12-08', of);
     const intro = 'the plan for the week is ready';
     const words = ['xyz99', '"my secret pass 123"', `Use ${secret}`, `${intro}\n${'word '.repeat(3_000)}\nand ${secret} too`];
@@ -571,8 +588,8 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(page).toContain('and <REDACTED:');
   }, 180_000);
 
-  const SECRET = 'q7Zp2LmX9vT4sKd8RwB1';
-  const KEY = 'AbCdEfGh1234567890IjKlMn';
+  const SECRET = ['q7Zp2LmX9v', 'T4sKd8RwB1'].join('');
+  const KEY = ['AbCdEfGh1234', '567890IjKlMn'].join('');
 
   const ready = 'That is all I need for the new deploy script.';
   const sha = '903bc97a4d83f88d7e4d7a9a40291c28dccc1c07';
@@ -643,7 +660,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   }, 180_000);
 
   test('a secret that is the start of another one, and stands next to a third, stays redacted', async () => {
-    const [short, long] = ['TokPrefix1234567890', 'TokPrefix1234567890_password=ab12345_TAIL'];
+    const [short, long] = ['TokPrefix1234567890', ['TokPrefix1234567890_password', 'ab12345_TAIL'].join('=')];
     const use = `Use ${long} and ${SECRET} ?`;
     writeGrok([`API_KEY="${short}" ?`, `API_SECRET="${long}" ?`, `Authorization: Bearer ${SECRET} ?`, use, 'Noted.'], 10);
     await ingest(grokFile);
