@@ -68,6 +68,7 @@ import { __resetPrivateVisibilityCacheForTests } from '../../../src/core/search/
 import { testBackends } from '../../helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from '../../helpers/persistence-postgres.ts';
 import { SyntheticOutboundTransport } from './synthetic-transport.ts';
+import { withOnWrite } from '../../helpers/on-write.ts';
 
 async function expectContinuityError(
   fn: () => Promise<unknown>,
@@ -1099,7 +1100,7 @@ for (const kind of testBackends()) {
       expect(Buffer.byteLength(renderContinuityTurn1Block(hugeAudEnv), 'utf8')).toBeLessThanOrEqual(CONTINUITY_TURN1_MAX_BYTES);
     });
 
-    test('p1 security, state-machine cells, direct claim expiry, redaction, NC-7 MCP, degraded rules, and HTTP validation', async () => {
+    test('p1 security, state-machine cells, direct claim expiry, redaction, NC-7 MCP, degraded rules, and HTTP validation', () => withOnWrite('redact', async () => {
       const ownerId = 'owner';
       await seedSource('team-a');
       await seedSource('team-b');
@@ -1466,7 +1467,7 @@ for (const kind of testBackends()) {
       } finally {
         server.close();
       }
-    });
+    }));
 
     test('p2 Cut C1 reclaim fencing, stale confirm, caller access isolation, dynamic Hermes/OpenClaw Turn-1, read-only snapshot, and multi-rule policy', async () => {
       const { ownerId, sourceId } = nextIds();
@@ -2955,7 +2956,7 @@ for (const kind of testBackends()) {
       expect(propQ.intent.state).toBe('proposed');
     });
 
-    test('live wire bridge: action_propose, worker_context silent parity, canonical audience_sha256, approval_expires_at, and dedicated continuity rate limit', async () => {
+    test('live wire bridge: action_propose, worker_context silent parity, canonical audience_sha256, approval_expires_at, and dedicated continuity rate limit', () => withOnWrite('redact', async () => {
       const { ownerId, sourceId } = nextIds();
       await seedSource(sourceId);
 
@@ -3325,7 +3326,7 @@ for (const kind of testBackends()) {
         server?.close();
         rmSync(gbrainHome, { recursive: true, force: true });
       }
-    });
+    }));
 
     test('state-matrix cells: approved/claiming/uncertain_reconciling x approve, uncertain_reconciling x correctTask, and ttl_ms < approval_expires_at clamp', async () => {
       const { ownerId, sourceId } = nextIds();

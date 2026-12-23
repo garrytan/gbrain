@@ -43,6 +43,7 @@ import { CORE_OPS } from '../src/mcp/surface.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { withOnWrite } from './helpers/on-write.ts';
 
 const op = (name: string): Operation => {
   const found = operations.find(o => o.name === name);
@@ -1186,7 +1187,7 @@ for (const backend of testBackends()) {
       expect(heldAfter?.has(3)).toBe(true);
     });
 
-    test('Round 2 review regressions: source_id secret redaction, O(n) unclosed links, and strict linkValidator basename/suffix/alias parity', async () => {
+    test('Round 2 review regressions: source_id secret redaction, O(n) unclosed links, and strict linkValidator basename/suffix/alias parity', () => withOnWrite('redact', async () => {
       // 1) Credential in wikilink source-prefix position never escapes into findings[].source_id or message
       const stripeTok = ['sk', 'live', '51FakeSyntheticTokenAbCdEfGhIjKl'].join('_');
       const ghTok = 'ghp_' + 'abcd1234'.repeat(4) + 'efgh';
@@ -1241,7 +1242,7 @@ for (const backend of testBackends()) {
         sourceId: 'default',
       } as any);
       expect(strictFindings.filter(f => f.severity === 'error')).toHaveLength(0);
-    });
+    }));
 
     test('Round 2 review regressions: hard 500ms timeout, privatePages write grant, aliases + cross-source fallback, 30+ substring siblings, real replay & safe dedup fix', async () => {
       // 1) global_basename resolves exact basename past 30 earlier substring siblings
