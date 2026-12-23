@@ -189,7 +189,7 @@ for (const backend of backends) {
       await drainProjections(engine, { media: true });
       const reimport = await withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'true' }, () => checkProjectionReadiness(engine));
       expect(reimport.status).toBe('warn');
-      expect(reimport.fix).toMatchObject({ argv: ['gbrain', 'embed', '--stale', '--images', '--max-usd', '<USD>'], consent: ['paid', 'egress'], ask_user: true,
+      expect(reimport.fix).toMatchObject({ argv: ['gbrain', 'embed', '--stale', '--images', '--max-usd', '<USD>'], consent: ['paid'], ask_user: true,
         preview_argv: ['gbrain', 'embed', '--stale', '--images', '--dry-run', '--json'] });
       expect(reimport.message).toContain('GBRAIN_EMBEDDING_IMAGE_OCR=true');
       const blocked = await withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'false' }, () => checkProjectionReadiness(engine));
