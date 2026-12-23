@@ -144,6 +144,19 @@ then reads as "no results"; check the exit code too. Take
 and read a degraded notice before concluding the brain has nothing.
 <!-- END GENERATED lookup-table -->
 
+## Private or not
+
+<!-- BEGIN GENERATED private-mark (copied from src/core/private-mark.ts by bun run regen:all) -->
+GBrain has one privacy mark: private. Only the owner can get a private page through GBrain. Anyone the owner has added to this brain can read the rest. GBrain never decides what is private. You do, from what the user has told you.
+
+- Mark a page private only when the user would not want anyone else to read it, such as net worth, passwords, or the details of a medical, legal or family matter. Leave everything else open. Work, plans, people, meetings and opinions are ordinary notes.
+- To mark: `visibility: private` in the page's frontmatter, or `visibility: "private"` on `remember`. `visibility: world` removes the mark; do that only when the user asks.
+- When one detail in an ordinary note is private, save that detail on its own private page and keep the note open.
+- GBrain tells you when something you read is private. If you write something new that repeats private details, mark that private too. If it leaves them out, leave it open.
+- On a brain shared with others, mark a page private only for the brain's owner. If someone else wants to keep something to themselves, tell them this brain can't do that yet, and don't save it here.
+- When someone other than the user asks, judge what to share from who they are to the owner.
+<!-- END GENERATED private-mark -->
+
 ## Step 4.5: Wire the Knowledge Graph
 
 `gbrain import` extracts wikilink and frontmatter edges by default. To backfill older brains or timelines, run `gbrain extract links --source db && gbrain extract timeline --source db`. For Obsidian/Notion bare `[[note-name]]` links, enable `gbrain config set link_resolution.global_basename true` and re-run `gbrain extract links --source db`. Remote `put_page` adds plain mention links post-commit (`mcp.remote_auto_links`); typed edges need sweeps, maintenance, or `add_link` ([memory-boundaries.md](docs/guides/memory-boundaries.md)).

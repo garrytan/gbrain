@@ -113,8 +113,7 @@ const remember: Operation = {
     visibility: {
       type: 'string',
       enum: ['world', 'private'],
-      description: 'world (default) or private (local CLI). Members: use share.',
-      fullSurfaceOnly: true,
+      description: '"private": only the owner can read it, for what the user would not want anyone else to read. Default world: anyone the owner has added. Members: use share.',
     },
     replaces: { type: 'string', description: 'fact_id this fact replaces (same entity, or none).', fullSurfaceOnly: true },
     claim_metric: { type: 'string', description: 'Typed claim metric, e.g. mrr (with claim_value).', fullSurfaceOnly: true },
@@ -197,7 +196,7 @@ const remember: Operation = {
       throw verbError(
         'invalid_params',
         `visibility "${visibility}" is not valid.`,
-        'Use "world" (default — agents can recall it) or "private" (local CLI reads only).',
+        'Use "world" (default — agents can recall it) or "private" (only the owner can recall it).',
       );
     }
     if (p.share !== undefined && typeof p.share !== 'boolean') {

@@ -1,5 +1,8 @@
 # Access designations: what each one means
 
+For everyday use you need one mark, private: [Privacy](privacy.md). This page is the reference for every setting that
+exists, older ones included.
+
 This is the one definition of every access and visibility designation gbrain honours: what each one does to
 retrieval, when a writer should use it, and who may set or clear it. The code that enforces it is
 `src/core/search/private-visibility.ts` (privacy), `src/core/access/` (members, folder rules, the owner) and

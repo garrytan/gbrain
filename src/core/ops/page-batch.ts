@@ -4,12 +4,13 @@ import { REASON_PARAM, REFUSE_LOWERING_PARAM, WRITE_REQUEST_PARAM, WRITE_WAIT_PA
 import { PAGE_BATCH_MAX_BYTES, PAGE_BATCH_MAX_PAGES, submitPageBatch } from '../persistence/page-batch.ts';
 import { pageMutationSource } from '../persistence/page-mutations.ts';
 import { enforceSubagentSlugFence } from './context.ts';
+import { PRIVATE_MARK_TOOL_LINE } from '../private-mark.ts';
 
 const put_pages: Operation = {
   name: 'put_pages',
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: `Write up to ${PAGE_BATCH_MAX_PAGES} complete Markdown pages (${PAGE_BATCH_MAX_BYTES / 1024 / 1024} MB total) in one call; use instead of put_page for more than 3 pages. Each page replaces its whole page, like put_page. Keep one request_id per batch: replaying the identical call never writes twice, and put_pages with ONLY request_id reports progress without resending content. Waits up to wait_ms (default 25000) for commits; follow the returned \`next\`. Needs put_page permission.`,
+  description: `Write up to ${PAGE_BATCH_MAX_PAGES} complete Markdown pages (${PAGE_BATCH_MAX_BYTES / 1024 / 1024} MB total) in one call; use instead of put_page for more than 3 pages. Each page replaces its whole page, like put_page. Keep one request_id per batch: replaying the identical call never writes twice, and put_pages with ONLY request_id reports progress without resending content. Waits up to wait_ms (default 25000) for commits; follow the returned \`next\`. Needs put_page permission. ${PRIVATE_MARK_TOOL_LINE}`,
   params: {
     pages: {
       type: 'array', description: `1-${PAGE_BATCH_MAX_PAGES} pages; omit to read the batch status.`,

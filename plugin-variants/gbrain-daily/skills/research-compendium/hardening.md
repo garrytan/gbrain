@@ -69,9 +69,9 @@ pasted paper or meeting note.
      via `request_tools`, use CLI, or stop blocked — never omit `tool_output`),
      and `compendium`/`index` with `--content-origin inferred` (CLI/`full` MCP).
    - Per `conventions/page-privacy.md`, public research pages omit
-     `visibility:` by default; if the topic or any source is private or
-     user-restricted, apply `visibility: private` consistently across
-     `sources/*`, `claims-ledger`, `index`, AND `compendium` (a folder prefix
+     `visibility:` by default; add `visibility: private` to each page
+     (`sources/*`, `claims-ledger`, `index`, `compendium`) that repeats
+     something private, and leave the others open (a folder prefix
      alone is never an access control).
 
 ## Depth levels & mandatory consent gates

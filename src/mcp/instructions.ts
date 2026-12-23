@@ -23,6 +23,7 @@ import { buildAmbientWritebackSection } from '../core/facts/writeback-instructio
 import type { AmbientWritebackOpts } from '../core/facts/writeback-instructions.ts';
 import { readEntityReferencesConfig } from '../core/entity-references-config.ts';
 import { wakeshiftPublished } from '../core/wakeshift/config.ts';
+import { PRIVATE_MARK_CLAUSE } from '../core/private-mark.ts';
 
 /**
  * GST-359 C1: initialize's serverInfo.description on every transport, at most 120 characters: the brain-first rule
@@ -145,6 +146,7 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
   } else if (c('entity_timeline')) {
     out.push('Use `entity_timeline` for an entity\'s dated history.');
   }
+  if (['put_page', 'put_pages', 'capture', 'remember'].some(c)) out.push(PRIVATE_MARK_CLAUSE);
   if (c('list_skills') && c('get_skill')) {
     out.push(`When the task calls for a procedure or workflow, discover available skills with list_skills using schema_version:2 when supported. Match descriptions and frontmatter triggers to the task, then read the matching skill in full with get_skill using its qualified_id, revision and schema_version:2.${c('get_skill_asset') ? ' Load approved dependencies from that exact revision with get_skill_asset.' : ''} If an older server explicitly rejects version 2, use its documented legacy discovery; an unavailable catalog is not empty.`);
   }

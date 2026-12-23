@@ -563,8 +563,8 @@ the same ranked path until persistent cross-day reinforcement ships in Step 2;
   remember→recall round-trip work across sessions. When
   `facts.default_visibility` is unset, the instruction template tells agents
   to write `world`; only an explicitly-private brain gets the private posture,
-  stated with its trade-off: private facts are readable by the local CLI only,
-  so remote agents cannot recall them later. `gbrain bootstrap harness` and
+  stated with its trade-off: only the owner can recall a private fact, so
+  agents whose connection is not bound to the owner cannot recall it later. `gbrain bootstrap harness` and
   `gbrain doctor` (`memory_writeback`) warn when an explicitly private default
   meets remote readers on a brain not declared `brain.audience=shared`. An explicit private setting is
   never widened — not by the template, not by the backstop (which resolves

@@ -118,7 +118,7 @@ describe('gbrain setup claude-code: install lifecycle', () => {
     expect(r.stdout.indexOf('[AGENT]')).toBeGreaterThan(memory);
     const line = r.stdout.slice(memory).split('\n')[0];
     expect(line).toContain('pushed into new sessions');
-    expect(line).toContain('a private fact is not (local CLI recall only)');
+    expect(line).toContain('a private fact is not (only the owner can recall it)');
     expect(line).toContain('capture writes a page, not a fact');
   });
 

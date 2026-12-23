@@ -948,6 +948,15 @@ and none of them ever refuses the work:
 | `room_hints_unavailable` | `degraded` | the room could not be judged (`_meta.room.unavailable` names why): the answer is complete, treat every item as above the room, and follow `fix` when one is given |
 | `room_conflict` | `safety` | the `room` argument named a different room than the harness did: the answer was marked for everyone either names; trust the harness's room |
 
+### Private items
+
+A read that returns a page or a fact marked private to the brain's owner ends
+with one `private_items` notice (kind `info`) naming what in the result is
+private. Use it for the work. If you write something new that repeats private
+details, mark that private too; if it leaves them out, leave it open. The
+notice rides every such read; the user can turn it off with
+`gbrain notices mute private_items` ([privacy](../guides/privacy.md)).
+
 ## Degraded stamp
 
 Every successful read whose result is partial or degraded carries one stamp,

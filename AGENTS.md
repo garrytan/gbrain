@@ -63,6 +63,21 @@ and read a degraded notice before concluding the brain has nothing.
 - Usage telemetry stays off until the person answers; when `first_run_decisions` includes `telemetry`, ask the 2-step question once in the install reply (Step 1 recommends `community` via `gbrain telemetry community`; if "No thanks", ask Step 2 for `anonymous` vs `off`) and run `gbrain telemetry community|anonymous|off` only with their answer, never on your own including `--yes` ([telemetry](docs/guides/telemetry.md)).
 - Store durable preferences and facts in shared memory; keep transient state, credentials, local config, and harness activation out. Remote `put_page` adds plain mention links post-commit (`mcp.remote_auto_links`); typed edges rely on stdio sweeps, maintenance, or `add_link`. Configured providers can receive text; Markdown export is not a full DB backup ([memory boundaries](docs/guides/memory-boundaries.md)).
 
+## Private or not
+
+<!-- BEGIN GENERATED private-mark (copied from src/core/private-mark.ts by bun run regen:all) -->
+GBrain has one privacy mark: private. Only the owner can get a private page through GBrain. Anyone the owner has added to this brain can read the rest. GBrain never decides what is private. You do, from what the user has told you.
+
+- Mark a page private only when the user would not want anyone else to read it, such as net worth, passwords, or the details of a medical, legal or family matter. Leave everything else open. Work, plans, people, meetings and opinions are ordinary notes.
+- To mark: `visibility: private` in the page's frontmatter, or `visibility: "private"` on `remember`. `visibility: world` removes the mark; do that only when the user asks.
+- When one detail in an ordinary note is private, save that detail on its own private page and keep the note open.
+- GBrain tells you when something you read is private. If you write something new that repeats private details, mark that private too. If it leaves them out, leave it open.
+- On a brain shared with others, mark a page private only for the brain's owner. If someone else wants to keep something to themselves, tell them this brain can't do that yet, and don't save it here.
+- When someone other than the user asks, judge what to share from who they are to the owner.
+<!-- END GENERATED private-mark -->
+
+What the mark does, what it doesn't, and why: [docs/guides/privacy.md](docs/guides/privacy.md).
+
 <!-- BEGIN multi-agent-rules (identical in AGENTS.md, BOOTSTRAP_FOR_AGENTS.md and INSTALL_FOR_AGENTS.md; bun run check:shared-tree-git) -->
 ## Multi-agent rules for a shared brain checkout
 

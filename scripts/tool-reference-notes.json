@@ -308,7 +308,7 @@
       "entity": "Person/company/project this fact is about (name or slug; canonicalized server-side). Set it whenever the fact has a subject — entity-scoped recall misses unattributed facts.",
       "infer_entity": "Default true. When `entity` is omitted, link the fact to the one entity page the text names exactly (response `entity_inferred: \"mention\"`); pass false to save it unattributed.",
       "kind": "Fact kind: event | preference | commitment | belief | fact (default).",
-      "visibility": "world (default): readable by every agent connected to this brain — required for the remote remember→recall round-trip. private: local CLI reads only."
+      "visibility": "world (default): readable by every agent connected to this brain — required for the remote remember→recall round-trip. private: only the owner can recall it (the gbrain command on the brain host, or a connection bound to the owner)."
     }
   },
   "request_tools": {
