@@ -48,7 +48,8 @@ export function parseSyncDeleteCap(key: typeof SYNC_MAX_DELETES_KEY | typeof SYN
 
 /** `gbrain config set`'s refusal of an invalid #7130 delete-safety value (null: valid). */
 export function deleteSafetyConfigRefusal(key: string, value: string): string | null {
-  if (key === 'purge.retention_hours') return parsePurgeRetentionHours(value) === null ? `purge.retention_hours must be a whole number of hours, at least ${MIN_PURGE_RETENTION_HOURS}; nothing was written.` : null;
+  if (key === 'purge.retention_hours') return (parsePurgeRetentionHours(value) ?? Infinity) > MAX_PURGE_RETENTION_HOURS
+    ? `purge.retention_hours must be a whole number of hours, at least ${MIN_PURGE_RETENTION_HOURS} and at most ${MAX_PURGE_RETENTION_HOURS}; nothing was written.` : null;
   if (key.startsWith('sync.apply_held_deletions')) return ['true', 'false'].includes(value.trim().toLowerCase()) ? null : `${key} must be true or false; nothing was written.`;
   const base = key.startsWith(SYNC_MAX_DELETES_KEY + '.') || key === SYNC_MAX_DELETES_KEY ? SYNC_MAX_DELETES_KEY : SYNC_MAX_DELETE_RATIO_KEY;
   if (parseSyncDeleteCap(base, value) !== null) return null;
@@ -63,7 +64,7 @@ export function deleteSafetyConfigRefusal(key: string, value: string): string | 
  */
 export const DEFAULT_PURGE_RETENTION_HOURS = 72;
 export const MIN_PURGE_RETENTION_HOURS = 72;
-/** About 6,600 years, near the oldest date Postgres can hold. A larger setting means "never" and is read as this, because subtracting it from today fails. */
+/** About 6,600 years: subtracting much more from today passes the oldest date Postgres can hold, and every purge then fails. */
 export const MAX_PURGE_RETENTION_HOURS = 58_000_000;
 export function parsePurgeRetentionHours(raw: string | null | undefined): number | null {
   const text = raw?.trim();
@@ -72,7 +73,7 @@ export function parsePurgeRetentionHours(raw: string | null | undefined): number
   return Number.isInteger(value) && value >= MIN_PURGE_RETENTION_HOURS ? value : null;
 }
 export async function readPurgeRetentionHours(engine: { getConfig(key: string): Promise<string | null> }): Promise<number> {
-  return Math.min(parsePurgeRetentionHours(await engine.getConfig('purge.retention_hours')) ?? DEFAULT_PURGE_RETENTION_HOURS, MAX_PURGE_RETENTION_HOURS);
+  return parsePurgeRetentionHours(await engine.getConfig('purge.retention_hours')) ?? DEFAULT_PURGE_RETENTION_HOURS;
 }
 
 /** The caps in effect for `sourceId`: its own key, else the brain's, else the default. */

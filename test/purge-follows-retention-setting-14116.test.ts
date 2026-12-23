@@ -17,6 +17,7 @@ import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { deleteSafetyConfigRefusal } from '../src/core/sync-reconcile.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -94,13 +95,11 @@ for (const backend of testBackends()) describe(`the purge window on ${backend}`,
     expect(await restorable()).toBe(false);
   });
 
-  test('a setting far beyond what a date can hold keeps every deleted page and breaks nothing', async () => {
+  test('a setting beyond what a date can hold is refused, and one stored anyway purges nothing', async () => {
+    expect(deleteSafetyConfigRefusal('purge.retention_hours', '58000000')).toBeNull();
+    for (const value of ['58000001', '999999999999']) expect(deleteSafetyConfigRefusal('purge.retention_hours', value)).toContain('at most 58000000');
     await engine.setConfig('purge.retention_hours', '999999999999');
-    await age(10_000_000);
-    expect(await doctor()).toMatchObject({ details: { deleted_page_chunks: { within_window: 1, past_window: 0 } } });
-    expect(await pages<{ rows: unknown[] }>('unsearchable', '--state', 'deleted_page_chunks')).toMatchObject({ rows: [{ slug: DELETED, reason: 'within_purge_window' }] });
-    expect(await pages('purge-deleted', '--yes')).toMatchObject({ count: 0 });
-    expect(await op({ yes: true })).toMatchObject({ count: 0 });
+    await expect(Promise.resolve().then(() => op({ yes: true }))).rejects.toThrow('out of range');
     expect(await restorable()).toBe(true);
   });
 
