@@ -10,7 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { execFileSync } from './spawn.ts';
 import type { BrainEngine } from './engine.ts';
 import { DELETE_BATCH_SIZE } from './engine-constants.ts';
-import { gitChildEnv } from './git-env.ts';
+import { gitChildEnv, literalPathspecs } from './git-env.ts';
 import { buildGitInvocation } from './sync-git.ts';
 import { hasUppercaseMarkdownExtension, isMarkdownFilePath, slugifyPath, type SyncManifest } from './sync.ts';
 
@@ -141,7 +141,7 @@ function uncommittedRenames(root: string): UppercaseRename[] {
   try {
     const env = { GIT_INDEX_FILE: join(dir, 'index') };
     copyFileSync(resolve(root, run(root, ['rev-parse', '--git-path', 'index']).trim()), env.GIT_INDEX_FILE);
-    run(root, ['add', '--intent-to-add', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: untracked, env: { ...env, GIT_LITERAL_PATHSPECS: '1' } });
+    run(root, ['add', '--intent-to-add', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: literalPathspecs(records(untracked)).join('\0'), env });
     return diff(env);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

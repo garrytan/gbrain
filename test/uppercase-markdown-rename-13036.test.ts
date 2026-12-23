@@ -499,7 +499,7 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
         await s.dbTake('notes/moved');
         const moved = await s.page('notes/moved'), same = async () => { await s.same(); expect(await s.page('notes/moved')).toEqual(moved); };
         git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD');
-        renameSync(join(s.root, 'notes/moved.md'), join(s.root, 'notes/elsewhere.MD')); write(s.root, 'notes/elsewhere.MD', note('Moved', `${words} Edited.`));
+        renameSync(join(s.root, 'notes/moved.md'), join(s.root, 'notes/elsewhere [draft].MD')); write(s.root, 'notes/elsewhere [draft].MD', note('Moved', `${words} Edited.`));
         const status = git(s.root, 'status', '--porcelain');
         await s.sync({ workingTree: true }); await same();
         await s.sync({ workingTree: true, full: true }); await same();
