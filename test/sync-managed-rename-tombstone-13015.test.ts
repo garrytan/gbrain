@@ -34,6 +34,7 @@ import { applyApproved, previewApply, proposeRevision } from '../src/core/access
 import { withF6SyncCommittedTracker } from '../src/core/facts/f6-incremental.ts';
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { purgeDeletedPagesCoordinated, purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
+import { readUnreviewedSyncTombstones, SYNC_DELETE_TOMBSTONE_OP } from '../src/core/persistence/sync-delete-tombstones.ts';
 import { prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
 import { gitHoldFix, readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { readRevisionAttestations } from '../src/core/persistence/sync-pass.ts';
@@ -2761,6 +2762,134 @@ for (const backend of testBackends()) {
         expect(f10C.map(r => r.page_slug)).toEqual(['notes/p10-tomb']);
       } finally {
         await engine.unsetConfig('sync.max_deletes');
+      }
+    }, { setup: setupRepo, ...open() }), 240_000);
+
+    test('r5 Pass 11: receipt-only and stale-checkpoint sync-deleted tombstones stay held from automatic purge after vacate, user-deleted control stays unheld, and Postgres concurrent exact rule refuses vacate (A24)', () => managedBrain(async ({ engine, ctx, root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      for (const n of ['p11-tomb', 'p11-live', 'p11-stale', 'p11-stale-live', 'p11-user', 'p11-user-live', 'p11-race', 'p11-other', 'p11-k1', 'p11-k2', 'p11-k3', 'p11-k4']) {
+        writeFileSync(join(root, `notes/${n}.md`), note(`Title ${n}`, `Unique content for ${n}.`), 'utf8');
+      }
+      await commitAll(root, 'seed r5 pass 11');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // Sync-delete p11-tomb and p11-stale; user-delete p11-user.
+      await gitAsync(root, 'rm', '-q', 'notes/p11-tomb.md', 'notes/p11-stale.md');
+      await commitAll(root, 'sync delete p11-tomb and p11-stale');
+      await performManagedSync(engine, SYNC_OPTS);
+      const userSnap = await engine.readPageSnapshot('notes/p11-user', { sourceId: SOURCE });
+      await operationsByName.delete_page!.handler(ctx, { slug: 'notes/p11-user', expected_revision: userSnap!.revision, request_id: randomUUID() });
+      await settleManagedGitEffects(engine, root);
+
+      const tombRow = (await pageRow(engine, 'notes/p11-tomb'))!;
+      const staleRow = (await pageRow(engine, 'notes/p11-stale'))!;
+      const userRow = (await pageRow(engine, 'notes/p11-user'))!;
+
+      // Case 11A: remove op_checkpoints row to simulate a pre-record legacy receipt-only sync tombstone.
+      await engine.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [SYNC_DELETE_TOMBSTONE_OP, String(tombRow.id)]);
+      // Case 11B: age op_checkpoints deleted_at to simulate a stale record from a prior delete-restore-delete cycle.
+      await engine.executeRaw(
+        `UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,deleted_at}', to_jsonb('2020-01-01T00:00:00Z'::text)) WHERE op=$1 AND fingerprint=$2`,
+        [SYNC_DELETE_TOMBSTONE_OP, String(staleRow.id)],
+      );
+
+      // Before rename, both receipt-only and stale-checkpoint tombstones are recognized via their uncompacted receipts.
+      const beforeSlugs = (await readUnreviewedSyncTombstones(engine, 0)).map(r => r.slug);
+      expect(beforeSlugs).toContain('notes/p11-tomb');
+      expect(beforeSlugs).toContain('notes/p11-stale');
+      expect(beforeSlugs).not.toContain('notes/p11-user');
+
+      // Rename live pages onto all three tombstones.
+      await gitAsync(root, 'mv', 'notes/p11-live.md', 'notes/p11-tomb.md');
+      await gitAsync(root, 'mv', 'notes/p11-stale-live.md', 'notes/p11-stale.md');
+      await gitAsync(root, 'mv', 'notes/p11-user-live.md', 'notes/p11-user.md');
+      await commitAll(root, 'rename live pages onto receipt-only, stale, and user-deleted tombstones');
+      const mvRes = await performManagedSync(engine, SYNC_OPTS);
+      expect(mvRes).toMatchObject({ status: 'synced', renamed: 3, deleted: 0 });
+
+      const tombAside = `notes/p11-tomb~purged-${tombRow.id}`;
+      const staleAside = `notes/p11-stale~purged-${staleRow.id}`;
+      const userAside = `notes/p11-user~purged-${userRow.id}`;
+
+      // Both sync-deleted tombstones stay recognized as unreviewed sync tombstones after vacate; user-deleted does not.
+      const afterSlugs = (await readUnreviewedSyncTombstones(engine, 0)).map(r => r.slug);
+      expect(afterSlugs).toContain(tombAside);
+      expect(afterSlugs).toContain(staleAside);
+      expect(afterSlugs).not.toContain(userAside);
+
+      // Wait past 0h cutoff and run automatic cycle purge naturally (no manual timestamp edits).
+      await Bun.sleep(1100);
+      const purge = await purgeDeletedPagesForCycle(engine, 0);
+      expect(purge.held).toBeGreaterThanOrEqual(2);
+      expect(purge.slugs).not.toContain(tombAside);
+      expect(purge.slugs).not.toContain(staleAside);
+      expect((await pageRow(engine, tombAside))?.id).toBe(tombRow.id);
+      expect((await pageRow(engine, staleAside))?.id).toBe(staleRow.id);
+      const tombVers = await engine.executeRaw<{ id: number }>('SELECT id FROM page_versions WHERE page_id=$1', [tombRow.id]);
+      const staleVers = await engine.executeRaw<{ id: number }>('SELECT id FROM page_versions WHERE page_id=$1', [staleRow.id]);
+      expect(tombVers.length).toBeGreaterThanOrEqual(1);
+      expect(staleVers.length).toBeGreaterThanOrEqual(1);
+      // User-deleted tombstone control must NOT have an op_checkpoints sync-delete record created.
+      const userCkpt = await engine.executeRaw<{ fingerprint: string }>('SELECT fingerprint FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [SYNC_DELETE_TOMBSTONE_OP, String(userRow.id)]);
+      expect(userCkpt).toEqual([]);
+
+      // Case 11D (Postgres only — A24 READ COMMITTED TOCTOU race): committing an exact page access rule between
+      // pre-check and UPDATE pages inside vacateTombstoneForRename must refuse and roll back cleanly.
+      if (backend === 'postgres') {
+        await proposeRevision(engine, SOURCE, [{ id: 'other', prefix: 'notes/p11-other', readable_by: ['member:alice-example'] }], { origin: 'cli', store: 'database', approved: true });
+        await gitAsync(root, 'rm', '-q', 'notes/p11-race.md');
+        await commitAll(root, 'sync delete p11-race');
+        await performManagedSync(engine, SYNC_OPTS);
+        const raceRow = (await pageRow(engine, 'notes/p11-race'))!;
+
+        let ruleCommit: Promise<unknown> | undefined;
+        let raceState = '';
+        const proxyTx = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+          get(target, prop) {
+            if (prop === 'executeRaw') {
+              return async (sql: string, params?: unknown[]) => {
+                if (/^WITH prev AS/.test(sql.trim())) {
+                  ruleCommit = proposeRevision(
+                    engine,
+                    SOURCE,
+                    [
+                      { id: 'other', prefix: 'notes/p11-other', readable_by: ['member:alice-example'] },
+                      { id: 'exact-p11', prefix: 'notes/p11-race', readable_by: ['member:alice-example'] },
+                    ],
+                    { origin: 'cli', approved: true },
+                  );
+                  raceState = await Promise.race([
+                    ruleCommit.then(() => 'committed'),
+                    Bun.sleep(3000).then(() => 'blocked'),
+                  ]);
+                }
+                return target.executeRaw(sql, params);
+              };
+            }
+            const val = Reflect.get(target, prop);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+
+        let vacateError = '';
+        try {
+          await engine.transaction(tx => withCoordinatedWrite(tx, [SOURCE], () => vacateTombstoneForRename(proxyTx(tx), {
+            sourceId: SOURCE,
+            slug: 'notes/p11-race',
+            tombstoneId: raceRow.id,
+            onMissing: () => new Error('missing'),
+            onAccessRestricted: () => new Error('REFUSED_ACCESS_RULE'),
+          }), { requestId: null, principal: { kind: 'local_cli', id: 'test-a24' } }));
+        } catch (err) {
+          vacateError = (err as Error).message;
+        }
+        await ruleCommit;
+        expect(raceState).toBe('committed');
+        expect(vacateError).toBe('REFUSED_ACCESS_RULE');
+        const raceAfter = await engine.executeRaw<{ slug: string; folder_rule_ids: string[] | null }>('SELECT slug, folder_rule_ids FROM pages WHERE id=$1', [raceRow.id]);
+        expect(raceAfter).toHaveLength(1);
+        expect(raceAfter[0]!.slug).toBe('notes/p11-race');
+        expect(raceAfter[0]!.folder_rule_ids).toEqual(['default:exact-p11']);
       }
     }, { setup: setupRepo, ...open() }), 240_000);
 

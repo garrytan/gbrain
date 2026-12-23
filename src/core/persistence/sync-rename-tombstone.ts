@@ -7,6 +7,7 @@ import { isCodeFilePath, isImageFilePath } from '../sync.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { withTrustKeep } from './context.ts';
+import { SYNC_DELETE_TOMBSTONE_OP } from './sync-delete-tombstones.ts';
 
 const MISSING_ACCESS_FN_RE = /^function (?:[a-z_]+\.)?(?:gbrain_access_state_unreadable|gbrain_access_folder_rules)\([^)]*\) does not exist$/i;
 
@@ -113,9 +114,36 @@ async function moveTombstoneOwnedStores(
   oldSlug: string,
   aside: string,
   tombstoneId: number,
+  oldSourcePath: string | null,
 ): Promise<void> {
   type Savepoint = Pick<BrainEngine, 'executeRaw'>;
-  const steps: ReadonlyArray<{ table: string; columns?: readonly string[]; sql?: string; params?: unknown[]; run?: (sp: Savepoint) => Promise<unknown> }> = [
+  const steps: ReadonlyArray<{ table: string | readonly string[]; columns?: readonly string[]; sql?: string; params?: unknown[]; run?: (sp: Savepoint) => Promise<unknown> }> = [
+    {
+      table: ['op_checkpoints', 'persistence_requests'],
+      sql: `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+        SELECT $5, p.id::text, jsonb_build_array(jsonb_build_object(
+          'source_id', p.source_id, 'incarnation', sdr.source_incarnation::text, 'page_id', p.id,
+          'slug', $3::text, 'source_path', $6::text, 'request_id', sdr.request_id::text, 'deleted_at', p.deleted_at
+        )), now()
+        FROM pages p
+        JOIN LATERAL (
+          SELECT r.source_incarnation, r.request_id
+          FROM persistence_requests r
+          WHERE r.source_id = p.source_id AND r.slug = $2 AND r.page_id = p.id
+            AND r.intent IS NOT NULL AND NOT r.compacted AND r.state = 'committed'
+            AND r.intent->>'kind' = 'managed_sync_delete' AND r.completed_at >= p.deleted_at
+          ORDER BY r.completed_at DESC, r.sequence DESC
+          LIMIT 1
+        ) sdr ON true
+        WHERE p.id = $4 AND p.source_id = $1 AND p.deleted_at IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM op_checkpoints sdt
+            WHERE sdt.op = $5 AND sdt.fingerprint = p.id::text
+              AND p.deleted_at = (sdt.completed_keys->0->>'deleted_at')::timestamptz
+          )
+        ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`,
+      params: [sourceId, oldSlug, aside, tombstoneId, SYNC_DELETE_TOMBSTONE_OP, oldSourcePath],
+    },
     { table: 'facts', sql: 'DELETE FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $3 AND f.row_num IS NOT NULL AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)', params: [sourceId, oldSlug, aside] },
     { table: 'facts', columns: ['dimension', 'value_hash'], run: sp => dropRekeyDuplicates(sp, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, aside] }) },
     { table: 'facts', sql: 'UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2', params: [sourceId, oldSlug, aside] },
@@ -133,7 +161,7 @@ async function moveTombstoneOwnedStores(
     } catch (error) {
       rethrowCapabilityRefusal(error);
       const missingCol = step.columns && isMissingSchemaObject(error, 'column', [...step.columns]);
-      if (!isMissingSchemaObject(error, 'table', step.table) && !missingCol) throw error;
+      if (!isMissingSchemaObject(error, 'table', Array.isArray(step.table) ? [...step.table] : step.table) && !missingCol) throw error;
     }
   }
 }
@@ -169,7 +197,7 @@ export async function vacateTombstoneForRename(
     if ((moved[0]!.prev_rules ?? []).some(rule => !nextRules.has(rule))) throw input.onAccessRestricted();
     if (await hasExactPageAccessRestriction(tx, input.sourceId, input.slug, aside)) throw input.onAccessRestricted();
     await recordRenameAlias(tx, input.sourceId, input.slug, aside);
-    await moveTombstoneOwnedStores(tx, input.sourceId, input.slug, aside, input.tombstoneId);
+    await moveTombstoneOwnedStores(tx, input.sourceId, input.slug, aside, input.tombstoneId, preimage.page.source_path ?? null);
     return aside;
   });
 }
