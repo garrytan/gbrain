@@ -22,6 +22,8 @@ import {
   toCorpusText,
 } from '../src/core/transcripts/claude-code-jsonl.ts';
 import { claudeCodeAdapter } from '../src/core/transcripts/claude-code.ts';
+import { fenceLibraryExcerpt } from '../src/core/libraries/envelope.ts';
+import { LIBRARY_REPLY_WITHHELD } from '../src/core/libraries/session-mark.ts';
 import { classifyTranscriptWritePromises } from '../src/core/facts/write-promise-classify.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -2148,5 +2150,61 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     const summary = classifyTranscriptWritePromises(hook, { transcriptPath: file });
     expect(summary.exchanges_signalled).toBe(0);
     expect(summary.findings).toEqual([]);
+  });
+
+  test('library-marked sessions withhold AskUserQuestion assistant questions and preview fallbacks while keeping genuine user inputs across both parsers', () => {
+    const excerpt = fenceLibraryExcerpt({
+      librarySlug: 'example-archive',
+      citationId: 'cit:v1:example-archive:0123456789abcdef:doc:p1#raw_bytes=0-60;slice=0123456789abcdef',
+      text: 'RESTRICTED_LIBRARY_SENTENCE_ALPHA',
+    });
+    const libQuestion = 'Should I quote RESTRICTED_LIBRARY_SENTENCE_ALPHA in the summary?';
+    const file = writeJsonl(
+      [
+        userLine('Check the attached archive for notes'),
+        toolUseLine('lib-q1', 'mcp__gbrain__query', { query: 'archive notes' }),
+        toolResultLine('lib-q1', excerpt),
+        toolUseLine('ask-lib-1', 'AskUserQuestion', { questions: [{ question: libQuestion }] }),
+        toolResultLine('ask-lib-1', `The user answered: "${libQuestion}"="Keep only the date".`, {
+          extraEntry: {
+            toolUseResult: {
+              questions: [{ question: libQuestion }],
+              answers: { [libQuestion]: 'Keep only the date' },
+              annotations: {},
+            },
+          },
+        }),
+        toolUseLine('ask-lib-2', 'AskUserQuestion', { questions: [{ question: 'Preview check?' }] }),
+        toolResultLine(
+          'ask-lib-2',
+          'The user answered: "Preview check?"="Yes" selected preview:\nRESTRICTED_LIBRARY_PREVIEW_BETA.',
+        ),
+        queuedAttachment({ type: 'queued_command', commandMode: 'prompt', prompt: 'Remember to cite only public dates' }),
+        toolUseLine('rej-lib-1', 'Bash', { command: 'rm -rf tmp' }),
+        toolResultLine('rej-lib-1', REJECT_PREFIX_SAID + 'Do not delete the folder', {
+          isError: true,
+          extraEntry: { toolDenialKind: 'user-rejected' },
+        }),
+      ],
+      'library-mark-user-inputs.jsonl',
+    );
+
+    const hook = parseTranscript(file);
+    const session = parseClaudeSessionFile(file);
+    expect(hook.libraryMarked).toBe(true);
+    expect(session.turns.map(({ role, text }) => ({ role, text }))).toEqual(hook.turns);
+
+    const corpus = toCorpusText(hook.turns);
+    expect(corpus).not.toContain('RESTRICTED_LIBRARY_SENTENCE_ALPHA');
+    expect(corpus).not.toContain('RESTRICTED_LIBRARY_PREVIEW_BETA');
+    expect(hook.turns.some((t) => t.role === 'assistant' && t.text === LIBRARY_REPLY_WITHHELD)).toBe(true);
+
+    const genuineTexts = hook.genuineUserTurnIndexes.map((idx) => hook.turns[idx]!.text);
+    expect(genuineTexts).toEqual([
+      'Check the attached archive for notes',
+      'Keep only the date',
+      'Remember to cite only public dates',
+      'Do not delete the folder',
+    ]);
   });
 });

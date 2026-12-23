@@ -39,6 +39,8 @@ import type { ConfineTranscriptResult, ParsedTranscript, ToolCallRecord } from '
 import { capToolCallInput, TRANSCRIPT_HARD_CAP_BYTES, TRANSCRIPT_MAX_BYTES_DEFAULT } from './claude-code-jsonl.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isRepeatedCodexUserTurn, mapCodexLine } from './codex.ts';
+import { LibraryMarkTracker, withholdInput } from '../libraries/session-mark.ts';
+import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /** Head window kept on over-budget reads: session_meta is byte 0 of a rollout
  * and carries the identity a pure tail read would lose (codex.ts rationale). */
@@ -126,7 +128,7 @@ function isCodexBookkeeping(entry: unknown): boolean {
 
 export function parseCodexHookTranscript(
   path: string,
-  opts: { maxBytes?: number; collectToolCalls?: boolean } = {},
+  opts: { maxBytes?: number; collectToolCalls?: boolean; checkSkippedForLibraries?: boolean } = {},
 ): ParsedCodexTranscript {
   // Same contract as parseTranscript's collectToolCalls: the data exists only
   // for the memorable receipt, so collection is OPT-IN — the session-end lane
@@ -134,8 +136,12 @@ export function parseCodexHookTranscript(
   const collectToolCalls = opts.collectToolCalls === true;
   const budget = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_MAX_BYTES_DEFAULT));
   const size = statSync(path).size;
+  const library = new LibraryMarkTracker();
   let raw: string;
   let bytesRead: number;
+  let headLines = -1;
+  let skippedFrom = 0;
+  let skippedTo = 0;
   if (size <= budget) {
     raw = readFileSync(path, 'utf8');
     bytesRead = size;
@@ -148,7 +154,11 @@ export function parseCodexHookTranscript(
       const hn = readSync(fd, hbuf, 0, head, 0);
       const tbuf = Buffer.alloc(tailBytes);
       const tn = readSync(fd, tbuf, 0, tailBytes, size - tailBytes);
-      raw = hbuf.subarray(0, hn).toString('utf8') + '\n' + tbuf.subarray(0, tn).toString('utf8');
+      const headText = hbuf.subarray(0, hn).toString('utf8');
+      headLines = headText.split('\n').length;
+      skippedFrom = hbuf.subarray(0, hn).lastIndexOf(0x0a) + 1; // re-read the line the head window cut
+      skippedTo = size - tailBytes;
+      raw = headText + '\n' + tbuf.subarray(0, tn).toString('utf8');
       bytesRead = hn + tn;
     } finally {
       closeSync(fd);
@@ -166,7 +176,8 @@ export function parseCodexHookTranscript(
   let skippedLines = 0;
   let headerLines = 0;
 
-  for (const line of raw.split('\n')) {
+  for (const [i, line] of raw.split('\n').entries()) {
+    if (i === headLines && opts.checkSkippedForLibraries === true) observeSkippedRange(path, skippedFrom, skippedTo, library);
     const t = line.trim();
     if (!t) continue;
     let entry: unknown;
@@ -177,6 +188,7 @@ export function parseCodexHookTranscript(
       continue;
     }
     parsedLines++;
+    library.observe(entry);
     const mapped = mapCodexLine(entry);
     switch (mapped.kind) {
       case 'session':
@@ -192,7 +204,7 @@ export function parseCodexHookTranscript(
         turns.push({ role: mapped.message.role, text: mapped.message.text });
         break;
       case 'assistant':
-        turns.push({ role: mapped.message.role, text: mapped.message.text });
+        turns.push(library.keep({ role: mapped.message.role, text: mapped.message.text }));
         break;
       case 'tool_call':
         // Stamped at the slot it precedes — the claude parser's semantics, so
@@ -202,7 +214,8 @@ export function parseCodexHookTranscript(
         if (collectToolCalls) {
           // Same per-string bound as the claude lane's record — one ceiling
           // for every harness, or the receipt-size cap only holds for one.
-          toolCalls.push({ name: mapped.name, input: capToolCallInput(mapped.input) });
+          const call = { name: mapped.name, input: capToolCallInput(mapped.input) };
+          toolCalls.push(library.marked && opts.checkSkippedForLibraries === true ? withholdInput(call) : call);
           toolCallTurnIndexes.push(turns.length);
         }
         break;
@@ -228,6 +241,7 @@ export function parseCodexHookTranscript(
     toolCallTurnIndexes,
     sessionId,
     cwd,
+    ...(library.marked ? { libraryMarked: true as const } : {}),
     recognizedOnly: parsedLines > 0 && skippedLines === 0 && headerLines === parsedLines,
   };
 }
