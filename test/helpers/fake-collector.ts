@@ -1,13 +1,14 @@
 /** Stands in for the WhatsApp collector process where the client library isn't: it says what child.ts says, on made-up data. */
 import { splitJsonLines } from '../../src/core/messages/json-lines.ts';
-import { openQueue } from '../../src/core/messages/queue.ts';
+import { ownQueue } from '../../src/core/messages/child.ts';
 import { finishRun, startRun, turnOn } from '../../src/core/messages/status.ts';
 
 const say = (message: unknown) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const lines = splitJsonLines(Bun.stdin.stream());
 const start = JSON.parse((await lines.next()).value as string);
 if (process.env.FAKE_DIES) { say({ type: 'failed', message: 'the made-up program broke' }); process.exit(1); }
-const queue = openQueue(start.app, start.root);
+process.on('uncaughtException', error => { say({ type: 'failed', message: error.message }); process.exit(1); });
+const queue = ownQueue(start);
 if (start.key === null) {
   await queue.readArrivals(({ raw }) => [JSON.parse(raw)], { retry: true });
   process.exit(0);

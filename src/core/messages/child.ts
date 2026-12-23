@@ -16,6 +16,8 @@ import type { Baileys, CollectorEvent, WhatsAppOptions } from './whatsapp/collec
 export interface CollectorStart {
   app: 'whatsapp';
   root: string;
+  /** The brain the messages belong to, as the server read it from its file. */
+  brain: string;
   /** Base64, 32 bytes. Null when the app isn't linked any more: what it left is read, and nothing is connected. */
   key: string | null;
   pair?: WhatsAppOptions['pair'];
@@ -28,6 +30,14 @@ export const ALREADY_RUNNING = 75;
 export const ENDED = 0;
 
 const send = (message: CollectorMessage): void => { try { writeSync(1, `${JSON.stringify(message)}\n`); } catch { /* the server has gone; the input's end stops us */ } };
+
+/** The queue the server meant. A folder put back in the meantime has another file at the same path, maybe another brain's. */
+export function ownQueue({ app, root, brain }: Pick<CollectorStart, 'app' | 'root' | 'brain'>): MessageQueue {
+  const queue = openQueue(app, root);
+  if (queue.get('brain') === brain) return queue;
+  queue.close();
+  throw new Error('The messages here belong to another brain now.');
+}
 
 export async function runCollector(test: Pick<WhatsAppOptions, 'connection' | 'waits' | 'newestVersion'> = {}): Promise<number> {
   process.umask(0o077);
@@ -44,7 +54,7 @@ export async function runCollector(test: Pick<WhatsAppOptions, 'connection' | 'w
   const first = await lines.next();
   if (first.done) throw new Error('The collector was started without its login key.');
   const start = JSON.parse(first.value) as CollectorStart;
-  const queue = openQueue(start.app, start.root);
+  const queue = ownQueue(start);
   // Waits a little: the collector of a server that has just been restarted may still be stopping.
   const lock = holdLock(messagesDir(start.app, start.root), 'collector', 10_000);
   if (!lock) return ALREADY_RUNNING;

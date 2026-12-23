@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import cookieParser from 'cookie-parser';
 import express from 'express';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import type { AddressInfo, Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -265,6 +265,68 @@ describe('/admin/api/v1/message-connections', () => {
     await owner.collectors.save();
     expect(owner.taken.join()).toContain('not for the new name');
     await owner.collectors.stop();
+    queue.close();
+  });
+
+  /** Puts another brain's folder in the place of the one in use, as a restore does. */
+  const swapFolder = () => {
+    const theirs = openQueue('whatsapp', join(t.root, 'theirs'));
+    theirs.set('brain', 'brain-b');
+    theirs.receive([message('b', 'of the other brain')]);
+    theirs.close();
+    renameSync(join(t.root, 'whatsapp'), join(t.root, 'before'));
+    renameSync(join(t.root, 'theirs/whatsapp'), join(t.root, 'whatsapp'));
+  };
+  const untouched = () => {
+    const queue = openQueue('whatsapp', t.root);
+    try { return { on: queue.get('on'), brain: queue.get('brain'), unsaved: queue.unsavedCount(), runs: queue.db.query('SELECT count(*) AS n FROM runs').get() }; } finally { queue.close(); }
+  };
+  const THEIRS = { on: null, brain: 'brain-b', unsaved: 1, runs: { n: 0 } };
+
+  test('a folder put back while the server runs is looked at again before anything is linked, collected or saved', async () => {
+    t = await setUp();
+    await link();
+    swapFolder();
+    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'needs_you', account_label: null, unsaved_messages: 0, problem: { code: 'other_brain' } });
+    await t.collectors.save();
+    expect(await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } })).toMatchObject({ status: 409 });
+    expect(t.saved).toEqual([]);
+    expect(untouched()).toEqual(THEIRS);
+    // The other brain's server can go on: nothing here holds the folder.
+    const owner = other(t.root);
+    await owner.collectors.save();
+    expect(owner.taken.join()).toContain('of the other brain');
+    await owner.collectors.stop();
+  });
+
+  test('a folder put back in the moment a collector starts is left alone by it', async () => {
+    t = await setUp();
+    openQueue('whatsapp', t.root).close();
+    const get = t.secrets.get.bind(t.secrets);
+    t.secrets.get = key => { t.secrets.get = get; swapFolder(); return get(key); };
+    await t.collectors.startPairing('whatsapp', { method: 'phone_code', phone: '15550000100' });
+    await until('the end of the link', () => t.collectors.pairing('whatsapp')?.status === 'failed');
+    expect(t.collectors.pairing('whatsapp')?.problem?.message).toContain('another brain');
+    await t.collectors.save();
+    expect(t.saved).toEqual([]);
+    expect(untouched()).toEqual(THEIRS);
+  });
+
+  test('a brain whose name cannot be read right now shows and saves nothing, also when it could be read before', async () => {
+    t = await setUp();
+    await link();
+    const queue = openQueue('whatsapp', t.root);
+    queue.receive([message('a', 'waits')]);
+    t.brain.id = async () => { throw new Error('no answer'); };
+    await t.collectors.save();
+    expect(t.saved).toEqual([]);
+    expect(queue.unsavedCount()).toBe(1);
+    const shown = await t.call('');
+    expect(shown.status).toBeGreaterThanOrEqual(500);
+    expect(JSON.stringify(shown.body)).not.toContain('0100');
+    t.brain.id = async () => 'brain-a';
+    await t.collectors.save();
+    expect(t.saved.join()).toContain('waits');
     queue.close();
   });
 
