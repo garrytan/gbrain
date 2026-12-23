@@ -210,6 +210,34 @@ export function newHoldingPageFrontmatter(row: Pick<WriteRequest, 'id' | 'operat
 const PRIVACY_FLAG_KEYS = ['visibility', ...Object.keys(PRIVACY_ALIASES)];
 const READERS_KEY = 'readable_by';
 
+/** The labels that say who reads the page, for a writer that composes the page's frontmatter anew and has to leave them as they are (an empty `readable_by` closes a page too). */
+export function keptReaderLabels(page: { frontmatter?: Record<string, unknown> | null } | null | undefined): Record<string, unknown> {
+  const stored = page?.frontmatter ?? {};
+  return Object.fromEntries([...PRIVACY_FLAG_KEYS, READERS_KEY].filter(key => Object.hasOwn(stored, key)).map(key => [key, stored[key]]));
+}
+
+/** The label of a page gbrain saves when it was made from something other readers don't get, or when the person or agent that has it saved asks for it. */
+export const PRIVATE_LABEL = { visibility: 'private' } as const;
+
+/** Why the page is private: this save asks for it or read something hidden (`now`), or a setting or the run it resumes asked (`before`). */
+export type PrivateRequest = 'now' | 'before';
+
+/**
+ * The reader labels of a page gbrain writes: the ones it has, and the private one when `asked` says so. An earlier request
+ * leaves a live page alone that somebody has since set to `visibility: world`; a deleted page's label opens nothing.
+ */
+export function savedPageLabels(page: { frontmatter?: Record<string, unknown> | null; deleted_at?: unknown } | null | undefined, asked?: PrivateRequest): Record<string, unknown> {
+  const kept = keptReaderLabels(page);
+  return !asked || (asked === 'before' && kept.visibility === 'world' && !page?.deleted_at) ? kept : { ...kept, ...PRIVATE_LABEL };
+}
+
+/** Whether a save's `--visibility` asks for a private page. Any other value refuses, so a misspelled one never saves an open page. */
+export function privateSaveRequested(value: string | undefined, where: string): boolean {
+  if (value === undefined) return false;
+  if (value === PRIVATE_LABEL.visibility) return true;
+  throw opError('invalid_params', `${where} takes only the value private.`, `Write ${where} private, or leave it out: anyone you added to the brain or source can then read the page.`);
+}
+
 /** GST-2518: the labels a held write asked to change: the stored values the page kept and the requested ones (null: absent). */
 export interface HeldPrivacyLabels { keys: string[]; kept: Record<string, unknown>; requested: Record<string, unknown> }
 
