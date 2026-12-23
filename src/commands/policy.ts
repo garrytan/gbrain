@@ -11,7 +11,7 @@
  *   gbrain policy check <verb> [--amount 60 --currency USD] [--merchant <m>] [--to <class>] [--json]
  *   gbrain policy presets [--json]
  *   gbrain policy status [--json]
- *   gbrain policy enforce advisory|enforced|host (on = enforced, off = advisory)
+ *   gbrain policy enforce advisory|enforced|host [--dry-run] (on = enforced, off = advisory)
  *   gbrain policy approve <approval_id> [--json]
  *   gbrain policy setup --harness claude-code|codex|openclaw [--preset <name>] [--dry-run] [--gbrain-bin <path>] [--json]
  *   gbrain policy test <tool> [--input <json>] [--harness claude-code|codex|openclaw] [--json]
@@ -54,7 +54,7 @@ export function usage(): string {
     '                                                       what policy_check answers, e.g. gbrain policy check send --to new',
     '  presets [--json]                                     the named presets',
     '  status [--json]                                      the state, the enforcement mode, and when each client last fetched the policy',
-    '  enforce advisory|enforced|host                       advisory (default) answers advice; enforced refuses gbrain\'s own denied or',
+    '  enforce advisory|enforced|host [--dry-run]           advisory (default) answers advice; enforced refuses gbrain\'s own denied or',
     '                                                       unapproved outside actions; host leaves your host in charge (on/off: enforced/advisory)',
     '  approve <approval_id> [--json]                       let an agent run the one action a policy_approval_required named, once, within 10 minutes',
     '  setup --harness claude-code|codex|openclaw [--preset <name>] [--dry-run] [--gbrain-bin <path>] [--json]',
@@ -258,9 +258,16 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
       case 'enforce': {
         const mode = parseEnforcementMode(rest.find(a => !a.startsWith('-')));
         if (!mode) throw opError('invalid_params', 'enforce needs a mode.', `Run gbrain policy enforce ${ENFORCEMENT_MODES.join('|')} (on and off are aliases for enforced and advisory).`);
+        if (rest.includes('--dry-run')) {
+          const was = (await readEnforcement(engine)).mode;
+          out({ status: 'dry_run', mode, was }, `Dry run: enforcement ${was === mode ? `already is ${mode}` : `would change from ${was} to ${mode}, after you type a code`}. Nothing was changed.`);
+          return;
+        }
         const result = await setEnforcement(engine, mode);
         await republish(engine);
-        out(result, result.status === 'unchanged' ? `Enforcement already is ${mode}.` : `Enforcement is now ${describeMode(mode)}`);
+        const hooks = await (await import('../core/setup/policy-hook.ts')).reconcilePolicyHooks(engine, { confirmed: result.status === 'changed' && result.was === 'enforced' });
+        out({ ...result, hooks }, [result.status === 'unchanged' ? `Enforcement already is ${mode}.` : `Enforcement is now ${describeMode(mode)}`, ...hooks.filter(h => h.state !== 'kept').map(h => `${h.harness}: ${h.detail}.`)].join('\n'));
+        if (hooks.some(h => h.state === 'failed' || (h.state === 'needs_retrust' && mode === 'enforced'))) setCliExitVerdict(1);
         return;
       }
       case 'approve': {

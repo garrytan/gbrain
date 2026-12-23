@@ -81,7 +81,9 @@ Flags:
                        in the first 3 sessions). Later: gbrain onboarding off.
 
   --remove             Remove exactly what setup wrote (unchanged entries only), the
-                       brain-first instruction block included. The brain and your
+                       brain-first instruction block included, and this gbrain
+                       folder's policy hooks (if your agent policy may be enforced, you
+                       type a code first, in your own terminal). The brain and your
                        notes stay. Combine with --dry-run to preview.
   --no-instructions    Opt out of the brain-first instruction block (see below); an
                        existing block is removed and the opt-out is remembered.

@@ -5,10 +5,10 @@
  * command again) finishes whatever is left and keeps what is done:
  *   1. policy: keep the served owner policy, or apply a preset (--preset, or ask-all when there is none). A preset that
  *      only narrows applies without a code; a widening one stays pending with the owner's command.
- *   2. hooks: the PreToolUse and PostToolUse hooks for Claude Code or Codex (setup/policy-hook.ts syncPolicyHook, written
+ *   2. enforcement: enforced, which asks the owner for the one code (a terminal with no agent marker).
+ *   3. hooks: the PreToolUse and PostToolUse hooks for Claude Code or Codex (setup/policy-hook.ts syncPolicyHook, written
  *      once, Codex trust entries owned by their hash), or, for OpenClaw, a check that the gbrain plugin carrying the
  *      before_tool_call gate is installed (gbrain setup openclaw installs it).
- *   3. enforcement: enforced, which asks the owner for the one code (a terminal with no agent marker).
  *   4. served: publish served.json, the file the hooks fall back to.
  * The answer names each step's state, the effective protection (active, restart, needs_retrust or not_active), the
  * served revisions and a diagnostic without file contents. The exit code is 1 whenever the harness is not protected
@@ -29,7 +29,7 @@ import { readToolMap } from '../core/policy/tool-map.ts';
 import { readServedFile, tryPublishServedPolicy } from '../core/policy/served.ts';
 import { decideFromFile, HOOK_HARNESSES, isHookHarness, renderHookOutput, type HookHarness } from '../core/policy/hook.ts';
 import { previewPreTool } from '../core/policy/hook-serve.ts';
-import { inspectPolicyHook, syncPolicyHook, type PolicyHookPaths } from '../core/setup/policy-hook.ts';
+import { inspectPolicyHook, policyHookEnforcement, reconcilePolicyHooks, syncPolicyHook, type PolicyHookPaths } from '../core/setup/policy-hook.ts';
 
 export type SetupStepName = 'policy' | 'hooks' | 'enforcement' | 'served';
 export interface SetupStep { step: SetupStepName; state: 'done' | 'kept' | 'pending' | 'failed' | 'planned'; detail: string; next?: string[] }
@@ -73,8 +73,8 @@ export async function setupPlan(engine: BrainEngine, o: PolicySetupOptions): Pro
   return [
     `gbrain policy setup --harness ${o.harness} will:`,
     `  1. policy: ${preset ? `apply the ${preset} preset (no code when it only narrows what agents may do)` : `keep the owner policy (${owner.state}${owner.served_revision ? `, revision ${owner.served_revision}` : ''})`}`,
-    `  2. hooks: ${o.harness === 'openclaw' ? 'check that gbrain\'s OpenClaw plugin (its before_tool_call gate) is installed' : `write gbrain's PreToolUse and PostToolUse hooks for ${o.harness}`}`,
-    `  3. enforcement: ${mode === 'enforced' ? 'already enforced' : `${mode} → enforced (asks you for one code)`}`,
+    `  2. enforcement: ${mode === 'enforced' ? 'already enforced' : `${mode} → enforced (asks you for one code)`}`,
+    `  3. hooks: ${o.harness === 'openclaw' ? 'check that gbrain\'s OpenClaw plugin (its before_tool_call gate) is installed' : `write gbrain's PreToolUse and PostToolUse hooks for ${o.harness}`}`,
     '  4. served: publish served.json, which the hooks read when gbrain serve is not running',
     `  Tool map (${map.source === 'owner' ? 'yours' : 'the shipped default'}): ${map.entries.map(e => `${e.id} → ${e.verb}`).join(', ')}`,
   ];
@@ -106,8 +106,18 @@ export async function policySetup(engine: BrainEngine, o: PolicySetupOptions): P
   } else if (owner.state === 'ok') steps.push({ step: 'policy', state: 'kept', detail: `serving revision ${owner.served_revision}` });
   else steps.push({ step: 'policy', state: 'pending', detail: `the owner policy is ${owner.state}, so agents get ask-first answers until the owner fixes it`, ...(stateFix(owner)?.argv ? { next: stateFix(owner)!.argv! } : {}) });
 
-  // 2. hooks
+  // 2. enforcement: the one code.
+  const before = await readEnforcement(engine);
+  if (before.mode === 'enforced' && !before.unverified) steps.push({ step: 'enforcement', state: 'kept', detail: 'already enforced' });
+  else if (o.dryRun) steps.push({ step: 'enforcement', state: 'planned', detail: `${before.mode} → enforced` });
+  else try {
+    await setEnforcement(engine, 'enforced', { probe: o.probe });
+    steps.push({ step: 'enforcement', state: 'done', detail: `${before.mode} → enforced` });
+  } catch (e) { fail('enforcement', e, confirmNext(e) ?? ['gbrain', 'policy', 'enforce', 'enforced']); }
+
+  // 3. hooks, after the code: only a brain the owner enforced may take over a hook that is enforced for another one
   let hookState: 'active' | 'restart' | 'needs_retrust' | 'missing' = 'missing';
+  let wrote = false;
   if (o.harness === 'openclaw') {
     let version: number | null = null;
     const need = (await import('../core/setup/openclaw-skill-plugin-code.ts')).OPENCLAW_SKILL_PLUGIN_CODE_VERSION;
@@ -118,38 +128,47 @@ export async function policySetup(engine: BrainEngine, o: PolicySetupOptions): P
       : { step: 'hooks', state: 'pending', detail: version === null ? 'gbrain\'s OpenClaw plugin is not installed, so nothing gates OpenClaw\'s tool calls'
         : `gbrain's OpenClaw plugin is code ${version}, older than this gbrain's policy gate (code ${need}: stale-copy gating and dispatched MCP tool names)`, next: ['gbrain', 'setup', 'openclaw'] });
   } else {
-    const out = syncPolicyHook({ harness: o.harness, gbrainBin: o.gbrainBin, ...(o.gbrainHome ? { gbrainHome: o.gbrainHome } : {}), ...(o.paths ? { paths: o.paths } : {}), dryRun: o.dryRun, rerun: argvOf(o).join(' ') });
+    const out = syncPolicyHook({ harness: o.harness, enforcement: await policyHookEnforcement(engine), gbrainBin: o.gbrainBin, ...(o.gbrainHome ? { gbrainHome: o.gbrainHome } : {}), ...(o.paths ? { paths: o.paths } : {}), dryRun: o.dryRun, rerun: argvOf(o).join(' ') });
     if (out.action === 'print') { diagnostic ??= out.detail; steps.push({ step: 'hooks', state: 'failed', detail: out.detail, ...(out.next ? { next: out.next.split(' ') } : {}) }); }
     else steps.push({ step: 'hooks', state: o.dryRun ? 'planned' : out.action === 'keep' ? 'kept' : 'done', detail: out.detail });
-    if (!o.dryRun) {
-      const seen = inspectPolicyHook(o.harness, o.paths);
-      hookState = seen.state === 'active' ? (out.restart ? 'restart' : 'active') : seen.state === 'needs_retrust' ? 'needs_retrust' : 'missing';
-      if (seen.state === 'needs_retrust') steps.push({ step: 'hooks', state: 'pending', detail: seen.detail });
-    }
+    wrote = out.restart;
   }
 
-  // 3. enforcement: the one code.
-  const before = await readEnforcement(engine);
-  if (before.mode === 'enforced' && !before.unverified) steps.push({ step: 'enforcement', state: 'kept', detail: 'already enforced' });
-  else if (o.dryRun) steps.push({ step: 'enforcement', state: 'planned', detail: `${before.mode} → enforced` });
-  else try {
-    await setEnforcement(engine, 'enforced', { probe: o.probe });
-    steps.push({ step: 'enforcement', state: 'done', detail: `${before.mode} → enforced` });
-  } catch (e) { fail('enforcement', e, confirmNext(e) ?? ['gbrain', 'policy', 'enforce', 'enforced']); }
-
   // 4. served
+  let servedOk = true;
   if (o.dryRun) steps.push({ step: 'served', state: 'planned', detail: 'publish served.json' });
   else {
     const published = await tryPublishServedPolicy(engine, o.home ? { home: o.home } : {});
+    servedOk = published.ok;
     if (published.ok) steps.push({ step: 'served', state: 'done', detail: `served.json generation ${published.generation}` });
     else fail('served', new Error(`${published.code}: ${published.message}`));
   }
 
+  // The hooks' own commands say what the brain says now, and what they protect is read back from the files.
+  let elsewhere: string[] | null = null;
+  if (!o.dryRun) {
+    for (const m of await reconcilePolicyHooks(engine, o.paths ? { paths: o.paths } : {})) {
+      const own = m.harness === o.harness;
+      if (own) wrote ||= m.state === 'updated';
+      const rerun = ['gbrain', 'policy', 'setup', '--harness', m.harness];
+      if (m.state === 'failed') {
+        if (!own) elsewhere ??= rerun;
+        if (!own || !steps.some(s => s.step === 'hooks' && s.state === 'failed')) fail('hooks', new Error(m.detail), own ? undefined : rerun);
+      } else if ((m.state === 'unmarked' || m.state === 'needs_retrust') && !own) steps.push({ step: 'hooks', state: 'kept', detail: m.detail });
+    }
+    if (o.harness !== 'openclaw') {
+      const seen = inspectPolicyHook(o.harness, o.paths);
+      const failed = steps.some(s => s.step === 'hooks' && s.state === 'failed');
+      hookState = seen.state === 'needs_retrust' ? 'needs_retrust' : seen.state === 'active' && seen.mark === 'enforced' && !failed ? (wrote ? 'restart' : 'active') : 'missing';
+      if (seen.state === 'needs_retrust') steps.push({ step: 'hooks', state: 'pending', detail: seen.detail });
+    }
+  }
+
   const mode = (await readEnforcement(engine)).mode;
-  const protection: Protection = mode !== 'enforced' || hookState === 'missing' ? 'not_active' : hookState;
+  const protection: Protection = mode !== 'enforced' || hookState === 'missing' || !servedOk ? 'not_active' : hookState;
   const open = steps.some(s => s.state === 'pending' || s.state === 'failed');
   const revisions = Object.fromEntries(await Promise.all((['owner', 'company'] as const).map(async s => [s, (await resolvePolicy(engine, s)).served_revision] as const)));
-  return { harness: o.harness, steps, protection, enforcement: mode, revisions, next: open && !o.dryRun ? argvOf(o) : null, ...(diagnostic ? { diagnostic } : {}) };
+  return { harness: o.harness, steps, protection, enforcement: mode, revisions, next: open && !o.dryRun ? (elsewhere && protection !== 'not_active' && protection !== 'needs_retrust' ? elsewhere : argvOf(o)) : null, ...(diagnostic ? { diagnostic } : {}) };
 }
 
 export function describeSetup(r: PolicySetupResult): string {

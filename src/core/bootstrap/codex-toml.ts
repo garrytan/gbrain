@@ -766,6 +766,59 @@ export function replaceCodexTomlTable(
   return 'replaced';
 }
 
+export interface CodexTrustEdit {
+  path: string[];
+  /** null only moves the entry (`from`), whatever is in it. */
+  hash: string | null;
+  /** Hashes at `path` that the caller owns and may move to `hash`. */
+  owned: ReadonlySet<string>;
+  /** Where the entry stands now, when the hook has moved: the table is renamed with everything in it. */
+  from?: string[];
+}
+
+/**
+ * Plan the hook trust entries for one write: `remove` drops stale tables (one that cannot be located stays), `set` gives
+ * each path its hash. An owned hash is replaced where it stands, so the entry's other keys, comments and spelling (a
+ * table, an inline table or a dotted key) survive; a missing entry is appended. Throws before anything is written when an
+ * entry holds a hash the caller does not own, or when the edit would change anything else. `write` is null when nothing changes;
+ * `after` is the whole document as it will be.
+ */
+export function planCodexTrust(configPath: string, edits: { remove?: string[][]; set: CodexTrustEdit[]; comment?: string }): { write: (() => void) | null; after: Record<string, unknown> } {
+  const file = readTomlText(configPath);
+  let text = file.text;
+  for (const path of edits.remove ?? []) {
+    const next = removeTableText(text, path);
+    if (next !== 'absent' && next !== 'unlocatable') text = next;
+  }
+  for (const { path, hash, owned, from } of edits.set) {
+    if (from) {
+      const was = parseToml(text);
+      const parts = text.split(from.at(-1)!);
+      const next = parts.length === 2 ? parts.join(path.at(-1)!) : text;
+      const now = parseToml(next);
+      if (tableAt(was, path) !== undefined || tableAt(now, from) !== undefined || canonicalJson(tableAt(now, path)) !== canonicalJson(tableAt(was, from)) || canonicalJson(withoutPath(now, path)) !== canonicalJson(withoutPath(was, from))) {
+        throw new Error(`${codexTomlHeader(from)} in ${configPath} could not be moved on its own; the file is left as it was`);
+      }
+      text = next;
+    }
+    if (hash === null) continue;
+    const before = parseToml(text);
+    const table = tableAt(before, path);
+    if (table === undefined) { text = appendTableText(text, configPath, path, { trusted_hash: hash }, edits.comment); continue; }
+    const was = isTable(table) ? table.trusted_hash : undefined;
+    if (was === hash) continue;
+    if (typeof was !== 'string' || !owned.has(was)) throw new Error(`${configPath} already has a different ${codexTomlHeader(path)}`);
+    const parts = text.split(was);
+    const next = parts.length === 2 ? parts.join(hash) : text;
+    const after = parseToml(next);
+    if (canonicalJson(withoutPath(after, path)) !== canonicalJson(withoutPath(before, path)) || canonicalJson(tableAt(after, path)) !== canonicalJson({ ...(table as Record<string, unknown>), trusted_hash: hash })) {
+      throw new Error(`${codexTomlHeader(path)} in ${configPath} could not be changed on its own; the file is left as it was`);
+    }
+    text = next;
+  }
+  return { write: text === file.text ? null : () => file.write(text), after: parseToml(text) };
+}
+
 /**
  * Prepend the top-level `key = <integer>` line (after an optional comment line) at the very top of the file, where it
  * can never land inside a table or a multi-line string. Refuses when the key is already set, or when the result would

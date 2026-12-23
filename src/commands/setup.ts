@@ -34,6 +34,7 @@ import { describePiSkill, readPiSkillState, removePiSkillExtension, syncPiSkillE
 import { hasTurnRuleHook, isTurnRuleHarness, removeTurnRuleHook, syncTurnRuleHook, type TurnHookOutcome, type TurnRuleHarness } from '../core/setup/turn-hook.ts';
 import { inspectTurnHook, TURN_HOOK_NATIVE_INSPECT, turnHookFix, verifyTurnHook, type TurnHookVerdict } from '../core/setup/turn-hook-check.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
+import { isPolicyHookHarness, setupPolicyHookRemoval } from '../core/setup/policy-hook-removal.ts';
 import { cliRenderContext, docsUrl, renderCliError, renderNotice, shellQuote as shellQuoteArgv, type Action, type Notice } from '../core/agent-output.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { BOT_HARNESSES, renderedExposure, sharedTokenNotice, writeExposureNotice, type ExposureServes } from '../core/grants/shared-exposure.ts';
@@ -399,7 +400,7 @@ function parseFlags(args: string[]): SetupFlags | string {
   };
 }
 
-interface Out { json: boolean; lines: string[]; notes: string[] }
+interface Out { json: boolean; lines: string[]; notes: string[]; removing?: { home: string; name: string; receiptPath: string } }
 
 function say(out: Out, line: string): void {
   if (out.json) process.stderr.write(`${line}\n`);
@@ -583,7 +584,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
 
   try {
     const receiptRead = readSetupReceipt(paths.receiptPath);
-    if (flags.remove) return await runRemove(flags, receiptRead.setup, paths.receiptPath, brainHome, out);
+    if (flags.remove) return await runRemove(flags, receiptRead.setup, paths.receiptPath, brainHome, { ...out, removing: { home: brainHome, name: flags.name, receiptPath: paths.receiptPath } });
 
     const hostedUrl = cfg?.remote_mcp?.mcp_url ?? receiptRead.hosted?.mcp_url ?? (receiptRead.hosted ? 'a hosted brain' : undefined);
     if (hostedUrl) return refuse(hostedConnection(hostedUrl, receiptRead.hosted !== null, flags), out);
@@ -847,7 +848,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
   const paths = codexSetupPaths(flags.name);
   try {
     const receiptRead = readCodexSetupReceipt(paths.receiptPath);
-    if (flags.remove) return await runCodexRemove(flags, receiptRead.setup, paths.receiptPath, brainHome, out);
+    if (flags.remove) return await runCodexRemove(flags, receiptRead.setup, paths.receiptPath, brainHome, { ...out, removing: { home: brainHome, name: flags.name, receiptPath: paths.receiptPath } });
 
     const hostedUrl = cfg?.remote_mcp?.mcp_url ?? receiptRead.hosted?.mcp_url ?? (receiptRead.hosted ? 'a hosted brain' : undefined);
     if (hostedUrl) return refuse(hostedConnection(hostedUrl, receiptRead.hosted !== null, flags, 'codex'), out);
@@ -1002,7 +1003,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
 
 async function runCodexRemove(flags: SetupFlags, receipt: CodexSetupReceipt | null, receiptPath: string, brainHome: string, out: Out): Promise<number> {
   if (!receipt) {
-    say(out, `No gbrain setup receipt at ${receiptPath}; setup owns nothing here, so nothing was removed.`);
+    say(out, `No gbrain setup receipt at ${receiptPath}; setup owns no connection here, so none was removed.`);
     return finish(out, { harness: 'codex', dryRun: flags.dryRun, remove: true, steps: [], states: [], verify: null, notices: [], notes: [], resolver: await resolverFor('codex', flags, '') });
   }
   if (receipt.gbrain_home !== brainHome) {
@@ -1035,7 +1036,7 @@ function hostedConnection(url: string, wired: boolean, flags: Pick<SetupFlags, '
 
 async function runRemove(flags: SetupFlags, receipt: ClaudeSetupReceipt | null, receiptPath: string, brainHome: string, out: Out): Promise<number> {
   if (!receipt) {
-    say(out, `No gbrain setup receipt at ${receiptPath}; setup owns nothing here, so nothing was removed.`);
+    say(out, `No gbrain setup receipt at ${receiptPath}; setup owns no connection here, so none was removed.`);
     return finish(out, { dryRun: flags.dryRun, remove: true, steps: [], states: [], verify: null, notices: [], notes: [], resolver: await resolverFor('claude-code', flags, '') });
   }
   if (receipt.gbrain_home !== brainHome) {
@@ -1513,7 +1514,8 @@ async function finish(out: Out, doc: {
   const householdFailed = !!hh && (!hh.result || !!hh.result.error || hh.result.steps.some(s => s.state === 'blocked'));
   const tm = doc.dryRun ? undefined : doc.layout?.team;
   const teamFailed = !!tm && (!tm.result || !!tm.result.error || teamBlocked(tm.result));
-  const code = skillsFailed(doc.skills ?? null) || doc.resolver?.error || !servesOk(doc.serves ?? null) || importsFailed.length || householdFailed || teamFailed ? 1 : doc.history?.exit ?? 0;
+  const policyHooks = out.removing && isPolicyHookHarness(harness) ? await setupPolicyHookRemoval({ ...out.removing, harness, dryRun: doc.dryRun, say: (line) => say(out, line) }) : null;
+  const code = policyHooks?.failed || skillsFailed(doc.skills ?? null) || doc.resolver?.error || !servesOk(doc.serves ?? null) || importsFailed.length || householdFailed || teamFailed ? 1 : doc.history?.exit ?? 0;
   const plugins = harness === 'claude-code' && !doc.remove ? claudeCodeChannelPlugins() : [];
   const exposure = plugins.length ? sharedTokenNotice({ kind: 'stdio', harness }, { channelPlugins: plugins, serves: exposureServesVia(doc.launcher) }) : null;
   const notices = rewriteMissingHarnessNotices(exposure ? [...doc.notices, exposure] : doc.notices, harness, doc.harnessBinary, { dryRun: doc.dryRun, wired: !!state });
@@ -1521,7 +1523,7 @@ async function finish(out: Out, doc: {
     await writeJsonDocument(`${JSON.stringify({
       harness, dry_run: doc.dryRun, remove: doc.remove ?? false,
       ...(doc.target ? { target: doc.target } : {}), ...(doc.consent ? { consent: doc.consent } : {}),
-      steps: doc.steps, preserved: doc.preserved ?? [], instructions: doc.instructions ?? null, skills: doc.skills ?? null, ...(doc.resolver ? { skill_resolver: doc.resolver } : {}), ...(doc.turnHook ? { turn_hook_check: doc.turnHook } : {}), ...(doc.harnessBinary ? { harness_binary: doc.harnessBinary } : {}), states: doc.states, state, verify: doc.verify,
+      steps: doc.steps, preserved: doc.preserved ?? [], ...(policyHooks ? { policy_hooks: { ...policyHooks, ...(policyHooks.refusal ? { refusal: policyHooks.refusal.toJSON() } : {}) } } : {}), instructions: doc.instructions ?? null, skills: doc.skills ?? null, ...(doc.resolver ? { skill_resolver: doc.resolver } : {}), ...(doc.turnHook ? { turn_hook_check: doc.turnHook } : {}), ...(doc.harnessBinary ? { harness_binary: doc.harnessBinary } : {}), states: doc.states, state, verify: doc.verify,
       ...(doc.serves ? { serves: doc.serves } : {}),
       ...(doc.layout ? { brain_layout: doc.layout } : {}),
       ...(doc.history ? { history: { ...doc.history, lines: undefined } } : {}),

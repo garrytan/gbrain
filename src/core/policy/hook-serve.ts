@@ -31,7 +31,7 @@ import { policyHookRequestProblem } from '../context/policy-hook-ipc.ts';
 import { getLedgerAction, ledgerReader, logAction, policyReserve, usageLookup, withHookWrite, withReservationLock } from '../ledger/store.ts';
 import { readBrainRef } from '../brain-ref.ts';
 import { budgetExhausted, checkPolicy } from './check.ts';
-import { readEnforcement } from './enforcement.ts';
+import { readEnforcement, UNKNOWN_BRAIN } from './enforcement.ts';
 import { matchToolCall, readToolMap, type MappedCall } from './tool-map.ts';
 import { APPROVAL_VALID_MS, claimApproval, createApprovalRequest, describeEffect, findApprovedRequest, paramsDigest, releaseClaim, type ApprovalBinding } from './approvals.ts';
 import { DRAFT_ONLY_DOCS_ANCHOR, evaluateDraftOnlySendNarrow } from './draft-only-narrow.ts';
@@ -53,12 +53,15 @@ function summaryOf(req: PolicyHookRequest, m: MappedCall): string {
 }
 
 export async function policyHookOnServe(engine: BrainEngine, config: GBrainConfig | null, req: PolicyHookRequest, now = new Date(), sourceId = 'default'): Promise<PolicyHookResponse> {
-  return withHookWrite(() => answerHook(engine, config, req, now, sourceId));
+  const res = await withHookWrite(() => answerHook(engine, config, req, now, sourceId));
+  return res.ok && req.brain !== undefined ? { ...res, brain: req.brain } : res;
 }
 
 async function answerHook(engine: BrainEngine, config: GBrainConfig | null, req: PolicyHookRequest, now: Date, sourceId: string): Promise<PolicyHookResponse> {
   const problem = policyHookRequestProblem(req);
   if (problem) return { ok: false, protocol: 2, error: problem };
+  // A hook the owner enforced for one brain never takes another brain's word that nothing covers the call.
+  if (req.brain !== undefined && req.brain !== (await readBrainRef(engine) ?? UNKNOWN_BRAIN)) return { ok: false, protocol: 2, error: 'wrong_brain' };
   if (req.phase === 'post' && req.tool_use_id) {
     const settled = await settleHookHold(trustedCtx(engine, config, sourceId), req.tool_use_id, !!req.failed, now);
     if (settled) return settled;

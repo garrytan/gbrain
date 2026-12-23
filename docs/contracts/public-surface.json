@@ -3583,6 +3583,7 @@
     "policy_confirm_required": 1,
     "policy_denied": 3,
     "policy_hook_missing": 1,
+    "policy_hook_outdated": 1,
     "policy_hook_silent": 1,
     "policy_hook_timeout": 1,
     "policy_malformed": 1,

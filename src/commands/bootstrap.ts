@@ -91,6 +91,7 @@ import {
   type HarnessDetectOverrides,
 } from '../core/bootstrap/harness.ts';
 import { refreshHarnessSkills } from '../core/bootstrap/harness-skills.ts';
+import { uninstallPolicyHooks } from '../core/setup/policy-hook-removal.ts';
 import { claudeUserSettingsPath, codexConfigPath, opencodeConfigDir, opencodeGlobalConfigPath, opencodeProjectConfigPath } from '../core/bootstrap/host-specs.ts';
 import {
   opencodeEntryKind,
@@ -221,7 +222,7 @@ const SUBCOMMAND_HELP: Record<string, string> = {
     '  Machine two: adopt a cloned agent workspace.',
   uninstall:
     'gbrain bootstrap uninstall [--delete-brain] [--home <dir>] [--yes]\n' +
-    '  Receipt-keyed removal. The repo stays yours.',
+    '  Receipt-keyed removal. The repo stays yours. An enforced agent policy hook needs your code first, also with --yes.',
   interview:
     'gbrain bootstrap interview --init | --set KEY "value" | --skip KEY | --status | --show | --confirm <hash>\n' +
     '  Create/record/read interview state. See `gbrain bootstrap --help` for the per-flag description.',
@@ -1812,6 +1813,8 @@ async function runUninstall(ws: string, rest: string[], home: string, runner: Ex
     // Harness wiring is removed FIRST (#4043 ordering, load-bearing twice
     // over: the token revoke needs the DB alive, and --delete-brain rmSyncs
     // <home>/bootstrap — which would destroy harness.json unconsumed).
+    // The policy hooks may need the owner's code (--yes never stands for it): ask before any teardown, remove them after it.
+    const removePolicyHooks = await uninstallPolicyHooks(effectiveHome, rest);
     const harnessState = readHarnessReceiptState(effectiveHome);
     let harnessRemoved = false;
     if (harnessState.state !== 'absent') {
@@ -1860,7 +1863,7 @@ async function runUninstall(ws: string, rest: string[], home: string, runner: Ex
       ) {
         console.log(`no workspace install on this machine (naming the refusal: ${e.code}); harness wiring removed.`);
         abortIfInjected('uninstall');
-        return 0;
+        return removePolicyHooks();
       }
       throw e;
     }
@@ -1992,7 +1995,7 @@ async function runUninstall(ws: string, rest: string[], home: string, runner: Ex
     console.log(`brain ${result.brain_deleted ? 'DELETED' : 'kept'}; receipt ${result.receipt_removed ? 'consumed' : 'kept'}.`);
     console.log('The workspace repo and its files remain yours — the body is portable by design.');
     abortIfInjected('uninstall');
-    return 0;
+    return removePolicyHooks();
     };
     return resolve(effectiveHome) === resolve(ws) ? body() : withLock(effectiveHome, body);
   });

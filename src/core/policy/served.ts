@@ -21,7 +21,7 @@ import type { GBrainConfig } from '../config.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
 import { readBrainRef } from '../brain-ref.ts';
 import { POLICY_SCOPES, resolvePolicy, type PolicyScope, type PolicyState } from './store.ts';
-import { readEnforcement, type EnforcementMode } from './enforcement.ts';
+import { readEnforcement, UNKNOWN_BRAIN, type EnforcementMode } from './enforcement.ts';
 import { prefilterLines, readToolMap, toolMapDigest, type ToolMapEntry } from './tool-map.ts';
 import type { PolicyRule } from './fence.ts';
 
@@ -78,6 +78,8 @@ function writeAtomic(path: string, text: string): void {
 
 /** The prefilter's first line while nothing is enforced: stay silent until this epoch second, then gate by the map below it. */
 export const PREFILTER_SILENT_UNTIL = '#silent-until';
+/** The prefilter's first line while the policy is enforced, with the brain_ref: a hook enforced for that brain may skip what the map does not name. */
+export const PREFILTER_ENFORCED_FOR = '#enforced-for';
 
 /**
  * Write served.json and the prefilter list for one snapshot, published here or fetched from a hosted brain (hosted.ts).
@@ -90,7 +92,7 @@ export function writeServedSnapshot(snapshot: ServedSnapshot, home?: string): vo
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
   const until = Math.floor((Date.parse(snapshot.written_at) + (snapshot.stale_after_ms || SERVED_STALE_MS)) / 1000);
-  writeAtomic(prefilterPath(home), (snapshot.enforcement.mode === 'enforced' ? '' : `${PREFILTER_SILENT_UNTIL}\t${until}\n`) + prefilterLines(snapshot.tool_map));
+  writeAtomic(prefilterPath(home), (snapshot.enforcement.mode === 'enforced' ? `${PREFILTER_ENFORCED_FOR}\t${snapshot.brain ?? UNKNOWN_BRAIN}\n` : `${PREFILTER_SILENT_UNTIL}\t${until}\n`) + prefilterLines(snapshot.tool_map));
   writeAtomic(servedPath(home), `${JSON.stringify(snapshot, null, 2)}\n`);
 }
 
