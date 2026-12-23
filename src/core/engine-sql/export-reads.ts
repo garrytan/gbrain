@@ -9,7 +9,6 @@ import type { Page } from '../types.ts';
 import { rowToPage } from '../utils.ts';
 import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
-import { ledgerMarksColumnSql } from '../facts/withdrawal-schema.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -58,9 +57,9 @@ export interface ExportWithdrawalRow { visibility: string; fact_hash: string; ma
 
 /** The source's withdrawals and purge tombstones, by visibility, fact hash and subject. */
 export async function listExportWithdrawals(tx: Raw, sourceId: string): Promise<ExportWithdrawalRow[]> {
-  return tx.executeRaw<ExportWithdrawalRow>(`SELECT visibility,fact_hash,${ledgerMarksColumnSql('fact_withdrawals')} AS marks,withdrawn_at,subject,false AS purged
+  return tx.executeRaw<ExportWithdrawalRow>(`SELECT visibility,fact_hash,COALESCE(to_jsonb(fact_withdrawals)->>'marks', '*') AS marks,withdrawn_at,subject,false AS purged
     FROM fact_withdrawals WHERE source_id=$1
-    UNION ALL SELECT visibility,fact_hash,${ledgerMarksColumnSql('fact_purges')},purged_at,subject,true FROM fact_purges WHERE source_id=$1
+    UNION ALL SELECT visibility,fact_hash,COALESCE(to_jsonb(fact_purges)->>'marks', '*'),purged_at,subject,true FROM fact_purges WHERE source_id=$1
     ORDER BY visibility,fact_hash,subject,marks`, [sourceId]);
 }
 

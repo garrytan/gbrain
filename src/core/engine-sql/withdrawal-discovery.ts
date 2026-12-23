@@ -16,7 +16,6 @@
  * rule and the LIKE shortlist) stay at the call site: engine-sql binds every value and splices no text.
  */
 import type { BrainEngine } from '../engine.ts';
-import { ledgerMarksSql } from '../facts/withdrawal-schema.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -62,7 +61,7 @@ const CLAIM_MATCHES_SQL = `SELECT DISTINCT i.id,i.ambiguous
       FROM jsonb_to_recordset($1::text::jsonb) i(id integer,slug text,claim text,visibility text,ambiguous boolean)
       JOIN jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,marks text,subject text)
         ON (i.visibility IS NULL OR i.visibility=w.visibility) AND (w.subject='*' OR w.subject=i.slug)
-          AND w.fact_hash IN (gbrain_fact_fingerprint(i.claim),gbrain_fact_fingerprint_v1(i.claim)) AND ${ledgerMarksSql('w', 'i.claim')}`;
+          AND w.fact_hash IN (gbrain_fact_fingerprint(i.claim),gbrain_fact_fingerprint_v1(i.claim)) AND (w.marks = '*' OR w.marks = gbrain_fact_marks(i.claim))`;
 
 const TARGET_PAGES_SQL = `SELECT slug,id AS page_id,knowledge_revision AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[])`;
 

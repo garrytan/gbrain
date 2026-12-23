@@ -55,7 +55,7 @@ const sqlText = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 /** SQL twin of `claimMarks`. It brackets each mark with chr(1) and chr(2), which no mark holds, and counts the letters and digits between them. */
 export const FACT_MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim TEXT) RETURNS TEXT
-    LANGUAGE SQL IMMUTABLE STRICT COST 1000 AS $fn$
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
       SELECT COALESCE(pg_catalog.string_agg(m.place::text || m.mark || ' ', '' ORDER BY m.ord), '') FROM (
         SELECT part.ord, pg_catalog.translate(pg_catalog.split_part(part.text, pg_catalog.chr(2), 1), '\u2013\u2019\u201d', '-''"') AS mark,
           pg_catalog.sum(pg_catalog.char_length(pg_catalog.regexp_replace(CASE WHEN part.ord = 1 THEN part.text ELSE pg_catalog.split_part(part.text, pg_catalog.chr(2), 2) END, ${sqlText(`[${SQL_OTHER}]+`)}, '', 'g')))

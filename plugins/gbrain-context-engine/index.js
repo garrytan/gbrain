@@ -1014,246 +1014,6 @@ var init_doctor_reads = __esm(() => {
   DOCTOR_READ_MEMBERS = ["countPageChildOrphans"];
 });
 
-// src/core/derived-state-maintainers.ts
-function requireMaintainerPoliciesSql(table, commands, pad = "  ", hint) {
-  return [
-    `IF pg_catalog.row_security_active('${table}') THEN`,
-    `  IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${commands.map((c) => `'${POLICY_COMMAND[c]}'`).join(",")}]) AS needed(cmd) WHERE NOT EXISTS (`,
-    `      SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = '${table}'::regclass::oid AND p.polpermissive AND p.polcmd::text IN ('*', needed.cmd)`,
-    `        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END))) THEN`,
-    `    RAISE EXCEPTION USING ERRCODE='P0001', MESSAGE='writer_coordinator_required: writer state is unreadable to this database role',`,
-    `      TABLE=TG_TABLE_NAME, SCHEMA=TG_TABLE_SCHEMA, CONSTRAINT='managed_writer_guard:unreadable_state',`,
-    `      DETAIL=pg_catalog.jsonb_build_object('op',TG_OP,'relationship','unreadable_state','state','${table}')::text${hint ? `,
-${pad}      HINT='${hint}'` : ""};`,
-    "  END IF;",
-    "END IF;"
-  ].join(`
-${pad}`);
-}
-function requireLedgerPoliciesSql(table, commands, pad = "  ") {
-  return requireMaintainerPoliciesSql(table, commands, pad, `Give this database role a policy on ${table} allowing ${commands.join(" and ")}` + " on the rows of the sources it writes (docs/ENGINES.md#purge-and-withdrawal-guards), or connect as the table owner.");
-}
-var POLICY_COMMAND, PAGE_RETRIEVALS_FORGET_FUNCTION_SQL, CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL;
-var init_derived_state_maintainers = __esm(() => {
-  POLICY_COMMAND = { SELECT: "r", INSERT: "a", UPDATE: "w", DELETE: "d" };
-  PAGE_RETRIEVALS_FORGET_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_forget_page_retrievals() RETURNS trigger
-  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM gbrain_deleted_pages) THEN
-    ${requireMaintainerPoliciesSql("page_retrievals", ["SELECT", "DELETE"], "    ")}
-    DELETE FROM page_retrievals r USING gbrain_deleted_pages d WHERE r.page_id = d.id;
-  END IF;
-  RETURN NULL;
-END $$;`;
-  CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_clear_atom_page_state() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
-BEGIN
-  IF NEW.deleted_at IS DISTINCT FROM OLD.deleted_at OR NEW.source_id IS DISTINCT FROM OLD.source_id THEN
-    ${requireMaintainerPoliciesSql("extract_atoms_page_state", ["SELECT", "DELETE"], "    ")}
-    DELETE FROM extract_atoms_page_state WHERE page_id=OLD.id;
-  END IF;
-  RETURN NEW;
-END $fn$`;
-});
-
-// src/core/facts/claim-marks.ts
-function claimMarks(claim) {
-  const text = claim.replace(SPACE_RUN, " ");
-  let marks = "", place = 0, read = 0;
-  for (const { 0: mark, index } of text.matchAll(MARKS)) {
-    for (const _ of text.slice(read, index).replace(OTHER, ""))
-      place++;
-    read = index;
-    marks += `${place}${MARK_ALIAS[mark] ?? mark} `;
-  }
-  return marks;
-}
-function keyWithMarksSql(table, columns) {
-  return `
-DO $key$
-DECLARE old_key TEXT;
-BEGIN
-  SELECT c.conname INTO old_key FROM pg_constraint c WHERE c.conrelid = '${table}'::regclass AND c.contype = 'p';
-  IF old_key IS NULL OR NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
-    WHERE c.conrelid = '${table}'::regclass AND c.contype = 'p' AND a.attname = 'marks') THEN
-    IF old_key IS NOT NULL THEN EXECUTE format('ALTER TABLE ${table} DROP CONSTRAINT %I', old_key); END IF;
-    ALTER TABLE ${table} ADD CONSTRAINT ${table}_pkey PRIMARY KEY (${columns}, marks);
-  END IF;
-END $key$;`;
-}
-var OTHER_BMP = "\\u0001-/:-@\\[-`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6", SPACES = "\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff", CURRENCY = "[$\\u00a2-\\u00a5\\u0e3f\\u20a0-\\u20cf\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]", marksPattern = (other) => {
-  const after = `(?<![^${other}])`, before = `(?![^${other}])`;
-  return [
-    "[<>]=?",
-    "!=",
-    "[$%]",
-    "(?<=[0-9] ?)[-\\u2013/:*^](?= ?[0-9])",
-    "(?<=[0-9]),(?=[0-9])",
-    `${after}[-\\u2013~](?= ?(${CURRENCY}|[A-Z]{3}${before})? ?\\.?[0-9])`,
-    `(?<=${after}[A-Z]{1,3})[-\\u2013]${before}`,
-    `\\((?= ?(${CURRENCY} ?[0-9.,]{1,30} ?[^${other}]{0,3}|[0-9.,]{1,30} ?%) ?\\))`,
-    `(?<=[0-9])['"\\u2019\\u201d]`
-  ].join("|");
-}, JS_OTHER, SQL_OTHER, MARKS, OTHER, SPACE_RUN, MARK_ALIAS, sqlText = (value) => `'${value.replace(/'/g, "''")}'`, FACT_MARKS_FUNCTION_SQL, UNMARKED_WITHDRAWAL_SQL = `
-CREATE OR REPLACE FUNCTION gbrain_mark_unmarked_withdrawal() RETURNS trigger
-  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
-  BEGIN
-    IF EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility
-        AND w.fact_hash = NEW.fact_hash AND w.subject IN ('*', NEW.subject) AND w.marks <> '*')
-      AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility
-        AND w.fact_hash = NEW.fact_hash AND w.subject IN ('*', NEW.subject) AND w.marks = '*') THEN
-      RAISE EXCEPTION 'writer_upgrade_required: a claim that differs only in its signs is already forgotten here, and this gbrain cannot tell the two apart; upgrade it, then forget the claim again' USING ERRCODE = '42501';
-    END IF;
-    NEW.marks := '*';
-    RETURN NEW;
-  END
-  $fn$;
-ALTER TABLE fact_withdrawals ALTER COLUMN marks DROP DEFAULT;
-DROP TRIGGER IF EXISTS fact_withdrawals_mark_unmarked ON fact_withdrawals;
-CREATE TRIGGER fact_withdrawals_mark_unmarked BEFORE INSERT ON fact_withdrawals
-  FOR EACH ROW WHEN (NEW.marks IS NULL) EXECUTE FUNCTION gbrain_mark_unmarked_withdrawal();`, FACT_LEDGER_MARKS_SQL;
-var init_claim_marks = __esm(() => {
-  JS_OTHER = `${OTHER_BMP}\\u{1f000}-\\u{1faff}`;
-  SQL_OTHER = `${OTHER_BMP}\\U0001f000-\\U0001faff`;
-  MARKS = new RegExp(marksPattern(JS_OTHER), "gu");
-  OTHER = new RegExp(`[${JS_OTHER}]+`, "gu");
-  SPACE_RUN = new RegExp(`[${SPACES}]+`, "gu");
-  MARK_ALIAS = { "–": "-", "’": "'", "”": '"' };
-  FACT_MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim TEXT) RETURNS TEXT
-    LANGUAGE SQL IMMUTABLE STRICT COST 1000 AS $fn$
-      SELECT COALESCE(pg_catalog.string_agg(m.place::text || m.mark || ' ', '' ORDER BY m.ord), '') FROM (
-        SELECT part.ord, pg_catalog.translate(pg_catalog.split_part(part.text, pg_catalog.chr(2), 1), '–’”', '-''"') AS mark,
-          pg_catalog.sum(pg_catalog.char_length(pg_catalog.regexp_replace(CASE WHEN part.ord = 1 THEN part.text ELSE pg_catalog.split_part(part.text, pg_catalog.chr(2), 2) END, ${sqlText(`[${SQL_OTHER}]+`)}, '', 'g')))
-            OVER (ORDER BY part.ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS place
-        FROM pg_catalog.unnest(pg_catalog.string_to_array(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(claim, pg_catalog.chr(1) || pg_catalog.chr(2), ''),
-          ${sqlText(`[${SPACES}]+`)}, ' ', 'g'), ${sqlText(marksPattern(SQL_OTHER))}, pg_catalog.chr(1) || '\\&' || pg_catalog.chr(2), 'g'), pg_catalog.chr(1))) WITH ORDINALITY AS part(text, ord)
-      ) m WHERE m.ord > 1
-    $fn$`;
-  FACT_LEDGER_MARKS_SQL = `
-${FACT_MARKS_FUNCTION_SQL};
-ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
-ALTER TABLE fact_purges ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
-ALTER TABLE take_purges ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
-${keyWithMarksSql("fact_withdrawals", "source_id, visibility, subject, fact_hash")}
-${keyWithMarksSql("fact_purges", "source_id, visibility, subject, fact_hash")}
-${keyWithMarksSql("take_purges", "source_id, subject, claim_hash")}
-${UNMARKED_WITHDRAWAL_SQL}
-`;
-});
-
-// src/core/facts/withdrawal-schema.ts
-function normalizeLoweredClaim(claim) {
-  let out = "";
-  for (const char of claim)
-    out += FINGERPRINT_PUNCTUATION.includes(char) ? " " : char;
-  return out.replace(/ +/g, " ").replace(/\.(?=[. ]|$)/g, " ").replace(/ +/g, " ").replace(/^ | $/g, "");
-}
-function unbackedEntitySql(r, source = `${r}.source_id`) {
-  return `COALESCE(strpos(${r}.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${r}.entity_slug AND unbacked_page.deleted_at IS NULL), false)`;
-}
-function ownedMemorySubjectSql(subject) {
-  return `(starts_with(${subject}, 'memory/members/') OR ${subject} = 'memory/scope')`;
-}
-function ownedMemoryPageRowSql(r) {
-  return `(starts_with(COALESCE(${r}.source_markdown_slug, ''), 'memory/members/') OR COALESCE(${r}.source_markdown_slug, '') = 'memory/scope')`;
-}
-function ledgerMarksSql(l, text) {
-  return `(${l}.marks = '*' OR ${l}.marks = gbrain_fact_marks(${text}))`;
-}
-function ledgerMarksColumnSql(alias) {
-  return `COALESCE(to_jsonb(${alias})->>'marks', '*')`;
-}
-function withdrawalReachedRowSql(w, f, unbacked = unbackedEntitySql(f), marks = ledgerMarksSql(w, `${f}.fact`)) {
-  return `(${marks} AND (${w}.subject = '*' OR ${w}.subject = COALESCE(${f}.entity_slug, '*') OR (${unbacked} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)}) OR (${ownedMemoryPageRowSql(f)} AND ${w}.subject = ${f}.source_markdown_slug)))`;
-}
-function withdrawalCoversRowSql(w, f, unbacked = unbackedEntitySql(f), marks = ledgerMarksSql(w, `${f}.fact`)) {
-  return `(${marks} AND CASE WHEN starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') THEN ${w}.subject = ${f}.source_markdown_slug
-    ELSE ${withdrawalReachedRowSql(w, f, unbacked, "true")} END)`;
-}
-function withdrawalCoversRowSplitSql(w, f, marks = ledgerMarksSql(w, `${f}.fact`)) {
-  const keyedArms = withdrawalCoversRowSql(w, f, "false", "true");
-  return {
-    keyed: `(${marks} AND ${w}.subject = ANY(ARRAY['*', COALESCE(${f}.entity_slug, '*'), ${f}.source_markdown_slug]) AND ${keyedArms})`,
-    rowUnbacked: `(NOT starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') AND ${unbackedEntitySql(f)})`,
-    subjectReachesUnbacked: `(${marks} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`
-  };
-}
-var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
-var init_withdrawal_schema = __esm(() => {
-  init_derived_state_maintainers();
-  init_claim_marks();
-  NORMALIZE_CLAIM_SQL = `pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '${FINGERPRINT_PUNCTUATION.replace(/'/g, "''")}', '${" ".repeat([...FINGERPRINT_PUNCTUATION].length)}'), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|$)', ' ', 'g'), ' +', ' ', 'g'), ' ')`;
-  FACT_FINGERPRINT_FUNCTION_STATEMENTS = [
-    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint_v1(claim TEXT) RETURNS TEXT
-    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
-      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.regexp_replace(pg_catalog.lower(pg_catalog.btrim(claim)), '[[:space:]]+', ' ', 'g'), 'UTF8')), 'hex')
-    $fn$`,
-    `CREATE OR REPLACE FUNCTION gbrain_fact_normalize(claim TEXT) RETURNS TEXT
-    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT ${NORMALIZE_CLAIM_SQL} $fn$`,
-    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint(claim TEXT) RETURNS TEXT
-    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(${NORMALIZE_CLAIM_SQL}, 'UTF8')), 'hex') $fn$`
-  ];
-  FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_preserve_fact_withdrawal() RETURNS trigger
-    LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
-    DECLARE withdrawn TIMESTAMPTZ;
-    BEGIN
-      IF NEW.expired_at IS NULL THEN
-        ${requireLedgerPoliciesSql("fact_withdrawals", ["SELECT"], "        ")}
-        -- Serializes insertion with source-locked withdrawal, including a
-        -- concurrent reimport. Ordinary row locks work on both engines.
-        PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
-        SELECT min(w.withdrawn_at) INTO withdrawn FROM fact_withdrawals w
-          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND ${withdrawalCoversRowSql("w", "NEW")}
-            AND w.fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
-        IF withdrawn IS NOT NULL THEN
-          NEW.expired_at := withdrawn;
-          NEW.valid_until := LEAST(COALESCE(NEW.valid_until, withdrawn), withdrawn);
-        END IF;
-      END IF;
-      RETURN NEW;
-    END
-    $fn$`;
-  FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
-    `CREATE TABLE IF NOT EXISTS fact_withdrawals (
-    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-    visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
-    subject TEXT NOT NULL DEFAULT '*',
-    fact_hash TEXT NOT NULL,
-    marks TEXT NOT NULL DEFAULT '*',
-    withdrawn_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)
-  )`,
-    ...FACT_FINGERPRINT_FUNCTION_STATEMENTS,
-    FACT_MARKS_FUNCTION_SQL,
-    FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL,
-    `DROP TRIGGER IF EXISTS facts_preserve_withdrawal ON facts`,
-    `CREATE TRIGGER facts_preserve_withdrawal BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON facts
-    FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`
-  ];
-  FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(`;
-`) + `;
-`;
-  FACT_WITHDRAWAL_SUBJECT_SQL = `ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT '*';
-ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
-ALTER TABLE fact_withdrawals DROP CONSTRAINT IF EXISTS fact_withdrawals_pkey;
-ALTER TABLE fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash, marks);
-` + FACT_WITHDRAWAL_SCHEMA_SQL;
-  FACT_WITHDRAWAL_NORMALIZED_SQL = FACT_WITHDRAWAL_SCHEMA_SQL + `
-INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, marks, withdrawn_at)
-  SELECT DISTINCT w.source_id, w.visibility, w.subject, gbrain_fact_fingerprint(f.fact), w.marks, w.withdrawn_at
-  FROM fact_withdrawals w JOIN facts f ON f.source_id = w.source_id AND f.visibility = w.visibility
-    AND gbrain_fact_fingerprint_v1(f.fact) = w.fact_hash
-  ON CONFLICT DO NOTHING;
-DROP INDEX IF EXISTS idx_facts_withdrawal_fingerprint;
-CREATE INDEX idx_facts_withdrawal_fingerprint ON facts (source_id, visibility, gbrain_fact_fingerprint(fact));
-UPDATE facts f SET expired_at = w.withdrawn_at, valid_until = LEAST(COALESCE(f.valid_until, w.withdrawn_at), w.withdrawn_at)
-  FROM (SELECT source_id, visibility, subject, fact_hash, marks, min(withdrawn_at) AS withdrawn_at FROM fact_withdrawals
-    GROUP BY source_id, visibility, subject, fact_hash, marks) w
-  WHERE f.expired_at IS NULL AND f.source_id = w.source_id AND f.visibility = w.visibility
-    AND (w.subject = '*' OR w.subject = f.entity_slug) AND gbrain_fact_fingerprint(f.fact) = w.fact_hash AND ${ledgerMarksSql("w", "f.fact")};
-`;
-});
-
 // src/core/engine-sql/doctor-derived.ts
 var DOCTOR_DERIVED_MEMBERS, ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIALIZED (
       SELECT p.id, p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
@@ -1453,9 +1213,8 @@ var DOCTOR_DERIVED_MEMBERS, ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIAL
              ((((SELECT m FROM retired_ledger_map) -> jsonb_build_array(r.source_id, r.slug)::text) ->> 'g')::bigint) AS ledger_generation
         FROM retired r
       OFFSET 0
-    ) bulk WHERE (SELECT count(*) FROM retired) > 64`, ATOM_RETIREMENTS_SQL, ATOM_RETIREMENTS_COVERED_SQL, ONTOLOGY_FACTS_SQL;
+    ) bulk WHERE (SELECT count(*) FROM retired) > 64`, ATOM_RETIREMENTS_SQL, ATOM_RETIREMENTS_COVERED_SQL;
 var init_doctor_derived = __esm(() => {
-  init_withdrawal_schema();
   DOCTOR_DERIVED_MEMBERS = [
     "readIgnoredPrivacyLabelCounts",
     "countSafeIndexPending",
@@ -1491,22 +1250,6 @@ var init_doctor_derived = __esm(() => {
         FROM (${ATOM_RETIREMENTS_CTE_SQL}) c JOIN pages p ON p.id=c.id
        WHERE c.restorable GROUP BY p.source_id ORDER BY p.source_id COLLATE "C"`;
   ATOM_RETIREMENTS_COVERED_SQL = `SELECT count(*)::int AS count FROM (${ATOM_RETIREMENTS_CTE_SQL}) c WHERE c.restorable AND c.ledger_generation IS NOT NULL`;
-  ONTOLOGY_FACTS_SQL = `
-    SELECT f.id, f.source_id, f.entity_slug, f.dimension, f.source, f.source_markdown_slug AS page, f.row_num,
-           to_char(f.expired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expired_at,
-           (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
-             AND (w.subject='*' OR w.subject=f.entity_slug) AND ${ledgerMarksSql("w", "f.fact")} AND w.fact_hash=fp.fp)
-            OR EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
-             AND (w.subject='*' OR w.subject=f.entity_slug) AND ${ledgerMarksSql("w", "f.fact")} AND w.fact_hash=fp.fp_v1)) AS withdrawn,
-           f.consolidated_into IS NOT NULL AS consolidated,
-           EXISTS (SELECT 1 FROM facts d WHERE d.source_id=f.source_id AND d.entity_slug=f.entity_slug
-  AND d.dimension=f.dimension AND d.value_hash=f.value_hash AND d.source_markdown_slug=f.source
-  AND d.valid_from=f.valid_from AND d.id<>f.id) AS duplicate
-      FROM facts f
-      CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp
-     WHERE f.source_id=ANY($1::text[]) AND f.dimension IS NOT NULL AND f.entity_slug IS NOT NULL AND f.source IS NOT NULL
-       AND (f.row_num IS NOT NULL OR f.source_markdown_slug IS DISTINCT FROM f.source) AND COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'
-     ORDER BY f.id`;
 });
 
 // src/core/engine-sql/fragment.ts
@@ -6159,6 +5902,246 @@ function atomMovedOriginPrivateSql(a) {
     AND moved_to.slug=moved.new_slug WHERE moved.source_id=${a}.source_id AND moved.old_slug=(${a}.frontmatter->>'source_slug')
     AND moved_to.frontmatter->>'visibility'='private')`;
 }
+
+// src/core/derived-state-maintainers.ts
+function requireMaintainerPoliciesSql(table, commands, pad = "  ", hint) {
+  return [
+    `IF pg_catalog.row_security_active('${table}') THEN`,
+    `  IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${commands.map((c) => `'${POLICY_COMMAND[c]}'`).join(",")}]) AS needed(cmd) WHERE NOT EXISTS (`,
+    `      SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = '${table}'::regclass::oid AND p.polpermissive AND p.polcmd::text IN ('*', needed.cmd)`,
+    `        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END))) THEN`,
+    `    RAISE EXCEPTION USING ERRCODE='P0001', MESSAGE='writer_coordinator_required: writer state is unreadable to this database role',`,
+    `      TABLE=TG_TABLE_NAME, SCHEMA=TG_TABLE_SCHEMA, CONSTRAINT='managed_writer_guard:unreadable_state',`,
+    `      DETAIL=pg_catalog.jsonb_build_object('op',TG_OP,'relationship','unreadable_state','state','${table}')::text${hint ? `,
+${pad}      HINT='${hint}'` : ""};`,
+    "  END IF;",
+    "END IF;"
+  ].join(`
+${pad}`);
+}
+function requireLedgerPoliciesSql(table, commands, pad = "  ") {
+  return requireMaintainerPoliciesSql(table, commands, pad, `Give this database role a policy on ${table} allowing ${commands.join(" and ")}` + " on the rows of the sources it writes (docs/ENGINES.md#purge-and-withdrawal-guards), or connect as the table owner.");
+}
+var POLICY_COMMAND, PAGE_RETRIEVALS_FORGET_FUNCTION_SQL, CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL;
+var init_derived_state_maintainers = __esm(() => {
+  POLICY_COMMAND = { SELECT: "r", INSERT: "a", UPDATE: "w", DELETE: "d" };
+  PAGE_RETRIEVALS_FORGET_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_forget_page_retrievals() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM gbrain_deleted_pages) THEN
+    ${requireMaintainerPoliciesSql("page_retrievals", ["SELECT", "DELETE"], "    ")}
+    DELETE FROM page_retrievals r USING gbrain_deleted_pages d WHERE r.page_id = d.id;
+  END IF;
+  RETURN NULL;
+END $$;`;
+  CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_clear_atom_page_state() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+BEGIN
+  IF NEW.deleted_at IS DISTINCT FROM OLD.deleted_at OR NEW.source_id IS DISTINCT FROM OLD.source_id THEN
+    ${requireMaintainerPoliciesSql("extract_atoms_page_state", ["SELECT", "DELETE"], "    ")}
+    DELETE FROM extract_atoms_page_state WHERE page_id=OLD.id;
+  END IF;
+  RETURN NEW;
+END $fn$`;
+});
+
+// src/core/facts/claim-marks.ts
+function claimMarks(claim) {
+  const text = claim.replace(SPACE_RUN, " ");
+  let marks = "", place = 0, read = 0;
+  for (const { 0: mark, index } of text.matchAll(MARKS)) {
+    for (const _ of text.slice(read, index).replace(OTHER, ""))
+      place++;
+    read = index;
+    marks += `${place}${MARK_ALIAS[mark] ?? mark} `;
+  }
+  return marks;
+}
+function keyWithMarksSql(table, columns) {
+  return `
+DO $key$
+DECLARE old_key TEXT;
+BEGIN
+  SELECT c.conname INTO old_key FROM pg_constraint c WHERE c.conrelid = '${table}'::regclass AND c.contype = 'p';
+  IF old_key IS NULL OR NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+    WHERE c.conrelid = '${table}'::regclass AND c.contype = 'p' AND a.attname = 'marks') THEN
+    IF old_key IS NOT NULL THEN EXECUTE format('ALTER TABLE ${table} DROP CONSTRAINT %I', old_key); END IF;
+    ALTER TABLE ${table} ADD CONSTRAINT ${table}_pkey PRIMARY KEY (${columns}, marks);
+  END IF;
+END $key$;`;
+}
+var OTHER_BMP = "\\u0001-/:-@\\[-`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6", SPACES = "\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff", CURRENCY = "[$\\u00a2-\\u00a5\\u0e3f\\u20a0-\\u20cf\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]", marksPattern = (other) => {
+  const after = `(?<![^${other}])`, before = `(?![^${other}])`;
+  return [
+    "[<>]=?",
+    "!=",
+    "[$%]",
+    "(?<=[0-9] ?)[-\\u2013/:*^](?= ?[0-9])",
+    "(?<=[0-9]),(?=[0-9])",
+    `${after}[-\\u2013~](?= ?(${CURRENCY}|[A-Z]{3}${before})? ?\\.?[0-9])`,
+    `(?<=${after}[A-Z]{1,3})[-\\u2013]${before}`,
+    `\\((?= ?(${CURRENCY} ?[0-9.,]{1,30} ?[^${other}]{0,3}|[0-9.,]{1,30} ?%) ?\\))`,
+    `(?<=[0-9])['"\\u2019\\u201d]`
+  ].join("|");
+}, JS_OTHER, SQL_OTHER, MARKS, OTHER, SPACE_RUN, MARK_ALIAS, sqlText = (value) => `'${value.replace(/'/g, "''")}'`, FACT_MARKS_FUNCTION_SQL, UNMARKED_WITHDRAWAL_SQL = `
+CREATE OR REPLACE FUNCTION gbrain_mark_unmarked_withdrawal() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility
+        AND w.fact_hash = NEW.fact_hash AND w.subject IN ('*', NEW.subject) AND w.marks <> '*')
+      AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility
+        AND w.fact_hash = NEW.fact_hash AND w.subject IN ('*', NEW.subject) AND w.marks = '*') THEN
+      RAISE EXCEPTION 'writer_upgrade_required: a claim that differs only in its signs is already forgotten here, and this gbrain cannot tell the two apart; upgrade it, then forget the claim again' USING ERRCODE = '42501';
+    END IF;
+    NEW.marks := '*';
+    RETURN NEW;
+  END
+  $fn$;
+ALTER TABLE fact_withdrawals ALTER COLUMN marks DROP DEFAULT;
+DROP TRIGGER IF EXISTS fact_withdrawals_mark_unmarked ON fact_withdrawals;
+CREATE TRIGGER fact_withdrawals_mark_unmarked BEFORE INSERT ON fact_withdrawals
+  FOR EACH ROW WHEN (NEW.marks IS NULL) EXECUTE FUNCTION gbrain_mark_unmarked_withdrawal();`, FACT_LEDGER_MARKS_SQL;
+var init_claim_marks = __esm(() => {
+  JS_OTHER = `${OTHER_BMP}\\u{1f000}-\\u{1faff}`;
+  SQL_OTHER = `${OTHER_BMP}\\U0001f000-\\U0001faff`;
+  MARKS = new RegExp(marksPattern(JS_OTHER), "gu");
+  OTHER = new RegExp(`[${JS_OTHER}]+`, "gu");
+  SPACE_RUN = new RegExp(`[${SPACES}]+`, "gu");
+  MARK_ALIAS = { "–": "-", "’": "'", "”": '"' };
+  FACT_MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
+      SELECT COALESCE(pg_catalog.string_agg(m.place::text || m.mark || ' ', '' ORDER BY m.ord), '') FROM (
+        SELECT part.ord, pg_catalog.translate(pg_catalog.split_part(part.text, pg_catalog.chr(2), 1), '–’”', '-''"') AS mark,
+          pg_catalog.sum(pg_catalog.char_length(pg_catalog.regexp_replace(CASE WHEN part.ord = 1 THEN part.text ELSE pg_catalog.split_part(part.text, pg_catalog.chr(2), 2) END, ${sqlText(`[${SQL_OTHER}]+`)}, '', 'g')))
+            OVER (ORDER BY part.ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS place
+        FROM pg_catalog.unnest(pg_catalog.string_to_array(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(claim, pg_catalog.chr(1) || pg_catalog.chr(2), ''),
+          ${sqlText(`[${SPACES}]+`)}, ' ', 'g'), ${sqlText(marksPattern(SQL_OTHER))}, pg_catalog.chr(1) || '\\&' || pg_catalog.chr(2), 'g'), pg_catalog.chr(1))) WITH ORDINALITY AS part(text, ord)
+      ) m WHERE m.ord > 1
+    $fn$`;
+  FACT_LEDGER_MARKS_SQL = `
+${FACT_MARKS_FUNCTION_SQL};
+ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+ALTER TABLE fact_purges ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+ALTER TABLE take_purges ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+${keyWithMarksSql("fact_withdrawals", "source_id, visibility, subject, fact_hash")}
+${keyWithMarksSql("fact_purges", "source_id, visibility, subject, fact_hash")}
+${keyWithMarksSql("take_purges", "source_id, subject, claim_hash")}
+${UNMARKED_WITHDRAWAL_SQL}
+`;
+});
+
+// src/core/facts/withdrawal-schema.ts
+function normalizeLoweredClaim(claim) {
+  let out = "";
+  for (const char of claim)
+    out += FINGERPRINT_PUNCTUATION.includes(char) ? " " : char;
+  return out.replace(/ +/g, " ").replace(/\.(?=[. ]|$)/g, " ").replace(/ +/g, " ").replace(/^ | $/g, "");
+}
+function unbackedEntitySql(r, source = `${r}.source_id`) {
+  return `COALESCE(strpos(${r}.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${r}.entity_slug AND unbacked_page.deleted_at IS NULL), false)`;
+}
+function ownedMemorySubjectSql(subject) {
+  return `(starts_with(${subject}, 'memory/members/') OR ${subject} = 'memory/scope')`;
+}
+function ownedMemoryPageRowSql(r) {
+  return `(starts_with(COALESCE(${r}.source_markdown_slug, ''), 'memory/members/') OR COALESCE(${r}.source_markdown_slug, '') = 'memory/scope')`;
+}
+function ledgerMarksSql(l, text) {
+  return `(${l}.marks = '*' OR ${l}.marks = gbrain_fact_marks(${text}))`;
+}
+function ledgerMarksColumnSql(alias) {
+  return `COALESCE(to_jsonb(${alias})->>'marks', '*')`;
+}
+function withdrawalReachedRowSql(w, f, unbacked = unbackedEntitySql(f), marks = ledgerMarksSql(w, `${f}.fact`)) {
+  return `(${marks} AND (${w}.subject = '*' OR ${w}.subject = COALESCE(${f}.entity_slug, '*') OR (${unbacked} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)}) OR (${ownedMemoryPageRowSql(f)} AND ${w}.subject = ${f}.source_markdown_slug)))`;
+}
+function withdrawalCoversRowSql(w, f, unbacked = unbackedEntitySql(f), marks = ledgerMarksSql(w, `${f}.fact`)) {
+  return `(${marks} AND CASE WHEN starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') THEN ${w}.subject = ${f}.source_markdown_slug
+    ELSE ${withdrawalReachedRowSql(w, f, unbacked, "true")} END)`;
+}
+function withdrawalCoversRowSplitSql(w, f, marks = ledgerMarksSql(w, `${f}.fact`)) {
+  const keyedArms = withdrawalCoversRowSql(w, f, "false", "true");
+  return {
+    keyed: `(${marks} AND ${w}.subject = ANY(ARRAY['*', COALESCE(${f}.entity_slug, '*'), ${f}.source_markdown_slug]) AND ${keyedArms})`,
+    rowUnbacked: `(NOT starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') AND ${unbackedEntitySql(f)})`,
+    subjectReachesUnbacked: `(${marks} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`
+  };
+}
+var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
+var init_withdrawal_schema = __esm(() => {
+  init_derived_state_maintainers();
+  init_claim_marks();
+  NORMALIZE_CLAIM_SQL = `pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '${FINGERPRINT_PUNCTUATION.replace(/'/g, "''")}', '${" ".repeat([...FINGERPRINT_PUNCTUATION].length)}'), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|$)', ' ', 'g'), ' +', ' ', 'g'), ' ')`;
+  FACT_FINGERPRINT_FUNCTION_STATEMENTS = [
+    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint_v1(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
+      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.regexp_replace(pg_catalog.lower(pg_catalog.btrim(claim)), '[[:space:]]+', ' ', 'g'), 'UTF8')), 'hex')
+    $fn$`,
+    `CREATE OR REPLACE FUNCTION gbrain_fact_normalize(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT ${NORMALIZE_CLAIM_SQL} $fn$`,
+    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(${NORMALIZE_CLAIM_SQL}, 'UTF8')), 'hex') $fn$`
+  ];
+  FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_preserve_fact_withdrawal() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+    DECLARE withdrawn TIMESTAMPTZ;
+    BEGIN
+      IF NEW.expired_at IS NULL THEN
+        ${requireLedgerPoliciesSql("fact_withdrawals", ["SELECT"], "        ")}
+        -- Serializes insertion with source-locked withdrawal, including a
+        -- concurrent reimport. Ordinary row locks work on both engines.
+        PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
+        SELECT min(w.withdrawn_at) INTO withdrawn FROM fact_withdrawals w
+          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND ${withdrawalCoversRowSql("w", "NEW")}
+            AND w.fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
+        IF withdrawn IS NOT NULL THEN
+          NEW.expired_at := withdrawn;
+          NEW.valid_until := LEAST(COALESCE(NEW.valid_until, withdrawn), withdrawn);
+        END IF;
+      END IF;
+      RETURN NEW;
+    END
+    $fn$`;
+  FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
+    `CREATE TABLE IF NOT EXISTS fact_withdrawals (
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
+    subject TEXT NOT NULL DEFAULT '*',
+    fact_hash TEXT NOT NULL,
+    marks TEXT NOT NULL DEFAULT '*',
+    withdrawn_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)
+  )`,
+    ...FACT_FINGERPRINT_FUNCTION_STATEMENTS,
+    FACT_MARKS_FUNCTION_SQL,
+    FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL,
+    `DROP TRIGGER IF EXISTS facts_preserve_withdrawal ON facts`,
+    `CREATE TRIGGER facts_preserve_withdrawal BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON facts
+    FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`
+  ];
+  FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(`;
+`) + `;
+`;
+  FACT_WITHDRAWAL_SUBJECT_SQL = `ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT '*';
+ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+ALTER TABLE fact_withdrawals DROP CONSTRAINT IF EXISTS fact_withdrawals_pkey;
+ALTER TABLE fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash, marks);
+` + FACT_WITHDRAWAL_SCHEMA_SQL;
+  FACT_WITHDRAWAL_NORMALIZED_SQL = FACT_WITHDRAWAL_SCHEMA_SQL + `
+INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, marks, withdrawn_at)
+  SELECT DISTINCT w.source_id, w.visibility, w.subject, gbrain_fact_fingerprint(f.fact), w.marks, w.withdrawn_at
+  FROM fact_withdrawals w JOIN facts f ON f.source_id = w.source_id AND f.visibility = w.visibility
+    AND gbrain_fact_fingerprint_v1(f.fact) = w.fact_hash
+  ON CONFLICT DO NOTHING;
+DROP INDEX IF EXISTS idx_facts_withdrawal_fingerprint;
+CREATE INDEX idx_facts_withdrawal_fingerprint ON facts (source_id, visibility, gbrain_fact_fingerprint(fact));
+UPDATE facts f SET expired_at = w.withdrawn_at, valid_until = LEAST(COALESCE(f.valid_until, w.withdrawn_at), w.withdrawn_at)
+  FROM (SELECT source_id, visibility, subject, fact_hash, marks, min(withdrawn_at) AS withdrawn_at FROM fact_withdrawals
+    GROUP BY source_id, visibility, subject, fact_hash, marks) w
+  WHERE f.expired_at IS NULL AND f.source_id = w.source_id AND f.visibility = w.visibility
+    AND (w.subject = '*' OR w.subject = f.entity_slug) AND gbrain_fact_fingerprint(f.fact) = w.fact_hash AND ${ledgerMarksSql("w", "f.fact")};
+`;
+});
 
 // src/core/facts/purge-schema.ts
 var RLS = (table) => `DO $rls$ BEGIN
@@ -21378,7 +21361,6 @@ var init_export_reads = __esm(() => {
   init_utils();
   init_sql();
   init_fragment();
-  init_withdrawal_schema();
 });
 
 // src/core/page-body/limits.ts
