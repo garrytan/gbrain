@@ -44,14 +44,13 @@ function withoutPins(block, ids) {
 // stays within the turn's deadline and never calls the router again.
 async function askListed(slot, msg, ms, offList) {
   const end = performance.now() + ms;
-  for (;;) {
-    const left = end - performance.now();
-    if (left <= 0) return { late: true };
+  for (let left = ms; left > 0; left = Math.floor(end - performance.now())) {
     const reply = await ask(slot, { ...msg, deadlineMs: left - 5 }, left);
     const off = (Array.isArray(reply.names) ? reply.names : []).filter((n, i) => offList(n, reply.paths && reply.paths[i]));
     if (!off.length) return reply;
     try { slot.w.postMessage({ type: 'discard', id: reply.id }); } catch { /* retiring worker closed */ }
     msg = { ...msg, hidden: [...msg.hidden, ...off], router: false };
   }
+  return { late: true };
 }
 `;
