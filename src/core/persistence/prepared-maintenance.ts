@@ -15,6 +15,7 @@ import type { Action } from '../agent-output.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { fenceCellReadBackProblem, formatFenceDate, normalizeClaimWhitespace, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG, type ParsedFact } from '../facts-fence.ts';
 import { heldRowsInVersions, prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
 import { noteBelief } from '../belief/ledger.ts';
@@ -682,7 +683,7 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
     [row.source_id, fromSlug, drop.map(d => d.row_num)]);
   if (held && !facts.length) {
     const page = await prepareFenceRowRetirement(unbounded, { ...row, intent: { kind: 'managed_maintenance_page' } }, config, fromSlug,
-      { note: 'moved', rowNum: [], validUntil: null, drop: drop.map(d => d.row_num) });
+      { note: 'moved', rowNum: [], validUntil: null, drop });
     if (!page) throw opError('revision_conflict', 'The struck held rows already left their holding page.',
       `The struck rows of request ${row.request_id} are no longer on ${fromSlug} in ${row.source_id}; nothing was written. The next maintenance run plans from the current page.`, { fix: receiptFix(row) });
     return { ...page.mutation, afterEffects: scrubbing([], page.mutation.afterEffects), apply: async (tx, preimage) => { await unhold(tx); return page.mutation.apply(tx, preimage); } };
@@ -746,7 +747,7 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
     ? await withPendingFenceRows({ sourceId: row.source_id, slug: row.slug, rowNums: pendingNums, tier: pendingTier, unconfirmed: pendingUnconfirmed }, preparePage)
     : await preparePage();
   const holding = held ? await prepareFenceRowRetirement(unbounded, pageRow, config, fromSlug, { note: String(p.note), remove: p.note === 'moved',
-    rowNum: (await readFacts(engine, row.source_id, facts.map(f => f.id))).map(f => Number(f.value.row_num)), validUntil: null, drop: drop.map(d => d.row_num) }) : null;
+    rowNum: (await readFacts(engine, row.source_id, facts.map(f => f.id))).map(f => Number(f.value.row_num)), validUntil: null, drop }) : null;
   // GST-2492 (A2): a row removed from its holding page (it moved where not every reader of that page can read) leaves the
   // page's saved versions too, in this transaction; the receipt records which rows, how many versions and where they went.
   const afterEffects = held && p.note === 'moved'
@@ -938,7 +939,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
     if (!fenceCloses.size) return body;
     const fence = parseFactsFence(body);
     for (const [rowNum, { fact }] of fenceCloses) {
-      if (!fence.warnings.length && !fenceCellReadBackProblem(fence.facts.find(f => f.rowNum === rowNum), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) })) continue;
+      if (!fenceRewriteWarnings(fence).length && !fenceCellReadBackProblem(fence.facts.find(f => f.rowNum === rowNum), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) })) continue;
       throw opError('revision_conflict', 'A consolidated fact does not match its fence row.',
         `Fact ${fact.id} on ${row.slug} in ${row.source_id} does not read back from fence row ${rowNum}, so consolidation request ${row.request_id} could not close it in the page and wrote nothing. The next extract_facts run reconciles the fence, and the next consolidate run re-clusters the current facts.`,
         { fix: receiptFix(row) });

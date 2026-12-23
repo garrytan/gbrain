@@ -733,7 +733,7 @@ async function prepareSyncCanonicalOverlay(
   p: SyncIntent,
   root: string,
   writeThrough: boolean,
-  renderedPage: Page,
+  renderOverlay: () => string,
   tags: string[],
   ready: PreparedContentImport,
   base: Snapshot,
@@ -744,7 +744,7 @@ async function prepareSyncCanonicalOverlay(
   const kept = writeThrough
     ? keptImportFile(Buffer.from(p.content!), { sourcePath: p.sourcePath!, slug: row.slug, page: ready.parsedPage!, beforeOverlay: ready.beforeOverlay, tags, snapshot: base, activePack, infers: false })
     : null;
-  const renderedOverlay = typeof kept === 'string' ? serializePageToMarkdown(renderedPage, tags) : null;
+  const renderedOverlay = typeof kept === 'string' ? renderOverlay() : null;
   const canonicalFile = typeof kept !== 'string' || (p.working && renderedOverlay !== null && secretOnlyInRawText(kept, renderedOverlay)) ? null
     : p.lineEndingOnly ? withCheckoutLineEndings(kept, p.content!, p.rawHash, { sourcePath: p.sourcePath!, slug: row.slug }) : kept;
   if (canonicalFile !== null && Buffer.byteLength(canonicalFile, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) {
@@ -1061,7 +1061,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes. GST-3743: so does every import of a checkout nothing on this host commits (foreignCheckout).
   enterClaimStep(clock, 'mirror_check', undefined, 'db');
   const databaseOnlyReason = overlay && dbOnly ? 'db_only' as const : overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding)) ? 'foreign_checkout' as const : undefined;
-  const overlayFile = await prepareSyncCanonicalOverlay(row, p, root, overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')), renderedPage, tags, ready, base, activePack, clock);
+  const overlayFile = await prepareSyncCanonicalOverlay(row, p, root, overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')), () => serializePageToMarkdown(renderedPage, tags), tags, ready, base, activePack, clock);
   // A rename projects against the moved page (same id), so its pinned timeline rows carry over.
   enterClaimStep(clock, 'canonical_projections', undefined, 'db');
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, base, p.companyApproval ? 'immutable' : 'file');
