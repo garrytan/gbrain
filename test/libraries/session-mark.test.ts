@@ -19,6 +19,7 @@ import { openclawAdapter } from '../../src/core/transcripts/openclaw.ts';
 import { readOpenclawBoundaryTail, readOpenclawEventsTail, renderSegmentText } from '../../src/core/context/corpus-segments.ts';
 import { redactSession } from '../../src/core/transcripts/render.ts';
 import { mergeMessageVoiceMetadata, type ParsedSession, type TranscriptAdapter } from '../../src/core/transcripts/types.ts';
+import { redactWhileSaving } from '../helpers/on-write.ts';
 
 const EXCERPT = fenceLibraryExcerpt({
   librarySlug: 'sf-call-1906',
@@ -525,6 +526,7 @@ describe('titles the harness writes from the conversation', () => {
 });
 
 describe('the secret scan reads withheld text', () => {
+  redactWhileSaving();
   const SECRET = 'q7Rk2ZpX9vLm4TnB8sWc';
   const HARNESS_SESSIONS: Array<[string, (steps: Step[]) => Promise<ParsedSession[]>]> = [
     ['Claude Code', async (s) => sessionsOf(claudeCodeAdapter, write(claude(s)))],
