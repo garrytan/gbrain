@@ -561,13 +561,13 @@ export function renderMaterializedBullet(row: { date: string; source: string; su
 export interface TimelineMaterialization { timeline: string; materialized: number; unrenderable: number; rows: number[] }
 
 /** Did `get_timeline` start to filter one of `rows` since materializeTimeline wrote them? Asked before the text is published. */
-export async function timelineRowsWithheld(tx: BrainEngine, rows: readonly number[]): Promise<boolean> {
-  return rows.length > 0 && (await withheldTimelineRows(tx, rows, true)).length > 0;
+export async function timelineRowsWithheld(tx: BrainEngine, rows: readonly number[], on?: { sourceId: string; slug: string }): Promise<boolean> {
+  return rows.length > 0 && (await withheldTimelineRows(tx, rows, true, on)).length > 0;
 }
 
-/** Refuses the publication of a text that holds such a row. */
-export async function assertTimelineRowsShown(tx: BrainEngine, rows: readonly number[]): Promise<void> {
-  if (await timelineRowsWithheld(tx, rows)) throw new OperationError('revision_conflict', 'A timeline entry of the page changed while this write was being prepared, so nothing was written.',
+/** Refuses the publication of a text that holds such a row, or one that is no longer on the live page `on`. */
+export async function assertTimelineRowsShown(tx: BrainEngine, rows: readonly number[], on?: { sourceId: string; slug: string }): Promise<void> {
+  if (await timelineRowsWithheld(tx, rows, on)) throw new OperationError('revision_conflict', 'A timeline entry of the page changed while this write was being prepared, so nothing was written.',
     'Read the page again and submit the updated intent with a new request_id.');
 }
 

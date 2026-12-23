@@ -337,7 +337,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   } else if (ctx.stagedGit) {
     const existing = await engine.getPage(slug, { sourceId });
     if (existing) assertInlineBody(existing, `${ctx.tag} staged connector publish`);
-    ({ markdown } = await carryStoredFences(engine, sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`, { timeline: false }));
+    ({ markdown } = await carryStoredFences(engine, sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`, { entries: false }));
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
     const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)

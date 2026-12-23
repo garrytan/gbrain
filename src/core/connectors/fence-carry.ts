@@ -28,11 +28,11 @@ export const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN,
  * Also carries GBrain owner-attached transcript fences (`owner-transcript`) with strict precedence over provider captions.
  * A purge is matched on the page's whole text, so a purged render refuses here: with something carried into it, it would
  * no longer match and the purged text would come back.
- * `rows`: the timeline entries now in the text (a contact's or event's only), for publishCarried. `timeline: false` adds none,
+ * `rows`: the timeline entries now in the text (a contact's or event's only), for publishCarried. `entries: false` adds none,
  * for a page that is staged and published later.
  */
-export async function carryStoredFences(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string, opts: { timeline?: boolean } = {}): Promise<{ markdown: string; rows: number[] }> {
-  const out = await withStoredAdditions(engine, sourceId, slug, relPath, existing, markdown, label, opts.timeline !== false);
+export async function carryStoredFences(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string, opts: { entries?: boolean } = {}): Promise<{ markdown: string; rows: number[] }> {
+  const out = await withStoredAdditions(engine, sourceId, slug, relPath, existing, markdown, label, opts.entries !== false);
   if (out.markdown !== markdown && await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
     throw opError('purged_content', 'purged_content: this page content was purged from this source and cannot be saved again',
       `Its page was left as it is. To let the content back in: gbrain pages unpurge ${slug} --source ${sourceId}`);
@@ -48,11 +48,7 @@ export async function carryStoredFences(engine: BrainEngine, sourceId: string, s
 export async function publishCarried<T>(engine: BrainEngine, sourceId: string, slug: string, rows: readonly number[], publish: (engine: BrainEngine) => Promise<T>): Promise<T> {
   if (!rows.length) return publish(engine);
   return maintenanceTransaction(engine, async tx => {
-    const stored = await tx.executeRaw(`SELECT t.id FROM pages p JOIN timeline_entries t ON t.page_id = p.id
-      WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND t.id = ANY($3::bigint[]) ORDER BY t.id FOR UPDATE OF p, t`, [sourceId, slug, [...rows]]);
-    if (stored.length !== rows.length) throw opError('revision_conflict', `${slug} or a timeline entry on it was deleted while this sync was being prepared, so nothing was written.`,
-      'The next sync reads the page again.');
-    await assertTimelineRowsShown(tx, rows);
+    await assertTimelineRowsShown(tx, rows, { sourceId, slug });
     const published = await publish(tx);
     await assertTimelineRowsShown(tx, rows);
     return published;

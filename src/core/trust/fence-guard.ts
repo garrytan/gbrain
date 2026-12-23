@@ -224,11 +224,19 @@ export async function heldRows(tx: BrainEngine, table: HeldTable, ids: readonly 
  * reads the page: by their inputs (access/owner-only.ts), a diary page or source label, or a `needs_rederive` mark. A page in
  * an owner-only source is filtered with its text, so its rows aren't withheld by their inputs. Every row is withheld on a
  * schema without the read mode (v328) and for a login that can't read every mark. `own`: filtered by more than a diary page or
- * label, which a person can also write in the page. `lock` holds the rows, so a mark that lands meanwhile is read or waits.
+ * label, which a person can also write in the page. `lock` holds the rows, so a mark that lands meanwhile is read or waits;
+ * with `on` it holds that live page too, and a row that isn't on it any more is withheld.
  */
-export async function withheldTimelineRows(engine: BrainEngine, ids: readonly number[], lock = false): Promise<Array<{ id: number; own: boolean }>> {
+export async function withheldTimelineRows(engine: BrainEngine, ids: readonly number[], lock = false, on?: { sourceId: string; slug: string }): Promise<Array<{ id: number; own: boolean }>> {
   if (!ids.length) return [];
-  if (lock) await engine.executeRaw('SELECT id FROM timeline_entries WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE', [[...ids]]);
+  if (lock) {
+    const held = await engine.executeRaw<{ id: number }>(on ? `SELECT t.id FROM pages p JOIN timeline_entries t ON t.page_id = p.id
+        WHERE t.id = ANY($1::bigint[]) AND p.source_id = $2 AND p.slug = $3 AND p.deleted_at IS NULL ORDER BY t.id FOR UPDATE OF p, t`
+      : 'SELECT id FROM timeline_entries WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE', on ? [[...ids], on.sourceId, on.slug] : [[...ids]]);
+    const stored = new Set(held.map(row => Number(row.id)));
+    const gone = on ? ids.filter(id => !stored.has(Number(id))) : [];
+    if (gone.length) return gone.map(id => ({ id, own: true }));
+  }
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const form = ownerOnlyForm(schemaVersionSeen(engine));
   if (form !== 'mode') return ids.map(id => ({ id, own: true }));
