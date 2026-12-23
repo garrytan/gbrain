@@ -40,7 +40,9 @@ curl -X POST https://your-brain/ingest \
 
 `202` means the capture is saved in the queue. On PGLite `gbrain serve --http`
 writes the page right after, and one that stopped first writes it at its next
-start. Captures for one page are written in the order they arrived. A capture
+start (with `GBRAIN_SWEEP=0`, at the next capture). Writing the page calls no
+model. As with any saved page, facts and embeddings can then be made with the
+models you set up. Captures for one page are written in the order they arrived. A capture
 left from before never replaces a page you changed or deleted since: serve saves it next to it
 as `<slug>-capture-<date>-<job>`, and serve's log names it.
 On Postgres the job worker writes captures (`gbrain jobs supervisor`). A `429`

@@ -80,7 +80,7 @@ export function createCaptureDrain(engine: BrainEngine, log: (line: string) => v
       if (ran.kind === 'failed') log(`[ingest] capture job ${ran.job.id} ${ran.dead ? 'could not be written' : 'will be tried again'}: ${ran.message}`);
       await new Promise(resolve => setImmediate(resolve));
     }
-    const dueIn = abort.signal.aborted ? null : await captureRetryDelayMs(engine, resolveStallReclaimGraceMs());
+    const dueIn = abort.signal.aborted ? null : await captureRetryDelayMs(engine, resolveStallReclaimGraceMs(), passRetryMs);
     if (dueIn !== null) passIn(Math.max(1_000, dueIn));
   };
 

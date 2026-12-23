@@ -3,11 +3,14 @@ import { renderFragment, sqlFragment } from './fragment.ts';
 
 type Executor = Pick<BrainEngine, 'executeRaw'>;
 
-/** Milliseconds until a queued capture is due again: a delayed retry, or one whose earlier process died and still holds its lock. Null when there is none. */
-export async function captureRetryDelayMs(engine: Executor, stallGraceMs: number): Promise<number | null> {
+/**
+ * Milliseconds until a queued capture is due again: a delayed retry, one whose earlier process died and still holds its
+ * lock, or one another drain put back to waiting after this one had looked (due in `waitingMs`). Null when there is none.
+ */
+export async function captureRetryDelayMs(engine: Executor, stallGraceMs: number, waitingMs: number): Promise<number | null> {
   const [row] = await engine.executeRaw<{ ms: number | null }>(
-    `SELECT (EXTRACT(EPOCH FROM min(CASE WHEN status = 'delayed' THEN delay_until ELSE lock_until + $1::float8 * interval '1 millisecond' END) - now()) * 1000)::float AS ms
-       FROM minion_jobs WHERE name = 'ingest_capture' AND queue = 'default' AND status IN ('delayed', 'active')`, [stallGraceMs]);
+    `SELECT (EXTRACT(EPOCH FROM min(CASE status WHEN 'delayed' THEN delay_until WHEN 'waiting' THEN now() + $2::float8 * interval '1 millisecond' ELSE lock_until + $1::float8 * interval '1 millisecond' END) - now()) * 1000)::float AS ms
+       FROM minion_jobs WHERE name = 'ingest_capture' AND queue = 'default' AND status IN ('waiting', 'delayed', 'active')`, [stallGraceMs, waitingMs]);
   return row?.ms == null ? null : Math.max(0, Number(row.ms));
 }
 

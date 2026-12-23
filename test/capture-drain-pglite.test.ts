@@ -243,3 +243,24 @@ test('a pass that failed runs again by itself', async () => {
     expect(await text('notes/plan')).toBe('text');
   } finally { engine.executeRaw = executeRaw; }
 }, 60_000);
+
+test('a capture that the facts drain puts back to waiting after the last look is written by itself', async () => {
+  const job = await accept('notes/plan', 'put back by the facts drain');
+  await engine.executeRaw("UPDATE minion_jobs SET status = 'delayed', delay_until = now() + interval '1 hour' WHERE id = $1", [job.id]);
+  const executeRaw = engine.executeRaw;
+  let promoted = 0;
+  engine.executeRaw = (async function (this: PGLiteEngine, ...args: Parameters<PGLiteEngine['executeRaw']>) {
+    if (promoted === 0 && args[0].includes('min(CASE') && args[0].includes("name = 'ingest_capture'")) {
+      promoted = 1;
+      await executeRaw.call(this, "UPDATE minion_jobs SET delay_until = now() - interval '1 second' WHERE id = $1", [job.id]);
+      promoted += (await queue.promoteDelayed()).length;
+    }
+    return executeRaw.apply(this, args);
+  }) as typeof engine.executeRaw;
+  try {
+    await start(200).idle();
+    expect(promoted).toBe(2);
+    await until(finished);
+    expect(await text('notes/plan')).toBe('put back by the facts drain');
+  } finally { engine.executeRaw = executeRaw; }
+}, 60_000);
