@@ -12,7 +12,7 @@ import { bundleOf, cleanMachines, findLeaks, hasSshKeygen, machine, piped, sshKe
 afterEach(cleanMachines);
 const SCRIPT = join(import.meta.dir, '..', 'docs', 'guides', 'open-custody-backup.py');
 const AGE = process.env.GBRAIN_TEST_AGE_BIN;
-const REQUIRED = process.env.GBRAIN_TEST_AGE_REQUIRE === '1';
+const REQUIRED = process.env.GBRAIN_TEST_REQUIRE_AGE === '1';
 const sha = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
 interface Ran { ok: boolean; out: string; files: Record<string, Buffer>; made: boolean }
