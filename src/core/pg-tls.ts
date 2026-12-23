@@ -1,6 +1,7 @@
 import { connect as netConnect, isIP } from 'node:net';
 import tls from 'node:tls';
 import postgres from '#postgres';
+import { atKeptAddress } from './pg-address.ts';
 import { getSupabaseMergedCaCerts } from './pg-tls-roots.ts';
 import type { OperationError } from './ops/contract.ts';
 
@@ -147,7 +148,7 @@ export function resolvePgTls(url: string, opts: Record<string, unknown> = {}, en
   const minVersion = custom?.minVersion === 'TLSv1.2' || custom?.minVersion === 'TLSv1.3' ? custom.minVersion : parsed.ssl_min_protocol_version;
   const policy = { minVersion, channelBinding: parsed.channel_binding, allowMd5Auth: parsed.allow_md5_auth };
   if (generated) return { ...generated, ...policy };
-  const hosts = pgConnectHosts(url, opts, env);
+  const hosts = pgConnectHosts(url, atKeptAddress(url, opts), env);
   const target = hosts.length === 0 || hosts.every(isLoopbackPgHost)
     ? (hosts[0] ?? 'localhost')
     : (parsed.ssl_explicit ? hosts[0]! : (hosts.find(h => !isLoopbackPgHost(h)) ?? hosts[0]!));
@@ -155,9 +156,11 @@ export function resolvePgTls(url: string, opts: Record<string, unknown> = {}, en
   return { source, mode, caSource, ...policy };
 }
 
-export function withPgTls<T extends Record<string, unknown>>(url: string, opts: T, env: Env = processEnv()): T {
-  if ((opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META]
-    || (opts.ssl as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META]
+/** The options every pool is opened with: where its address connected first in this process, and the TLS default for that host. */
+export function withPgTls<T extends Record<string, unknown>>(url: string, given: T, env: Env = processEnv()): T {
+  if ((given as GeneratedTlsMeta)[GBRAIN_PG_TLS_META]) return given;
+  const opts = atKeptAddress(url, given);
+  if ((opts.ssl as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META]
     || typeof opts.ssl_for_host === 'function') return opts;
   const parsed = postgres.parseSecurityOptions(opts, urlQuery(url), env);
   const hosts = pgConnectHosts(url, opts, env);
@@ -234,7 +237,8 @@ const NOT_A_TLS_REFUSAL: ReadonlySet<string> = new Set(['ENOTFOUND', 'EAI_AGAIN'
 export function pgFirstHostPort(url: string, opts: Record<string, unknown> = {}, env: Env = processEnv()): { host: string; port: number } | null {
   const host = pgConnectHosts(url, opts, env)[0];
   if (!host || host.startsWith('/')) return null;
-  if (typeof opts.port === 'number') return { host, port: opts.port };
+  const optPort = Array.isArray(opts.port) ? opts.port[0] : opts.port;
+  if (typeof optPort === 'number') return { host, port: optPort };
   const authority = (url.slice(url.indexOf('://') + 3).split(/[?/#]/)[0] ?? '').split('@').pop() ?? '';
   const first = authority.split(',')[0] ?? '';
   const port = first.startsWith('[') ? first.slice(first.indexOf(']') + 2) : first.includes(':') ? first.slice(first.lastIndexOf(':') + 1) : '';
@@ -274,7 +278,7 @@ export async function postgresSecurityConnectError(
   if (r.mode === 'disable' || r.mode === 'driver-default') return null;
   if (r.minVersion === 'TLSv1.3' && /^(ERR_SSL_)?(TLSV1_ALERT_PROTOCOL_VERSION|UNSUPPORTED_PROTOCOL)$/.test(code))
     return securityError('postgres_tls13_unsupported');
-  const target = pgFirstHostPort(url, opts, env);
+  const target = pgFirstHostPort(url, atKeptAddress(url, opts), env);
   if (!target) return null;
   try {
     if (r.minVersion === 'TLSv1.3' && /protocol[_ ]version|unsupported[_ ]protocol|wrong[_ ]version|handshake[_ ]?fail/i.test(code + ' ' + message)

@@ -15,6 +15,7 @@
  * automatic session-pooler fallback for this operation.
  */
 import postgres from '#postgres';
+import { keepAddress } from '../pg-address.ts';
 import { withPgTls } from '../pg-tls.ts';
 import { createHash, randomInt } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
@@ -199,6 +200,7 @@ export async function probeTarget(routes: ResolvedTargetRoutes, opts: { timeoutS
     await main.begin('read only', async tx => {
       const query: Query = async <T>(sql: string, params: unknown[] = []) => await tx.unsafe(sql, params as never[]) as unknown as T[];
       probe.reachable = true; probe.auth = true;
+      keepAddress(routes.mainUrl, main);
       const [server] = await query<{ version: string; num: string; db_create: boolean; schema_create: boolean; sessions: number }>(`SELECT
           current_setting('server_version') AS version, current_setting('server_version_num') AS num,
           has_database_privilege(current_user, current_database(), 'CREATE') AS db_create,
@@ -245,6 +247,7 @@ export async function probeTarget(routes: ResolvedTargetRoutes, opts: { timeoutS
   const ddl = probeClient(routes.ddlUrl, timeout);
   try {
     await ddl.begin('read only', async tx => { await tx.unsafe('SELECT 1'); });
+    keepAddress(routes.ddlUrl, ddl);
     probe.ddl = { reachable: true, auth: true };
   } catch (error) {
     probe.ddl = classifyConnectError(error);

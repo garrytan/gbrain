@@ -46,7 +46,7 @@ import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile
 import { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl } from './supabase-pooler-url.ts';
 import { settingsConnectionOptions } from './embedded-engine.ts';
 import { MainPoolCrossCheckError, isDirectDatabaseMismatch, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
-import { addressOf } from './postgres-engine/remembered-address.ts';
+import { addressOf, keepAddress } from './pg-address.ts';
 
 export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
 
@@ -310,6 +310,17 @@ export class ConnectionManager {
   setReadPool(sql: Sql): void {
     this._readPool = sql;
     this._readPoolOwnedExternally = true;
+    this.keepDirectAddresses();
+  }
+
+  /** #13736: the direct pool opens later than the main one, so its address, and the session pooler's behind it, are settled when the main one is. */
+  private keepDirectAddresses(): void {
+    if (!this._directUrl || this.opts.settingsConnection || !this.isDirectRouteConfigured()) return;
+    const session = this._directUrlAutoDerived ? deriveSessionPoolerUrl(this.opts.url) : null;
+    for (const url of session ? [this._directUrl, session] : [this._directUrl]) {
+      try { keepAddress(url, postgres(url, withPgTls(url, {}))); }
+      catch { /* The driver can't read this address; the direct pool reports that when something needs it. */ }
+    }
   }
 
   /**
