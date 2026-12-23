@@ -1590,7 +1590,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1598 column(s) verified against live schema",
+            "message": "1602 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -2600,6 +2600,20 @@
             "message": "No fact extracted from a page is left active after that page was purged.",
             "name": "purged_page_facts",
             "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "conversations": 0,
+              "days": null,
+              "messages": 0,
+              "uncounted": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No new message was left out because its conversation was purged.",
+            "name": "purged_new_messages",
+            "priority": "hygiene",
             "status": "ok"
           },
           {
@@ -7736,7 +7750,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1598 column(s) verified against live schema",
+            "message": "1602 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -8746,6 +8760,20 @@
             "message": "No fact extracted from a page is left active after that page was purged.",
             "name": "purged_page_facts",
             "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "conversations": 0,
+              "days": null,
+              "messages": 0,
+              "uncounted": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No new message was left out because its conversation was purged.",
+            "name": "purged_new_messages",
+            "priority": "hygiene",
             "status": "ok"
           },
           {
