@@ -189,7 +189,7 @@ export async function hideDerivedRows(
       FROM unnest($2::text[],$7::bigint[]) AS d(id,row_id)
       ON CONFLICT (derived_table,derived_id) DO UPDATE SET source_id=EXCLUDED.source_id,
         reason=CASE
-          WHEN needs_rederive.reason LIKE 'explicit page purge%' THEN
+          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'explicit page purge%' THEN
             CASE WHEN EXCLUDED.reason LIKE '%:scrubbed' AND needs_rederive.reason NOT LIKE '%:scrubbed'
                  THEN needs_rederive.reason || ':scrubbed'
                  ELSE needs_rederive.reason END
@@ -197,7 +197,7 @@ export async function hideDerivedRows(
           ELSE EXCLUDED.reason
         END,
         request_id=CASE
-          WHEN needs_rederive.reason LIKE 'explicit page purge%' THEN needs_rederive.request_id
+          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'explicit page purge%' THEN needs_rederive.request_id
           ELSE EXCLUDED.request_id
         END,
         marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END

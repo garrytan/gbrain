@@ -834,6 +834,46 @@ describe('#13501 Condition 2: hidden derived pages are unreadable on every read 
         const takesCross = await extractTakesFromDb(engine, { sourceId: crossSource, slugs: [crossSlug], dryRun: true });
         expect(takesCross.pagesWithTakes).toBe(0);
         expect(takesCross.takesUpserted).toBe(0);
+
+        // 7. cycle/chronicle automatic discovery & candidates(): extracts a live meeting, skips a mark-only hidden meeting
+        const { runPhaseChronicle } = await import('../src/core/cycle/chronicle.ts');
+        const today = new Date().toISOString().slice(0, 10);
+        const meetingBody = 'Alice and Bob reviewed the launch plan and agreed on the next steps for the beta. '.repeat(3);
+        await engine.setConfig('chronicle.auto_settle_seconds', '0');
+        await engine.setConfig('chronicle.activated_at', new Date(Date.now() - 60_000).toISOString());
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.putPage('meetings/live-chronicle', {
+            type: 'meeting', title: 'Live Chronicle', compiled_truth: meetingBody, frontmatter: { date: today },
+          }, { sourceId: crossSource });
+          await engine.putPage('meetings/hidden-chronicle', {
+            type: 'meeting', title: 'Hidden Chronicle', compiled_truth: `${meetingBody} ${secretToken}`, frontmatter: { date: today },
+          }, { sourceId: crossSource });
+          const [hiddenMeet] = await engine.executeRaw<{ id: number }>(
+            `SELECT id FROM pages WHERE source_id=$1 AND slug='meetings/hidden-chronicle'`, [crossSource],
+          );
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
+             VALUES ('pages', $1::text, $2, 'explicit page purge', now()) ON CONFLICT DO NOTHING`,
+            [String(hiddenMeet!.id), crossSource],
+          );
+          const judgedSlugs: string[] = [];
+          await runPhaseChronicle(engine, {
+            judge: async (input: { slug?: string }) => {
+              if (input?.slug) judgedSlugs.push(input.slug);
+              return { events: [] };
+            },
+          });
+          const rows = await engine.executeRaw<{ slug: string }>(
+            `SELECT slug FROM chronicle_page_state WHERE source_id=$1 ORDER BY slug`, [crossSource],
+          );
+          expect(rows.map(r => r.slug)).toContain('meetings/live-chronicle');
+          expect(rows.map(r => r.slug)).not.toContain('meetings/hidden-chronicle');
+          expect(judgedSlugs).not.toContain('meetings/hidden-chronicle');
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
       }, { databaseUrl });
     }, 300_000);
   }
