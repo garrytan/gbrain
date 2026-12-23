@@ -88,7 +88,7 @@ plus `request_tools`, which describes the rest; all of `--surface` stays callabl
 **Surface modes:** `--surface verbs` exposes EXACTLY the seven verbs —
 advertised list AND dispatch are filtered fail-closed (a hidden op returns
 `unknown_tool` even when called by name). `--surface core` adds the pure-memory
-graph and write tools (25 ops). `--surface starter` exposes the 35-op
+graph and write tools (25 ops). `--surface starter` exposes the 37-op
 daily-driver memory set (`STARTER_OPS` in `src/mcp/surface.ts`): `core` plus
 the daily read/graph/write-receipt slice, the agent lane, `whoami`, `capture`,
 and `request_tools`. Household, action-policy/ledger, and skill-management tools
