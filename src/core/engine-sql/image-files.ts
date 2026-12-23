@@ -13,8 +13,15 @@ import type { BrainEngine, FileRow, FileSpec } from '../engine.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import type { Page } from '../types.ts';
 import { executeRawJsonb } from '../sql-query.ts';
-import { ownerOnlyForm, ownerOnlyPageSql } from '../access/owner-only.ts';
+import {
+  ANY_OWNER_ONLY_SQL,
+  OWNER_ONLY_HELD,
+  OWNER_ONLY_LINEAGE_PRESENT_SQL,
+  ownerOnlyForm,
+  type OwnerOnlyForm,
+} from '../access/owner-only.ts';
 import { schemaVersionSeen } from '../migrate-pending.ts';
+import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 export const IMAGE_IMPORT_STORAGE_ORIGIN = 'image_import';
 
@@ -317,20 +324,48 @@ export async function rebindRenamedImageSlugAttachments(
   return rows.length;
 }
 
-function pageHasAnyRestrictionSql(alias: string, ownerOnlySql: string): string {
-  return `(
-    ${alias}.page_readers IS NOT NULL
-    OR ${alias}.frontmatter ? 'readable_by'
-    OR ${alias}.folder_rule_ids IS NOT NULL
-    OR gbrain_access_pending_covers(${alias}.source_id, ${alias}.slug)
+const OWNER_ONLY_PAGE_FRAGMENT = {
+  mp: {
+    mode: sqlFragment`((SELECT ${trustedSql(OWNER_ONLY_LINEAGE_PRESENT_SQL)}) AND gbrain_owner_only_lineage('pages', mp.id, (SELECT gbrain_owner_only_read_mode())))`,
+    fn: sqlFragment`((SELECT ${trustedSql(OWNER_ONLY_LINEAGE_PRESENT_SQL)}) AND gbrain_owner_only_lineage('pages', mp.id))`,
+    closed: sqlFragment`(${trustedSql(ANY_OWNER_ONLY_SQL)} OR EXISTS (SELECT 1 FROM pg_catalog.pg_description held
+      WHERE held.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND held.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass
+        AND held.objsubid = 0 AND held.description = ${OWNER_ONLY_HELD}))`,
+  },
+  fp: {
+    mode: sqlFragment`((SELECT ${trustedSql(OWNER_ONLY_LINEAGE_PRESENT_SQL)}) AND gbrain_owner_only_lineage('pages', fp.id, (SELECT gbrain_owner_only_read_mode())))`,
+    fn: sqlFragment`((SELECT ${trustedSql(OWNER_ONLY_LINEAGE_PRESENT_SQL)}) AND gbrain_owner_only_lineage('pages', fp.id))`,
+    closed: sqlFragment`(${trustedSql(ANY_OWNER_ONLY_SQL)} OR EXISTS (SELECT 1 FROM pg_catalog.pg_description held
+      WHERE held.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND held.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass
+        AND held.objsubid = 0 AND held.description = ${OWNER_ONLY_HELD}))`,
+  },
+} as const;
+
+const PAGE_RESTRICTION_PREFIX = {
+  mp: sqlFragment`mp.page_readers IS NOT NULL
+    OR mp.frontmatter ? 'readable_by'
+    OR mp.folder_rule_ids IS NOT NULL
+    OR gbrain_access_pending_covers(mp.source_id, mp.slug)
     OR gbrain_access_state_unreadable()
-    OR ${alias}.frontmatter ? 'pinned_question'
-    OR ${alias}.frontmatter ? 'derived_from'
-    OR ${alias}.type IN ('atom', 'question', 'concept', 'event')
-    OR (${alias}.frontmatter ? 'visibility' AND COALESCE(lower(btrim(${alias}.frontmatter->>'visibility')), '') <> 'world')
-    OR (${alias}.frontmatter->>'visibility' IS NULL AND (${alias}.frontmatter ? 'access' OR ${alias}.frontmatter ? 'confidentiality'))
-    OR ${ownerOnlySql}
-  )`;
+    OR mp.frontmatter ? 'pinned_question'
+    OR mp.frontmatter ? 'derived_from'
+    OR mp.type IN ('atom', 'question', 'concept', 'event')
+    OR (mp.frontmatter ? 'visibility' AND COALESCE(lower(btrim(mp.frontmatter->>'visibility')), '') <> 'world')
+    OR (mp.frontmatter->>'visibility' IS NULL AND (mp.frontmatter ? 'access' OR mp.frontmatter ? 'confidentiality'))`,
+  fp: sqlFragment`fp.page_readers IS NOT NULL
+    OR fp.frontmatter ? 'readable_by'
+    OR fp.folder_rule_ids IS NOT NULL
+    OR gbrain_access_pending_covers(fp.source_id, fp.slug)
+    OR gbrain_access_state_unreadable()
+    OR fp.frontmatter ? 'pinned_question'
+    OR fp.frontmatter ? 'derived_from'
+    OR fp.type IN ('atom', 'question', 'concept', 'event')
+    OR (fp.frontmatter ? 'visibility' AND COALESCE(lower(btrim(fp.frontmatter->>'visibility')), '') <> 'world')
+    OR (fp.frontmatter->>'visibility' IS NULL AND (fp.frontmatter ? 'access' OR fp.frontmatter ? 'confidentiality'))`,
+} as const;
+
+function pageHasAnyRestrictionFragment(alias: 'mp' | 'fp', form: OwnerOnlyForm): SqlFragment {
+  return sqlFragment`(${PAGE_RESTRICTION_PREFIX[alias]} OR ${OWNER_ONLY_PAGE_FRAGMENT[alias][form]})`;
 }
 
 /**
@@ -351,55 +386,51 @@ export async function hasExposedForeignSlugAttachments(
   oldSlug: string,
 ): Promise<boolean> {
   const form = ownerOnlyForm(schemaVersionSeen(exec));
-  const ownerOnlyMp = ownerOnlyPageSql('mp', form);
-  const ownerOnlyFp = ownerOnlyPageSql('fp', form);
-  const rows = await exec.executeRaw<{ exposed: boolean }>(
-    `SELECT (
+  const { text, params } = renderFragment(sqlFragment`SELECT (
       EXISTS (
         SELECT 1
           FROM files f
-          JOIN pages mp ON mp.source_id = $1 AND mp.slug = $2 AND mp.deleted_at IS NULL
-         WHERE f.page_slug = $2
+          JOIN pages mp ON mp.source_id = ${sourceId} AND mp.slug = ${oldSlug} AND mp.deleted_at IS NULL
+         WHERE f.page_slug = ${oldSlug}
            AND (
              (f.page_id IS NOT NULL AND f.page_id <> mp.id)
-             OR (f.page_id IS NULL AND f.source_id IS NOT NULL AND f.source_id <> $1)
+             OR (f.page_id IS NULL AND f.source_id IS NOT NULL AND f.source_id <> ${sourceId})
            )
-           AND ${pageHasAnyRestrictionSql('mp', ownerOnlyMp)}
+           AND ${pageHasAnyRestrictionFragment('mp', form)}
       )
       OR EXISTS (
         SELECT 1
           FROM pages mp
-          JOIN pages fp ON fp.slug = $2 AND fp.id <> mp.id
-         WHERE mp.source_id = $1
-           AND mp.slug = $2
+          JOIN pages fp ON fp.slug = ${oldSlug} AND fp.id <> mp.id
+         WHERE mp.source_id = ${sourceId}
+           AND mp.slug = ${oldSlug}
            AND mp.deleted_at IS NULL
-           AND ${pageHasAnyRestrictionSql('fp', ownerOnlyFp)}
+           AND ${pageHasAnyRestrictionFragment('fp', form)}
            AND EXISTS (
              SELECT 1
                FROM files f
               WHERE (
                 f.page_id = mp.id
-                OR (f.page_id IS NULL AND f.page_slug = $2 AND (f.source_id = $1 OR f.source_id IS NULL))
+                OR (f.page_id IS NULL AND f.page_slug = ${oldSlug} AND (f.source_id = ${sourceId} OR f.source_id IS NULL))
               )
                 AND (
-                  f.source_id = $1
+                  f.source_id = ${sourceId}
                   AND jsonb_typeof(f.metadata) = 'object'
                   AND f.metadata->>'storage' IS NULL
                   AND COALESCE(f.metadata->>'storage_origin', '') = 'image_import'
                   AND (
                     f.page_id = mp.id
-                    OR (f.page_id IS NULL AND f.page_slug = $2 AND lower(f.storage_path) = lower($2))
+                    OR (f.page_id IS NULL AND f.page_slug = ${oldSlug} AND lower(f.storage_path) = lower(${oldSlug}))
                   )
                   AND (
-                    lower(f.storage_path) = lower($2)
+                    lower(f.storage_path) = lower(${oldSlug})
                     OR (mp.source_path IS NOT NULL AND lower(f.storage_path) = lower(mp.source_path))
                   )
                 ) IS NOT TRUE
            )
       )
-    ) AS exposed`,
-    [sourceId, oldSlug],
-  );
+    ) AS exposed`);
+  const rows = await exec.executeRaw<{ exposed: boolean }>(text, params);
   return Boolean(rows[0]?.exposed);
 }
 
@@ -414,26 +445,24 @@ export async function hasUnprotectedDerivedFromDependents(
   sourceId: string,
   oldSlug: string,
 ): Promise<boolean> {
-  const ownerOnlyMp = ownerOnlyPageSql('mp', ownerOnlyForm(schemaVersionSeen(exec)));
-  const rows = await exec.executeRaw<{ n: number }>(
-    `SELECT count(*)::int AS n
+  const form = ownerOnlyForm(schemaVersionSeen(exec));
+  const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n
        FROM pages mp
        JOIN pages d ON d.source_id = mp.source_id AND d.id <> mp.id
-      WHERE mp.source_id = $1
-        AND mp.slug = $2
+      WHERE mp.source_id = ${sourceId}
+        AND mp.slug = ${oldSlug}
         AND mp.deleted_at IS NULL
-        AND ${pageHasAnyRestrictionSql('mp', ownerOnlyMp)}
+        AND ${pageHasAnyRestrictionFragment('mp', form)}
         AND COALESCE(d.frontmatter->>'visibility', '') <> 'private'
         AND jsonb_typeof(d.frontmatter->'derived_from') IN ('array', 'string')
-        AND $2 = ANY(ARRAY(
+        AND ${oldSlug} = ANY(ARRAY(
           SELECT regexp_replace(declared.slug, '\\.md$', '')
             FROM jsonb_array_elements_text(
               CASE WHEN jsonb_typeof(d.frontmatter->'derived_from') = 'array' THEN d.frontmatter->'derived_from'
                    ELSE jsonb_build_array(d.frontmatter->'derived_from') END
             ) AS declared(slug)
-        ))`,
-    [sourceId, oldSlug],
-  );
+        ))`);
+  const rows = await exec.executeRaw<{ n: number }>(text, params);
   return Number(rows[0]?.n ?? 0) > 0;
 }
 
