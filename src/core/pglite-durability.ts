@@ -7,6 +7,7 @@
 import type { Extension } from '@electric-sql/pglite';
 import { closeSync, existsSync, fsyncSync, openSync, readdirSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import type { BrainEngine } from './engine.ts';
 import type { EmbeddedPgliteOptions } from './pglite-embedded-assets.ts';
 
 /** `fcntl` command that makes a Mac's drive empty its own cache; `fsync` there only hands the data to the drive. */
@@ -28,9 +29,16 @@ function macFullSync(): ((fd: number) => boolean) | null {
   return fullSync;
 }
 
+/**
+ * A Mac's full sync empties the drive's whole cache, so only the files Postgres waits on before it goes on need one: the
+ * write-ahead log and pg_control. Everything a checkpoint wrote before them reaches the drive through the plain sync and
+ * the disk with the next of these, which Postgres always asks for before it relies on that checkpoint.
+ */
+const ORDERING_FILE = /(?:^|[\\/])(?:pg_wal(?:[\\/]|$)|global[\\/]pg_control$)/;
+
 /** Puts an open file's data on the disk, or throws the filesystem's error. */
-export function syncFd(fd: number): void {
-  if (macFullSync()?.(fd)) return;
+export function syncFd(fd: number, path: string): void {
+  if (ORDERING_FILE.test(path) && macFullSync()?.(fd)) return;
   try { fsyncSync(fd); }
   catch (error) { if (!SYNC_UNSUPPORTED.has((error as NodeJS.ErrnoException).code ?? '')) throw error; }
 }
@@ -38,7 +46,7 @@ export function syncFd(fd: number): void {
 function syncPath(path: string, directory: boolean): void {
   if (directory && process.platform === 'win32') return; // Windows cannot sync a directory.
   const fd = openSync(path, directory || process.platform !== 'win32' ? 'r' : 'r+');
-  try { syncFd(fd); } finally { closeSync(fd); }
+  try { syncFd(fd, path); } finally { closeSync(fd); }
 }
 
 /**
@@ -71,19 +79,12 @@ const nodeFsSync: Extension = {
     emscriptenOpts: { ...emscriptenOpts, preRun: [...(emscriptenOpts.preRun ?? []), (mod: NodeFsModule) => {
       const { FS } = mod;
       const { NODEFS } = FS.filesystems;
-      NODEFS.stream_ops.fsync = stream => {
-        const directory = FS.isDir(stream.node.mode);
-        return NODEFS.tryFSOperation(() => {
-          try {
-            if (typeof stream.nfd === 'number') syncFd(stream.nfd);
-            else syncPath(NODEFS.realPath(stream.node), directory);
-          } catch (error) {
-            if (directory) throw error;
-            stopAfterFailedSync(NODEFS.realPath(stream.node), error as Error);
-          }
-          return 0;
-        });
-      };
+      NODEFS.stream_ops.fsync = stream => NODEFS.tryFSOperation(() => {
+        const path = NODEFS.realPath(stream.node);
+        if (typeof stream.nfd !== 'number') { syncPath(path, FS.isDir(stream.node.mode)); return 0; } // a directory: Postgres judges the error
+        try { syncFd(stream.nfd, path); } catch (error) { stopAfterFailedSync(path, error as Error); }
+        return 0;
+      });
     }] },
   }),
 };
@@ -95,6 +96,30 @@ export function durablePgliteOptions(options: EmbeddedPgliteOptions): EmbeddedPg
     extensions: { ...options.extensions, gbrain_node_fs_sync: nodeFsSync } as EmbeddedPgliteOptions['extensions'],
     startParams: [...options.startParams, '-c', 'fsync=on', '-c', 'wal_sync_method=fsync'],
   };
+}
+
+const notWaitingForDisk = new WeakSet<BrainEngine>();
+
+/**
+ * For a command that owns its process and saves many pages before it reports any (`gbrain import`): commits stop waiting
+ * for the disk one by one, and `syncCommits` waits once for all of them. The log keeps its order, so a cut in between
+ * leaves a sound brain without the last, unreported, commits. Never for `serve`, where the same session confirms other
+ * callers' saves. A transaction that sets `synchronous_commit` to `on` itself still waits.
+ */
+export async function withCommitsSyncedTogether<T>(engine: BrainEngine, run: () => Promise<T>): Promise<T> {
+  if (engine.kind !== 'pglite') return run();
+  await engine.executeRaw('SET synchronous_commit = off');
+  notWaitingForDisk.add(engine);
+  try { return await run(); } finally {
+    await syncCommits(engine);
+    notWaitingForDisk.delete(engine);
+    await engine.executeRaw('SET synchronous_commit = on');
+  }
+}
+
+/** Puts every finished commit on the disk. Inside `withCommitsSyncedTogether`, call it before a result is reported or a resume file names pages as done. */
+export async function syncCommits(engine: BrainEngine): Promise<void> {
+  if (notWaitingForDisk.has(engine)) await engine.executeRaw("SELECT pg_logical_emit_message(false, 'gbrain', 'sync', true)"); // `true` flushes the log up to here
 }
 
 /** True for a directory PGLite is about to create a database in. */
@@ -113,6 +138,7 @@ export function syncNewDataDir(dataDir: string): void {
   };
   walk(dataDir);
   syncPath(dirname(dataDir), true);
+  syncPath(join(dataDir, 'global', 'pg_control'), false); // last, so a Mac's full sync covers every file above
 }
 
 /**

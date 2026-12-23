@@ -5,12 +5,16 @@
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as checkpoint from '../src/core/import-checkpoint.ts';
+import { runImport } from '../src/commands/import.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { preparePgliteDirAfterPowerCut } from '../src/core/pglite-durability.ts';
+import { preparePgliteDirAfterPowerCut, syncCommits, syncFd, withCommitsSyncedTogether } from '../src/core/pglite-durability.ts';
 
+/** A Mac syncs the write-ahead log through fcntl, which a spy on fsyncSync does not see. */
+const onMac = process.platform === 'darwin';
 const dirs: string[] = [];
 const newDir = () => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-power-cut-')); dirs.push(dir); return join(dir, 'brain.pglite'); };
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -50,7 +54,7 @@ describe('a brain on disk', () => {
     } finally { await engine.disconnect(); }
   }, 60_000);
 
-  test('a filesystem that cannot sync works as before', async () => {
+  test.skipIf(onMac)('a filesystem that cannot sync works as before', async () => {
     const engine = await open(newDir());
     const spy = spyOn(fs, 'fsyncSync').mockImplementation(() => { throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' }); });
     try {
@@ -59,7 +63,7 @@ describe('a brain on disk', () => {
     } finally { spy.mockRestore(); await engine.disconnect(); }
   }, 60_000);
 
-  test('a disk that fails to sync stops the process before the save is confirmed, and the brain opens again', async () => {
+  test.skipIf(onMac)('a disk that fails to sync stops the process before the save is confirmed, and the brain opens again', async () => {
     const dir = newDir();
     const script = `
       import * as fs from 'node:fs'; import { spyOn } from 'bun:test'; import { PGLiteEngine } from ${JSON.stringify(join(import.meta.dir, '../src/core/pglite-engine.ts'))};
@@ -77,6 +81,71 @@ describe('a brain on disk', () => {
     const after = await open(dir);
     try { expect((await after.executeRaw<{ n: number }>('SELECT n FROM cut_probe ORDER BY n'))[0]).toEqual({ n: 1 }); }
     finally { await after.disconnect(); }
+  }, 90_000);
+
+  test.if(onMac)('a Mac uses its full sync for the write-ahead log and pg_control, and the plain one for the rest', () => {
+    const dir = newDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const fd = fs.openSync(join(dir, 'file'), 'w');
+    const spy = spyOn(fs, 'fsyncSync');
+    try {
+      syncFd(fd, join(dir, 'pg_wal/000000010000000000000001'));
+      syncFd(fd, join(dir, 'global/pg_control'));
+      expect(spy).not.toHaveBeenCalled();
+      syncFd(fd, join(dir, 'base/1/1259'));
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally { spy.mockRestore(); fs.closeSync(fd); }
+  });
+});
+
+describe('an import, which confirms all its pages at once', () => {
+  const unsynced = async (engine: PGLiteEngine) => (await engine.executeRaw<{ v: boolean }>('SELECT pg_current_wal_insert_lsn() > pg_current_wal_flush_lsn() AS v'))[0]!.v;
+
+  test('commits stop waiting one by one, syncCommits puts them all on the disk, and afterwards every commit waits again', async () => {
+    const engine = await open(newDir());
+    try {
+      await engine.executeRaw('CREATE TABLE cut_probe (n int)');
+      await withCommitsSyncedTogether(engine, async () => {
+        await engine.executeRaw('INSERT INTO cut_probe VALUES (1)');
+        expect(await unsynced(engine)).toBe(true);
+        await syncCommits(engine);
+        expect(await unsynced(engine)).toBe(false);
+        await engine.executeRaw('INSERT INTO cut_probe VALUES (2)');
+      });
+      expect(await unsynced(engine)).toBe(false);
+      await engine.executeRaw('INSERT INTO cut_probe VALUES (3)');
+      expect(await unsynced(engine)).toBe(false);
+      await expect(withCommitsSyncedTogether(engine, async () => {
+        await engine.executeRaw('INSERT INTO cut_probe VALUES (4)');
+        throw new Error('stopped');
+      })).rejects.toThrow('stopped');
+      expect(await unsynced(engine)).toBe(false);
+      expect(await setting(engine, 'synchronous_commit')).toBe('on');
+    } finally { await engine.disconnect(); }
+  }, 60_000);
+
+  test('syncs before the resume file names pages as done and before it reports them', async () => {
+    const dir = newDir();
+    const notes = join(dir, '..', 'notes');
+    mkdirSync(notes, { recursive: true });
+    for (let i = 0; i < 100; i++) writeFileSync(join(notes, `note-${i}.md`), `# Note ${i}\n\nSynthetic body ${i}.\n`);
+    const engine = await open(dir);
+    await engine.initSchema();
+    const events: string[] = [];
+    const { transaction, executeRaw } = PGLiteEngine.prototype;
+    const spies = [
+      spyOn(engine, 'transaction').mockImplementation(async function (this: PGLiteEngine, run) { const result = await transaction.call(this, run); events.push('commit'); return result; }),
+      spyOn(engine, 'executeRaw').mockImplementation(async function (this: PGLiteEngine, sql, params, opts) { const rows = await executeRaw.call(this, sql, params, opts); if (sql.includes('pg_logical_emit_message')) events.push('synced'); return rows as never; }),
+      spyOn(checkpoint, 'saveCheckpoint').mockImplementation(() => { events.push('resume file'); }),
+      spyOn(console, 'log').mockImplementation(line => { if (String(line).includes('Import complete')) events.push('report'); }),
+      spyOn(console, 'error').mockImplementation(() => {}),
+    ];
+    try { await withCommitsSyncedTogether(engine, () => runImport(engine, [notes, '--no-embed'])); }
+    finally { for (const spy of spies) spy.mockRestore(); await engine.disconnect(); }
+    for (const said of ['resume file', 'report']) {
+      expect(events).toContain(said);
+      expect(events[events.indexOf(said) - 1]).toBe('synced');
+    }
   }, 90_000);
 });
 

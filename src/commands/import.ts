@@ -17,7 +17,7 @@ import { gitFirstCommitDates } from '../core/git-first-commit.ts';
 import { gitLsFiles, gitLsFilesWithStderr, gitWorktreeRootAndPrefix } from '../core/git-visible-files.ts';
 import { currentCompanyBrainSync, importCompanyBrainFile } from '../core/company-brain/profile.ts';
 import { loadConfig, gbrainPath } from '../core/config.ts';
-import { createProgress } from '../core/progress.ts';
+import { createProgress } from '../core/progress.ts'; import { syncCommits } from '../core/pglite-durability.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import {
   hasMalformedPathSegment,
@@ -858,12 +858,12 @@ export async function runImport(
         try { const { mkdirSync } = await import('fs'); mkdirSync(cpDir, { recursive: true }); }
         catch { /* non-fatal */ }
       }
+      const completedPaths = Array.from(completed); await syncCommits(engine); // a resume skips these paths, so their pages have to be on the disk first
       saveCheckpoint(checkpointPath, {
         schema_version: 1,
         owner: 'gbrain',
         kind: 'import',
-        dir,
-        completedPaths: Array.from(completed),
+        dir, completedPaths,
         timestamp: new Date().toISOString(),
       });
     }
@@ -977,7 +977,7 @@ export async function runImport(
     console.error(`Import interrupted: ${imported} pages imported; completed paths preserved for resume.`);
     throw new ImportAbortError('interrupted', 1, { imported, skipped, errors, chunksCreated, failures, total: files.length });
   }
-  if (errors > 0 || workerFailed) preserveCompletedPaths();
+  await syncCommits(engine); if (errors > 0 || workerFailed) preserveCompletedPaths(); // the page writes are on the disk before any line below reports them
   if (workerFailed) throw workerError;
   throwIfInterrupted();
 
@@ -1195,7 +1195,7 @@ export async function runImport(
 
   opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, noExtract: opts.noExtract, company: Boolean(company), signal });
   throwIfInterrupted();
-  // Only a fully completed run removes resume state, including async metadata.
+  await syncCommits(engine); // Only a fully completed run removes resume state, including async metadata.
   if (errors === 0 && !company) clearCheckpoint(checkpointPath);
   else if (existsSync(checkpointPath)) info(`  Checkpoint preserved (${errors} errors). Run again to retry failed files.`);
   if (recoveredFrontmatter > 0) {

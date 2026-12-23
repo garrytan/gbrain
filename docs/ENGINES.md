@@ -72,9 +72,14 @@ On Windows, a PGLite brain with history returns `graduation_unsupported_platform
 
 <a id="graduation-writer-held"></a>**Graduation refused: brain is held (`graduation_source_writer_held`).** Graduation needs the PGLite kernel lock. A live stdio `gbrain serve` hands off automatically and autopilot pauses; if another holder (HTTP serve, daemon, CLI) stays attached past 30 s, graduation refuses and names its PID and transport (`fix.next: tell_user_to_run`). Stop that process, rerun `gbrain migrate`, and verify with `gbrain migrate --status --json`.
 
+<a id="pglite-power-cut"></a>
+### PGLite and power cuts
+
+A brain on disk syncs every commit before gbrain reports it as saved, so a power cut or system crash loses only work that was never confirmed. `gbrain import` syncs its pages together: before it saves its resume file and before it reports the result. On a Mac this uses the drive's full sync (`F_FULLFSYNC`), because an ordinary `fsync` there stops at the drive's own cache. If the disk cannot sync a file, gbrain stops with `storage_error` and does not confirm the save. A filesystem with no sync support works, without this protection. Releases before this one did not sync at all: a cut could lose the newest saves, or leave an empty `postmaster.pid` that kept the brain from opening. gbrain now removes that empty file when it opens the brain and says so. Notes that are still in your Markdown folder come back with `gbrain import <folder>`; saves that were only in the database do not.
+
 ### Troubleshooting: startup abort (`RuntimeError: Aborted()`)
 
-**Cause:** torn WAL/checkpoint state in `brain.pglite` after an unclean shutdown (for example an OS reboot mid-write), not a macOS/WASM incompatibility.
+**Cause:** torn WAL/checkpoint state in `brain.pglite` after an unclean shutdown (for example a power cut under a release that did not [sync its commits](#pglite-power-cut)), not a macOS/WASM incompatibility.
 
 **Recovery ladder:**
 
