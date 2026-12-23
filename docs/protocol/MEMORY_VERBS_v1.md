@@ -418,8 +418,8 @@ and `status_text` says there is nothing to forget. When `replaces` would refuse
 #### remember content_origin (additive)
 
 `content_origin` (string: `user_said`, `tool_output` or `inferred`): where the
-fact's text came from. `tool_output` (a web page, email, file or other tool's
-text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
+fact's text came from. `tool_output` (anything the user pasted, forwarded or
+attached without saying they checked it, and any tool's text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
 it at the agent tier (`agent_written`), so `user_said` never confers owner
 authority. Any other value is `invalid_params` listing the accepted values.
 Optional, and safety never depends on it. `remember` lists it on every
