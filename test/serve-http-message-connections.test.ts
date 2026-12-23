@@ -238,12 +238,12 @@ describe('/admin/api/v1/message-connections', () => {
     t = await setUp({}, { save: 50, reread: 50 });
     await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
     await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
+    t.collectors.start();
     const queue = openQueue('whatsapp', t.root);
     queue.arrive(JSON.stringify(message('late', 'could not be read before')), new Uint8Array(1));
     queue.db.query("UPDATE arrivals SET error='no network'").run();
     await t.call('/whatsapp/off', { body: {} });
     expect(queue.arrivalCount()).toBe(1);
-    t.collectors.start();
     await until('the page', () => t.saved.join().includes('could not be read before'));
     expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'off', unsaved_messages: 0 });
     queue.close();
