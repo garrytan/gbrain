@@ -304,10 +304,11 @@ function hasChangedAddonImporter(root: string, ref: string, changed: string[]): 
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2);
-    let head = 'HEAD'; let fetch = true; let bootstrap = false; let root = process.cwd(); let branch: string | undefined;
+    let head = 'HEAD'; let fetch = true; let bootstrap = false; let root = process.cwd(); let branch: string | undefined; let oldContents = false;
     for (let i = 0; i < args.length; i++) {
       if (args[i] === '--no-fetch') fetch = false;
       else if (args[i] === '--bootstrap-policy') bootstrap = true;
+      else if (args[i] === '--fetch-old-contents') oldContents = true;
       else if (args[i] === '--branch' && args[i + 1]) branch = args[++i]!;
       else if (args[i] === '--repo' && args[i + 1]) root = args[++i]!;
       else if (args[i] === '--head' && args[i + 1]) head = args[++i]!;
@@ -315,6 +316,8 @@ if (import.meta.main) {
     }
     if (fetch) git(root, 'fetch', '--no-tags', 'origin', '+refs/heads/master:refs/remotes/origin/master');
     if (branch !== undefined && !isRustPullRequest(root, head, branch)) { console.log('master-preserved: PASS (not a Rust PR)'); process.exit(0); }
+    // The gate's clone has no old file contents, and rename detection reads them across all of master: one download, not one per commit.
+    if (oldContents) git(root, 'fetch', '--no-tags', '--no-recurse-submodules', '--refetch', '--no-filter', 'origin', commitId(root, 'origin/master'));
     const result = inspectMasterPreserved(root, head, 'origin/master', bootstrap);
     for (const path of result.staleCopies) console.log(`STALE_COPY ${JSON.stringify(path)}`);
     for (const path of result.unlistedDeletions) console.log(`UNLISTED_DELETION ${JSON.stringify(path)}`);
