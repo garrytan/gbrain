@@ -19,13 +19,18 @@ import { runRepairCommand } from '../src/commands/repair.ts';
 import { runPhaseSynthesize } from '../src/core/cycle/synthesize.ts';
 import { discoverConversationPages } from '../src/core/cycle/transcript-discovery.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { withEngineScope } from '../src/core/engine-scope.ts';
 import { withLocalScope } from '../src/core/engine-scope-store.ts';
 import { importFromContent, importFromFile } from '../src/core/import-file.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { buildBrainTools } from '../src/core/minions/tools/brain-allowlist.ts';
+import { recordSchemaVersionIfKnown } from '../src/core/migrate-pending.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { resolveRepairScope } from '../src/core/repair/core.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
 import { childOriginPages } from '../src/core/trust/origin-pages.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -197,6 +202,30 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await operationsByName.put_page!.handler(local(engine) as never, { slug: owned, content: '---\ntitle: Owned\ntype: note\nvisibility: private\n---\n\nThe owner wrote this.\n' });
     await expect(edit(1, owned, 'from the child')).rejects.toMatchObject({ code: 'page_not_found' });
     expect((await engine.getPage(owned, { sourceId: 'default' }))!.compiled_truth.trim()).toBe('The owner wrote this.');
+  }), 180_000);
+
+  test('a synthesized page saved later by the repair of refused writes keeps the limit', () => brain(databaseUrl, managed, async engine => {
+    await recordSchemaVersionIfKnown(engine);
+    const own = 'wiki/personal/reflections/own', late = 'wiki/personal/reflections/late';
+    const page = (text: string) => `---\ntitle: Session\ntype: note\nvisibility: world\n---\n\nMemorystrategy, ${text}.\n`;
+    await childPut(engine, 1, { slug: own, content: page('first text') });
+    installFaultHook(async point => { if (point === 'consumer:prepared') throw new Error('stands in for a refused write'); });
+    try {
+      for (const input of [{ slug: own, content: page('second text'), expected_revision: await revision(engine, own) }, { slug: late, content: page('only text') }]) {
+        await expect(childPut(engine, 1, input)).rejects.toThrow();
+      }
+    } finally { installFaultHook(undefined); }
+    expect(await engine.executeRaw(`UPDATE persistence_requests SET error_code='writer_coordinator_required' WHERE state='failed' RETURNING slug`)).toHaveLength(2);
+
+    const scope = await resolveRepairScope(engine, 'default'), logger = { info() {}, warn() {}, error() {} };
+    const preview = await (await repairRunner(engine, { apply: false, logger })).run('failed-writes', scope, { explicit: true, sourceFlag: 'default' });
+    const applied = await withEngineScope(engine, async () => (await repairRunner(engine, { apply: true, logger })).run('failed-writes', scope, { explicit: true, sourceFlag: 'default', expect: preview.apply_command.split('--expect ')[1] }));
+    expect(applied.outcomes).toEqual({ replayed: 2 });
+    for (const [slug, text] of [[own, 'second text'], [late, 'only text']] as const) {
+      const stored = (await engine.getPage(slug, { sourceId: 'default' }))!;
+      expect([slug, stored.compiled_truth.trim(), stored.frontmatter.visibility]).toEqual([slug, `Memorystrategy, ${text}.`, 'private']);
+      expect(await remoteReads(engine, slug)).toBe(false);
+    }
   }), 180_000);
 
   test('older synthesized pages: doctor counts them, the repair lists and hides them, and a hidden one can be opened again', () => brain(databaseUrl, managed, async engine => {

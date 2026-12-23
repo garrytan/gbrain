@@ -552,12 +552,14 @@ function recordedSubagentId(authority: WriteAuthority): number | undefined {
  * remote write, within its holder and namespace limits, under its stored
  * authority (#5994: `replayAuthority`, re-authorized live). A restricted
  * write gets back the subagent identity it recorded; a legacy sandboxed
- * subagent write (no allow-list) replays on the legacy namespace path.
+ * subagent write (no allow-list) replays on the legacy namespace path. The
+ * pages a synthesis job wrote from come along, so their reading limits hold.
  */
-function laneContext(ctx: OperationContext, authority: WriteAuthority): OperationContext {
+function laneContext(ctx: OperationContext, { authority, intent }: ApprovedWrite): OperationContext {
   if (!authority.remote) return { ...ctx, remote: false, replayAuthority: authority };
   const lane: OperationContext = { ...ctx, remote: true, replayAuthority: authority, takesHoldersAllowList: authority.takesHolders ? [...authority.takesHolders] : ['world'] };
   if (!authority.restrictedNamespace) return lane;
+  if (Array.isArray(intent.origin_pages)) lane.originPages = intent.origin_pages as OperationContext['originPages'];
   const subagentId = recordedSubagentId(authority);
   if (authority.databaseOnlyReason === 'subagent_sandbox' && subagentId !== undefined) return { ...lane, viaSubagent: true, subagentId };
   return { ...lane, viaSubagent: true, allowedSlugPrefixes: [...(authority.delegatedPrefixes ?? [])], ...(subagentId === undefined ? {} : { subagentId }) };
@@ -591,7 +593,7 @@ async function replayParams(ctx: OperationContext, write: ApprovedWrite, request
 async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<RepairItemOutcome> {
   const [live] = await failedWrites(ctx.engine, [failed.source_id], { id: failed.id });
   if (!live || live.digest !== failed.digest) return { applied: false, outcome: 'changed_since_preview', reason: 'the failed request was compacted or changed' };
-  const lane = laneContext(ctx, live.authority);
+  const lane = laneContext(ctx, live);
   await initializeLocalPersistence(lane);
   const attempt = await replayAttempt(ctx.engine, failed.id);
   if (attempt.prior?.state === 'committed') return { applied: false, outcome: 'already_written' };
