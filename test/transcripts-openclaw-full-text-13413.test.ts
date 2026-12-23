@@ -23,6 +23,8 @@ import { openclawGatewayReader } from '../src/core/transcripts/openclaw-gateway.
 import { readArchiveReads } from '../src/core/transcripts/archive-reads.ts';
 import { thisMachine } from '../src/core/transcripts/archive-day-pages.ts';
 import { readEarlierStretches } from '../src/core/transcripts/openclaw-full-text.ts';
+import { fenceLibraryExcerpt } from '../src/core/libraries/envelope.ts';
+import { LIBRARY_REPLY_WITHHELD } from '../src/core/libraries/session-mark.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { OpenClawSim, type SimSession } from './helpers/openclaw-gateway-sim.ts';
 import { isolatedPersistencePostgres, persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
@@ -38,6 +40,11 @@ const NOW = new Date('2026-11-10T23:00:00Z');
 const words = (n: number, tag: string) => Array.from({ length: n }, (_, i) => tag + i).join(' ');
 const LONG = words(3_000, 'long');
 const HUGE = words(40_000, 'huge');
+const EXCERPT = fenceLibraryExcerpt({
+  librarySlug: 'sf-call-1906',
+  citationId: 'cit:v1:sf-call-1906:0123456789abcdef:newspaper-ocr:sn00000001%3A1906-04-19%3Ap1#raw_bytes=0-120;slice=0123456789abcdef',
+  text: 'Synthetic report of tents in the park.',
+});
 
 /** What a release before this fix read: chat.history as it comes, cut texts and nothing from before a reset. */
 function oldReader(sim: OpenClawSim): ArchiveReader {
@@ -112,6 +119,29 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
     expect(body).not.toContain('truncated');
     const again = await archive();
     expect([again.written, again.unchanged, again.errors.length]).toEqual([0, 1, 0]);
+  });
+
+  test('replies after text from a reference library stay out, before a reset too, and the next conversation is kept', async () => {
+    const s = sim.session();
+    sim.say(s, '2026-11-10T08:00:00Z', 'user', 'what did the paper say');
+    sim.say(s, '2026-11-10T08:00:10Z', 'assistant', 'let me look that up');
+    sim.tool(s, '2026-11-10T08:00:20Z', 'gbrain__query', EXCERPT);
+    sim.say(s, '2026-11-10T08:01:00Z', 'assistant', 'people slept in tents ' + LONG);
+    sim.unreadable.add(sim.say(s, '2026-11-10T08:02:00Z', 'assistant', 'more about the tents ' + HUGE));
+    sim.say(s, '2026-11-10T08:03:00Z', 'user', 'thank you for the paper');
+    sim.say(s, '2026-11-10T08:04:00Z', 'reset');
+    sim.say(s, '2026-11-10T09:00:00Z', 'user', 'now the garden');
+    sim.say(s, '2026-11-10T09:01:00Z', 'assistant', 'the garden needs water');
+    expect((await archive()).errors).toEqual([]);
+    const body = await text();
+    for (const kept of ['what did the paper say', 'let me look that up', 'thank you for the paper', 'now the garden', 'the garden needs water']) expect(count(body, kept)).toBe(1);
+    expect(count(body, LIBRARY_REPLY_WITHHELD)).toBe(2);
+    expect(body).not.toMatch(/tents|long17|huge17/);
+    const again = await archive();
+    expect([again.written, again.unchanged, again.errors.length]).toEqual([0, 1, 0]);
+    sim.say(s, '2026-11-10T10:00:00Z', 'user', 'one more thing');
+    expect((await archive()).errors).toEqual([]);
+    expect(count(await text(), 'one more thing')).toBe(1);
   });
 
   test('a message OpenClaw never returns whole: its opening is kept, the run fails and names the day', async () => {
@@ -875,6 +905,20 @@ describe('the reader against other Gateways', () => {
     const { gaps, texts } = await read(sim);
     expect(gaps).toEqual([]);
     expect(texts).toEqual([...Array.from({ length: 700 }, (_, i) => 'turn number ' + i), '👍', 'glad to hear it', 'now']);
+  });
+
+  test('text from a reference library days before the run keeps a later reply of the same stretch out', async () => {
+    const sim = new OpenClawSim();
+    const s = sim.session();
+    const at = (min: number) => new Date(Date.parse('2026-11-01T00:00:00Z') + min * 60_000).toISOString();
+    sim.tool(s, at(0), 'gbrain__query', EXCERPT);
+    for (let i = 1; i < 1400; i++) sim.say(s, at(i * 9), 'user', 'turn number ' + i);
+    sim.say(s, at(1400 * 9), 'assistant', 'people slept in tents');
+    sim.say(s, at(1401 * 9), 'reset');
+    sim.say(s, at(1402 * 9), 'user', 'now');
+    const { gaps, texts } = await read(sim, { sinceMs: Date.parse(at(1300 * 9)) });
+    expect(gaps).toEqual([]);
+    expect(texts.slice(-3)).toEqual(['turn number 1399', LIBRARY_REPLY_WITHHELD, 'now']);
   });
 
   test('more messages than OpenClaw lists: what it can\'t show is reported', async () => {

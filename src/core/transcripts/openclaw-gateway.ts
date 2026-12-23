@@ -42,7 +42,8 @@ import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import type { ArchiveChannel } from './archive-day.ts';
 import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
 import { conversationHash8 } from './archive-day.ts';
-import { asRecord, cutCopies, HISTORY_MAX_CHARS, messageText, readEarlierStretches, rethrowConnection, wholeRow, type ArchiveGap, type CutCopy, type GatewayCall, type GatewayRow } from './openclaw-full-text.ts';
+import { asRecord, cutCopies, HISTORY_MAX_CHARS, isReset, messageText, readEarlierStretches, rethrowConnection, wholeRow, type ArchiveGap, type CutCopy, type GatewayCall, type GatewayRow } from './openclaw-full-text.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 
 export type GatewayErrorKind = 'unreachable' | 'auth' | 'failed' | 'audit_unavailable' | 'oversized' | 'invalid_response';
 
@@ -324,13 +325,18 @@ async function readHistory(call: GatewayCall, sessionKey: string, span: { sinceM
   const cut: string[] = [];
   const seen = new Map<string, number>();
   const messages: TranscriptMessage[] = [];
+  // The model starts over at a reset, so library text from before one is in no reply after it.
+  let library = new LibraryMarkTracker();
   for (const shown of [...earlier.rows, ...view]) {
     const id = asRecord(shown.__openclaw).id;
+    if (isReset(shown)) library = new LibraryMarkTracker();
+    library.observe(shown);
     if (shown.role !== 'user' && shown.role !== 'assistant') {
       if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
       continue;
     }
     const { row: m, whole, retry } = typeof id === 'string' && seen.has(id) ? { row: shown, whole: true, retry: undefined } : await wholeRow(call, sessionKey, shown);
+    if (m !== shown) library.observe(m);
     const text = messageText(m.content);
     const timestamp = messageTimestamp(m.timestamp);
     if (!text || !timestamp) {
@@ -346,7 +352,8 @@ async function readHistory(call: GatewayCall, sessionKey: string, span: { sinceM
             ...(voice.conflictedVoiceRefs?.length ? { voiceRefConflictRefs: voice.conflictedVoiceRefs } : {}),
           }
         : {};
-    const nextMsg: TranscriptMessage = { role: shown.role, timestamp, text, ...voiceFields };
+    const said: TranscriptMessage = { role: shown.role, timestamp, text, ...voiceFields };
+    const nextMsg = library.keep(said);
     if (typeof id === 'string') {
       const existingIdx = seen.get(id);
       if (existingIdx !== undefined) {
@@ -358,6 +365,7 @@ async function readHistory(call: GatewayCall, sessionKey: string, span: { sinceM
       seen.set(id, messages.length);
     }
     messages.push(nextMsg);
+    if (nextMsg !== said) continue; // withheld: the archive keeps none of its text, whole or cut
     if (!whole) {
       cut.push(archiveMessageId(nextMsg));
       gaps.push({ at: timestamp, code: 'archive_message_cut', message: 'OpenClaw did not return the whole of a long message, so the archive holds only the part it returned', ...(retry ? { retry } : {}) });

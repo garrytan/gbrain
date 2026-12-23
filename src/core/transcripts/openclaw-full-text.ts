@@ -55,7 +55,7 @@ export const asRecord = (v: unknown): GatewayRow => (v && typeof v === 'object' 
 const marks = (row: GatewayRow) => asRecord(row.__openclaw);
 const idOf = (row: GatewayRow): string | null => { const id = marks(row).id; return typeof id === 'string' ? id : null; };
 const timeOf = (row: GatewayRow): number => (typeof row.timestamp === 'number' ? row.timestamp : Date.parse(String(row.timestamp)));
-const isReset = (row: GatewayRow) => marks(row).kind === 'reset';
+export const isReset = (row: GatewayRow) => marks(row).kind === 'reset';
 
 /** A Gateway that is down or refuses the credential fails the whole read; any other refusal concerns this one call. */
 export function rethrowConnection(err: unknown): void {
@@ -137,7 +137,7 @@ export interface UnreadStretch { at: number; why: string; older?: true; retry?: 
 
 /**
  * The messages from before the resets of a session, oldest first, and when the ones out of reach were said. Costs
- * nothing for a session whose view holds no reset row. sinceMs leaves out what was said before it.
+ * nothing for a session whose view holds no reset row. A stretch that ended before sinceMs is left out.
  */
 export async function readEarlierStretches(opts: {
   call: GatewayCall;
@@ -188,7 +188,8 @@ export async function readEarlierStretches(opts: {
       for (;;) {
         const edge = older ? rows[0] : rows[rows.length - 1];
         const edgeId = edge && idOf(edge);
-        if (!edge || !edgeId || (older ? marks(edge).seq === 1 || timeOf(edge) < since : isReset(edge))) break;
+        // Up to its start, also before sinceMs: what a tool returned there decides whether later replies are kept.
+        if (!edge || !edgeId || (older ? marks(edge).seq === 1 || (timeOf(edge) < since && isReset(edge)) : isReset(edge))) break;
         const window = await around(edgeId);
         const i = window.findIndex(r => idOf(r) === edgeId);
         const more = (i < 0 ? [] : older ? window.slice(0, i) : window.slice(i + 1)).filter(r => !idOf(r) || !seen.has(idOf(r)));

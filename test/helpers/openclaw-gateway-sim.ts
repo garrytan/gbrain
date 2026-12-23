@@ -6,7 +6,7 @@
  */
 import { parseGatewayCliOutput, type GatewayTransport } from '../../src/core/transcripts/openclaw-gateway.ts';
 
-export interface SimMessage { id: string; at: number; role: 'user' | 'assistant' | 'reset'; text: string }
+export interface SimMessage { id: string; at: number; role: 'user' | 'assistant' | 'reset' | 'toolCall' | 'toolResult'; text: string; tool?: { name: string; call: string } }
 export interface SimSession { key: string; sessionId: string; rows: SimMessage[]; archived?: boolean }
 
 const CUT = '\n...(truncated)...';
@@ -47,11 +47,20 @@ export class OpenClawSim implements GatewayTransport {
     return id;
   }
 
+  /** A tool call and what it returned. */
+  tool(s: SimSession, at: string, tool: string, result: string): void {
+    const call = 'call-' + this.say(s, at, 'toolCall');
+    this.say(s, at, 'toolResult', result);
+    for (const r of s.rows.slice(-2)) r.tool = { name: tool, call };
+  }
+
   private find(key: unknown): SimSession { return this.sessions.find(s => s.key === key) ?? { key: String(key), sessionId: 'none', rows: [] }; }
 
   private show(m: SimMessage, seq: number, maxChars: number, whole = false): Record<string, unknown> {
     const mark = { id: m.id, seq };
     if (m.role === 'reset') return { role: 'system', content: [{ type: 'text', text: 'Session reset' }], timestamp: m.at, __openclaw: { ...mark, kind: 'reset' } };
+    if (m.role === 'toolCall') return { role: 'assistant', content: [{ type: 'toolCall', id: m.tool!.call, name: m.tool!.name, arguments: {} }], timestamp: m.at, __openclaw: mark };
+    if (m.role === 'toolResult') return { role: 'toolResult', toolCallId: m.tool!.call, toolName: m.tool!.name, content: [{ type: 'text', text: m.text }], timestamp: m.at, __openclaw: mark };
     if (!whole && Buffer.byteLength(m.text) > 128 * 1024) return { role: m.role, content: [{ type: 'text', text: OMITTED }], timestamp: m.at, __openclaw: { ...mark, truncated: true, reason: 'oversized' } };
     const cut = m.text.length > maxChars;
     return { role: m.role, content: [{ type: 'text', text: cut ? m.text.slice(0, maxChars) + CUT : m.text }], timestamp: m.at, __openclaw: { ...mark, ...(cut ? { truncated: true, reason: 'display-cap' } : {}) } };
@@ -71,11 +80,11 @@ export class OpenClawSim implements GatewayTransport {
     }
     if (method === 'sessions.usage.logs') {
       const rows = this.find(params.key).rows.filter(r => r.role !== 'reset').slice(-Number(params.limit));
-      return { logs: rows.map(r => ({ timestamp: r.at, role: r.role, content: r.text.length > 2000 ? r.text.slice(0, 2000) + '…' : r.text })) };
+      return { logs: rows.map(r => ({ timestamp: r.at, role: r.role === 'toolCall' ? 'assistant' : r.role, content: r.role === 'toolCall' ? '[Tool: ' + r.tool!.name + ']' : r.role === 'toolResult' ? '[Tool Result]' : r.text.length > 2000 ? r.text.slice(0, 2000) + '…' : r.text })) };
     }
     if (method === 'sessions.search') {
       const words = String(params.query).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-      const rows = (params.sessionKeys as string[]).flatMap(k => this.find(k).rows).filter(r => r.role !== 'reset' && words.length && words.every(w => r.text.toLowerCase().includes(w)));
+      const rows = (params.sessionKeys as string[]).flatMap(k => this.find(k).rows).filter(r => (r.role === 'user' || r.role === 'assistant') && words.length && words.every(w => r.text.toLowerCase().includes(w)));
       return { results: rows.reverse().slice(0, Number(params.limit)).map(r => ({ messageId: r.id, role: r.role, timestamp: r.at + 100 })) };
     }
     const s = this.find(params.sessionKey);
