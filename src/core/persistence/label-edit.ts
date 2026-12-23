@@ -20,7 +20,8 @@ export const isPlainLabelValue = (value: unknown): value is string => typeof val
 
 /** GST-2476: the readers key, written as `readable_by: [alice-example, group:team-a]` (repair/readers.ts). */
 export const READERS_KEY = 'readable_by';
-const EDIT_KEYS: readonly string[] = [...LABEL_KEYS, READERS_KEY];
+/** Every key a label edit may touch. */
+export const EDIT_KEYS: readonly string[] = [...LABEL_KEYS, READERS_KEY];
 const READER = new RegExp(`^(?:group:|member:)?${ACCESS_ID_RE.source.slice(1, -1)}$`);
 /** Readers a label edit can write as one flow-list line: 1-256 member ids or group:<id>, each in its canonical spelling. */
 export const isPlainReaders = (value: unknown): value is string[] => Array.isArray(value) && value.length >= 1 && value.length <= 256

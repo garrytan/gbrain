@@ -2,7 +2,7 @@
  * #13720: `gbrain import <folder>` run again. The folder stays the user's and the pages live in the brain, where agents add
  * facts, takes, links and timeline entries and edit text, so a file that differs from its page is not by itself newer than
  * the page. Every import records what it read (`ImportBase`, on its receipt), and the next import of a folder compares the
- * file and the page with that record, part by part: a part only the file changed comes from the file, a part only the brain
+ * file and the page with that record, part by part, and title, type and frontmatter key by key: a part only the file changed comes from the file, a part only the brain
  * changed stays, timeline entries of both are kept, and a file whose other parts both changed is refused (`file_drift`).
  * Digests only, so a record holds no page text and outlives receipt compaction.
  */
@@ -12,23 +12,27 @@ import { fileURLToPath } from 'node:url';
 import type { BrainEngine } from '../engine.ts';
 import type { ParsedPage } from '../import-file.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import { comparableFrontmatter, parseMarkdown } from '../markdown.ts';
+import { comparableFrontmatter, parseMarkdown, type ParsedMarkdown } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
-import { carryStoredDbOnlyLabels, extractAndStripManagedFences, MANAGED_FENCES, preserveDbOnlyBodyFences, type ManagedFenceKind } from '../page-state/db-only-fences.ts';
+import { extractAndStripManagedFences, MANAGED_FENCES, preserveDbOnlyBodyFences, type ManagedFenceKind } from '../page-state/db-only-fences.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { realpathOrResolve } from '../path-confine.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { digest } from './digest.ts';
-import { storedLabelsToKeep } from './label-edit.ts';
+import { EDIT_KEYS, storedLabelsToKeep } from './label-edit.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
 
 type PageText = Pick<ParsedPage, 'type' | 'title' | 'compiled_truth' | 'frontmatter'> & { timeline?: string | null };
-const PARTS = ['text', 'identity', 'frontmatter', 'facts', 'takes', 'links', 'timeline'] as const;
+const PARTS = ['text', 'facts', 'takes', 'links', 'timeline'] as const;
 type Part = typeof PARTS[number];
-const NAMES: Record<Part, string> = { identity: 'title or type', frontmatter: 'frontmatter', text: 'text', facts: 'facts table', takes: 'takes table', links: 'links table', timeline: 'timeline' };
+const NAMES: Record<Part, string> = { text: 'text', facts: 'facts table', takes: 'takes table', links: 'links table', timeline: 'timeline' };
 type Parts = Record<Part, string>;
-/** What the last import of a page read (`input` hashes the file's bytes) and left on the page; null where the brain's own part stayed. `fields` pairs each frontmatter key of the file with its value. */
-export interface ImportBase { input: string | null; file: Parts; page: Record<Part, string | null>; fields: Record<string, string>; entries: string | null }
+type Marks = Record<string, string>;
+/**
+ * What the last import of a page read (`input` hashes the file's bytes) and left on the page; `page` is null where the brain's own part stayed.
+ * `fields` are the title, type and frontmatter keys the file stated, `derived` those gbrain gave the page itself. Any other key on the page is the brain's.
+ */
+export interface ImportBase { input: string | null; file: Parts; page: Record<Part, string | null>; entries: string | null; fields: Marks; derived: Marks }
 export interface FolderImport { base: ImportBase | null; files_win?: true }
 
 const ENTRIES_MAX = 200;
@@ -45,9 +49,7 @@ const entryKeys = (timeline: string) => entriesOf(timeline).map(entryKey);
 function partsOf(page: PageText): Parts {
   const body = extractAndStripManagedFences(page.compiled_truth ?? ''), tail = extractAndStripManagedFences(page.timeline ?? '');
   const fence = (kind: ManagedFenceKind) => short([body, tail].map(side => side.spans.filter(span => span.spec.kind === kind).map(span => span.block)));
-  const frontmatter = comparableFrontmatter(page.frontmatter);
-  for (const key of HASH_EPHEMERAL_FRONTMATTER_KEYS) delete frontmatter[key];
-  return { identity: short([page.type, page.title]), frontmatter: short(frontmatter), text: short(trimmed(body.stripped)),
+  return { text: short(trimmed(body.stripped)),
     facts: fence('facts'), takes: fence('takes'), links: fence('links'), timeline: short(trimmed(tail.stripped)) };
 }
 const NONE = partsOf({ type: '', title: '', compiled_truth: '', frontmatter: {}, timeline: '' } as PageText);
@@ -58,17 +60,32 @@ function holdsNoText(page: PageText, slug: string): boolean {
   return !rest!.trim() && (heading === undefined || words(heading) === words(slug.split('/').pop()!));
 }
 
-function baseOf(input: string | null, page: PageText): ImportBase {
-  const parts = partsOf(page), keys = entryKeys(without(page.timeline ?? '', KINDS));
-  return { input, file: parts, page: parts, fields: Object.fromEntries(Object.entries(comparableFrontmatter(page.frontmatter)).map(([key, value]) => [short(key), short(value ?? null)])), entries: keys.length > ENTRIES_MAX ? null : keys.join(' ') };
+type Fields = Record<string, unknown>;
+function fieldsOf(page: PageText): Fields {
+  const fields: Fields = { ...comparableFrontmatter(page.frontmatter), title: page.title, type: page.type };
+  for (const key of HASH_EPHEMERAL_FRONTMATTER_KEYS) delete fields[key];
+  return fields;
+}
+const mark = (fields: Fields, key: string) => Object.hasOwn(fields, key) ? short(fields[key] ?? null) : undefined;
+const marksOf = (fields: Fields, keys: Iterable<string>): Marks => Object.fromEntries([...keys].filter(key => Object.hasOwn(fields, key)).map(key => [short(key), mark(fields, key)!]));
+/** The keys a file states itself. An import fills in others from the page or the schema pack. */
+const statedKeys = (stated: ParsedMarkdown) => Object.keys(fieldsOf(stated)).filter(key => key !== 'type' || stated.typeExplicit === true);
+/** The keys an import by an older gbrain may have carried over from the page. */
+const CARRIED_KEYS = [...EDIT_KEYS, 'type', 'subtype', 'legacy_type', 'validate'];
+
+function baseOf(input: string | null, page: PageText, keys: Iterable<string>): ImportBase {
+  const parts = partsOf(page), entries = entryKeys(without(page.timeline ?? '', KINDS));
+  return { input, file: parts, page: parts, entries: entries.length > ENTRIES_MAX ? null : entries.join(' '), fields: marksOf(fieldsOf(page), keys), derived: {} };
 }
 
 /**
- * The record of an import by an older gbrain, from the page it left. It carried the tables of a database-only page into the
- * import, so a table counts as the file's only when the file it read (`content`, gone once the receipt is compacted) has the same one.
+ * The record of an import by an older gbrain, from the page it left. It carried the tables of a database-only page and some
+ * keys into the import, so those count as the file's only when the file it read (`content`, gone once the receipt is compacted) has them.
  */
 function olderBase(input: string | null, page: PageText, slug: string, content: string | null): ImportBase {
-  const base = baseOf(input, page), stated = content === null ? null : partsOf(parseMarkdown(content, slug));
+  const file = content === null ? null : parseMarkdown(content, slug), stated = file && partsOf(file), fields = fieldsOf(page);
+  const base = baseOf(input, page, file ? statedKeys(file) : Object.keys(fields).filter(key => !CARRIED_KEYS.includes(key)));
+  if (file && !file.typeExplicit && file.type === page.type) base.derived = marksOf(fields, ['type']);
   for (const kind of KINDS) if (base.page[kind] !== NONE[kind] && stated?.[kind] !== base.page[kind]) {
     base.file = { ...base.file, [kind]: stated?.[kind] ?? '' };
     base.page = { ...base.page, [kind]: null };
@@ -76,27 +93,30 @@ function olderBase(input: string | null, page: PageText, slug: string, content: 
   return base;
 }
 
-/**
- * The frontmatter of a file and its page key by key: a key only one side changed or removed since `had`, the file's keys at the last
- * import, comes from that side. "conflict" when both changed the same key, unless the files win. The page keeps its `labels`, the privacy labels the file does not state.
- */
-function mergeFields(file: Record<string, unknown>, stored: PageText['frontmatter'], had: Record<string, string>, labels: readonly string[], filesWin: boolean): Record<string, unknown> | 'conflict' {
-  const merged = comparableFrontmatter(stored);
-  for (const key of new Set([...Object.keys(merged), ...Object.keys(file)])) {
-    if (labels.includes(key) || HASH_EPHEMERAL_FRONTMATTER_KEYS.includes(key)) continue;
-    const [inFile, inPage] = [file, merged].map(side => Object.hasOwn(side, key) ? short(side[key] ?? null) : undefined);
-    const before = had[short(key)];
-    if (inFile === inPage || inFile === before) continue;
-    if (inPage !== before && !filesWin) return 'conflict';
-    if (inFile === undefined) delete merged[key]; else merged[key] = file[key];
-  }
-  return merged;
+/** What the import `base` records left on the page under a key. */
+const leftBy = (base: ImportBase | null | undefined, key: string) => base?.fields[short(key)] ?? base?.derived[short(key)];
+
+/** Whether the brain changed any part or key of the page since the import `base` records. */
+export function editedSince(base: ImportBase, page: PageText): boolean {
+  const now = partsOf(page), fields = fieldsOf(page), marks = marksOf(fields, Object.keys(fields));
+  return PARTS.some(part => now[part] !== base.page[part]) || Object.keys(fields).some(key => mark(fields, key) !== leftBy(base, key)) || Object.keys(base.fields).some(key => !Object.hasOwn(marks, key));
 }
 
-/** Whether the brain changed any part of the page since the import `base` records. */
-export function editedSince(base: ImportBase, page: PageText): boolean {
-  const now = partsOf(page);
-  return PARTS.some(part => now[part] !== base.page[part]);
+/**
+ * Title, type and frontmatter of the prepared `file` and the `page`, key by key: a key only the brain or only the file changed or
+ * removed since `base` comes from that side. `ask` settles a key both changed: true takes the file's. `kept` tells whether any value is the brain's.
+ */
+function mergeFields(file: Fields, stated: ReadonlySet<string>, page: Fields, base: ImportBase | null, ask: (key: string) => boolean): { fields: Fields; kept: boolean } {
+  const fields = { ...page };
+  let kept = false;
+  for (const key of new Set([...Object.keys(page), ...Object.keys(file)])) {
+    const inPage = mark(page, key), inFile = stated.has(key) ? mark(file, key) : undefined, left = leftBy(base, key);
+    const untouched = inPage === left || inPage === undefined && inFile === undefined;
+    if (mark(file, key) === inPage) kept ||= inFile === undefined && !untouched;
+    else if (untouched || inFile !== base?.fields[short(key)] && ask(key)) { if (Object.hasOwn(file, key)) fields[key] = file[key]; else delete fields[key]; }
+    else kept = true;
+  }
+  return { fields, kept };
 }
 
 /**
@@ -166,13 +186,15 @@ function withFences(text: string, other: string, kinds: readonly ManagedFenceKin
  * brain was carried into `file` (`dbOnly`: tables and privacy labels the file leaves out). Throws `refusal(part)` when the file and the page both changed something only a person can choose between.
  */
 export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | null, input: string, folder: FolderImport | undefined,
-  stated: PageText, dbOnly: boolean, refusal: (part: string) => Error): { kept: boolean; record(written: PageText): ImportBase } {
+  stated: ParsedMarkdown, dbOnly: boolean, refusal: (part: string) => Error): { kept: boolean; record(written: PageText): ImportBase } {
   const page = snapshot && !snapshot.page.deleted_at ? snapshot.page : null;
   const labels = page ? storedLabelsToKeep(page.frontmatter ?? {}, stated.frontmatter) : [];
-  const read = baseOf(input, dbOnly ? { ...file, frontmatter: Object.fromEntries(Object.entries(file.frontmatter).filter(([key]) => !labels.includes(key))) } : file);
+  const inFields = new Set(statedKeys(stated).filter(key => !labels.includes(key)));
+  const read = baseOf(input, file, inFields);
   const inFile = partsOf(stated);
   for (const kind of KINDS) if (inFile[kind] === NONE[kind]) read.file[kind] = NONE[kind];
   const kept = new Set<Part>();
+  let keptFields = false;
   if (folder && page) {
     const { base } = folder, brain = partsOf(page);
     const stub = !base && holdsNoText(page, snapshot!.page.slug);
@@ -180,10 +202,9 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
       if (dbOnly && KINDS.includes(part as ManagedFenceKind) && read.file[part] === NONE[part] && brain[part] !== NONE[part]) return 'page';
       if (read.file[part] === brain[part] || base?.page[part] === brain[part]) return 'file';
       if (base && (base.input === input || base.file[part] === read.file[part])) return 'page';
-      const table = part !== 'identity' && part !== 'frontmatter' && part !== 'text';
-      if (!base && table && (brain[part] === NONE[part] || read.file[part] === NONE[part])) return brain[part] === NONE[part] ? 'file' : 'page';
-      if (part === 'timeline' || part === 'frontmatter') return 'both';
-      if (folder.files_win || stub && (part === 'text' || part === 'identity' && page.type === file.type && words(page.title) === words(page.slug.split('/').pop()!))) return 'file';
+      if (!base && part !== 'text' && (brain[part] === NONE[part] || read.file[part] === NONE[part])) return brain[part] === NONE[part] ? 'file' : 'page';
+      if (part === 'timeline') return 'both';
+      if (folder.files_win || stub && part === 'text') return 'file';
       throw refusal(NAMES[part]);
     };
     const side = Object.fromEntries(PARTS.map(part => [part, sideOf(part)])) as Record<Part, 'file' | 'page' | 'both'>;
@@ -203,16 +224,15 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
     const body = textSide === 'page' ? page.compiled_truth : fileText;
     file.compiled_truth = withFences(body, textSide === 'page' ? fileText : page.compiled_truth, moved(textSide));
     file.timeline = withFences(tail, tailSide === 'page' ? fileTail : pageTail, moved(tailSide));
-    if (side.identity === 'page') { file.type = page.type; file.title = page.title; }
-    // A privacy label set in the brain outlives a file that does not state one.
-    if (side.frontmatter === 'file' && labels.length && (dbOnly || base?.page.frontmatter !== brain.frontmatter)) {
-      carryStoredDbOnlyLabels(file.frontmatter, page.frontmatter);
-      kept.add('frontmatter');
-    }
-    const fields = side.frontmatter === 'both' ? mergeFields(file.frontmatter, page.frontmatter, base?.fields ?? {}, labels, !!folder.files_win) : null;
-    if (fields === 'conflict') throw refusal(NAMES.frontmatter);
-    // Equal frontmatter keeps the page's own key order, so it is no change.
-    const frontmatter = fields ?? (side.frontmatter === 'page' || read.file.frontmatter === brain.frontmatter && !kept.has('frontmatter') ? comparableFrontmatter(page.frontmatter) : file.frontmatter);
+    const merged = mergeFields(fieldsOf(file), inFields, fieldsOf(page), base?.input === input ? { ...base, fields: { ...base.fields, ...read.fields } } : base, key => {
+      // A privacy label set in the brain outlives a file that does not state one.
+      if (labels.includes(key)) return false;
+      if (folder.files_win || stub && key === 'title' && page.type === file.type && words(page.title) === words(page.slug.split('/').pop()!)) return true;
+      throw refusal(key === 'title' || key === 'type' ? key : `frontmatter key "${key}"`);
+    });
+    keptFields = merged.kept;
+    const { title, type, ...frontmatter } = merged.fields as { title: string; type: ParsedPage['type'] } & Fields;
+    file.title = title; file.type = type;
     // Gate and trust markers describe the text, so they come with it: the page's own when its text stays, and beside the file's text when anything an agent wrote does.
     const tables = PARTS.slice(PARTS.indexOf('facts')).some(part => kept.has(part));
     for (const key of HASH_EPHEMERAL_FRONTMATTER_KEYS) {
@@ -221,8 +241,10 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
     }
     file.frontmatter = frontmatter;
   }
-  return { kept: kept.size > 0, record: written => {
-    const left = partsOf(written);
-    return { ...read, page: Object.fromEntries(PARTS.map(part => [part, kept.has(part) ? null : left[part]])) as ImportBase['page'] };
+  return { kept: kept.size > 0 || keptFields, record: written => {
+    const left = partsOf(written), before = page ? fieldsOf(page) : {}, after = fieldsOf(written);
+    // A value the file does not state is gbrain's own when this import gave it, or an earlier one left it; otherwise it was set in the brain.
+    const derived = Object.keys(after).filter(key => !inFields.has(key) && (!Object.hasOwn(before, key) || mark(after, key) === leftBy(folder?.base, key)));
+    return { ...read, derived: marksOf(after, derived), page: Object.fromEntries(PARTS.map(part => [part, kept.has(part) ? null : left[part]])) as ImportBase['page'] };
   } };
 }

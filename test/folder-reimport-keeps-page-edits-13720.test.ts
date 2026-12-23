@@ -158,11 +158,32 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
     file('team: north\nfloor: 3\n');
     const { counts: seen, refused } = await f.importFolder();
     expect(seen).toEqual(counts(0, 2, 1));
-    expect(refused[0]).toContain('its frontmatter was changed in the brain');
+    expect(refused[0]).toContain('its frontmatter key "region" was changed in the brain');
     expect(await frontmatter()).toMatchObject({ region: 'south' });
     expect((await f.importFolder(f.dir, '--fresh')).counts).toEqual(counts(1, 1));
     expect(await frontmatter()).not.toContainKey('region');
     expect(await frontmatter()).toMatchObject({ priority: 'high', floor: 3 });
+  });
+
+  inFolder('a type or key the file never stated is the brain\'s, also after an import carried it along', async f => {
+    const slug = 'companies/acme-example', plain = 'companies/bolt-example';
+    const file = (head: string, text: string, to = slug) => f.save(`${to}.md`, `${head && `---\n${head}\n---\n\n`}# ${to === slug ? 'Acme' : 'Bolt'} Example\n\n${text}\n`);
+    file('', 'A company.', plain);
+    await f.importFolder();
+    await f.edit('type: company', 'type: vendor\nsubtype: gold', slug);
+    for (const to of [slug, plain]) file('', 'A larger company.', to);
+    expect((await f.importFolder()).counts).toEqual(counts(2, 1));
+    const kept = async () => { const { page } = await f.page(slug); return [page.type, page.frontmatter.subtype]; };
+    for (const [head, part] of [['subtype: silver', 'frontmatter key "subtype"'], ['type: partner', 'type']] as const) {
+      file(head, 'A company.');
+      expect((await f.importFolder()).refused[0]).toContain(`its ${part} was changed in the brain`);
+      expect(await kept()).toEqual(['vendor', 'gold']);
+    }
+    file('', 'A small company.');
+    file('type: partner\nsubtype: silver', 'A larger company.', plain);
+    expect((await f.importFolder()).counts).toEqual(counts(2, 1));
+    expect(await kept()).toEqual(['vendor', 'gold']);
+    expect((await f.page(plain)).page).toMatchObject({ type: 'partner', frontmatter: { subtype: 'silver' } });
   });
 
   inFolder('timeline entries of both sides are kept, and one taken out of the file goes', async f => {
@@ -319,6 +340,29 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
     f.save(`${slug}.md`, '---\ntype: note\n---\n\n# Report\n\nDraft 3.\n');
     expect((await f.importFolder()).refused).toEqual([]);
     for (const kept of ['Draft 3.', 'Will renew in spring']) expect(await f.text(slug)).toContain(kept);
+  }, ({ root }) => writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  db_only:\n    - sources/\n'));
+
+  for (const compacted of [false, true]) inFolder(`a type or key an older gbrain carried into its import is not the file's, its receipts ${compacted ? 'compacted' : 'whole'}`, async f => {
+    const slug = 'sources/report';
+    const file = (head: string, text: string) => f.save(`${slug}.md`, `${head && `---\n${head}\n---\n\n`}# Report\n\n${text}\n`);
+    await f.call('put_page', { slug, content: '---\ntype: memo\nsubtype: gold\nvisibility: private\nreadable_by: [alice-example]\n---\n\n# Report\n' });
+    file('status: draft', 'Draft 1.');
+    expect((await f.importFolder()).refused).toEqual([]);
+    await f.asOlder(compacted);
+    const kept = async () => { const { page } = await f.page(slug); return [page.type, page.frontmatter.subtype, page.frontmatter.visibility, page.frontmatter.readable_by]; };
+    const before = ['memo', 'gold', 'private', ['alice-example']];
+    for (const edited of [false, true]) {
+      if (edited) await f.edit('status: draft', 'status: draft\npriority: high', slug);
+      for (const head of ['type: note', 'subtype: silver', 'visibility: public', 'readable_by: [bob-example]']) {
+        file(`status: draft\n${head}`, 'Draft 1.');
+        expect((await f.importFolder()).refused[0]).toContain(`${head.split(':')[0]}`);
+        expect(await kept()).toEqual(before);
+      }
+    }
+    file('status: final', 'Draft 2.');
+    expect((await f.importFolder()).refused).toEqual([]);
+    expect(await kept()).toEqual(before);
+    expect((await f.page(slug)).page.frontmatter).toMatchObject({ status: 'final', priority: 'high' });
   }, ({ root }) => writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  db_only:\n    - sources/\n'));
 
   inFolder('a withdrawn fact is no table of the file, and a line under a new timeline entry stays with it', async f => {
