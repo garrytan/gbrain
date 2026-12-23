@@ -182,6 +182,20 @@ for (const backend of testBackends()) describe(`a file of the brain that gbrain 
     }
   });
 
+  brain('a file that an import left without a tag of its page is replaced as usual', async f => {
+    f.save(FILE, `---\ntags: [north, west]\n---\n\n${NOTE}`);
+    expect((await f.run()).refused).toEqual([]);
+    const own = `---\ntags: [north, # the office\n  south]\n---\n\n${NOTE}`;
+    f.save(FILE, own, f.root);
+    expect((await f.run(join(f.root, FILE))).counts.imported).toBe(1);
+    expect(f.own()).toBe(own);
+    expect((await f.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.tags.sort()).toEqual(['north', 'south', 'west']);
+    f.save(FILE, NOTE.replace('sales', 'marketing'));
+    expect((await f.run()).refused).toEqual([]);
+    expect(await f.text()).toContain('marketing');
+    for (const tag of ['north', 'south', 'west']) expect(f.own()).toContain(tag);
+  });
+
   brain('keeps a new note that has no page yet', async f => {
     f.save('inbox.md', '# Inbox\n\nCall the printer.\n', f.root);
     f.save('inbox.md', '# Inbox\n\nAnother inbox.\n');

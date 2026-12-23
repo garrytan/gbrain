@@ -98,6 +98,20 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
     expect(facts!.n).toBe(1);
   });
 
+  inFolder('a changed file that was copied into the brain as well leaves there what the page keeps', async f => {
+    await f.enrich();
+    await f.edit('born:', 'nickname: Al\nborn:');
+    for (const role of ['marketing', 'finance']) {
+      f.save(FILE, note(`Alice runs ${role}.`));
+      f.save(FILE, note(`Alice runs ${role}.`), f.root);
+      expect((await f.importFolder()).counts).toEqual(counts(1, 1));
+      for (const kept of [...ADDED, `Alice runs ${role}.`]) for (const text of [await f.text(), f.canonical()]) expect(text.split(kept)).toHaveLength(2);
+      expect((await f.page()).page.frontmatter.nickname).toBe('Al');
+      expect(f.canonical()).toContain('nickname: Al');
+      expect((await f.importFolder()).counts).toEqual(counts(0, 2));
+    }
+  });
+
   inFolder('a file and a page that both changed: that file is refused by name, the rest imports, and --fresh takes the file', async f => {
     await f.enrich();
     await f.edit('Alice runs sales.', 'Alice runs sales. She prefers calls on Friday.');

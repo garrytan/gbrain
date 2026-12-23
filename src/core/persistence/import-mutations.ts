@@ -347,7 +347,7 @@ async function assertCanonicalFileRead(engine: BrainEngine, sourceId: string, ro
   const bytes = readImportBytes(member.target), text = bytes.toString('utf8');
   const file = parseMarkdown(text, member.slug);
   if (snapshot && sameSafetyAssessments(file.frontmatter, snapshot.page.frontmatter ?? {}) && await fileMatchesSnapshot(engine, member.slug, text, snapshot, member.path, activePack)) return;
-  if (snapshot && (await replaceableFile(engine, sourceId, member.slug, member.target, null, HASH_EPHEMERAL_FRONTMATTER_KEYS)).ok) return;
+  if (snapshot && (await replaceableFile(engine, sourceId, member.slug, member.target, undefined, { alsoCompare: HASH_EPHEMERAL_FRONTMATTER_KEYS })).ok) return;
   // The file still says what the last import wrote there, or its page is kept in the database only and has everything the file says.
   if (snapshot && ((await readImportBases(engine, sourceId, root, [snapshot])).get(pageSnapshotKey(sourceId, member.slug))?.disk === sha256(bytes)
     || isSourceDbOnlySlug(root, member.slug, 'not_db_only') && pageHoldsFile((await materializedSnapshot(engine, snapshot))!, file))) return;
