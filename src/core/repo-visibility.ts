@@ -108,12 +108,16 @@ async function runWithTimeout(runner: ExecRunner, argv: string[], ms: number): P
 /**
  * Parse `{owner, repo}` from a github.com remote URL. Accepts the https form
  * (with or without `.git` / trailing slash), the scp-like form
- * (`git@github.com:o/r`), and `ssh://git@github.com/o/r`.
+ * (`git@github.com:o/r`), and `ssh://git@github.com/o/r`, each also with the
+ * spellings git accepts for the same repository: any letter case in the host, a
+ * port, a user, `www.`, `ssh.github.com`, a dot after the host, and git's `git+ssh://`,
+ * `ssh+git://` and `https::` forms. Without a scheme only `user@host:` is an address; git reads `user@host/` as a local path.
  */
 export function parseGithubOwnerRepo(url: string): { owner: string; repo: string } | null {
   const s = url.trim();
-  let m = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(s);
-  if (!m) m = /^(?:ssh:\/\/)?git@github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(s);
+  const m = /^(?:https?::)?https?:\/\/(?:[^/@?#\\\s]*@)?(?:www\.)?github\.com\.?(?::\d+)?\/+([^/?#]+)\/+([^/?#]+?)(?:\.git)?\/*$/i.exec(s)
+    ?? /^(?:git\+ssh|ssh\+git|ssh):\/\/(?:[^/@?#\\\s]*@)?(?:ssh\.)?github\.com\.?(?::\d+)?\/+([^/?#]+)\/+([^/?#]+?)(?:\.git)?\/*$/i.exec(s)
+    ?? /^[^/@:?#\\\s]+@(?:ssh\.)?github\.com\.?:\/*([^/?#]+)\/+([^/?#]+?)(?:\.git)?\/*$/i.exec(s);
   return m ? { owner: m[1]!, repo: m[2]! } : null;
 }
 
@@ -235,7 +239,7 @@ export async function verifyRepoVisibility(opts: VerifyRepoVisibilityOpts): Prom
   // Rung 1 — REST (github.com origins only). NEVER GraphQL: `gh repo view`
   // rides GraphQL, which cloud proxies pin to a fixed operation set.
   if (gh) {
-    const res = await runWithTimeout(runner, ['gh', 'api', `repos/${gh.owner}/${gh.repo}`, '--jq', '.private'], timeoutMs);
+    const res = await runWithTimeout(runner, ['gh', 'api', `repos/${gh.owner}/${gh.repo}`, '--jq', '.private', '--hostname', 'github.com'], timeoutMs);
     const out = res.stdout.trim();
     if (res.code === 0 && out === 'true') {
       rungs.push({ rung: 'rest', outcome: 'private' });

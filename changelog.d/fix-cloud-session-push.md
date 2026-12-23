@@ -1,11 +1,13 @@
 ---
-important: data-loss
+important: security
 ---
-**New cloud sandbox sessions push your agent workspace again, and a session that does not push says so.**
+**A cloud sandbox session that does not push your agent workspace now says so and names the command to run.**
 
 ### Fixed
-- In a cloud sandbox, the push after every turn never started in a new session, and nothing said so. `gbrain bootstrap attach` now prints one line for your cloud environment's setup script. With it, new sessions push on their own. It allows one repository, and only sessions that GitHub says are yours. (#13412)
-- A cloud session whose work is not being pushed now says so at session start and with the next prompt, and gives the command to run. (#13412)
-- The background push no longer needs a brain on the machine. Before, it failed without a message in a sandbox that had none, even after `gbrain bootstrap attach`. (#13412)
+- In a new cloud sandbox session, the push after every turn does not start until `gbrain bootstrap attach` has run there, and nothing said so. The session now says it at its start and with the next prompt, with the command to run. A new session still does not push by itself, and `attach` has not been tried in a real cloud sandbox yet. If gbrain manages the pages in the workspace, files such as `MEMORY.md` are still not pushed after a turn, and the session does not say so. (#13412)
+- The background push no longer needs a brain on the machine. Before, it failed without a message in a sandbox that had none, even after `gbrain bootstrap attach`. It also works now while `gbrain serve` has a local brain open, and a push that fails is shown with the next prompt. (#13412, #13492)
+- The checks before a workspace push are stricter. If the Git settings of `origin` name more than one repository, gbrain stops and says so. (#13412)
+
+<!-- behavior-change: workspace_push_checks_every_address_13412 -->
 
 Contributed by @DaCal90

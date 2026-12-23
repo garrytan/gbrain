@@ -46,9 +46,5 @@ gbrain --version
 
 # After the session starts, finish wiring INSIDE the session:
 #   gbrain bootstrap status --json     # confirms execution_environment: cloud-sandbox
-#   gbrain bootstrap attach            # adopt the brain repo this session is opened on;
-#                                      # prints the line to add below so new sessions keep pushing
+#   gbrain bootstrap attach            # adopt the brain repo this session is opened on
 #   gbrain bootstrap hooks --harness claude-code   # committed-carrier hooks (next session picks them up)
-
-# 4. Your own environment only: paste the line `gbrain bootstrap attach` printed here.
-#   gbrain bootstrap cloud-allow-push <owner/name> --user <your GitHub login> || true

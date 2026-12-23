@@ -516,23 +516,31 @@ export function parseGithubOwnerRepo(url: string): string | null {
 }
 
 /**
- * Verify the origin remote is a PRIVATE repo via the repo-visibility ladder
+ * Verify that origin, and every address `git push origin` would use (all push
+ * URLs, `pushInsteadOf` applied), is a PRIVATE repo via the repo-visibility ladder
  * (REST first, git-protocol fallback — see repo-visibility.ts for the full
  * verdict matrix). Anything short of a proven `private` is either
  * `not_private` (proven public) or `unverifiable` — the caller refuses both
- * unless an escape hatch is set [G8: never fail-open]. Fresh `private`
+ * unless an escape hatch is set [G8: never fail-open]. A public address wins over
+ * an unverifiable one, because the hatch covers only the second. Fresh `private`
  * verdicts are cached (1h TTL, private-only) so the per-turn push cadence
  * doesn't re-pay the network probes every turn [D11].
  */
 export async function verifyRemotePrivacy(root: string): Promise<RemotePrivacyVerdict> {
   const url = tryGit(root, ['remote', 'get-url', 'origin'], { timeoutMs: 10_000 });
   if (!url) return { verdict: 'unverifiable', detail: 'no origin remote configured' };
-  if (readCachedPrivateVerdict(url) !== null) return { verdict: 'private' };
-  const v = await verifyRepoVisibility({ originUrl: url, repoDir: root });
-  writeVisibilityCache(url, v);
-  if (v.verdict === 'private') return { verdict: 'private' };
-  if (v.verdict === 'public') return { verdict: 'not_private', detail: v.detail };
-  return { verdict: 'unverifiable', detail: v.detail };
+  const pushUrls = tryGit(root, ['remote', 'get-url', '--push', '--all', 'origin'], { timeoutMs: 10_000 });
+  if (!pushUrls) return { verdict: 'unverifiable', detail: 'could not read where origin pushes to' };
+  const destinations = new Map([url, ...pushUrls.split('\n')].map((u) => [githubOwnerRepoString(u) ?? u.trim(), u.trim()]));
+  let unverifiable: RemotePrivacyVerdict | null = null;
+  for (const destination of destinations.values()) {
+    if (readCachedPrivateVerdict(destination) !== null) continue;
+    const v = await verifyRepoVisibility({ originUrl: destination, repoDir: root });
+    writeVisibilityCache(destination, v);
+    if (v.verdict === 'public') return { verdict: 'not_private', detail: v.detail };
+    if (v.verdict !== 'private') unverifiable ??= { verdict: 'unverifiable', detail: v.detail };
+  }
+  return unverifiable ?? { verdict: 'private' };
 }
 
 /** File-plane escape hatch [D18]: `gbrain config set push.allow_unverified_remote true`.

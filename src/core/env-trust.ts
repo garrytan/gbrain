@@ -309,6 +309,8 @@ export const CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS: readonly string[] = [
   // --- programs the children hand control to -------------------------------
   'EDITOR', 'VISUAL',             // takes.ts spawns $EDITOR || $VISUAL — an arbitrary program
   'PAGER',                        // git (and other children) pipe output through it — an arbitrary program
+  'GH_PAGER', 'GH_FORCE_TTY',     // the same for the gh child; GH_FORCE_TTY makes it page into a pipe
+  'GH_CONFIG_DIR', 'GH_HOST',     // which host and stored login gh uses
   // --- interpreter preload for scripted children (git's own helpers included)
   'PYTHONPATH',                   // python module shadowing
   'PYTHONSTARTUP',                // python startup script
@@ -360,6 +362,14 @@ export function isCwdDotenvProtectedKey(key: string): boolean {
     if (key.startsWith(prefix)) return true;
   }
   return false;
+}
+
+/**
+ * GH_TOKEN and GITHUB_TOKEN are ordinary project settings, except for the literal value a cloud sandbox uses to say
+ * that its proxy adds the credentials (execution-env.ts). Only the machine's own environment can say that.
+ */
+function claimsInjectingProxy(key: string, value: string | undefined): boolean {
+  return (key === 'GH_TOKEN' || key === 'GITHUB_TOKEN') && value === 'proxy-injected';
 }
 
 export interface QuarantineOpts {
@@ -414,7 +424,7 @@ export function quarantineCwdDotenv(
   for (const [key] of opts.assignments ?? dotenvAssignments(dir)) {
     if (seen.has(key)) continue;
     seen.add(key);
-    if (env[key] === undefined || !isCwdDotenvProtectedKey(key)) continue;
+    if (env[key] === undefined || !(isCwdDotenvProtectedKey(key) || claimsInjectingProxy(key, env[key]))) continue;
     // GBRAIN_TELEMETRY=off is the operator's kill switch; GBRAIN_TELEMETRY_URL=''
     // disables the default live telemetry endpoint; GBRAIN_TEST_BLOCK_LIVE_TELEMETRY=1
     // keeps test isolation active. Bun merges a cwd .env before JS runs so an

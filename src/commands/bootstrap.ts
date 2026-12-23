@@ -112,13 +112,6 @@ import {
 } from '../core/bootstrap/status.ts';
 import { verifyWorkspace, resolveVerifySourceId, deriveWorkspaceSourceId } from '../core/bootstrap/verify.ts';
 import { auditWritebackContract, repairWritebackContract } from '../core/bootstrap/contract.ts';
-import {
-  GITHUB_LOGIN_RE,
-  cloudPushRepoKey,
-  cloudPushSetupLine,
-  cloudSessionLogin,
-  recordCloudPushPermission,
-} from '../core/bootstrap/cloud-push.ts';
 import { INSTALL_PIN } from '../core/install-ref.ts';
 import { OperationError } from '../core/ops/contract.ts';
 
@@ -177,10 +170,6 @@ Subcommands (run \`gbrain bootstrap status\` first — it is the resume entrypoi
                                   script (installs the gbrain binary into the
                                   environment snapshot; npm-based — bun fetching
                                   is proxy-incompatible in cloud sandboxes).
-  cloud-allow-push <repo> --user <github-login>
-                                  For your own cloud environment's setup script:
-                                  let new cloud sessions of that person push that
-                                  repository. \`attach\` prints the exact line.
   uninstall [--delete-brain] [--home <dir>] [--yes]
                                   Receipt-keyed removal. The repo stays yours.
 
@@ -229,11 +218,7 @@ const SUBCOMMAND_HELP: Record<string, string> = {
     '  The whole install contract (round-trip, graph floor, magic moment, scans, hooks smoke). Exit 0 or not done.',
   attach:
     'gbrain bootstrap attach [--harness H]\n' +
-    '  Machine two: adopt a cloned agent workspace. In a cloud session it also prints the setup-script line that keeps pushes on.',
-  'cloud-allow-push':
-    'gbrain bootstrap cloud-allow-push <owner/name | origin URL> --user <github-login>\n' +
-    "  Run from your own cloud environment's setup script. New sessions there push this one repository, and only while\n" +
-    '  GitHub says the session is that person\'s. Remove the line from the setup script to stop it.',
+    '  Machine two: adopt a cloned agent workspace.',
   uninstall:
     'gbrain bootstrap uninstall [--delete-brain] [--home <dir>] [--yes]\n' +
     '  Receipt-keyed removal. The repo stays yours.',
@@ -1722,28 +1707,6 @@ async function runVerify(ws: string, rest: string[], home: string): Promise<numb
   }
 }
 
-/** #13412: the receipt is gone with this machine, so say how the next cloud session gets to push. */
-async function printCloudPushAdvice(repoUrl: string | undefined): Promise<void> {
-  if (detectExecutionEnvironment() !== 'cloud-sandbox') return;
-  if (!repoUrl) {
-    console.log('\nNothing is pushed yet: the workspace has no origin. Add the user\'s private repository as origin, then run `gbrain bootstrap attach` again.');
-    return;
-  }
-  const repo = cloudPushRepoKey(repoUrl);
-  const user = repo ? await cloudSessionLogin(10_000) : null;
-  if (!repo || !user) {
-    const why = !repo ? 'its origin URL contains credentials' : 'GitHub did not say whose session this is';
-    console.log(`\nThis session pushes. The next one starts on an empty machine, and permission cannot be saved because ${why}: run \`gbrain bootstrap attach\` at the start of every cloud session.`);
-    return;
-  }
-  console.log(
-    '\nThis session pushes. To keep pushes on in new cloud sessions, the user adds this line once, at the end of the setup script\n' +
-      "of their own cloud environment (claude.ai/code: environment settings, Setup script), after gbrain is installed there:\n\n" +
-      `  ${cloudPushSetupLine({ repo, user })}\n\n` +
-      `It allows only ${repo}, and only sessions of GitHub user ${user}. Without it, run \`gbrain bootstrap attach\` in every cloud session.`,
-  );
-}
-
 async function runAttach(ws: string, rest: string[], home: string): Promise<number> {
   const harness = (flagValue(rest, '--harness') as Harness | undefined) ?? detectHarness() ?? 'claude-code';
   return withLock(ws, async () => {
@@ -1762,7 +1725,6 @@ async function runAttach(ws: string, rest: string[], home: string): Promise<numb
       console.log(`  ${i + 1}. ${s.description}`);
       console.log(`     → ${commands[s.kind] ?? ''}`);
     });
-    await printCloudPushAdvice(res.receipt.repo_url);
     return 0;
   });
 }
@@ -2057,7 +2019,7 @@ export async function runBootstrap(args: string[], opts: RunBootstrapOpts = {}):
   }
   const rest = args.slice(1);
 
-  const KNOWN = new Set(['status', 'interview', 'render', 'contract', 'repo', 'hooks', 'verify', 'attach', 'uninstall', 'harness', 'cloud-setup-script', 'cloud-allow-push']);
+  const KNOWN = new Set(['status', 'interview', 'render', 'contract', 'repo', 'hooks', 'verify', 'attach', 'uninstall', 'harness', 'cloud-setup-script']);
   if (!KNOWN.has(sub)) {
     console.error(`unknown subcommand: ${sub}`);
     console.error(BOOTSTRAP_HELP);
@@ -2098,23 +2060,6 @@ export async function runBootstrap(args: string[], opts: RunBootstrapOpts = {}):
   }
 
   const home = resolveGbrainHome();
-  if (sub === 'cloud-allow-push') {
-    // Before workspace resolution: a setup script runs before the session and its clone exist.
-    const user = flagValue(rest, '--user') ?? '';
-    const repo = cloudPushRepoKey(rest.find((a, i) => !a.startsWith('-') && rest[i - 1] !== '--user') ?? '');
-    if (!repo || !GITHUB_LOGIN_RE.test(user)) {
-      console.error(SUBCOMMAND_HELP[sub]);
-      return 2;
-    }
-    try {
-      recordCloudPushPermission(home, { repo, user });
-    } catch (e) {
-      console.error(`bootstrap ${sub} failed: ${e instanceof Error ? e.message : String(e)}`);
-      return 1;
-    }
-    console.log(`Cloud sessions of GitHub user ${user} in this environment may push ${repo}.`);
-    return 0;
-  }
   if (sub === 'verify' && !rest.includes('--workspace')) {
     const sv = await import('./setup-verify.ts');
     if (sv.isSetupOnlyInstall(process.cwd(), home)) return sv.runSetupVerify(rest, { delegatedFromBootstrap: true });

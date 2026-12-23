@@ -100,9 +100,8 @@ import {
   type SessionStartComposeResult,
 } from '../core/context/session-start-output.ts';
 import { claudeCodePressure } from '../core/context/pressure.ts';
-import { readManifest, readReceipt, readReceiptState, type InstallReceipt } from '../core/bootstrap/format.ts';
-import { cloudPushRepoKey, cloudSessionLogin, initializedWorkspaceAbove, readCloudPushPermissions, sameLogin } from '../core/bootstrap/cloud-push.ts';
-import { shellQuote } from '../core/shell-quote.ts';
+import { readManifest, readReceipt, type InstallReceipt } from '../core/bootstrap/format.ts';
+import { cloudPushOffBanner, cloudPushOffNote } from './cloud-push.ts';
 import { githubOwnerRepoString } from '../core/repo-visibility.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import {
@@ -588,7 +587,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
           reason = reasonCode(dirty.reason);
         }
       }
-      const pushOff = await cloudPushOffNote(ws, { atStart: true }); // after step 5, which may have taken up a saved permission
+      const pushOff = await cloudPushOffNote(ws, CLOUD_PUSH_PROBES, { atStart: true });
       if (pushOff) blocks.push({ key: 'health:push_off', priority: 10, text: pushOff, kind: 'atomic' });
 
       // 6. v0.45.7 ambient recall — boundary context pack over IPC.
@@ -793,8 +792,7 @@ function tryExecAsync(bin: string, args: string[], timeoutMs = HOOK_GIT_TIMEOUT_
  * is the security boundary — `gbrain hook <event>` run in an arbitrary repo
  * must never commit or push it. Shared by session-start, stop and session-end.
  */
-async function resolveBootstrapWorkspaceRoot(ws: string, loginTimeoutMs = CLOUD_LOGIN_TIMEOUT_MS): Promise<string | null> {
-  await attachFromCloudPermission(ws, loginTimeoutMs);
+async function resolveBootstrapWorkspaceRoot(ws: string): Promise<string | null> {
   // #8427: only the receipt's workspace runs git; a checkout can supply its own initialized agent.json and .git/config.
   const workspace = (() => { try { const w = readReceipt(resolveGbrainHome())?.workspace_dir; return w ? realpathOrResolve(w) : null; } catch { return null; } })();
   if (!workspace) return null;
@@ -807,73 +805,7 @@ async function resolveBootstrapWorkspaceRoot(ws: string, loginTimeoutMs = CLOUD_
   return root;
 }
 
-/** Budget for asking GitHub who this cloud session belongs to; the stop hook's own deadline is STOP_PUSH_DEADLINE_MS. */
-const CLOUD_LOGIN_TIMEOUT_MS = 2000;
-/** The same at session start, whose deadline also covers the context pack. A slow answer is asked for again at the next stop. */
-const CLOUD_LOGIN_AT_START_TIMEOUT_MS = 800;
-
-/**
- * #13412: on the empty machine of a new cloud session, write the install receipt again when the environment holds a push
- * permission for this repository and for the person whose session this is (cloud-push.ts). A receipt that exists is never
- * replaced. Everything else about the push, the private-remote check included, is unchanged.
- */
-async function attachFromCloudPermission(ws: string, loginTimeoutMs: number): Promise<void> {
-  try {
-    if (detectExecutionEnvironment() !== 'cloud-sandbox') return;
-    const home = resolveGbrainHome();
-    if (readReceiptState(home).state !== 'absent') return;
-    const permissions = readCloudPushPermissions(home);
-    const root = permissions.length > 0 ? initializedWorkspaceAbove(realpathOrResolve(ws)) : null;
-    if (!root) return;
-    const repo = cloudPushRepoKey((await tryExecAsync('git', ['-C', root, 'remote', 'get-url', 'origin'])) ?? '');
-    const forRepo = permissions.filter((p) => p.repo === repo);
-    if (forRepo.length === 0) return;
-    const login = await cloudSessionLogin(loginTimeoutMs);
-    if (!login || !forRepo.some((p) => sameLogin(p.user, login))) return;
-    const { attachWorkspace } = await import('../core/bootstrap/attach.ts');
-    attachWorkspace(root, { gbrainHomeDir: home, createdBy: 'cloud-allow-push' });
-  } catch {
-    /* no receipt, so nothing is pushed and cloudPushOffNote says so */
-  }
-}
-
-/**
- * #13412: in a cloud session, why this workspace's work is not being pushed and the command that changes it; null when it
- * is, or when this is no agent workspace. Unpushed work there is gone with the machine. Without a receipt for the
- * workspace this reads files only (#8427).
- */
-async function cloudPushOffNote(ws: string, opts: { atStart?: boolean } = {}): Promise<string | null> {
-  try {
-    if (detectExecutionEnvironment() !== 'cloud-sandbox') return null;
-    const root = initializedWorkspaceAbove(realpathOrResolve(ws));
-    if (!root || isManagedFilesystemPath(root)) return null;
-    const lost = 'This cloud session does not push your work, so it is lost when the machine is removed.';
-    const dir = shellQuote(root);
-    const attach = `gbrain bootstrap attach --workspace ${dir}`;
-    const state = readReceiptState(resolveGbrainHome());
-    if (state.state === 'newer') return `${lost} A newer gbrain wrote its install receipt: update gbrain, then run \`${attach}\`.`;
-    if (state.state !== 'ok' || realpathOrResolve(state.receipt.workspace_dir) !== root) {
-      return `${lost} If ${root} is the user's own agent workspace, run \`${attach}\` now.`;
-    }
-    if (!(await repoPhaseComplete(root))) {
-      const origin = await tryExecAsync('git', ['-C', root, 'remote', 'get-url', 'origin']);
-      if (!origin) return `${lost} It has no origin: run \`git -C ${dir} remote add origin <URL of the user's private repository>\`, then \`${attach}\`.`;
-      const attached = state.receipt.repo_url;
-      if (!attached) return `${lost} Run \`${attach}\` now.`;
-      if (origin === attached || (githubOwnerName(attached) !== null && githubOwnerName(origin) === githubOwnerName(attached))) {
-        return `${lost} Its push URL is not the repository it was attached to: run \`git -C ${dir} config --unset-all remote.origin.pushurl\`.`;
-      }
-      const url = cloudPushRepoKey(attached) === null ? '<URL of the repository it was attached to>' : shellQuote(attached);
-      return `${lost} Its origin is not the repository it was attached to: run \`git -C ${dir} remote set-url origin ${url}\`.`;
-    }
-    if (opts.atStart && process.env.GBRAIN_STOP_PUSH === '0') {
-      return `Pushes after each turn are off (GBRAIN_STOP_PUSH=0), so work is lost if this cloud machine is removed mid-session. Run \`gbrain sources push --path ${dir}\` to push now, or remove the variable.`;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
+const CLOUD_PUSH_PROBES = { exec: tryExecAsync, repoPhaseComplete };
 
 /** owner/name from a github https/ssh remote URL, or null. Canonical parser
  * (repo-visibility.ts is engine-free, so the hook contract holds). */
@@ -889,9 +821,9 @@ function githubOwnerName(url: string): string | null {
  * workspace content to an as-yet-unverified (possibly public) remote. A recorded
  * `repo_url` means the repo phase completed against a verified-private remote.
  *
- * Bound to the recorded repo: the current origin — BOTH the fetch URL and the
- * push URL (`git push` uses the push URL when set) — must still resolve to the
- * same owner/name as `repo_url`, so a later `git remote set-url` can't redirect
+ * Bound to the recorded repo: the current origin — the fetch URL and EVERY
+ * address `git push` would use (all push URLs, `pushInsteadOf` applied) — must
+ * still resolve to the same owner/name as `repo_url`, so no setting can redirect
  * the push to another (possibly public) repo. No receipt / no repo_url / a
  * changed origin → defer (fail-closed).
  */
@@ -902,21 +834,16 @@ async function repoPhaseComplete(root: string): Promise<boolean> {
     if (realpathOrResolve(receipt.workspace_dir) !== realpathOrResolve(root)) return false;
     const want = githubOwnerName(receipt.repo_url);
     const fetchUrl = await tryExecAsync('git', ['-C', root, 'remote', 'get-url', 'origin']);
-    // Push URL (remote.origin.pushurl) via the config key directly (no dash-flag):
-    // unset → `git push` uses the fetch URL (already matched). Only a configured
-    // push URL that points elsewhere blocks the push.
-    const pushUrl = await tryExecAsync('git', ['-C', root, 'config', 'remote.origin.pushurl']);
-    if (want) {
-      if (githubOwnerName(fetchUrl ?? '') !== want) return false;
-      return !pushUrl || githubOwnerName(pushUrl) === want;
-    }
+    const pushUrls = await tryExecAsync('git', ['-C', root, 'remote', 'get-url', '--push', '--all', 'origin']);
+    if (!fetchUrl || !pushUrls) return false;
+    const urls = [fetchUrl, ...pushUrls.split('\n')];
+    if (want) return urls.every((url) => githubOwnerName(url) === want);
     // Non-github repo_url (self-hosted / explicitly-trusted transports): bind
     // by EXACT URL equality — the recorded url is what the repo phase (or the
     // operator) verified, and a later remote redirect must still block the
     // push. Without this branch, every non-github install's no-daemon push
     // deferred forever (post-#4024 regression).
-    if ((fetchUrl ?? '').trim() !== receipt.repo_url) return false;
-    return !pushUrl || pushUrl.trim() === receipt.repo_url;
+    return urls.every((url) => url.trim() === receipt.repo_url);
   } catch {
     return false;
   }
@@ -952,7 +879,7 @@ async function dirtyTreePush(
   io: HookIo,
 ): Promise<{ note?: string; reason?: string; degraded?: boolean } | null> {
   try {
-    const root = await resolveBootstrapWorkspaceRoot(ws, CLOUD_LOGIN_AT_START_TIMEOUT_MS);
+    const root = await resolveBootstrapWorkspaceRoot(ws);
     if (!root) return null;
     if (!(await treeNeedsPush(root))) return null; // clean + up to date → nothing to recover
     if (isManagedFilesystemPath(root)) return { reason: 'push_managed_coordinator' };
@@ -1161,28 +1088,6 @@ function pendingPushFailureBanner(): { text: string; record: () => void } | null
   }
 }
 
-/** #13412: cloudPushOffNote on the banner rail, for the model and the user: once per reason, then every PUSH_ANNOUNCE_REFIRE_MS. */
-async function cloudPushOffBanner(ws: string): Promise<{ text: string; record: () => void } | null> {
-  const text = await cloudPushOffNote(ws);
-  if (!text) return null;
-  const file = join(resolveGbrainHome(), 'bootstrap', 'push-off.announced');
-  try {
-    const last = JSON.parse(readFileSync(file, 'utf8')) as { text?: string; at?: number };
-    if (last.text === text && Date.now() - (last.at ?? 0) < PUSH_ANNOUNCE_REFIRE_MS) return null;
-  } catch {
-    /* not announced yet */
-  }
-  const record = () => {
-    try {
-      mkdirSync(join(ensureGbrainHome(), 'bootstrap'), { recursive: true, mode: 0o700 });
-      writeFileSync(file, JSON.stringify({ text, at: Date.now() }) + '\n', { mode: 0o600 });
-    } catch {
-      /* fail-open: the banner repeats */
-    }
-  };
-  return { text, record };
-}
-
 // ── monthly backup-coverage notices (cache readers; engine-free) ────────────
 
 /**
@@ -1283,7 +1188,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     // The turn-rule lane's connection may reach another brain, so it never reads this machine's context or banners.
     if (process.env.GBRAIN_HOOK_LANE === TURN_RULE_LANE) return { outcome: 'ok', reason: 'rule_only' };
     const ws = io.cwd ?? (typeof j?.cwd === 'string' ? j.cwd : hookSessionCwd());
-    banner = io.disablePushBanner ? null : (await cloudPushOffBanner(ws) ?? pendingPushFailureBanner() ?? pendingBackupBanner());
+    banner = io.disablePushBanner ? null : (await cloudPushOffBanner(ws, CLOUD_PUSH_PROBES, PUSH_ANNOUNCE_REFIRE_MS) ?? pendingPushFailureBanner() ?? pendingBackupBanner());
     if (!j) return { outcome: 'degraded', reason: 'no_stdin' };
 
     // S3#8: transcript_path is untrusted input. A present-but-unconfined
