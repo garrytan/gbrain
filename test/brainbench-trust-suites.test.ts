@@ -5,7 +5,8 @@
  * the zero-gated invariants in the compare gate, and corpus discipline for the
  * generated trust categories (unique canaries, reserved domains, one suite per
  * fixture). Pure: no brain is opened here; the end-to-end runs and mutation
- * probes live in test/brainbench-trust-mutations.serial.test.ts.
+ * probes live in test/brainbench-trust-mutations.serial.test.ts and
+ * test/brainbench-poisoning-mutations.serial.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
 import { FixtureValidationError, validateFixture, validateGold } from '../src/eval/brainbench/fixtures.ts';
