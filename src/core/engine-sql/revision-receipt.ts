@@ -605,7 +605,8 @@ export async function readUncommittedRequestsSql(engine: BrainEngine, sourceId: 
 /**
  * Writes whose text a page does not show although gbrain accepted it: one that is not published yet, and an import by a
  * connector, a chat-history sync or the conversation archive that ended without being saved after its run had moved on, until a
- * later import of the page is. Any other write that ended that way was answered to its caller. Compaction drops what kind of
+ * later import of the page is. A connector's intent counts in every format, a retired one of an older version included. Any
+ * other write that ended that way was answered to its caller. Compaction drops what kind of
  * job a row was: on a source with a connector of its own a failed one may then have been an import, and only the outcome
  * still tells a saved import.
  */
@@ -620,10 +621,10 @@ async function readUnsavedWritesSql(engine: BrainEngine, sourceId: string, sourc
            SELECT 1 FROM persistence_requests n
            WHERE n.source_id = r.source_id AND n.source_incarnation = r.source_incarnation AND n.slug = r.slug AND n.sequence > r.sequence
              AND n.state = 'committed' AND n.operation = 'put_page' AND n.client_request_id ~ '^transcript-[0-9a-f]{40}-[0-9]+$'))
-         OR (r.operation = 'submit_job' AND (r.intent->>'kind' IN ('connector_v2_import','connector_v2_delete') OR ($3::boolean AND r.intent IS NULL AND NOT starts_with(r.slug, '__managed_'))) AND NOT EXISTS (
+         OR (r.operation = 'submit_job' AND (r.intent->>'kind' ~ '^(managed_)?connector_.*(import|delete)$' OR ($3::boolean AND r.intent IS NULL AND NOT starts_with(r.slug, '__managed_'))) AND NOT EXISTS (
            SELECT 1 FROM persistence_requests n
            WHERE n.source_id = r.source_id AND n.source_incarnation = r.source_incarnation AND n.slug = r.slug AND n.sequence > r.sequence
-             AND n.state = 'committed' AND n.operation = 'submit_job' AND (n.intent->>'kind' IN ('connector_v2_import','connector_v2_delete') OR n.outcome ? 'connector_database'))))`,
+             AND n.state = 'committed' AND n.operation = 'submit_job' AND (n.intent->>'kind' ~ '^(managed_)?connector_.*(import|delete)$' OR n.outcome ? 'connector_database'))))`,
     [sourceId, sourceIncarnation, connector],
   );
 }

@@ -360,7 +360,7 @@ for (const backend of testBackends()) {
       });
       const unsaved = { verdict: 'incomplete', paths: [[issue(1), 'held', 'import_not_saved']], holds: [[issue(1), 'import_not_saved']] };
       expect(await receipt(engine, f.id, [issue(1)])).toEqual(unsaved as never);
-      // Without the connector's own list the journal still says so, for an item to delete too, and a later job of another kind changes nothing.
+      // Without the connector's own list the journal still says so, for an item to delete and in the format of another version too, and a later job of another kind changes nothing.
       const [state] = await engine.executeRaw<{ fingerprint: string; keys: string }>("SELECT fingerprint, completed_keys::text AS keys FROM op_checkpoints WHERE op = 'managed-connector-state' AND completed_keys::text LIKE '%' || $1 || '%'", [issue(1)]);
       const list = (keys: string) => engine.executeRaw("UPDATE op_checkpoints SET completed_keys = $2::text::jsonb WHERE op = 'managed-connector-state' AND fingerprint = $1", [state!.fingerprint, keys]);
       const saved = JSON.parse(state!.keys) as [Record<string, unknown>];
@@ -371,7 +371,7 @@ for (const backend of testBackends()) {
         `INSERT INTO persistence_requests (id, principal_kind, principal_id, request_id, operation, source_id, source_incarnation, page_id, slug, digest, authority, state, intent, compacted, intent_bytes, terminal_reservation, completed_at)
          SELECT $1::uuid, principal_kind, principal_id, $1::uuid, 'submit_job', source_id, source_incarnation, page_id, slug, 'digest', authority, 'committed', NULL, true, 0, 0, now()
          FROM persistence_requests WHERE source_id = $2 AND state = 'failed'`, [other, f.id]);
-      for (const kind of ['connector_v2_delete', 'connector_v2_import']) {
+      for (const kind of ['managed_connector_import', 'managed_connector_delete', 'connector_v3_import', 'connector_v2_delete', 'connector_v2_import']) {
         await journal(engine, "UPDATE persistence_requests SET intent = jsonb_set(intent, '{kind}', to_jsonb($2::text)) WHERE source_id = $1 AND state = 'failed'", [f.id, kind]);
         expect(await receipt(engine, f.id, [issue(1)])).toEqual(unsaved as never);
       }
