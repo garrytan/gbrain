@@ -434,7 +434,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
             await classifyUnboundPage(tx, row);
             if (member.databaseOnlyReason === 'mirror_read_only') await classifyMirrorPage(tx, row);
             const final = await publicationPostimage(tx, row, member);
-            if (member.file?.keptOmittedTag && typeof member.file.content === 'string' && final && row.source_incarnation) {
+            if (!member.noop && member.file?.keptOmittedTag && typeof member.file.content === 'string' && final && row.source_incarnation) {
               await recordImportedFile(tx, row.source_id, row.source_incarnation, final.page.id, sha256(member.file.content));
             }
             await declareStrictPublication(tx, row, member, snapshot, final, binding);

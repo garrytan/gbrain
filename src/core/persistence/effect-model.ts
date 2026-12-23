@@ -108,6 +108,7 @@ export interface EffectRecovery {
   sourceIncarnation: string;
   slug: string;
   revision: string;
+  keptOmittedTag?: boolean;
   staging?: import('./staging.ts').RecoveryStaging;
 }
 /** At most this many skipped scan targets are recorded on one effect. */

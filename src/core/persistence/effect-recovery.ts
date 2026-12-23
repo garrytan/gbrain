@@ -26,6 +26,7 @@ import { unreadPageFile } from './page-prepare.ts';
 import { isCanonicalJsonbFileHead, preserveStreamedFileFrontmatter } from './frontmatter-splice.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { advanceEffectCursor } from './effect-journal.ts';
+import { recordImportedFile } from './plain-directory-drift.ts';
 import { faultPoint } from './fault-points.ts';
 import { assertRecoveryVersion } from './recovery-version.ts';
 
@@ -168,7 +169,8 @@ export async function rebaseStaleEffectRecovery(engine: BrainEngine, effectId: s
     if (snapshot?.page.id === record.pageId && snapshot.revision === record.revision) return record;
     if (!snapshot || snapshot.page.id !== record.pageId || snapshot.page.deleted_at || isSegmentedPage(snapshot.page)) return 'unrenderable';
     const after = Buffer.from(mirrorContent(snapshot));
-    const rebased: EffectRecovery = { ...record, version: 1, after: after.toString('base64'), afterHash: sha256(after), revision: snapshot.revision,
+    const { keptOmittedTag: _droppedOmittedTag, ...baseRecord } = record;
+    const rebased: EffectRecovery = { ...baseRecord, version: 1, after: after.toString('base64'), afterHash: sha256(after), revision: snapshot.revision,
       staging: { publication: recoveryStagingFile(record.path, after) } };
     const extra = Math.max(0, Buffer.byteLength(JSON.stringify(rebased)) * 2 + 4096 - Number(current.recovery_bytes));
     for (const counter of counters) if (Number(counter.recovery_bytes) + extra > (counter.key === 'brain' ? limits.brainRecoveryBytes : limits.worktreeRecoveryBytes)) {
@@ -321,6 +323,9 @@ export async function recoverEffectPublication(engine: BrainEngine, effect: Pers
     }
     // A segmented page's withdrawn rows were struck in its segments when the withdrawal committed: nothing to persist.
     if (!isSegmentedPage(snapshot.page)) await materializePageSnapshot(tx, snapshot);
+    if (record.keptOmittedTag) {
+      await recordImportedFile(tx, current.source_id, record.sourceIncarnation, record.pageId, record.afterHash);
+    }
     await clearRecovery(tx, current);
     // GBRA-130 A-12: the page's file now holds the mirrored bytes; Git may commit only pages recorded here.
     const published = [...new Set([...(current.data.published ?? []), record.slug])];

@@ -303,7 +303,8 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
   }
   const target = { kind: 'withdrawal-mirror' as const, path: file.path, root: file.root, beforeHash: file.expectedBeforeHash ?? null,
     mode: statSync(file.path).mode & 0o7777, ownerEpoch: String(binding!.owner_epoch), pageId: snapshot.page.id,
-    sourceIncarnation: snapshot.sourceIncarnation, slug: snapshot.page.slug, revision: snapshot.revision };
+    sourceIncarnation: snapshot.sourceIncarnation, slug: snapshot.page.slug, revision: snapshot.revision,
+    ...(file.keptOmittedTag ? { keptOmittedTag: true } : {}) };
   const reserveOpts = mirrorUnverified ? { unverifiedRawFrontmatter: true } : undefined;
   if (isStreamedContent(content)) {
     // Version 2: the file is staged by path and digest, never embedded; the reservation counts its one staged copy.

@@ -18,7 +18,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { parseMarkdown } from '../src/core/markdown.ts';
+import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { liveFileDrift } from '../src/core/persistence/drift-conflicts.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -2331,6 +2331,16 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
     expect(after1).toContain('tags: &t [team]\n');
     expect(after1).toContain('First check');
 
+    // A no-op put_page with extra blank lines must not overwrite recordImportedFile with a hash the disk file lacks.
+    const snap1 = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+    const noopRes = await call(ctx, 'put_page', {
+      slug,
+      content: serializePageToMarkdown(snap1.page, snap1.tags) + '\n\n',
+      expected_revision: snap1.revision,
+    });
+    expect(noopRes).toMatchObject({ noop: true });
+    expect(readFileSync(filePath, 'utf8')).toBe(after1);
+
     // Body-only write #2 immediately after also succeeds and keeps raw frontmatter intact.
     await call(ctx, 'add_timeline_entry', { slug, date: '2026-06-02', summary: 'Second check' });
     const after2 = readFileSync(filePath, 'utf8');
@@ -2408,6 +2418,166 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       writeFileSync(join(root, 'notes/gf-json.md'), '---json\n{"title":"GF Json","type":"note","zip":"02134"}\n---\n\nJSON body.\n');
       writeFileSync(join(root, 'notes/gf-merge.md'), '---\n# keep gf merge comment\ndefaults: &d\n  env: prod\n<<: *d\ntitle: GF Merge\ntype: note\nzip: 02134\n---\n\nMerge body.\n');
       durableGitRepo(root, ['notes/gf-json.md', 'notes/gf-merge.md']);
+    },
+  }), 180_000);
+
+  test('strict canonical Git crash replay on kept-import omitted-tag page completes replay, accepts a second update, and still refuses hand edits', () => managedBrain(async ({ engine, ctx, root }) => {
+    await strict(engine);
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const slug = 'people/kept-strict-replay';
+    const filePath = join(root, slug + '.md');
+    const orig = readFileSync(filePath, 'utf8');
+    const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      await tx.addTag(slug, 'db-only', { sourceId: 'default' });
+      await recordImportedFile(tx, 'default', snap.sourceIncarnation, snap.page.id, createHash('sha256').update(orig).digest('hex'));
+    }, { requestId: randomUUID(), principal: { kind: 'local_cli', id: 'test' } }));
+
+    // Crash after strict door commit, before DB transaction commit: replay must recognize its own omitted-tag commit and refresh recordImportedFile.
+    const reqId = randomUUID();
+    let crashHead = '';
+    installFaultHook(async (point, detail) => {
+      if (point === 'publication:before_commit' && detail.requestId === reqId && !crashHead) {
+        crashHead = git(root, 'rev-parse', 'HEAD').trim();
+        throw Object.assign(new Error('simulated crash after strict door commit'), { code: 'CONNECTION_CLOSED' });
+      }
+    });
+    try {
+      expect(await call(ctx, 'add_timeline_entry', { slug, date: '2026-06-10', summary: 'Strict replay check 1', request_id: reqId })).toMatchObject({ state: 'committed' });
+    } finally { installFaultHook(undefined); }
+    expect(crashHead).not.toBe('');
+    expect(git(root, 'rev-parse', 'HEAD').trim()).toBe(crashHead);
+    const after1 = readFileSync(filePath, 'utf8');
+    expect(after1).toContain('# keep strict replay comment\n');
+    expect(after1).toContain('zip: 02134\n');
+    expect(after1).toContain('tags: &t [team]\n');
+    expect(after1).toContain('Strict replay check 1');
+
+    // Second body update must succeed because replay refreshed recordImportedFile.
+    expect(await call(ctx, 'add_timeline_entry', { slug, date: '2026-06-11', summary: 'Strict replay check 2' })).toMatchObject({ state: 'committed' });
+    const after2 = readFileSync(filePath, 'utf8');
+    expect(after2).toContain('# keep strict replay comment\n');
+    expect(after2).toContain('zip: 02134\n');
+    expect(after2).toContain('tags: &t [team]\n');
+    expect(after2).toContain('Strict replay check 2');
+
+    // Unrelated hand edit committed to Git must still refuse as pending_import/source_changed.
+    writeFileSync(filePath, after2.replace('# keep strict replay comment', '# hand edited comment'));
+    commitAll(root, 'unrelated hand edit');
+    const handErr = await call(ctx, 'add_timeline_entry', { slug, date: '2026-06-12', summary: 'Should refuse hand commit' }).then(() => null, e => e as { code?: string });
+    expect(handErr?.code).toBe('source_changed');
+    expect(readFileSync(filePath, 'utf8')).toContain('# hand edited comment');
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'people'), { recursive: true });
+      writeFileSync(
+        join(root, 'people/kept-strict-replay.md'),
+        '---\n# keep strict replay comment\ntitle: Kept Strict Replay\ntype: person\nzip: 02134\ntags: &t [team]\n---\n\nWorks at acme-example.\n',
+      );
+      durableGitRepo(root, ['people/kept-strict-replay.md']);
+    },
+  }), 180_000);
+
+  test('synchronous forget commits cleanly after body-only writes on a kept-import omitted-tag page and preserves raw frontmatter', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const slug = 'people/kept-forget';
+    const filePath = join(root, slug + '.md');
+    const orig = readFileSync(filePath, 'utf8');
+    const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      await tx.addTag(slug, 'db-only', { sourceId: 'default' });
+      await recordImportedFile(tx, 'default', snap.sourceIncarnation, snap.page.id, createHash('sha256').update(orig).digest('hex'));
+    }, { requestId: randomUUID(), principal: { kind: 'local_cli', id: 'test' } }));
+
+    // Normal body-only write keeps omitted tag off disk and refreshes recordImportedFile.
+    expect(await call(ctx, 'add_timeline_entry', { slug, date: '2026-06-15', summary: 'Pre-forget check' })).toMatchObject({ state: 'committed' });
+
+    // Synchronous forget must pass source_incarnation, match kept-import checkpoint, strike the fact, and preserve raw frontmatter.
+    const [factRow] = await engine.executeRaw<{ id: number }>(
+      `SELECT id FROM facts WHERE source_id = 'default' AND entity_slug = $1 AND expired_at IS NULL LIMIT 1`,
+      [slug],
+    );
+    expect(await call(ctx, 'forget', { id: Number(factRow!.id) })).toMatchObject({ state: 'committed', expired: true });
+    await settleManagedGitEffects(engine);
+    const afterForget = readFileSync(filePath, 'utf8');
+    expect(afterForget).toContain('# keep forget comment\n');
+    expect(afterForget).toContain('zip: 02134\n');
+    expect(afterForget).toContain('tags: &t [team]\n');
+    expect(afterForget).not.toMatch(/Kept forget active claim[^\n]*\|\s*\|\s*test/);
+
+    // Subsequent body-only write still commits cleanly.
+    expect(await call(ctx, 'add_timeline_entry', { slug, date: '2026-06-16', summary: 'Post-forget check' })).toMatchObject({ state: 'committed' });
+    const afterNext = readFileSync(filePath, 'utf8');
+    expect(afterNext).toContain('# keep forget comment\n');
+    expect(afterNext).toContain('tags: &t [team]\n');
+    expect(afterNext).toContain('Post-forget check');
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'people'), { recursive: true });
+      writeFileSync(
+        join(root, 'people/kept-forget.md'),
+        '---\n# keep forget comment\ntitle: Kept Forget\ntype: person\nzip: 02134\ntags: &t [team]\n---\n\nWorks at acme-example.\n\n## Facts\n\n'
+        + factsFenceBlock(['| 1 | Kept forget active claim | fact | 1.0 | world | medium | 2026-01-01 |  | test |  |'], '\n') + '\n',
+      );
+      durableGitRepo(root, ['people/kept-forget.md']);
+    },
+  }), 180_000);
+
+  test('consecutive purge_fact mirrors on a kept-import omitted-tag page erase both facts on disk and in Git HEAD, settle all effects, and allow subsequent writes', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const slug = 'people/kept-purge';
+    const filePath = join(root, slug + '.md');
+    const orig = readFileSync(filePath, 'utf8');
+    const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      await tx.addTag(slug, 'db-only', { sourceId: 'default' });
+      await recordImportedFile(tx, 'default', snap.sourceIncarnation, snap.page.id, createHash('sha256').update(orig).digest('hex'));
+    }, { requestId: randomUUID(), principal: { kind: 'local_cli', id: 'test' } }));
+
+    for (const claim of ['Kept purge secret alpha 9101', 'Kept purge secret beta 9102']) {
+      const [factRow] = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = 'default' AND fact = $1 LIMIT 1`,
+        [claim],
+      );
+      const dry = await call(ctx, 'purge_fact', { id: Number(factRow!.id), dry_run: true }) as { confirm_token: string; expected_revision: string };
+      expect(await call(ctx, 'purge_fact', { id: Number(factRow!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() })).toMatchObject({ state: 'committed' });
+      await settleManagedGitEffects(engine);
+    }
+
+    const onDisk = readFileSync(filePath, 'utf8');
+    const inHead = git(root, 'show', `HEAD:${slug}.md`);
+    for (const view of [onDisk, inHead]) {
+      expect(view).not.toContain('Kept purge secret alpha 9101');
+      expect(view).not.toContain('Kept purge secret beta 9102');
+      expect(view).toContain('# keep purge comment\n');
+      expect(view).toContain('zip: 02134\n');
+      expect(view).toContain('tags: &t [team]\n');
+    }
+    const pendingEffects = await engine.executeRaw<{ count: string }>(
+      `SELECT count(*)::text AS count FROM persistence_effects WHERE source_id = 'default' AND kind IN ('withdrawal-mirror', 'git') AND state NOT IN ('committed')`,
+    );
+    expect(Number(pendingEffects[0]!.count)).toBe(0);
+
+    // Subsequent ordinary write commits cleanly too.
+    expect(await call(ctx, 'add_timeline_entry', { slug, date: '2026-06-20', summary: 'Post-purge check' })).toMatchObject({ state: 'committed' });
+    await settleManagedGitEffects(engine);
+    expect(readFileSync(filePath, 'utf8')).toContain('Post-purge check');
+    expect(git(root, 'show', `HEAD:${slug}.md`)).toContain('Post-purge check');
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'people'), { recursive: true });
+      writeFileSync(
+        join(root, 'people/kept-purge.md'),
+        '---\n# keep purge comment\ntitle: Kept Purge\ntype: person\nzip: 02134\ntags: &t [team]\n---\n\nWorks at acme-example.\n\n## Facts\n\n'
+        + factsFenceBlock([
+          '| 1 | Kept purge secret alpha 9101 | fact | 1.0 | world | medium | 2026-01-01 |  | test |  |',
+          '| 2 | Kept purge secret beta 9102 | fact | 1.0 | world | medium | 2026-01-02 |  | test |  |',
+        ], '\n') + '\n',
+      );
+      durableGitRepo(root, ['people/kept-purge.md']);
     },
   }), 180_000);
 });

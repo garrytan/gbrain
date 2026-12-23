@@ -583,7 +583,7 @@ async function recordKeptImportFiles(
   final: PageSnapshot | null,
   companions: readonly CompanionPage[],
 ): Promise<void> {
-  if (!row.source_incarnation) return;
+  if (prepared.noop || !row.source_incarnation) return;
   if (prepared.file?.keptOmittedTag && typeof prepared.file.content === 'string' && final) {
     await recordImportedFile(tx, row.source_id, row.source_incarnation, final.page.id, sha256(prepared.file.content));
   }

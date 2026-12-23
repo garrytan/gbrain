@@ -20,12 +20,12 @@ import { PUSH_SCAN_MAX_FILE_BYTES } from '../page-size-policy.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { alignWithStored } from './align-stored.ts';
-import { digest } from './digest.ts';
+import { digest, sha256 } from './digest.ts';
 import { opError } from '../ops/contract.ts';
 import { waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import type { GitHeadPin } from './effect-model.ts';
 import { FileBytes, isStreamedContent, readFileHeadPrefix, StreamedFileContent } from './large-file.ts';
-import { addsOnlyPageWrite } from './pending-import.ts';
+import { addsOnlyPageWrite, committedParentBlobBytes } from './pending-import.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { RECONCILE_SAFETY_KEYS, withoutSafetyAssessments } from './reconcile-safety.ts';
@@ -600,7 +600,7 @@ function verifyPreservedRoundTrip(
  * LF/CRLF line endings, distinguishing absent/invalid frontmatter and cap
  * overflows from an unsafe splice refusal (`unspliceable`).
  */
-function sameTagSet(a: readonly string[], b: readonly string[]): boolean {
+export function sameTagSet(a: readonly string[], b: readonly string[]): boolean {
   const sa = [...new Set(a)].sort();
   const sb = [...new Set(b)].sort();
   return sa.length === sb.length && sa.every((t, i) => t === sb[i]);
@@ -1101,6 +1101,41 @@ export const SPLICE_REFUSED_KEYS = new Set([
   'clipper',
   'dream_generated',
 ]);
+
+/**
+ * #13043 / #13398: strict canonical Git crash replay for a kept-import omitted-tag page.
+ * Proves the pre-write parent blob matched `keptWithoutTag` and that splicing `content` onto
+ * that preimage with `omitDbOnlyTags: true` reproduces `beforeUtf8` byte-for-byte.
+ */
+export async function matchStrictKeptImportReplay(
+  root: string,
+  path: string,
+  slug: string,
+  beforeUtf8: string,
+  beforeHash: string,
+  content: string,
+  snapshot: PageSnapshot,
+  isKeptPreimage: (candidate: string, hash: string) => Promise<boolean>,
+  activePack?: ParseOpts['activePack'],
+  clock?: ClaimPhaseClock,
+): Promise<{ path: string; root: string; content: string; expectedBeforeHash: string; keptOmittedTag: true; unverifiedRawFrontmatter?: boolean } | null> {
+  if (!sameTagSet(parseMarkdown(content, slug, { activePack }).tags, snapshot.tags)) return null;
+  const preimageBytes = await waitingOnWhile(clock, 'git', () => committedParentBlobBytes(root, path, PUSH_SCAN_MAX_FILE_BYTES, clock?.signal));
+  if (!preimageBytes) return null;
+  const preimageRaw = preimageBytes.toString('utf8');
+  if (!Buffer.from(preimageRaw, 'utf8').equals(preimageBytes)) return null;
+  const candidates = beforeUtf8.includes('\r\n') && !preimageRaw.includes('\r\n')
+    ? [preimageRaw, preimageRaw.replace(/\n/g, '\r\n')]
+    : [preimageRaw];
+  for (const candidate of candidates) {
+    if (!await isKeptPreimage(candidate, sha256(candidate))) continue;
+    const replayed = preserveMatchedFileFrontmatterResult(candidate, content, slug, { activePack }, snapshot.page, false, undefined, { omitDbOnlyTags: true });
+    if (replayed.kind === 'preserved' && replayed.content === beforeUtf8) {
+      return { path, root, content: replayed.content, expectedBeforeHash: beforeHash, keptOmittedTag: true, ...(replayed.content !== content ? { unverifiedRawFrontmatter: true } : {}) };
+    }
+  }
+  return null;
+}
 
 export async function frontmatterDriftWrite(
   engine: BrainEngine,

@@ -278,6 +278,29 @@ export async function committedBlob(root: string, path: string, signal?: AbortSi
 }
 
 /**
+ * #13043: exact raw bytes of `path` in the parent of the newest commit touching `path`
+ * (bounded by `maxBytes`), used during strict canonical Git crash replay to prove the
+ * pre-write kept-import file when its DB checkpoint rolled back with the transaction.
+ */
+export async function committedParentBlobBytes(
+  root: string,
+  path: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<Buffer | null> {
+  const rel = relative(root, path).split(sep).join('/');
+  if (relativeEscapesRoot(rel)) return null;
+  const commit = await quiet(gitRead(root, ['rev-list', '-1', 'HEAD', '--', `:(literal)${rel}`], signal), signal);
+  if (!commit) return null;
+  try {
+    return await gitBytes(root, ['cat-file', 'blob', `${commit}^:./${rel}`], signal, undefined, maxBytes);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return null;
+  }
+}
+
+/**
  * The newest commit after `from` (to HEAD) that touched `path`: the door commit of a strict publication that landed
  * before its row; null when no commit in that range touched it, or when Git cannot read it.
  */

@@ -12,7 +12,7 @@ import type { GBrainConfig } from '../config.ts';
 import type { Page, PageVersion } from '../types.ts';
 import { importFromContent, verifyPageReadable, type ParsedPage } from '../import-file.ts';
 import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, parseMarkdown, resolveParsedSubtype, serializePageToMarkdown, resolveSourceLocalFilePath, type ParseOpts } from '../markdown.ts';
-import { fileCanonical, finalizeMatchedFileTarget, frontmatterDriftWrite, importedFileType, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys, SPLICE_REFUSED_KEYS, storedReadings } from './frontmatter-splice.ts';
+import { fileCanonical, finalizeMatchedFileTarget, frontmatterDriftWrite, importedFileType, matchStrictKeptImportReplay, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys, SPLICE_REFUSED_KEYS, storedReadings } from './frontmatter-splice.ts';
 export { frontmatterDriftWrite } from './frontmatter-splice.ts';
 import { keptWithoutTag } from './kept-import-file.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
@@ -579,8 +579,9 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       : beforeUtf8 !== null && (await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped)
         || (ledgerApplies(snapshot) && await fileIsOldRendering(engine, { source_id: row.source_id, slug: row.slug, raw_file_hash: beforeHash(), page_id: snapshot.page.id }, beforeUtf8) && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped, true)));
     // #13398: exactly the file an import left without a tag of the page is no local edit.
+    const rowWithIncarnation = row.source_incarnation ? row : { ...row, source_incarnation: snapshot.sourceIncarnation };
     const keptNoTag = !directMatch && beforeUtf8 !== null
-      && await keptWithoutTag(engine, row, beforeUtf8, beforeHash(), snapshot, importPath, options.activePack, stripped);
+      && await keptWithoutTag(engine, rowWithIncarnation, beforeUtf8, beforeHash(), snapshot, importPath, options.activePack, stripped);
     const matches = directMatch || keptNoTag;
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
@@ -599,6 +600,11 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
           : preservePrefixFileFrontmatterResult(before, content, row.slug, { activePack: options.activePack }, snapshot.page);
         if (res.kind === 'preserved' && (beforeUtf8 !== null ? res.content === beforeUtf8 : sha256(Buffer.from(res.content, 'utf8')) === beforeHash())) {
           return { path, root, content: res.content, expectedBeforeHash: beforeHash(), ...(res.content !== content ? { unverifiedRawFrontmatter: true } : {}) };
+        }
+        if (beforeUtf8 !== null) {
+          const keptReplay = await matchStrictKeptImportReplay(root, path, row.slug, beforeUtf8, beforeHash(), content, snapshot,
+            (candidate, hash) => keptWithoutTag(engine, rowWithIncarnation, candidate, hash, snapshot, importPath, options.activePack, stripped), options.activePack, options.clock);
+          if (keptReplay) return keptReplay;
         }
       } else if (!options.exactContent && isStreamedContent(content)) {
         const streamed = await preserveStreamedFileFrontmatter(engine, before, content, row.slug, { activePack: options.activePack }, snapshot.page);
