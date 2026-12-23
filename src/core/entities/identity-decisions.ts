@@ -30,7 +30,7 @@ import { dirname, join } from 'node:path';
 import { dump, JSON_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
-import type { ApplyIdentityDecisionsResult, IdentityDecision, IdentityDecisionsRead, IdentityMemberRef, IdentityVerdict, PendingIdentityMember } from '../engine-sql/identity-decisions.ts';
+import type { ApplyIdentityDecisionsResult, IdentityDecision, IdentityDecisionsRead, IdentityMemberRef, IdentityRename, IdentityVerdict, PendingIdentityMember } from '../engine-sql/identity-decisions.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { isGitWorkTree, sourcePolicyRoot } from '../access/policy-git.ts';
 import { acquireCommitLock, checkoutRoot, commitAndPush, COMMIT_LOCK_ENV } from '../git/commit-push.ts';
@@ -46,7 +46,7 @@ const DECISION_ID = /^[0-9a-f]{16}$/;
 /** A decision before it is stored: who, what and when, without where it lives. */
 export type DecisionInput = Pick<IdentityDecision, 'verdict' | 'members' | 'group_id' | 'entity_id' | 'canonical' | 'decided_by'> & { evidence?: string[] | null };
 
-/** A decision as its file has it. renamed_before: see renamesBefore. */
+/** A decision as its file has it. renamed_before: see decisionFiles. */
 type FiledDecision = DecisionInput & { decided_at: string; renamed_before?: string[] };
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -111,37 +111,30 @@ export function parseDecisionFile(text: string, id: string): FiledDecision | nul
   };
 }
 
-const NAMES = 'JOIN unnest($1::text[], $2::text[]) AS n(source_id, slug) ON h.source_id = n.source_id AND h.old_slug = n.slug';
-const namesOf = (members: readonly IdentityMemberRef[]) => [members.map(m => m.source_id), members.map(m => m.slug)];
+/** When a page last left one of these names (epoch ms), the first millisecond after it; 0 when none did. */
+const lastLeft = (renames: readonly IdentityRename[], members: readonly IdentityMemberRef[], counts: (r: IdentityRename) => boolean = () => true): number => {
+  const names = new Set(members.map(memberKey));
+  return Math.max(0, ...renames.filter(r => names.has(memberKey(r)) && counts(r)).map(r => Date.parse(r.at) + 1));
+};
+const laterOf = (time: string, at: number) => new Date(Math.max(Date.parse(time), at)).toISOString();
 
 /**
- * The renames away from a decision's names that were known when it was made, as the id of each page's new name: those moved
- * other pages. Its file carries them, because a second database that reads the same repository learns of a rename only
- * when it syncs, which can be after decided_at. A page whose name must stay out of the repository is left out.
+ * The files of these decisions. renamed_before lists the renames away from a decision's names that were known when it was
+ * made, as the id of each page's new name: those moved other pages. A second database that reads the same repository
+ * learns of a rename only when it syncs, which can be after decided_at. A page whose name must stay out of the repository
+ * is left out.
  */
-async function renamesBefore(engine: BrainEngine, home: IdentityHome, d: FiledDecision): Promise<string[]> {
-  const rows = await engine.executeRaw<IdentityMemberRef>(`SELECT DISTINCT h.source_id, h.new_slug AS slug FROM slug_rename_history h ${NAMES}
-    WHERE h.created_at < $3::timestamptz AND h.new_slug <> h.old_slug`, [...namesOf(d.members), d.decided_at]);
-  const hidden = await unpublishableMembers(engine, home.sourceId, rows.map(m => ({ members: [m] })));
-  return rows.filter((_, i) => hidden[i] === null).map(m => decisionId([m])).sort();
+async function decisionFiles(engine: BrainEngine, home: IdentityHome, decisions: readonly FiledDecision[]): Promise<BrainFile[]> {
+  const { renames } = await engine.listIdentityDecisions(decisions.flatMap(d => d.members));
+  const hidden = await unpublishableMembers(engine, home.sourceId, renames.map(r => ({ members: [{ source_id: r.source_id, slug: r.names[0]! }] })));
+  const known = renames.filter((_, i) => hidden[i] === null);
+  return decisions.map(d => {
+    const names = new Set(d.members.map(memberKey));
+    const before = known.filter(r => names.has(memberKey(r)) && Date.parse(r.at) < Date.parse(d.decided_at));
+    return { path: decisionPath(decisionId(d.members)),
+      text: serializeDecision({ ...d, renamed_before: before.map(r => decisionId([{ source_id: r.source_id, slug: r.names[0]! }])).sort() }) };
+  });
 }
-
-const decisionFile = async (engine: BrainEngine, home: IdentityHome, d: FiledDecision): Promise<BrainFile> =>
-  ({ path: decisionPath(decisionId(d.members)), text: serializeDecision({ ...d, renamed_before: await renamesBefore(engine, home, d) }) });
-
-/** decided_at for the row of a decision file: after every renamed_before this database recorded later than the decision was made. */
-async function decidedAfterRenames(engine: BrainEngine, d: FiledDecision): Promise<string> {
-  if (!d.renamed_before?.length) return d.decided_at;
-  const before = new Set(d.renamed_before);
-  const rows = await engine.executeRaw<{ source_id: string; names: string[]; at: string | Date }>(`SELECT h.source_id, h.created_at AS at,
-      ARRAY(SELECT o.old_slug FROM slug_rename_history o WHERE o.source_id = h.source_id AND o.new_slug = h.new_slug) || h.new_slug AS names
-    FROM slug_rename_history h ${NAMES} WHERE h.created_at >= $3::timestamptz`, [...namesOf(d.members), d.decided_at]);
-  return laterOf(d.decided_at, rows.filter(h => h.names.some(slug => before.has(decisionId([{ source_id: h.source_id, slug }])))).map(h => h.at));
-}
-
-/** `time`, or the first millisecond after the last of `renames` when that is later. */
-const laterOf = (time: string, renames: ReadonlyArray<string | Date>) =>
-  new Date(Math.max(Date.parse(time), ...renames.map(at => new Date(at).getTime() + 1))).toISOString();
 
 export interface IdentityHome { sourceId: string; root: string }
 
@@ -217,13 +210,21 @@ export async function planIdentityProjection(engine: BrainEngine, home: Identity
   const files = await committedDecisionFiles(home.root, rev);
   const upsert: IdentityProjectionPlan['upsert'] = [];
   const invalid: string[] = [];
+  const read: Array<{ filed: FiledDecision; f: typeof files[number]; row: IdentityDecision | null }> = [];
   for (const f of files) {
     const row = mine.get(f.id)?.git_blob === f.blob ? mine.get(f.id)! : null;
     // Another source's rename can reach this database after the decision about the page that took the name.
     if (row && !row.members_now?.some((m, i) => m.source_id !== home.sourceId && m.slug !== row.members[i]!.slug)) continue;
     const filed = parseDecisionFile(await git(home.root, ['cat-file', 'blob', f.blob]), f.id);
     if (!filed) { invalid.push(f.path); continue; }
-    const { renamed_before: _, ...parsed } = { ...filed, decided_at: await decidedAfterRenames(engine, filed) };
+    read.push({ filed, f, row });
+  }
+  const moved = read.flatMap(x => (x.filed.renamed_before ? x.filed.members : []));
+  const renames = moved.length ? (await engine.listIdentityDecisions(moved)).renames : [];
+  for (const { filed: { renamed_before, ...parsed }, f, row } of read) {
+    // This database may have learned of those renames after the decision was made; the row's time is after them.
+    const before = new Set(renamed_before);
+    parsed.decided_at = laterOf(parsed.decided_at, lastLeft(renames, parsed.members, r => r.names.some(slug => before.has(decisionId([{ source_id: r.source_id, slug }])))));
     if (row) {
       if (Date.parse(row.decided_at) < Date.parse(parsed.decided_at)) upsert.push({ ...row, decided_at: parsed.decided_at });
       continue;
@@ -420,17 +421,13 @@ export async function recordDecisions(engine: BrainEngine, decisions: DecisionIn
   opts: { recheck?: DecisionRecheck } = {}): Promise<RecordResult> {
   const home = await identityHome(engine);
   // Renames carry the database's clock, so a decision's time does too; a host whose clock is off would lose or misplace it.
-  const [clock] = await engine.executeRaw<{ now: string | Date }>('SELECT clock_timestamp() AS now');
-  const decidedAt = laterOf(new Date(0).toISOString(), [clock!.now]);
+  const decidedAt = new Date(Date.parse(await engine.readDatabaseClock()) + 1).toISOString();
   const plan = async (candidates: DecisionInput[], now: IdentityDecisionsRead) => {
     const kept = (opts.recheck ? await opts.recheck(candidates, now) : candidates).map(d => ({ ...d, members: sortMembers(d.members), decided_at: decidedAt }));
     const { again, replaced } = opts.recheck ? { again: [], replaced: [] } : renamedDecisions(now, kept);
-    const moved: MovedDecision[] = [];
-    for (const d of again) {
-      const left = await engine.executeRaw<{ at: string | Date }>(`SELECT h.created_at AS at FROM slug_rename_history h ${NAMES}`, namesOf(d.members));
-      moved.push({ ...d, members: sortMembers(d.members), decided_at: laterOf(d.decided_at, left.map(h => h.at)) });
-    }
-    return { again: moved, replaced, kept };
+    // A decision that moves keeps its date, or counts from the last time a page left one of its new names.
+    const { renames } = again.length ? await engine.listIdentityDecisions(again.flatMap(d => d.members)) : { renames: [] };
+    return { again: again.map(d => ({ ...d, members: sortMembers(d.members), decided_at: laterOf(d.decided_at, lastLeft(renames, d.members)) })), replaced, kept };
   };
   const idsOf = (ds: DecisionInput[]) => (opts.recheck ? { recorded: ds.map(d => decisionId(d.members)) } : {});
   const row = (d: DecisionInput & { decided_at: string }) => ({ ...d, decision_id: decisionId(d.members), origin: 'database' as const, home_source_id: null, git_blob: null });
@@ -468,7 +465,7 @@ export async function recordDecisions(engine: BrainEngine, decisions: DecisionIn
     const rows = again.filter((_, i) => hidden[i] !== null).map(row);
     if (rows.length) await engine.applyIdentityDecisions({ upsert: rows });
     return [...pageFiles.map(f => ({ ...f, create: true as const })),
-      ...await Promise.all([...kept, ...again.filter((_, i) => hidden[i] === null)].map(d => decisionFile(engine, home, d))),
+      ...await decisionFiles(engine, home, [...kept, ...again.filter((_, i) => hidden[i] === null)]),
       ...[...replaced, ...rows].filter(d => inGit(d.decision_id)).map(d => ({ path: decisionPath(d.decision_id), text: null }))];
   });
   if (!receipt) return { store: 'git', home, recorded: [] };
@@ -487,11 +484,10 @@ export async function recordDecisions(engine: BrainEngine, decisions: DecisionIn
  */
 export async function freeEntityId(engine: BrainEngine, base: string, members: readonly IdentityMemberRef[]): Promise<string> {
   const mine = new Set(members.map(memberKey));
+  const { decisions } = await engine.listIdentityDecisions();
   for (let n = 1; ; n++) {
     const id = n === 1 ? base : `${base}-${n}`;
-    const [decided] = await engine.executeRaw('SELECT 1 FROM entity_identity_reviews WHERE entity_id = $1 LIMIT 1', [id]);
-    const held = [...await listEntityIdentities(engine, { entityId: id }),
-      ...(decided ? (await engine.listIdentityDecisions()).decisions.filter(d => d.entity_id === id && !d.overruled).flatMap(membersNow) : [])];
+    const held = [...await listEntityIdentities(engine, { entityId: id }), ...decisions.filter(d => d.entity_id === id && !d.overruled).flatMap(membersNow)];
     if (!held.length || held.some(m => mine.has(memberKey(m)))) return id;
   }
 }
@@ -550,7 +546,7 @@ export async function reconcileDecisions(engine: BrainEngine): Promise<Reconcile
     const parsed = parseDecisionFile(await git(home.root, ['cat-file', 'blob', file.blob]), file.id);
     if (!parsed || parsed.verdict !== d.verdict || parsed.entity_id !== d.entity_id) gitKept.push(d.decision_id);
   }
-  const receipt = dbOnly.length ? await commitDecisionFiles(home.root, await Promise.all(dbOnly.map(d => decisionFile(engine, home, d))), `dedupe: record ${dbOnly.length} duplicate decision(s) kept only in the database`) : undefined;
+  const receipt = dbOnly.length ? await commitDecisionFiles(home.root, await decisionFiles(engine, home, dbOnly), `dedupe: record ${dbOnly.length} duplicate decision(s) kept only in the database`) : undefined;
   const projection = await projectIdentityDecisions(engine, home);
   return { store: 'git', written: dbOnly.length, git_kept: gitKept, ...(receipt ? { receipt } : {}), projection, pending: (await engine.listIdentityDecisions()).pending };
 }

@@ -65,8 +65,11 @@ export interface IdentityDecision {
 /** page_missing: no live page; unlinked: the page exists and sits in no group (the next apply links it); other_group: it sits in another group. */
 export interface PendingIdentityMember extends IdentityMemberRef { decision_id: string; reason: 'page_missing' | 'unlinked' | 'other_group' }
 
-/** revision: decisionsRevision of the rows read, for an apply that must not overwrite a newer change (expectRevision). */
-export interface IdentityDecisionsRead { decisions: IdentityDecision[]; pending: PendingIdentityMember[]; revision: string }
+/** A page that moved from `slug` to another name `at`: every name it had, the last one first. */
+export interface IdentityRename extends IdentityMemberRef { names: string[]; at: string }
+
+/** renames: the renames away from the names asked for. revision: decisionsRevision of the rows read, for an apply that must not overwrite a newer change (expectRevision). */
+export interface IdentityDecisionsRead { decisions: IdentityDecision[]; pending: PendingIdentityMember[]; renames: IdentityRename[]; revision: string }
 
 export interface ApplyIdentityDecisionsInput {
   /** Decisions written as given (decided_at defaults to now). */
@@ -184,7 +187,7 @@ async function readDecisions(exec: Pick<SqlExecutor, 'run'>): Promise<{ decision
   return { decisions: decisions.map(d => (overruled.has(d.decision_id) ? { ...d, overruled: true as const } : d)), overruled: [...overruled], revision: decisionsRevision(rows) };
 }
 
-export async function listIdentityDecisions(exec: LegacyUnscopedRead): Promise<IdentityDecisionsRead> {
+export async function listIdentityDecisions(exec: LegacyUnscopedRead, renamesOf: ReadonlyArray<IdentityMemberRef> = []): Promise<IdentityDecisionsRead> {
   const { decisions, overruled, revision } = await readDecisions(exec);
   const { rows: pending } = await exec.run<PendingIdentityMember>(sqlFragment`
     SELECT r.decision_id, m.member->>'source_id' AS source_id, n.slug,
@@ -193,7 +196,13 @@ export async function listIdentityDecisions(exec: LegacyUnscopedRead): Promise<I
       LEFT JOIN entity_identities x ON x.source_id = p.source_id AND x.page_id = p.id
      WHERE r.verdict = 'same' AND (p.id IS NULL OR x.entity_id IS DISTINCT FROM r.entity_id)
      ORDER BY r.decision_id, 2, 3`);
-  return { decisions, pending: pending.map(p => ({ decision_id: p.decision_id, source_id: p.source_id, slug: p.slug, reason: p.reason })), revision };
+  const { rows: renames } = renamesOf.length ? await exec.run<IdentityRename>(sqlFragment`
+    SELECT h.source_id, h.old_slug AS slug, h.created_at::text AS at,
+           h.new_slug || ARRAY(SELECT o.old_slug FROM slug_rename_history o WHERE o.source_id = h.source_id AND o.new_slug = h.new_slug ORDER BY o.old_slug) AS names
+      FROM slug_rename_history h
+     WHERE h.new_slug <> h.old_slug AND EXISTS (SELECT 1 FROM unnest(${renamesOf.map(m => m.source_id)}::text[], ${renamesOf.map(m => m.slug)}::text[]) AS n(source_id, slug)
+       WHERE n.source_id = h.source_id AND n.slug = h.old_slug)`) : { rows: [] };
+  return { decisions, renames, pending: pending.map(p => ({ decision_id: p.decision_id, source_id: p.source_id, slug: p.slug, reason: p.reason })), revision };
 }
 
 /** The members whose page names readers, sits under a folder rule or carries a private label: not every reader may read them. */
