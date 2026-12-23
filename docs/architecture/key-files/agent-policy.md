@@ -10,7 +10,7 @@ User guides: `docs/guides/agent-policy.md`, `docs/guides/action-ledger.md`. Advi
 
 - `src/core/policy/visible-text.ts` — `visibleText` prints characters without a shape of their own as `\n`, `\t`, `\r` or `\u{hex}`, so two texts never print the same: `confirmOnTerminal` puts every summary line through it, and so does the text output of `gbrain policy` (`visibleJson` for `--json`). `unprintable` is what the fence parser refuses. Pinned by `test/policy-rule-text.test.ts`.
 
-- `src/core/policy/table.ts` — The decision table: `requiresApproval({decision, verb, mode, rule})` is the one place requires_approval is computed (ask always; allow and deny for `APPROVAL_VERBS` unless an allow rule says approval none; none for `NO_POLICY_ASK_VERBS`, only `APPROVAL_VERBS` in host mode). Pure; no caller assertion enters it.
+- `src/core/policy/table.ts` — The decision table: `requiresApproval({decision, verb, mode, rule})` is the one place requires_approval is computed (ask always; allow and deny for `APPROVAL_VERBS` unless an allow rule says approval none; none only in enforced mode, for `NO_POLICY_ASK_VERBS`). Pure; no caller assertion enters it.
 
 - `src/core/policy/enforcement.ts` — The mode (advisory, enforced, host) in reserved config `policy.enforcement` as `{mode, proof}`; the proof digest binds the exact mode. A missing value reads advisory; a stored value that does not verify reads `unverified` (`policy_upgrade_reapproval`): a claimed enforced or unreadable mode stays enforced (check.ts `failClosed` asks for every verb), a claimed advisory or host mode keeps it, and `unverifiedFix` names `gbrain policy enforce <mode>`. `setEnforcement` needs a terminal code or an owner-session proof and rewrites an unverified record even when the mode is the same.
 
