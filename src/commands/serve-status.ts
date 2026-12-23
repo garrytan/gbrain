@@ -45,6 +45,17 @@ export async function resolveServeStartupBrain(args: readonly string[], resolveB
 }
 
 /**
+ * The same answer, kept for the life of this server: a retry, its sockets and its children stay on the brain it started
+ * for, whatever the folder says later.
+ */
+export async function settleServeBrain(args: readonly string[], resolveBrain: (brain?: string | null) => string, brain?: string | null): Promise<boolean> {
+  let serveBrain = 'host';
+  const host = await resolveServeStartupBrain(args, chosen => serveBrain = resolveBrain(chosen), brain);
+  process.env.GBRAIN_BRAIN_ID = serveBrain;
+  return host;
+}
+
+/**
  * Before any connect (file reads only): no config, a configured PGLite brain
  * whose data dir is missing (never created empty here), or a brain whose
  * automatic repair failed. Lock contention is left to the connect error.

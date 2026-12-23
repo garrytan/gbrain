@@ -85,6 +85,11 @@ export function noStorageBackendMessage(op: string): string {
   );
 }
 
+async function refuseForMount(op: string): Promise<void> {
+  const refusal = (await import('../core/brain-storage.ts')).mountStorageRefusal(`gbrain files ${op}`);
+  if (refusal) throw refusal;
+}
+
 /**
  * Single precondition for every storage-dependent `files` subcommand (#4022).
  *
@@ -98,6 +103,7 @@ export function noStorageBackendMessage(op: string): string {
 async function requireStorageBackend(
   op: string,
 ): Promise<{ storage: StorageBackend; storageConfig: StorageConfig }> {
+  await refuseForMount(op);
   const { loadConfig } = await import('../core/config.ts');
   const config = loadConfig();
   if (!config?.storage) {
@@ -534,6 +540,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   }
 
   // Upload to cloud storage
+  await refuseForMount('upload-raw');
   const { loadConfig } = await import('../core/config.ts');
   const config = loadConfig();
   if (!config?.storage) {
@@ -621,6 +628,7 @@ async function signedUrl(args: string[]) {
     process.exit(1);
   }
 
+  await refuseForMount('signed-url');
   const { loadConfig } = await import('../core/config.ts');
   const config = loadConfig();
   if (!config?.storage) {
@@ -796,7 +804,7 @@ async function verifyFiles(engine: BrainEngine) {
   // small-file lane) are checked against the brain repo on disk.
   const { loadConfig } = await import('../core/config.ts');
   const config = loadConfig();
-  const storage = config?.storage
+  const storage = config?.storage && !(await import('../core/brain-storage.ts')).mountStorageRefusal('gbrain files verify')
     ? await (await import('../core/storage.ts')).createStorage(config.storage as any).catch(() => null)
     : null;
   const repoPath = await engine.getConfig('sync.repo_path').catch(() => null);
