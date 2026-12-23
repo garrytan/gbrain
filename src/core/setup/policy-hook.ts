@@ -401,10 +401,12 @@ export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; conf
 
 /**
  * markPolicyHooks with what the brain says now, not what a request asked for: two enforcement changes can finish in either
- * order, so the brain is read right before the write and again after it. `confirmed`: the owner just turned enforcement off.
+ * order, so the brain is read right before the write and again after it. `saved`: what the caller just saved in the brain,
+ * written first without reading it back, so a connection lost since then can't keep it out of the hooks. `confirmed`: the
+ * owner just turned enforcement off.
  */
-export async function reconcilePolicyHooks(engine: Pick<BrainEngine, 'getConfig' | 'readPersistenceBrainId'>, opts: { confirmed?: boolean; paths?: PolicyHookPaths } = {}): Promise<PolicyHookMarking[]> {
-  let enforcement = await policyHookEnforcement(engine);
+export async function reconcilePolicyHooks(engine: Pick<BrainEngine, 'getConfig' | 'readPersistenceBrainId'>, opts: { saved?: PolicyHookEnforcement; confirmed?: boolean; paths?: PolicyHookPaths } = {}): Promise<PolicyHookMarking[]> {
+  let enforcement = opts.saved ?? await policyHookEnforcement(engine);
   for (let i = 0; ; i++) {
     const rows = markPolicyHooks({ enforcement, confirmed: opts.confirmed && !enforcement.enforced, ...(opts.paths ? { paths: opts.paths } : {}) });
     const now = await policyHookEnforcement(engine);

@@ -107,17 +107,18 @@ export async function policySetup(engine: BrainEngine, o: PolicySetupOptions): P
   else steps.push({ step: 'policy', state: 'pending', detail: `the owner policy is ${owner.state}, so agents get ask-first answers until the owner fixes it`, ...(stateFix(owner)?.argv ? { next: stateFix(owner)!.argv! } : {}) });
 
   // 2. enforcement: the one code.
+  let wrote = false;
   const before = await readEnforcement(engine);
   if (before.mode === 'enforced' && !before.unverified) steps.push({ step: 'enforcement', state: 'kept', detail: 'already enforced' });
   else if (o.dryRun) steps.push({ step: 'enforcement', state: 'planned', detail: `${before.mode} → enforced` });
   else try {
-    await setEnforcement(engine, 'enforced', { probe: o.probe });
+    const { hooks } = await setEnforcement(engine, 'enforced', { probe: o.probe });
+    wrote = hooks.some(h => h.harness === o.harness && h.state === 'updated');
     steps.push({ step: 'enforcement', state: 'done', detail: `${before.mode} → enforced` });
   } catch (e) { fail('enforcement', e, confirmNext(e) ?? ['gbrain', 'policy', 'enforce', 'enforced']); }
 
   // 3. hooks, after the code: only a brain the owner enforced may take over a hook that is enforced for another one
   let hookState: 'active' | 'restart' | 'needs_retrust' | 'missing' = 'missing';
-  let wrote = false;
   if (o.harness === 'openclaw') {
     let version: number | null = null;
     const need = (await import('../core/setup/openclaw-skill-plugin-code.ts')).OPENCLAW_SKILL_PLUGIN_CODE_VERSION;
@@ -131,7 +132,7 @@ export async function policySetup(engine: BrainEngine, o: PolicySetupOptions): P
     const out = syncPolicyHook({ harness: o.harness, enforcement: await policyHookEnforcement(engine), gbrainBin: o.gbrainBin, ...(o.gbrainHome ? { gbrainHome: o.gbrainHome } : {}), ...(o.paths ? { paths: o.paths } : {}), dryRun: o.dryRun, rerun: argvOf(o).join(' ') });
     if (out.action === 'print') { diagnostic ??= out.detail; steps.push({ step: 'hooks', state: 'failed', detail: out.detail, ...(out.next ? { next: out.next.split(' ') } : {}) }); }
     else steps.push({ step: 'hooks', state: o.dryRun ? 'planned' : out.action === 'keep' ? 'kept' : 'done', detail: out.detail });
-    wrote = out.restart;
+    wrote ||= out.restart;
   }
 
   // 4. served

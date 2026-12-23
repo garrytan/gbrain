@@ -740,20 +740,27 @@ describe('setup, enforce and doctor (PGLite)', () => {
     });
   });
 
-  for (const mode of ['enforced', 'advisory'] as const) test(`an enforcement change to ${mode} reaches the hooks although the saved send rules could not be copied or dropped`, async () => {
+  for (const mode of ['enforced', 'advisory'] as const) for (const lost of ['the saved send rules cannot be copied or dropped', 'the database connection drops right after the change is saved'] as const) test(`an enforcement change to ${mode} reaches the hooks although ${lost}`, async () => {
     const r = root();
     await setEnforcement(engine, mode === 'enforced' ? 'advisory' : 'enforced', { probe: owner });
+    const { brain } = await policyHookEnforcement(engine);
+    const dropped = lost.startsWith('the database');
+    let gone = false;
     const broken = new Proxy(engine, { get(target, key) {
-      if (key === 'getConfig') return async (name: string) => { if (name === CORRECTION_MODE_CONFIG_KEY) throw new Error('connection lost'); return target.getConfig(name); };
-      if (key === 'listConfigKeys') return async () => { throw new Error('connection lost'); };
       const value = Reflect.get(target, key, target);
-      return typeof value === 'function' ? value.bind(target) : value;
+      if (typeof value !== 'function') return value;
+      return async (...args: unknown[]) => {
+        if (gone || (!dropped && (key === 'listConfigKeys' || (key === 'getConfig' && args[0] === CORRECTION_MODE_CONFIG_KEY)))) throw new Error('connection lost');
+        const result = await value.apply(target, args);
+        if (dropped && key === 'setConfig') gone = true;
+        return result;
+      };
     } }) as unknown as BrainEngine;
     await withEnv({ GBRAIN_HOME: r, CLAUDE_CONFIG_DIR: join(r, 'claude'), CODEX_HOME: join(r, 'codex') }, async () => {
-      syncPolicyHook({ harness: 'claude-code', enforcement: says(mode !== 'enforced', (await policyHookEnforcement(engine)).brain), gbrainBin: '/usr/local/bin/gbrain', rerun: 'x' });
-      await expect(setEnforcement(broken, mode, { probe: owner })).rejects.toThrow(mode === 'enforced' ? 'could not be read' : 'connection lost');
+      for (const harness of HARNESSES) syncPolicyHook({ harness, enforcement: says(mode !== 'enforced', brain), gbrainBin: '/usr/local/bin/gbrain', rerun: 'x' });
+      await expect(setEnforcement(broken, mode, { probe: owner })).rejects.toThrow(/connection lost|could not be read/);
       expect((await policyHookEnforcement(engine)).enforced).toBe(mode === 'enforced');
-      expect(inspectPolicyHook('claude-code').mark).toBe(mode === 'enforced' ? 'enforced' : 'not_enforced');
+      for (const harness of HARNESSES) expect(inspectPolicyHook(harness)).toMatchObject({ state: 'active', mark: mode === 'enforced' ? 'enforced' : 'not_enforced', brain });
     });
   });
 

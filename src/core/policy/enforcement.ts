@@ -11,8 +11,10 @@
  * every verb asks (check.ts); a claimed advisory or host mode keeps that mode, so the owner's host is never overridden.
  */
 import { createHash } from 'node:crypto';
+import { readBrainRef } from '../brain-ref.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
+import type { PolicyHookMarking } from '../setup/policy-hook.ts';
 import { confirmOnTerminal, confirmRequiredError, OWNER_SESSION_ENFORCE_ROUTE, POLICY_ENFORCEMENT_KEY, withOwnerProof, type OwnerProof, type TerminalProbe } from './authority.ts';
 
 /** What a harness policy hook's own command says about enforcement (setup/policy-hook.ts): enforced or not_enforced. */
@@ -81,23 +83,22 @@ export function describeMode(mode: EnforcementMode): string {
 }
 
 /** gbrain policy enforce: the owner confirms at the terminal, or `proof` comes from the owner session. */
-export async function setEnforcement(engine: BrainEngine, mode: EnforcementMode, opts: { proof?: (digest: string) => OwnerProof; probe?: TerminalProbe } = {}): Promise<{ status: 'unchanged' | 'changed'; mode: EnforcementMode; was: EnforcementMode }> {
+export async function setEnforcement(engine: BrainEngine, mode: EnforcementMode, opts: { proof?: (digest: string) => OwnerProof; probe?: TerminalProbe } = {}): Promise<{ status: 'unchanged' | 'changed'; mode: EnforcementMode; was: EnforcementMode; hooks: PolicyHookMarking[] }> {
   const read = await readEnforcement(engine);
   const was = read.mode;
-  if (was === mode && !read.unverified) return { status: 'unchanged', mode, was };
+  const { reconcilePolicyHooks } = await import('../setup/policy-hook.ts');
+  if (was === mode && !read.unverified) return { status: 'unchanged', mode, was, hooks: await reconcilePolicyHooks(engine) };
   const digest = enforcementDigest(mode);
   const argv = ['gbrain', 'policy', 'enforce', mode];
   const proof = opts.proof ? opts.proof(digest)
     : await confirmOnTerminal({ argv, digest, probe: opts.probe, subject: 'enforcement change', route: OWNER_SESSION_ENFORCE_ROUTE,
       summary: [`Enforcement: ${was}${read.unverified ? ' (its stored record no longer verifies)' : ''} → ${mode}`, describeMode(mode)] });
   if (proof.digest !== digest || proof.method === 'narrowing_only') throw confirmRequiredError(argv, { reason: 'declined' }, '', OWNER_SESSION_ENFORCE_ROUTE);
+  const brain = await readBrainRef(engine);
   await withOwnerProof(proof, () => engine.setConfig(POLICY_ENFORCEMENT_KEY, JSON.stringify({ mode, proof } satisfies StoredEnforcement)));
+  // Before anything else that can fail, and without asking the brain again: the hooks have to say what is saved now.
+  const hooks = await reconcilePolicyHooks(engine, { saved: { enforced: mode === 'enforced', proven: true, brain }, confirmed: was === 'enforced' });
   const saved = await import('./saved-rules.ts');
-  try { await (mode === 'enforced' ? saved.holdSavedRules(engine) : saved.dropSavedRuleCopies(engine)); } catch (e) {
-    // The mode is saved, so the harness hooks must say it although the caller only sees this error.
-    const { reconcilePolicyHooks } = await import('../setup/policy-hook.ts');
-    await reconcilePolicyHooks(engine, { confirmed: was === 'enforced' }).catch(() => { /* the error below stops the caller; doctor names a hook that is out of date */ });
-    throw e;
-  }
-  return { status: 'changed', mode, was };
+  await (mode === 'enforced' ? saved.holdSavedRules(engine) : saved.dropSavedRuleCopies(engine));
+  return { status: 'changed', mode, was, hooks };
 }

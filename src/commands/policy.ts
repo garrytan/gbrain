@@ -269,8 +269,8 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         }
         const result = await setEnforcement(engine, mode);
         await republish(engine);
-        const hooks = await (await import('../core/setup/policy-hook.ts')).reconcilePolicyHooks(engine, { confirmed: result.status === 'changed' && result.was === 'enforced' });
-        out({ ...result, hooks }, [result.status === 'unchanged' ? `Enforcement already is ${mode}.` : `Enforcement is now ${describeMode(mode)}`, ...hooks.filter(h => h.state !== 'kept').map(h => `${h.harness}: ${h.detail}.`)].join('\n'));
+        const { hooks } = result;
+        out(result, [result.status === 'unchanged' ? `Enforcement already is ${mode}.` : `Enforcement is now ${describeMode(mode)}`, ...hooks.filter(h => h.state !== 'kept').map(h => `${h.harness}: ${h.detail}.`)].join('\n'));
         if (hooks.some(h => h.state === 'failed' || (h.state === 'needs_retrust' && mode === 'enforced'))) setCliExitVerdict(1);
         return;
       }
