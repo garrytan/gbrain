@@ -4801,6 +4801,13 @@
       },
       {
         "kind": "function",
+        "name": "hasAISendCheck",
+        "signature": [
+          "() => boolean"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "invokeAI",
         "signature": [
           "<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>, rejected?: (error: unknown) => AIInvocationUsage | null) => Promise<T>"
@@ -4818,6 +4825,13 @@
         "name": "observeAIInvocations",
         "signature": [
           "(observer: AIInvocationObserver) => () => void"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "passAISendCheck",
+        "signature": [
+          "() => Promise<void>"
         ]
       },
       {
@@ -4860,6 +4874,13 @@
         "name": "withAIInvocationPreflight",
         "signature": [
           "<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>) => Promise<T>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "withAISendCheck",
+        "signature": [
+          "<T>(check: () => Promise<void>, run: () => Promise<T>) => Promise<T>"
         ]
       }
     ],
