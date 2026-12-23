@@ -672,8 +672,7 @@ for (const backend of testBackends()) {
         writeFileSync(at('gbrain.yml'), 'storage:\n  db_only:\n    - projects/\n'); git('add', 'gbrain.yml'); git('commit', '-qm', 'declare it'); await sync();
         move(); await sync({ workingTree: true });
         expect(await page('projects/idea')).toBe(made);
-        unlinkSync(at('projects/idea.md')); await sync();
-        git('rm', '-q', 'gbrain.yml'); git('commit', '-qm', 'no longer'); await sync();
+        git('rm', '-q', 'gbrain.yml'); git('commit', '-qm', 'no longer'); unlinkSync(at('projects/idea.md')); await sync();
         expect(await page('projects/idea')).toBe(made);
       }, 120_000);
 
@@ -690,7 +689,10 @@ for (const backend of testBackends()) {
         await engine.executeRaw("DELETE FROM pages WHERE source_id='notes' AND slug='notes/idea'");
         const made = await draft();
         move(); writeFileSync(at('projects/idea.md'), idea('Third text.').replace('title:', 'slug: somewhere/else\ntitle:'));
-        for (let i = 0; i < 3; i++) await sync(full ? { full: true } : { workingTree: true });
+        for (let i = 0; i < 3; i++) {
+          await sync(full ? { full: true } : { workingTree: true });
+          expect(await engine.executeRaw('SELECT 1 FROM pages WHERE id=$1 AND deleted_at IS NULL', [made])).toHaveLength(1);
+        }
         expect(existsSync(at('notes/idea.md'))).toBe(false);
         writeFileSync(at('projects/idea.md'), idea('Third text.')); await sync(full ? { full: true } : { workingTree: true });
         await expectCarried(made, 'projects/idea', 'Third text.');
