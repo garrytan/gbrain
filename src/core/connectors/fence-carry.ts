@@ -28,10 +28,11 @@ export const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN,
  * Also carries GBrain owner-attached transcript fences (`owner-transcript`) with strict precedence over provider captions.
  * A purge is matched on the page's whole text, so a purged render refuses here: with something carried into it, it would
  * no longer match and the purged text would come back.
- * `rows`: the timeline entries now in the text (a contact's or event's only), for publishCarried.
+ * `rows`: the timeline entries now in the text (a contact's or event's only), for publishCarried. `timeline: false` adds none,
+ * for a page that is staged and published later.
  */
-export async function carryStoredFences(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string): Promise<{ markdown: string; rows: number[] }> {
-  const out = await withStoredAdditions(engine, sourceId, slug, relPath, existing, markdown, label);
+export async function carryStoredFences(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string, opts: { timeline?: boolean } = {}): Promise<{ markdown: string; rows: number[] }> {
+  const out = await withStoredAdditions(engine, sourceId, slug, relPath, existing, markdown, label, opts.timeline !== false);
   if (out.markdown !== markdown && await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
     throw opError('purged_content', 'purged_content: this page content was purged from this source and cannot be saved again',
       `Its page was left as it is. To let the content back in: gbrain pages unpurge ${slug} --source ${sourceId}`);
@@ -53,7 +54,7 @@ export async function publishCarried<T>(engine: BrainEngine, rows: readonly numb
   });
 }
 
-async function withStoredAdditions(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string): Promise<{ markdown: string; rows: number[] }> {
+async function withStoredAdditions(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string, timelineToo: boolean): Promise<{ markdown: string; rows: number[] }> {
   if (!existing) return { markdown, rows: [] };
   assertInlineBody(existing, label);
   const render = parseMarkdown(markdown, relPath);
@@ -72,7 +73,7 @@ async function withStoredAdditions(engine: BrainEngine, sourceId: string, slug: 
     out = carryOwnerTranscriptFence(existing, out, relPath);
   }
   const parsed = parseMarkdown(out, relPath);
-  const policy = addedTimelinePolicy(parsed, slug);
+  const policy = timelineToo ? addedTimelinePolicy(parsed, slug) : undefined;
   const prior = policy ? await engine.readPageSnapshot(slug, { sourceId }) : null;
   if (!prior) return { markdown: out, rows: [] };
   const { timeline, materialized, rows } = await materializeTimeline(engine, parsed, slug, prior, 'preserving', policy);

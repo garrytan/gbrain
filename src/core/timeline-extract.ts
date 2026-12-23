@@ -379,7 +379,8 @@ export const versionTimelineScan = (): VersionTimelineScan => ({ done: false, pr
  * does (a corrected or deleted dated bullet, however many edits ago). Rows no
  * version of the page ever produced (enrichment, meeting fan-out, inferred
  * anchors) and event-page projections are never touched, nor is a row `get_timeline` filters (withheldTimelineRows), except a
- * diary entry a version listed exactly. The page_versions
+ * diary entry a version listed exactly. On a contact's or event's page sync wrote (#13087) that one stays too, and so does an
+ * entry sync can't write back: sync took the bullet out of the text, not a person. The page_versions
  * scan only runs when the page holds a row the current text does not produce,
  * reads one version body per statement and keeps only the keys of those rows.
  * `versions` carries that scan from a dry run before a
@@ -489,11 +490,13 @@ export async function retractRemovedTimelineEntries(
   }
   if (!found.length) return [];
   // W1 #6783 §12 (a): a row more trusted than the page's restatement, or held by an open contest, stays; the owner decides.
-  const [{ derivedWriteTrust }, { storedTrustTier }] = await Promise.all([import('./trust/taint.ts'), import('./trust/tier.ts')]);
-  const [page] = await engine.executeRaw<{ id: number; trust_tier: string | null }>('SELECT id, trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  const [{ derivedWriteTrust }, { storedTrustTier }, { renderMaterializedBullet }, { ITEM_ID_KEYS }] = await Promise.all([import('./trust/taint.ts'), import('./trust/tier.ts'),
+    import('./persistence/canonical-projections.ts'), import('./connectors/page-names.ts')]);
+  const [page] = await engine.executeRaw<{ id: number; trust_tier: string | null; synced: boolean }>('SELECT id, trust_tier, frontmatter ?| $3::text[] AS synced FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug, [...ITEM_ID_KEYS]]);
   const writer = derivedWriteTrust({ channel: 'derive:timeline', inputs: page ? [{ table: 'pages', id: Number(page.id), tier: storedTrustTier(page.trust_tier) }] : [], projection: true }).tier;
   const held = await heldRows(engine as BrainEngine, 'timeline_entries', found.map(row => Number(row.id)), { writer, pending: true });
-  const orphans = found.filter(row => !held.has(Number(row.id)));
+  const leftOut = (row: StoredTimelineTuple) => page?.synced && (withheld.has(Number(row.id)) || !renderMaterializedBullet(row, slug));
+  const orphans = found.filter(row => !held.has(Number(row.id)) && !leftOut(row));
   const tuples = (rows: StoredTimelineTuple[]) => rows.map(({ detail: _detail, ...tuple }) => tuple);
   if (opts.dryRun) return tuples(orphans);
   await contestHeldRows(engine as BrainEngine, { sourceId, slug, table: 'timeline_entries', proposer: 'timeline_reconcile', writer,

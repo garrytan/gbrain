@@ -308,7 +308,9 @@ title, phone numbers and user-created contact groups:
 - <a id="page-names"></a>A page keeps the name it was created with. When a
   contact is renamed, or an event is renamed or rescheduled, sync changes the
   title and text of the page it already has, so everything you added to it
-  stays. The date in a calendar page's name can therefore be an old one: to
+  stays. A dated entry whose source is a diary page, or one sync can't write
+  back exactly, leaves the page's text and stays on its timeline
+  (`gbrain timeline <slug>`). The date in a calendar page's name can therefore be an old one: to
   list the meetings on a day, use
   `gbrain list --where event_date=2026-12-22 --source-id __all__ --json`.
   Changing `g_contacts_dir` applies to contacts that have no page yet. An

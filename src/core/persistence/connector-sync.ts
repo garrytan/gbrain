@@ -1404,7 +1404,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (parsed.slug !== row.slug) throw connectorPublicationRefusal('invalid_params', 'The connector content changes its page identity.', row,
     `The provider content's frontmatter names a slug other than ${row.slug}.`);
   // #5567: carry materialized and database-only timeline rows forward into the connector render.
-  const carried = await materializeTimeline(engine, parsed, row.slug, snapshot, 'preserving', addedTimelinePolicy(parsed, row.slug));
+  const timelinePolicy = addedTimelinePolicy(parsed, row.slug), carried = await materializeTimeline(engine, parsed, row.slug, snapshot, 'preserving', timelinePolicy);
   // Facts and takes fences added on the brain (remember, loop extraction) are not part of the provider's render;
   // carry them over verbatim so a re-render does not expire those facts. A render that brings its own fence
   // (a provider body that contains one) owns it, and ambiguous stored fences are left to the existing path.
@@ -1438,7 +1438,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const ready = prepared;
   if (ready.observedRevision !== (snapshot?.revision ?? null)) throw connectorPublicationRefusal('revision_conflict', 'The connector page changed during preparation.', row,
     `Page ${row.slug} in ${row.source_id} changed while this connector write was being prepared.`);
-  const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, snapshot, 'preserving');
+  const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, snapshot, 'preserving', timelinePolicy);
   // #9552: the publication outbox queues the page's fact extraction, as it does for a page write.
   const facts = ready.noop || p.noExtract || !factsConnector(p.connector) ? undefined
     : await prepareFactsBackstop(engine, row, ready.parsedPage, snapshot).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));

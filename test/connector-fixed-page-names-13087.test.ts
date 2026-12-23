@@ -27,6 +27,8 @@ import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistenc
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { consentedPurgeDeletedPages } from '../src/core/persistence/purge-deleted.ts';
 import { slugifyPath } from '../src/core/sync.ts';
+import { pruneTimelineOrphans } from '../src/core/timeline-extract.ts';
+import { extractTimelineFromDB } from '../src/commands/extract-timeline-db.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { ContactsStub, STUB_TOKEN } from './helpers/apple-contacts-stub.ts';
 import { contact, createConnectorFixture, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
@@ -335,6 +337,27 @@ for (const managed of [true, false]) {
           expect((await b.memory(slug)).timeline.map((r) => r.summary)).toEqual(['FIRST met the founder', 'FIRST signed the renewal']);
           const stored = await b.engine.getPage(slug, { sourceId: b.sourceId });
           expect(`${stored?.compiled_truth}${stored?.timeline}`).toContain('FIRST signed the renewal');
+        }
+      }), TIMEOUT);
+    }
+
+    for (const kind of KINDS) {
+      for (const [what, bullet, summary] of [
+        ['from a diary page', '- **2026-12-01** | life/diary/2026-12-01 — FIRST kept a note', 'FIRST kept a note'],
+        ['sync cannot write back', '- **2026-12-01** | notes/log — FIRST signed <!-- twice --> the renewal', 'FIRST signed <!-- twice --> the renewal'],
+      ] as const) test(`${kind}: a timeline entry written into the page's text stays on the timeline (${what})`, () => eachEngine(kind, managed, async (b) => {
+        await b.sync([A]);
+        const slug = b.slug(A);
+        await b.edit(slug, (content) => `${content.trimEnd()}\n\n<!-- timeline -->\n\n${bullet}\n`);
+        await extractTimelineFromDB(b.engine, { sourceIdFilter: b.sourceId, dryRun: false, jsonMode: false, quiet: true });
+        await b.settle();
+        // The tier such an entry has on a managed brain, where the page's own tier limits it.
+        await b.seed(`UPDATE timeline_entries SET trust_tier = 'external_untrusted' WHERE page_id = (SELECT id FROM pages WHERE source_id = $1 AND slug = $2)`, [b.sourceId, slug]);
+        expect((await b.memory(slug)).timeline.map((r) => r.summary)).toEqual([summary]);
+        for (const step of [{ ...A, note: 'Changed' }, { ...A, name: 'Alice Chen', day: 3 }, { ...A, name: 'Alice Third', day: 3 }]) {
+          expect((await b.sync([step])).failed).toBe(0);
+          await pruneTimelineOrphans(b.engine, { sourceId: b.sourceId, dryRun: false, coordinated: managed });
+          expect((await b.memory(slug)).timeline.map((r) => r.summary)).toEqual([summary]);
         }
       }), TIMEOUT);
     }
