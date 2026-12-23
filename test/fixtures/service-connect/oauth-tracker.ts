@@ -28,6 +28,8 @@ export interface OAuthTracker {
   setMetadata(over: Record<string, unknown>): void;
   /** Change what a token request answers. */
   setTokenAnswer(over: Record<string, unknown>): void;
+  /** Answer app registrations with this error from now on. */
+  refuseApps(status: number, body: string): void;
   /** The `iss` the sign-in page sends back; null leaves it out. */
   setAnswerIssuer(iss: string | null): void;
   stop(): Promise<void>;
@@ -45,6 +47,7 @@ export function startOAuthTracker(): OAuthTracker {
   let tokenEndpoint = '';
   let metadata: Record<string, unknown> = {};
   let tokenAnswer: Record<string, unknown> = {};
+  let refusal: { status: number; body: string } | undefined;
   let answerIssuer: string | null | undefined;
   const tracker = startTracker({ accepts: a => access.has(a?.replace(/^Bearer /, '') ?? '') });
   const mint = (kind: string, into: Set<string>) => { const t = `made-up-${kind}-${randomUUID()}`; into.add(t); issued.push(t); return t; };
@@ -62,6 +65,7 @@ export function startOAuthTracker(): OAuthTracker {
         return Response.json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: tokenEndpoint || `${base}/token`, registration_endpoint: `${base}/register`,
           revocation_endpoint: `${base}/revoke`, response_types_supported: ['code'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'], authorization_response_iss_parameter_supported: true, ...metadata });
       }
+      if (url.pathname === '/register' && refusal) return new Response(refusal.body, { status: refusal.status });
       if (url.pathname === '/register') return Response.json({ ...await req.json(), client_id: 'made-up-client' }, { status: 201 });
       if (url.pathname === '/authorize') {
         const code = randomUUID();
@@ -88,7 +92,7 @@ export function startOAuthTracker(): OAuthTracker {
   });
   return {
     url: `http://127.0.0.1:${http.port}/mcp`, tracker, requests, issued, revoked,
-    setLifetime: s => { lifetime = s; }, endAccess: () => access.clear(), endLogins: () => refresh.clear(), setTokenEndpoint: u => { tokenEndpoint = u; }, setMetadata: m => { metadata = m; }, setTokenAnswer: a => { tokenAnswer = a; }, setAnswerIssuer: i => { answerIssuer = i; },
+    setLifetime: s => { lifetime = s; }, endAccess: () => access.clear(), endLogins: () => refresh.clear(), setTokenEndpoint: u => { tokenEndpoint = u; }, setMetadata: m => { metadata = m; }, setTokenAnswer: a => { tokenAnswer = a; }, setAnswerIssuer: i => { answerIssuer = i; }, refuseApps: (status, body) => { refusal = { status, body }; },
     holdTokens: () => { let go = () => {}; gate = new Promise(r => { go = r; }); return go; },
     stop: async () => { await http.stop(true); await tracker.stop(); },
   };

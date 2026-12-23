@@ -43,10 +43,10 @@ A web page that signs you in as the owner of `gbrain serve --http` can do all of
 
 | Call | What it does |
 |---|---|
-| `GET /services` | Services, saved logins, rules with `last_used_at`, the agents GBrain knows, and whether you still have to accept saving without encryption |
+| `GET /services` | Services, saved logins, rules with `last_used_at` (counted from the first time the page asked), the agents GBrain knows, and whether you still have to accept saving without encryption |
 | `PUT /service-logins/unencrypted` | `{"allowed": true, "sentence": …}` with the sentence from `GET /services`, as you saw it; `{"allowed": false}` takes it back |
 | `POST /services/<service>` | Approves an address: `{"url": …}`. `DELETE` removes the service and its rules |
-| `POST …/accounts/<account>/login/start` | `{"redirect_uri": …, "scope": …}` returns `authorization_url` and `state`. The service sends you back to `redirect_uri`, which has to be HTTPS or on this computer |
+| `POST …/accounts/<account>/login/start` | `{"redirect_uri": …, "scope": …}` returns `authorization_url` and `state`. The service sends you back to `redirect_uri`, which has to be HTTPS or on this computer. If the service refuses that address as an app, the call fails with `service_app_refused`; some services only refuse it on their own sign-in page |
 | `POST …/accounts/<account>/login/finish` | `{"state", "code", "iss"}` as they arrived. Works once, in the same session, within ten minutes. Until it succeeds, the login before it stays |
 | `POST …/accounts/<account>/key` | Saves `{"key": …}` instead of a login |
 | `GET …/accounts/<account>/tools` | Signs in and lists the tools. It fails with `service_login_expired` (sign in again), `service_not_connected` (never signed in) or `service_unavailable` (no answer) |

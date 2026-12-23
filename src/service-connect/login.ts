@@ -152,9 +152,13 @@ async function findServer(vault: FileVaultBackend, service: ServiceAccount, opts
   const issuerMatches = (iss: string | null) => iss === null ? !saysIssuer : iss === server.issuer;
 
   const open = async (redirect: string): Promise<OpenLogin> => {
+    let refused = false;
     const client = opts.clientId ? { client_id: opts.clientId } : await registerClient(info.authorizationServerUrl, {
-      metadata: server, fetchFn, ...(opts.scope ? { scope: opts.scope } : {}),
+      metadata: server, fetchFn: async (url, init) => { const res = await fetchFn(url, init); refused = [400, 401, 403, 422].includes(res.status); return res; }, ...(opts.scope ? { scope: opts.scope } : {}),
       clientMetadata: { client_name: 'GBrain Connect', redirect_uris: [redirect], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' },
+    }).catch((e: unknown) => {
+      if (!refused) throw e;
+      throw ownerRefusal('service_app_refused', `${service.name} doesn't accept GBrain as an app that returns to ${new URL(redirect).origin}. Nothing was saved.`, `Ask ${service.name} which apps it accepts, or create one there and pass its ID with --client-id.`);
     });
     const resource = await selectResourceURL(service.url, {} as OAuthClientProvider, info.resourceMetadata);
     const { authorizationUrl, codeVerifier } = await startAuthorization(info.authorizationServerUrl, {

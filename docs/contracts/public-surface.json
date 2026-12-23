@@ -3777,6 +3777,7 @@
     "serve_status_only": 1,
     "serve_unhealthy_exit": 69,
     "service_address_refused": 1,
+    "service_app_refused": 1,
     "service_brain_unclear": 2,
     "service_grants_invalid": 1,
     "service_login_expired": 1,

@@ -578,7 +578,7 @@ export function mountAdminConnections(
       ({ id, body, correlationId, secrets }) => service.revokeConnection(id, body, correlationId, secrets)));
 
   mountAdminServices(app, {
-    requireAdmin, limit: connectionsLimit, guardMutation, engine: ctx.engine, now: depsOverride.now, log,
+    requireAdmin, connectionsLimit, guardMutation, engine: ctx.engine, now: depsOverride.now, log,
     readBody: readBoundedJsonBody, send: sendJsonSafe, sendProblem, csrfForSession, sessionOf: sessionFromReq,
   });
 

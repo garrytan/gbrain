@@ -3,6 +3,7 @@ import type { CodeEntry } from './error-registry.ts';
 
 export const SERVICE_CODES = {
   service_address_refused: { class: 'caller', actor: 'user', summary: "GBrain Connect did not contact a service because its address, or one its sign-in server gave, is private, on this computer or not HTTPS. Nothing was sent." },
+  service_app_refused: { class: 'caller', actor: 'user', summary: "The service refused to register GBrain as an app for this return address, so no login was started. Nothing was saved." },
   service_brain_unclear: { class: 'caller', exit: 2, actor: 'user', summary: "gbrain services needs to know which brain a rule or an agent belongs to: this computer has several, or the named one isn't registered." },
   service_grants_invalid: { class: 'caller', actor: 'user', summary: "The service rules file (~/.gbrain/services.json) is malformed or not private, so no agent may use any service until it is corrected." },
   service_login_expired: { class: 'caller', actor: 'user', summary: "The service no longer accepts the saved login or key. The owner has to log in again or replace the key." },

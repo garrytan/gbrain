@@ -14,7 +14,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { noteUse, readLastUsed } from '../src/service-connect/last-used.ts';
+import { keepLastUsed, noteUse, readLastUsed } from '../src/service-connect/last-used.ts';
 import { startOAuthTracker, type OAuthTracker } from './fixtures/service-connect/oauth-tracker.ts';
 import { envForFile } from './helpers/with-env.ts';
 
@@ -231,6 +231,20 @@ describe('/admin/api/v1/services', () => {
     expect(await call('GET', `${ACCOUNT}/tools`)).toMatchObject({ status: 503, body: { code: 'service_unavailable', retryable: true } });
   });
 
+  test('a service that refuses the page as an app says so at once; one that only fails there does not', async () => {
+    await allowUnencrypted();
+    await must('POST', `${API}/tracker`, { url: service.url });
+    const start = () => call('POST', `${ACCOUNT}/login/start`, { redirect_uri: PAGE });
+    for (const body of ['{"error":"invalid_redirect_uri"}', '<html>no</html>']) {
+      service.refuseApps(400, body);
+      const { status, body: problem } = await start();
+      expect({ status, code: problem.code }).toEqual({ status: 409, code: 'service_app_refused' });
+      expect(problem.detail).toContain('https://home.example');
+    }
+    service.refuseApps(500, 'broken');
+    expect((await start()).body.code).toBe('service_login_failed');
+  });
+
   test('a key is saved, never sent back, and goes to the approved address only', async () => {
     await allowUnencrypted();
     await must('POST', `${API}/tracker`, { url: service.url });
@@ -267,6 +281,10 @@ describe('/admin/api/v1/services', () => {
 test('the times of use keep only what still has a rule, and survive a damaged file', async () => {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, 'services-last-used.json');
+  rmSync(path, { force: true });
+  await noteUse('a', () => ['a'], path);
+  expect(existsSync(path)).toBe(false);
+  await Promise.all([keepLastUsed(path), keepLastUsed(path)]);
   await noteUse('a', () => ['a', 'b'], path);
   await Promise.all([noteUse('b', () => ['a', 'b'], path), noteUse('a', () => ['a', 'b'], path)]);
   expect([...readLastUsed(path).keys()].sort()).toEqual(['a', 'b']);

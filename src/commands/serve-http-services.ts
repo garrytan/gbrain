@@ -18,7 +18,7 @@ import { FileVaultBackend } from '../core/creds/vault.ts';
 import { assertSecureEndpoint } from '../core/harness/credentials.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { assertAccount, brainFor, editRules, InputError, isName, readRules, slotOf, UNENCRYPTED_WARNING, type ServiceRules } from '../service-connect/grants.ts';
-import { readLastUsed } from '../service-connect/last-used.ts';
+import { keepLastUsed, readLastUsed } from '../service-connect/last-used.ts';
 import { logout, saveKey, startLogin } from '../service-connect/login.ts';
 import { withoutSecret, withService } from '../service-connect/runtime.ts';
 import { CONNECTIONS_API_VERSION, hashSessionId } from './serve-http-connections-service.ts';
@@ -27,7 +27,7 @@ type Body = Record<string, unknown>;
 type Problem = Omit<ProblemDetails, 'code'> & { code: string };
 interface Deps {
   requireAdmin: RequestHandler;
-  limit: RequestHandler;
+  connectionsLimit: RequestHandler;
   guardMutation: RequestHandler;
   engine?: BrainEngine;
   now?: () => number;
@@ -81,7 +81,7 @@ function toProblem(e: unknown, correlationId: string): Problem {
 }
 
 export function mountAdminServices(app: Express, deps: Deps): void {
-  const { requireAdmin, limit, guardMutation, send, sessionOf } = deps;
+  const { requireAdmin, connectionsLimit, guardMutation, send, sessionOf } = deps;
   const now = deps.now ?? Date.now;
   const vault = () => new FileVaultBackend();
   const open = new Map<string, { session: string; name: string; account: string; url: string; expiresAt: number; finish: Awaited<ReturnType<typeof startLogin>>['finish'] }>();
@@ -113,7 +113,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
   async function knownAgents(rules: ServiceRules): Promise<string[]> {
     const names = rules.grants.map(g => g.client);
     try {
-      const rows = await deps.engine?.executeRaw<{ client_name: string }>('SELECT DISTINCT client_name FROM oauth_clients WHERE deleted_at IS NULL LIMIT 200') ?? [];
+      const rows = await deps.engine?.executeRaw<{ client_name: string }>('SELECT DISTINCT client_name FROM oauth_clients WHERE deleted_at IS NULL ORDER BY client_name LIMIT 200') ?? [];
       names.push(...rows.map(r => r.client_name));
     } catch {
       deps.log('[services] the registered agents could not be read');
@@ -121,9 +121,10 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     return [...new Set(names.filter(isName))].sort();
   }
 
-  app.get('/admin/api/v1/services', requireAdmin, limit, answer(async req => {
+  app.get('/admin/api/v1/services', requireAdmin, connectionsLimit, answer(async req => {
     const rules = readRules();
     const [saved, agents] = await Promise.all([vault().list(), knownAgents(rules)]);
+    await keepLastUsed();
     const used = readLastUsed();
     const allowedAt = rules.unencrypted_logins_allowed_at ?? null;
     return {
@@ -138,7 +139,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     };
   }, false));
 
-  app.put('/admin/api/v1/service-logins/unencrypted', requireAdmin, limit, guardMutation, answer(async (_req, body) => {
+  app.put('/admin/api/v1/service-logins/unencrypted', requireAdmin, connectionsLimit, guardMutation, answer(async (_req, body) => {
     if (typeof body.allowed !== 'boolean') throw new InputError('allowed must be true or false');
     if (!body.allowed) {
       await editRules(r => { delete r.unencrypted_logins_allowed_at; });
@@ -149,7 +150,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     return { allowed_at: unencrypted_logins_allowed_at };
   }, true));
 
-  app.post('/admin/api/v1/services/:name', requireAdmin, limit, guardMutation, answer(async (req, body) => {
+  app.post('/admin/api/v1/services/:name', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body) => {
     const name = param(req, 'name');
     const url = text(body, 'url', true);
     if (Object.hasOwn(OAUTH_MANAGED_PROVIDERS, name)) throw new InputError(`${name} has its own connection in GBrain, so a service needs another name`);
@@ -161,7 +162,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     return { service: { name, url } };
   }, true));
 
-  app.delete('/admin/api/v1/services/:name', requireAdmin, limit, guardMutation, answer(async req => {
+  app.delete('/admin/api/v1/services/:name', requireAdmin, connectionsLimit, guardMutation, answer(async req => {
     const name = param(req, 'name');
     await editRules(r => {
       urlOf(r, name);
@@ -171,7 +172,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     return { removed: true, saved_logins: (await vault().list({ provider: name })).map(c => c.account) };
   }, false));
 
-  app.post('/admin/api/v1/services/:name/accounts/:account/login/start', requireAdmin, limit, guardMutation, answer(async (req, body) => {
+  app.post('/admin/api/v1/services/:name/accounts/:account/login/start', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body) => {
     const service = at(req);
     const redirect = returnAddress(body);
     const started = await startLogin(vault(), service, redirect, { scope: text(body, 'scope'), clientId: text(body, 'client_id') });
@@ -181,7 +182,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     return { authorization_url: started.url.href, code_goes_to: started.codeGoesTo, state: started.state, redirect_uri: redirect, expires_at: new Date(expiresAt).toISOString() };
   }, true));
 
-  app.post('/admin/api/v1/services/:name/accounts/:account/login/finish', requireAdmin, limit, guardMutation, answer(async (req, body, secrets) => {
+  app.post('/admin/api/v1/services/:name/accounts/:account/login/finish', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body, secrets) => {
     const state = text(body, 'state', true);
     const code = text(body, 'code', true);
     secrets.push(code);
@@ -195,7 +196,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     return { account: service.account, scopes: entry.meta.scopes ?? null, renews: entry.secret.refresh_token !== undefined };
   }, true));
 
-  app.post('/admin/api/v1/services/:name/accounts/:account/key', requireAdmin, limit, guardMutation, answer(async (req, body, secrets) => {
+  app.post('/admin/api/v1/services/:name/accounts/:account/key', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body, secrets) => {
     const key = typeof body.key === 'string' ? body.key : '';
     secrets.push(key);
     if (!KEY.test(key)) throw new InputError('the key is empty, too long, or has a space, a line break or an unusual character in it');
@@ -204,9 +205,9 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     return { account: service.account };
   }, true));
 
-  app.get('/admin/api/v1/services/:name/accounts/:account/tools', requireAdmin, limit, answer(async req => ({ tools: await toolsOf(at(req)) }), false));
+  app.get('/admin/api/v1/services/:name/accounts/:account/tools', requireAdmin, connectionsLimit, answer(async req => ({ tools: await toolsOf(at(req)) }), false));
 
-  app.put('/admin/api/v1/services/:name/accounts/:account/agents/:client', requireAdmin, limit, guardMutation, answer(async (req, body) => {
+  app.put('/admin/api/v1/services/:name/accounts/:account/agents/:client', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body) => {
     const service = at(req);
     const wanted = body.access === 'read' && body.tools === undefined ? (await toolsOf(service)).filter(t => t.read_only).map(t => t.name) : body.tools;
     if (!Array.isArray(wanted) || wanted.length === 0) throw new InputError(body.access === 'read' ? `${service.name} marks no tool as reading` : 'access must be "read", or tools must name at least one tool');
@@ -215,7 +216,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     return { agent: grant };
   }, true));
 
-  app.delete('/admin/api/v1/services/:name/accounts/:account/agents/:client', requireAdmin, limit, guardMutation, answer(async req => {
+  app.delete('/admin/api/v1/services/:name/accounts/:account/agents/:client', requireAdmin, connectionsLimit, guardMutation, answer(async req => {
     const service = at(req);
     let removed = 0;
     await editRules(r => {
@@ -226,7 +227,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     return { removed: removed > 0 };
   }, false));
 
-  app.post('/admin/api/v1/services/:name/accounts/:account/logout', requireAdmin, limit, guardMutation, answer(async req => {
+  app.post('/admin/api/v1/services/:name/accounts/:account/logout', requireAdmin, connectionsLimit, guardMutation, answer(async req => {
     const { removed, ended } = await logout(vault(), param(req, 'name'), param(req, 'account'));
     return { removed, ended_at_service: ended };
   }, false));

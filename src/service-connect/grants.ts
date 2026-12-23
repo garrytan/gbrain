@@ -67,7 +67,7 @@ function checked(raw: { version?: unknown; unencrypted_logins_allowed_at?: unkno
 }
 
 /** The brain a rule belongs to: named, or the only one. A folder or an environment variable never picks it, because the agent controls both; that includes GBRAIN_MOUNTS_PATH. */
-export function brainFor(named?: string): string {
+export function brainFor(named?: string | null): string {
   const mounts = loadMounts(gbrainPath('mounts.json')).filter(m => m.enabled !== false);
   if (!named && mounts.length === 0) return 'host';
   if (named === 'host' || mounts.some(m => m.id === named)) return named!;
