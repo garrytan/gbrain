@@ -3,6 +3,7 @@ import type { BrainEngine } from '../engine.ts';
 import { BULK_CONFIG_EXCLUDED_WHERE } from '../config-snapshot.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { settingsKeptOnRestore } from './restored-sources.ts';
+import { actingSetting, recordedValue, removedSettingNotice } from './acting-settings.ts';
 import { AgentInstallError, checkedRelativePath, confinedPath } from '../agent-install/state.ts';
 import { posix, win32 } from 'node:path';
 
@@ -32,6 +33,12 @@ export function rebaseRestorePath(value: string, originalRoot: string, root: str
   return confinedPath(root, rel);
 }
 
+/** A source config for the restore record, each number kept as written: JavaScript would round a long integer and drop the zero of 1.10. */
+function exactConfig(text: string | null): unknown {
+  const json = JSON as unknown as { rawJSON(text: string): unknown; parse(text: string, reviver: (key: string, value: unknown, context: { source?: string }) => unknown): unknown };
+  return text === null ? null : json.parse(text, (_key, value, { source }) => typeof value === 'number' && source !== undefined ? json.rawJSON(source) : value);
+}
+
 /** Called inside the single restore transaction. Original settings are also
  * retained under an inert DB key, so another full backup preserves the record. */
 export async function quarantineRestoredExecution(tx: BrainEngine, options: {
@@ -39,7 +46,7 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
   managedPaths: readonly string[]; restoreId: string;
 }): Promise<RestoreQuarantine> {
   const inventory: RestoreQuarantine = { sources: [], settings: [], reconnect: [] };
-  const rows = await tx.executeRaw<{ id: string; local_path: string | null; config: unknown }>('SELECT id, local_path, config FROM sources ORDER BY id');
+  const rows = await tx.executeRaw<{ id: string; local_path: string | null; config: unknown; config_text: string | null }>('SELECT id, local_path, config, config::text AS config_text FROM sources ORDER BY id');
   const declared = new Map(options.sources.map(s => [s.id, s]));
   if (declared.size !== options.sources.length || rows.length !== declared.size || rows.some(row => !declared.has(row.id) || declared.get(row.id)!.local_path !== row.local_path)) {
     throw new AgentInstallError('invalid_backup', 'Source inventory does not match the archived database.');
@@ -53,7 +60,7 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
     const external = (row.local_path !== null && rebased === null)
       || typeof config.kind === 'string' || typeof config.remote_url === 'string' || config.managed_clone === true || config.url_clone === true;
     if (external) {
-      inventory.sources.push(row);
+      inventory.sources.push({ id: row.id, local_path: row.local_path, config: exactConfig(row.config_text) });
       const detached = {
         ...(typeof config.federated === 'boolean' ? { federated: config.federated } : {}),
         ...(typeof config.strategy === 'string' ? { strategy: config.strategy } : {}),
@@ -87,11 +94,13 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
       || /^autopilot\..+\.enabled$/.test(setting.key)) next = 'false';
     if (paths.has(setting.key)) next = rebaseRestorePath(setting.value, options.originalRoot, options.root, options.managedPaths);
     if (setting.key === 'storage') next = null; // file-plane managed local storage is restored separately
+    const acting = actingSetting(setting.key, setting.value);
+    if (acting) next = acting.limits?.(setting.value) ?? null;
     if (next === undefined || next === setting.value) continue;
-    inventory.settings.push(setting);
+    inventory.settings.push(acting ? { ...setting, value: recordedValue(acting, setting.value) } : setting);
     if (next === null) await tx.executeRaw('DELETE FROM config WHERE key = $1', [setting.key]);
     else await tx.executeRaw('UPDATE config SET value = $1 WHERE key = $2', [next, setting.key]);
-    inventory.reconnect.push(`Database setting ${setting.key}: ${next === null ? 'detached' : paths.has(setting.key) ? 'rebased to restored managed files' : 'disabled'}; prior value retained in the private restore inventory.`);
+    inventory.reconnect.push(acting ? removedSettingNotice(acting, setting.key, setting.value) : `Database setting ${setting.key}: ${next === null ? 'detached' : paths.has(setting.key) ? 'rebased to restored managed files' : 'disabled'}; prior value retained in the private restore inventory.`);
   }
   // settings_kept tells this restore from the earlier ones that dropped the settings of settingsKeptOnRestore.
   await tx.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2)', [`restore.${options.restoreId}.detached_execution`, JSON.stringify({ ...inventory, settings_kept: true })]);

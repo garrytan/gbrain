@@ -152,6 +152,7 @@ for (const kind of testBackends()) {
     test('keeps the settings of every detached source', async () => {
       __resetPrivateVisibilityCacheForTests();
       await seed(engine);
+      await engine.executeRaw(`UPDATE sources SET config = '{"kind":"imessage","federated":true,"cursor":9007199254740993,"rate":1.10}'::jsonb WHERE id = 'src-imessage'`);
       const before = await sourceState(engine);
       const rows = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id');
       await engine.transaction(async tx => {
@@ -163,7 +164,10 @@ for (const kind of testBackends()) {
       expect(await sourceAtomPolicySkip(engine, 'src-checkout')).toMatchObject({ details: { reason: 'source_extract_atoms_off' } });
       for (const id of Object.keys(GUARDED)) expect({ id, ...settingsKeptOnRestore(after[id]!.config) }).toEqual({ id, ...settingsKeptOnRestore(before[id]!.config) });
       expect(await readers(engine)).toEqual(PRIVATE_TO_OWNER);
-      expect(JSON.parse((await engine.getConfig('restore.restore-1.detached_execution'))!).settings_kept).toBe(true);
+      const record = (await engine.getConfig('restore.restore-1.detached_execution'))!;
+      expect(JSON.parse(record).settings_kept).toBe(true);
+      expect(record).toContain('"cursor":9007199254740993');
+      expect(record).toContain('"rate":1.10');
     }, 240_000);
   });
 }
