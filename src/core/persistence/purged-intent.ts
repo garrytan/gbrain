@@ -37,8 +37,11 @@ export function intentCarriesContent(intent: unknown): boolean {
  * stored request, which only says for whom (`left_out`), and the others stay, so any later run can still save them. Null
  * when no claim was purged, a person purged one at the visibility it was to be saved at, or no automatic extraction made
  * the group and the purge refused it or took all of it: then intentCarriesPurgedContent decides as for any write.
+ * An automatic group refused for another reason, such as an edited file, is stored as `purged_content` with that reason
+ * beside it (`refused_as`, asRefused): a version that doesn't know `left_out` would save the rest and count the text it
+ * came from as read, without the mark that keeps that text (CORPUS_KEPT_SUFFIX).
  */
-export async function keepUnpurgedFacts(tx: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id' | 'intent'>, done: Pick<WriteRequest, 'state' | 'error_code'>): Promise<WriteRequest | null> {
+export async function keepUnpurgedFacts(tx: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id' | 'intent'>, done: Pick<WriteRequest, 'state' | 'error_code' | 'error_message' | 'error_detail'>): Promise<WriteRequest | null> {
   const intent = row.intent as Record<string, unknown> | null;
   const automatic = intent?.replaced === 'skip';
   const facts = done.state === 'committed' || done.error_code === 'purged_content' && !automatic ? [] : groupFacts(intent);
@@ -50,9 +53,19 @@ export async function keepUnpurgedFacts(tx: BrainEngine, row: Pick<WriteRequest,
   const gone = new Set(purged.map(hit => Number(hit.index)));
   const kept = facts.filter((_, index) => !gone.has(index));
   if (!gone.size || !kept.length && !automatic || purged.some(hit => hit.owner)) return null;
-  const [trimmed] = await tx.executeRaw<WriteRequest>(`UPDATE persistence_requests SET intent=intent || $2::text::jsonb WHERE id=$1::uuid RETURNING *`,
-    [row.id, JSON.stringify({ facts: kept, left_out: facts.filter((_, index) => gone.has(index)).map(fact => ({ entity_slug: fact.entity_slug ?? null, reason: 'purged_content' })) })]);
+  const refused_as: RefusedAs | null = intent?.withdrawn === 'skip' && done.error_code !== 'purged_content' ? { code: done.error_code, message: done.error_message, detail: done.error_detail ?? null } : null;
+  const [trimmed] = await tx.executeRaw<WriteRequest>(`UPDATE persistence_requests SET intent=intent || $2::text::jsonb, error_message=COALESCE($3::text,error_message),
+    error_code=CASE WHEN $3::text IS NULL THEN error_code ELSE 'purged_content' END, error_detail=CASE WHEN $3::text IS NULL THEN error_detail END WHERE id=$1::uuid RETURNING *`,
+    [row.id, JSON.stringify({ ...(refused_as ? { refused_as } : {}), facts: kept, left_out: facts.filter((_, index) => gone.has(index)).map(fact => ({ entity_slug: fact.entity_slug ?? null, reason: 'purged_content' })) }), refused_as ? LEFT_OUT_MESSAGE : null]);
   return trimmed ?? null;
+}
+
+interface RefusedAs { code: string | null; message: string | null; detail: WriteRequest['error_detail'] | null }
+const LEFT_OUT_MESSAGE = 'purged_content: a purged claim was left out of this group; the write was also refused for another reason, and its other facts are kept.';
+/** #13259: a stored request with the reason it was refused for, which keepUnpurgedFacts set aside. */
+export function asRefused(row: WriteRequest): WriteRequest {
+  const { refused_as, ...intent } = (row.intent ?? {}) as Record<string, unknown> & { refused_as?: RefusedAs };
+  return refused_as ? { ...row, intent, error_code: refused_as.code, error_message: refused_as.message, error_detail: refused_as.detail } : row;
 }
 
 /** Selected by completeWrite's terminal statement (#6007: no extra round trip): does the source hold any fact or page tombstone? */

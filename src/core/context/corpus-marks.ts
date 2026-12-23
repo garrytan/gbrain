@@ -4,7 +4,7 @@
  * holds what gbrain writes under that name. Engine-free: the session hooks load it.
  */
 import { createHash, randomInt } from 'node:crypto';
-import { constants, copyFileSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import {
   CORPUS_FAILURE_SUFFIX, CORPUS_KEPT_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, HARVEST_RECEIPT_SUFFIX, SEAT_SIDECAR_SUFFIX,
   SESSION_SOURCE_LOCK_SUFFIX, SESSION_SOURCE_SUFFIX, SPEAKER_SIDECAR_SUFFIX, parseCorpusFailure,
@@ -12,7 +12,7 @@ import {
 
 type Mark = Record<string, unknown>;
 /** The whole text of a CORPUS_KEPT_SUFFIX mark. */
-const KEPT_TEXT = JSON.stringify({ version: 1, reason: 'purged_claim_left_out' });
+const KEPT_TEXT = JSON.stringify({ version: 1, reason: 'purged_claim_left_out' }) + '\n';
 const isText = (value: unknown): boolean => typeof value === 'string';
 const isEmpty = (mark: Mark): boolean => JSON.stringify(mark) === '{}';
 const isLock = (text: string): boolean => /^(?:gbrain )?\d+$/.test(text);
@@ -30,7 +30,6 @@ const marks = (): ReadonlyArray<readonly [suffix: string, isOwn: (text: string) 
   ['.in-progress', json(mark => isText(mark.claimed_at) || isEmpty(mark))],
   [CORPUS_PROGRESS_SUFFIX, versioned(mark => Array.isArray(mark.turns))],
   [CORPUS_FAILURE_SUFFIX, text => parseCorpusFailure(text) !== null],
-  [CORPUS_KEPT_SUFFIX, text => text === KEPT_TEXT],
   [HARVEST_RECEIPT_SUFFIX, json(mark => isText(mark.session_id) && Array.isArray(mark.links))],
   [SESSION_SOURCE_SUFFIX, versioned(mark => isText(mark.session_id))],
   [SEAT_SIDECAR_SUFFIX, versioned(mark => isText(mark.seat))],
@@ -57,14 +56,15 @@ export function corpusMarksAreOwn(full: string): boolean {
 
 /** #13259: retention keeps the finished transcript `full` from now on. Whatever has the mark's name already does the same, so it isn't touched. */
 export function keepCorpusText(full: string): void {
-  try { writeFileSync(full + CORPUS_KEPT_SUFFIX, KEPT_TEXT + '\n', { mode: 0o600, flag: 'wx' }); } catch (e) {
+  try { writeFileSync(full + CORPUS_KEPT_SUFFIX, KEPT_TEXT, { mode: 0o600, flag: 'wx' }); } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   }
 }
 
-/** Capture was turned off for `full`: nothing reads it any more, so it goes at plain retention, as one without the mark. */
+/** Takes the mark away, never a file of the user's with its name: `full` is gone, or capture was turned off for it, so nothing reads it any more and it goes at plain retention. */
 export function releaseCorpusText(full: string): void {
-  if (isOwnMark(full + CORPUS_KEPT_SUFFIX)) rmSync(full + CORPUS_KEPT_SUFFIX, { force: true });
+  const mark = full + CORPUS_KEPT_SUFFIX;
+  if (existsSync(mark) && lstatSync(mark).isFile() && readFileSync(mark, 'utf8') === KEPT_TEXT) rmSync(mark, { force: true });
 }
 
 /** Replaces `path` in one step. The new text goes into a file of its own first: a name that is taken may be the user's, or a link to a file of theirs. `lastLook` runs when only the rename is left. */

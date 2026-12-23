@@ -32,7 +32,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { isOwnMark, replaceFile } from './corpus-marks.ts';
+import { isOwnMark, releaseCorpusText, replaceFile } from './corpus-marks.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
@@ -1018,6 +1018,11 @@ export function gcCorpusArtifacts(
         // reaps (adversarial review) — age them out with the ledgers.
         if (/\.tmp-\d+$/.test(name)) {
           if (statSync(p).mtimeMs < cutoff) rmSync(p, { force: true });
+          continue;
+        }
+        if (name.endsWith(CORPUS_KEPT_SUFFIX)) {
+          const base = p.slice(0, -CORPUS_KEPT_SUFFIX.length);
+          if (!existsSync(base)) releaseCorpusText(base);
           continue;
         }
         for (const suffix of sidecarSuffixes) {

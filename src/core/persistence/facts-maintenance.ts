@@ -29,6 +29,7 @@ import { readRefreshHoldingSource } from '../engine-sql/persistence-admission.ts
 import { getWorktreeBinding, managedPersistenceEnabled, probeWorktreeWriter, type WorktreeBinding } from './ownership.ts';
 import { authorizeFactsBackstop } from './effect-facts.ts';
 import { admitWriteInTransaction, getWriteRequest, getWriteRequestById, receiptFor } from './journal.ts';
+import { asRefused } from './purged-intent.ts';
 import { assertPersistenceAccepting, awaitWrite, persistenceConsumerConfig, writeResponse } from './service.ts';
 import { MaintenanceWriteWait } from './maintenance-wait.ts';
 import { CONSUMER_LIVE_MS } from './consumer-heartbeat.ts';
@@ -538,7 +539,7 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
       `Request ${row.request_id} in source ${row.source_id} was accepted for different extraction input, so this extraction was not merged into it. Give this extraction a new request_id; read the receipt to see the original.`,
       { fix: receiptFix(row.request_id) });
     await authorizeStoredRequest(engine, row);
-    const finished = session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row);
+    const finished = asRefused(session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row));
     result.write_requests.push(receiptFor(finished));
     if ((finished.intent as ManagedFactIntent | null)?.left_out) session.onPurgedClaim?.();
     if (finished.state !== 'committed') {
@@ -680,10 +681,11 @@ interface FactsJournalScope {
   principal: WriteAuthority['principal'];
 }
 
-function queryFactsJournal(engine: BrainEngine, scope: FactsJournalScope, where: string, params: unknown[]): Promise<WriteRequest[]> {
-  return engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests
+async function queryFactsJournal(engine: BrainEngine, scope: FactsJournalScope, where: string, params: unknown[]): Promise<WriteRequest[]> {
+  const rows = await engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests
     WHERE operation='extract_facts' AND source_id=$1 AND source_incarnation=$2::uuid AND principal_kind=$3 AND principal_id=$4 AND ${where}`,
     [scope.sourceId, scope.sourceIncarnation, scope.principal.kind, scope.principal.id, ...params]);
+  return rows.map(asRefused);
 }
 
 async function readBatchEntities(
@@ -991,7 +993,8 @@ function storedLeftOut(batch: WriteRequest[]): SkippedClaim[] {
 const settleBatch = (engine: BrainEngine, session: ManagedFactsSession) => async (batch: WriteRequest[]): Promise<WriteRequest[]> => {
   const settled: WriteRequest[] = [];
   for (const row of batch) {
-    const done = isTerminal(row) ? row : session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row);
+    const done = isTerminal(row) ? row : asRefused(session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row));
+    if ((done.intent as ManagedFactIntent | null)?.left_out) session.onPurgedClaim?.();
     // #13259: the journal keeps no purged claim of a refused group; the run that admitted it still knows which it was.
     settled.push(done.state === 'committed' ? done : { ...done, intent: row.intent ?? done.intent });
   }

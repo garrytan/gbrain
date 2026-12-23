@@ -24209,7 +24209,7 @@ __export(exports_corpus_marks, {
   replaceFile: () => replaceFile
 });
 import { createHash as createHash15, randomInt } from "node:crypto";
-import { constants as constants3, copyFileSync, lstatSync as lstatSync6, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
+import { constants as constants3, copyFileSync, existsSync as existsSync16, lstatSync as lstatSync6, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
 function isOwnMark(path) {
   try {
     if (!lstatSync6(path).isFile())
@@ -24222,16 +24222,16 @@ function isOwnMark(path) {
 }
 function keepCorpusText(full) {
   try {
-    writeFileSync7(full + CORPUS_KEPT_SUFFIX, KEPT_TEXT + `
-`, { mode: 384, flag: "wx" });
+    writeFileSync7(full + CORPUS_KEPT_SUFFIX, KEPT_TEXT, { mode: 384, flag: "wx" });
   } catch (e) {
     if (e.code !== "EEXIST")
       throw e;
   }
 }
 function releaseCorpusText(full) {
-  if (isOwnMark(full + CORPUS_KEPT_SUFFIX))
-    rmSync4(full + CORPUS_KEPT_SUFFIX, { force: true });
+  const mark = full + CORPUS_KEPT_SUFFIX;
+  if (existsSync16(mark) && lstatSync6(mark).isFile() && readFileSync16(mark, "utf8") === KEPT_TEXT)
+    rmSync4(mark, { force: true });
 }
 function replaceFile(path, text, lastLook) {
   const staged = `${path}.tmp-${process.pid}${randomInt(1e9, 10000000000)}`;
@@ -24283,7 +24283,6 @@ var KEPT_TEXT, isText = (value) => typeof value === "string", isEmpty = (mark) =
   [".in-progress", json2((mark) => isText(mark.claimed_at) || isEmpty(mark))],
   [CORPUS_PROGRESS_SUFFIX, versioned((mark) => Array.isArray(mark.turns))],
   [CORPUS_FAILURE_SUFFIX, (text) => parseCorpusFailure(text) !== null],
-  [CORPUS_KEPT_SUFFIX, (text) => text === KEPT_TEXT],
   [HARVEST_RECEIPT_SUFFIX, json2((mark) => isText(mark.session_id) && Array.isArray(mark.links))],
   [SESSION_SOURCE_SUFFIX, versioned((mark) => isText(mark.session_id))],
   [SEAT_SIDECAR_SUFFIX, versioned((mark) => isText(mark.seat))],
@@ -24293,7 +24292,8 @@ var KEPT_TEXT, isText = (value) => typeof value === "string", isEmpty = (mark) =
 `;
 var init_corpus_marks = __esm(() => {
   init_corpus_segments();
-  KEPT_TEXT = JSON.stringify({ version: 1, reason: "purged_claim_left_out" });
+  KEPT_TEXT = JSON.stringify({ version: 1, reason: "purged_claim_left_out" }) + `
+`;
 });
 
 // src/core/wsl-paths.ts
@@ -25431,7 +25431,7 @@ __export(exports_corpus_segments, {
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
 import { createHash as createHash17 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync17, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
 import { basename as basename6, join as join20 } from "node:path";
 function safeIdComponent(id) {
   const s = String(id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
@@ -25549,7 +25549,7 @@ function appendSegmentLedger(dir, sessionId, hash) {
 function writeSegment(dir, sessionId, text, stamp) {
   const hash = segmentHash(text);
   const file = join20(dir, segmentFileName(sessionId, hash, stamp));
-  if (existsSync16(file))
+  if (existsSync17(file))
     return { file, hash, existed: true };
   replaceFile(file, text);
   return { file, hash, existed: false };
@@ -25717,7 +25717,7 @@ async function bankWritebackTurn(dir, sessionId, normalizedTurn, hash24, stamp) 
   try {
     const name = wbFileName(sessionId, hash24, stamp);
     const file = join20(dir, name);
-    if (existsSync16(file) || existsSync16(file + ".ingested"))
+    if (existsSync17(file) || existsSync17(file + ".ingested"))
       return { status: "wb_dup", flushCorpusFile: name };
     let redacted;
     try {
@@ -25848,7 +25848,7 @@ function corpusFileAwaitsExtraction(full, name) {
   try {
     return !corpusFileFinished(corpusFileCompletion(full, name));
   } catch {
-    return existsSync16(full);
+    return existsSync17(full);
   }
 }
 function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...record }) {
@@ -25883,7 +25883,7 @@ function readCorpusProgressFile(full) {
   }
 }
 function corpusFileStarted(full) {
-  if (existsSync16(full + CORPUS_FAILURE_SUFFIX) || existsSync16(full + CLAIM_SUFFIX) || corpusSidecarState(full) === "final")
+  if (existsSync17(full + CORPUS_FAILURE_SUFFIX) || existsSync17(full + CLAIM_SUFFIX) || corpusSidecarState(full) === "final")
     return true;
   const progress = readCorpusProgressFile(full);
   return progress === null || !!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null);
@@ -25951,7 +25951,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
           continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished ? !existsSync16(p + CORPUS_KEPT_SUFFIX) : !corpusFileStarted(p)))
+        if (age > ageLimit && (finished ? !existsSync17(p + CORPUS_KEPT_SUFFIX) : !corpusFileStarted(p)))
           rmSync5(p, { force: true });
       } catch {}
     }
@@ -25985,7 +25985,7 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
         }
         const offAt = name.endsWith(".json") ? name.lastIndexOf(CAPTURE_OFF_INFIX) : -1;
         if (offAt > 0) {
-          if (!existsSync16(join20(dir, name.slice(0, offAt))) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
+          if (!existsSync17(join20(dir, name.slice(0, offAt))) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
             rmSync5(p, { force: true });
           continue;
         }
@@ -25999,11 +25999,17 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
             rmSync5(p, { force: true });
           continue;
         }
+        if (name.endsWith(CORPUS_KEPT_SUFFIX)) {
+          const base = p.slice(0, -CORPUS_KEPT_SUFFIX.length);
+          if (!existsSync17(base))
+            releaseCorpusText(base);
+          continue;
+        }
         for (const suffix of sidecarSuffixes) {
           if (!name.endsWith(suffix))
             continue;
           const base = p.slice(0, -suffix.length);
-          if (!existsSync16(base))
+          if (!existsSync17(base))
             rmSync5(p, { force: true });
           break;
         }
@@ -26039,7 +26045,7 @@ __export(exports_corpus_source, {
   readSessionSource: () => readSessionSource,
   resolveCorpusFileSource: () => resolveCorpusFileSource
 });
-import { existsSync as existsSync17, mkdirSync as mkdirSync11, readFileSync as readFileSync19, readdirSync as readdirSync5, realpathSync as realpathSync6, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync18, mkdirSync as mkdirSync11, readFileSync as readFileSync19, readdirSync as readdirSync5, realpathSync as realpathSync6, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join21 } from "node:path";
 function recordPath(spoolDir, sessionId) {
   return join21(spoolDir, sessionSourceFileName(sessionId));
@@ -26237,7 +26243,7 @@ async function resolveCorpusFileSource(engine, corpusDir, name, location, opts =
 function isOwnCorpusFolder(corpusDir, gbrainHome) {
   const own = join21("transcripts", "corpus");
   const spool = corpusSpoolDir(corpusDir);
-  return isOwnFolder(corpusDir, gbrainHome, own) && (!existsSync17(spool) || isOwnFolder(spool, gbrainHome, corpusSpoolDir(own)));
+  return isOwnFolder(corpusDir, gbrainHome, own) && (!existsSync18(spool) || isOwnFolder(spool, gbrainHome, corpusSpoolDir(own)));
 }
 function isOwnFolder(dir, gbrainHome, path) {
   try {
@@ -27092,7 +27098,7 @@ __export(exports_session_speaker, {
   bankAsSpeaker: () => bankAsSpeaker,
   speakerOf: () => speakerOf
 });
-import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
+import { closeSync as closeSync5, constants as constants5, existsSync as existsSync20, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
 import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
@@ -27483,7 +27489,7 @@ import { homedir as homedir7 } from "node:os";
 import { isAbsolute as isAbsolute10, join as join26 } from "node:path";
 
 // src/core/context-engine.ts
-import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
+import { readFileSync as readFileSync24, existsSync as existsSync21, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
 import { join as join25 } from "path";
 
 // src/libraries/openclaw-library-gate.ts
@@ -33315,7 +33321,7 @@ var ENGINE_NAME = "GBrain Context Engine";
 var ENGINE_API_VERSION = "0.3.0";
 function loadJsonFile(filePath) {
   try {
-    if (!existsSync20(filePath))
+    if (!existsSync21(filePath))
       return null;
     const parsed = JSON.parse(readFileSync24(filePath, "utf8"));
     return isPlainObject2(parsed) ? parsed : null;
@@ -34142,7 +34148,7 @@ function createGBrainContextEngine(ctx) {
         buildLiveContextBlock: () => {
           const base = formatContextBlock(generateLiveContext(workspaceDir));
           const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync: lstatSync7, readFileSync: readFileSync24 }) ?? undefined;
-          const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync: existsSync20, readFileSync: readFileSync24 }, { sourceId: effSrc });
+          const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync: existsSync21, readFileSync: readFileSync24 }, { sourceId: effSrc });
           return c ? `${base}
 
 ${c}` : base;
