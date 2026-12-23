@@ -426,10 +426,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     const requestId = memberRequestId(activationId, member.slug, member.action);
     const shared = { runKey, origin: effectiveOrigin, activationId, generationKey: generation.key, ...(generation.release ? { release: true } : {}), ...advance };
     if (member.action === 'retire') {
-      if (!snapshot || snapshot.page.deleted_at || isSegmentedPage(snapshot.page) || (member.before && pageIdentityHash({ ...snapshot.page, tags: snapshot.tags }) !== member.before)) {
-        throw opError('page_identity_changed', 'An atom the generation retires changed before admission.',
-          `Atom ${member.slug} in source ${session.sourceId} changed after the generation was planned; nothing was admitted. Run the producer again.`, { fix: pageFix(session.sourceId, member.slug) });
-      }
+      if (!snapshot || snapshot.page.deleted_at || isSegmentedPage(snapshot.page) || (member.before && pageIdentityHash({ ...snapshot.page, tags: snapshot.tags }) !== member.before)) throw opError('page_identity_changed', 'An atom the generation retires changed before admission.', `Atom ${member.slug} in source ${session.sourceId} changed after the generation was planned; nothing was admitted. Run the producer again.`, { fix: pageFix(session.sourceId, member.slug) });
       later.push({ slug: member.slug, pageId: snapshot.page.id, requestId, child: true, intent: { kind: 'managed_atom_delete', ...shared,
         expected_revision: snapshot.revision, retiredBy: plan.intent.retiredBy, ...(!generation.approved || generation.approved.requireEvidence ? { requireEvidence: true } : {}),
         ...(generation.replacement?.activationId ? { replacementActivationId: generation.replacement.activationId } : {}),
@@ -556,9 +553,7 @@ async function resubmitMember(engine: BrainEngine, session: ManagedAtomSession, 
     slug: member.slug, pageId: snapshot.page.id, requestId, callerIntent: intent, intent }));
   const finished = session.wait.observe(await waitForWrite(engine, row, session.config, session.wait.ms()));
   if (finished.error_code === 'revision_conflict') return member.action === 'retire' ? 'blocked_replacement' : 'conflict';
-  if (member.action === 'retire' && prior.requireEvidence && finished.error_code === 'page_identity_changed') {
-    return (await settleIneligiblePendingRetire(engine, session.sourceId, member.activation_id, member.slug)) ? 'kept_edited' : 'conflict';
-  }
+  if (member.action === 'retire' && prior.requireEvidence && finished.error_code === 'page_identity_changed') return (await settleIneligiblePendingRetire(engine, session.sourceId, member.activation_id, member.slug)) ? 'kept_edited' : 'conflict';
   try { writeResponse(finished); }
   catch (error) {
     if (!acceptedPendingReceipt(error)) throw error;
