@@ -39,7 +39,9 @@ Any program already running as you can read the signing keychain's password, or 
 - `Bundle/`: `Info.plist`, the background agent's property list and the entitlements for `GBrain Helper.app`.
 - `scripts/attachment-e2e.sh`: CI check that reads made-up attachments through the installed app, before and after an update. It refuses to run on a real Mac.
 - `scripts/install.sh`: builds, signs, installs and registers the app (above).
+- `scripts/second-app-e2e.sh`: CI check that a second app can include `HelperCore` beside GBrain Helper. It refuses to run on a real Mac.
 - `scripts/signing-probe.sh`: CI probe that asks whether a self-signed certificate made on the machine signs the app with no dialog, or first needs a one-time Always Trust step. Its answer goes to the job summary.
+- `Tests/SecondApp/`: the small app that check builds.
 - `Tests/HelperCoreTests/`: tests against a synthetic Messages database and an in-memory Contacts store.
 
 ## Routes
@@ -494,6 +496,22 @@ The keychain item can be read or changed by programs other than GBrain Helper, o
 ### owner_presence_unavailable
 
 A change that widens sending needs Touch ID or the login password, and nobody confirmed it at the Mac.
+
+## Use it in your own app
+
+Another Mac app can include the helper's code instead of installing GBrain Helper. Take a checkout of this repository, add `apple/helper` as a local Swift package, and depend on its `HelperCore` library. GBrain Helper itself is built from the same code.
+
+1. **Name your app first,** before anything else in `HelperCore`, in every process your app starts:
+
+   ```swift
+   HelperIdentity.use(appName: "Your App", bundleId: "com.example.your-app", executable: "your-app")
+   ```
+
+   The config folder, log, attachment folder, keychain item and texts follow from these names, so your app and GBrain Helper can run on one Mac and never share keys or files. An app that forgets this, or does it too late, stops with a message.
+2. **Serve the attachment reader.** It is your own program, started again with `extract-worker` or `check-worker-sandbox` as its first argument. Handle both as [main.swift](Sources/gbrain-apple-helper/main.swift) does, and put a copy of your program at `Contents/Helpers/gbrain-attachment-reader`, signed without your app's entitlements.
+3. **Choose what other machines may read.** `RouterSettings(tailnetReads:)` lists the source routes the tailnet listener answers. Without it, that is `/v1/contacts/changes` only, as in GBrain Helper. A route you add, such as `/v1/imessage/threads` or one of your own `SourceModule`, still answers only the addresses in `allowed`, only a token with that source's read scope, and only while the source is on.
+
+macOS ties its permissions to one app, so yours asks for Full Disk Access, Contacts and control of Messages itself. Send keys don't move over either: add them again in your app. Reading Messages needs an app outside the App Store sandbox. [Tests/SecondApp](Tests/SecondApp/Sources/second-app/main.swift) is a small working example.
 
 ## Testing on macOS 27
 

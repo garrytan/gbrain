@@ -1,10 +1,39 @@
 import Darwin
 import Foundation
 
+/// The app this code runs in. Its config folder, log, attachment folder and keychain item are named after it. GBrain Helper, unless another app says otherwise.
 public enum HelperIdentity {
-    public static let appName = "GBrain Helper"
-    public static let bundleId = "io.gbrain.apple-helper"
-    public static let executable = "gbrain-apple-helper"
+    private static let lock = NSLock()
+    private static var names = (app: "GBrain Helper", bundle: "io.gbrain.apple-helper", executable: "gbrain-apple-helper")
+    private static var isChosen = false
+    private static var isUsed = false
+
+    public static var appName: String { current().app }
+    public static var bundleId: String { current().bundle }
+    public static var executable: String { current().executable }
+
+    /// An app that includes HelperCore calls this first, in every process it starts. Once a name has been used it can't change, so a late call ends the program
+    /// instead of leaving half of one app's files under another's name.
+    public static func use(appName: String, bundleId: String, executable: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isUsed, !isChosen else { fatalError("HelperIdentity.use must be called once, before anything else in HelperCore") }
+        for name in [appName, bundleId, executable] where name.isEmpty || name.hasPrefix(".") || name.contains("/") {
+            fatalError("HelperIdentity.use needs names that can be file names")
+        }
+        names = (appName, bundleId, executable)
+        isChosen = true
+    }
+
+    private static func current() -> (app: String, bundle: String, executable: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if !isUsed, !isChosen, Bundle.main.bundleURL.pathExtension == "app", let id = Bundle.main.bundleIdentifier, id != names.bundle {
+            fatalError("\(id) includes HelperCore without calling HelperIdentity.use first, so it would use GBrain Helper's files and keychain item")
+        }
+        isUsed = true
+        return names
+    }
 }
 
 public struct ConfigError: Error, CustomStringConvertible {
