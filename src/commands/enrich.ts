@@ -33,6 +33,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EnrichCandidate, PageType } from '../core/types.ts';
 import { operations, OperationError } from '../core/operations.ts';
+import { checkoutRefreshWait, saveAfterRefresh, type RefreshWait } from '../core/persistence/refresh-hold.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../core/persistence/prepared-maintenance.ts';
 import { preserveCanonicalFences } from '../core/cycle/concept-publication.ts';
 import type { WriteReceipt } from '../core/persistence/types.ts';
@@ -440,6 +441,8 @@ interface EnrichOneCtx {
   config: ReturnType<typeof loadConfig>;
   /** Managed brains publish through the maintenance coordinator (#5280); null when unmanaged. */
   maintenance: MaintenanceAuthority | null;
+  /** #13967: the run's wait for a checkout refresh, which refuses the save; null when unmanaged. */
+  refresh: RefreshWait | null;
 }
 
 async function enrichOne(ctx: EnrichOneCtx, candidate: EnrichCandidate): Promise<void> {
@@ -568,7 +571,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   if (ctx.signal?.aborted) return;
 
   if (ctx.maintenance) {
-    await publishMaintenancePage(engine, ctx.maintenance, slug, content, { expectedRevision: snapshot.revision });
+    await saveAfterRefresh(ctx.refresh!, () => publishMaintenancePage(engine, ctx.maintenance!, slug, content, { expectedRevision: snapshot.revision }));
     ctx.result.pages_enriched++;
     ctx.done.add(completedKey(sourceId, slug));
     return;
@@ -694,6 +697,7 @@ export async function runEnrichCore(
       signal,
       config,
       maintenance,
+      refresh: maintenance && checkoutRefreshWait(engine, sourceId, 'enrichment', { signal }),
     };
 
     let lastFlush = 0;
@@ -733,6 +737,8 @@ export async function runEnrichCore(
           return 'continue';
         },
         onItem: async (c) => {
+          const refreshing = await oneCtx.refresh?.();
+          if (refreshing) throw refreshing;
           await enrichOne(oneCtx, c);
           // Periodic checkpoint flush so a crash mid-run doesn't lose progress.
           if (!dryRun && !signal?.aborted && done.size - lastFlush >= CHECKPOINT_FLUSH_EVERY) {

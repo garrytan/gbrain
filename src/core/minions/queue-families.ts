@@ -10,6 +10,12 @@ export const DREAM_INLINE_PRIVATE_QUEUE_PREFIX = 'dream-inline-';
 export const DEFAULT_PRIVATE_QUEUE_LEASE_MS = 10 * 60 * 1000;
 export const PRIVATE_QUEUE_RECONCILE_REASON_PREFIX = 'private_queue_reconciled';
 
+/**
+ * #13989: where a synthesis child waits, `paused` and holding its idempotency key, when a checkout refresh refused pages a
+ * model was already paid for. No worker claims it and no recovery cancels it; the source's next synthesis takes it back.
+ */
+export const HELD_SYNTHESIS_QUEUE = 'dream-held';
+
 export function isDreamInlinePrivateQueue(queueName: string): boolean {
   return queueName.startsWith(DREAM_INLINE_PRIVATE_QUEUE_PREFIX);
 }

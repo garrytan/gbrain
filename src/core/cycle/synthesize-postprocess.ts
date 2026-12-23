@@ -668,8 +668,8 @@ export function withPostprocessConflicts(conflicts: PostprocessConflict[], resul
 
 /**
  * A publish that is still pending after its wait (#5854) or whose admission
- * gave up on database contention without recording anything (#6051) is
- * deferred, never failed: the next cycle derives the same request id. So is
+ * gave up on database contention without recording anything (#6051), or that a
+ * checkout refresh refused (#13989), is deferred, never failed: the next cycle derives the same request id. So is
  * an unadmitted publish refused by a known positive outstanding-request cap
  * (`queue_capacity` with outstanding/limit counts, a principal or brain scope
  * and no write receipt): it waits for other writes to settle. A zero cap,
@@ -685,6 +685,7 @@ export function deferPublishOrThrow(error: unknown, what: string): void {
   }
   const deferral = publicationHold(error);
   if (!deferral) throw error;
+  if (deferral === 'refresh') process.stderr.write(`[dream] synthesize: ${what} deferred to the next cycle: ${(error as Error).message}\n`);
   if (deferral === 'contention') {
     process.stderr.write(`[dream] synthesize: ${what} deferred, write admission blocked by database contention; the next cycle admits it\n`);
   }
@@ -711,12 +712,12 @@ export function withPublishPending(pending: number, result: PhaseResult, deferra
 /**
  * #6757: a pass that returned before postprocessing (nothing new to synthesize) still finishes the outputs an earlier
  * pass deferred; a pass that postprocessed already did. Runs after the phase body, on a real (not dry) run that did
- * not fail or skip, only when this source has pending outputs no postprocess attempted since `startedAt`.
+ * not fail, skip or stop at a checkout refresh, only when this source has pending outputs no postprocess attempted since `startedAt`.
  */
 export async function finishDeferredPostprocess(engine: BrainEngine,
   opts: { dryRun: boolean; sourceId?: string; brainDir: string | null; deadlineAtMs?: number | null; signal?: AbortSignal; date?: string; cycleDate?: string; now?: () => Date },
   startedAt: number, result: PhaseResult, loadConfig: (engine: BrainEngine) => Promise<{ quoteVerify: boolean; meetingTranscriptsDir: string | null }>): Promise<PhaseResult> {
-  if (opts.dryRun || result.status === 'fail' || result.status === 'skipped') return result;
+  if (opts.dryRun || result.status === 'fail' || result.status === 'skipped' || result.details?.reason === 'worktree_refreshing') return result;
   const sourceId = opts.sourceId ?? 'default';
   const entry = (await readPostprocessDeferrals(engine))[sourceId];
   if (!entry?.pending?.length || Date.parse(entry.last_attempt_at) >= startedAt) return result;

@@ -26,6 +26,7 @@
 
 import { retainToolWriteRequestId, awaitCommittedToolWrite, isPendingToolWrite } from '../tool-write-identity.ts';
 import Anthropic from '@anthropic-ai/sdk';
+import { subagentRefreshHold, type SubagentJobContext } from './subagent-refresh-hold.ts';
 import type { MinionJobContext, MinionJob } from '../types.ts';
 import { UnrecoverableError } from '../types.ts';
 import type {
@@ -350,14 +351,15 @@ export function makeSubagentHandler(deps: SubagentDeps) {
   };
 
   async function subagentHandlerInner(
-    ctx: MinionJobContext,
+    job: MinionJobContext,
     modeState: {
     fallbackReason?: OneshotFallbackReason;
     oneshotTokens?: { in: number; out: number; cache_read: number; cache_create: number };
   } = {},
   ): Promise<SubagentResult> {
-    const data = { ...(ctx.data ?? {}) } as unknown as SubagentHandlerData;
-    const submitted = snapshotFromJob(ctx.data);
+    const data = { ...(job.data ?? {}) } as unknown as SubagentHandlerData;
+    const submitted = snapshotFromJob(job.data);
+    const ctx: SubagentJobContext = { ...job, ...subagentRefreshHold(engine, data, submitted !== null) };
     await applyDelegatedData(engine, submitted, ctx.id, data);
     if (!data.prompt || typeof data.prompt !== 'string') {
       throw new Error('subagent job data.prompt is required (string)');
@@ -772,6 +774,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       // ordering is load-bearing: a budget throw must NOT consume a
       // lease slot, because the lease is the rate-limit pacer for the
       // entire fleet.
+      await ctx.deferWhileRefreshing?.();
       const lease = await acquireLease(engine, rateLeaseKey, ctx.id, maxConcurrent, { ttlMs: leaseTtlMs });
       if (!lease.acquired) {
         // No slots — treat as a renewable error so the worker re-claims
@@ -1053,7 +1056,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
 
 interface GatewayRunArgs {
   engine: BrainEngine;
-  ctx: MinionJobContext;
+  ctx: SubagentJobContext;
   data: SubagentHandlerData;
   model: string;
   systemPrompt: string;
@@ -1113,7 +1116,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       idempotent: t.idempotent === true,
       async execute(input: unknown, signal: AbortSignal): Promise<unknown> {
         try {
-          return await awaitCommittedToolWrite({ deadlineAtMs: ctx.deadlineAtMs, signal }, t.name,
+          return await awaitCommittedToolWrite({ deadlineAtMs: ctx.deadlineAtMs, signal, deferWhileRefreshing: ctx.deferWhileRefreshing, deferForRefresh: ctx.deferForRefresh }, t.name,
             () => t.execute(input, { engine, jobId: ctx.id, remote: true, signal }));
         } catch (error) {
           if (isPendingToolWrite(error)) pendingToolWrite = error;
@@ -1181,6 +1184,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       toolDefs,
       signal: ctx.signal,
       jobDeadlineAtMs: ctx.deadlineAtMs,
+      refreshHold: { deferWhileRefreshing: ctx.deferWhileRefreshing, deferForRefresh: ctx.deferForRefresh },
       tracker: doomTracker,
     });
 
@@ -1268,6 +1272,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       maxConcurrent,
       leaseTtlMs,
       onLeaseLost: () => { leaseLostDuringTurn = true; },
+      deferWhileRefreshing: ctx.deferWhileRefreshing,
     }),
     // ALWAYS pass replayState (even on fresh runs) so the gateway loop's
     // messageIdx counter starts at `nextMessageIdx` (1 on fresh, after the

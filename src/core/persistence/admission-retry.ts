@@ -107,6 +107,9 @@ export function _setRefreshFenceWaitForTests(ms: number | null): void { refreshF
 /** Test seam: the preview-bound repair wait (withRepairRefreshWait), or null for the default. */
 export function _setRepairRefreshWaitForTests(ms: number | null): void { repairRefreshWaitMs = ms ?? REPAIR_REFRESH_WAIT_MS; }
 
+/** #13989: how long one run of paid work waits in total for checkout refreshes to end (refresh-hold.ts). */
+export function paidWorkRefreshWaitMs(): number { return repairRefreshWaitMs; }
+
 /**
  * One wait budget shared by every admission inside it (a remember batch waits once, not once per item). Its clock starts
  * at the first fence refusal, so time spent publishing earlier items never uses it. `capMs` lowers it to a caller's
