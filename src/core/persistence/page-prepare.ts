@@ -1201,8 +1201,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   let content = edited?.content ?? preparedIntent?.content ?? p.content as string;
   const privateRequest = authoredRequests(row, p.kind, content, activePack);
   if (privateRequest) assertPrivateRequestAllowed(row, content as string, privateRequest.frontmatter);
-  let versionTags: string[] | undefined = replacesTombstone && typeof content === 'string' ? parseMarkdown(content, row.slug, { activePack }).tags
-    : preparedIntent?.tags ?? (edited && snapshot && !guest.write ? tagsLeftByEdit(snapshot.tags, parseMarkdown(edited.content, row.slug, { activePack }).tags) : undefined);
+  let versionTags: string[] | undefined = replacesTombstone && typeof content === 'string' ? parseMarkdown(content, row.slug, { activePack }).tags : preparedIntent?.tags ?? (edited && snapshot && !guest.write ? tagsLeftByEdit(snapshot.tags, parseMarkdown(edited.content, row.slug, { activePack }).tags) : undefined);
   // A replacement/restore publishes a live page. Only a recorded version may
   // explicitly restore a tombstone; legacy versions leave this state unchanged.
   let targetDeleted = false;

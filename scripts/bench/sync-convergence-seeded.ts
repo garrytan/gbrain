@@ -94,7 +94,7 @@ const write = (root: string, path: string, body: string) => { mkdirSync(dirname(
 export function mixSetup({ root }: { root: string }): void {
   gitIn(root, ['init', '-q', '-b', 'main']);
   const initial = [...MATCHED, 'mix/import-changed.md', 'mix/reparse-parser.md', 'mix/reparse-origin.md', 'mix/adopt-revision.md', 'mix/adopt-hash.md',
-    'mix/dbahead-pending.md', 'mix/dbahead-dbonly.md', 'mix/dbahead-unproven.md', 'kept/clean-drift.md', 'kept/dirty-drift.md', 'kept/dbonly.md',
+    'mix/dbahead-pending.md', 'mix/undone-write.md', 'mix/dbahead-dbonly.md', 'mix/dbahead-unproven.md', 'kept/clean-drift.md', 'kept/dirty-drift.md', 'kept/dbonly.md',
     'mix/drift-both.md', 'mix/drift-unknown.md', 'mix/held-file-drift.md', 'mix/held-concurrent.md', 'mix/held-dirty.md',
     'mix/delete-proof.md', 'mix/delete-drift.md', 'mix/tomb-same.md', 'mix/tomb-edited.md', 'mix/tomb-untracked.md', 'mix/tomb-gone.md',
     'mix/purged-nomarker.md', 'mix/purged-marker-same.md', 'mix/purged-marker-differs.md', 'mix/legacy-marker.md',
@@ -119,7 +119,8 @@ export function mixCases(): SeededCase[] {
     c('reparse: origin obligation', 'mix/reparse-origin.md', { key: 'reparse', action: 'reparse', settled: false }, 'row 14', 'sync, raw SQL (record origin)'),
     c('adopt: arm 1 by revision', 'mix/adopt-revision.md', { key: 'adopt', action: 'adopt', settled: true }, 'row 13 clause 2', 'sync, raw SQL (record revision removed)'),
     c('adopt: by expected_hash', 'mix/adopt-hash.md', { key: 'adopt', action: 'adopt', settled: true }, 'row 13 clause 1', 'sync, put_page (write-through), git commit'),
-    c('db_ahead pending', 'mix/dbahead-pending.md', { key: 'db_ahead', action: 'none', settled: true, sub: 'pending' }, 'row 15', 'sync, put_page (write-through), git checkout'),
+    c('db_ahead pending', 'mix/dbahead-pending.md', { key: 'db_ahead', action: 'none', settled: true, sub: 'pending' }, 'row 15', 'sync, raw SQL (record revision of another import)'),
+    c('drift database: a write the file held was undone there (#13300)', 'mix/undone-write.md', { key: 'drift', action: 'hold', settled: false, side: 'database' }, 'row 15 (#13300)', 'sync, put_page (write-through), git checkout'),
     c('db_ahead db_only', 'mix/dbahead-dbonly.md', { key: 'db_ahead', action: 'none', settled: true, sub: 'db_only' }, 'row 15', 'sync, put_page (write-through off)'),
     c('db_ahead unproven', 'mix/dbahead-unproven.md', { key: 'db_ahead', action: 'none', settled: true, sub: 'unproven' }, 'row 15', 'sync, raw SQL (record revision removed), put_page (write-through off)'),
     c('db_ahead db_only under keep_db', 'kept/dbonly.md', { key: 'db_ahead', action: 'keep_db', settled: true, sub: 'db_only', keepDbWrite: true }, 'row 15 with row 18\'s write', 'sync, put_page (write-through off), gbrain.yml'),
@@ -229,9 +230,9 @@ export async function seedMix(brain: MixBrain): Promise<SeededCase[]> {
   await engine.transaction(tx => clearGitHold(tx, { sourceId: 'default', incarnation, path: 'mix/refused-once.md', observedAt: new Date(Date.now() + 60_000).toISOString() }));
 
   // Stage 3a: write-through publications (the default); the effect writes the file and records expected_hash.
-  for (const path of ['mix/adopt-hash.md', 'mix/dbahead-pending.md', 'mix/dirty-published.md']) await putPage(path, `A write-through edit of ${titleOf(path)}.`);
+  for (const path of ['mix/adopt-hash.md', 'mix/undone-write.md', 'mix/dirty-published.md']) await putPage(path, `A write-through edit of ${titleOf(path)}.`);
   await waitUntil('git effects', async () => !(await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE kind='git' AND state IN ('queued','running')")).length);
-  gitIn(root, ['checkout', '--', 'mix/dbahead-pending.md']);
+  gitIn(root, ['checkout', '--', 'mix/undone-write.md']);
 
   // Stage 3b: database-only writes (write-through off), soft deletes and purges.
   await engine.setConfig('sync.write_through', 'false');
@@ -245,6 +246,7 @@ export async function seedMix(brain: MixBrain): Promise<SeededCase[]> {
   // Stage 3c: raw SQL, only where no gbrain call reaches the state.
   await recordSql('mix/reparse-parser.md', `jsonb_set(completed_keys->0, '{parser,parser_version}', '"import=0"')`);
   await recordSql('mix/reparse-origin.md', `jsonb_set(completed_keys->0, '{origin}', '"mix/elsewhere.md"')`);
+  await recordSql('mix/dbahead-pending.md', `jsonb_set(completed_keys->0, '{revision}', to_jsonb(gen_random_uuid()::text))`);
   await recordSql('mix/adopt-revision.md', "(completed_keys->0) - 'revision'");
   await recordSql('mix/legacy-unverified.md', "(completed_keys->0) - 'revision' - 'disk_blob_oid' - 'parser' - 'blob_oid'");
   // Receipt compaction NULLs the intent (journal.ts), as a release before PR 0 left it.
