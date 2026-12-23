@@ -43,18 +43,18 @@ describe('removal-pending stat taken around the dirtiness probe', () => {
     expect(removalPendingChanged(removalPending, unreadable)).toBe(true);
   });
 
-  // #13300: a file that holds the page's own uncommitted write is watched too, so undoing the write is seen.
-  const written = (path: string, state: { published: boolean; dirty: string }) => ({ path, state, result: { cls: 'dirty', settled: true } });
+  // #13300: a file that holds the page's own uncommitted write is watched too, so undoing the write is seen, also after an edit by hand on top of it.
+  const written = (path: string, state: { attested: { hash: string } | null; dirty: string }) => ({ path, state, result: { cls: 'dirty', settled: true } });
 
-  test('an uncommitted write keeps its stat, and undoing it runs the pass; another uncommitted edit is not watched', () => {
-    const { removalPending } = removalPendingField('committed', [written('notes/a.md', { published: true, dirty: 'staged' }), written('notes/b.md', { published: false, dirty: 'modified' })], () => '120:1');
+  test('an uncommitted write keeps its stat, and undoing it runs the pass; an uncommitted file no write of the page left is not watched', () => {
+    const { removalPending } = removalPendingField('committed', [written('notes/a.md', { attested: { hash: 'written' }, dirty: 'staged' }), written('notes/b.md', { attested: null, dirty: 'modified' })], () => '120:1');
     expect(removalPending).toEqual([{ path: 'notes/a.md', stat: '120:1' }]);
     expect(removalPendingChanged(removalPending, () => '120:1')).toBe(false);
     expect(removalPendingChanged(removalPending, () => '98:2')).toBe(true);
   });
 
   test('more uncommitted writes than the cap keep the source idle, and never push out a removal', () => {
-    const many = Array.from({ length: REMOVAL_PENDING_CAP + 1 }, (_, i) => written(`notes/${i}.md`, { published: true, dirty: 'modified' }));
+    const many = Array.from({ length: REMOVAL_PENDING_CAP + 1 }, (_, i) => written(`notes/${i}.md`, { attested: { hash: 'written' }, dirty: 'modified' }));
     const { removalPending } = removalPendingField('committed', [...many, deletedSame('notes/gone.md', 'deleted')], path => path === 'notes/gone.md' ? 'absent' : '120:1');
     expect(removalPending).toHaveLength(REMOVAL_PENDING_CAP + 1);
     expect(removalPending![0]).toEqual({ path: 'notes/gone.md', stat: 'absent' });
