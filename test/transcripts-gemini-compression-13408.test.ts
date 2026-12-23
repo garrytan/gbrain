@@ -126,6 +126,31 @@ describe('a Gemini CLI chat that compressed itself', () => {
     }
   });
 
+  test('a rewind to a later summary takes back the turns after it, also when a copied tool call comes first', async () => {
+    const pair = [say('p1', 21, 'user', 'Check the file.'), say('p2', 22, 'gemini', 'Looking now.')];
+    const call = { ...say('p3', 23, 'gemini', ''), toolCalls: [{ id: 'x', name: 'read_file', status: 'success' }] };
+    const result = { ...say('p4', 23, 'user', ''), content: [{ functionResponse: { id: 'x', name: 'read_file', response: {} } }] };
+    const after = [say('n3', 24, 'user', 'Tell Bob.'), say('n4', 25, 'gemini', 'Bob knows.')];
+    const copies = [summary('s2', 30), ack('a2', 30), { ...call, id: 'd1', timestamp: at(30) }, { ...result, id: 'd2', timestamp: at(30) }, say('d3', 30, 'user', 'Tell Bob.'), say('d4', 30, 'gemini', 'Bob knows.')];
+    const live2 = [...live(early), ...compression, ...live([...pair, call, result, ...after])];
+    const later = say('n5', 31, 'user', 'Tell Carol instead.');
+    for (const again of [swap(['s1', 'a1', 'c5', 'c6', 'p1', 'p2', 'p3', 'p4', 'n3', 'n4'], copies, 30), [{ $set: { messages: copies, lastUpdated: at(30) } }]]) {
+      expect(await turns([...live2, ...again])).toEqual(said([...early, ...pair, ...after]));
+      const back = [...live2, ...again, { $rewindTo: 's2' }, ...live([later])];
+      expect(await turns(back)).toEqual(said([...early, ...pair, later]));
+      expect(await unclear(back)).toBe(0);
+    }
+    // With only the tool call copied, what was asked after it goes too, a cancelled request included.
+    const only = [...live2, ...swap(['s1', 'a1', 'c5', 'c6', 'p1', 'p2', 'p3', 'p4', 'n3', 'n4'], copies.slice(0, 4), 30)];
+    const letter = say('q1', 31, 'user', 'Write a letter.');
+    const email = [say('q2', 32, 'user', 'Write an email.'), say('q3', 33, 'gemini', 'Written.')];
+    for (const cancel of [{ $patch: { removeIds: ['q1'] } }, { $set: { messages: copies.slice(0, 4) } }]) {
+      const asked = [...only, ...live([letter]), cancel, ...live(email)];
+      expect(await turns(asked)).toEqual(said([...early, ...pair, ...after, letter, ...email]));
+      expect(await turns([...asked, { $rewindTo: 's2' }, ...live([say('q4', 34, 'user', 'Never mind.')])])).toEqual(said([...early, ...pair, ...after, say('q4', 34, 'user', 'Never mind.')]));
+    }
+  });
+
   test('a rewind after a compression takes back what the user chose, also past the copy of a tool call or of two messages sent as one', async () => {
     const used = [{ id: 'm3c', timestamp: at(3), type: 'gemini', content: '', toolCalls: [{ id: 't1', name: 'read_file', status: 'success' }] },
       { id: 'm3r', timestamp: at(3), type: 'user', content: [{ functionResponse: { id: 't1', name: 'read_file', response: { output: 'owner: Alice' } } }] }];
