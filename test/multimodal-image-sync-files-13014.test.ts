@@ -2154,6 +2154,65 @@ for (const backend of testBackends()) {
         });
         expect(purged5.receipt?.completion).toBe('incomplete');
         expect(purged5.receipt?.exit_code).toBe(75);
+
+        // Legacy #2339 double-encoded JSONB string metadata ('{"storage":"git"}' on Markdown, '{"storage":"local"}' on image):
+        // git-string row must NEVER unlink unrelated backend bytes and MUST report blobs_remaining;
+        // local-string attachment on an image page MUST delete its backend object rather than leaking behind in repo_blobs.
+        const slugStrGit = `notes/str-git-${tag}`;
+        const strGitPath = `notes/.raw/str-git-${tag}/doc.pdf`;
+        const { sourceId: src6 } = await setupManagedSource({
+          [`${slugStrGit}.md`]: '---\ntype: note\ntitle: String Git Meta\n---\n# String Git Meta\n',
+        });
+        expect((await performManagedSync(engine, { sourceId: src6, noPull: true })).status).toBe('first_sync');
+        const page6 = (await engine.getPage(slugStrGit, { sourceId: src6 }))!;
+        const unrelatedStrObj = Buffer.from(`unrelated-str-git-obj-${tag}`);
+        mkdirSync(join(storageDir, strGitPath, '..'), { recursive: true });
+        writeFileSync(join(storageDir, strGitPath), unrelatedStrObj);
+        await engine.executeRaw(
+          `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+           VALUES ($1, $2, $3, 'doc.pdf', $4, 'application/pdf', 10, $5, to_jsonb($6::text))`,
+          [src6, slugStrGit, page6.id, strGitPath, sha('str-git-doc'), JSON.stringify({ storage: 'git' })],
+        );
+        const snap6 = await engine.readPageSnapshot(slugStrGit, { sourceId: src6, includeDeleted: true });
+        const purged6 = await callOp('delete_page', src6, {
+          slug: slugStrGit,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: snap6!.revision,
+        });
+        expect(purged6.status).toBe('purged');
+        expect(purged6.purge.blobs_deleted).toBe(0);
+        expect(purged6.purge.blobs_remaining).toEqual([strGitPath]);
+        expect(purged6.receipt?.completion).toBe('incomplete');
+        expect(purged6.receipt?.exit_code).toBe(75);
+        expect(readFileSync(join(storageDir, strGitPath))).toEqual(unrelatedStrObj);
+
+        const imgStrLocalSlug = `photos/str-local-${tag}.png`;
+        const strLocalAttPath = `${imgStrLocalSlug}/backend-att.pdf`;
+        const { sourceId: src7 } = await setupManagedSource({
+          [imgStrLocalSlug]: pngWithTag(`str-local-img-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId: src7, noPull: true })).status).toBe('first_sync');
+        const page7 = (await engine.getPage(imgStrLocalSlug, { sourceId: src7 }))!;
+        const strLocalAttBytes = Buffer.from(`str-local-att-bytes-${tag}`);
+        mkdirSync(join(storageDir, strLocalAttPath, '..'), { recursive: true });
+        writeFileSync(join(storageDir, strLocalAttPath), strLocalAttBytes);
+        await engine.executeRaw(
+          `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+           VALUES ($1, $2, $3, 'backend-att.pdf', $4, 'application/pdf', $5, $6, to_jsonb($7::text))`,
+          [src7, imgStrLocalSlug, page7.id, strLocalAttPath, strLocalAttBytes.length, sha(strLocalAttBytes), JSON.stringify({ storage: 'local' })],
+        );
+        const snap7 = await engine.readPageSnapshot(imgStrLocalSlug, { sourceId: src7, includeDeleted: true });
+        const purged7 = await callOp('delete_page', src7, {
+          slug: imgStrLocalSlug,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: snap7!.revision,
+        });
+        expect(purged7.status).toBe('purged');
+        expect(purged7.purge.blobs_deleted).toBe(1);
+        expect(purged7.purge.blobs_remaining).toEqual([imgStrLocalSlug]);
+        expect(existsSync(join(storageDir, strLocalAttPath))).toBe(false);
       }), 180_000);
 
     test('page purge reports surviving images for git-root subdirectory sources, external imports, and declined files rows', () =>

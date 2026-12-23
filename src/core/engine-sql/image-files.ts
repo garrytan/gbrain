@@ -91,15 +91,25 @@ export function preserveImageAccessLabels(
   return merged ?? frontmatter;
 }
 
+function parseFileMetadataObject(metadata: unknown): Record<string, unknown> | null {
+  let meta = metadata;
+  if (typeof meta === 'string') {
+    try { meta = JSON.parse(meta); } catch { return null; }
+  }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+  return meta as Record<string, unknown>;
+}
+
 /**
  * True when a `files.metadata` record belongs strictly to a repository-backed
  * file (git `upload-raw` or synced image asset) whose bytes never lived in the
- * object storage backend. Legacy unmarked `{}` rows and explicit backend lanes
- * (`local` / `s3` / `supabase`) return false.
+ * object storage backend. Accepts legacy #2339 double-encoded JSON strings the
+ * same way `files verify` and `imageAssetStorageLane` do. Legacy unmarked
+ * `{}` rows and explicit backend lanes (`local` / `s3` / `supabase`) return false.
  */
 export function isRepoOnlyFileMetadata(metadata: unknown): boolean {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
-  const record = metadata as Record<string, unknown>;
+  const record = parseFileMetadataObject(metadata);
+  if (!record) return false;
   if (record.storage === 'git') return true;
   return record.storage == null && record.storage_origin === IMAGE_IMPORT_STORAGE_ORIGIN;
 }
@@ -119,17 +129,16 @@ export interface LegacyImageSourceFileContext {
  *     `type = 'image'`), where pre-upgrade image imports wrote `metadata = {}`
  *     and classic renames + edits or capped version history can leave the old
  *     key unmatched by current path or hash.
- * Explicit backend attachments (`metadata.storage` set to a non-git lane)
- * always return false so backend deletion remains intact.
+ * Explicit backend attachments (`metadata.storage` set to a non-git lane,
+ * including legacy #2339 double-encoded JSON strings) always return false so
+ * backend deletion remains intact.
  */
 export function isLegacyUnmarkedImageSourceFile(
   metadata: unknown,
   ctx: LegacyImageSourceFileContext,
 ): boolean {
-  if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
-    const record = metadata as Record<string, unknown>;
-    if (typeof record.storage === 'string' && record.storage.length > 0) return false;
-  }
+  const record = parseFileMetadataObject(metadata);
+  if (record && typeof record.storage === 'string' && record.storage.length > 0) return false;
   if (ctx.fileSourceId && ctx.pageSourceId && ctx.fileSourceId !== ctx.pageSourceId) {
     return true;
   }
