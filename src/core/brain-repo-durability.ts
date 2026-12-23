@@ -1328,19 +1328,31 @@ export async function backupAfterRemoval(sourceId: string, repoPath: string | nu
 
 const rememberedDir = () => join(gbrainHome(), 'backup-still-on');
 
+const noteFor = (source_id: string, folder: string) => ({
+  name: `${createHash('sha256').update(`${source_id}\n${folder}`).digest('hex').slice(0, 24)}.json`,
+  text: JSON.stringify({ source_id, folder }),
+});
+
 /** Keeps the folder on this machine, so doctor can go on showing it after the source itself is gone. */
 export function rememberBackup(b: BackupStillOn): void {
   try {
     mkdirSync(rememberedDir(), { recursive: true });
-    writeFileSync(`${rememberedDir()}/${createHash('sha256').update(`${b.source_id}\n${b.folder}`).digest('hex').slice(0, 24)}.json`, JSON.stringify({ source_id: b.source_id, folder: b.folder }));
+    const note = noteFor(b.source_id, b.folder);
+    writeFileSync(`${rememberedDir()}/${note.name}`, note.text);
   } catch (err) { console.error(`[gbrain] Doctor won't show this later, because it could not be saved: ${(err as Error).message}`); }
 }
 
+/** Only notes whose name and bytes are exactly what `rememberBackup` writes: any other file here is the user's. */
 function rememberedFiles(): { file: string; source_id: string; folder: string }[] {
   if (!existsSync(rememberedDir())) return [];
-  return readdirSync(rememberedDir()).filter(f => /^[0-9a-f]{24}\.json$/.test(f)).sort().flatMap((f) => {
+  return readdirSync(rememberedDir()).sort().flatMap((f) => {
     const file = `${rememberedDir()}/${f}`;
-    try { return [{ file, ...JSON.parse(readFileSync(file, 'utf-8')) as { source_id: string; folder: string } }]; } catch { return []; } // silent-read-ok: a half-written note names no folder
+    try {
+      const text = readFileSync(file, 'utf-8');
+      const { source_id, folder } = JSON.parse(text) as { source_id: string; folder: string };
+      const note = noteFor(source_id, folder);
+      return note.name === f && note.text === text ? [{ file, source_id, folder }] : [];
+    } catch { return []; } // silent-read-ok: a half-written note names no folder
   });
 }
 
