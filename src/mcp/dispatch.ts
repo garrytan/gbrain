@@ -905,11 +905,6 @@ export function errorResult(e: unknown, opts: DispatchOpts, extra: { op?: string
   return toolErrorResult({ ...rest, notices: orderNotices([...(envelope.notices ?? []), ...added]), contract_version });
 }
 
-/** An accepted write that has not settled. Repeating its call is the same write only under its request_id, so a call that named none is not told to retry. */
-function acceptedPending(e: unknown): boolean {
-  return e instanceof OperationError && admittedPendingReceipt(e.toJSON()) !== null;
-}
-
 /**
  * GST-1054: SkillOpt's tool loops hand the model a thrown error's message, so their read handlers throw this: the
  * error text an MCP caller reads for the same failed read (code, message, suggestion, fix), with `code` kept for
@@ -1523,6 +1518,6 @@ async function dispatchResolvedCall(
     notices.push(...await grantBlockedNotices(engine, opts, refusedByGrant(e)));
     attachRetryCall(op, name, safeParams, e);
     if (op.mutating) asSegmentedWriteRefusal(e);
-    return deferredWriteResult(e, notices, opts) ?? errorResult(e, opts, { op: name, mutating: op.mutating === true, idempotent: op.idempotent === true && !(safeParams.request_id === undefined && acceptedPending(e)), notices: admitNotices(notices, opts) });
+    return deferredWriteResult(e, notices, opts) ?? errorResult(e, opts, { op: name, mutating: op.mutating === true, idempotent: op.idempotent === true && !(safeParams.request_id === undefined && e instanceof OperationError && admittedPendingReceipt(e.toJSON())), notices: admitNotices(notices, opts) });
   }
 }
