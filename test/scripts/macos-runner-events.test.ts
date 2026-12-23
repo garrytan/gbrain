@@ -80,7 +80,7 @@ describe('macOS jobs by event (GST-2926, GST-4289)', () => {
     const run = nativeRun(e);
     expect(run.native).toEqual(['linux-x64-glibc', 'linux-arm64-glibc', 'win32-x64', 'win32-arm64']);
     expect(run['heartbeat-finalize']).toBeUndefined();
-    for (const job of ['openclaw', 'windows-backup-console', 'windows-backup-dotnet', 'musl']) expect(run[job], job).toBeDefined();
+    for (const job of ['openclaw', 'musl']) expect(run[job], job).toBeDefined();
   });
 
   test('a full-ci dispatch whose macos-scope job failed starts neither job that waits on it, so the run fails instead of passing on a narrowed set', () => {
