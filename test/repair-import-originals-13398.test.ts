@@ -1,17 +1,19 @@
 /**
  * #13398: `gbrain repair import-originals` gives back the text of notes that an older gbrain rewrote when it imported them.
  * Fails when: it misses an earlier text, alters its bytes, looks for a note in the wrong folder, writes anywhere but the new
- * folder, accepts a folder a sync would import or a commit would share, shows the notes of a removed source under a reused
+ * folder, accepts a folder a sync would import or a commit would share (also one a link leads to while it runs), reads or writes outside
+ * the source and the new folder, migrates the database for a flag it refuses, shows the notes of a removed source under a reused
  * id, stops at one note, says there is nothing to recover when there was, or answers a member.
  * PGLite always; Postgres too when DATABASE_URL is set.
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseRepairArgs } from '../src/commands/repair.ts';
 import { importOriginalsLines, runRepairImportOriginals } from '../src/commands/repair-import-originals.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { isCliReadOnlyConnect } from '../src/core/cli-read-only.ts';
 import { importManagedFile } from '../src/core/persistence/import-mutations.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
@@ -146,6 +148,51 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     for (const args of [['init', '-q', '-b', 'main'], ['add', 'docs/page.md'], ['commit', '-qm', 'docs']]) git(...args);
     expect(await runManagedSourceLifecycle(v.engine, { operation: 'add', sourceId: 'docs-example', path: join(checkout, 'docs') })).toMatchObject({ state: 'committed' });
     await expect(runRepairImportOriginals(v.engine, { source: S, out: join(checkout, 'recovered') })).rejects.toThrow('Git checkout');
+    rmSync(join(checkout, 'docs'), { recursive: true });
+    await expect(runRepairImportOriginals(v.engine, { source: S, out: join(checkout, 'recovered') })).rejects.toThrow('Git checkout');
+  }), 180_000);
+
+  test('does not follow a folder or link that appears at --out or inside it while it runs', () => vault(url, async v => {
+    await sync(v);
+    for (const path of ['notes/plain.md', 'notes/spaces.md']) v.write(path, rewritten(path));
+    const elsewhere = join(v.root, '..', 'elsewhere');
+    mkdirSync(join(elsewhere, 'parent'), { recursive: true });
+    /** The command with `change` done when it asks for the `nth` text. */
+    const during = (out: string, nth: number, change: () => void) => {
+      let asked = 0;
+      return runRepairImportOriginals(new Proxy(v.engine, { get: (engine, key) => key !== 'executeRaw' ? Reflect.get(engine, key, engine)
+        : (query: string, params?: unknown[]) => { if (query.includes('AS content FROM persistence_requests') && ++asked === nth) change(); return engine.executeRaw(query, params); } }), { source: S, out });
+    };
+    const notes = () => readdirSync(v.dir, { recursive: true }).length, before = notes();
+    await expect(during(v.out, 1, () => symlinkSync(v.dir, v.out))).rejects.toThrow('already exists');
+    rmSync(v.out);
+    await expect(during(v.out, 1, () => mkdirSync(v.out, { mode: 0o777 }))).rejects.toThrow('already exists');
+    expect(readdirSync(v.out)).toEqual([]);
+    rmSync(v.out, { recursive: true });
+    symlinkSync(join(elsewhere, 'not-there'), v.out);
+    await expect(runRepairImportOriginals(v.engine, { source: S, out: v.out })).rejects.toThrow('already exists');
+    rmSync(v.out);
+    const parent = join(v.root, '..', 'parent');
+    mkdirSync(parent);
+    await expect(during(join(parent, 'recovered'), 1, () => { rmSync(parent, { recursive: true }); symlinkSync(v.dir, parent); })).rejects.toThrow('inside the source folder');
+    expect(notes()).toBe(before);
+    await expect(during(v.out, 2, () => { rmSync(join(v.out, 'notes'), { recursive: true }); symlinkSync(elsewhere, join(v.out, 'notes')); })).rejects.toThrow('is a link now');
+    expect(readdirSync(elsewhere, { recursive: true }).filter(name => statSync(join(elsewhere, String(name))).isFile())).toEqual([]);
+  }), 180_000);
+
+  test('reads and writes nothing outside the source and the new folder for a journal row that names such a path', () => vault(url, async v => {
+    await sync(v);
+    writeFileSync(join(v.dir, '..', 'outside.md'), 'Outside.\n');
+    const [row] = await v.engine.executeRaw<{ id: string }>(`SELECT id::text AS id FROM persistence_requests WHERE source_id=$1 AND intent->>'path'='notes/plain.md'`, [S]);
+    const rows = (path: string, hash: string) => new Proxy(v.engine, { get: (engine, key) => key !== 'executeRaw' ? Reflect.get(engine, key, engine)
+      : (query: string, params?: unknown[]) => query.includes('DISTINCT ON') ? Promise.resolve([{ id: row!.id, path, hash, at: '2026-12-01T00:00:00Z' }]) : engine.executeRaw(query, params) });
+    for (const [path, hash] of [['../outside.md', 'a'.repeat(64)], ['/outside.md', 'a'.repeat(64)], ['notes/plain.md', '/../../x']] as const) {
+      for (const out of [undefined, v.out]) await expect(runRepairImportOriginals(rows(path, hash), { source: S, ...(out ? { out } : {}) })).rejects.toThrow('names no note inside the source folder');
+    }
+    expect(existsSync(v.out)).toBe(false);
+    rmSync(join(v.dir, 'notes/plain.md'));
+    mkdirSync(join(v.dir, 'notes/plain.md'));
+    expect((await runRepairImportOriginals(v.engine, { source: S })).originals).toMatchObject([{ path: 'notes/plain.md', note: 'missing' }]);
   }), 180_000);
 
   test('writes a note with a long name, and says when a text was deleted while it ran', () => vault(url, async v => {
@@ -161,6 +208,9 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     const partly = await runRepairImportOriginals(deletes, { source: S, out: `${v.out}-2` });
     expect(partly.originals.map(({ path, written }) => ({ path, written: !!written }))).toEqual([{ path: long, written: true }, { path: 'notes/plain.md', written: false }]);
     expect(importOriginalsLines(partly).join('\n')).toContain('1 text(s) were not written');
+    const none = await runRepairImportOriginals(deletes, { source: S, out: `${v.out}-3` });
+    expect(importOriginalsLines(none).join('\n')).toContain('Nothing was written.\n2 text(s) were not written');
+    expect(existsSync(`${v.out}-3`)).toBe(false);
   }), 180_000);
 
   test('is refused for a member, listing or writing', () => vault(url, async v => {
@@ -177,4 +227,6 @@ test('the command takes a source and never --apply', () => {
   expect(parseRepairArgs(['import-originals', '--source', S, '--out', '/tmp/new'])).toMatchObject({ kind: 'import-originals', source: S, out: '/tmp/new' });
   expect(() => parseRepairArgs(['import-originals'])).toThrow('--source');
   expect(() => parseRepairArgs(['import-originals', '--source', S, '--apply'])).toThrow('--apply');
+  for (const flag of ['--apply', '--yes']) expect(isCliReadOnlyConnect('repair', ['import-originals', '--source', S, flag])).toBe(true);
+  expect(isCliReadOnlyConnect('repair', ['file-drift', '--source', 'import-originals', '--apply'])).toBe(false);
 });

@@ -19,8 +19,8 @@ export interface ImportedNoteText { id: string; path: string; hash: string; at: 
 /** A source, which registration of its id is meant, and its folders on this host: the one its writer is bound to, and the configured one. */
 export interface SourceRef { id: string; incarnation: string; bound_root: string | null; relative_path: string | null; local_path: string | null }
 
-/** Every source, archived ones too, as host `hostId` sees it. */
-export const listSourceRefs = (exec: RawQuery, hostId: string): Promise<SourceRef[]> => exec.executeRaw<SourceRef>(
+/** Every source, archived ones too, as host `hostId` sees it; null when this machine has no host identity yet. */
+export const listSourceRefs = (exec: RawQuery, hostId: string | null): Promise<SourceRef[]> => exec.executeRaw<SourceRef>(
   `SELECT s.id, s.incarnation::text AS incarnation, h.local_path AS bound_root, b.relative_path, s.local_path FROM sources s
     LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
     LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid ORDER BY s.id`, [hostId]);

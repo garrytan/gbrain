@@ -85,7 +85,8 @@ export function isCliReadOnlyConnect(
   // `gbrain repair --dry-run` / `--preview` is handled by hasCliPreviewOrDryRunFlag above (strict zero-write).
   // Bare `gbrain repair` (without --apply) is also read-only confined, with the single narrow ENG-O1
   // `allowPreviewApprovalWrite` boundary set in withCliReadOnlyConnectOpts so `--apply --expect <hash>` works.
-  if (command === 'repair' && !scoped.includes('--apply') && !scoped.includes('--yes')) {
+  // `repair import-originals` never writes to the brain, so a flag it refuses must not migrate the database first (#13398).
+  if (command === 'repair' && (scoped.some((token, at) => token === 'import-originals' && !scoped[at - 1]?.startsWith('-')) || !scoped.includes('--apply') && !scoped.includes('--yes'))) {
     return true;
   }
 
