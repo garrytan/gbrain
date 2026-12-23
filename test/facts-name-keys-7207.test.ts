@@ -419,6 +419,22 @@ for (const backend of testBackends()) for (const strict of [true, false]) descri
     expect(await moveRuledSharedHeld(engine, 'default')).toMatchObject({ moved: 1, unmovable: [] });
   }), 300_000);
 
+  test('a fact saved before for a name with signs stays under the page rule that hides it, also when the name has a page', () => brain(async ({ engine, ctx, remote, upkeep }) => {
+    if (!strict) return;
+    const fact = 'The payroll is 777K.';
+    // `D++` used to be saved under `d`, the row a fact for "D" still writes.
+    await remember(ctx, fact, 'D');
+    await engine.executeRaw(`INSERT INTO access_policy_state(source_id) VALUES('default') ON CONFLICT DO NOTHING`);
+    await engine.executeRaw(`INSERT INTO access_rules(source_id,rule_id,prefix,readable_by,revision) VALUES ('default','r1','d',ARRAY['member:alice-example'],1)`);
+    await put(ctx, 'projects/dpp', 'D++', 'project');
+    for (let i = 0; i < 2; i++) { await moveRuledSharedHeld(engine, 'default'); await upkeep(); }
+    expect(await rows(engine, fact)).toEqual([{ entity_slug: 'd', source_markdown_slug: 'd' }]);
+    for (const [op, params] of [['search', { query: '777K' }], ['query', { query: '777K' }], ['get_page', { slug: 'projects/dpp' }], ['recall', { limit: 100 }], ['recall', { entity: 'D++' }], ['recall', { entity: 'projects/dpp' }]] as const) {
+      expect({ op, params, remote: JSON.stringify(await call(remote, op, params)).includes(fact) }).toEqual({ op, params, remote: false });
+    }
+    expect(await recalls(ctx, 'D++', fact)).toBe(true);
+  }), 300_000);
+
   test('a claim forgotten under an old key stays forgotten on a member\'s own page', () => brain(async ({ engine, ctx, remote }) => {
     await engine.executeRaw(`INSERT INTO access_members (id, display_name) VALUES ('owner-example', 'Owner Example') ON CONFLICT DO NOTHING`);
     await engine.setConfig(OWNER_MEMBER_KEY, 'owner-example');

@@ -505,13 +505,13 @@ export async function readHeldRowVisibility(raw: EngineRawRead, sourceId: string
 
 /** moveRuledSharedHeld: whether a rule now narrows a held row's entity, or the key its name had before (GST-7207), below its holding page's readers. */
 export async function heldMoveDue(raw: EngineRawRead, sourceId: string): Promise<boolean> {
-  const narrowed = (key: string) => `NOT COALESCE(gbrain_access_folder_rules(f.source_id, ${key}), '{}') <@ COALESCE(gbrain_access_folder_rules(f.source_id, f.source_markdown_slug), '{}')
-        OR (gbrain_access_pending_covers(f.source_id, ${key}) AND NOT gbrain_access_pending_covers(f.source_id, f.source_markdown_slug))`;
   const { text } = renderFragment(sqlFragment`SELECT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = ${trustedSql(P.p1)}
       AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = ${trustedSql(P.p1)} AND ${trustedSql(holdingSlugSql('hp.slug'))})
       AND f.row_num IS NOT NULL AND f.dimension IS NULL AND f.entity_slug IS NOT NULL AND NOT ${trustedSql(holdingSlugSql('f.entity_slug'))}
-      AND (${trustedSql(narrowed('f.entity_slug'))}
-        OR CASE WHEN ${trustedSql(isRenamedKeySql('f.entity_slug'))} THEN ${trustedSql(narrowed(oldKeySql('f.entity_slug')))} ELSE FALSE END)) AS due`);
+      AND (NOT COALESCE(gbrain_access_folder_rules(f.source_id, f.entity_slug), '{}') <@ COALESCE(gbrain_access_folder_rules(f.source_id, f.source_markdown_slug), '{}')
+        OR (gbrain_access_pending_covers(f.source_id, f.entity_slug) AND NOT gbrain_access_pending_covers(f.source_id, f.source_markdown_slug))
+        OR CASE WHEN ${trustedSql(isRenamedKeySql('f.entity_slug'))} THEN NOT COALESCE(gbrain_access_folder_rules(f.source_id, ${trustedSql(oldKeySql('f.entity_slug'))}), '{}') <@ COALESCE(gbrain_access_folder_rules(f.source_id, f.source_markdown_slug), '{}')
+        OR (gbrain_access_pending_covers(f.source_id, ${trustedSql(oldKeySql('f.entity_slug'))}) AND NOT gbrain_access_pending_covers(f.source_id, f.source_markdown_slug)) ELSE FALSE END)) AS due`);
   const [row] = await raw<{ due: boolean }>(text, [sourceId]);
   return Boolean(row?.due);
 }

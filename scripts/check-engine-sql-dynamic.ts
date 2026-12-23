@@ -129,6 +129,8 @@ const VETTED_BUILDERS: Record<string, string> = {
   pageSearchVectorSql: 'src/core/fts-language.ts: constant page search_vector expression (setweight/to_tsvector) over caller SQL expressions; the language passes VALID_CONFIG_NAME ([a-z][a-z0-9_]*) or falls back to the default, and PAGE_TIMELINE_FTS_MAX_CHARS is a code constant',
   rankingLinkSql: 'src/core/link-ranking-policy.ts: constant non-ranking link-type predicate (code-constant type names) over a caller alias',
   boundedBodyPrefixSql: 'src/core/page-window/bounded-lead.ts: constant bounded body-prefix expression (BOUNDED_PREFIX_BYTES literal) over a caller page alias; no values',
+  isRenamedKeySql: 'src/core/entities/basename-dirs.ts: GST-7207 constant is-a-file-name-or-signed-key predicate over a caller column expression; no values',
+  oldKeySql: 'src/core/entities/basename-dirs.ts: GST-7207 constant regexp_replace of a caller column expression to the key its name had before; no values',
   retiredPageSql: 'src/core/entities/resolve.ts: constant retired-page frontmatter predicate over a caller alias; no values',
   vectorLiteralSql: 'src/core/engine-sql/facts.ts: master\'s inlined vector literal; toPgVectorLiteral output (numbers joined by commas) + a ::vector/::halfvec constant',
   temporalLinkJoinSql: 'src/core/link-validity.ts: constant LEFT JOIN onto link_relationships over a caller alias; scope is one of two literals',
