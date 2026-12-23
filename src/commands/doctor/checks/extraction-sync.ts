@@ -39,6 +39,7 @@ import { readOnlyCatalogPackSourceIds } from '../../../core/shared-skills/adopte
 import { connectorAuthorities } from '../../../core/persistence/connector-authority.ts';
 import { parseSourceConfig } from '../../../core/sources-load.ts';
 import { checkError } from '../check-fix.ts';
+import { duplicatePairAdvice, type DuplicatePagePair } from './duplicate-page-pairs.ts';
 import { checkpointMovedFix, firstSyncRunning, noSuccessfulSync, receiptContentDirectory, stoppedConnectorIssues, type SyncOutcomeEntry } from '../sync-outcome.ts';
 import { activeProviderAuthOutageCheck, haltReasonsWithUnknown, readRecordedHaltReasons7d, topHaltReason } from '../../../core/extract/rollup-writer.ts';
 import { doctorVerify } from '../check-fix.ts';
@@ -216,11 +217,10 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
   try {
     // #3946: no shape predicates — EVERY same-source duplicate-content group
     // surfaces (HAVING count(*) > 1 alone). Classification happens at render:
-    // a group holding BOTH a bare and a path-prefixed slug is the wrong-root
-    // import pattern (the bare slug is the accident, so the delete hint is
-    // safe); a group WITHOUT that shape (all-nested, or distinct bare slugs)
-    // is listed with NO delete hint (#3942 — either copy may be the canonical
-    // one that links point at, so deleting one automatically is a guess).
+    // a bare slug with a nested slug of the same name (`x`, `people/x`) is a
+    // pair, and duplicate-page-pairs.ts names a delete only when the bare page
+    // holds nothing its copy lacks. Every other group is listed with NO delete
+    // hint (#3942 — any copy may be the canonical one that links point at).
     const rows = await engine.executeRaw<{ source_id: string; content_hash: string; slugs: string }>(
       `SELECT source_id, content_hash,
               string_agg(slug, '|' ORDER BY length(slug), slug) AS slugs
@@ -234,41 +234,20 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
     if (rows.length === 0) {
       return { name, status: 'ok', message: 'No same-source content-hash duplicate groups' };
     }
-    let pairCount = 0;
-    const pairSources = new Set<string>();
-    const samples: string[] = [];
+    const pairs: DuplicatePagePair[] = [];
     let otherGroupCount = 0;
     const otherSamples: string[] = [];
     for (const r of rows.slice(0, 50)) {
       const slugs = String(r.slugs).split('|');
       const bare = slugs.filter(s => !s.includes('/'));
-      const prefixed = slugs.filter(s => s.includes('/'));
-      if (bare.length > 0 && prefixed.length > 0) {
-        for (const b of bare) {
-          const twin = prefixed.find(p => p.endsWith('/' + b)) ?? prefixed[0];
-          pairCount++;
-          pairSources.add(r.source_id);
-          if (samples.length < 5) samples.push(`${b} <-> ${twin}`);
-        }
-      } else {
+      const twins = bare.map(b => slugs.find(p => p.endsWith('/' + b)));
+      for (const [i, twin] of twins.entries()) if (twin) pairs.push({ source_id: r.source_id, bare: bare[i]!, twin });
+      if (bare.length === 0 || twins.includes(undefined)) {
         otherGroupCount++;
         if (otherSamples.length < 5) otherSamples.push(slugs.join(' == '));
       }
     }
-    const parts: string[] = [];
-    if (pairCount > 0) {
-      // `gbrain delete` soft-deletes in the active source, so the command pins
-      // the pairs' source; --force because page writes are revisioned and a
-      // delete naming neither --force nor --expected-revision is refused.
-      const source = pairSources.size === 1 ? [...pairSources][0] : '<source-id>';
-      const sourceNote = pairSources.size === 1 ? '' : ` (pairs span sources ${[...pairSources].sort().join(', ')}; run it once per pair with that pair's source)`;
-      const fix = `Fix: GBRAIN_SOURCE=${source} gbrain delete <bare-slug> --force for each pair${sourceNote}.`;
-      parts.push(
-        `${atLeast}${pairCount} content-hash duplicate pair(s) detected (same content, differing slug forms — ` +
-        `usually an import run from the wrong root, which drops the path prefix). ` +
-        `Sample: ${samples.join('; ')}. ${fix}`,
-      );
-    }
+    const { parts, details: pairDetails } = await duplicatePairAdvice(engine, pairs, atLeast);
     if (otherGroupCount > 0) {
       parts.push(
         `${atLeast}${otherGroupCount} duplicate-content group(s) with distinct slugs (no bare/nested wrong-root shape). ` +
@@ -281,9 +260,9 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
       status: 'warn',
       message: parts.join(' ') + (capped ? ' Only the first 50 duplicate groups were read (no setting); fix these and rerun to see the rest.' : ''),
       details: {
-        pair_count: pairCount,
+        pair_count: pairs.length,
         hash_groups: Math.min(rows.length, 50), exact: !capped, ...(capped ? { limit: 50 } : {}),
-        sample_pairs: samples,
+        ...pairDetails,
         distinct_slug_group_count: otherGroupCount,
         sample_distinct_slug_groups: otherSamples,
       },

@@ -110,14 +110,21 @@ function factDeletedClauseSql(alias: string): string {
  * or about a soft-deleted page (`source_markdown_slug`, provenance origin slug,
  * recorded page derivation input, or `entity_slug`, in the fact's own source),
  * and a take or timeline entry of a soft-deleted page, is hidden from every
- * reader until the page is restored. Nothing is changed, so a restore brings
+ * reader until the page is restored; so is the row a soft-deleted event page
+ * put on its depth page's timeline. Nothing is changed, so a restore brings
  * every row back as it was.
  */
 export function deletedPageProjectionHiddenSql(table: Exclude<EligibilityTable, 'pages'>, alias: string): string {
   if (table === 'facts') {
     return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND ${factDeletedClauseSql(alias)})`;
   }
-  return `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.id = ${alias}.page_id AND elig_dp.deleted_at IS NOT NULL)`;
+  const ownPage = `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.id = ${alias}.page_id AND elig_dp.deleted_at IS NOT NULL)`;
+  return table === 'timeline_entries' ? `(${ownPage} AND ${deletedEventHiddenSql(alias)})` : ownPage;
+}
+
+/** A timeline row whose event page (`event_page_id`) is soft-deleted is hidden, as the Life Chronicle reads hide it. A scalar read, so every plan probes `pages` by id. */
+export function deletedEventHiddenSql(alias: string): string {
+  return `(SELECT elig_de.deleted_at FROM pages elig_de WHERE elig_de.id = ${alias}.event_page_id) IS NULL`;
 }
 
 /**

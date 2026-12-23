@@ -493,6 +493,28 @@ describe('engine parity: chronicle reads and event projection', () => {
   );
 
   parityTest(
+    'getTimeline drops the row of a deleted event page, with and without an eligibility policy, until a restore',
+    { methods: ['getTimeline', 'upsertEventProjection', 'softDeletePage', 'restorePage', 'putPage'] },
+    async (engine) => {
+      await seedChronicle(engine);
+      const read = async () => {
+        const rows = async (opts?: Parameters<BrainEngine['getTimeline']>[1]) => (await engine.getTimeline('life/diary/2026-06-18', opts)).map((r) => r.summary);
+        return { plain: await rows(), eligible: await rows({ eligibility: {} }), newest: await rows({ limit: 1 }) };
+      };
+      const before = await read();
+      await engine.softDeletePage('life/events/2026-06-18-002');
+      const deleted = await read();
+      await engine.restorePage('life/events/2026-06-18-002');
+      expect(before.plain).toContain('Promised the deck');
+      const kept = before.plain.filter((summary) => summary !== 'Promised the deck');
+      expect(kept.length).toBeGreaterThan(0);
+      expect(deleted).toEqual({ plain: kept, eligible: kept, newest: kept.slice(0, 1) });
+      expect(await read()).toEqual(before);
+      return { before, deleted };
+    },
+  );
+
+  parityTest(
     'getTimelineForDate returns one day or its ISO week, ordered by event effective_date',
     { methods: ['getTimelineForDate', 'upsertEventProjection', 'putPage'] },
     async (engine) => {

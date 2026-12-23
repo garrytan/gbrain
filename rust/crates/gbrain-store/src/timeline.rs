@@ -427,6 +427,14 @@ pub(crate) fn event_visible(
     }
 }
 
+/// `deletedEventHiddenSql(te)`: the event page this entry was projected from is soft-deleted.
+fn event_deleted(read: &dyn KvRead, entry: &TimelineRecord) -> Result<bool> {
+    let Some(id) = entry.event_page_id else {
+        return Ok(false);
+    };
+    Ok(read_page_by_id(read, id)?.is_some_and(|event| event.deleted_at_us.is_some()))
+}
+
 /// The entries of one page that `keep` accepts, newest first, inside `[after, before]`, at most
 /// `limit`. The filter runs before the limit, as a SQL `WHERE` does.
 fn page_entries(
@@ -654,6 +662,7 @@ impl Store {
                             row.page_id,
                             row.event_page_id,
                         )?
+                        || event_deleted(&*read, row)?
                     {
                         return Ok(false);
                     }
@@ -1030,5 +1039,50 @@ mod tests {
         assert_eq!(count("people/open", true), 1);
         assert_eq!(count("people/gone", true), 0);
         assert_eq!(count("people/held", true), 0);
+    }
+
+    #[test]
+    fn the_row_of_a_soft_deleted_event_page_is_hidden_until_a_restore() {
+        let store = crate::test_support::store();
+        let put = |slug: &str| -> u64 {
+            let input: PageInput = serde_json::from_value(json!({
+                "type": "note", "title": slug, "compiled_truth": "body",
+            }))
+            .unwrap();
+            store
+                .put_page(slug, &input, &PutPageOptions::default())
+                .unwrap()["id"]
+                .as_u64()
+                .unwrap()
+        };
+        let depth = put("meetings/a");
+        let event = put("life/events/a");
+        store
+            .write(|tx| {
+                let plain = next_entry_id(tx)?;
+                put_entry(tx, None, &entry(plain, depth, "2026-01-01", "plain", 1))?;
+                let projected = next_entry_id(tx)?;
+                let mut row = entry(projected, depth, "2026-01-02", "event", 1);
+                row.event_page_id = Some(event);
+                put_entry(tx, None, &row)
+            })
+            .unwrap();
+        let summaries = |options: Value| -> Vec<Value> {
+            let options: TimelineOptions = serde_json::from_value(options).unwrap();
+            store
+                .get_timeline("meetings/a", &options)
+                .unwrap()
+                .iter()
+                .map(|row| row["summary"].clone())
+                .collect()
+        };
+        let both = vec![json!("event"), json!("plain")];
+        assert_eq!(summaries(json!({})), both);
+        store.soft_delete_page("life/events/a", None).unwrap();
+        for options in [json!({}), json!({"eligibleOnly": true}), json!({"limit": 1})] {
+            assert_eq!(summaries(options), vec![json!("plain")]);
+        }
+        store.restore_page("life/events/a", None).unwrap();
+        assert_eq!(summaries(json!({})), both);
     }
 }

@@ -10,8 +10,10 @@ import { renderFragment, type SqlFragment } from '../../src/core/engine-sql/frag
 import { getTimeline } from '../../src/core/engine-sql/timeline.ts';
 
 export interface PlanScan { node: string; index?: string; cond?: string }
+/** The alias of the read of a row's event page (eligibility/sql.ts `deletedEventHiddenSql`), which probes `pages` by id. */
+const EVENT_PAGE_ALIAS = 'elig_de';
 
-/** Every plan node that reads `pages`, with its index and index condition. */
+/** Every plan node that finds the page itself in `pages`, with its index and index condition. The event page read must be a probe by id. */
 export async function timelinePageScans(engine: BrainEngine, slug: string, opts?: TimelineOpts): Promise<PlanScan[]> {
   let statement: SqlFragment | undefined;
   const recorder = { dialect: engine.kind, run: async (f: SqlFragment) => { statement = f; return { rows: [], affectedRows: 0 }; } };
@@ -20,12 +22,18 @@ export async function timelinePageScans(engine: BrainEngine, slug: string, opts?
   const [row] = await engine.executeRaw<Record<string, unknown>>(`EXPLAIN (FORMAT JSON) ${text}`, params);
   const raw = row['QUERY PLAN'];
   const scans: PlanScan[] = [];
+  let eventScans = 0;
   const walk = (node: Record<string, unknown>) => {
     if (node['Relation Name'] === 'pages') {
-      scans.push({ node: String(node['Node Type']), index: node['Index Name'] as string | undefined, cond: (node['Index Cond'] ?? node['Recheck Cond']) as string | undefined });
+      const scan: PlanScan = { node: String(node['Node Type']), index: node['Index Name'] as string | undefined, cond: (node['Index Cond'] ?? node['Recheck Cond']) as string | undefined };
+      if (node.Alias === EVENT_PAGE_ALIAS) {
+        if (!/^\(id = \w+\.event_page_id\)$/.test(scan.cond ?? '')) throw new Error(`the event page is not read by id: ${JSON.stringify(scan)}`);
+        eventScans++;
+      } else scans.push(scan);
     }
     for (const child of (node.Plans as Record<string, unknown>[] | undefined) ?? []) walk(child);
   };
   walk(((typeof raw === 'string' ? JSON.parse(raw) : raw) as { Plan: Record<string, unknown> }[])[0].Plan);
+  if (eventScans === 0) throw new Error('the plan does not read the event page');
   return scans;
 }
