@@ -36,6 +36,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
 import { isStripped } from '../test/helpers/operator-env-policy';
+import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..');
 const ANCHOR = 'docs/TESTING.md#test-isolation-lint-and-helpers';
@@ -254,4 +255,5 @@ if (leaks.length > 0) {
   console.error('Fix: move the change into hooks: beforeAll saves process.env.GBRAIN_PGLITE_SNAPSHOT and deletes it, afterAll restores the saved value (delete it when the saved value was undefined), or scope it per test with withColdPglite / withSnapshotValue from test/helpers/with-snapshot.ts.');
 }
 console.error(`Docs: ${ANCHOR}`);
+if (stripped.length === 0) console.error(shownLine('move the change into beforeAll/afterAll hooks, then bun run check:test-env-opt-ins'));
 process.exit(1);

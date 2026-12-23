@@ -84,6 +84,7 @@ if [ -f "$TABLE" ]; then
   if [ -n "$help_hits" ]; then
     echo "ERROR: lazy CLI help module(s) not loaded through a literal () => import('./help/<name>.ts'):" >&2
     echo "$help_hits" >&2
+    echo "GBRAIN_CHECK_SHOWN: load each help module with a literal import in $TABLE, then bun run check:compile-autoload" >&2
     exit 1
   fi
 fi

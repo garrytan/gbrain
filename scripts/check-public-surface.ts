@@ -33,6 +33,7 @@ import { join } from 'node:path';
 import { CHANGELOG_FRAGMENT_DIR, FRAGMENT_DIR, ID, parseNoticeFragment } from './build-behavior-changes.ts';
 import { MANIFEST, SURFACES, type PublicSurface, type Surface } from './build-public-surface.ts';
 import { resolveMergeBase, runGitFetch, withShallowFetchLock } from './lib/git-merge-base.ts';
+import { shownLine } from './lib/check-shown.ts';
 
 export const DEPRECATION_DIR = 'deprecations.d';
 export const GOLDEN_DIRS = ['test/fixtures/goldens/cli/', 'test/fixtures/agent-contract/'];
@@ -216,8 +217,11 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
     log(`check-public-surface: ${ref} has no ${MANIFEST} yet; the removal check starts once it does`);
   }
 
+  // Only a note that is missing outright: a row or golden change with nothing declared. Everything else can hide a broken promise.
+  let missingNotes = 0;
   for (const { path, front, problems: invalid } of newNotices) {
     for (const p of invalid) problems.push(`${path}: ${p}`);
+    if (!front.kind && !invalid.length && !front.exception && !front.deprecation) missingNotes++;
     if (!front.kind) { problems.push(`${path}: a new behaviour-change row needs front matter with kind: breaking, action, default, fix or add (${FRAGMENT_DIR}/README.md)`); continue; }
     if (front.kind !== 'breaking' || front.exception) continue;
     const record = front.deprecation ? records.get(front.deprecation) : undefined;
@@ -231,6 +235,7 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
   const goldens = goldenDiff.out.split('\n').filter(Boolean);
   if (goldens.length && !newNotices.length) {
     const waived = listDir(CHANGELOG_FRAGMENT_DIR).some(f => !onBase(`${CHANGELOG_FRAGMENT_DIR}/${f}`) && NO_BEHAVIOR_CHANGE.test(readFileSync(join(root, CHANGELOG_FRAGMENT_DIR, f), 'utf8')));
+    if (!waived) missingNotes++;
     if (!waived) problems.push(`CLI or agent-contract goldens changed (${goldens.slice(0, 3).join(', ')}${goldens.length > 3 ? `, +${goldens.length - 3} more` : ''}) with no new ${FRAGMENT_DIR} row; add one with its kind, or put <!-- public-surface: no-behavior-change: <reason> --> in your ${CHANGELOG_FRAGMENT_DIR} fragment`);
   }
 
@@ -243,6 +248,7 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
   for (const p of problems) log(`FAIL: ${p}`);
   log('Why:  stable promises that documented commands, flags, tools, config keys and exit codes change only after a 14-day announced deprecation, except for security and data-loss fixes; what never reached stable can go at once.');
   log(SEE);
+  if (missingNotes === problems.length) log(shownLine(`add the missing ${FRAGMENT_DIR} row or its kind, then bun run check:public-surface`));
   return 1;
 }
 

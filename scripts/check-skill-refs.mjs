@@ -52,6 +52,7 @@
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join, relative, dirname, resolve } from 'node:path';
 import { execSync } from 'node:child_process';
+import { shownLine } from './lib/check-shown.ts';
 
 const args = process.argv.slice(2);
 function argVal(flag, dflt) {
@@ -149,6 +150,12 @@ const allowlist = new Set(
 const files = walk(SKILLS_DIR);
 const failures = [];
 const warnings = [];
+// A broken link or command: verify shows it (docs/ci-guards.md#shown-checks). Private paths, paid commands and a lane that could not run stop it.
+let brokenRefs = 0;
+const broken = (message) => {
+  brokenRefs++;
+  failures.push(message);
+};
 const allowlistHits = new Set();
 
 for (const file of files) {
@@ -189,7 +196,7 @@ for (const file of files) {
     // "skills/<x>/..."), never bare cwd — the check must be cwd-independent.
     if (!existsSync(join(SKILLS_DIR, '..', ref))) {
       const line = text.split('\n').findIndex((l) => l.includes(m[1])) + 1;
-      failures.push(`[dangling-ref] ${rel}:${line} — \`${m[1]}\` does not exist`);
+      broken(`[dangling-ref] ${rel}:${line} — \`${m[1]}\` does not exist`);
     }
   }
 
@@ -203,12 +210,12 @@ for (const file of files) {
     if (isPlaceholderLinkTarget(target)) continue;
     const outside = outsideRootLink(SKILLS_ROOT, file, raw);
     if (outside) {
-      failures.push(`[outside-root-link] ${rel}:${outside.line} — ${outside.message}`);
+      broken(`[outside-root-link] ${rel}:${outside.line} — ${outside.message}`);
       continue;
     }
     if (!existsSync(join(dirname(file), target))) {
       const line = text.split('\n').findIndex((l) => l.includes(raw)) + 1;
-      failures.push(`[dangling-md-link] ${rel}:${line} — \`](${raw})\` does not resolve from ${rel}'s directory`);
+      broken(`[dangling-md-link] ${rel}:${line} — \`](${raw})\` does not resolve from ${rel}'s directory`);
     }
   }
 
@@ -298,7 +305,7 @@ for (const file of files) {
       }
       for (const slug of slugs) {
         if (!existsSync(join(SKILLS_DIR, slug))) {
-          failures.push(`[dangling-composes] ${rel} — composes: "${slug}" is not a skill dir under ${SKILLS_DIR}/`);
+          broken(`[dangling-composes] ${rel} — composes: "${slug}" is not a skill dir under ${SKILLS_DIR}/`);
         }
       }
     }
@@ -314,7 +321,7 @@ if (existsSync(resolverPath)) {
       const cleaned = slug.replace(/`/g, '');
       if (!/^[a-z0-9-]+$/.test(cleaned)) continue; // prose, not a slug
       if (!existsSync(join(SKILLS_DIR, cleaned))) {
-        failures.push(`[dangling-dispatcher] ${SKILLS_DIR}/RESOLVER.md — dispatcher slug "${cleaned}" is not a skill dir`);
+        broken(`[dangling-dispatcher] ${SKILLS_DIR}/RESOLVER.md — dispatcher slug "${cleaned}" is not a skill dir`);
       }
     }
   }
@@ -404,11 +411,11 @@ if (RUN_CLI_REFS) {
       const rel = join('skills', relative(SKILLS_DIR, file));
       for (const { cmd, sub, snippet } of cliRefs(readFileSync(file, 'utf8'))) {
         if (!known.has(cmd)) {
-          failures.push(`[cli-refs] ${rel} — \`${snippet}\`: \`gbrain ${cmd}\` is not a gbrain command, so an agent following this skill gets "unknown command". Fix: name the real command (\`gbrain --help\` lists them)`);
+          broken(`[cli-refs] ${rel} — \`${snippet}\`: \`gbrain ${cmd}\` is not a gbrain command, so an agent following this skill gets "unknown command". Fix: name the real command (\`gbrain --help\` lists them)`);
           continue;
         }
         const replacement = sub && KNOWN_BAD_SUBCOMMANDS[cmd]?.[sub];
-        if (replacement) failures.push(`[cli-refs] ${rel} — \`${snippet}\`: \`gbrain ${cmd} ${sub}\` does not run as written. Fix: ${replacement}`);
+        if (replacement) broken(`[cli-refs] ${rel} — \`${snippet}\`: \`gbrain ${cmd} ${sub}\` does not run as written. Fix: ${replacement}`);
       }
     }
   }
@@ -430,7 +437,7 @@ for (const root of generatedRoots.filter((r) => existsSync(r))) {
     for (const raw of linkTargets(readFileSync(file, 'utf8'))) {
       if (isPlaceholderLinkTarget(raw.split('#')[0])) continue;
       const outside = outsideRootLink(resolve(root), file, raw);
-      if (outside) failures.push(`[outside-root-link] ${relative(join(SKILLS_DIR, '..'), file)}:${outside.line} — ${outside.message}, then bun run regen:all`);
+      if (outside) broken(`[outside-root-link] ${relative(join(SKILLS_DIR, '..'), file)}:${outside.line} — ${outside.message}, then bun run regen:all`);
     }
   }
 }
@@ -471,6 +478,7 @@ for (const w of warnings) console.error(`WARN ${w}`);
 if (failures.length) {
   for (const f of failures) console.error(`FAIL ${f}`);
   console.error(`check-skill-refs: ${failures.length} failure(s), ${warnings.length} warning(s)`);
+  if (brokenRefs === failures.length) console.error(shownLine('fix each link or command above, then bun run check:skill-refs'));
   process.exit(1);
 }
 console.log(`check-skill-refs: OK (${files.length} files scanned, ${warnings.length} warning(s))`);

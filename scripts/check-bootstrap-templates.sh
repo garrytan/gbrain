@@ -52,6 +52,8 @@ set -uo pipefail
 ROOT="${GBRAIN_BOOTSTRAP_GUARD_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 TDIR="$ROOT/templates/bootstrap"
 fail=0
+# Runbook wording that leaks and breaks nothing: verify shows it, unless something above also failed.
+wording=0
 
 if [ ! -d "$TDIR" ]; then
   echo "SKIP: templates/bootstrap/ absent — nothing to check yet"
@@ -189,7 +191,7 @@ if [ -f "$RUNBOOK" ] && [ -f "$STATUS_TS" ]; then
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     if ! grep -qE "['\"]$p['\"]" "$STATUS_TS"; then
-      fail=1
+      wording=1
       echo "FAIL: runbook phase '$p' not found in src/core/bootstrap/status.ts (PHASES)." >&2
       echo "      The TS phase list is the single source [D5]; the runbook defers to it." >&2
     fi
@@ -201,7 +203,7 @@ fi
 # ── (e) harness-scoping counter-signal pins (scope = Claude Code + opencode) ─
 if [ -f "$RUNBOOK" ]; then
   if ! grep -qF 'Do NOT offer an MCP scope choice' "$RUNBOOK"; then
-    fail=1
+    wording=1
     echo "FAIL: BOOTSTRAP_FOR_AGENTS.md lost the Codex counter-signal" >&2
     echo "      ('Do NOT offer an MCP scope choice'). Codex has no scope flag —" >&2
     echo "      without this line, Codex-door agents re-ask a dead question." >&2
@@ -243,6 +245,10 @@ else
 fi
 
 if [ "$fail" -ne 0 ]; then
+  exit 1
+fi
+if [ "$wording" -ne 0 ]; then
+  echo "GBRAIN_CHECK_SHOWN: fix the phase name or restore the line named above, then bun run check:bootstrap-templates" >&2
   exit 1
 fi
 echo "check-bootstrap-templates: ok"

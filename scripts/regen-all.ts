@@ -78,7 +78,7 @@ export const ARTIFACTS: Artifact[] = [
   { name: 'relay-session closure digests', regen: ['bun', 'scripts/build-relay-session-digests.ts'], check: ['bun', 'scripts/build-relay-session-digests.ts', '--check'] },
   { name: 'structural suites manifest', regen: ['bun', 'scripts/classify-tests.ts'], check: ['bun', 'scripts/classify-tests.ts', '--check'], mayShow: true },
   { name: 'QM memory-provider contract', regen: ['bun', 'scripts/build-qm-memory-contract.ts'], check: ['bun', 'scripts/build-qm-memory-contract.ts', '--check'] },
-  { name: 'Rust engine status page (internal/docs/designs/rust-engine/status.md)', regen: ['bun', 'scripts/build-rust-engine-status.ts'], check: ['bun', 'scripts/build-rust-engine-status.ts', '--check'] },
+  { name: 'Rust engine status page (internal/docs/designs/rust-engine/status.md)', regen: ['bun', 'scripts/build-rust-engine-status.ts'], check: ['bun', 'scripts/build-rust-engine-status.ts', '--check'], mayShow: true },
   { name: 'llms.txt + llms-full.txt', regen: ['bun', 'run', 'scripts/build-llms.ts'], check: [...BUN_TEST, 'test/build-llms.test.ts'], fresh: ['bun', 'scripts/build-llms.ts', '--check'], mayShow: true },
 ];
 

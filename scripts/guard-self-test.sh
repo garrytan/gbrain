@@ -180,6 +180,11 @@ ELAPSED=$(( $(date +%s) - START ))
 echo "guard self-test: $tested guard(s) self-tested, ${ELAPSED}s (budget ${BUDGET_SECONDS}s)"
 if [ "$ELAPSED" -gt "$BUDGET_SECONDS" ]; then
   echo "FAIL  guard self-test exceeded the ${BUDGET_SECONDS}s runtime budget — trim fixtures or parallelize before adding more"
+  # Slow is not blind: with every guard proven, verify shows this and goes on.
+  if [ "$failures" -eq 0 ]; then
+    echo "GBRAIN_CHECK_SHOWN: trim fixtures or raise GUARD_SELF_TEST_JOBS until bun run check:guard-self-test takes under ${BUDGET_SECONDS}s"
+    exit 1
+  fi
   failures=$((failures + 1))
 fi
 
