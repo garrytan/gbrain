@@ -94,6 +94,7 @@ test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts
 test/claude-cli-output-cap.test.ts
 test/cli-page-writes.test.ts
+test/cli-writes-reach-git.test.ts
 test/code-edges-parity.test.ts
 test/colon-slug-windows-5032.test.ts
 test/comm-feat-1211-f1-source-boosts-post-rerank.test.ts
@@ -762,6 +763,7 @@ test/links-attendance-blocked.test.ts
 test/links-extraction-yield.test.ts
 test/links-resolution-connection-loss.test.ts
 test/lint-data-loss-13005.test.ts
+test/lint-readonly-checkout.test.ts
 test/list-jobs-row-bound.test.ts
 test/list-pages-empty-type-notice-gbra449.test.ts
 test/loop-members-request-abort.test.ts
@@ -1356,5 +1358,3 @@ test/write-through-leak-guard-alias-7203.test.ts
 test/writer-admin-state-embed-lease.test.ts
 test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts
-test/cli-writes-reach-git.test.ts
-test/lint-readonly-checkout.test.ts
