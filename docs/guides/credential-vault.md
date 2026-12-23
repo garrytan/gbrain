@@ -78,22 +78,22 @@ GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved f
 
 **Say to your agent:** *"Are my saved keys encrypted, and what do I have to do for it?"* (runs `gbrain custody doctor` and `gbrain custody status`)
 
-Out of the box `credentials.json` is a readable file that only your account can open. **To encrypt it, set up [encrypted credentials](credential-custody.md#set-up) once and confirm the recovery key.** At that moment GBrain encrypts the saved keys too, and keeps them encrypted from then on. A running server keeps working. If you had set up encrypted credentials before GBrain could do this, run `gbrain creds encrypt`.
+Out of the box `credentials.json` is a readable file that only your account can open. **To encrypt it, set up [encrypted credentials](credential-custody.md#set-up) once and confirm the recovery key.** At that moment GBrain encrypts the saved keys too, and keeps them encrypted from then on. A running server keeps working. If you confirmed a recovery key before GBrain could do this, the next save encrypts them, or run `gbrain creds encrypt` now. Then [make a new backup](credential-custody.md#back-up) of the encrypted store, because older ones lack the key of this file. With storage set up, GBrain does that itself, and `gbrain custody doctor` names the key while no backup has it.
 
 - **Nothing to type afterwards.** GBrain opens the file with this computer's machine key, which is outside `~/.gbrain`. So a copy of the `.gbrain` folder no longer gives anyone your keys.
 - **It doesn't protect against a program that runs as you,** because that can read the machine key too. Older copies of the file stay readable.
 - **GBrain never encrypts before a recovery key is confirmed.** Without one, a lost machine key would lose every saved key. On Windows itself `gbrain custody` doesn't work yet, so the file stays readable there; it works in WSL.
 - **`used-provider-keys.json` stays readable.** It holds provider names and dates, no key.
 
-**Before you go back to an older GBrain,** run `gbrain creds decrypt`. An older version refuses the encrypted file and changes nothing in it. `decrypt` writes the file back exactly as it was, and it stays readable until you run `gbrain creds encrypt`.
+**Before you go back to an older GBrain,** run `gbrain creds decrypt`. An older version refuses the encrypted file and changes nothing in it. `decrypt` writes the file back as it was, and it stays readable until you run `gbrain creds encrypt`. It refuses where Git would commit the readable file.
 
 **When the machine key is lost,** saved keys can't be read and nothing is written over them. Run `gbrain custody machine-key new` with your recovery key, and they work again. In a container, keep the machine key's folder on a volume, or the next update loses it.
 
 **On another computer** you need the vault file, a [custody backup](credential-custody.md#back-up) made after the encryption, and the recovery key:
 
-1. Put `credentials.json` into `~/.gbrain`. A [PGLite backup](in-agent-setup.md#6-back-up-the-complete-local-database) brings it along when it is encrypted, and leaves it out when it isn't. **A Postgres brain has no such backup, so copy the file with the other files of the server.**
-2. Run `gbrain custody restore <backup>`, and again with the options it prints.
-3. Run `gbrain custody accept saved-keys` in a terminal. Until you do, the saved keys stay closed.
+1. Put `credentials.json` into `~/.gbrain`. A [PGLite backup](in-agent-setup.md#6-back-up-the-complete-local-database) brings it along when it is encrypted, and leaves it out when it isn't; look at its list of what it left out. **A Postgres brain has no such backup, so copy the file with the other files of the server.**
+2. Run `gbrain custody restore <custody backup>`, and again with the options it prints.
+3. Run `gbrain custody accept saved-keys --bundle-sha256 <the saved SHA-256>`. Run it again in a terminal with `--apply --expect <hash>`, and type yes. Until you do, the saved keys stay closed, also when you restore on the computer that made the backup. After it, they are as on the day of the backup: a key you have removed or switched off since then is back.
 
 The key of the file is in the encrypted store under the name `saved-keys`. `gbrain custody` refuses to replace it, or to remove it while the file is encrypted.
 
@@ -199,12 +199,12 @@ Readiness values:
 
 - **Exit code:** `1`
 - **Meaning:** The saved keys are encrypted, and GBrain can't open them. The machine key is missing or another one, a restored key hasn't been accepted yet, or the file is damaged. The error says which. Nothing was changed, and no save writes over the file.
-- **Fix:** Run `gbrain custody doctor`. With a lost machine key, run `gbrain custody machine-key new` and enter the recovery key. With a restored key, run `gbrain custody accept saved-keys` in a terminal. With a damaged file, put back a copy of `credentials.json`; every copy since the encryption opens with the same key.
+- **Fix:** Run `gbrain custody doctor`. With a lost machine key, run `gbrain custody machine-key new` and enter the recovery key. On another computer, [restore and accept the key](#encryption). With a damaged file, put back a copy of `credentials.json`; every copy since the encryption opens with the same key.
 
 <a id="vault_recovery_unconfirmed"></a>
 ### `vault_recovery_unconfirmed`
 
-- **Exit code:** `1`
+- **Exit code:** `2`
 - **Meaning:** `gbrain creds encrypt` refused, because no recovery key is confirmed. Without one, a lost machine key would make every saved key unreadable for good.
 - **Fix:** [Set up encrypted credentials](credential-custody.md#set-up) and confirm the recovery key from a saved copy. That encrypts the saved keys too.
 
