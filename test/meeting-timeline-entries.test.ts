@@ -246,9 +246,11 @@ for (const engineCase of testBackends().map(beliefEngineCase)) for (const manage
       expect(await r.shows('bob', ENTRY)).toEqual([]);
       expect(await r.shows('bob', OPEN_ENTRY)).toEqual(READS);
       for (const who of ['granted', 'owner']) expect({ who, entry: await r.shows(who, ENTRY) }).toEqual({ who, entry: READS });
-      const stdio = async (stdioMember: string | undefined, floor: string[]) => JSON.stringify(await dispatchToolCall(b.engine, 'get_timeline', { slug: ALICE },
-        { remote: true, transport: 'stdio', sourceId: b.sourceId, stdioMember, localFederatedSourceIds: [b.sourceId, ...floor] })).includes(ENTRY);
+      const stdio = async (stdioMember: string | undefined, floor: string[], header?: string) => JSON.stringify(await dispatchToolCall(b.engine, 'get_timeline', { slug: ALICE },
+        { remote: true, transport: 'stdio', sourceId: b.sourceId, stdioMember, localFederatedSourceIds: [b.sourceId, ...floor], ...(header ? { onBehalfOf: { header } } : {}) })).includes(ENTRY);
       expect([await stdio(BOB, []), await stdio(BOB, ['other-example']), await stdio(OWNER, []), await stdio(undefined, []), await stdio('unknown-example', [])]).toEqual([false, true, true, true, false]);
+      await b.engine.setConfig('mcp.stdio_may_act_for', `${BOB},guest`);
+      for (const [floor, shown] of [[[], false], [['other-example'], true]] as Array<[string[], boolean]>) expect(await stdio(undefined, floor, 'guest')).toBe(shown);
       const member = (hiddenSources: string[]) => withCallerAccess({ identity: [`member:${BOB}`], hiddenSources }, async () =>
         (await b.engine.executeRaw(`SELECT 1 FROM timeline_entries te WHERE te.summary = $1 AND ${privateTimelineEventFilterForCaller('te')}`, [ENTRY])).length);
       expect([await member(['other-example']), await member([])]).toEqual([0, 1]);
