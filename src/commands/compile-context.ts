@@ -18,7 +18,7 @@
  *   openclaw     writes <workspace>/.gbrain/compiled-context.md.
  *
  * Failure posture: read/config errors exit non-zero with NO partial
- * writes (atomicWriteTextFile is the only writer, and it only runs after
+ * writes (openUserFile().write is the only writer, and it only runs after
  * a full successful compile). Scan drops never abort — they are reported
  * on stderr (slug + family + fingerprint; never the matched text) and in
  * the json envelope.
@@ -31,8 +31,7 @@ import { existsSync, readFileSync } from 'fs';
 import { join, relative, resolve } from 'path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
-import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
-import { scanMarkers, unreadableFileRefusal } from '../core/managed-block.ts';
+import { scanMarkers } from '../core/managed-block.ts';
 import { openUserFile } from '../core/user-file.ts';
 import { readBrainRef } from '../core/brain-ref.ts';
 import { compileView, type CompileViewMeta } from '../core/context/compile-view.ts';
@@ -43,6 +42,7 @@ import { listCorePages, loadCoreBlock } from '../core/core-memory.ts';
 import {
   COMPILED_BLOCK_BEGIN,
   COMPILED_BLOCK_END,
+  compiledHeaderInfo,
   ensureGitExcluded,
   extractManagedBlock,
   formatShellCommand,
@@ -52,7 +52,6 @@ import {
   updateCompiledCoreRecord,
   type CompiledViewRecord,
   type CompiledViewRenderedRef,
-  compiledHeaderInfo,
 } from '../core/context/compiled-core.ts';
 import {
   blockContentSha256,
