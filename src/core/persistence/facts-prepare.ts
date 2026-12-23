@@ -14,7 +14,7 @@ import { serializePageToMarkdown } from '../markdown.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
 import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
-import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
+import { assertFactNotPurged, isFactPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
 import { assertGroupNotPurged, findReplacedClaim, originPageKeys, type SettledClaim } from '../facts/settled-claims.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
 import { readDedupVetoMode } from '../facts/idf-veto.ts';
@@ -113,13 +113,15 @@ async function checkManagedOriginalDuplicate(
 
 /**
  * Why this claim is left out of the group, with the subject it matched; null when it is saved. A purge tombstone throws
- * and refuses the group. #13259: under its frozen flag, a claim the user replaced is left out (settled-claims.ts).
+ * and refuses the group; for an automatic group (`withdrawn: 'skip'`) one at the claim's other visibility leaves out that
+ * claim only, and the locked validation decides about the stored text. #13259: under its frozen flag, a claim the user
+ * replaced is left out (settled-claims.ts).
  */
 async function managedSettledClaim(engine: BrainEngine, sourceId: string, fact: SingleFactIntent & { valid_from?: Date | null }, originalSubject: string | null,
   p: ManagedFactIntent): Promise<SettledClaim & { subject: SingleFactIntent } | null> {
   const subjects = originalSubject && originalSubject !== fact.entity_slug ? [fact, { ...fact, entity_slug: originalSubject }] : [fact];
-  if (p.withdrawn === 'skip' || subjects.length > 1) {
-    for (const subject of subjects) await assertFactNotPurged(engine, sourceId, subject);
+  for (const subject of subjects) {
+    if (p.withdrawn === 'skip' ? await isFactPurged(engine, sourceId, subject.visibility, subject.fact, subject.entity_slug) : subjects.length > 1) await assertFactNotPurged(engine, sourceId, subject);
   }
   for (const subject of subjects) {
     if (p.withdrawn !== 'skip') await assertFactNotWithdrawn(engine, sourceId, subject);

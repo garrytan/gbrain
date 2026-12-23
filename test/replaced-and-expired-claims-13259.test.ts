@@ -420,17 +420,17 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
 
   if (shape === 'managed') for (const by of ['the automatic purge', 'a person']) brain(`a fact saved without a note keeps no text that ${by} removed while it was refused for another reason`, async b => {
     const { readPageSnapshot } = b.engine;
-    const file = join((await b.engine.executeRaw<{ local_path: string }>("SELECT local_path FROM sources WHERE id='default'"))[0]!.local_path, `${ALICE}.md`);
+    // Another write of the entity lands with the purge, so the request is refused before its claims are asked.
     let reads = 0;
     b.engine.readPageSnapshot = async function (this: typeof b.engine, slug, opts) {
       if (slug === ALICE && opts?.includeDeleted && ++reads === 2) {
         await b.tombstone(OLD, by === 'a person' ? randomUUID() : null, by === 'a person' ? 'purge' : 'retention purge', 'world');
-        appendFileSync(file, '\nA line by hand.\n');
+        return { ...(await readPageSnapshot.call(this, slug, opts))!, revision: randomUUID() };
       }
       return readPageSnapshot.call(this, slug, opts);
     } as typeof readPageSnapshot;
     await expect(writeSingleFact(b.engine, 'default', { fact: OLD, provenance: 'fixture', entity: ALICE, visibility: 'private', remote: false })).rejects.toThrow();
-    expect(await b.engine.executeRaw("SELECT error_code,intent FROM persistence_requests WHERE operation='extract_facts' AND slug=$1", [ALICE])).toEqual([{ error_code: 'source_changed', intent: null }]);
+    expect(await b.engine.executeRaw("SELECT error_code,intent FROM persistence_requests WHERE operation='extract_facts' AND slug=$1", [ALICE])).toEqual([{ error_code: 'revision_conflict', intent: null }]);
   });
 
   if (shape === 'managed') brain('a purge at the other visibility while a corrected claim is read again leaves no new copy of its text', async b => {
