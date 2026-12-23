@@ -83,6 +83,11 @@ export interface CredentialMetaFields {
   /** Gmail send-as aliases — the "my addresses" identity set. */
   sendas_aliases?: string[];
   label?: string;
+  /** What the owner saved with a key or a website login. Shown to the owner only, and used by nothing else. */
+  url?: string;
+  username?: string;
+  title?: string;
+  saved_as?: string;
   /** Best-effort inference of the consent screen's publish state. */
   consent_publish_state?: 'unknown' | 'testing' | 'production';
   /** Whether the credential's upstream capability can mutate external state. */
@@ -657,11 +662,16 @@ function usedKeysOrNull(vaultPath: string): Record<string, string> | null {
   try { return readUsedKeys(vaultPath); } catch { return null; } // silent-read-ok: savedKeyStatuses reports it as 'unreadable'
 }
 
-/** Writes `entry` (or, null, removes `id`). The owner's no carries over to the next key. */
+const OWNER_DETAILS = ['url', 'username', 'title', 'saved_as'] as const;
+
+/** Writes `entry` (or, null, removes `id`). The owner's no carries over to the next key, and so do the details they saved with this one. */
 function setEntry(shape: VaultFileShape, id: string, entry: CredentialEntry | null): void {
+  if (!entry) { delete shape.credentials[id]; return; }
   const before = shape.credentials[id]?.meta;
-  if (entry) shape.credentials[id] = before?.use_declined_at && !entry.meta.use_allowed_at ? { ...entry, meta: { use_declined_at: before.use_declined_at, ...entry.meta } } : entry;
-  else delete shape.credentials[id];
+  const kept: Partial<CredentialMetaFields> = {};
+  if (before?.use_declined_at && !entry.meta.use_allowed_at) kept.use_declined_at = before.use_declined_at;
+  for (const field of OWNER_DETAILS) if (before?.[field] !== undefined) kept[field] = before[field];
+  shape.credentials[id] = { ...entry, meta: { ...kept, ...entry.meta } };
 }
 
 export class FileVaultBackend implements GrantVault {
