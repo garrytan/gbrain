@@ -149,13 +149,14 @@ function isAbsent(error: unknown): boolean {
 }
 /**
  * Milliseconds since the owner last wrote its record, or null without a record. Both times come from the file system that
- * holds the brain, so two computers whose clocks differ still agree.
+ * holds the brain, so two computers whose clocks differ still agree. The probe stays out of `lockDir`: a file there would
+ * make an owner's `rmdir` fail while it closes and leave a lock folder without an owner.
  */
 function msSinceOwnerReport(lockDir: string): number | null {
   let reported: number, now = Date.now();
   try { reported = statSync(join(lockDir, LOCK_FILE)).mtimeMs; }
   catch (error) { if (isAbsent(error)) return null; throw error; }
-  const probe = join(lockDir, `clock-${randomUUID()}`);
+  const probe = join(dirname(lockDir), `.gbrain-clock-${randomUUID()}`);
   try { writeFileSync(probe, '', { mode: 0o600 }); now = statSync(probe).mtimeMs; }
   catch { // silent-read-ok: a folder this user cannot write still gives an age by this computer's clock
   } finally { rmSync(probe, { force: true }); }
@@ -560,13 +561,16 @@ export async function acquireKernelLockOnly(dataDir: string, opts: { lockDir: st
   for (;;) {
     opts.signal?.throwIfAborted();
     const nativeLock = await tryAcquireNativeLock(kernelPath);
-    const unchecked = nativeLock ? uncheckedOwner(dataDir, opts.lockDir, readMetadata(opts.lockDir), kernelPath) : null;
-    if (nativeLock && !unchecked) {
-      const result: LockHandle = { lockDir: opts.lockDir, acquired: true, nativeLock, acquiredAt: Date.now() };
-      retainedOwners.add(result);
-      return result;
-    }
-    await nativeLock?.release();
+    let unchecked: PgliteBusyError | null = null, accepted = false;
+    try {
+      unchecked = nativeLock ? uncheckedOwner(dataDir, opts.lockDir, readMetadata(opts.lockDir), kernelPath) : null;
+      if (nativeLock && !unchecked) {
+        const result: LockHandle = { lockDir: opts.lockDir, acquired: true, nativeLock, acquiredAt: Date.now() };
+        retainedOwners.add(result);
+        accepted = true;
+        return result;
+      }
+    } finally { if (!accepted) await nativeLock?.release(); }
     if (performance.now() >= deadline) throw unchecked ?? busy(getLockDir(canonicalPath(dataDir)));
     await delay(Math.min(25, deadline - performance.now()), undefined, { signal: opts.signal });
   }

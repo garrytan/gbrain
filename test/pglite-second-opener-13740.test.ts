@@ -3,7 +3,7 @@
  * takes a lock file of its own, so only the owner's record inside the data dir can keep a second process out.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acquireKernelLockOnly, acquireLock, readMetadata, releaseLock, type LockHandle, type LockMetadata } from '../src/core/pglite-lock.ts';
@@ -29,6 +29,7 @@ async function recorded(change: Partial<LockMetadata>, age = 5_000): Promise<{ d
   const record = join(own.lockDir, 'lock');
   writeFileSync(record, JSON.stringify({ ...written, pid: 2 ** 22 + 12_345, owner_token: 'elsewhere', acquired_at: Date.now() - 600_000, refreshed_at: Date.now() - age, ...change }));
   aged(record, age);
+  aged(own.lockDir, 600_000);
   return { dataDir, record };
 }
 function aged(record: string, age: number): void {
@@ -49,12 +50,14 @@ describe('an owner this process cannot check', () => {
     'whose clock is an hour ahead': { ...CONTAINER, refreshed_at: Date.now() + 3_600_000 },
     'that hides its boot and PID namespace': { boot_id: null, pid_ns: null, kernel_lock: 'linux:1:1' },
   })) {
-    test(`${name} keeps the brain closed, and its record is untouched`, async () => {
+    test(`${name} keeps the brain closed, and nothing is written into its lock folder`, async () => {
       const { dataDir, record } = await recorded(change);
       const before = readFileSync(record, 'utf8');
       await expect(acquireLock(dataDir, { timeoutMs: 60 })).rejects.toMatchObject({ code: 'pglite_busy', retryable: true, message: expect.stringContaining('Close the other session') });
       await expect(acquireKernelLockOnly(dataDir, { lockDir: join(dataDir, '.gbrain-lock'), timeoutMs: 60 })).rejects.toMatchObject({ code: 'pglite_busy' });
       expect(readFileSync(record, 'utf8')).toBe(before);
+      expect(Date.now() - statSync(join(record, '..')).mtimeMs).toBeGreaterThan(500_000);
+      expect(readdirSync(dataDir)).toEqual(['.gbrain-lock']);
     });
   }
 
@@ -91,6 +94,16 @@ describe('an owner this process cannot check', () => {
     await expect(acquireKernelLockOnly(dataDir, { lockDir: join(dataDir, '.gbrain-lock'), timeoutMs: 60 })).rejects.toMatchObject({ code: 'pglite_busy' });
     expect(statSync(record).mode & 0o777).toBe(0);
     aged(record, 91_000);
+    locks.push(await acquireLock(dataDir, { timeoutMs: 60 }));
+  });
+
+  test.skipIf(process.getuid?.() === 0)('whose lock folder this user may not enter does not leave the kernel lock taken', async () => {
+    const { dataDir } = await recorded(CONTAINER);
+    const lockDir = join(dataDir, '.gbrain-lock');
+    chmodSync(lockDir, 0o000);
+    try { await expect(acquireKernelLockOnly(dataDir, { lockDir, timeoutMs: 60 })).rejects.toMatchObject({ code: 'EACCES' }); }
+    finally { chmodSync(lockDir, 0o700); }
+    rmSync(lockDir, { recursive: true });
     locks.push(await acquireLock(dataDir, { timeoutMs: 60 }));
   });
 
