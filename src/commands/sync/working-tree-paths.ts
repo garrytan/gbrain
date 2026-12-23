@@ -168,7 +168,7 @@ async function movedFiles(engine: BrainEngine, at: { sourceId: string; gitRoot: 
     if (gone.some(was => MOVE_SIGNS.some(fits => fits(was, file)))) free.push(file);
   }
   const taken = new Set<string>(), wasThere = async (was: RemovedFile, now: PagelessFile) => !!was.receipt.head
-    && await gitAsync(at.gitRoot, ['cat-file', '-e', `${was.receipt.head}:${now.path}`]).then(() => true, () => false);
+    && await gitAsync(at.gitRoot, ['ls-tree', '--name-only', was.receipt.head, '--', now.path]).then(found => !!found.trim(), () => false);
   for (const fits of MOVE_SIGNS) for (const now of free) {
     if (moved.has(at.pagePath(now.path))) continue;
     const from: RemovedFile[] = [];
@@ -294,12 +294,12 @@ async function carryMovedPage(engine: BrainEngine, paths: WorkingTreePaths, page
   const receipt = from === undefined ? undefined : paths.record[paths.checkout]?.[from];
   const [page] = receipt ? await pageRows(engine, sourceId, { ids: [receipt.page] }) : [];
   if (!page || !isLeft(receipt!, page)) return;
-  const slugs = [...new Set([page.slug, slug])].sort();
+  const slugs = [...new Set([page.slug, slug])].filter(Boolean).sort();
   const carried = await maintenanceBeliefTransaction(engine, { sourceId, slugs, op: 'import_move' }, async tx => {
     await tx.lockPageKeys(slugs.map(key => ({ sourceId, slug: key })));
     const [live] = await pageRows(tx, sourceId, { slug: page.slug });
     if (!isLeft(receipt!, live)) return null;
-    if (page.slug !== slug && ((await pageRows(tx, sourceId, { slug })).length || await tx.updateSlug(page.slug, slug, { sourceId }) === 0)) return 'occupied';
+    if (page.slug !== slug && (!slug || (await pageRows(tx, sourceId, { slug })).length || await tx.updateSlug(page.slug, slug, { sourceId }) === 0)) return 'occupied';
     await assertOriginUnclaimed(tx, { sourceId, slug, sourcePath: pagePath });
     // origin-guard-ok: assertOriginUnclaimed above, in the same transaction
     await tx.refreshPageOrigin(slug, { sourceId, sourcePath: pagePath });
@@ -307,7 +307,7 @@ async function carryMovedPage(engine: BrainEngine, paths: WorkingTreePaths, page
   });
   if (!carried) return;
   if (carried === 'occupied') {
-    serr(`  Kept page ${page.slug} of ${from}, which was moved to ${pagePath}: ${slug} already has a page, so its history stays under the old name.`);
+    if (slug) serr(`  Kept page ${page.slug} of ${from}, which was moved to ${pagePath}: ${slug} already has a page, so its history stays under the old name.`);
     paths.receipts.set(from!, null);
     return;
   }

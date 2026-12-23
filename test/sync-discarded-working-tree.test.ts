@@ -677,6 +677,25 @@ for (const backend of testBackends()) {
         expect(await page('projects/idea')).toBe(made);
       }, 120_000);
 
+      test('to a file name that gives no page name, with a slug of its own, keeps its page', async () => {
+        await sync(); const made = await draft();
+        move('🚀.md'); writeFileSync(at('🚀.md'), idea('Third text.').replace('title:', 'slug: rocket\ntitle:'));
+        await sync({ workingTree: true }); await sync();
+        await expectCarried(made, 'rocket', 'Third text.');
+      }, 120_000);
+
+      for (const full of [false, true]) test(`waits through several syncs that cannot import the new path, also where a committed note was before${full ? ' (--full)' : ''}`, async () => {
+        writeFileSync(at('notes/idea.md'), '# Old\n\nAn old idea.\n'); commit(); await sync();
+        git('rm', '-q', 'notes/idea.md'); git('commit', '-qm', 'drop it'); await sync();
+        await engine.executeRaw("DELETE FROM pages WHERE source_id='notes' AND slug='notes/idea'");
+        const made = await draft();
+        move(); writeFileSync(at('projects/idea.md'), idea('Third text.').replace('title:', 'slug: somewhere/else\ntitle:'));
+        for (let i = 0; i < 3; i++) await sync(full ? { full: true } : { workingTree: true });
+        expect(existsSync(at('notes/idea.md'))).toBe(false);
+        writeFileSync(at('projects/idea.md'), idea('Third text.')); await sync(full ? { full: true } : { workingTree: true });
+        await expectCarried(made, 'projects/idea', 'Third text.');
+      }, 120_000);
+
       test('and then removed before it could be imported leaves the brain', async () => {
         await sync(); await draft();
         move(); writeFileSync(at('projects/idea.md'), '---\nid: idea-1\ntitle: Idea\naliases: [open\n---\n\nThird text.\n');
