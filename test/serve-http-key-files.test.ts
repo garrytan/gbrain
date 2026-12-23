@@ -3,7 +3,7 @@
  * The recovery key is given to the browser once and is never on this computer's disk, in a log or in an error.
  * Made-up keys, throwaway homes; no provider and no storage is called.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test as bunTest } from 'bun:test';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import { execFileSync } from 'node:child_process';
@@ -17,6 +17,7 @@ import { parseSealedVault } from '../src/core/creds/vault-seal.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { cleanMachines, machine, piped, type Machine } from './helpers/custody-home.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const SAVED = 'fake-saved-provider-key-000000';
 const SESSION = 'a'.repeat(64);
@@ -27,7 +28,6 @@ let m: Machine;
 let server: Server;
 let base: string;
 let logs: string[];
-let restoreEnv: () => void;
 
 async function open(issuer?: string): Promise<void> {
   const app = express();
@@ -45,14 +45,12 @@ afterAll(async () => { await engine.disconnect(); });
 beforeEach(async () => {
   m = machine();
   logs = [];
-  const before = new Map(Object.keys(m.env).map(name => [name, process.env[name]]));
-  const put = (values: Iterable<[string, string | undefined]>) => { for (const [name, value] of values) if (value === undefined) delete process.env[name]; else process.env[name] = value; };
-  put(Object.entries(m.env));
-  restoreEnv = () => put(before);
   await engine.executeRaw('DELETE FROM mcp_request_log');
-  await open();
 });
-afterEach(async () => { await close(); restoreEnv(); cleanMachines(); });
+afterEach(async () => { await close(); cleanMachines(); });
+
+/** The server answers in this process, so it needs the throwaway home for the whole test. */
+const test = (name: string, run: () => Promise<void>) => bunTest(name, () => withEnv(m.env, async () => { await open(); await run(); }));
 
 type Answer = { status: number; body: Record<string, any>; text: string; headers: Headers };
 const get = async (): Promise<Record<string, any>> => (await fetch(`${base}/admin/api/v1/key-files`, { headers: { cookie: COOKIE } })).json() as Promise<Record<string, any>>;
