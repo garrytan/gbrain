@@ -1056,6 +1056,7 @@ test/purge-deleted-overlong-filename-11404.test.ts
 test/purge-derived-facts-resurrection-12022.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact.test.ts
+test/purge-follows-retention-setting-14116.test.ts
 test/purge-global-marker.test.ts
 test/purge-keeps-own-lines-13031.test.ts
 test/purge-mirror-fact-replay-12501.test.ts

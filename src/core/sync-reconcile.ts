@@ -48,7 +48,8 @@ export function parseSyncDeleteCap(key: typeof SYNC_MAX_DELETES_KEY | typeof SYN
 
 /** `gbrain config set`'s refusal of an invalid #7130 delete-safety value (null: valid). */
 export function deleteSafetyConfigRefusal(key: string, value: string): string | null {
-  if (key === 'purge.retention_hours') return parsePurgeRetentionHours(value) === null ? `purge.retention_hours must be a whole number of hours, at least ${MIN_PURGE_RETENTION_HOURS}; nothing was written.` : null;
+  if (key === 'purge.retention_hours') return (parsePurgeRetentionHours(value) ?? Infinity) > MAX_PURGE_RETENTION_HOURS
+    ? `purge.retention_hours must be a whole number of hours, at least ${MIN_PURGE_RETENTION_HOURS} and at most ${MAX_PURGE_RETENTION_HOURS}; nothing was written.` : null;
   if (key.startsWith('sync.apply_held_deletions')) return ['true', 'false'].includes(value.trim().toLowerCase()) ? null : `${key} must be true or false; nothing was written.`;
   const base = key.startsWith(SYNC_MAX_DELETES_KEY + '.') || key === SYNC_MAX_DELETES_KEY ? SYNC_MAX_DELETES_KEY : SYNC_MAX_DELETE_RATIO_KEY;
   if (parseSyncDeleteCap(base, value) !== null) return null;
@@ -59,10 +60,12 @@ export function deleteSafetyConfigRefusal(key: string, value: string): string | 
  * #7130: how long a soft-deleted page waits before the autopilot purge phase may purge it (`purge.retention_hours`,
  * default 72). The setting only lengthens the window: every soft delete promises a 72-hour restore (the 'restore_72h'
  * undo of an automatic repair, the recovery window sync deletes document), so no value below 72 is accepted. The manual
- * `gbrain pages purge-deleted` takes its own `--older-than`, under consent.
+ * `gbrain pages purge-deleted` takes its own `--older-than`, under consent, and this window without one.
  */
 export const DEFAULT_PURGE_RETENTION_HOURS = 72;
 export const MIN_PURGE_RETENTION_HOURS = 72;
+/** About 6,600 years: subtracting much more from today passes the oldest date Postgres can hold, and every purge then fails. */
+export const MAX_PURGE_RETENTION_HOURS = 58_000_000;
 export function parsePurgeRetentionHours(raw: string | null | undefined): number | null {
   const text = raw?.trim();
   if (!text) return null;

@@ -819,7 +819,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   const sharedRetention = shared !== null && purge && p.retention === true && snapshot.page.deleted_at != null;
   if (shared && purge && !sharedRetention) {
     const next = snapshot.page.deleted_at != null
-      ? 'The page is already soft-deleted (hidden; the file and the surviving page remain): the retention purge removes it database-only once it is older than the recovery window, with no content tombstone (gbrain pages purge-deleted --older-than 72h --yes, or the autopilot purge phase).'
+      ? 'The page is already soft-deleted (hidden; the file and the surviving page remain): the retention purge (the autopilot purge phase) removes it database-only once it is older than purge.retention_hours, with no content tombstone. To run that purge now, preview it with gbrain pages purge-deleted --dry-run: it covers every deleted page of the brain past that age, not only this one, so run it without --dry-run only once the user agrees to that list.'
       : `Soft-delete it instead (gbrain delete ${row.slug} --source-id ${row.source_id} --expected-revision <rev>): the page is hidden, the file and the surviving page remain, and nothing is erased.`;
     const error = pageRefusal('source_changed', `The page's canonical file is shared with another live page, so a purge (which tombstones its content source-wide) was refused and nothing was removed, tombstoned or redacted. ${next}`, row,
       `Another live page of source ${row.source_id} records the file of ${row.slug}.`, pageFix(row.source_id, row.slug));
@@ -850,7 +850,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   // #6948: a page merged into its duplicate holds that page's body, so an owner purge would tombstone the survivor's content.
   if (preparedPurge && !preparedPurge.retention && await isOriginTwinPage(engine, row.source_id, row.slug)) {
     const error = pageRefusal('source_changed', 'The page was merged into a duplicate that holds the same content, so a purge (which tombstones its content source-wide) was refused and nothing was removed, tombstoned or redacted. '
-      + 'The 72 h retention purge removes it database-only; to erase the content itself, purge the page it was merged into.', row,
+      + 'The retention purge removes it database-only; to erase the content itself, purge the page it was merged into.', row,
       `${row.slug} of source ${row.source_id} was merged into a duplicate page (gbrain repair origin-twins).`, pageFix(row.source_id, row.slug));
     error.detail = 'origin_twin';
     throw error;
