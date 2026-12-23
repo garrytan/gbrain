@@ -487,7 +487,7 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
   /** Everything the run may write. */
   const written = async (sourceId: string) => JSON.stringify([
     await engine.executeRaw('SELECT id,content_hash,deleted_at FROM pages ORDER BY id'), await engine.executeRaw('SELECT id,fact,expired_at FROM facts ORDER BY id'),
-    await engine.executeRaw('SELECT id,entity_id FROM entity_identities ORDER BY id'), await engine.executeRaw("SELECT completed_keys->0->'state'->'cursor' AS c, fingerprint FROM op_checkpoints ORDER BY op, fingerprint"), sourceId]);
+    await engine.executeRaw('SELECT id,entity_id FROM entity_identities ORDER BY id'), await engine.executeRaw("SELECT completed_keys->0->'state'->'cursor' AS c, fingerprint FROM op_checkpoints ORDER BY op, fingerprint"), sourceId], (_, v) => (typeof v === 'bigint' ? String(v) : v));
   for (const full of [false, true]) test(`a run that cannot read the country code writes nothing (${full ? 'full' : 'changes'})`, async () => {
     const name = full ? 'ugo' : 'ute', number = full ? '020 7946 0143' : '020 7946 0142';
     await engine.setConfig('identity.phone_country_code', '44');
