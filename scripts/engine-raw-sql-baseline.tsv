@@ -1224,6 +1224,7 @@ src/core/transcripts/discover.ts	execute_raw	2
 src/core/transcripts/fence-acceptance.ts	execute_raw	5	#9427: the outside-fences scan moved here from doctor/checks/outside-content-fences.ts (its row moves with it) under a UTC session time zone so its fingerprint is stable, the brain id the plan_hash binds, and the apply row lock (insert-if-missing, SELECT FOR UPDATE) that keeps two applies from dropping each other; the transcripts area is still raw SQL and converts with it
 src/core/transcripts/ingest.ts	execute_raw	3
 src/core/transcripts/recover.ts	execute_raw	1
+src/core/transcripts/saved-redaction.ts	execute_raw	1	secrets.on_write: one read of a saved chat's stored parts, so a value they hide stays hidden when the page is written again; the transcripts area is still raw SQL and converts with it
 src/core/transcripts/secret-audit.ts	execute_raw	1
 src/core/trust/acknowledgments.ts	execute_raw	6	#11935 non-promoting revision-bound owner acknowledgments on write_gate_receipts (v356, including FOR UPDATE binding recheck); no new BrainEngine method added, converts with trust domain
 src/core/trust/allow-rules.ts	execute_raw	6

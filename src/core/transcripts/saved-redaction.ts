@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
+import { materializeSegmentedBody } from '../page-body/ingest.ts';
 import { redactsWhileSaving } from '../persistence/on-write-mode.ts';
 import { loadImportRedactionPatterns, loadUserRedactionPatterns, redactSession, speakerLabel, type ImportRedactionPattern, type RedactedSession } from './render.ts';
 import type { ParsedSession } from './types.ts';
@@ -59,14 +60,20 @@ export interface SavedText { titles: string[]; minutes: Map<number, { speakers: 
 
 /** The stored parts of the page at `slug`, or null when there are none or nothing in them is hidden. */
 export async function readSavedText(engine: BrainEngine, sourceId: string, slug: string): Promise<SavedText | null> {
-  const rows = await engine.executeRaw<{ title: string | null; body: string; cron_job: string | null }>(
+  const rows = await engine.executeRaw<{ id: number; title: string | null; segmented: boolean; body: string; cron_job: string | null; hides: boolean }>(
     `WITH parts AS (
-       SELECT id, title, concat_ws(E'\\n', compiled_truth, timeline) AS body, frontmatter FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND (slug = $2 OR starts_with(slug, $2 || '-p')))
-     SELECT title, body, frontmatter->'transcript_archive'->>'cron_job' AS cron_job FROM parts
-      WHERE EXISTS (SELECT 1 FROM parts WHERE strpos(concat_ws(' ', title, body, frontmatter::text), $3) > 0) ORDER BY id`,
+       SELECT id, title, body_storage = 'segmented' AS segmented, concat_ws(E'\\n', compiled_truth, timeline) AS body, frontmatter FROM pages
+        WHERE source_id = $1 AND deleted_at IS NULL AND (slug = $2 OR starts_with(slug, $2 || '-p'))),
+     read AS (SELECT *, strpos(concat_ws(' ', title, body, frontmatter::text), $3) > 0 AS hides FROM parts)
+     SELECT id, title, segmented, body, frontmatter->'transcript_archive'->>'cron_job' AS cron_job, hides FROM read
+      WHERE EXISTS (SELECT 1 FROM read WHERE hides OR segmented) ORDER BY id`,
     [sourceId, slug, HIDDEN]);
-  if (!rows.length) return null;
+  for (const row of rows) {
+    if (!row.segmented) continue;
+    const { compiled_truth, timeline } = await materializeSegmentedBody(engine, Number(row.id), sourceId);
+    row.body = `${compiled_truth}\n${timeline}`;
+  }
+  if (!rows.some(row => row.hides || row.body.includes(HIDDEN))) return null;
   const saved: SavedText = { titles: rows.map(r => r.title ?? ''), minutes: new Map(), newest: Number.NEGATIVE_INFINITY, cronJob: rows.find(r => r.cron_job)?.cron_job ?? null };
   for (const { body } of rows) {
     let lines: Set<string> | undefined;

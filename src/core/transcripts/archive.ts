@@ -907,8 +907,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   }
   scanned.push(...entries.filter(e => !merged.has(e)));
 
-  const save = saveRedaction();
-  const redactionVersion = redactionVersions(ARCHIVE_REDACTION_RULES, save);
+  const save = saveRedaction(), redactionVersion = redactionVersions(ARCHIVE_REDACTION_RULES, save);
   const legacy = await legacyCovered(engine, await configuredSource(engine, opts.sourceId));
   const covered = (harness: string, day: string) => legacy.has(harness + '.' + day) || legacy.has('*.' + day);
 

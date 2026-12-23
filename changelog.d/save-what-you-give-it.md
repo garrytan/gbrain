@@ -12,6 +12,7 @@
 
 ### Fixed
 - With redaction on, a value after a password label is hidden only beside that label. One `POSTGRES_PASSWORD: postgres` line used to erase every "postgres" from the whole conversation (#13618). Words already erased can't be brought back.
+- `gbrain config get secrets.on_write` prints the setting instead of `***`, so you can check it. The same goes for `secrets.on_push`.
 - If the config file exists but can't be read, saving hides credentials instead of assuming the setting is off.
 
 Fixes #13618

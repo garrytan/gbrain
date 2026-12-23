@@ -805,6 +805,8 @@ src/core/timeline-order.ts	orderTimeline	field	SEGW	pure text core; its only cal
 src/core/timeline-write-through.ts	writeTimelineEntryThrough	field	SEGW	assertInlineBody before the file or row is touched
 src/core/timeline-write-through.ts	writeTimelineEntryThrough	sql	SEGW	assertInlineBody before the file or row is touched
 src/core/transcripts/recover.ts	userlessCodexSessions	sql	STREAM	
+src/core/transcripts/saved-redaction.ts	readSavedText	field	SEGW	materializeSegmentedBody reads a page stored in segments; what the stored page hides decides how it's written again
+src/core/transcripts/saved-redaction.ts	readSavedText	sql	SEGW	materializeSegmentedBody reads a page stored in segments; what the stored page hides decides how it's written again
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	field	STREAM	
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	sql	STREAM	
 src/core/trust/held-removals.ts	acceptHeldRemoval	field	SEGW	materializeSegmentedBody within the single-string ceiling; over it assertInlineBody refuses (no fences there) and the proposal stays pending

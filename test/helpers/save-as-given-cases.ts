@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { runCallImport } from '../../src/commands/import-calls.ts';
+import { materializeSegmentedBody } from '../../src/core/page-body/ingest.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../../src/core/transcripts/archive.ts';
 import { runTranscriptsIngest } from '../../src/core/transcripts/ingest.ts';
 import { loadImportRedactionPatterns, redactSession } from '../../src/core/transcripts/render.ts';
@@ -103,6 +104,20 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
       expect(raw).not.toContain(KEY);
     }
     expect((await withOnWrite(undefined, () => archive(engine, [...day1, ...added, ['assistant', '2026-10-01T10:05:00.000Z', `${NEW_KEY} works`]]))).result.written).toBe(0);
+  });
+
+  run('archive: such a day keeps what it hid when its page is so large that its body is stored in segments', async engine => {
+    const filler = 'The build ran and nothing else happened. '.repeat(4000);
+    const long: Turn[] = [day1[0]!, ...Array.from({ length: 9 }, (_, i): Turn => ['assistant', `2026-10-01T11:0${i}:00.000Z`, `${i} ${filler}`])];
+    const slug = (await withOnWrite('redact', () => archive(engine, long, { redact: earlier }))).page.slug;
+    const stored = async () => (await engine.executeRaw<{ body_storage: string }>("SELECT body_storage FROM pages WHERE slug = $1 AND source_id = 'conversations'", [slug]))[0]!.body_storage;
+    expect(await stored()).toBe('segmented');
+    await withOnWrite(undefined, () => archive(engine, [...long, ['user', '2026-10-01T12:00:00.000Z', `and the new one is ${NEW_KEY}`]]));
+    expect(await stored()).toBe('segmented');
+    const [{ id }] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = $1 AND source_id = 'conversations'", [slug]) as [{ id: number }];
+    const body = (await materializeSegmentedBody(engine, Number(id), 'conversations')).compiled_truth;
+    expect(body).toContain('deploy with <REDACTED:aws_access_key>');
+    expect(body).toContain(`and the new one is ${NEW_KEY}`);
   });
 
   run('archive: new messages in a day an earlier version redacted follow the setting when it\'s on, and hidden repeats stay hidden', async engine => {

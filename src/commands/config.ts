@@ -38,8 +38,8 @@ const SECRET_WORD_8920 = /^(keys|secrets|tokens|passwords|credentials?|authoriza
 const COUNT_WORDS = new Set(['max', 'min', 'budget', 'limit', 'avg', 'total', 'count', 'num', 'input', 'output', 'prompt', 'context', 'completion', 'reasoning', 'per']);
 export function isSensitiveConfigKey(key: string): boolean {
   const words = key.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[._-]+/);
-  // Whole-word matches: foo_key, foo.key, key_foo, key, api_key, secretAccessKey, ...
-  return words.some((word, i) => SECRET_WORD.test(word) || (SECRET_WORD_8920.test(word) && !words.slice(0, i).some(w => COUNT_WORDS.has(w))));
+  // Whole-word matches: foo_key, foo.key, key_foo, key, api_key, secretAccessKey, ... `secrets` holds the on_write and on_push modes, no secret.
+  return !/^secrets(\.on_(write|push))?$/.test(key) && words.some((word, i) => SECRET_WORD.test(word) || (SECRET_WORD_8920.test(word) && !words.slice(0, i).some(w => COUNT_WORDS.has(w))));
 }
 
 /**
