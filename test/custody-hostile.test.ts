@@ -6,8 +6,10 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readF
 import { join } from 'node:path';
 import { __setChangeStepForTest } from '../src/core/custody/change.ts';
 import { newIdentity } from '../src/core/custody/envelope.ts';
+import { writeTrace } from '../src/core/custody/log.ts';
 import { shellPath } from '../src/core/custody/shown.ts';
 import { bundleOf, cleanMachines, findLeaks, machine, memoryStorage, owner, piped, tree, type Answer, type Machine } from './helpers/custody-home.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 afterEach(() => { __setChangeStepForTest(null); cleanMachines(); });
 const put = (m: Machine, id: string, value: string, deps = {}): Promise<Answer> => m.run(['put', id, '--type', 'secret_file', '--stdin'], { ...piped(value), ...deps });
@@ -165,6 +167,13 @@ test('only the owner can list the folder whose file names are the credentials\' 
   mkdirSync(join(m.creds, 'logs'), { recursive: true }); chmodSync(m.creds, 0o755);
   await put(m, 'one', 'one');
   expect(lstatSync(m.creds).mode & 0o777).toBe(0o700);
+});
+
+test('the trace of an unexpected failure makes that folder for the owner only too', async () => {
+  const m = machine(); await m.init();
+  expect(existsSync(m.creds)).toBe(false);
+  const trace = await withEnv(m.env, async () => writeTrace(new Error('unexpected')));
+  expect([trace !== null, lstatSync(m.creds).mode & 0o777, lstatSync(join(m.creds, 'logs')).mode & 0o777]).toEqual([true, 0o700, 0o700]);
 });
 
 describe('a store that was moved aside', () => {

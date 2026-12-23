@@ -178,6 +178,7 @@ test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
 test/egress-withdrawals-deleted-facts-12833.test.ts
+test/embed-backfill-free-model-13159.test.ts
 test/embed-once-per-content-version.serial.test.ts
 test/embed-spend-hardening-12058.test.ts
 test/embed-stale-images-managed-6529.test.ts
@@ -545,6 +546,7 @@ test/foreign-database-refusal-12629.test.ts
 test/forget-door-landed-gst2517.test.ts
 test/forget-one-id-9738.test.ts
 test/frontmatter-reserved-keys-6454.test.ts
+test/full-sync-follows-renames-13399.test.ts
 test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
@@ -1088,6 +1090,7 @@ test/readers-noncanonical.test.ts
 test/reason-trailers-gbra217.test.ts
 test/recall-page-fill.test.ts
 test/receipt-compaction-newest-sync-gbra130.test.ts
+test/reclone-keeps-local-work.test.ts
 test/reconcile-clears-stalled-hold-7364.test.ts
 test/reconcile-publish-opt-out-gst2250.test.ts
 test/recorded-read-gate.test.ts
@@ -1105,6 +1108,7 @@ test/remember-batch-entity-7432.test.ts
 test/remember-companion-worktree-drift.test.ts
 test/remember-cross-entity-duplicate-11411.test.ts
 test/remember-holding-trust-marker-10286.test.ts
+test/remember-items-say-what-remember-says.test.ts
 test/remember-pageless-entity-gst2446.test.ts
 test/remember-refresh-syncing-diagnosis.test.ts
 test/remember-restated-private-2875.test.ts
@@ -1274,6 +1278,7 @@ test/sync-holds-only-converge-7327.test.ts
 test/sync-holds-wave-gbra133.test.ts
 test/sync-import-provenance-disk.test.ts
 test/sync-inexact-rename-6729.test.ts
+test/sync-keeps-moved-pages-14041.test.ts
 test/sync-landing-gaps.test.ts
 test/sync-legacy-edit-import-7338.test.ts
 test/sync-legacy-holds.test.ts

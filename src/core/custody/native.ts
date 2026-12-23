@@ -1,8 +1,8 @@
 /**
  * The file that a program reads a credential from. Every rule is checked again on every use, through one open descriptor,
- * and on the real place of the file: nothing that another user could have put there counts as the owner's credential.
+ * and on every step of the way to it: nothing that another user could have put there counts as the owner's credential.
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, statSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readlinkSync, readSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { checkContent, maxBytesOf } from './content.ts';
 import { isInside, nativePath, resolveReal } from './destination.ts';
@@ -40,14 +40,17 @@ export function __trustFoldersAboveForTest(folder: string | null): void { truste
 const statOrNull = (path: string): BigIntStats | null => lstatSync(path, { bigint: true, throwIfNoEntry: false }) ?? null;
 const invalid = (reason: InvalidReason, at: string): NativeFile => ({ state: 'invalid', reason, at });
 
-/** The first folder above the file where another user could swap it. */
-function openFolderAbove(path: string): string | null {
-  for (let at = dirname(path); at !== trustedAbove; at = dirname(at)) {
-    const stat = statSync(at);
-    if ((stat.mode & 0o022) !== 0 || stat.uid !== 0 && stat.uid !== process.geteuid?.()) return at;
-    if (dirname(at) === at) break;
-  }
-  return null;
+/** The first folder or link on the way to a place, through every link, that another user could change. */
+function openStep(path: string): string | null {
+  const way = path.replace(/(?<=.)\/+$/, ''); // a slash at the end would hide a link
+  if (way === trustedAbove) return null;
+  const above = dirname(way), open = above === way ? null : openStep(above);
+  if (open !== null) return open;
+  const stat = lstatSync(way);
+  if (stat.uid !== 0 && stat.uid !== process.geteuid?.()) return way;
+  // Not `join`: it drops a `..` behind a link, which the system follows from where the link leads.
+  if (stat.isSymbolicLink()) { const to = readlinkSync(way); return openStep(to.startsWith('/') ? to : `${above}/${to}`); }
+  return (stat.mode & 0o022) === 0 ? null : way;
 }
 
 function ruleBroken(stat: BigIntStats): InvalidReason | null {
@@ -70,7 +73,7 @@ export function readNative(described: string, type: CredentialType, remote: stri
     if (!stat) return { state: 'missing' };
     const broken = ruleBroken(stat);
     if (broken) return invalid(broken, path);
-    const folder = openFolderAbove(path);
+    const folder = openStep(dirname(named));
     if (folder !== null) return invalid('unsafe_permissions', folder);
     if (stat.size > BigInt(maxBytesOf(type))) return invalid('too_large', path);
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
