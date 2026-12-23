@@ -110,8 +110,8 @@ interface DecisionRow extends RevisionRow {
   origin: 'database' | 'git'; home_source_id: string | null; git_blob: string | null; evidence: unknown; git_export: 'never' | null;
 }
 
-/** The name member `m` of decision `r` has now. */
-const MEMBER_SLUG = `COALESCE((SELECT h.new_slug FROM slug_rename_history h
+/** The name member `m` of decision `r` has now; a purged page's is its marker without the hashes of its names, which may not reach a decision file. */
+const MEMBER_SLUG = `COALESCE((SELECT regexp_replace(h.new_slug, '^(~purged/[^/]+)/.*$', '\\1') FROM slug_rename_history h
     WHERE h.source_id = m.member->>'source_id' AND h.old_slug = m.member->>'slug' AND h.created_at >= GREATEST(r.decided_at, (m.member->>'since')::timestamptz)
     ORDER BY h.created_at, h.new_slug LIMIT 1), m.member->>'slug')`;
 

@@ -555,6 +555,22 @@ describe('with a repository', () => {
     expect(await linked()).toEqual(['default:people/alice-example', 'source-b:people/alice-example']);
   });
 
+  test('a purged page of another source leaves no trace of its last name in the repository when its decision moves', async () => {
+    const members = both('people/alice-example');
+    await cli(['confirm', (await groupOf('people/alice-example', 'people/alice-example'))!]);
+    await rename('people/alice-example', 'people/alice-secret', 'source-b');
+    await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE slug = 'people/alice-secret'");
+    expect((await engine.purgeDeletedPages(72)).slugs).toEqual(['people/alice-secret']);
+    await page('people/alice-example', 'Alice Other', { email: 'other@example.invalid' }, 'source-b');
+    await recordDecisions(engine, [different(members)], 'test: decide the newcomer');
+    const texts = files().map(id => git(dir, 'show', `HEAD:${IDENTITY_DIR}/${id}.md`)).join('\n');
+    expect(texts).toContain('verdict: same');
+    expect(texts).toContain('~purged/');
+    expect(texts).not.toContain(decisionId([ref('people/alice-secret', 'source-b')]));
+    expect(texts).not.toContain('alice-secret');
+    expect(JSON.stringify(await engine.listIdentityDecisions())).not.toContain(decisionId([ref('people/alice-secret', 'source-b')]));
+  });
+
   test('a decision committed by another run between the plan and the write is kept', async () => {
     const pair = both('people/alice-example');
     await recordDecisions(engine, [different(pair)], 'test');
