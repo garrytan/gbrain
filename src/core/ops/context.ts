@@ -1344,6 +1344,7 @@ export function maybeCaptureSearch(
   latency_ms: number,
   vectorEnabled: boolean,
   meta?: HybridSearchMeta | null,
+  libraryEvidencePresent?: boolean,
 ): void {
   if (!isEvalCaptureEnabled(ctx.config)) return;
   void captureEvalCandidate(
@@ -1359,6 +1360,7 @@ export function maybeCaptureSearch(
       detail: null,
       job_id: ctx.jobId ?? null,
       subagent_id: ctx.subagentId ?? null,
+      ...(libraryEvidencePresent ? { libraryEvidencePresent: true } : {}),
     },
     { scrub_pii: isEvalScrubEnabled(ctx.config) },
   );
