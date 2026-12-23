@@ -26,7 +26,7 @@ export async function dedupReader(engine: BrainEngine, remote: boolean, source: 
   if (!remote || source !== 'mcp:extract_facts' || callerIsOwner()) return { compares: () => true, sql: null, readable: async (_db, _sourceId, candidates) => candidates };
   const access = currentCallerAccess();
   const others = forOthers || !!access.audience?.length || !!access.actor || callerIdentities().some(identity => identity.length > 0) || await hasOtherMembers(engine);
-  const sql = await resolveExcludePrivatePages(engine, true) ? (alias: string) => privateProvenanceFilterUnderPolicy(alias, true) : null;
+  const sql = forOthers && access.hidePrivate || await resolveExcludePrivatePages(engine, true) ? (alias: string) => privateProvenanceFilterUnderPolicy(alias, true) : null;
   return {
     compares: visibility => visibility === 'world' || !others,
     sql,
