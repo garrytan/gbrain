@@ -29,7 +29,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -38,6 +38,7 @@ import { configDir, loadConfig } from '../config.ts';
 import { captureGateDecision, fileCaptureIsOff, resolveWritebackConfig, type CaptureGateDecision, type CaptureGateLane, type WritebackMode } from '../facts/writeback-config.ts';
 import { parseCorpusTurns } from './corpus-turns.ts';
 import { CAPTURE_OFF_INFIX, CAPTURE_OFF_SUFFIX, CORPUS_PROGRESS_SUFFIX, parseSegmentFileName, parseWbFileName, writebackOffSidecarJson } from './corpus-segments.ts';
+import { replaceFile } from './corpus-marks.ts';
 
 export { CAPTURE_OFF_INFIX, CAPTURE_OFF_SUFFIX };
 
@@ -112,14 +113,7 @@ export function recordCaptureIfOff(cfg: GBrainConfig | null | undefined, file: s
   const turns = new Set(prior);
   for (const t of parseCorpusTurns(text)) turns.add(t.sha256);
   const record: CaptureOffRecord = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...turns] };
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(record) + '\n', { mode: 0o600 });
-  try {
-    renameSync(tmp, path);
-  } catch (e) {
-    rmSync(tmp, { force: true });
-    throw e;
-  }
+  replaceFile(path, JSON.stringify(record) + '\n');
   return true;
 }
 
