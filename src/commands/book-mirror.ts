@@ -46,6 +46,7 @@ import { isWriteReceipt } from '../core/persistence/types.ts';
 import * as path from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { MinionQueue } from '../core/minions/queue.ts';
+import { normalizeModelId } from '../core/model-id.ts';
 import { waitForCompletion, TimeoutError } from '../core/minions/wait-for-completion.ts';
 import type { MinionJob, MinionJobInput, SubagentHandlerData } from '../core/minions/types.ts';
 import { jobSpendAuthorization, spendSubmitSummary } from '../core/minions/spend-authorization.ts';
@@ -478,7 +479,7 @@ export async function runBookMirrorCmd(engine: BrainEngine, args: string[]): Pro
   for (const ch of chapters) {
     const data: SubagentHandlerData = {
       prompt: buildChapterPrompt(ch, chapters.length, bookTitle, flags.author, contextPack),
-      model: flags.model,
+      model: normalizeModelId(flags.model),
       max_turns: flags.maxTurns,
       // CODEX HIGH-1 FIX: read-only tool allowlist. Subagents cannot call
       // put_page or any mutating op. Their only output is final_message text.
