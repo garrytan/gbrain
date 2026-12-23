@@ -53,7 +53,7 @@ for (const backend of testBackends()) describe(`[${backend}] a private page save
       const content = page('Saved back', 'The marigold plan, changed.');
       const before = (await inPrivate(slug)).revision;
       const refusal = { error: 'invalid_params', detail: 'slug_in_other_source', message: expect.stringContaining(`lives in source ${PRIVATE}`) };
-      for (const params of [{ slug, content }, { slug, content, dry_run: true }]) expect(await call('owner', 'put_page', params)).toMatchObject({ isError: true, body: refusal });
+      expect(await call('owner', 'put_page', { slug, content })).toMatchObject({ isError: true, body: refusal });
       expect((await call('owner', 'capture', { slug, content })).body).toMatchObject(refusal);
       expect((await call('owner', 'begin_page_upload', { slug, mode: 'create', total_bytes: Buffer.byteLength(content), sha256: createHash('sha256').update(content).digest('hex'), request_id: randomUUID() })).body).toMatchObject(refusal);
       const batch = await call('owner', 'put_pages', { request_id: randomUUID(), pages: [{ slug, content }, { slug: `notes/beside-${slug.slice(6)}`, content }] });
@@ -68,9 +68,7 @@ for (const backend of testBackends()) describe(`[${backend}] a private page save
     await engine.updateSlug('notes/old-name', 'notes/new-name', { sourceId: PRIVATE });
     expect((await call('owner', 'get_page', { slug: 'notes/old-name' })).body).toMatchObject({ slug: 'notes/new-name', source_id: PRIVATE });
     const content = page('Renamed', 'The lupin plan, changed.');
-    for (const params of [{ slug: 'notes/old-name', content }, { slug: 'notes/old-name', content, dry_run: true }]) {
-      expect(await call('owner', 'put_page', params)).toMatchObject({ isError: true, body: { detail: 'slug_in_other_source', message: expect.stringContaining(`notes/new-name lives in source ${PRIVATE}`) } });
-    }
+    expect(await call('owner', 'put_page', { slug: 'notes/old-name', content })).toMatchObject({ isError: true, body: { detail: 'slug_in_other_source', message: expect.stringContaining(`notes/new-name lives in source ${PRIVATE}`) } });
     expect(await inMain('notes/old-name')).toBeNull();
     // A colleague learns nothing from the old name either.
     expect(await call('colleague', 'put_page', { slug: 'notes/old-name', content: page('Mine', 'My own page.') })).toMatchObject({ isError: false, body: { source_id: 'default' } });

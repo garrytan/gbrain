@@ -12323,6 +12323,7 @@ function privateSourceOwner(config) {
 var PRIVATE_TO_KEY = "private_to";
 var init_private_source = __esm(() => {
   init_contract();
+  init_sources_load();
 });
 
 // src/core/sources-load.ts
