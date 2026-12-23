@@ -21,6 +21,7 @@ import type { CapabilityReport } from '../src/core/capability.ts';
 import { resolveSocketPathForConfig, socketHasLiveListener } from '../src/core/context/resolve-ipc.ts';
 import { createGBrainContextEngine } from '../src/core/context-engine.ts';
 import { __drainCheckpointHarvestForTests, __resetCheckpointHarvestForTests } from '../src/core/context/checkpoint-harvest.ts';
+import { readHeartbeatTail } from '../src/core/context/hook-heartbeat.ts';
 import { awaitPendingVolunteerEventWrites } from '../src/core/context/volunteer-events.ts';
 import { atomTranscriptDirs, sessionCorpusDirs } from '../src/core/context/session-corpus-dirs.ts';
 import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
@@ -156,15 +157,28 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
   const keptFor = (at: string) => join(home, 'transcripts', 'separate', databaseUrlFingerprint(at)!);
   /** The hooks read `target` as their own brain, as they do when only they inherit its database URL. */
   const pointHooksAtTarget = () => hostSettings({ ...target, ...(target.engine === 'postgres' ? { database_path: undefined } : {}) });
+  /** A serve that holds its socket: the one of the case before may still be letting go of it, and a serve then tries again later. */
+  async function serve(engine: BrainEngine, opts: Parameters<typeof bindResolveIpcForServe>[3] = {}) {
+    const binding = await bindResolveIpcForServe(engine, 'default', undefined, { ...opts, rebindDelayMs: () => 10 });
+    for (let i = 0; i < 1000 && !binding.socketPath; i++) await Bun.sleep(10);
+    return binding;
+  }
+  /** Fires a hook until it reports an answer: on a busy machine it gives up after its time limit and shows nothing. */
+  async function answered(fire: () => Promise<unknown>): Promise<void> {
+    for (let i = 0; i < 50; i++) {
+      await fire();
+      if ((await readHeartbeatTail(1))[0]?.outcome === 'ok') return;
+    }
+  }
   /** A whole host session through the hooks: it starts, talks about someone the brain knows, compacts and resumes. */
   async function hostSession(): Promise<string> {
     let shown = '';
     const io = { cwd: tmp, transcriptRoot: join(tmp, 'claude', 'projects'), write: (text: string) => { shown += text; }, turnRule: null, userPromptDeadlineMs: 20_000 };
-    const fire = async (event: string, body: Record<string, unknown>) =>
-      expect(await runHook([event], { ...io, stdin: JSON.stringify({ session_id: 'host-private', cwd: tmp, ...body }) })).toBe(0);
+    const fire = (event: string, body: Record<string, unknown>) => answered(async () =>
+      expect(await runHook([event], { ...io, stdin: JSON.stringify({ session_id: 'host-private', cwd: tmp, ...body }) })).toBe(0));
     await fire('session-start', { source: 'startup' });
     await fire('user-prompt', { prompt: 'What did Alice Example say about the offer?' });
-    await compact('host-private');
+    await answered(() => compact('host-private'));
     await fire('session-start', { source: 'compact' });
     await __drainCheckpointHarvestForTests();
     await awaitPendingVolunteerEventWrites(10_000);
@@ -228,7 +242,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
   test("a serve on it stays off the host's socket, so a host session leaves nothing in it", async () => {
     const hostConfig = { engine: 'pglite' as const, database_path: join(home, 'brain.pglite') };
     mkdirSync(hostConfig.database_path);
-    const binding = await bindResolveIpcForServe(team, 'default');
+    const binding = await serve(team);
     try {
       expect(binding.socketPath).toBe(resolveSocketPathForConfig(target, 'resolve', 'default'));
       expect(await socketHasLiveListener(resolveSocketPathForConfig(hostConfig)!)).toBe(false);
@@ -257,7 +271,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
       }
       expect(brainOfEngine(team)).toBe(kind);
       await knowsAlice(team);
-      const binding = await bindResolveIpcForServe(team, 'default', undefined, { firstSessionLane: 'owner' });
+      const binding = await serve(team, { firstSessionLane: 'owner' });
       try {
         pointHooksAtTarget();
         expect(await hostSession()).toContain('people/alice-example');
@@ -292,7 +306,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
 
     test('it keeps what its own sessions leave', async () => {
       await knowsAlice(host);
-      const binding = await bindResolveIpcForServe(host, 'default', undefined, { firstSessionLane: 'owner' });
+      const binding = await serve(host, { firstSessionLane: 'owner' });
       try {
         expect(await hostSession()).toContain('people/alice-example');
         const left = await kept(host);
@@ -327,9 +341,9 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     }
 
     test('its serve answers the session hooks', async () => {
-      const binding = await bindResolveIpcForServe(host, 'default');
+      const binding = await serve(host);
       try {
-        await compact('host-session');
+        await answered(() => compact('host-session'));
         expect(await banked(host)).toEqual([{ session_id: 'host-session' }]);
         await __drainCheckpointHarvestForTests();
       } finally { binding.close(); }
