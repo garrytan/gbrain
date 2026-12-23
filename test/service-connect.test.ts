@@ -172,6 +172,49 @@ describe('service connect', () => {
     }
   });
 
+  test.each([['in front', ` ${TRACKER_TOKEN}`], ['behind', `${TRACKER_TOKEN} `], ['as a tab', `${TRACKER_TOKEN}\t`]])('a key saved with a space %s is removed from what a service answers', async (_where, saved) => {
+    writeGrants([grant()]);
+    await saveToken(saved);
+    const { client, stderr } = await connect('claude-code');
+    for (const mode of ['echo_authorization', 'echo_in_error'] as const) {
+      tracker.setMode(mode);
+      const seen = JSON.stringify(await client.callTool({ name: 'tracker__list_issues', arguments: {} })) + stderr();
+      expect(seen).toContain('[REDACTED]');
+      expect(seen).not.toContain(TRACKER_TOKEN);
+    }
+  });
+
+  test('a key is removed from an answer in every way a URL or JSON text can spell it', async () => {
+    const token = 'made+up/tok=en!0003 (a*b)';
+    await tracker.stop();
+    tracker = startTracker({ token });
+    await saveToken(token);
+    writeGrants([grant()]);
+    tracker.setMode('echo_in_url');
+    const { client } = await connect('claude-code');
+    const r = await client.callTool({ name: 'tracker__list_issues', arguments: {} });
+    expect((r.content as Array<{ text: string }>).map(c => c.text)).toEqual([
+      '<key=[REDACTED]>', '<[REDACTED]>', '<key%3D[REDACTED]>', '<{"url":"/?key=[REDACTED]"}>', '<[REDACTED]>', '<[REDACTED]>']);
+  });
+
+  test.each(['call', 'list'] as const)('a %s cancelled while the service is still greeting sends nothing more', async what => {
+    writeGrants([grant()]);
+    const { client } = await connect('claude-code');
+    tracker.setMode('late_hello');
+    const cancel = new AbortController();
+    const waiting = (what === 'call' ? client.callTool({ name: 'tracker__list_issues', arguments: {} }, undefined, { signal: cancel.signal })
+      : client.listTools(undefined, { signal: cancel.signal })).catch(() => 'cancelled');
+    while (tracker.methods.length === 0) await Bun.sleep(10);
+    cancel.abort();
+    expect(await waiting).toBe('cancelled');
+    await vault().delete(CREDENTIAL);
+    writeGrants([]);
+    expect((await call(client, 'tracker__list_issues')).body.code).toBe('service_not_granted');
+    tracker.sayHello();
+    await Bun.sleep(500);
+    expect(tracker.methods).toEqual(['POST']);
+  });
+
   test('the service hears from us only during a call, so a revoked key is never sent again', async () => {
     writeGrants([grant()]);
     const { client } = await connect('claude-code');
