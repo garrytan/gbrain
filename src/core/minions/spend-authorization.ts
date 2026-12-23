@@ -21,8 +21,8 @@ import { shellQuote, type Action, type Effect } from '../agent-output.ts';
 import { DEFAULT_PAID_CAP_USD, resumeMaxUsd, type Authorization } from '../consent.ts';
 import { opError } from '../ops/contract.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
-import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
-import { GroupBudgetRefusal, RESERVATION_TTL_MS, readGroupSpend, reserveGroup, settle, type GroupSpend } from './budget-meter.ts';
+import { withAIInvocationGuard, withAIInvocationMeter } from '../ai/invocation-guard.ts';
+import { GroupBudgetRefusal, logGroupSpend, RESERVATION_TTL_MS, readGroupSpend, reserveGroup, settle, type GroupSpend } from './budget-meter.ts';
 import { actualCents, maximumInvocationCents, unboundedInvocationCause } from './delegated-spend.ts';
 import { UnrecoverableError } from './errors.ts';
 import { RateLeaseUnavailableError } from './rate-leases.ts';
@@ -278,10 +278,32 @@ async function logSpendBasis(engine: BrainEngine, job: MinionJob, record: SpendA
 }
 
 /**
+ * Adds what a job without a limit spends to its group, for `jobs list --group`. It only watches finished calls: the job
+ * waits for nothing before a call, and a row that can't be saved never costs it an answer it paid for.
+ */
+async function countSpend<T>(engine: BrainEngine, job: MinionJob, budgetKey: string, run: () => Promise<T>): Promise<T> {
+  const prices = await loadPricingOverrides(engine);
+  const rows: Promise<void>[] = [];
+  let unpriced = false;
+  try {
+    return await withAIInvocationMeter(({ call, outcome, usage }) => {
+      const spent = actualCents(call, usage, prices);
+      if (spent !== null) rows.push(logGroupSpend(engine, { budgetKey, cents: spent, operation: call.operation, model: call.model }).catch(error => {
+        process.stderr.write(`[spend] Job ${job.id}: $${(spent / 100).toFixed(4)} couldn't be added to its total: ${(error as Error).message}\n`);
+      }));
+      else if (outcome === 'ok' && !unpriced) {
+        unpriced = true;
+        process.stderr.write(`[spend] Job ${job.id}: the cost of ${call.model} is unknown, so \`gbrain jobs list --group\` doesn't count it. Register its price with \`gbrain pricing set\`.\n`);
+      }
+    }, run);
+  } finally { await Promise.all(rows); }
+}
+
+/**
  * Runs one claimed job's handler under its spend authorization. NULL rows
- * run exactly as before. A record runs under the invocation guard, uncapped
- * ones too, so that `jobs list --group` shows what the group has cost; only a
- * capped one is refused. The guard is nested inside any outer guard (both must admit): each
+ * run exactly as before. An uncapped record reserves nothing and is
+ * only watched (countSpend). A capped record runs under the
+ * invocation guard, nested inside any outer guard (both must admit): each
  * attempt reserves its maximum against the group and settles its usage; an
  * attempt with unknown usage keeps its maximum charged. Refusals are typed:
  * settled exhaustion (or a model without a price under a user cap) is
@@ -302,7 +324,8 @@ export async function runWithJobSpend<T>(
   if (!record) return handler(ctx);
   const budgetKey = `group:${record.group_id}`;
   const spendCtx: MinionJobContext = { ...ctx, spend: { record, budget_key: budgetKey } };
-  const capCents = record.cap_usd === null ? null : cents(record.cap_usd);
+  if (record.uncapped) return countSpend(engine, job, budgetKey, () => handler(spendCtx));
+  const capCents = cents(record.cap_usd!);
   const seen: { refusal: SpendGroupRefusedError | SpendGroupPressureError | null } = { refusal: null };
   let warned = false;
   const pricingOverrides = await loadPricingOverrides(engine);
@@ -310,13 +333,12 @@ export async function runWithJobSpend<T>(
     const max = maximumInvocationCents(call, pricingOverrides);
     if (max === null) {
       const kind = unboundedInvocationCause(call, pricingOverrides);
-      if (capCents !== null && record.cap_source === 'user') throw (seen.refusal = await spendRefusal(engine, job, record, { kind, model: call.model }));
+      if (record.cap_source === 'user') throw (seen.refusal = await spendRefusal(engine, job, record, { kind, model: call.model }));
       if (!warned) {
         warned = true;
-        const under = capCents === null ? '' : ` unmetered under its ${record.cap_source} $${record.cap_usd!.toFixed(2)} cap`;
         process.stderr.write(kind === 'no_context_ceiling'
-          ? `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has a known price but no known context-token ceiling; job ${job.id} runs it${under}, and its cost is unknown.\n`
-          : `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has no known price; job ${job.id} runs it${under}, and its cost is unknown. Register its rate with \`gbrain pricing set\` to meter it.\n`);
+          ? `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has a known price but no known context-token ceiling; job ${job.id} runs it unmetered under its ${record.cap_source} $${record.cap_usd!.toFixed(2)} cap.\n`
+          : `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has no known price; job ${job.id} runs it unmetered under its ${record.cap_source} $${record.cap_usd!.toFixed(2)} cap. Register its rate with \`gbrain pricing set\` to meter it.\n`);
       }
     }
     let hold;
@@ -326,7 +348,7 @@ export async function runWithJobSpend<T>(
     } catch (error) {
       if (!(error instanceof GroupBudgetRefusal)) throw error;
       if (error.kind === 'pressure' && await pressureRenewals(engine, job.id, budgetKey) < MAX_PRESSURE_RENEWALS) {
-        throw (seen.refusal = new SpendGroupPressureError(budgetKey, error.spend.liveCents, capCents!));
+        throw (seen.refusal = new SpendGroupPressureError(budgetKey, error.spend.liveCents, capCents));
       }
       throw (seen.refusal = await spendRefusal(engine, job, record, { kind: 'cost', overdueHolds: true }));
     }

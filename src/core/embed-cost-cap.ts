@@ -11,7 +11,7 @@
 import { formatUsdAmount } from './budget/format-usd.ts';
 import type { CapSource } from './consent.ts';
 import { BudgetExhausted, BudgetTracker, type PricingOverrides } from './budget/budget-tracker.ts';
-import { withBudgetTracker } from './ai/gateway.ts';
+import { getCurrentBudgetTracker, withBudgetTracker } from './ai/gateway.ts';
 import { shellQuote } from './shell-quote.ts';
 
 /** Abort reason set by `embedCostCap` on exhaustion so install paths distinguish a cost-cap stop from operator/watchdog cancellation. */
@@ -41,6 +41,12 @@ export interface EmbedCostStopFields {
   outstanding_usd?: number;
   cap_source?: CapSource;
   resume_command?: string;
+}
+
+/** An approved run without a cap shows what it has cost so far. */
+export const embedSpendShown = (): boolean => getCurrentBudgetTracker() !== null;
+export function showEmbedSpend<T>(pricingOverrides: PricingOverrides | undefined, run: () => Promise<T>): Promise<T> {
+  return withBudgetTracker(new BudgetTracker({ label: 'embed', showSpend: true, pricingOverrides }), run);
 }
 
 /**

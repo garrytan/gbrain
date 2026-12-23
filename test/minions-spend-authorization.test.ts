@@ -11,7 +11,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
-import { invokeAI } from '../src/core/ai/invocation-guard.ts';
+import { hasAIInvocationGuard, invokeAI } from '../src/core/ai/invocation-guard.ts';
 import { readGroupSpend } from '../src/core/minions/budget-meter.ts';
 import { chatInvocation } from '../src/core/ai/guarded-generation.ts';
 import {
@@ -180,13 +180,25 @@ describe('per-acquisition fence', () => {
 });
 
 describe('uncapped records', () => {
-  test('refuse nothing, and count what the job spent for `jobs list --group`', async () => {
+  test('reserve nothing, and count what the job spent for `jobs list --group`', async () => {
     const spend = jobSpendAuthorization({ uncapped: true, via: 'max_usd' }, { command: 'enrich', of: 1 });
     const job = await claimed('subagent', {}, spend);
     let sawSpend = false;
     await runWithJobSpend(engine, job, ctxFor(job), async (ctx) => { sawSpend = ctx.spend?.record.uncapped === true; await attempt(300, 100); await attempt(300, 100, 'example:unpriced-model'); });
     expect(sawSpend).toBe(true);
+    expect(await engine.executeRaw('SELECT 1 FROM mcp_spend_reservations')).toEqual([]);
     expect(await readGroupSpend(engine, `group:${spend.group_id}`)).toMatchObject({ committedCents: 100, liveCents: 0 });
+  });
+
+  test('are only watched: a count that cannot be saved keeps the paid answer, and no call waits for the database', async () => {
+    const spend = jobSpendAuthorization({ uncapped: true, via: 'max_usd' }, { command: 'enrich', of: 1 });
+    const job = await claimed('subagent', {}, spend);
+    let guarded = true;
+    await engine.executeRaw('ALTER TABLE mcp_spend_log RENAME TO mcp_spend_log_away');
+    try {
+      expect(await runWithJobSpend(engine, job, ctxFor(job), async () => { guarded = hasAIInvocationGuard(); return attempt(300, 100); })).toBe('ok');
+    } finally { await engine.executeRaw('ALTER TABLE mcp_spend_log_away RENAME TO mcp_spend_log'); }
+    expect(guarded).toBe(false);
   });
 });
 
