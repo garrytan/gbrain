@@ -110,6 +110,14 @@ describe('a device whose token has expired', () => {
     expect(await alert(tablet.token)).toMatchObject({ status: 200, result: { status: 'queued' } });
   });
 
+  test('what the device sent before its token expired doesn\'t count against its first alert', async () => {
+    const tablet = pair('tablet-a');
+    nowMs = t0 + 30 * DAY - 60_000;
+    for (let i = 0; i < 25; i++) expect((await (i % 2 ? chore : alert)(tablet.token)).result).toMatchObject({ status: 'queued' });
+    nowMs = t0 + 30 * DAY + 1_000;
+    expect((await alert(tablet.token)).result).toMatchObject({ status: 'queued' });
+  });
+
   test('it can\'t flood the parent, take room from the child\'s other devices, or write into an earlier thread', async () => {
     const tablet = pair('tablet-a');
     const earlier = await chore(tablet.token);
@@ -138,6 +146,8 @@ describe('a device whose token has expired', () => {
     db.query("UPDATE relay_tokens SET expires_at = 'zz' WHERE token_id = ?").run(tablet.record.token_id);
     db.close();
     expect((await call(tablet.token, 'relay_poll')).status).toBe(401);
+    expect((await alert(tablet.token)).result).toMatchObject({ status: 'queued' });
+    expect((await doctor()).details).toMatchObject({ devices_expired: 1 });
     nowMs = t0 + 31 * DAY;
     expect((await rpc(parent.token, 'ping')).status).toBe(401);
   });
@@ -182,8 +192,7 @@ describe('an alert that can\'t be handed over', () => {
     nowMs = t0 + 8 * DAY;
     for (let i = 0; i < 2; i++) await listener.runOnce(nowMs += 2 * 60_000);
     const { result } = await alert(other.token);
-    nowMs += 2 * 60_000;
-    await listener.runOnce(nowMs);
+    for (let i = 0; i < 2; i++) await listener.runOnce(nowMs += 2 * 60_000);
     expect(store.getMessageForChild('child-a', result.message_id, nowMs)?.status).toBe('dispatched');
     // The old ones take turns too: every one of them is tried again.
     const before = nowMs;
@@ -191,6 +200,17 @@ describe('an alert that can\'t be handed over', () => {
     const db = new Database(dbPath, { readonly: true });
     expect(db.query('SELECT COUNT(*) AS waiting, COUNT(*) FILTER (WHERE updated_at > ?) AS tried FROM relay_messages').get(new Date(before).toISOString())).toEqual({ waiting: 41, tried: 41 });
     db.close();
+  });
+
+  test('an older alert that failed once isn\'t pushed back by new ones', async () => {
+    const tablet = pair('tablet-a', { ttl_seconds: 300 * 24 * 60 * 60 });
+    const { result } = await alert(tablet.token);
+    await (await listen(1)).listener.runOnce(nowMs);
+    const { listener } = await listen(0);
+    nowMs += 60_000;
+    for (let i = 0; i < 20; i++) await alert(tablet.token);
+    await listener.runOnce(nowMs += 60_000);
+    expect(store.getMessageForChild('child-a', result.message_id, nowMs)?.status).toBe('awaiting_parent');
   });
 
   test.each([

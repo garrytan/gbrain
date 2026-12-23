@@ -31,6 +31,7 @@ import type {
   RelayUpstreamWorkItem,
   RelayVideoPermissionAuditInput,
 } from './types.ts';
+import { hasExpired } from './types.ts';
 
 export const RELAY_MAX_ACTIVE_MESSAGES_PER_CHILD = 200;
 export const RELAY_MAX_MESSAGES_PER_CHILD_PER_DAY = 5000;
@@ -49,8 +50,8 @@ const isUndeliveredAlert = (row: MessageRow): boolean => row.intent === CRISIS_A
 const ALERT_ANSWER_MS = 7 * DAY_MS;
 /** Kept this much longer than the card says, so an answer given at the last minute can still pass its undo time. */
 const ALERT_SETTLE_MS = DAY_MS;
-/** Safety alerts are leased before anything else, so a backlog of ordinary cards never holds one up. New messages go before tried ones and those take turns, so cards that keep failing never hold up another. */
-const LEASE_ORDER_SQL = `(intent IS '${CRISIS_ALERT_INTENT}') DESC, (status = 'queued') DESC, updated_at, rowid`;
+/** Safety alerts are leased before anything else, so a backlog of ordinary cards never holds one up. A failed attempt puts a message behind the ones waiting by then, so neither cards that keep failing nor new ones ever hold up another for good. */
+const LEASE_ORDER_SQL = `(intent IS '${CRISIS_ALERT_INTENT}') DESC, updated_at, rowid`;
 const ACTIVE_SQL = `status IN ('queued', 'dispatched', 'awaiting_parent')`;
 const TERMINAL = new Set<RelayMessageStatus>(['answered', 'failed', 'expired', 'cancelled']);
 const NEVER_LEASED = '1970-01-01T00:00:00.000Z';
@@ -316,7 +317,8 @@ export class SqliteRelayMessages {
     const child = input.principal.child_id;
     const count = (sql: string, ...params: Array<string | number>): number => (this.stmt(sql).get(...params) as { n: number }).n;
     if (count('SELECT COUNT(*) AS n FROM relay_messages WHERE child_id = ? AND created_at >= ?', child, isoAt(nowMs - DAY_MS)) >= RELAY_MAX_MESSAGES_PER_CHILD_PER_DAY) return true;
-    if (input.principal.expires_at <= isoAt(nowMs) && count('SELECT COUNT(*) AS n FROM relay_messages WHERE child_id = ? AND token_id = ? AND created_at >= ?', child, input.principal.token_id, isoAt(nowMs - 60 * 60 * 1000)) >= RELAY_ALERTS_PER_EXPIRED_TOKEN_PER_HOUR) return true;
+    const expired = hasExpired(input.principal, nowMs);
+    if (expired && count(`SELECT COUNT(*) AS n FROM relay_messages WHERE child_id = ? AND token_id = ? AND intent IS '${CRISIS_ALERT_INTENT}' AND created_at >= ? AND created_at >= ?`, child, input.principal.token_id, isoAt(nowMs - 60 * 60 * 1000), input.principal.expires_at) >= RELAY_ALERTS_PER_EXPIRED_TOKEN_PER_HOUR) return true;
     // Cards waiting for a parent program that is down stay active, so they must never crowd out a safety alert, nor alerts another request.
     if (input.intent !== CRISIS_ALERT_INTENT && !TERMINAL.has(status) && count(`SELECT COUNT(*) AS n FROM relay_messages WHERE child_id = ? AND intent IS NOT '${CRISIS_ALERT_INTENT}' AND ${ACTIVE_SQL}`, child) >= RELAY_MAX_ACTIVE_MESSAGES_PER_CHILD) return true;
     if (input.intent !== CHANNEL_REQUEST_INTENT) return false;
@@ -331,7 +333,7 @@ export class SqliteRelayMessages {
 
   createMessage(request: CreateRelayMessageInput, nowMs: number = Date.now()): CreateRelayMessageOutcome {
     // An alert from an expired token always starts its own thread: it must not reach into the child's earlier ones.
-    const input = request.principal.expires_at <= isoAt(nowMs) ? { ...request, thread_id: undefined, reply_to: undefined } : request;
+    const input = hasExpired(request.principal, nowMs) ? { ...request, thread_id: undefined, reply_to: undefined } : request;
     return this.tx(() => {
       const child = input.principal.child_id;
       const nowIso = isoAt(nowMs);

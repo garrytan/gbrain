@@ -57,7 +57,7 @@ export function countUndeliveredParentCards(dbPath: string, nowMs: number = Date
     ) as Pick<UndeliveredParentCards, 'alerts_lost' | 'alerts_waiting' | 'cards_lost'>;
     const devices = db.prepare(
       `SELECT COUNT(*) FILTER (WHERE ends_at <= ?) AS devices_expired, COUNT(*) FILTER (WHERE ends_at > ? AND ends_at <= ?) AS devices_expiring
-       FROM (SELECT MAX(expires_at) AS ends_at FROM relay_tokens WHERE role = 'kid_agent' AND revoked_at IS NULL AND last_used_at IS NOT NULL
+       FROM (SELECT MAX(CASE WHEN julianday(expires_at) IS NULL THEN '' ELSE expires_at END) AS ends_at FROM relay_tokens WHERE role = 'kid_agent' AND revoked_at IS NULL AND last_used_at IS NOT NULL
          GROUP BY device_id, child_id)`,
     ).get(now, now, new Date(nowMs + TOKEN_EXPIRY_NOTICE_MS).toISOString()) as Pick<UndeliveredParentCards, 'devices_expired' | 'devices_expiring'>;
     return { ...row, ...devices };

@@ -607,6 +607,9 @@ export interface RelayTokenPrincipal {
   expires_at: string;
 }
 
+/** A date that can't be read counts as expired. */
+export const hasExpired = (row: { expires_at: string }, nowMs: number): boolean => !(Date.parse(row.expires_at) > nowMs);
+
 export interface RelayTokenRecord {
   token_id: string;
   device_id: string;

@@ -13,6 +13,7 @@ import { isoAt } from './store-sqlite-messages.ts';
 import { SqliteRelayV11 } from './store-sqlite-v1-1.ts';
 import { RelayStoreSecurityError, assertPrivateSidecars, openHardenedRelayDb } from './store-sqlite-open.ts';
 import {
+  hasExpired,
   RELAY_ALL_INTENTS,
   type ChoreCheckinResponse,
   type RelayAnyIntentName,
@@ -118,7 +119,7 @@ export class SqliteRelayStore extends SqliteRelayV11 implements RelayStore {
     const row = this.stmt(`SELECT ${TOKEN_COLUMNS}, token_sha256 FROM relay_tokens WHERE token_sha256 = ?`).get(digest) as TokenRow | null;
     if (!row || !safeHexEqual(row.token_sha256, digest)) return null;
     const nowIso = isoAt(nowMs);
-    if (row.revoked_at !== null || (row.expires_at <= nowIso && !(opts.accept_expired && row.role === 'kid_agent'))) return null;
+    if (row.revoked_at !== null || (hasExpired(row, nowMs) && !(opts.accept_expired && row.role === 'kid_agent'))) return null;
     if (row.role !== 'kid_agent' && row.role !== 'parent_device') return null;
     if (row.last_used_at === null || nowMs - Date.parse(row.last_used_at) >= LAST_USED_GRANULARITY_MS) {
       this.tx(() => {

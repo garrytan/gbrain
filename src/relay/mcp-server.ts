@@ -13,7 +13,7 @@ import { bareIp, classifyIp, isWildcardHost, localInterfaceAddresses, parseHostH
 import { executeRelayTool, isRelayToolName, type RelayToolResult } from './operations.ts';
 import { CRISIS_ALERT_INTENT } from './parent-card-intents.ts';
 import { RELAY_FROZEN_TOOL_DEFINITIONS, preScanJsonBody } from './schema.ts';
-import { RELAY_ALL_INTENTS, RELAY_ENDPOINT_PATH, RELAY_MAX_BODY_BYTES, type RelayStore, type RelayTokenPrincipal } from './types.ts';
+import { hasExpired, RELAY_ALL_INTENTS, RELAY_ENDPOINT_PATH, RELAY_MAX_BODY_BYTES, type RelayStore, type RelayTokenPrincipal } from './types.ts';
 import type { YoutubeFetchImpl } from './youtube-channel.ts';
 
 export const RELAY_DEFAULT_PORT = 8719;
@@ -93,8 +93,6 @@ function rpcResult(id: RpcId, result: unknown): Response {
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-
-const isExpired = (principal: RelayTokenPrincipal, nowMs: number): boolean => !(Date.parse(principal.expires_at) > nowMs);
 
 /** What a paired device may still do after its token expired: send a safety alert, and the calls an MCP client makes before that, which show nothing of the child's. */
 function openToExpiredToken(body: Record<string, unknown>): boolean {
@@ -301,7 +299,7 @@ export class RelayMcpHandler {
         store: this.opts.store,
         principal,
         canary: this.opts.canary ?? { release_sha: '', config_hash: '' },
-        alertsOnly: isExpired(principal, this.now()),
+        alertsOnly: hasExpired(principal, this.now()),
         rateLimit: { remaining, reset_at: new Date(this.now() + 60_000).toISOString() },
         youtube: { apiKey: this.opts.youtubeApiKey, fetchImpl: this.opts.youtubeFetchImpl },
         env: this.opts.env,
@@ -379,7 +377,7 @@ export class RelayMcpHandler {
       let bytes = 0;
       let verdict: Verdict;
       // Read before the token's allowance is charged: calls an expired token may not make never use up the room its alert needs.
-      const readEarly = isExpired(principal, this.now()) ? await this.readBody(req) : null;
+      const readEarly = hasExpired(principal, this.now()) ? await this.readBody(req) : null;
       if (readEarly && ('response' in readEarly || !openToExpiredToken(readEarly.value))) {
         verdict = { response: httpError(401, { 'www-authenticate': 'Bearer' }), tool: 'http', status: 'token_expired' };
       } else {
