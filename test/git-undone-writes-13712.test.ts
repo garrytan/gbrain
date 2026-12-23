@@ -159,6 +159,14 @@ describe('what the history has to show for an undone write (writesUndoneInGit)',
   for (const removed of [false, true]) test(`a write that ${removed ? 'removed the file' : 'changed the file'}`, async () => {
     const other = removed ? note(NEXT) : null;
     const mergedInto = (git: (...args: string[]) => string) => { git('checkout', '-q', 'older'); git('merge', '-q', '-s', 'ours', '--no-edit', 'main'); };
+    /** The older branch, which kept its own file, merges the write's branch and a third one in one commit; then the third one's edit is reverted. */
+    const thirdBranch = (merged: string[]) => ({ git, save }: { git: (...args: string[]) => string; save: (text: string | null) => void }) => {
+      const elsewhere = (branch: string) => { git('checkout', '-q', branch); writeFileSync(join(git('rev-parse', '--show-toplevel'), `${branch}.txt`), branch); git('add', '-A'); git('commit', '-qm', branch); };
+      mergedInto(git); git('checkout', '-qb', 'third'); save(note('From the third branch.'));
+      elsewhere('main'); elsewhere('older');
+      git('merge', '-q', '--no-ff', '--no-edit', ...merged); expect(git('rev-list', '--parents', '-1', 'HEAD').split(' ')).toHaveLength(4);
+      git('revert', '--no-edit', 'third');
+    };
     expect({
       reverted: await asks(removed, ({ back }) => back()),
       revertedSha256: await asks(removed, ({ back }) => back(), 'sha256'),
@@ -191,8 +199,12 @@ describe('what the history has to show for an undone write (writesUndoneInGit)',
       mergedIntoTheOlderBranchAndMadeExecutable: await asks(removed, ({ git }) => { mergedInto(git); git('update-index', '--chmod=+x', FILE); git('commit', '-qm', 'executable'); git('checkout', '-q', '--', '.'); }),
       mergedIntoTheOlderBranchAndEditedThere: await asks(removed, ({ git, save, back }) => { mergedInto(git); save(note('A typo.')); back(); }),
       mergedIntoTheOlderBranchAndRemovedThere: await asks(removed, ({ git, save, back }) => { mergedInto(git); save(null); back(); }),
+      mergedIntoTheOlderBranchWithAThirdOne: await asks(removed, thirdBranch(['main', 'third'])),
+      mergedIntoTheOlderBranchWithAThirdOneFirst: await asks(removed, thirdBranch(['third', 'main'])),
+      ownTextMergedIntoTheOlderBranch: await asks(removed, ({ git, file, back }) => { git('checkout', '-q', 'older'); git('merge', '-q', '-s', 'ours', '--no-commit', '--no-ff', 'main'); writeFileSync(file, note('A typo.')); git('add', '-A'); git('commit', '-qm', 'merge'); back(); }),
     }).toEqual({ nothingHappened: 'no', newText: 'no', gone: 'no', onAnotherBranch: 'no', reset: 'no', resetAndOther: 'no', revertedElsewhere: 'no', mergedIntoTheOlderBranch: 'no', addedOnTheOlderBranch: 'no',
-      nextEditThenMergedIntoTheOlderBranch: 'no', mergedIntoTheOlderBranchAndMadeExecutable: 'no', mergedIntoTheOlderBranchAndEditedThere: 'no', mergedIntoTheOlderBranchAndRemovedThere: 'no' });
+      nextEditThenMergedIntoTheOlderBranch: 'no', mergedIntoTheOlderBranchAndMadeExecutable: 'no', mergedIntoTheOlderBranchAndEditedThere: 'no', mergedIntoTheOlderBranchAndRemovedThere: 'no',
+      mergedIntoTheOlderBranchWithAThirdOne: 'no', mergedIntoTheOlderBranchWithAThirdOneFirst: 'no', ownTextMergedIntoTheOlderBranch: 'no' });
   }, 60_000);
   test('a path with other letters, a commit this repository does not have, and a write with no commit', async () => {
     const root = join(dir, '0'), git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();

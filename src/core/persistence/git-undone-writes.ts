@@ -3,9 +3,10 @@
  * left proves nothing by itself: the checkout can be another branch, an older commit or a new clone, the commit read can be
  * older than the write, and the file can be somebody's new one. So the history has to show the undo, at exactly the write's path:
  *
- * - the commit that put the version sync reads there came after the write, on a line of history that took the write over. A
- *   merge that kept its own file took nothing over, so neither it nor a later commit on its line undoes the write;
- * - that version is one the path held before the write.
+ * - the commit sync reads took the write over: it is the write's own commit or follows from one that did, along first parents
+ *   and along a merged branch only where the merge left that branch's file. A merge that kept its own file, or took a third
+ *   branch's, took nothing over, so neither it nor a later commit on its line undoes the write;
+ * - yet it holds a version the path had before the write.
  *
  * `undone` when the file on disk is that version too, `waiting` when it is another one or gone: somebody works on it, or the
  * commit was made without looking at it, so the page stays until the disk settles it.
@@ -56,25 +57,19 @@ export async function writesUndoneInGit(gitRoot: string, head: string, writes: r
   return found;
 }
 
-/** What is known of a path at a commit: it held the version there or before, holds it there, took the write over, and got the version back after it. */
-const HAD = 1, HOLDS = 2, AFTER = 4, BACK = 8;
-
-/** Whether the version `level` the newest commit holds came back after `write`, and was there before it. `changes`: every change of the path. */
+/** Whether the newest commit took `write` over, given that it holds `level`, a version from before the write. `changes`: every change of the path. */
 function broughtBack({ place, parents }: Commits, write: string, level: string, changes: readonly Change[]): boolean {
-  const known = new Uint8Array(parents.length), written = place.get(write), after = new Map(changes.map(change => [place.get(change.commit), change.after]));
+  const written = place.get(write), left = new Map(changes.map(change => [place.get(change.commit), change.after]));
   if (written === undefined) return false;
+  const file: Array<string | null> = Array(parents.length).fill(null), had = new Uint8Array(parents.length), took = new Uint8Array(parents.length);
   for (let at = parents.length - 1; at >= 0; at--) {
-    const from = parents[at]!, changed = after.get(at);
-    const holds = changed !== undefined ? changed === level : from.length > 0 && (known[from[0]!]! & HOLDS) !== 0;
-    let now = holds ? HAD | HOLDS : 0;
-    for (const parent of from) now |= known[parent]! & (HAD | (changed !== undefined || parent === from[0] ? AFTER : 0) | (holds ? BACK : 0));
-    if (at === written) {
-      if (!(now & HAD)) return false;
-      now |= AFTER;
-    } else if (holds && changed !== undefined && now & AFTER) now |= BACK;
-    known[at] = now;
+    const from = parents[at]!, first = from[0], changed = left.get(at);
+    const holds = file[at] = changed !== undefined ? changed : first === undefined ? null : file[first]!;
+    if (holds === level || from.some(parent => had[parent])) had[at] = 1;
+    if (at === written && !had[at]) return false;
+    if (at === written || from.some(parent => took[parent] && (parent === first || file[parent] === holds))) took[at] = 1;
   }
-  return (known[0]! & BACK) !== 0;
+  return took[0] === 1 && file[0] === level;
 }
 
 /** What the commits in the history of `head` changed at `paths`; null when Git gave no complete answer. */
