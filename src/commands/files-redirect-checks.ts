@@ -66,6 +66,22 @@ export function readRedirectPointer(filePath: string): { content: string; fields
 
 /** Differs after every write to a file, also one through a handle that was opened earlier. */
 const versionOf = (path: string): string => { const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true }); return [dev, ino, size, mtimeNs, ctimeNs].join(':'); };
+/**
+ * Waits until a next write must change the file's time. System clocks give the same time to writes within a few milliseconds,
+ * and disks that keep whole seconds to writes within two seconds. Throws when the file is still being written after that.
+ */
+function waitForNewFileTime(path: string): void {
+  const missingMs = (): number => {
+    const { mtimeNs } = lstatSync(path, { bigint: true });
+    const step = mtimeNs % 1_000_000_000n === 0n ? 2_100 : 30;
+    const age = Date.now() - Number(mtimeNs / 1_000_000n);
+    return Math.abs(age) < step ? step - age : 0;
+  };
+  const wait = missingMs();
+  if (wait === 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+  if (missingMs() > 0) throw new Error('another program is still writing it');
+}
 const placeOf = (path: string): string => { const { dev, ino } = statSync(path, { bigint: true }); return `${dev}:${ino}`; };
 
 /** Every folder that belongs to a storage folder, and every file that a link in it leads to. Links to folders count as part of it. */
@@ -105,6 +121,7 @@ export function removeCheckedFile(path: string, isChecked: (movedTo: string) => 
   try {
     // Until a change that a program made in memory is on disk, a further one there doesn't show in the file's times.
     if (lstatSync(movedTo).isFile()) flushFile(movedTo);
+    waitForNewFileTime(movedTo);
     const before = versionOf(movedTo);
     if (isChecked(movedTo) && versionOf(movedTo) === before) {
       unlinkSync(movedTo);

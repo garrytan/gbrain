@@ -20,11 +20,13 @@ let linkWorks = true;
 let onRead: ((fd: number) => void) | null = null;
 let onOpen: ((path: string, fd: number) => void) | null = null;
 let onWrite: ((fd: number) => void) | null = null;
+let onClose: ((fd: number) => void) | null = null;
 let onCall: ((call: 'chmod' | 'fsync', fd: number) => void) | null = null;
 const mocked = {
   ...real,
   openSync: (path: string, ...rest: [number, number?]) => { const fd = real.openSync(path, ...rest); onOpen?.(path, fd); return fd; },
   writeSync: (fd: number, ...rest: unknown[]) => { onWrite?.(fd); return (real.writeSync as (...a: unknown[]) => number)(fd, ...rest); },
+  closeSync: (fd: number) => { real.closeSync(fd); onClose?.(fd); },
   fchmodSync: (fd: number, mode: number) => { real.fchmodSync(fd, mode); onCall?.('chmod', fd); },
   fsyncSync: (fd: number) => { onCall?.('fsync', fd); real.fsyncSync(fd); },
   readSync: (fd: number, ...rest: unknown[]) => { const size = (real.readSync as (...a: unknown[]) => number)(fd, ...rest); onRead?.(fd); return size; },
@@ -49,7 +51,7 @@ beforeEach(async () => {
   real.writeFileSync(join(root, 'home/.gbrain/config.json'), JSON.stringify({ engine: 'pglite', storage: { backend: 'local', bucket: 'brain-files', localPath: join(root, 'store') } }));
   real.writeFileSync(photo, 'version 1');
   otherProgram = null;
-  onRead = onOpen = onWrite = onCall = null;
+  onRead = onOpen = onWrite = onClose = onCall = null;
   linkWorks = true;
   expect((await files('mirror', dir)).exit).toBe(0);
 });
@@ -137,6 +139,28 @@ test('redirect keeps an edit that is saved while the moved file is being hashed'
   real.closeSync(open);
   expect(onRead).toBeNull();
   expect({ exit, notes: notes() }).toEqual({ exit: 1, notes: { 'photo.txt': 'Version 1' } });
+});
+
+test('redirect keeps an edit that follows an earlier one so fast that both get the same file time', async () => {
+  for (let round = 0; round < 20; round++) {
+    real.writeFileSync(photo, 'version 1');
+    const open = real.openSync(photo, 'r+');
+    let moved: number | null = null;
+    onOpen = (path, fd) => { if (path.startsWith(`${photo}.gbrain-`)) moved = fd; };
+    onClose = fd => { if (fd === moved) { onClose = null; moved = null; real.writeSync(open, 'version 1', 0); } };
+    onRead = fd => { if (fd === moved && onClose === null) { onRead = null; real.writeSync(open, 'V', 0); } };
+    const { exit } = await files('redirect', dir);
+    real.closeSync(open);
+    expect(onRead).toBeNull();
+    expect({ round, exit, notes: notes() }).toEqual({ round, exit: 1, notes: { 'photo.txt': 'Version 1' } });
+  }
+});
+
+test('redirect waits longer for a new file whose disk keeps only whole seconds', async () => {
+  const second = Math.floor(Date.now() / 1000);
+  real.utimesSync(photo, second, second);
+  expect((await files('redirect', dir)).exit).toBe(0);
+  expect(Date.now()).toBeGreaterThanOrEqual(second * 1000 + 2000);
 });
 
 test('restore on a disk without hard links keeps a file that another program swaps in while the copy fails', async () => {
