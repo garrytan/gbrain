@@ -252,11 +252,12 @@ export async function rewriteSegmentedGeneration(tx: BrainEngine, pageId: number
  * null when no fence changes, so the stored hash stands.
  */
 export async function rewrittenContentHash(engine: BrainEngine, pageId: number, sourceId: string, generation: number, transform: FenceTransform,
-  meta: { title: unknown; type: unknown; frontmatter: Record<string, unknown>; tags: string[] }): Promise<string | null> {
+  meta: { title: unknown; type: unknown; frontmatter: Record<string, unknown>; tags: string[] },
+  opts: { includeUnchanged?: boolean } = {}): Promise<string | null> {
   const rows = await engine.readManifest(pageId, { generation });
   await assertGenerationTiles(engine, pageId, generation, rows);
   const units = await changedUnits(engine, sourceId, rows, transform);
-  if (!units.length) return null;
+  if (!units.length && !opts.includeUnchanged) return null;
   const hash = ContentHashStream.begin(meta);
   for await (const bytes of rewrittenRegion(engine, sourceId, rows, units, 'truth')) hash.pushTruth(utf8.decode(bytes));
   for await (const bytes of rewrittenRegion(engine, sourceId, rows, units, 'timeline')) hash.pushTimeline(utf8.decode(bytes));

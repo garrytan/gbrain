@@ -121,7 +121,7 @@ type PageFactCandidate = { fact_hash: string; visibility: string; subject: strin
  * Insert `fact_purges` tombstones for the purged page's candidates that have no live,
  * non-rederive-marked copy outside the purged page for the same source, visibility,
  * fingerprint, and covered subject. Probes `facts` per visibility in bounded batches so
- * Postgres always binds `idx_facts_withdrawal_fingerprint(source_id, visibility, gbrain_fact_fingerprint(fact))`
+ * Postgres can bind `idx_facts_withdrawal_fingerprint(source_id, visibility, gbrain_fact_fingerprint(fact))`
  * instead of choosing a hash anti-join over the whole source. Returns the tombstoned rows
  * for the purge mirror.
  */
@@ -444,7 +444,7 @@ async function journalLookup<T>(row: WriteRequest, point: PurgeLookupPoint, slug
 /** The text-free tombstones of an owner-requested page purge: its facts, takes, and the content hash of the page and every retained version. */
 async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pageId: number, snapshot: PageSnapshot, requestId: string, actor: string,
   stored: { hash: string | null; generation: number }, hashes: Set<string>, candidates: readonly PageFactCandidate[],
-  versions: readonly Record<string, unknown>[]): Promise<PageFactCandidate[]> {
+  versions: readonly Record<string, unknown>[], includeUnchangedSegmented = false): Promise<PageFactCandidate[]> {
   const page = snapshot.page;
   const tombstonedFacts = await tombstonePageFactsWithoutSurvivors(tx, sourceId, slug, requestId, actor, candidates);
   await tx.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id)
@@ -471,7 +471,7 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
     hashes.add(contentHash({ ...body, compiled_truth: await overlaid(body.compiled_truth), timeline: await overlaid(body.timeline ?? '') }));
   }
   for (const body of segmented) {
-    const hash = await rewrittenContentHash(tx, pageId, sourceId, body.generation, overlaid, body.meta);
+    const hash = await rewrittenContentHash(tx, pageId, sourceId, body.generation, overlaid, body.meta, { includeUnchanged: includeUnchangedSegmented });
     if (hash) hashes.add(hash);
   }
   await tx.executeRaw(`INSERT INTO page_purges(source_id,content_hash,slug,request_id) SELECT $1,h,$3,$4::uuid FROM unnest($2::text[]) AS h
@@ -739,7 +739,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     f.visibility, COALESCE(f.entity_slug,'*') AS subject FROM facts f WHERE f.source_id=$1 AND ${pageFactsSql('f', '$2')} AND NOT ${outcomeMarkerSql('f')}`, [sourceId, slug]);
   const mirrorTakes = retention ? [] : (await tx.executeRaw<{ claim_hash: string }>('SELECT DISTINCT gbrain_fact_fingerprint(claim) AS claim_hash FROM takes WHERE page_id=$1', [page.id])).map(t => t.claim_hash);
   const hashes = new Set<string>();
-  const mirrorFacts = retention ? [] : await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes, factCandidates, preScrubVersions);
+  const mirrorFacts = retention ? [] : await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes, factCandidates, preScrubVersions, derivedScrub.versionsRedacted > 0);
   if (!retention && derivedScrub.tombstonedFactIds.length) {
     noteBelief({ kind: 'purged', table: 'facts', ids: derivedScrub.tombstonedFactIds, request: row.id, markPurged: true });
   }

@@ -31,6 +31,7 @@ import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { purgeMirrorPath, readPurgeMirror, type PurgeMirrorIntent } from '../src/core/belief/purge-mirror.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { contentHash } from '../src/core/utils.ts';
+import { segmentedPageRow } from './helpers/segmented-page-checks.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -188,12 +189,11 @@ for (const kind of testBackends()) {
 
         // Purge mirror intent must also omit the skipped tombstones so restore replay stays consistent.
         const mirrorIntents = (readPurgeMirror(purgeMirrorPath()) ?? []).filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && l.scope === 'page' && l.slug === CHAT);
-        if (mirrorIntents.length) {
-          const mirrored = new Set(mirrorIntents.flatMap(i => i.facts.map(f => `${f.subject}:${f.fact_hash}`)));
-          expect(mirrored.has(`${ALICE}:${await fp(SHARED_CLAIM)}`)).toBe(false);
-          expect(mirrored.has(`*:${await fp(WILDCARD_SHARED)}`)).toBe(false);
-          expect(mirrored.has(`${ALICE}:${await fp(UNIQUE_CLAIM)}`)).toBe(true);
-        }
+        expect(mirrorIntents.length).toBeGreaterThan(0);
+        const mirrored = new Set(mirrorIntents.flatMap(i => i.facts.map(f => `${f.subject}:${f.fact_hash}`)));
+        expect(mirrored.has(`${ALICE}:${await fp(SHARED_CLAIM)}`)).toBe(false);
+        expect(mirrored.has(`*:${await fp(WILDCARD_SHARED)}`)).toBe(false);
+        expect(mirrored.has(`${ALICE}:${await fp(UNIQUE_CLAIM)}`)).toBe(true);
 
         // Local snapshot and remote get_page both still see Alice's surviving facts.
         const snapAfter = (await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!;
@@ -361,7 +361,7 @@ for (const kind of testBackends()) {
 
         // Edit ORIGIN so the body containing CLAIM becomes an older inline page_versions row.
         const updatedBody = pageDoc('person', 'Origin Ver Example', 'x').replace('x\n', '')
-          + v1Snap.page.compiled_truth.replace(/^# Origin Ver Examples*/, '').replace('Initial note.', 'Second note.');
+          + v1Snap.page.compiled_truth.replace(/^# Origin Ver Example\s*/, '').replace('Initial note.', 'Second note.');
         await putManaged(ctx, ORIGIN, updatedBody, v1Snap.revision);
 
         // Put a derived copy of CLAIM about ORIGIN onto DERIVED backed solely by ORIGIN's page/fact row.
@@ -413,10 +413,91 @@ for (const kind of testBackends()) {
         const mirrorIntents = (readPurgeMirror(purgeMirrorPath()) ?? []).filter(
           (l): l is PurgeMirrorIntent => l.kind === 'intent' && l.scope === 'page' && l.slug === ORIGIN,
         );
-        if (mirrorIntents.length) {
-          expect(mirrorIntents.some(i => i.content_hashes?.includes(v1Hash))).toBe(true);
-        }
+        expect(mirrorIntents.length).toBeGreaterThan(0);
+        expect(mirrorIntents.some(i => i.content_hashes?.includes(v1Hash))).toBe(true);
       }, opts), 180_000);
+
+    test('explicit delete --purge tombstones both pre-scrub and overlaid hashes of a segmented historical version after derived scrubbing', () =>
+      managedBrain(async ({ engine, ctx }) => {
+        __resetPrivateVisibilityCacheForTests();
+        await engine.setConfig('pages.segmented_storage', 'on');
+        const ORIGIN = 'people/origin-seg-example';
+        const DERIVED = 'people/derived-seg-example';
+        const CLAIM = 'Locker combination for Seg Example is 2291.';
+        const fence = (rows: string[]) => `<!--- gbrain:facts:begin -->
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|
+${rows.map((r, i) => `| ${i + 1} | ${r} | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |`).join('\n')}
+<!--- gbrain:facts:end -->`;
+        const filler = (bytes: number) => {
+          const parts: string[] = [];
+          for (let i = 0, n = 0; n < bytes; i++) {
+            const s = `## Section ${i}\n\n${`Notes on launch planning, pricing and roadmap review for week ${i}. `.repeat(30)}\n\n`;
+            parts.push(s);
+            n += s.length;
+          }
+          return parts.join('');
+        };
+        const bigBody = (tail: string) => `---\ntitle: Origin Seg Example\ntype: person\n---\n\n# Origin Seg Example\n\n## Facts\n\n${fence([CLAIM])}\n\n${filler(1_300_000)}## Tail\n\n${tail}\n`;
+        const v1 = bigBody('First segmented tail.');
+
+        await putManaged(ctx, ORIGIN, v1);
+        const v1Snap = (await engine.readPageSnapshot(ORIGIN, { sourceId: 'default' }))!;
+        const v1Hash = (await segmentedPageRow(engine, ORIGIN)).content_hash;
+        await putManaged(ctx, ORIGIN, bigBody('Second segmented tail.'), v1Snap.revision);
+        const originRow = await segmentedPageRow(engine, ORIGIN);
+        expect(originRow.body_storage).toBe('segmented');
+
+        const existingOriginFacts = await engine.executeRaw('SELECT 1 FROM facts WHERE source_id = $1 AND source_markdown_slug = $2', ['default', ORIGIN]);
+        if (!existingOriginFacts.length) {
+          await fixtureSql(engine,
+            `INSERT INTO facts (source_id, fact, entity_slug, visibility, source, source_markdown_slug, row_num)
+             VALUES ('default', $1, $2, 'world', 'test', $2, 1)`,
+            [CLAIM, ORIGIN]);
+        }
+
+        // Add a derived copy on DERIVED whose entity_slug is ORIGIN, backed solely by ORIGIN's page.
+        await putManaged(ctx, DERIVED, `---\ntitle: Derived Seg Example\ntype: person\n---\n\n# Derived Seg Example\n\n## Facts\n\n${fence([CLAIM])}\n`);
+        await fixtureSql(engine, 'DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug = $2', ['default', DERIVED]);
+        await fixtureSql(engine,
+          `INSERT INTO facts (source_id, fact, entity_slug, visibility, source, source_markdown_slug, row_num)
+           VALUES ('default', $1, $2, 'world', 'test', $3, 1)`,
+          [CLAIM, ORIGIN, DERIVED]);
+        const [derivedFact] = await engine.executeRaw<{ id: number }>(
+          'SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND fact = $3',
+          ['default', DERIVED, CLAIM],
+        );
+        await recordDerivationInputs(engine, { table: 'facts', id: Number(derivedFact!.id), sourceId: 'default' }, [
+          { table: 'pages', id: Number(originRow.id) },
+        ]);
+
+        const purged = await deleteManaged(engine, ctx, ORIGIN, true) as { status?: string };
+        expect(purged.status).toBe('purged');
+
+        // Both the original pre-scrub hash and the overlaid scrubbed hash of v1 must be tombstoned so re-importing v1 fails with purged_content.
+        const purges = await engine.executeRaw<{ content_hash: string }>(
+          'SELECT content_hash FROM page_purges WHERE source_id = $1 AND slug = $2',
+          ['default', ORIGIN],
+        );
+        expect(purges.some(r => r.content_hash === v1Hash)).toBe(true);
+        expect(purges.length).toBeGreaterThanOrEqual(4);
+
+        const mirrorIntents = (readPurgeMirror(purgeMirrorPath()) ?? []).filter(
+          (l): l is PurgeMirrorIntent => l.kind === 'intent' && l.scope === 'page' && l.slug === ORIGIN,
+        );
+        expect(mirrorIntents.length).toBeGreaterThan(0);
+        expect(mirrorIntents.some(i => (i.content_hashes?.length ?? 0) >= 4 && i.content_hashes?.includes(v1Hash))).toBe(true);
+
+        let reimportErr: { code?: string; message?: string } | null = null;
+        try {
+          await putManaged(ctx, ORIGIN, v1);
+        } catch (err) {
+          reimportErr = err as { code?: string; message?: string };
+        }
+        expect(reimportErr?.code).toBe('purged_content');
+        const live = await engine.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2', ['default', ORIGIN]);
+        expect(live.length).toBe(0);
+      }, opts), 240_000);
 
     if (kind === 'postgres') {
       test('explicit delete --purge of a 1,600-fact page on a 20,000-fact Postgres source uses the fingerprint index and commits cleanly', () =>
