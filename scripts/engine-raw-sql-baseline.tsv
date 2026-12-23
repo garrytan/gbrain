@@ -885,7 +885,7 @@ src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
 src/core/persistence/page-mutations.ts	execute_raw	4
 src/core/persistence/page-prepare.ts	execute_raw	11
-src/core/persistence/page-purge.ts	execute_raw	31	+1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
+src/core/persistence/page-purge.ts	execute_raw	32	+1: read back the item keys and message count of the purge for its mirror line; +1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
 src/core/persistence/page-upload.ts	execute_raw	16
 src/core/persistence/page-visibility.ts	execute_raw	10
 src/core/persistence/parked-groups.ts	execute_raw	1
@@ -905,6 +905,7 @@ src/core/persistence/purge-name-stores.ts	execute_raw	1
 src/core/persistence/purge-parks.ts	execute_raw	6
 src/core/persistence/purge-slug-stores.ts	execute_raw	7	GST-2988 PR 3 and GST-3074: on an archive restore older than the secret store, checks that secret_store_occurrence exists before the purge cascade, as it does for the slug stores; checks that write_gate_hold_rechecks exists before the hold sweep notes kept holds (a brain before v337 still purges; raised from 6); reads a page's secret occurrences by page id before the page row is deleted (an occurrence under a slug from before a rename)
 src/core/persistence/purged-intent.ts	execute_raw	2
+src/core/persistence/purged-messages.ts	execute_raw	2	counts the messages a purge kept out (one update, one read for sync and doctor) in page_purges until purge moves behind typed engine methods
 src/core/persistence/put-page-screen.ts	execute_raw	1
 src/core/persistence/rebuildable-cache.ts	execute_raw	2
 src/core/persistence/receipt-true-up.ts	execute_raw	3

@@ -3525,8 +3525,8 @@
         "idempotent": true,
         "name": "memory_purge",
         "sql": {
-          "length": 15128,
-          "sha256": "719c32501690f37f4ac8fc4a715b094a7697e026c744c99a3770c246b18927e5"
+          "length": 15865,
+          "sha256": "2d1f665519d2127d1f47e7e17738686bb716b71438acab122d1b2a61e2a6e9e3"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -5983,8 +5983,8 @@
         "idempotent": true,
         "name": "page_purge_items",
         "sql": {
-          "length": 4189,
-          "sha256": "e263f2d7cc97cc44e77d9d3bc7a8f9a1ba9db5f8893f92d8ba0154fd3a0d2240"
+          "length": 4819,
+          "sha256": "fb78a56a6559ab2b9e945de7c909a9b9269bac0d0251df8bc9f2dc1716676a3c"
         },
         "sqlFor": "absent",
         "transaction": "absent",

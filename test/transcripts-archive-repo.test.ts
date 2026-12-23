@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { redactSession } from '../src/core/transcripts/render.ts';
+import type { ParsedSession } from '../src/core/transcripts/types.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
 
@@ -91,14 +93,15 @@ for (const [name, breakIt] of Object.entries({
   'is a clone without a commit yet': () => { execFileSync('git', ['init', '-q', '-b', 'main', root]); git(root, 'remote', 'add', 'origin', remote); },
   'is another repository': () => { execFileSync('git', ['init', '-q', '-b', 'main', root]); git(root, 'commit', '-q', '--allow-empty', '-m', 'unrelated'); },
 })) {
-  test(`a checkout that ${name} deletes no day, and new messages are saved once it is back`, async () => {
+  for (const synced of [true, false]) test(`a checkout that ${name} deletes no day${synced ? '' : ' the brain has not synced yet'}, and new messages are saved once it is back`, async () => {
     await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
     await setArchiveEnabled(engine, true);
     const env = { ...identity, GBRAIN_JOB_CHILD_CLI: cli, GBRAIN_HOME: join(dir, 'home') };
-    const run = (at: string, turns: Parameters<typeof conversation>[2]) => withEnv(env, () => runTranscriptArchive(engine, { mode: 'run', now: new Date(at), readers: [staticReader('codex', [conversation('codex', `codex-repo-${name}`, turns)])] }));
+    const run = (at: string, turns: Parameters<typeof conversation>[2]) => withEnv(env, () => runTranscriptArchive(engine, { mode: 'run', now: new Date(at), readers: [staticReader('codex', [conversation('codex', `codex-repo-${name}-${synced}`, turns)])] }));
     const first: Parameters<typeof conversation>[2] = [['user', '2026-11-22T08:00:00.000Z', 'the first half']];
     const later: Parameters<typeof conversation>[2] = [...first, ['user', '2026-11-22T10:00:00.000Z', 'the second half']];
     const slug = (await run('2026-11-22T09:00:00Z', first)).days[0]!.slug!;
+    if (!synced) await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [slug]);
     const away = `${root}-away`;
     renameSync(root, away);
     try {
@@ -113,6 +116,26 @@ for (const [name, breakIt] of Object.entries({
     for (const text of [page.body, readFileSync(join(root, `${slug}.md`), 'utf8')]) for (const said of ['the first half', 'the second half', 'the end']) expect(text).toContain(said);
   }, 180_000);
 }
+
+test.each(['purged', 'deleted, and gone from the brain for good after 72 hours'])('a day %s stays gone while the checkout is missing', async how => {
+  await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+  await setArchiveEnabled(engine, true);
+  const env = { ...identity, GBRAIN_JOB_CHILD_CLI: cli, GBRAIN_HOME: join(dir, 'home') };
+  const run = (at: string, turns: Parameters<typeof conversation>[2]) => withEnv(env, () => runTranscriptArchive(engine, { mode: 'run', now: new Date(at), readers: [staticReader('codex', [conversation('codex', `codex-repo-gone-${how}`, turns)])] }));
+  const first: Parameters<typeof conversation>[2] = [['user', '2026-11-23T08:00:00.000Z', 'the first half']];
+  const later: Parameters<typeof conversation>[2] = [...first, ['user', '2026-11-23T10:00:00.000Z', 'the second half']];
+  const slug = (await run('2026-11-23T09:00:00Z', first)).days[0]!.slug!;
+  if (how === 'purged') await engine.executeRaw('INSERT INTO page_purges(source_id, content_hash, slug) SELECT source_id, content_hash, slug FROM pages WHERE slug = $1', [slug]);
+  else {
+    await engine.softDeletePage(slug, { sourceId: 'conversations' });
+    expect((await run('2026-11-23T09:30:00Z', first)).days.map(d => d.status)).toEqual(['deleted']);
+  }
+  await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [slug]);
+  renameSync(root, `${root}-away`);
+  try {
+    for (const at of ['2026-11-23T11:00:00Z', '2026-11-23T12:00:00Z']) expect((await run(at, later)).days.map(d => d.status)).toEqual(['deleted']);
+  } finally { renameSync(`${root}-away`, root); }
+}, 180_000);
 
 test('a day page removed on another computer is not written again after a pull, and one that is only missing here is', async () => {
   await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
@@ -134,4 +157,43 @@ test('a day page removed on another computer is not written again after a pull, 
   rmSync(join(root, `${missing}.md`));
   expect((await run('2026-11-24T11:00:00Z', 'codex-repo-missing', later)).days.map(d => d.status)).toEqual(['written']);
   expect(readFileSync(join(root, `${missing}.md`), 'utf8')).toContain('the second half');
+}, 180_000);
+
+test('a file of something else under the name of a day removed in the checkout is left as it is', async () => {
+  await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+  await setArchiveEnabled(engine, true);
+  const env = { ...identity, GBRAIN_JOB_CHILD_CLI: cli, GBRAIN_HOME: join(dir, 'home') };
+  const run = (at: string, turns: Parameters<typeof conversation>[2]) => withEnv(env, () => runTranscriptArchive(engine, { mode: 'run', now: new Date(at), readers: [staticReader('codex', [conversation('codex', 'codex-repo-reused', turns)])] }));
+  const first: Parameters<typeof conversation>[2] = [['user', '2026-11-25T08:00:00.000Z', 'the first half']];
+  const slug = (await run('2026-11-25T09:00:00Z', first)).days[0]!.slug!;
+  const note = '---\ntype: note\ntitle: Garden\n---\n\nPlant the beans in May.\n';
+  writeFileSync(join(root, `${slug}.md`), note);
+  git(root, 'commit', '-qam', 'use the name for a note'); git(root, 'push', '-q');
+  for (const at of ['2026-11-25T11:00:00Z', '2026-11-25T12:00:00Z']) {
+    expect((await run(at, [...first, ['user', '2026-11-25T10:00:00.000Z', 'the second half']])).days.map(d => d.status)).toEqual(['deleted']);
+    expect(readFileSync(join(root, `${slug}.md`), 'utf8')).toBe(note);
+  }
+}, 180_000);
+
+test('a finished day whose file somebody is editing is left alone, and one an earlier run could not commit is not', async () => {
+  await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+  await setArchiveEnabled(engine, true);
+  const env = { ...identity, GBRAIN_JOB_CHILD_CLI: cli, GBRAIN_HOME: join(dir, 'home') };
+  const redact = (s: ParsedSession) => redactSession(s.messages.length > 1 ? { ...s, messages: s.messages.map(m => ({ ...m, text: m.text.replace('paper', 'glass') })) } : s);
+  const run = (turns: Parameters<typeof conversation>[2], commitPaths?: () => Promise<void>) => withEnv(env, () => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-10-01', to: '2026-10-09', now: new Date('2026-11-26T00:00:00Z'), redact, ...(commitPaths ? { commitPaths } : {}),
+    readers: [staticReader('codex', [conversation('codex', 'codex-repo-editing', turns)])] }));
+  const first: Parameters<typeof conversation>[2] = [['user', '2026-10-05T08:00:00.000Z', 'order the paper cups']];
+  const later: Parameters<typeof conversation>[2] = [...first, ['user', '2026-10-07T08:00:00.000Z', 'they arrived']];
+  const slug = (await run(first)).days[0]!.slug!;
+  const file = join(root, `${slug}.md`);
+  const saved = readFileSync(file, 'utf8');
+  const statuses = async (...args: Parameters<typeof run>) => Object.fromEntries((await run(...args)).days.map(d => [d.day, d.status]));
+  writeFileSync(file, `${saved}\nmy own line\n`);
+  expect(await statuses(later)).toEqual({ '2026-10-05': 'kept', '2026-10-07': 'written' });
+  expect(readFileSync(file, 'utf8')).toBe(`${saved}\nmy own line\n`);
+  writeFileSync(file, saved);
+  expect(await statuses(later, async () => { throw new Error('no commit now'); })).toEqual({ '2026-10-05': 'error' });
+  expect(readFileSync(file, 'utf8')).toContain('glass cups');
+  expect(await statuses(later)).toEqual({ '2026-10-05': 'written' });
+  expect(git(root, 'show', `HEAD:${slug}.md`)).toContain('glass cups');
 }, 180_000);

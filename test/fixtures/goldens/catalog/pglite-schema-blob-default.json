@@ -2717,7 +2717,10 @@
           "3 slug text/text NOT NULL",
           "4 request_id uuid/uuid NULL",
           "5 purged_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
-          "6 item_keys ARRAY/_text NULL"
+          "6 item_keys ARRAY/_text NULL",
+          "7 item_messages integer/int4 NULL",
+          "8 unsaved_messages integer/int4 NOT NULL DEFAULT 0",
+          "9 unsaved_at timestamp with time zone/timestamptz NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },

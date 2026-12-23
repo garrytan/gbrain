@@ -729,7 +729,7 @@
       "gbrain_guard_protocol_activation()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=bb477ec66ecac06e6edba773a94a2834ef4286a0b9e5cfa8b9b8646e003b0b9e",
       "gbrain_guard_request_protocol()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=2709686143e064b577e2b3c8e3e2b1009d52a836a2bc709f5f003a251eb004d2",
       "gbrain_guard_skill_publication()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=e854c0d058e75a65c3a90127c5c417380975100e83fc34288f6085e786df10a9",
-      "gbrain_keep_purged_item_keys()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=a07fc0359579eaf39075bd369bdbe927e9d7a274d22730c4edd4a97ca85d6421",
+      "gbrain_keep_purged_item_keys()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=711403a09228f490bdb6265576bbac70f32991b12c79baa84c0bfa76119a18c5",
       "gbrain_lease_shared_skill_delivery()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=5e493c1ac8dce8cb025a736629e563437c4b214744137c302c532c20bf7e7acf",
       "gbrain_mark_derivation_scope_entry()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=592e9e3bcab2cf339197544185dc0ae3664698acecaf77cc6a1588c4134d7a93",
       "gbrain_note_writer()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp; lock_timeout=50ms] body_sha256=996b2ed64d15fb01cb8c0e3eaa0ffbac300cf283567711a97fb33c16ac2b1685",
@@ -746,7 +746,7 @@
       "gbrain_owner_only_row_deleted()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=a8b6e20951e5343b5966ba13aaa23d4c0bdbeedc7bd7da35a563a04d3fa117c0",
       "gbrain_owner_only_source_changed()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=828a97ae2eec8267c2cacd97f574df2bbaf7604c92c19d0c87c447cc9fe86b73",
       "gbrain_page_is_purged(src text, page_slug text, hashes text[], fm jsonb)": "RETURNS boolean kind=f lang=plpgsql volatility=s secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=fcdd1ecaabefdfb9718dd6e35aef3b50f15c5ccb46272beacded1b30d5a44865",
-      "gbrain_page_item_keys(fm jsonb)": "RETURNS text[] kind=f lang=sql volatility=s secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=35189569a41028b3b42ab3b24f1e4ae4ea7fc81a43a8af92228863aac4779cea",
+      "gbrain_page_item_keys(fm jsonb)": "RETURNS text[] kind=f lang=sql volatility=s secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=33b9d408f1a93253bdbdb76e546376edbad66d3946bdb46b900685f98d12f825",
       "gbrain_preserve_fact_withdrawal()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=83d357f5a093920d4b1e0263dff5c6d3d7cc4e4a04d03c7b3643001f0efc67de",
       "gbrain_queue_page_projection()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=dc7a279205df83f00b9147adea8e609a410d0484d04648ea3fdb4344a5caf259",
       "gbrain_refuse_purged_fact()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=7da3c1a6b9fd96be5ce5b09924815ce140cc2cbb1da0755cffc34706846175b9",
@@ -4126,7 +4126,10 @@
           "3 slug text/text NOT NULL",
           "4 request_id uuid/uuid NULL",
           "5 purged_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
-          "6 item_keys ARRAY/_text NULL"
+          "6 item_keys ARRAY/_text NULL",
+          "7 item_messages integer/int4 NULL",
+          "8 unsaved_messages integer/int4 NOT NULL DEFAULT 0",
+          "9 unsaved_at timestamp with time zone/timestamptz NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },

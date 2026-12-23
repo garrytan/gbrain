@@ -54,7 +54,7 @@ import { withCoordinatedWrite } from './context.ts';
 import { maintenanceAttribution, suppliedTrustMarkerView } from './attribution.ts';
 import { readConnectorV2Cutoff } from './connector-checkpoint-migration.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
-import { intentCarriesPurgedContent } from './purged-intent.ts';
+import { connectorPagePurged } from './purged-intent.ts';
 import { PERSISTENCE_IPC_MAX_BYTES } from './ipc.ts';
 import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.ts';
 import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
@@ -1010,8 +1010,8 @@ export class ManagedConnectorSync {
     }
     this.counts.purged_skipped++;
     this.purged.push({ slug, request_id: row?.request_id ?? null, at: new Date().toISOString() });
-    process.stderr.write(`[connector] ${this.sourceId}: skipped ${slug}: its content matches a page purge tombstone${row ? ` (request ${row.request_id})` : ''}; `
-      + `the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug}\n`);
+    process.stderr.write(`[connector] ${this.sourceId}: skipped an item: you purged it, or an item of the same name with an earlier gbrain version${row ? ` (request ${row.request_id})` : ''}; `
+      + `the rest of the sync continues. To let it back in: gbrain pages purges list --source ${this.sourceId}, then gbrain pages unpurge <slug>\n`);
   }
   /**
    * #9011: slugs this run skipped because the pages guard refused their admitted receipt as purged content; with
@@ -1023,7 +1023,7 @@ export class ManagedConnectorSync {
   }
   /**
    * #6831: screens a page import against the source's page purge tombstones before admission, with the content hash
-   * the pages guard compares (`intentCarriesPurgedContent`), so a purged item that keeps being listed costs no refused
+   * the pages guard compares (`connectorPagePurged`), so a purged item that keeps being listed costs no refused
    * receipt per run. A miss here (the publication renders different bytes, or a purge lands mid-run) still ends in the
    * guard's refusal, which `submit` and the pending-set paths skip the same way.
    */
@@ -1033,7 +1033,7 @@ export class ManagedConnectorSync {
   /** Whether a page tombstone of the source matches this content now, read without the per-run presence shortcut. */
   private async purgedNow(slug: string, content: string | undefined): Promise<boolean> {
     if (!content) return false;
-    return intentCarriesPurgedContent(this.engine, { source_id: this.sourceId, slug, intent: { content } }, { facts: false, pages: true });
+    return connectorPagePurged(this.engine, this.sourceId, slug, content);
   }
   /**
    * Fix wave 4: marks connector items held by this run. Only their terminal,

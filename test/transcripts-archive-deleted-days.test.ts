@@ -117,6 +117,29 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await pages()).map(p => p.frontmatter.date)).toEqual(['2026-11-11']);
   }, 120_000);
 
+  test('a page of something else under the name of a deleted day is not the day, and is left as it is', async () => {
+    const slug = await save();
+    await remove(slug, true);
+    await op('put_page', { slug, content: '---\ntype: note\ntitle: Garden\n---\n\nPlant the beans in May.\n' });
+    const note = async () => (await archivedPages(engine)).find(p => p.slug === slug)!.body;
+    const before = await note();
+    for (const [at, turns, backfill] of [['2026-11-10T13', [...morning, noon], false], ['2026-11-12T09', [...morning, noon, nextDay], true]] as const) {
+      const run = await archive(at, [...turns], { backfill });
+      expect(run).toMatchObject({ errors: [] });
+      expect(run.days.find(d => d.day === '2026-11-10')?.status).toBe('deleted');
+      expect(await note()).toBe(before);
+    }
+  }, 120_000);
+
+  test('the same day of a chat in another tool does not count as the deleted day', async () => {
+    const slug = await save('claude-code');
+    expect(await archive('2026-11-10T09', morning, { harness: 'codex' })).toMatchObject({ errors: [], written: 1 });
+    await remove(slug, false);
+    expect((await archive('2026-11-10T13', [...morning, noon])).days.map(d => d.status)).toEqual(['deleted']);
+    expect(await archive('2026-11-10T13', [...morning, noon], { harness: 'codex' })).toMatchObject({ errors: [], written: 1 });
+    expect((await pages()).map(p => p.slug.split('/')[1])).toEqual(['codex']);
+  }, 120_000);
+
   test('a restored day goes on growing', async () => {
     const slug = await save();
     await remove(slug, false);

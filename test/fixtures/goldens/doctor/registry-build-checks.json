@@ -771,6 +771,10 @@
       },
       {
         "category": "brain",
+        "name": "purged_new_messages"
+      },
+      {
+        "category": "brain",
         "name": "conversation_label_facts"
       },
       {

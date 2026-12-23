@@ -47,6 +47,7 @@ import { opError, type OperationContext } from '../ops/contract.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { initializeLocalPersistence, pendingAwareResponse, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
+import { noteUnsavedMessages, UNPURGE_HINT } from '../persistence/purged-messages.ts';
 import { waitForWrite } from '../persistence/service.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { clientRequestUuid } from '../persistence/preconditions.ts';
@@ -408,6 +409,11 @@ export async function runTranscriptsIngest(
             outcome.error = failure.message;
             outcome.code = failure.code;
             result.sessionsErrored++;
+            if (!opts.dryRun && (failure.code === 'purged_content' || failure.message.startsWith('purged_content:'))) {
+              outcome.code = 'purged_content';
+              outcome.error = `${failure.message.replace(/\.$/, '')}: you purged this chat. ${UNPURGE_HINT}`;
+              await noteRefusedSession(engine, opts.sourceId ?? 'default', session, opts.provider);
+            }
           }
           result.cleanScan = false;
         }
@@ -459,6 +465,12 @@ async function refusePurgedSession(engine: BrainEngine, sourceId: string, redact
   const purged = await purgedPart(engine, sourceId, renderSessionParts({ ...redacted, session }, renderOpts).parts);
   if (purged) throw opError('purged_content', `purged_content: ${purged.slug} was purged from this source and cannot be saved again.`,
     `Leave it out, or run gbrain pages unpurge ${purged.slug} to allow it again.`);
+}
+
+/** Counts the messages sent after the owner purged this chat; the refusal itself is the session's error. */
+async function noteRefusedSession(engine: BrainEngine, sourceId: string, session: ParsedSession, provider?: string): Promise<void> {
+  await noteUnsavedMessages(engine, [sourceId], { frontmatter: { transcript_import: { session_id: session.meta.sessionId, harness: provider ?? session.meta.harness } } },
+    { total: session.messages.length, times: session.messages.map(m => m.timestamp) });
 }
 
 /**

@@ -75,6 +75,21 @@ export function sliceSessionByDay(messages: readonly TranscriptMessage[], timeZo
   return [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
 }
 
+/** The messages of each day as `sliceSessionByDay` saves them, one without a time included, so that a scan and a saved day name the same ones. */
+export function daysOfMessages(messages: readonly TranscriptMessage[], dayOf: (ts: string) => string): Map<string, TranscriptMessage[]> {
+  const out = new Map<string, TranscriptMessage[]>();
+  let current: string | null = null;
+  const undated: TranscriptMessage[] = [];
+  for (const m of messages) {
+    if (m.timestamp && !Number.isNaN(Date.parse(m.timestamp))) current = dayOf(m.timestamp);
+    if (current === null) { undated.push(m); continue; }
+    const day: TranscriptMessage[] = out.get(current) ?? [];
+    out.set(current, day);
+    day.push(...undated.splice(0), m);
+  }
+  return out;
+}
+
 /** 8 hex chars naming a conversation inside a label or a group principal; never the raw key. */
 export function conversationHash8(harness: TranscriptFormat, conversationKey: string): string {
   return createHash('sha256').update(harness + ':' + conversationKey).digest('hex').slice(0, 8);

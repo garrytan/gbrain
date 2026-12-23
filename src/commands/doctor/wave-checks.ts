@@ -417,6 +417,14 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
     run: async (engine, scope) => (await import('./checks/purged-page-facts.ts')).purgedPageFactsCheck(engine, scope.sourceIds),
   },
   {
+    id: 'purged_new_messages', resolution: 'operator', registration: 'wave',
+    hostOnly: 'Only the owner lets a purged conversation back in, on the brain host.',
+    instruction: 'Ask the user whether a purged conversation should come back; gbrain pages purges list shows them and gbrain pages unpurge <slug> lets one back in.',
+    count: d => Number(d.messages ?? 0) + Number(d.uncounted ?? 0),
+    impact: 'New messages were not saved because their conversation was purged',
+    run: async (engine, scope) => (await import('./checks/purged-new-messages.ts')).purgedNewMessagesCheck(engine, scope.sourceIds),
+  },
+  {
     id: 'conversation_label_facts', resolution: 'repair', registration: 'wave',
     hostOnly: 'Retiring label-misattributed conversation facts is a host-side, explicit-only repair.',
     count: d => Number(d.evidenced ?? 0),

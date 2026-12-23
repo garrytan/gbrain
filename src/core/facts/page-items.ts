@@ -21,7 +21,7 @@ export const PAGE_ITEMS: readonly PageItem[] = [
   { kind: 'meeting', id: ['meeting_id', 'provider'], is: ['connector', 'meetings'] },
   { kind: 'github', id: ['repo', 'number'], is: ['kind', 'issue', 'pr', 'repo'] },
   { kind: 'published_work', id: ['work_key'] },
-  { kind: 'chat_day', id: ['transcript_archive.conversation_key_hash', 'transcript_archive.day'] },
+  { kind: 'chat_day', id: ['transcript_archive.conversation_key_hash', 'transcript_archive.day', 'transcript_archive.harness'] },
   { kind: 'chat', id: ['transcript_import.session_id', 'transcript_import.harness'], without: 'transcript_archive' },
 ];
 
@@ -77,3 +77,15 @@ export function slugItemKeys(slug: string): string[] {
   const suffix = /\/.{4}-.{2}-.{2}\//.test(slug) ? null : slug.match(/-([0-9a-f]{8,10})$/)?.[1];
   return [`slug:${slug}`, ...(suffix ? [`suffix:${slug.split('/')[0]}:${suffix}`] : [])];
 }
+
+/** How many messages a page of a mail thread, a channel or chat day shows, as its frontmatter counts them. Null for a page of anything else. */
+export function pageMessages(frontmatter: Record<string, unknown> | null | undefined): number | null {
+  const ids = frontmatter?.message_ids;
+  if (Array.isArray(ids)) return ids.length;
+  const count = fieldText(frontmatter ?? {}, 'transcript_archive.messages') ?? fieldText(frontmatter ?? {}, 'messages');
+  return count !== null && /^\d{1,9}$/.test(count) ? Number(count) : null;
+}
+
+/** `pageMessages` over a `frontmatter` column. */
+export const PAGE_MESSAGES_SQL = `CASE WHEN jsonb_typeof(p.frontmatter->'message_ids') = 'array' THEN jsonb_array_length(p.frontmatter->'message_ids')
+      ELSE substring(coalesce(p.frontmatter->'transcript_archive'->>'messages', p.frontmatter->>'messages') from '^[0-9]{1,9}$')::int END`;

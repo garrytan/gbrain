@@ -919,12 +919,14 @@ CREATE OR REPLACE FUNCTION public.gbrain_keep_purged_item_keys()
  LANGUAGE plpgsql
  SET search_path TO 'pg_catalog', 'public', 'pg_temp'
 AS \$function\$
+  DECLARE keys TEXT[]; messages INTEGER;
   BEGIN
-    SELECT gbrain_page_item_keys(p.frontmatter) INTO NEW.item_keys FROM pages p WHERE p.source_id = NEW.source_id AND p.slug = NEW.slug;
-    IF NEW.item_keys IS NULL THEN
-      NEW.item_keys := CASE WHEN TG_OP = 'UPDATE' THEN OLD.item_keys END;
-    END IF;
-    IF NEW.item_keys IS NULL THEN NEW.item_keys := gbrain_slug_item_keys(NEW.slug); END IF;
+    IF NEW.item_keys IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.item_keys IS DISTINCT FROM OLD.item_keys) THEN RETURN NEW; END IF;
+    SELECT gbrain_page_item_keys(p.frontmatter), CASE WHEN jsonb_typeof(p.frontmatter->'message_ids') = 'array' THEN jsonb_array_length(p.frontmatter->'message_ids')
+      ELSE substring(coalesce(p.frontmatter->'transcript_archive'->>'messages', p.frontmatter->>'messages') from '^[0-9]{1,9}\$')::int END INTO keys, messages FROM pages p
+      WHERE p.source_id = NEW.source_id AND p.slug = NEW.slug AND (TG_OP = 'INSERT' OR p.content_hash = NEW.content_hash);
+    NEW.item_keys := coalesce(keys, NEW.item_keys, gbrain_slug_item_keys(NEW.slug));
+    NEW.item_messages := coalesce(NEW.item_messages, messages);
     RETURN NEW;
   END
   \$function\$;
@@ -1341,7 +1343,7 @@ AS \$function\$
     (CASE WHEN fm->>'meeting_id' <> '' AND fm->>'connector' IN ('meetings') THEN concat_ws(':', 'meeting', fm->>'meeting_id', fm->>'provider') END),
     (CASE WHEN fm->>'repo' <> '' AND fm->>'kind' IN ('issue', 'pr', 'repo') THEN concat_ws(':', 'github', fm->>'repo', fm->>'number') END),
     (CASE WHEN fm->>'work_key' <> '' THEN concat_ws(':', 'published_work', fm->>'work_key') END),
-    (CASE WHEN fm->'transcript_archive'->>'conversation_key_hash' <> '' THEN concat_ws(':', 'chat_day', fm->'transcript_archive'->>'conversation_key_hash', fm->'transcript_archive'->>'day') END),
+    (CASE WHEN fm->'transcript_archive'->>'conversation_key_hash' <> '' THEN concat_ws(':', 'chat_day', fm->'transcript_archive'->>'conversation_key_hash', fm->'transcript_archive'->>'day', fm->'transcript_archive'->>'harness') END),
     (CASE WHEN fm->'transcript_import'->>'session_id' <> '' AND NOT fm ? 'transcript_archive' THEN concat_ws(':', 'chat', fm->'transcript_import'->>'session_id', fm->'transcript_import'->>'harness') END)
   ) AS items(item) WHERE item IS NOT NULL
   \$function\$;
@@ -4103,7 +4105,10 @@ CREATE TABLE public."page_purges" (
   slug text NOT NULL,
   request_id uuid,
   purged_at timestamp with time zone DEFAULT now() NOT NULL,
-  item_keys text[]
+  item_keys text[],
+  item_messages integer,
+  unsaved_messages integer DEFAULT 0 NOT NULL,
+  unsaved_at timestamp with time zone
 );
 
 ALTER TABLE public."page_purges" ENABLE ROW LEVEL SECURITY;

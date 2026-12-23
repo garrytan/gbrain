@@ -77,8 +77,9 @@ const sourceConfigObjectSql = `(
       END
     ) AS entry(key, value)
 )`;
-const purgeSql = `INSERT INTO page_purges(source_id,content_hash,slug,request_id) SELECT $1,h,$3,$4::uuid FROM unnest($2::text[]) AS h
-      ON CONFLICT (source_id,content_hash) DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id`;
+const purgeSql = `INSERT INTO page_purges(source_id,content_hash,slug,request_id,item_keys,item_messages) SELECT $1,h,$3,$4::uuid,
+        coalesce($5::text[], nullif((SELECT gbrain_page_item_keys(p.frontmatter) FROM pages p WHERE p.source_id=$1 AND p.slug=$3), '{}'), gbrain_slug_item_keys($3)),$6::int FROM unnest($2::text[]) AS h
+      ON CONFLICT (source_id,content_hash) DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id,item_keys=CASE WHEN $5::text[] IS NULL THEN coalesce(page_purges.item_keys,EXCLUDED.item_keys) ELSE EXCLUDED.item_keys END,item_messages=coalesce(EXCLUDED.item_messages,page_purges.item_messages)`;
 const reasonSql = `INSERT INTO reason_purge_tombstones(source_id, commit_sha, path)
     SELECT $1, t.c, t.p FROM unnest($2::text[], $3::text[]) AS t(c, p) ON CONFLICT DO NOTHING RETURNING 1`;
 const expireSql = `UPDATE facts
@@ -120,7 +121,7 @@ const ontologySql = `UPDATE facts f SET row_num=NULL, source_markdown_slug=f.sou
 test('replayPagePurges preserves master statement and bind order', async () => {
   const r = recorder();
   await repair.replayPagePurges(r.sql, { source_id: 's', content_hashes: ['a', 'b'], slug: 'p', request: '00000000-0000-4000-8000-000000000001' });
-  expect(only(r)).toEqual({ sql: purgeSql, params: ['s', ['a', 'b'], 'p', '00000000-0000-4000-8000-000000000001'] });
+  expect(only(r)).toEqual({ sql: purgeSql, params: ['s', ['a', 'b'], 'p', '00000000-0000-4000-8000-000000000001', null, null] });
 });
 
 test('restoreArchivedSource binds the master federated patch and source', async () => {

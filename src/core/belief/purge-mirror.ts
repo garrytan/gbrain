@@ -62,6 +62,8 @@ export interface PurgeMirrorFact { fact_hash: string; visibility: string; subjec
 export interface PurgeMirrorIntent {
   kind: 'intent'; request: string; request_id: string; source_id: string; source_incarnation: string; scope: 'fact' | 'page';
   recorded_at: string; purge_epoch: number; slug?: string; content_hashes?: string[]; facts: PurgeMirrorFact[]; takes: string[]; lifetimes: string[];
+  /** The item outside gbrain the page showed, as page_purges keeps it: hashed ids and a number of messages. */
+  item_keys?: string[]; item_messages?: number;
 }
 export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed'; request: string; recorded_at: string };
 
@@ -405,7 +407,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
     }
   }
   if (intent.content_hashes?.length) {
-    await tx.replayPagePurges({ source_id: src, content_hashes: intent.content_hashes, slug: intent.slug, request: intent.request });
+    await tx.replayPagePurges({ source_id: src, content_hashes: intent.content_hashes, slug: intent.slug, request: intent.request, item_keys: intent.item_keys, item_messages: intent.item_messages });
   }
   const fps = [...new Set([...intent.facts.filter(f => !f.partial).map(f => f.fact_hash), ...intent.takes])];
   let claims: string[] = [];
@@ -929,8 +931,9 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
     FROM fact_purges fp WHERE fp.request_id IS NOT NULL`);
   const takes = await preRestore.executeRaw<{ request: string; source_id: string; claim_hash: string; at: string }>(`SELECT request_id::text AS request, source_id, claim_hash,
       purged_at::text AS at FROM take_purges WHERE request_id IS NOT NULL`);
-  const pages = await preRestore.executeRaw<{ request: string; source_id: string; slug: string; content_hash: string; at: string }>(`SELECT request_id::text AS request,
-      source_id, slug, content_hash, purged_at::text AS at FROM page_purges WHERE request_id IS NOT NULL`);
+  const pages = await preRestore.executeRaw<{ request: string; source_id: string; slug: string; content_hash: string; at: string; item_keys?: string[] | null; item_messages?: number | null }>(`SELECT p.request_id::text AS request,
+      p.source_id, p.slug, p.content_hash, p.purged_at::text AS at, ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(to_jsonb(p)->'item_keys') = 'array' THEN to_jsonb(p)->'item_keys' ELSE '[]' END)) AS item_keys,
+      (to_jsonb(p)->>'item_messages')::int AS item_messages FROM page_purges p WHERE p.request_id IS NOT NULL`);
   const incarnations = new Map((await preRestore.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources'))
     .map(s => [s.id, s.incarnation]));
   const intents = new Map<string, PurgeMirrorIntent>();
@@ -942,7 +945,9 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
     intents.set(request, created);
     return created;
   };
-  for (const p of pages) { const i = intentFor(p.request, p.source_id, p.at); i.scope = 'page'; i.slug = p.slug; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash]; }
+  for (const p of pages) { const i = intentFor(p.request, p.source_id, p.at); i.scope = 'page'; i.slug = p.slug; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash];
+    if (p.item_keys?.length) i.item_keys = p.item_keys;
+    if (typeof p.item_messages === 'number') i.item_messages = p.item_messages; }
   for (const f of facts) { const i = intentFor(f.request, f.source_id, f.at); i.facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(i.scope === 'page' && f.has_surviving ? { partial: true as const } : {}) }); }
   for (const t of takes) intentFor(t.request, t.source_id, t.at).takes.push(t.claim_hash);
   return [...intents.values()].sort((a, b) => a.recorded_at < b.recorded_at ? -1 : 1)

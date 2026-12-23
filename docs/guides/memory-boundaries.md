@@ -642,6 +642,19 @@ purge from before gbrain kept that hash, only the page's name and the id hash at
 its end are known: a contact purged back then can return once its name changes,
 and a different contact with the same name is refused until you unpurge that page.
 
+<a id="new-messages-in-a-purged-conversation"></a>
+A message that arrives later in a purged mail thread, chat, or Slack or iMessage
+day is not saved either, because the conversation stays away as a whole. gbrain
+says so: the sync and `gbrain transcripts archive run` print how many new
+messages they left out, `gbrain sync --json` returns the number in
+`purged_messages_not_saved`, and `gbrain doctor` warns in `purged_new_messages`
+for 30 days after the newest one. All of them give a number only, never a name
+or a word of the message. To let a conversation back in with its new messages,
+find it with `gbrain pages purges list` and run `gbrain pages unpurge <slug>`; for a
+chat in the conversation archive run `gbrain transcripts archive allow <slug>`.
+For a purge from before gbrain counted messages, the first change is reported
+without a number.
+
 The purge's response carries the same store-by-store `receipt` as a fact purge, naming other pages whose
 prose still states one of the purged page's facts. A write refused because it
 carries purged content, or accepted as a no-op after its purged rows were

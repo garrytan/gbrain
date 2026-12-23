@@ -18,7 +18,8 @@ const talk = (day: number): { first: Turn[]; all: Turn[] } => {
   return { first, all: [...first, ['user', `2026-02-${day + 2}T10:00:00.000Z`, 'They arrived.'], ['assistant', `2026-02-${day + 2}T10:01:00.000Z`, 'Noted.']] };
 };
 /** Stands in for text that reads differently once the whole conversation is known. */
-const later = (s: ParsedSession) => redactSession(s.messages.length > 2 ? { ...s, messages: s.messages.map(m => ({ ...m, text: m.text.replace('paper', 'glass') })) } : s);
+const longerThan = (count: number) => (s: ParsedSession) => redactSession(s.messages.length > count ? { ...s, messages: s.messages.map(m => ({ ...m, text: m.text.replace('paper', 'glass') })) } : s);
+const later = longerThan(2);
 
 for (const backend of testBackends()) describe(`[${backend}] a conversation that has grown`, () => {
   let engine: BrainEngine;
@@ -53,6 +54,28 @@ for (const backend of testBackends()) describe(`[${backend}] a conversation that
     expect(await backfill('grows', all)).toMatchObject({ written: 2, errors: [] });
     expect(await old()).toBe(0);
     expect(await backfill('grows', all)).toMatchObject({ written: 0, unchanged: 2 });
+  }, 120_000);
+
+  test('has its earlier day checked too when a message of another day has no time', async () => {
+    const { first, all } = talk(11);
+    const start: Turn[] = [['user', '2026-02-09T10:00:00.000Z', 'Good morning.'], ['assistant', '', 'Hello.']];
+    const run = (turns: Turn[]) => backfill('undated', [...start, ...turns], longerThan(4));
+    expect(await run(first)).toMatchObject({ written: 2 });
+    expect(await old()).toBeGreaterThan(0);
+    expect(await run(all)).toMatchObject({ written: 2, errors: [] });
+    expect(await old()).toBe(0);
+    expect(await run(all)).toMatchObject({ written: 0, days: [] });
+  }, 120_000);
+
+  test('keeps the days outside the dates a backfill was asked for as they are', async () => {
+    const { first, all } = talk(17);
+    const until = (to: string, turns: Turn[]) => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-02-01', to, readers: [staticReader('claude-code', [conversation('claude-code', 'bounded', turns)])], now: new Date('2026-03-01T00:00:00Z'), redact: later });
+    expect(await until('2026-02-28', first)).toMatchObject({ written: 1 });
+    const before = await archivedPages(engine);
+    expect(await until('2026-02-16', all)).toMatchObject({ written: 0, days: [] });
+    expect(await archivedPages(engine)).toEqual(before);
+    expect(await until('2026-02-17', all)).toMatchObject({ written: 1 });
+    expect(await old()).toBe(0);
   }, 120_000);
 
   test('a day whose text stays the same is checked once and keeps its page', async () => {

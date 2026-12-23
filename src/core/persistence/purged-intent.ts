@@ -17,7 +17,9 @@ import { inferTypeAndSubtypeFromPack, parseMarkdown, resolveParsedSubtype, type 
 import { sanitizeText } from '../batch-rows.ts';
 import { parseFactsFenceFor } from '../facts-fence.ts';
 import { contentHash } from '../utils.ts';
+import { pageMessages } from '../facts/page-items.ts';
 import type { WriteRequest } from './model.ts';
+import { noteUnsavedMessages } from './purged-messages.ts';
 
 /** Only content-bearing writes (content, fact or claim) can carry purged text; every other completion skips the probe. */
 export function intentCarriesContent(intent: unknown): boolean {
@@ -79,9 +81,19 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
   return false;
 }
 
-/** Is this connector page one the owner purged? Says so, and is asked before any file is written or committed for it. */
+/** Is this connector page one the owner purged? Counts the messages that keeps out (`unsavedMessagesText` reports them). */
+export async function connectorPagePurged(engine: BrainEngine, sourceId: string, slug: string, content: string, activePack?: ParseOpts['activePack']): Promise<boolean> {
+  const purged = (only: { items?: false }) => intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content } }, { facts: false, pages: true, activePack, ...only });
+  if (!await purged({})) return false;
+  const { frontmatter } = parseMarkdown(content, `${slug}.md`);
+  if (pageMessages(frontmatter) === null) return true;
+  await noteUnsavedMessages(engine, [sourceId], { slug, frontmatter }, { same: await purged({ items: false }) });
+  return true;
+}
+
+/** `connectorPagePurged`, said for each page and asked before any file is written or committed for it. */
 export async function skipPurgedConnectorPage(engine: BrainEngine, page: { tag: string; sourceId: string; slug: string; markdown: string }): Promise<boolean> {
-  if (!await intentCarriesPurgedContent(engine, { source_id: page.sourceId, slug: page.slug, intent: { content: page.markdown } }, { facts: false, pages: true })) return false;
-  process.stderr.write(`[${page.tag}] ${page.sourceId}: skipped ${page.slug}: it was purged; the rest of the sync continues. To let it back in: gbrain pages purges list --source ${page.sourceId}, then gbrain pages unpurge <slug> --source ${page.sourceId}\n`);
+  if (!await connectorPagePurged(engine, page.sourceId, page.slug, page.markdown)) return false;
+  process.stderr.write(`[${page.tag}] ${page.sourceId}: skipped an item: you purged it, or an item of the same name with an earlier gbrain version; the rest of the sync continues. To let it back in: gbrain pages purges list --source ${page.sourceId}, then gbrain pages unpurge <slug> --source ${page.sourceId}\n`);
   return true;
 }

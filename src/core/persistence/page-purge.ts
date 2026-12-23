@@ -684,8 +684,9 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       mirrorFactSeen.add(k);
       allMirrorFacts.push(derivedFullHashes.has(f.fact_hash) ? f : { ...f, partial: true });
     }
+    const [item] = await tx.executeRaw<{ item_keys: string[] | null; item_messages: number | null }>('SELECT item_keys, item_messages FROM page_purges WHERE source_id=$1 AND content_hash=ANY($2::text[]) ORDER BY $3 = ANY(item_keys) LIMIT 1', [sourceId, [...hashes], `slug:${slug}`]);
     appendPurgeIntent({ request: row.id, request_id: row.request_id, source_id: sourceId, source_incarnation: row.source_incarnation,
-      scope: 'page', slug, purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: mirrorTakes, lifetimes });
+      ...(item?.item_keys ? { item_keys: item.item_keys } : {}), ...(typeof item?.item_messages === 'number' ? { item_messages: item.item_messages } : {}), scope: 'page', slug, purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: mirrorTakes, lifetimes });
   }
   const key = `${sourceId}:${row.request_id}`;
   purgeContext.delete(key);

@@ -15,6 +15,7 @@ import { PAGE_ITEMS, pageItemKeys, slugItemKeys } from '../src/core/facts/page-i
 import { importFromContent } from '../src/core/import-file.ts';
 import { screenImportContent } from '../src/core/import-screen.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
+import { purgeLinesFromDatabase, purgeMirrorPath, readPurgeMirror, replayPurges } from '../src/core/belief/purge-mirror.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { readPagePurgeTombstones } from '../src/core/persistence/page-purge.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -131,7 +132,7 @@ for (const backend of testBackends()) describe(`[${backend}] a purged item`, () 
     await engine.executeRaw('CREATE TRIGGER pages_refuse_purged BEFORE INSERT OR UPDATE ON pages FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purged_page()');
     await engine.executeRaw('DROP TRIGGER page_purges_keep_item_keys ON page_purges');
     await engine.executeRaw('DROP FUNCTION gbrain_page_is_purged(TEXT, TEXT, TEXT[], JSONB), gbrain_page_item_keys(JSONB), gbrain_slug_item_keys(TEXT), gbrain_keep_purged_item_keys()');
-    await engine.executeRaw('ALTER TABLE page_purges DROP COLUMN item_keys');
+    await engine.executeRaw('ALTER TABLE page_purges DROP COLUMN item_keys, DROP COLUMN item_messages, DROP COLUMN unsaved_messages, DROP COLUMN unsaved_at');
     await engine.executeRaw('INSERT INTO page_purges(source_id, content_hash, slug) VALUES($1, $2, $3)', [S, 'old-hash', slug]);
     expect(await save(renamed, page(fm, 'Changed', 'edited'))).toBe('imported');
     await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [renamed]);
@@ -139,6 +140,54 @@ for (const backend of testBackends()) describe(`[${backend}] a purged item`, () 
     expect(await save(renamed, page(fm, 'Changed', 'edited'))).toBe('purged_content');
     expect(await save(`${slug.slice(0, -8)}ffffffff`, page(fm.replace('ev1', 'ev2'), 'Other', 'other'))).toBe('imported');
   }, 60_000);
+
+  test('the upgrade does not give an earlier purge the item that took the page name since', async () => {
+    const old = ITEMS.google_contact!, fresh = old.fm.replace(/c1/g, 'c2');
+    expect(await save(old.slug, page(fresh, 'Another person', 'hello'))).toBe('imported');
+    await engine.executeRaw('ALTER TABLE page_purges DISABLE TRIGGER page_purges_keep_item_keys');
+    await engine.executeRaw('INSERT INTO page_purges(source_id, content_hash, slug) VALUES($1, $2, $3)', [S, 'old-hash', old.slug]);
+    await engine.executeRaw('ALTER TABLE page_purges ENABLE TRIGGER page_purges_keep_item_keys');
+    for (let i = 0; i < 2; i++) { await engine.runMigration(360, v360.sql!); await v360.handler!(engine); }
+    await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [old.slug]);
+    expect(await save(old.renamed, page(fresh, 'Another person renamed', 'hello again'))).toBe('imported');
+    expect(await save(old.slug, page(old.fm, 'Changed', 'edited'))).toBe('purged_content');
+  }, 60_000);
+
+  test('the upgrade keeps an earlier purge to its own item when an ordinary page has the name now', async () => {
+    const { slug, renamed, fm } = ITEMS.calendar_event!;
+    await engine.executeRaw('ALTER TABLE page_purges DISABLE TRIGGER page_purges_keep_item_keys');
+    await engine.executeRaw('INSERT INTO page_purges(source_id, content_hash, slug) VALUES($1, $2, $3)', [S, 'old-hash', slug]);
+    await engine.executeRaw('ALTER TABLE page_purges ENABLE TRIGGER page_purges_keep_item_keys');
+    expect(await save(slug, '---\ntype: note\ntitle: Mine\n---\n\nMy own note.\n')).toBe('imported');
+    for (let i = 0; i < 2; i++) { await engine.runMigration(360, v360.sql!); await v360.handler!(engine); }
+    expect(await save(renamed, page(fm, 'Changed', 'edited'))).toBe('purged_content');
+    expect(await live()).toEqual([slug]);
+  }, 60_000);
+
+  for (const from of ['the database it replaced', 'the purge log'] as const) for (const kind of ['google_contact', 'gmail_thread'] as const) test(`${kind}: stays away under another name after a backup from before it is restored and the purges are replayed from ${from}`, async () => {
+    const { slug, renamed, fm } = ITEMS[kind]!;
+    await save(slug, page(fm, 'First', 'first text'));
+    const before = new Date(Date.now() - 1000).toISOString();
+    await purge(slug);
+    const [row] = await engine.executeRaw('SELECT item_keys, item_messages FROM page_purges');
+    const lines = from === 'the purge log' ? await withEnv({ GBRAIN_HOME: home }, async () => readPurgeMirror(purgeMirrorPath())) : await purgeLinesFromDatabase(engine);
+    await engine.executeRaw('DELETE FROM page_purges');
+    expect(await save(renamed, page(fm, 'Changed', 'edited'))).toBe('imported');
+    await engine.executeRaw('DELETE FROM pages WHERE source_id = $1', [S]);
+    await replayPurges(engine, { lines, archivedAt: before, apply: true });
+    expect(await engine.executeRaw('SELECT item_keys, item_messages FROM page_purges')).toEqual([row!]);
+    expect(await save(renamed, page(fm, 'Changed', 'edited'))).toBe('purged_content');
+  }, 60_000);
+
+  test('a purge log line from before the id was kept does not replace the id a purge already has', async () => {
+    const { slug, renamed, fm } = ITEMS.google_contact!;
+    await save(slug, page(fm, 'First', 'first text'));
+    await purge(slug);
+    const [row] = await engine.executeRaw<{ content_hash: string; item_keys: string[]; request_id: string }>('SELECT content_hash, item_keys, request_id::text AS request_id FROM page_purges');
+    await engine.replayPagePurges({ source_id: S, content_hashes: [row!.content_hash], slug, request: row!.request_id });
+    expect((await engine.executeRaw<{ item_keys: string[] }>('SELECT item_keys FROM page_purges'))[0]!.item_keys).toEqual(row!.item_keys);
+    expect(await save(renamed, page(fm, 'Changed', 'edited'))).toBe('purged_content');
+  });
 
   test('another page of the item that was not purged can still be written', async () => {
     const { slug, fm } = ITEMS.chat!;

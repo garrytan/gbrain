@@ -242,6 +242,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'derived_origin_parked',
   // #9469: recent purges this process's purge mirror lacks, so a restore could not replay them (doctor/checks/purge-mirror.ts).
   'purge_mirror',
+  // New messages not saved because their conversation was purged (doctor/checks/purged-new-messages.ts).
+  'purged_new_messages',
   // Wave B PR 4: fact purge sweeps of stored derivation results still pending or stalled (doctor/checks/derivation-purge-sweeps.ts).
   'derivation_purge_sweeps',
   'partial_embedding',

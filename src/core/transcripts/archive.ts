@@ -76,7 +76,7 @@ import {
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, withSavedSpeakers, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { deleteStaleTranscriptPart, purgedPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import {
-  addDays, assertTimeZone, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
+  addDays, assertTimeZone, daysOfMessages, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
 
@@ -198,6 +198,8 @@ export interface ArchiveDayOutcome {
   slug?: string;
   parts?: number;
   messages?: number;
+  /** Messages that came after the day was deleted, so they are nowhere in the brain. */
+  unsaved_messages?: number;
   readable_by?: string[];
   redactions?: number;
   code?: string;
@@ -617,7 +619,7 @@ export async function* scanReader(reader: ArchiveReader, opts: ArchiveScanOpts):
     if (conv.session.messages.length === 0) continue;
     const stamps = conv.session.messages.map(m => m.timestamp).filter(Boolean);
     const dayIds: Record<string, string[]> = {};
-    for (const m of conv.session.messages) if (m.timestamp) (dayIds[opts.dayOf(m.timestamp)] ??= []).push(archiveMessageId(m));
+    for (const [day, messages] of daysOfMessages(conv.session.messages, opts.dayOf)) dayIds[day] = messages.map(archiveMessageId);
     yield {
       harness: conv.harness, conversationKey: conv.conversationKey, sessionId: conv.session.meta.sessionId, ...(conv.via ? { via: conv.via } : {}),
       days: Object.keys(dayIds), dayIds, newest: stamps.sort().pop(), load: async () => conv,
@@ -838,11 +840,11 @@ async function dayRange(engine: BrainEngine, opts: ArchiveRunOpts, today: string
 }
 
 /**
- * The finished days before `before` to check again: those saved when their conversation was shorter. A conversation that
+ * The finished days before `before`, and up to `to`, to check again: those saved when their conversation was shorter. A conversation that
  * lost a message any of its days were saved from is left alone, so no page is written again from less than it was made of.
  * With `pending`, also the days whose last write was accepted and has not been seen to land.
  */
-function grownDays(ledger: Map<string, ArchiveLedgerEntry>, scanned: ArchiveScanEntry[], redaction: string, from: string, before: string, pending: boolean): Set<string> {
+function grownDays(ledger: Map<string, ArchiveLedgerEntry>, scanned: ArchiveScanEntry[], redaction: string, from: string, before: string, pending: boolean, to = before): Set<string> {
   const saved = Map.groupBy([...ledger.values()].filter(day => day.hash || day.pending), day => day.harness + '.' + day.conversation_key_hash);
   const out = new Set<string>();
   for (const entry of scanned) {
@@ -851,7 +853,7 @@ function grownDays(ledger: Map<string, ArchiveLedgerEntry>, scanned: ArchiveScan
     if (!hasEveryMessage(days, ids, entry.dayIds)) continue;
     const conversation = daySignature(ids);
     for (const day of days) {
-      if (day.day >= from && day.day < before && !day.held && !day.deleted && (day.hash ? day.complete && day.redaction === redaction && day.conversation !== conversation : pending)
+      if (day.day >= from && day.day < before && day.day <= to && !day.held && !day.deleted && (day.hash ? day.complete && day.redaction === redaction && day.conversation !== conversation : pending)
         && entry.dayIds?.[day.day] && day.source === daySignature(entry.dayIds[day.day]!)) out.add(dayKey(day));
     }
   }
@@ -948,14 +950,14 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const items: Item[] = [];
   const allDays = new Set<string>();
   const newDays = new Set<string>(); // days with more to do than checking them again
-  const recheck = opts.mode === 'run' ? grownDays(ledger, scanned, redactionVersion, '', from, true) : grownDays(ledger, scanned, redactionVersion, from, today, false);
+  const recheck = opts.mode === 'run' ? grownDays(ledger, scanned, redactionVersion, '', from, true) : grownDays(ledger, scanned, redactionVersion, from, today, false, to);
   const inRange = (day: Parameters<typeof dayKey>[0]) => (day.day >= from && day.day <= to) || recheck.has(dayKey(day));
-  const skipDeleted = await deletedDaySkipper(engine, { ledger, twin: configured === sourceId ? sourceId + '-owner' : configured, inRange, root: writeMode === 'repo' ? source.local_path : null, touched, write: !dryRun, result });
+  const skipDeleted = await deletedDaySkipper(engine, { ledger, twin: configured === sourceId ? sourceId + '-owner' : configured, inRange, managed, root: managed ? null : source.local_path, touched, write: !dryRun, result });
   for (const entry of scanned) {
     const hash = transcriptFullId(entry.conversationKey);
     const conversation = daySignature(Object.values(entry.dayIds ?? {}).flat());
     const live: string[] = [];
-    for (const day of entry.days.filter(d => { const id = { harness: entry.harness, conversation_key_hash: hash, day: d }; return inRange(id) && !skipDeleted(id); })) {
+    for (const day of entry.days.filter(d => { const id = { harness: entry.harness, conversation_key_hash: hash, day: d }; return inRange(id) && !skipDeleted(id, entry.dayIds?.[d]); })) {
       if (covered(entry.harness, day)) {
         result.days.push({ harness: entry.harness, conversation_key_hash: hash, day, status: 'skipped_legacy' });
         result.skipped_legacy++;
@@ -1154,7 +1156,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   pastDeadline();
   if (result.stopped_at_deadline) result.info.push('the run reached its time limit; the conversations it did not reach wait for the next run');
   if (!dryRun && embedLive) await embedArchivedSlugs(engine, sourceId, embedSlugs, result, opts.embedFn, ctx.signal);
-  noteDeletedDays(result);
+  await noteDeletedDays(engine, result, configured === sourceId ? [sourceId, sourceId + '-owner'] : [sourceId, configured]);
   if (result.deferred_days.length) result.info.push(result.deferred_days.length + ' older day(s) wait for the next backfill run (' + ARCHIVE_BACKFILL_CAP_KEY + ' caps one run)');
   return result;
 }
@@ -1311,7 +1313,7 @@ async function assertAudienceUnchanged(engine: BrainEngine, sourceId: string, wa
 async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { sourceId: string; writeMode: ArchiveRunResult['write_mode']; root: string | null; context?: OperationContext; shared?: boolean }, writes: DayWrite[]): Promise<void> {
   const { sourceId, writeMode } = target;
   const recheck = opts.recheckAudienceEachDay && !opts.dryRun ? () => assertAudienceUnchanged(engine, sourceId, target.shared === true) : null;
-  writes = await dropDeletedDays(engine, writes, writeMode === 'repo' ? target.root : null);
+  writes = await dropDeletedDays(engine, writes, writeMode === 'coordinator' ? null : target.root);
   const provenance = (harness: string) => ({ source_kind: 'transcript:' + harness, source_uri: 'archive:' + harness, ingested_via: INGESTED_VIA });
   if (writeMode === 'repo') {
     if (recheck) await recheck();

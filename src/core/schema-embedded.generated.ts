@@ -3602,6 +3602,9 @@ CREATE TABLE IF NOT EXISTS page_purges (
   request_id   UUID,
   purged_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   item_keys    TEXT[],
+  item_messages    INTEGER,
+  unsaved_messages INTEGER NOT NULL DEFAULT 0,
+  unsaved_at       TIMESTAMPTZ,
   PRIMARY KEY (source_id, content_hash)
 );
 DO \$rls\$ BEGIN

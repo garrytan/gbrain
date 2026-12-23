@@ -124,7 +124,8 @@ How a day reads can depend on what came later in the same chat, so when a chat h
 check its finished days again, up to `transcripts.archive.backfill_days_per_run` per run and after the days that were
 never archived. Only a day whose text changed is written; an older day written this way waits for `gbrain embed --held`
 like a backfilled one. When the chat tool dropped or edited messages and a saved day would read differently without
-them, the day keeps its page and `run` reports it as `kept`.
+them, the day keeps its page and `run` reports it as `kept`. In a Git checkout, an older day whose file you changed and did
+not commit is `kept` too; commit the change and run the archive again. A `backfill` leaves the days after `--to` alone.
 
 ## Deleting a saved chat
 
@@ -142,7 +143,14 @@ gbrain transcripts archive allow <slug>                           # let the arch
 and day it was, never what the page said. Facts taken from the page go with it. The chat's own file and a session you
 imported with `gbrain transcripts ingest` stay. A chat that its own tool shortened, a page you moved, and a part gbrain
 itself no longer needs do not count as deleted. In a Git checkout, removing the file counts once the removal is committed,
-also on another computer; a missing or half-cloned folder deletes nothing.
+also on another computer; a missing or half-cloned folder deletes nothing. A page of something else that now has the name
+of a deleted day is not the day: the archive leaves it as it is.
+
+Messages you add to a deleted day later are not saved. `run` says how many there were, and for a purged day
+[`gbrain doctor`](memory-boundaries.md#new-messages-in-a-purged-conversation) does too.
+
+Removing the whole archive source counts as deleting every day in it: when the archive runs again it saves new days only.
+To get an earlier one back, run `gbrain transcripts archive allow <slug>` for that day while the chat's own file still exists.
 
 ## Days and timezone
 

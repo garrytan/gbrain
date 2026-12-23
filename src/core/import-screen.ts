@@ -441,12 +441,12 @@ export function screenNormalized(result: ImportScreenResult): boolean {
   return result.status === 'importable' && !!result.fences?.fixes.length;
 }
 
-/** `gbrain_page_is_purged`'s item check over the prefetched tombstones: the purged page that showed this page's item. */
+/** `gbrain_page_is_purged`'s item check over the prefetched tombstones: the purged page that showed this page's item, or, for a purge from before the item was kept, may have. */
 function purgedItemPage(input: ImportScreenInput, parsed: ParsedMarkdown): string | undefined {
   const keys = pageItemKeys(parsed.frontmatter);
   if (!keys.length || pageItemKeys(input.storedFrontmatter).some(key => keys.includes(key))) return undefined;
   const hit = [...keys, ...slugItemKeys(input.expectedSlug ?? parsed.slug)].find(key => input.purgedPages!.has(key));
-  return hit === undefined ? undefined : input.purgedPages!.get(hit);
+  return hit === undefined ? undefined : `${hit.includes(':') ? 'has the name of an item purged with an earlier gbrain version, so it may be the same one as page' : 'shows the same item as page'} ${input.purgedPages!.get(hit)}`;
 }
 
 export function screenImportContent(input: ImportScreenInput): ImportScreenResult {
@@ -462,7 +462,7 @@ export function screenImportContent(input: ImportScreenInput): ImportScreenResul
   const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) : undefined;
   const purgedItemAs = purgedAs === undefined && input.purgedPages?.size ? purgedItemPage(input, parsed) : undefined;
   if (purgedAs !== undefined || purgedItemAs !== undefined) return { status: 'refused', refusal: { code: 'purged_content',
-    message: `${input.path} ${purgedAs !== undefined ? `carries the content of page ${purgedAs}` : `shows the same item as page ${purgedItemAs}`}, which the owner purged; it was not imported.` } };
+    message: `${input.path} ${purgedAs !== undefined ? `carries the content of page ${purgedAs}` : purgedItemAs}, which the owner purged; it was not imported.` } };
   let fences: FenceScreen | undefined;
   if (input.fences) {
     const before = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline ?? '' };

@@ -100,7 +100,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'person_title_duplicates', 'pgbouncer_prepare', 'pglite_data_dir', 'pglite_leftovers', 'pglite_scale',
   'pglite_scratch_probe', 'pgvector', 'planner_stats_stale', 'plugin_lane_collision',
   'policy_valid', 'pool_budget', 'pool_reap_health', 'postgres_cancellation_driver',
-  'progressive_batch_audit_health', 'provenance_stamp_drift', 'provider_consent', 'quarantined_changes',
+  'progressive_batch_audit_health', 'provenance_stamp_drift', 'provider_consent', 'purged_new_messages', 'quarantined_changes',
   'quarantined_pages', 'queue_health', 'raw_provenance', 'rename_identity_downgrades', 'reranker_health',
   'resolver_health', 'retrieval_feedback_health', 'retrieval_reflex_health', 'revision_backfill', 'rules_regression',
   'rust_engine_addon', 'safe_index_pending', 'salience_health', 'schema_columns', 'schema_function_bodies',
