@@ -215,7 +215,7 @@ for (const backend of testBackends()) {
         expect(await triggerLanguages(engine)).toEqual(['english']);
         expect((await ftsReindexIncompleteCheck(engine))?.message).toContain('GBRAIN_FTS_LANGUAGE=english gbrain reindex-search-vector --yes');
         expect(await engine.getConfig('backfill.fts_pages.last_id')).toBeNull();
-        await runReindexSearchVector(engine, { yes: true, json: true });
+        await runReindexSearchVector(engine, { json: true });
         expect(await ftsReindexIncompleteCheck(engine)).toBeNull();
         await engine.initSchema(); // the same language again: nothing to rebuild
         expect(await ftsReindexIncompleteCheck(engine)).toBeNull();
