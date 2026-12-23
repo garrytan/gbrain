@@ -379,6 +379,7 @@ export function mountToEngineConfig(mount: MountEntry): EngineConfig {
     database_path: isPglite && mount.database_path !== undefined
       ? assertValidPgliteDatabasePath(mount.database_path as string)
       : mount.database_path,
+    mounted: true,
   };
 }
 
@@ -388,6 +389,7 @@ function mountToGBrainConfig(mount: MountEntry): GBrainConfig {
     engine: mount.engine,
     database_url: mount.database_url,
     database_path: mount.database_path,
+    mounted: true,
   };
 }
 
@@ -573,6 +575,7 @@ export class BrainRegistry {
   }
 
   private async initMountBrain(mount: MountEntry, opts?: { closingWaitCapMs?: number; readOnly?: boolean }): Promise<BrainHandle> {
+    mountOpened = true;
     const engineConfig = mountToEngineConfig(mount);
     const engine = opts?.readOnly
       ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
@@ -596,6 +599,11 @@ export class BrainRegistry {
     };
   }
 }
+
+let mountOpened = false;
+/** True once this process opened a mounted brain: its calls can then be for that brain, whatever the options say. */
+export const mountedBrainOpened = (): boolean => mountOpened;
+export const __resetMountedBrainForTests = (): void => { mountOpened = false; };
 
 /** Convenience: build a registry from the default mounts.json location. */
 export function loadRegistry(mountsPath?: string): BrainRegistry {
