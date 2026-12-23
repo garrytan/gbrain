@@ -136,7 +136,7 @@ src/commands/doctor/checks/schema-health.ts	execute_raw	1
 src/commands/doctor/checks/schema-health.ts	sql_template	3
 src/commands/doctor/checks/search-eval.ts	execute_raw	2
 src/commands/doctor/checks/shared-agent-access.ts	execute_raw	2
-src/commands/doctor/checks/shared-skills.ts	execute_raw	1
+src/commands/doctor/checks/shared-skills.ts	execute_raw	2	+1 #13602 counts the pages in a skills source that are not skills, read-only and only on an engine with raw_sql; converts with this check
 src/commands/doctor/checks/slug-collisions.ts	execute_raw	2
 src/commands/doctor/checks/slug-path-mismatch.ts	execute_raw	2
 src/commands/doctor/checks/stale-embedding-effects.ts	execute_raw	2
