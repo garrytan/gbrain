@@ -53,7 +53,7 @@ import type { OperationContext } from '../operations.ts';
 import type { BrainEngine, Take, TakeResolution } from '../engine.ts';
 import type { PhaseStatus, CyclePhase } from '../cycle.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
-import { parseTakesFence } from '../takes-fence.ts';
+import { resolvableTake } from '../persistence/takes-prepare.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { utcDate } from './cycle-date.ts';
@@ -680,24 +680,25 @@ async function recordJudgedVerdict(engine: BrainEngine, take: Take, key: readonl
   }
 }
 
-/** Managed brains: publish the resolution through takes_resolve against the exact page revision whose fence holds the judged claim. The same transaction marks the verdict applied. */
-async function applyManagedVerdict(engine: BrainEngine, take: Take, resolution: TakeResolution, verdictKey: readonly [number, string, string, string]): Promise<void> {
+/** The page revision takes_resolve can write this take's grade to, or none while the row it would grade isn't the take as stored. Dates are compared without the padding a row may keep. */
+async function gradablePage(engine: BrainEngine, take: Take): Promise<{ slug: string; source_id: string; revision: string } | undefined> {
   const page = await judgedTakePage(engine, take);
-  if (!page) throw new Error('the judged take moved or changed during grading; it is graded again next run');
-  const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
-  // The resolution publishes against this exact revision, so its fence (in the body or the timeline, as extract-takes
-  // reads it) must hold the judged claim, holder and date, and still not a fact. A stored row can differ from the fence:
-  // an edit below a confirmed take's trust tier changes only the page. Dates are compared without the padding a row may keep.
-  const fenced = snapshot ? parseTakesFence(`${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`).takes.find(t => t.rowNum === take.row_num) : undefined;
-  if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim || fenced.holder !== take.holder
-    || (fenced.sinceDate ?? '').trim() !== (take.since_date ?? '').trim() || fenced.kind === 'fact' || !(await takeStillEligible(engine, take))) {
-    throw new Error('the judged page changed during grading; it is graded again next run');
-  }
+  const snapshot = page && await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
+  if (!page || !snapshot || snapshot.page.id !== take.page_id) return undefined;
+  const fenced = await resolvableTake(engine, snapshot, take.row_num);
+  return fenced && fenced.kind !== 'fact' && fenced.claim === take.claim && fenced.holder === take.holder
+    && (fenced.sinceDate ?? '').trim() === (take.since_date ?? '').trim() ? { ...page, revision: snapshot.revision } : undefined;
+}
+
+/** Managed brains: publish the resolution through takes_resolve against the exact page revision that holds the judged claim. The same transaction marks the verdict applied. */
+async function applyManagedVerdict(engine: BrainEngine, take: Take, resolution: TakeResolution, verdictKey: readonly [number, string, string, string]): Promise<void> {
+  const page = await gradablePage(engine, take);
+  if (!page || !(await takeStillEligible(engine, take))) throw new JudgedTakeChanged('the judged page changed during grading; it is graded again next run');
   await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
     dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
-    slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
+    slug: page.slug, source_id: page.source_id, expected_revision: page.revision, row_num: take.row_num, quality: resolution.quality,
     evidence: resolution.source, resolved_by: resolution.resolvedBy, graded_verdict: verdictKey,
-    request_id: createHash('sha256').update(`grade_takes:${take.id}:${verdictKey[3]}:${snapshot.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
+    request_id: createHash('sha256').update(`grade_takes:${take.id}:${verdictKey[3]}:${page.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
 }
 
 async function maybeWriteGstackCoupling(take: Take, verdict: JudgeVerdict, warnings: string[]): Promise<void> {
@@ -879,6 +880,7 @@ class GradeTakesPhase extends BaseCyclePhase {
     const seenIds = new Set<number>();
     let nonBackedOff = 0;
     let parkedSkipped = 0;
+    const ungradable: Take[] = [];
     let offset = 0;
     let prevOffset = -1;
     let prevPageKey = '';
@@ -935,6 +937,9 @@ class GradeTakesPhase extends BaseCyclePhase {
           stopLoop = true;
           break;
         }
+
+        // A grade that can't be saved is not bought: a second takes table, or a page and a stored row that disagree, would refuse it every run.
+        if (managed && autoResolve && !(await gradablePage(engine, take))) { ungradable.push(take); continue; }
 
         const evidence = await evidenceRetriever(take, scope);
         const sig = evidenceSignature(evidence, judgeModelId);
@@ -1124,9 +1129,12 @@ class GradeTakesPhase extends BaseCyclePhase {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
-          // An accepted write that is still pending marks the verdict when it lands. After any other failure the verdict is dropped, so the next run grades the take again.
-          if ((err as { code?: unknown } | null)?.code !== 'write_pending') await engine.executeRaw(`DELETE FROM take_grade_cache
-            WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4 AND NOT applied`, [...verdictKey]);
+          // The page changed under the verdict: drop it, so the next run judges the page as it is now. Any other failure keeps
+          // it as not applied instead of buying it again, and an accepted write that is still pending marks it when it lands.
+          if (err instanceof JudgedTakeChanged || ['revision_conflict', 'page_identity_changed'].includes(String((err as { code?: unknown } | null)?.code))) {
+            await engine.executeRaw(`DELETE FROM take_grade_cache
+              WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4 AND NOT applied`, [...verdictKey]);
+          }
         }
       }
       if (appliedNow) {
@@ -1151,6 +1159,10 @@ class GradeTakesPhase extends BaseCyclePhase {
     }
     if (parkedSkipped > 0) {
       result.warnings.push(`${parkedSkipped} take(s) parked after ${GRADE_TAKES_MAX_PARSE_ATTEMPTS} unparseable judge replies were skipped; they retry when the judge model, prompt, call options or claim changes, or after \`gbrain config unset grade_takes.parse_backoff\``);
+    }
+
+    if (ungradable.length > 0) {
+      result.warnings.push(`${ungradable.length} take(s) not graded because their page can't take the grade (first: row #${ungradable[0]!.row_num} on ${ungradable[0]!.page_slug}); keep one takes table per page and make the row match \`gbrain takes list\``);
     }
 
     if (opts.reporter) opts.reporter.finish();

@@ -360,7 +360,7 @@ test('#12738: a managed grade is recorded as applied only after its page is writ
     let beforeWrite: boolean[] | undefined;
     const watched = Object.create(engine) as BrainEngine;
     watched.readPageSnapshot = async function (this: BrainEngine, slug, opts) {
-      if (slug === 'notes/applied') beforeWrite ??= await applied();
+      if (slug === 'notes/applied' && !beforeWrite) { const now = await applied(); if (now.length) beforeWrite = now; }
       return engine.readPageSnapshot.call(this, slug, opts);
     };
     const result = await runPhaseGradeTakes({ engine: watched, sourceId, remote: false, config: {} as never, dryRun: false, logger } as never,
@@ -372,12 +372,13 @@ test('#12738: a managed grade is recorded as applied only after its page is writ
 });
 
 /** Grades every take of the source once and counts the paid judge calls for `claim`. */
-async function gradeManaged(engine: BrainEngine, sourceId: string, claim: string, promptVersion: string, over: Partial<BrainEngine> = {}) {
+async function gradeManaged(engine: BrainEngine, sourceId: string, claim: string, promptVersion: string, over: Partial<BrainEngine> = {}, whileJudged?: () => Promise<void>) {
   const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
   let calls = 0;
   const judge = async ({ take }: { take: { claim: string } }) => {
     if (take.claim !== claim) return { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };
     calls += 1;
+    await whileJudged?.();
     return { verdict: 'correct' as const, confidence: 0.99, reasoning: 'shipped' };
   };
   const result = await runPhaseGradeTakes({ engine: Object.assign(Object.create(engine), over), sourceId, remote: false, config: {} as never, dryRun: false, logger } as never,
@@ -388,15 +389,93 @@ async function gradeManaged(engine: BrainEngine, sourceId: string, claim: string
 const takesPage = (title: string, claim: string, heading = '') => ['---', `title: ${title}`, 'type: note', '---', 'Draft.', '', ...(heading ? [heading, ''] : []), '<!--- gbrain:takes:begin -->',
   '| # | claim | kind | who | weight | since | source |', '|---|-------|------|-----|--------|-------|--------|', `| 1 | ${claim} | take | brain | 0.6 | 2025-01 | notes |`, '<!--- gbrain:takes:end -->', ''].join('\n');
 
-test.each([['holder', "holder = 'world'"], ['date', "since_date = '2019-01'"]])('#12738: a verdict judged for another %s than the page now holds is not written to the page', async (field, stored) => {
+const OTHER = [['holder', "holder = 'world'"], ['date', "since_date = '2019-01'"]] as const;
+// An edit below a confirmed take's trust tier changes the page and leaves the stored row as it was, so the two can differ.
+test.each(OTHER)('#12738: a verdict judged for another %s than the page now holds is not written to the page', async (field, stored) => {
   const claim = `Sprockets ship on a new ${field}`;
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, `notes/other-${field}`, takesPage(`Other ${field}`, claim)); }, async (engine, sourceId) => {
+    const [row] = await engine.executeRaw<{ holder: string; since_date: string }>('SELECT holder, since_date FROM takes WHERE claim=$1', [claim]);
+    const slug = `notes/other-${field}`;
+    const whileJudged = async () => {
+      const { page } = (await engine.readPageSnapshot(slug, { sourceId }))!;
+      await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId, dryRun: false, logger } as never, { operation: 'put_page', params: { slug, source_id: sourceId,
+        content: takesPage(page.title, claim).replace('| brain |', field === 'holder' ? '| world |' : '| brain |').replace('2025-01', field === 'date' ? '2019-01' : '2025-01') } });
+      await engine.executeRaw('UPDATE takes SET holder=$2, since_date=$3 WHERE claim=$1', [claim, row!.holder, row!.since_date]);
+    };
+    expect(await gradeManaged(engine, sourceId, claim, `w3-other-${field}`, {}, whileJudged)).toEqual({ calls: 1, applied: 0, quality: null });
+    expect((await engine.readPageSnapshot(slug, { sourceId }))!.page.compiled_truth).not.toContain('grade_takes');
+    expect(await verdictsOf(engine, claim)).toEqual([]);
+  });
+});
+test.each(OTHER)('#12738: a take whose page holds another %s than its stored row is not judged at all', async (field, stored) => {
+  const claim = `Spindles ship on another ${field}`;
   await managedFixture(async (engine, sourceId) => {
-    await putPage(engine, sourceId, `notes/other-${field}`, takesPage(`Other ${field}`, claim));
-    // An edit below a confirmed take's trust tier changes the page and leaves the stored row as it was.
+    await putPage(engine, sourceId, `notes/differs-${field}`, takesPage(`Differs ${field}`, claim));
     await engine.executeRaw(`UPDATE takes SET ${stored} WHERE claim = $1`, [claim]);
   }, async (engine, sourceId) => {
-    expect(await gradeManaged(engine, sourceId, claim, `w3-other-${field}`)).toEqual({ calls: 1, applied: 0, quality: null });
-    expect((await engine.readPageSnapshot(`notes/other-${field}`, { sourceId }))!.page.compiled_truth).not.toContain('grade_takes');
+    expect(await gradeManaged(engine, sourceId, claim, `w3-differs-${field}`)).toEqual({ calls: 0, applied: 0, quality: null });
+  });
+});
+
+test('#12738: a take in a second takes table on its page is not judged, and the first table is', async () => {
+  const [first, second] = ['Gaskets ship from the body', 'Gaskets ship from the timeline'];
+  const table = takesPage('x', second, '<!-- timeline -->').split('Draft.')[1]!.replace('| 1 |', '| 2 |');
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/two-tables', takesPage('Two tables', first) + table); }, async (engine, sourceId) => {
+    expect((await engine.executeRaw("SELECT row_num, claim FROM takes WHERE claim LIKE 'Gaskets%' ORDER BY row_num"))).toEqual([{ row_num: 1, claim: first }, { row_num: 2, claim: second }]);
+    for (let run = 0; run < 2; run++) expect(await gradeManaged(engine, sourceId, second, 'w3-two-tables')).toEqual({ calls: 0, applied: 0, quality: null });
+    expect(await gradeManaged(engine, sourceId, first, 'w3-two-tables-first')).toEqual({ calls: 1, applied: 1, quality: 'correct' });
+  });
+});
+
+test('#12738: a grade is never written to an example table the writer would take for the page\'s own', async () => {
+  const claim = 'Flanges ship for real';
+  // The `~~~` line in the title block opens a code block when the page is read as one text, so the quoted example counts as the first table.
+  const example = takesPage('x', 'Flanges in an example').split('Draft.')[1]!.trim();
+  const content = takesPage('Quoted', `${claim}`, '<!-- timeline -->').replace('type: note', 'type: note\nnote: |\n  a\n  ~~~\n  b').replace('Draft.', `Draft.\n\n\`\`\`\n${example}\n\`\`\``);
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/quoted-example', content); }, async (engine, sourceId) => {
+    expect(await engine.executeRaw("SELECT claim FROM takes WHERE claim LIKE 'Flanges%'")).toEqual([{ claim }]);
+    expect(await gradeManaged(engine, sourceId, claim, 'w3-example')).toMatchObject({ applied: 0, quality: null });
+    expect(await engine.executeRaw("SELECT claim, resolved_quality FROM takes WHERE claim LIKE 'Flanges%'")).toEqual([{ claim, resolved_quality: null }]);
+    expect((await gradeManaged(engine, sourceId, claim, 'w3-example')).calls).toBe(0);
+  });
+});
+
+test('#12738: a paid verdict whose page write fails is kept as not applied, not bought again', async () => {
+  const claim = 'Bearings ship on a full disk';
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/failed-save', takesPage('Failed save', claim)); }, async (engine, sourceId) => {
+    const executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[]) {
+      if (/INSERT INTO persistence_requests/.test(sql)) throw new Error('disk full');
+      return engine.executeRaw.call(this, sql, params);
+    } as BrainEngine['executeRaw'];
+    expect(await gradeManaged(engine, sourceId, claim, 'w3-full', { executeRaw })).toEqual({ calls: 1, applied: 0, quality: null });
+    expect(await verdictsOf(engine, claim)).toEqual([{ applied: false, q: null }]);
+    expect((await gradeManaged(engine, sourceId, claim, 'w3-full')).calls).toBe(0);
+  });
+});
+
+test('a take on a page stored in segments is graded once, not judged again every run', async () => {
+  const claim = 'Turbines ship from a long page';
+  await managedFixture(async () => {}, async (engine, sourceId) => {
+    await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId, dryRun: false, logger, writeWaitMs: 60_000 } as never, { operation: 'put_page', params: { slug: 'notes/long', source_id: sourceId,
+      content: takesPage('Long', claim) + 'A line of an ordinary long page.\n'.repeat(40_000) } });
+    expect(await engine.executeRaw("SELECT body_storage FROM pages WHERE slug='notes/long' AND source_id=$1", [sourceId])).toEqual([{ body_storage: 'segmented' }]);
+    const first = await gradeManaged(engine, sourceId, claim, 'w3-segmented');
+    expect(first.calls).toBe(1);
+    for (let i = 0; i < 200 && !(await verdictsOf(engine, claim))[0]?.applied; i++) await Bun.sleep(50);
+    expect(await verdictsOf(engine, claim)).toEqual([{ applied: true, q: 'correct' }]);
+    expect((await gradeManaged(engine, sourceId, claim, 'w3-segmented')).calls).toBe(0);
+  });
+}, 120_000);
+
+test('#13288: a grade is refused when the verdict it came from is no longer stored', async () => {
+  const claim = 'Rivets ship without a verdict';
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/no-verdict', takesPage('No verdict', claim)); }, async (engine, sourceId) => {
+    const executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[]) {
+      if (/INSERT INTO persistence_requests/.test(sql)) await engine.executeRaw.call(this, 'DELETE FROM take_grade_cache');
+      return engine.executeRaw.call(this, sql, params);
+    } as BrainEngine['executeRaw'];
+    expect(await gradeManaged(engine, sourceId, claim, 'w3-no-verdict', { executeRaw })).toEqual({ calls: 1, applied: 0, quality: null });
+    expect((await engine.readPageSnapshot('notes/no-verdict', { sourceId }))!.page.compiled_truth).not.toContain('grade_takes');
   });
 });
 
@@ -425,7 +504,7 @@ test.if(backends.includes('postgres'))('a grade whose page write outlasts the wa
     let holder: Promise<unknown> | undefined;
     const readPageSnapshot = async function (this: BrainEngine, slug, opts) {
       const snapshot = await engine.readPageSnapshot.call(this, slug, opts);
-      if (slug === 'notes/slow-grade' && !holder) await new Promise<void>(locked => {
+      if (slug === 'notes/slow-grade' && !holder && (await verdictsOf(engine, claim)).length) await new Promise<void>(locked => {
         holder = engine.transaction(async tx => { await tx.executeRaw('SELECT id FROM takes WHERE claim=$1 FOR UPDATE', [claim]); locked(); await held; });
       });
       return snapshot;
