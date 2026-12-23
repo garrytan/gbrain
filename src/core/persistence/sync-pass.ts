@@ -293,6 +293,7 @@ export interface ShadowLevel {
   rescreenDue: string[];
   /** Held renames (#5988), by the held destination's Git path: the destination still owes its page the move, and the origin's deletion waits for the hold. */
   heldRenames: Array<{ path: string; rename: { sourcePath: string; slug: string; pageId: number; revision: string } }>;
+  heldUndoneRenames: Array<{ path: string; rename: { sourcePath: string; slug: string; pageId: number; revision: string } }>;
   /** Holds on paths outside the level's domain (no file at L, no page, or no longer eligible): the stamp releases them, as discovery did (#6278 B7). */
   releasableHolds: string[];
   /**
@@ -1012,6 +1013,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   }
   return { sourceId, incarnation, root, gitRoot, scope, slugMode, mode, strict, head, baselineCommit, full: input.full === true, kind: kind.kind, kindBlockers: kind.blockers,
     heldRenames: holds.flatMap(hold => hold.meta.rename_from ? [{ path: toGit(hold.path), rename: hold.meta.rename_from }] : []),
+    heldUndoneRenames: heldUndoneRenamesOf(holds, toGit, path => domain.has(path), path => tree.has(path) || (mode === 'working' && (untracked.has(path) || index.has(path))), dbOnlyUnknown, storage),
     releasableHolds: holds.filter(hold => releasableHold(hold, domain.has(toGit(hold.path)), dbOnlyUnknown, storage)).map(hold => hold.path),
     deletionCandidates: deletionCandidates(holds, path => domain.has(path) && !tree.has(path)
       && !(mode === 'working' && (untracked.has(path) || index.has(path))) && !readPresent(root, path, scope), toGit),
@@ -1019,6 +1021,15 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     ...(confirm ? { confirm: narrow ? { ...confirm, narrow: narrow === 'taken' && !reuse ? 'classified' : narrow } : confirm } : {}), ...(reuse ? { reused } : {}), ...(treeReuse ? { treeReuse } : {}), pack: pack?.identity ?? null,
     selection: { exclude: [...exclude].sort(), includeHidden: [...includeHidden].sort(), strategy, srcSubpath: scope || null, mode },
     rescreenDue: holds.filter(hold => holdRescreenDue(hold, retry.has(hold.path))).map(hold => toGit(hold.path)), workingCache: hashed?.cache ?? null };
+}
+
+function heldUndoneRenamesOf(holds: readonly GitHoldRecord[], toGit: (path: string) => string, inDomain: (path: string) => boolean,
+  inTree: (path: string) => boolean, dbOnlyUnknown: boolean, storage: Parameters<typeof dbOnlyVerdict>[1]): ShadowLevel['heldUndoneRenames'] {
+  return holds.flatMap(hold => {
+    if (!hold.meta.undone_from || releasableHold(hold, inDomain(toGit(hold.path)), dbOnlyUnknown, storage)) return [];
+    const gitPath = toGit(hold.path);
+    return inTree(gitPath) ? [{ path: gitPath, rename: hold.meta.undone_from }] : [];
+  });
 }
 
 /** A recorded page origin as the level names it: a source-root page's legacy Git-root spelling loses its scope (#5610). */

@@ -60,6 +60,8 @@ export interface SyncEntry { path: string; sourcePath: string; action: 'import' 
   unownedDeletion?: boolean;
   /** #13015: delete of a live page superseded by an undone rename; automatic purge holds it even with a live content twin. */
   keepWithTwin?: boolean;
+  /** #13015: live page whose deletion waits on this undone-rename revival (not a rename move). */
+  undoneFrom?: SyncRename;
   /** G3: a strict source's entry; the freeze reads its commit alone and publication never compares the working tree. */
   committedOnly?: true;
   /** #5988: a held rename destination whose source page changed since the rename was recorded; the freeze screen holds it as `rename_held`. */
@@ -553,7 +555,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const retry = new Set(company ? [] : await readGitHoldRetryPaths(engine, sourceId, incarnation));
   const toGitPath = (path: string) => scope ? `${scope}/${path}` : path;
   const holdByPath = new Map(holds.map(hold => [hold.path, hold]));
-  const holdRenameOrigins = new Set(holds.flatMap(hold => hold.meta.rename_from ? [syncOriginPath(hold.meta.rename_from.sourcePath)] : []));
+  const holdRenameOrigins = new Set(holds.flatMap(hold => { const r = hold.meta.rename_from ?? hold.meta.undone_from; return r ? [syncOriginPath(r.sourcePath)] : []; }));
   // #5032: a ':' path has no file on Windows. Each eligible one gets a named
   // refusal and takes no part in this run, including the origin checks below.
   // A deletion or rename touching one is refused on both sides, so the page

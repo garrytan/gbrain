@@ -117,11 +117,15 @@ export interface PassApplyState {
   unmatchedPromoted: Set<string>;
   /** #13015: tombstone-target renames paused while sync.admission !== 'normal'. */
   pausedRenames: number;
+  /** #13015: undone-rename destinations deferred in the current round (dest gitPath -> live origin SyncRename). */
+  undoneOrigins: Map<string, SyncRename>;
+  /** #13015: live origin gitPaths whose undone-rename destination revived or waited in this pass (preserve keepWithTwin on Round 2 delete). */
+  undoneDeleteOrigins: Set<string>;
 }
 
 export function newPassApplyState(priorWithheld: string | null = null): PassApplyState {
   return { markersRetired: 0, holds: { file_gone: 0, tombstone_edited: 0, purged_differs: 0, settle_mismatch: 0, origin_conflict: 0, page_identity_changed: 0, uncommitted: 0 }, settleMismatch: [], adopted: 0,
-    swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 }, promotedTombstones: new Set(), unmatchedPromoted: new Set(), pausedRenames: 0 };
+    swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 }, promotedTombstones: new Set(), unmatchedPromoted: new Set(), pausedRenames: 0, undoneOrigins: new Map(), undoneDeleteOrigins: new Set() };
 }
 
 export interface PassApplyInput {
@@ -238,7 +242,7 @@ function collectTombstoneRenameInputs(
   const claimlessCandidates: TombstoneCandidate[] = [];
   const leavingByPath = new Map<string, ShadowPath>();
   const inFlightLeaving = new Set<string>();
-  const heldRenameOrigins = new Set(level.heldRenames.map(held => syncOriginPath(held.rename.sourcePath)));
+  const heldRenameOrigins = new Set([...level.heldRenames, ...level.heldUndoneRenames].map(held => syncOriginPath(held.rename.sourcePath)));
   const settledKey = (path: string, levelOid: string | null) => `${path}\0${levelOid ?? ''}`;
   for (const entry of level.paths) {
     const key = settledKey(entry.path, entry.state.level);
@@ -419,14 +423,15 @@ async function resolveTombstoneRenameTargets(
   input: Pick<PassApplyInput, 'remote' | 'grantPrefixes' | 'admission' | 'settled' | 'readIdentities'>,
   deferredOrigins: ReadonlySet<string>,
   unmatchedPromoted: ReadonlySet<string>,
-): Promise<{ confirmedOrigins: Set<string>; confirmedDests: Set<string>; promotedPaths: Set<string>; losingClaimPaths: Set<string>; claimlessTombstonePaths: Set<string>; liveHolderOrigin: Map<string, string | null>; pausedRenames: number }> {
+): Promise<{ confirmedOrigins: Set<string>; confirmedDests: Set<string>; promotedPaths: Set<string>; losingClaimPaths: Set<string>; claimlessTombstonePaths: Set<string>; liveHolderOrigin: Map<string, string | null>; pausedRenames: number; undoneOrigins: Map<string, SyncRename> }> {
   const confirmedOrigins = new Set<string>();
   const confirmedDests = new Set<string>();
   const promotedPaths = new Set<string>();
+  const undoneOrigins = new Map<string, SyncRename>();
   const emptySet = new Set<string>();
   let pausedRenames = 0;
   const { directCandidates, claimlessCandidates, leavingByPath, inFlightLeaving } = collectTombstoneRenameInputs(level, input, deferredOrigins, unmatchedPromoted);
-  if (!leavingByPath.size && !level.heldRenames.length) return { confirmedOrigins, confirmedDests, promotedPaths, losingClaimPaths: emptySet, claimlessTombstonePaths: emptySet, liveHolderOrigin: new Map(), pausedRenames };
+  if (!leavingByPath.size && !level.heldRenames.length) return { confirmedOrigins, confirmedDests, promotedPaths, losingClaimPaths: emptySet, claimlessTombstonePaths: emptySet, liveHolderOrigin: new Map(), pausedRenames, undoneOrigins };
   const discovery = { root: level.root, gitRoot: level.gitRoot, target: level.head, sourceId: level.sourceId } as SyncDiscovery;
   const named = (entry: ShadowPath): SyncEntry => ({ ...passEntryPaths(level, entry.path), action: 'import', working: level.mode === 'working' && entry.state.level !== entry.state.tree });
   const { verifiedClaimless, liveHolderOrigin, resolvedSlugs } = await resolveClaimlessIdentities(engine, level, input, discovery, named, claimlessCandidates, leavingByPath);
@@ -451,16 +456,23 @@ async function resolveTombstoneRenameTargets(
     return !explicitIdVeto(incomingId(discovery, named(entry)), fmId) && !(tombstoneId != null && await undoesRename(engine, level, tombstoneId, held.pageId));
   };
   const undoes = async (candidate: TombstoneCandidate, originPath: string) => {
-    const livePageId = leavingByPath.get(originPath)?.pageId;
+    const orig = leavingByPath.get(originPath), livePageId = orig?.pageId;
     if (candidate.tombstoneId == null || livePageId == null || !await undoesRename(engine, level, candidate.tombstoneId, livePageId)) return false;
+    if (!orig || orig.slug == null || orig.revision == null) return true;
     let destDirty = candidate.entry.result.cls === 'dirty';
     if (!destDirty && level.mode === 'committed' && !level.strict) {
       const dirty = await probeCommittedPathDirtiness(level, candidate.entry);
       destDirty = dirty !== null && !CLEAN_TOMBSTONE_DIRTY.has(dirty);
     }
-    if (destDirty) {
-      const orig = leavingByPath.get(originPath);
-      if (orig) { confirmedOrigins.add(originPath); settleAs(orig, { settled: false, action: 'hold', classAction: 'repair' }); }
+    if (destDirty) settleAs(candidate.entry, { cls: 'dirty', settled: false, action: 'hold', classAction: 'repair', state: undefined, side: undefined, restored: undefined });
+    if (candidate.entry.result.inFlight || candidate.entry.state.openWork || orig.result.inFlight || orig.state.openWork) {
+      confirmedOrigins.add(originPath);
+      return true;
+    }
+    if (input.admission === 'normal') {
+      undoneOrigins.set(candidate.entry.path, { sourcePath: passEntryPaths(level, orig.path).sourcePath, slug: orig.slug, pageId: livePageId, revision: orig.revision });
+      confirmedOrigins.add(originPath);
+      settleAs(orig, { settled: false, action: 'hold', classAction: 'repair' });
     }
     return true;
   };
@@ -605,7 +617,7 @@ async function resolveTombstoneRenameTargets(
       }
     }
   }
-  return { confirmedOrigins, confirmedDests, promotedPaths, losingClaimPaths, claimlessTombstonePaths, liveHolderOrigin, pausedRenames };
+  return { confirmedOrigins, confirmedDests, promotedPaths, losingClaimPaths, claimlessTombstonePaths, liveHolderOrigin, pausedRenames, undoneOrigins };
 }
 
 /**
@@ -649,6 +661,7 @@ export async function deferInFlightRenameDeletes(engine: BrainEngine, level: Sha
 export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState): Promise<void> {
   state.recorded.clear();
   state.promotedTombstones.clear();
+  state.undoneOrigins.clear();
   state.pausedRenames = 0;
   if (input.fullRound && !input.remote) await retireMarkers(engine, level, state);
   if (input.remote && input.grantPrefixes) {
@@ -663,9 +676,13 @@ export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, in
   const deferredOrigins = inFlightPending.length && leavingDeletes.length
     ? await deferInFlightRenameDeletes(engine, level, leavingDeletes, inFlightPending)
     : new Set<string>();
-  const { confirmedOrigins: confirmedRenameOrigins, confirmedDests: confirmedRenameDests, promotedPaths, losingClaimPaths, claimlessTombstonePaths, liveHolderOrigin, pausedRenames } = await resolveTombstoneRenameTargets(engine, level, input, deferredOrigins, state.unmatchedPromoted);
+  const { confirmedOrigins: confirmedRenameOrigins, confirmedDests: confirmedRenameDests, promotedPaths, losingClaimPaths, claimlessTombstonePaths, liveHolderOrigin, pausedRenames, undoneOrigins } = await resolveTombstoneRenameTargets(engine, level, input, deferredOrigins, state.unmatchedPromoted);
   state.pausedRenames = pausedRenames;
   for (const path of promotedPaths) state.promotedTombstones.add(path);
+  for (const [destPath, origin] of undoneOrigins) {
+    state.undoneOrigins.set(destPath, origin);
+    state.undoneDeleteOrigins.add(gitPathOfOrigin(level, origin.sourcePath));
+  }
   for (const path of deferredOrigins) confirmedRenameOrigins.add(path);
   if (input.heldDeletions && !input.remote && input.admission === 'normal') await applyHeldDeletions(engine, level, input.context, state.heldDeletions, input.passId);
   await applyDeleteValve(engine, level, input, state, confirmedRenameOrigins, losingClaimPaths, claimlessTombstonePaths, liveHolderOrigin, confirmedRenameDests);
@@ -760,7 +777,7 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
     const map = entry.state.page || claimlessTombstonePaths.has(entry.path) ? tombstoneTwins : arriving;
     map.set(entry.state.level!, (map.get(entry.state.level!) ?? 0) + 1);
   }
-  const heldRenameOrigins = new Set(level.heldRenames.map(held => syncOriginPath(held.rename.sourcePath)));
+  const heldRenameOrigins = new Set([...level.heldRenames, ...level.heldUndoneRenames].map(held => syncOriginPath(held.rename.sourcePath)));
   const moving = (entry: ShadowPath) => {
     if (confirmedRenameOrigins.has(entry.path) || sameSlugRenameOrigins.has(entry.path) || heldRenameOrigins.has(syncOriginPath(passEntryPaths(level, entry.path).sourcePath))) return true;
     const oid = entry.state.record?.blobOids.find(blob => (arriving.get(blob) ?? 0) > 0 && (tombstoneTwins.get(blob) ?? 0) === 0);
@@ -836,7 +853,7 @@ async function writePassHolds(engine: BrainEngine, level: ShadowLevel, input: Pa
   const pending: PendingHold[] = [];
   let spellings: Map<string, string[]> | undefined;
   // A held rename's origin waits for its destination's hold (#5988), whatever its page did meanwhile.
-  const heldRenameOrigins = new Set(level.heldRenames.map(held => syncOriginPath(held.rename.sourcePath)));
+  const heldRenameOrigins = new Set([...level.heldRenames, ...level.heldUndoneRenames].map(held => syncOriginPath(held.rename.sourcePath)));
   const step = loopYield();
   for (const entry of level.paths) {
     if (step.due()) await step.pause();

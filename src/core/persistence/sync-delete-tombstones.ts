@@ -54,22 +54,37 @@ const syncDeleteKeepWithTwin = (alias: string): string => `(EXISTS (SELECT 1 FRO
     OR EXISTS (SELECT 1 FROM raw_data rd WHERE rd.page_id = ${alias}.id)
     OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = ${alias}.id)
     OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = ${alias}.id OR te.event_page_id = ${alias}.id)
-    OR EXISTS (SELECT 1 FROM files fl WHERE fl.page_id = ${alias}.id))`;
+    OR EXISTS (SELECT 1 FROM files fl WHERE fl.page_id = ${alias}.id)
+    OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = ${alias}.id
+      AND CASE WHEN pv.content_hash IS NOT NULL AND ${alias}.content_hash IS NOT NULL
+        THEN pv.content_hash <> ${alias}.content_hash
+        ELSE pv.compiled_truth IS DISTINCT FROM ${alias}.compiled_truth
+          OR COALESCE(pv.timeline, '') <> COALESCE(${alias}.timeline, '')
+          OR COALESCE(pv.title, '') <> COALESCE(${alias}.title, '')
+          OR COALESCE(pv.type, '') <> COALESCE(${alias}.type, '')
+          OR COALESCE(pv.frontmatter, '{}'::jsonb) <> COALESCE(${alias}.frontmatter, '{}'::jsonb)
+      END))`;
+
+const hasLiveTwin = (alias: string): string =>
+  `EXISTS (SELECT 1 FROM pages tw WHERE tw.source_id = ${alias}.source_id AND tw.deleted_at IS NULL AND tw.content_hash = ${alias}.content_hash)`;
 
 export async function readUnreviewedSyncTombstones(engine: Pick<BrainEngine, 'executeRaw'>, olderThanHours: number):
-  Promise<Array<{ id: number; source_id: string; slug: string; expired: boolean }>> {
+  Promise<Array<{ id: number; source_id: string; slug: string; expired: boolean; has_live_twin: boolean }>> {
   requireLegacyPart5Sql(engine, 'listUnreviewedSyncTombstones');
-  const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; expired: boolean }>(
-    `SELECT p.id, p.source_id, p.slug, p.deleted_at < now() - ($1 || ' hours')::interval AS expired FROM pages p
+  const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; expired: boolean; has_live_twin: boolean }>(
+    `SELECT p.id, p.source_id, p.slug, p.deleted_at < now() - ($1 || ' hours')::interval AS expired,
+            ${hasLiveTwin('p')} AS has_live_twin
+       FROM pages p
       WHERE p.deleted_at IS NOT NULL AND ${syncDeleteOrigin('p')}
-        AND (NOT EXISTS (SELECT 1 FROM pages tw WHERE tw.source_id = p.source_id AND tw.deleted_at IS NULL AND tw.content_hash = p.content_hash)
-          OR ${syncDeleteKeepWithTwin('p')})
+        AND (NOT ${hasLiveTwin('p')} OR ${syncDeleteKeepWithTwin('p')})
       ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`, [String(Math.max(0, Math.floor(olderThanHours)))]);
   return rows.map(row => ({ ...row, id: Number(row.id) }));
 }
 
 /** The `blocked` entry of a tombstone an automatic purge keeps. */
-export const syncDeleteHeld = (row: { source_id: string; slug: string }, olderThanHours: number) => ({ source_id: row.source_id, slug: row.slug,
-  code: 'sync_delete_unreviewed', reason: `A managed sync deleted this page and no live page of ${row.source_id} has its content, so the automatic purge keeps it. `
+export const syncDeleteHeld = (row: { source_id: string; slug: string; has_live_twin?: boolean }, olderThanHours: number) => ({ source_id: row.source_id, slug: row.slug,
+  code: 'sync_delete_unreviewed', reason: (row.has_live_twin
+    ? `A managed sync deleted this page and it still holds records or history not on its live twin in ${row.source_id}, so the automatic purge keeps it. `
+    : `A managed sync deleted this page and no live page of ${row.source_id} has its content, so the automatic purge keeps it. `)
     + `Restore it with gbrain restore ${row.slug} --source-id ${row.source_id} --force, or review the set with gbrain pages purge-deleted --older-than ${olderThanHours}h --dry-run `
     + 'and purge it with --yes; a purged page can only come back from a backup.' });

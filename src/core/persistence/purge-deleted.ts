@@ -509,7 +509,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
   const states = new Map<string, { state: string; physical_error?: string }>();
   if (rows.length) for (const source of (await writerOnboardingPreflight(engine)).sources) states.set(source.source_id, source);
   const parks = rows.length ? await readPurgeParks(engine) : new Map<string, PurgePark>();
-  const unreviewed = new Set(rows.length ? (await readUnreviewedSyncTombstones(engine, hours)).map(row => row.id) : []);
+  const unreviewed = new Map(rows.length ? (await readUnreviewedSyncTombstones(engine, hours)).map(row => [row.id, row]) : []);
   const rederive = new Set(rows.length && opts.automatic ? await readRederiveHeldConcepts(engine) : []);
   const rawStorePages = rows[0]?.store_pages;
   const managedStorePages = rawStorePages !== undefined && rawStorePages !== null && Number.isFinite(Number(rawStorePages)) ? Number(rawStorePages) : undefined;
@@ -526,10 +526,11 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
       continue;
     }
     if (rederive.has(Number(id))) continue;
-    const syncUnreviewed = unreviewed.has(Number(id));
-    if (syncUnreviewed && opts.automatic) {
+    const syncUnreviewedRow = unreviewed.get(Number(id));
+    const syncUnreviewed = syncUnreviewedRow !== undefined;
+    if (syncUnreviewedRow && opts.automatic) {
       selection.held++;
-      selection.blocked.push(syncDeleteHeld(row, hours));
+      selection.blocked.push(syncDeleteHeld(syncUnreviewedRow, hours));
       continue;
     }
     const key = purgeParkKey(row.source_id, row.slug, row.deleted_us);

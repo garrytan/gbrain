@@ -14,7 +14,10 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
 import type { OperationContext } from '../src/core/operations.ts';
 import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
+import { readUnreviewedSyncTombstones, syncDeleteHeld } from '../src/core/persistence/sync-delete-tombstones.ts';
+import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { unblockSync } from '../src/core/persistence/sync-status.ts';
 import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
@@ -30,7 +33,7 @@ interface Brain {
   git(...args: string[]): Promise<string>;
   write(path: string, text: string): void;
   commit(): Promise<void>;
-  sync(extra?: object): Promise<{ added: number; modified: number; deleted: number; renamed: number }>;
+  sync(extra?: object): Promise<{ status?: string; added: number; modified: number; deleted: number; renamed: number }>;
   /** Commits the change and syncs it. */
   land(): Promise<unknown>;
   /** Every page but the peer, as `id slug`, the deleted ones in brackets. */
@@ -259,5 +262,173 @@ for (const backend of testBackends()) describe(`${backend}: an undone rename bri
     await b.land();
     expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
     expect(await survivedById(b, newer)).toEqual({ n: 1, raw: 1, grades: 1 });
+  }), 240_000);
+
+  const versionCount = async (b: Brain, id: number) =>
+    (await b.engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM page_versions WHERE page_id=$1', [id]))[0]!.n;
+
+  const clearRecords = async (b: Brain, id: number) => {
+    await b.engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await b.engine.executeRaw('DELETE FROM raw_data WHERE page_id=$1', [id]);
+    await b.engine.executeRaw('DELETE FROM takes WHERE page_id=$1', [id]);
+    await b.engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  };
+
+  const remoteSync = async (b: Brain, client: string) => {
+    const ctx = { engine: b.engine, remote: true, sourceId: 'default', auth: { clientId: client, principal: { kind: 'oauth_client', id: client }, scopes: ['admin'], sourceId: 'default', allowedOperations: ['submit_job'] } } as unknown as OperationContext;
+    const job = await prepareRemoteJob(ctx, 'sync', { noPull: true });
+    return withSubmissionAuthority(job.authority, () => b.sync(job.data as object));
+  };
+
+  test('p14-ov1: copy undo still revives the deleted page after intervening edits and renames', brain({ [OLD]: PLAN }, async b => {
+    const old = await idOf(b, 'notes/old');
+    await b.git('rm', '-q', OLD); await b.land();
+    b.write(NEW, PLAN); await b.land();
+    const copyId = await idOf(b, 'notes/new');
+    b.write(NEW, EDITED); await b.land();
+    await b.git('mv', NEW, NEWER); await b.land();
+    await b.git('mv', NEWER, OLD); await b.commit();
+    expect(await b.sync()).toMatchObject({ renamed: 0, deleted: 1 });
+    expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
+    expect((await survivedById(b, copyId)).n).toBe(1);
+    expect(await versionCount(b, copyId)).toBeGreaterThanOrEqual(2);
+  }), 240_000);
+
+  test('p14-ov1-neg: an unrelated note created with different text, edited to match, and renamed is still not a copy undo', brain({ [OLD]: PLAN }, async b => {
+    await b.git('rm', '-q', OLD); await b.land();
+    b.write(NEW, OTHER); await b.commit();
+    b.write(NEW, PLAN); await b.land();
+    const fresh = await idOf(b, 'notes/new');
+    await attachRaw(b, 'notes/new', 'different-origin');
+    b.write(NEW, EDITED); await b.land();
+    await b.git('mv', NEW, NEWER); await b.land();
+    await b.git('mv', NEWER, OLD); await b.commit();
+    expect(await b.sync()).toMatchObject({ renamed: 1, deleted: 0 });
+    expect(await b.kept('notes/old')).toEqual({ id: fresh, raw: 1, grades: 0 });
+  }), 240_000);
+
+  test('p14-ov2-rt3: split revive and delete under sync.max_deletes=0 protects superseded page versions from automatic purge and reports twin history accurately', brain({ [OLD]: PLAN, [NEW]: OTHER }, async b => {
+    const old = await idOf(b, 'notes/old'), newer = await idOf(b, 'notes/new');
+    await damagedByOlderGbrain(b, EDITED);
+    await clearRecords(b, newer);
+    const v2 = `${EDITED}\nA second live edit.\n`;
+    b.write(NEW, v2); await b.land();
+    const versionsBefore = await versionCount(b, newer);
+    expect(versionsBefore).toBeGreaterThanOrEqual(3);
+    await b.git('mv', NEW, OLD); await b.commit();
+    await b.engine.setConfig('sync.max_deletes', '0');
+    await b.sync();
+    expect(await b.pages()).toContain(`${old} notes/old`);
+    expect(await b.pages()).toContain(`${newer} notes/new`);
+    await b.engine.setConfig('sync.max_deletes', '50');
+    await b.sync({ full: true });
+    expect(await b.pages()).toContain(`[${newer} notes/new]`);
+    const heldRows = await readUnreviewedSyncTombstones(b.engine, 0);
+    const newerRow = heldRows.find(r => r.id === newer);
+    expect(newerRow).toBeDefined();
+    expect((newerRow as { has_live_twin?: boolean })?.has_live_twin).toBe(true);
+    expect(syncDeleteHeld(newerRow!, 72).reason).toContain('records or history not on its live twin');
+    expect(syncDeleteHeld(newerRow!, 72).reason).not.toContain('no live page of default has its content');
+    expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
+    expect((await survivedById(b, newer)).n).toBe(1);
+    expect(await versionCount(b, newer)).toBeGreaterThanOrEqual(versionsBefore);
+  }), 240_000);
+
+  test('p14-rt1: dirty committed undone rename with differing committed bytes keeps the live page across repeat syncs, re-holds, and restores without losing versions', brain({ [OLD]: PLAN, [NEW]: OTHER }, async b => {
+    const old = await idOf(b, 'notes/old'), newer = await idOf(b, 'notes/new');
+    await damagedByOlderGbrain(b, EDITED);
+    await clearRecords(b, newer);
+    const versionsBefore = await versionCount(b, newer);
+    expect(versionsBefore).toBeGreaterThanOrEqual(2);
+    await b.git('mv', NEW, OLD); await b.commit();
+    b.write(OLD, `${EDITED}\nUncommitted.\n`);
+    const first = await b.sync();
+    expect(first.status).not.toBe('partial');
+    expect(await b.pages()).toContain(`${newer} notes/new`);
+    expect(await b.pages()).toContain(`[${old} notes/old]`);
+    const holds1 = (await readGitSourceHolds(b.engine, { sourceIds: ['default'] }))[0]?.holds ?? [];
+    expect(holds1).toHaveLength(1);
+    expect(holds1[0]).toMatchObject({ path: OLD, code: 'worktree_dirty' });
+    expect((holds1[0]!.meta as { undone_from?: { pageId: number } }).undone_from?.pageId).toBe(newer);
+    await b.sync();
+    expect(await b.pages()).toContain(`${newer} notes/new`);
+    b.write(OLD, `${EDITED}\nStill uncommitted.\n`);
+    await unblockSync(b.engine, 'default', { apply: true, noLlm: true } as never);
+    await b.sync();
+    expect(await b.pages()).toContain(`${newer} notes/new`);
+    const holds2 = (await readGitSourceHolds(b.engine, { sourceIds: ['default'] }))[0]?.holds ?? [];
+    expect((holds2[0]?.meta as { undone_from?: { pageId: number } } | undefined)?.undone_from?.pageId).toBe(newer);
+    await b.git('checkout', '--', OLD);
+    await unblockSync(b.engine, 'default', { apply: true, noLlm: true } as never);
+    await b.sync();
+    expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
+    expect((await survivedById(b, newer)).n).toBe(1);
+    expect(await versionCount(b, newer)).toBeGreaterThanOrEqual(versionsBefore);
+  }), 240_000);
+
+  test('p14-rt2: dirty committed undone rename whose committed bytes match the tombstone converges with a worktree_dirty hold and imports other files on first sync', brain({ [OLD]: PLAN, [NEW]: OTHER }, async b => {
+    const old = await idOf(b, 'notes/old'), newer = await idOf(b, 'notes/new');
+    await damagedByOlderGbrain(b, PLAN);
+    await clearRecords(b, newer);
+    const versionsBefore = await versionCount(b, newer);
+    await b.git('mv', NEW, OLD);
+    b.write('notes/extra.md', note('Extra', 'Independent note committed alongside the undo.'));
+    await b.commit();
+    b.write(OLD, EDITED);
+    const first = await b.sync();
+    expect(first.status).not.toBe('partial');
+    expect(await b.pages()).toContain(`${newer} notes/new`);
+    expect((await b.pages()).some(p => p.endsWith(' notes/extra'))).toBe(true);
+    const holds = (await readGitSourceHolds(b.engine, { sourceIds: ['default'] }))[0]?.holds ?? [];
+    expect(holds).toHaveLength(1);
+    expect(holds[0]).toMatchObject({ path: OLD, code: 'worktree_dirty' });
+    await b.git('checkout', '--', OLD);
+    await unblockSync(b.engine, 'default', { apply: true, noLlm: true } as never);
+    await b.sync();
+    expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
+    expect((await survivedById(b, newer)).n).toBe(1);
+    expect(await versionCount(b, newer)).toBeGreaterThanOrEqual(versionsBefore);
+  }), 240_000);
+
+  test('p14-rt1-hold: clean undone rename whose destination is held for frontmatter_slug_conflict keeps the live page across repeat rescreens until fixed', brain({ [OLD]: PLAN, [NEW]: OTHER }, async b => {
+    const old = await idOf(b, 'notes/old'), newer = await idOf(b, 'notes/new');
+    await damagedByOlderGbrain(b, EDITED);
+    await clearRecords(b, newer);
+    const versionsBefore = await versionCount(b, newer);
+    await b.git('mv', NEW, OLD);
+    b.write(OLD, EDITED.replace('title: Plan\n', 'title: Plan\nslug: notes/wrong-slug\n'));
+    await b.commit();
+    await b.sync();
+    expect(await b.pages()).toContain(`${newer} notes/new`);
+    expect(await b.pages()).toContain(`[${old} notes/old]`);
+    const holds = (await readGitSourceHolds(b.engine, { sourceIds: ['default'] }))[0]?.holds ?? [];
+    expect(holds).toHaveLength(1);
+    expect((holds[0]!.meta as { undone_from?: { pageId: number } }).undone_from?.pageId).toBe(newer);
+    await b.sync();
+    expect(await b.pages()).toContain(`${newer} notes/new`);
+    b.write(OLD, EDITED);
+    await b.land();
+    expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
+    expect((await survivedById(b, newer)).n).toBe(1);
+    expect(await versionCount(b, newer)).toBeGreaterThanOrEqual(versionsBefore);
+  }), 240_000);
+
+  test('p14-rt1-remote: remote=true dirty committed undone rename keeps the live page until committed', brain({ [OLD]: PLAN, [NEW]: OTHER }, async b => {
+    const old = await idOf(b, 'notes/old'), newer = await idOf(b, 'notes/new'), client = `remote-${randomUUID()}`;
+    await damagedByOlderGbrain(b, EDITED);
+    await clearRecords(b, newer);
+    const versionsBefore = await versionCount(b, newer);
+    await b.engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_name, client_secret_hash, scope, source_id, allowed_operations)
+      VALUES ($1, 'example-remote-dirty', 'test-only', 'admin', 'default', ARRAY['submit_job'])`, [client]);
+    await b.git('mv', NEW, OLD); await b.commit();
+    b.write(OLD, `${EDITED}\nUncommitted remote.\n`);
+    await remoteSync(b, client);
+    expect(await b.pages()).toContain(`${newer} notes/new`);
+    expect(await b.pages()).toContain(`[${old} notes/old]`);
+    await b.commit();
+    await remoteSync(b, client);
+    expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
+    expect((await survivedById(b, newer)).n).toBe(1);
+    expect(await versionCount(b, newer)).toBeGreaterThanOrEqual(versionsBefore);
   }), 240_000);
 });

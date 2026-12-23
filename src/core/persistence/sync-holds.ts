@@ -151,6 +151,8 @@ export interface GitHoldMeta {
   working?: boolean;
   /** The held file is a rename destination: the page it moves when the hold clears. */
   rename_from?: SyncRename;
+  /** #13015: the held file undoes a rename from this live page; keep that page live until this hold clears, without moving its id. */
+  undone_from?: SyncRename;
   /** #6194 `concurrent_write`: the database-only request that wrote the page during the import, and the revision it wrote. */
   competing_request_id?: string;
   competing_operation?: string;

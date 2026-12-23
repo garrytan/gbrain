@@ -75,19 +75,35 @@ async function cameFrom(level: Level, steps: Map<string, Promise<CommitStep>>, t
   return false;
 }
 
-/** True when Git history confirms `from` was created after `to`'s deletion with `to`'s pre-deletion blob (or `from` is uncommitted). */
-async function createdAsCopy(level: Level, to: string, from: string): Promise<boolean> {
+/** True when Git history confirms `from` traces back to a creation after `to`'s deletion with `to`'s pre-deletion blob (or `from` is uncommitted). */
+async function createdAsCopy(level: Level, steps: Map<string, Promise<CommitStep>>, to: string, from: string): Promise<boolean> {
   const baseline = level.baselineCommit;
   if (!baseline) return true;
   if (await blobAt(level.gitRoot, baseline, from) === null) return true;
   if (await blobAt(level.gitRoot, baseline, to) !== null) return false;
   const delCommit = (await logCommits(level.gitRoot, baseline, to, ['--diff-filter=D', '-1']))[0];
-  const addCommit = (await logCommits(level.gitRoot, baseline, from, ['--diff-filter=A', '-1']))[0];
-  if (!delCommit || !addCommit) return false;
-  if ((await syncGitAsync(level.gitRoot, ['rev-list', '--count', `${addCommit}..${delCommit}`])).trim() !== '0') return false;
+  if (!delCommit) return false;
   const oldBlob = await blobAt(level.gitRoot, `${delCommit}^1`, to);
-  const newBlob = await blobAt(level.gitRoot, addCommit, from);
-  return oldBlob !== null && oldBlob === newBlob;
+  if (oldBlob === null) return false;
+  const getStep = (commit: string) => {
+    let pending = steps.get(commit);
+    if (!pending) { pending = stepOf(level.gitRoot, commit); steps.set(commit, pending); }
+    return pending;
+  };
+  let curPath = from, curRange = baseline;
+  for (let hops = 0; hops < MAX_LINEAGE_HOPS; hops++) {
+    const addCommit = (await logCommits(level.gitRoot, curRange, curPath, ['--diff-filter=A', '-1']))[0];
+    if (!addCommit) return false;
+    if ((await syncGitAsync(level.gitRoot, ['rev-list', '--count', `${addCommit}..${delCommit}`])).trim() !== '0') return false;
+    const step = await getStep(addCommit);
+    let prev: string | undefined;
+    for (const [src, dst] of step.moves) if (dst === curPath && src !== curPath) { prev = src; break; }
+    if (prev === undefined) return (await blobAt(level.gitRoot, addCommit, curPath)) === oldBlob;
+    if (prev === to && addCommit === delCommit) return true;
+    curPath = prev;
+    curRange = `${addCommit}^1`;
+  }
+  return false;
 }
 
 /**
@@ -130,7 +146,7 @@ export function undoesRename(engine: BrainEngine, level: Level, deletedId: numbe
     if (pair.copied) {
       if (pair.deleted_path === null || pair.live_path === null) return true;
       // silent-read-ok: if Git history is unreadable, fall back to the DB creation-version proof above
-      if (await createdAsCopy(level, gitPath(pair.deleted_path), gitPath(pair.live_path)).catch(() => true)) return true;
+      if (await createdAsCopy(level, memo.steps, gitPath(pair.deleted_path), gitPath(pair.live_path)).catch(() => true)) return true;
     }
     if (!level.baselineCommit || pair.deleted_path === null || pair.live_path === null) return false;
     // silent-read-ok: a history Git can't read proves no undo, and the file is then an ordinary rename
