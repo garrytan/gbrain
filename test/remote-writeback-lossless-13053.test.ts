@@ -843,6 +843,13 @@ for (const backend of testBackends()) {
       await succeed('revert_version', { slug, version_id: await versionOf('Visible row'), expected_revision: await revision(slug) });
       expect((await stored(slug)).truth).toBe(page('First.', 'Visible row'));
 
+      const entities = 'notes/entity-table-example';
+      const entityPage = (claim: string) => paragraphs('Intro.', code(facts(factRow(1, claim)).replace('| # |', '| # | Entity |').replace('|---|', '|---|---|').replace('| 1 |', '| 1 | people/alice-example |')), 'End.');
+      await seed(entities, doc(entityPage('Visible row')));
+      expect((await read(entities)).content).toContain('Visible row');
+      expect(await call('put_page', { slug: entities, content: doc(entityPage('Changed row')), expected_revision: await revision(entities), wait_ms: 25_000 })).toMatchObject({ ok: true });
+      expect((await stored(entities)).truth).toBe(entityPage('Changed row'));
+
       const repeated = 'notes/repeated-line-example';
       await seed(repeated, doc(paragraphs('Shared line.', `See ${BEGIN}.`, 'Shared line.')));
       const write = async (body: string) => call('put_page', { slug: repeated, content: doc(body), expected_revision: await revision(repeated), wait_ms: 25_000 });
