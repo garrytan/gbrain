@@ -62,7 +62,7 @@ export function scriptWrapperPath(text: string): string | null {
  */
 const LAUNCH = (() => {
   const word = String.raw`(?:'[^']*'|"[^"]*"|\\.|[^\s'"\\;&|#])+`;
-  const schedule = String.raw`\s*(?:@\w+|(?:\S+\s+){4}\S+)\s+(?:\w+=(?:${word})?\s+)*`;
+  const schedule = String.raw`\s*(?:@\w+|[\d*][\d*/,~-]*(?:\s+[\w*/,~-]+){4})\s+(?:\w+=(?:${word})?\s+)*`;
   const start = String.raw`(?:${word}(?<=autopilot-run\.sh['"]?)|(?:[^\s'"\\;&|#]*/)?gbrain\s+autopilot)(?=\s|$)`;
   return new RegExp(String.raw`^${schedule}(${start}(?:'[^']*'|"[^"]*"|\\.|>&|&>|[^'"\\;&|#])*?)(?:\s+#.*)?\s*$`);
 })();

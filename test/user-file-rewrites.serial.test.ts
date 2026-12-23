@@ -133,13 +133,14 @@ describe('gbrain autopilot --install --target linux-cron', () => {
 
   test('uninstall leaves a job that only mentions gbrain autopilot in its comment', async () => {
     const text = ['0 3 * * * /opt/backup  # before gbrain autopilot starts', "0 4 * * * /opt/check 'a # b' # see autopilot-run.sh", '0 5 * * * /opt/backup;# gbrain autopilot runs later',
-      '0 6 * * * /usr/bin/grep -q "gbrain autopilot" /var/log/agent.log || /opt/alert # legacy --status monitor', '0 7 * * * gbrain autopilot --repo /srv/x; /opt/backup', ''].join('\n');
+      '0 6 * * * /usr/bin/grep -q "gbrain autopilot" /var/log/agent.log || /opt/alert # legacy --status monitor', '0 7 * * * gbrain autopilot --repo /srv/x; /opt/backup',
+      '# Never let anyone start gbrain autopilot here', '@daily /opt/backup # before starting gbrain autopilot # --status', '@daily /opt/backup --all --quiet && gbrain autopilot', 'NOTE=never let agents ever start gbrain autopilot', ''].join('\n');
     put(h.table, text);
     const r = await autopilot('--uninstall');
     same(h.table, text);
     expect(r.exitCode, r.stderr).toBe(0);
     expect(r.stdout).toContain('No autopilot install found');
-    put(h.table, `${text}*/5 * * * * LOG="a # b" gbrain autopilot --repo /srv/x >> "$LOG" 2>&1 # mine\n`);
+    put(h.table, `${text}*/5 * * * * LOG="a # b" gbrain autopilot --repo /srv/x >> "$LOG" 2>&1 # mine\n@reboot gbrain autopilot\n`);
     expect((await autopilot('--uninstall')).exitCode).toBe(0);
     same(h.table, text);
   }, 150_000);
@@ -321,7 +322,7 @@ describe('the skill resolver and AGENTS.md', () => {
 
   for (const [damage, text] of [['no end marker', `${RULES}${BEGIN}\nold\n`], ['no begin marker', `${RULES}old\n${END}\n`], ['two blocks with a note between them', `${BEGIN}\nold\n${END}\n${RULES}${BEGIN}\nold\n${END}\n`],
     ['a stray begin marker above the block', `${BEGIN}\n${RULES}${BEGIN}\nold\n${END}\n`], ['a space after the first end marker', `${BEGIN}\nold\n${END} \n${RULES}${END}\n`], ['one space before the first end marker', `\uFEFF${BEGIN}\nold\n ${END}\n${RULES}${END}\n`],
-    ['a word after the first end marker', `${BEGIN}\nold\n${END} mine\n${RULES}${END}\n`]] as const) {
+    ['a quoted first end marker', `\uFEFF${BEGIN}\nold\n> ${END}\n${RULES}${END}\n`], ['a word after the first end marker', `${BEGIN}\nold\n${END} mine\n${RULES}${END}\n`]] as const) {
     test(`gbrain sources harden refuses AGENTS.md with ${damage}`, () => {
       const { w, path } = workspace(text);
       const r = patchManagedDurabilityBlock(w, 'default', false);
@@ -467,6 +468,11 @@ describe('gbrain compile-context', () => {
     expect(r.text).toContain(kept);
     expect(readdirSync(kept)).toHaveLength(1);
     same(join(kept, readdirSync(kept)[0]!), edited);
+    // Never over an earlier copy, whatever the clock says.
+    const copy = join(kept, readdirSync(kept)[0]!), file = openUserFile(path);
+    expect(() => file.write('new\n', copy)).toThrow('EEXIST');
+    same(copy, edited);
+    expect(readFileSync(path, 'utf8')).toBe(file.text);
   }, 60_000);
 
   test('markers inside a compiled page do not wedge the next run, however they are written', () => {
@@ -475,7 +481,7 @@ describe('gbrain compile-context', () => {
     expect(spliceCompiledBlock(first, 'new')).toBe(`${NOTES}${COMPILED_BLOCK_BEGIN}\nnew\n${COMPILED_BLOCK_END}\n`);
   });
 
-  for (const [damage, first] of [['a space after it', `${COMPILED_BLOCK_END} `], ['a space before it', ` ${COMPILED_BLOCK_END}`]] as const) test(`codex refuses AGENTS.md whose first end marker has ${damage}`, async () => {
+  for (const [damage, first] of [['a space after it', `${COMPILED_BLOCK_END} `], ['a space before it', ` ${COMPILED_BLOCK_END}`], ['a quote sign before it', `> ${COMPILED_BLOCK_END}`]] as const) test(`codex refuses AGENTS.md whose first end marker has ${damage}`, async () => {
     const cwd = tempDir('gbrain-user-compile-'), path = join(cwd, 'codex', 'AGENTS.md');
     const text = `\uFEFF${COMPILED_BLOCK_BEGIN}\nold\n${first}\n${NOTES}${COMPILED_BLOCK_END}\n`;
     put(path, text);

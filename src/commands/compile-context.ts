@@ -27,6 +27,7 @@
  * 2 error (usage, config, read failure, damaged markers).
  */
 
+import { randomUUID } from 'crypto';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { basename, dirname, join, relative, resolve } from 'path';
 import type { BrainEngine } from '../core/engine.ts';
@@ -154,7 +155,7 @@ const SPLICE_TARGETS: ReadonlySet<CompileTarget> = new Set(['codex', 'codex-glob
 
 // ── Codex AGENTS.md splice ──────────────────────────────────────────────────
 
-/** Splice the compiled text into the managed block, or append one at EOF; damaged markers throw, and markers quoted by a page excerpt can't wedge the next run. */
+/** Splice the compiled text into the managed block, or append one at EOF; damaged markers throw, and markers in a page excerpt are escaped, so they can't wedge the next run. */
 export const spliceCompiledBlock = (existing: string, compiled: string): string => spliceBlock(COMPILED_BLOCK, existing, compiled);
 
 // ── Paths ───────────────────────────────────────────────────────────────────
@@ -601,7 +602,7 @@ export async function runCompileContext(
       SPLICE_TARGETS.has(flags.target) ? spliceCompiledBlock(existingForWrite, text) : text;
     // Without a recorded hash (another computer, an older gbrain, a damaged ledger) an edit can't be seen, so the old text is kept.
     const unseen = !SPLICE_TARGETS.has(flags.target) && existingForWrite.trim() && existingForWrite !== fileText && !priorRecord?.block_sha256;
-    const backup = unseen ? gbrainPath('replaced-files', `${new Date().toISOString().replace(/[:.]/g, '-')}-${basename(outPath)}`) : undefined;
+    const backup = unseen ? gbrainPath('replaced-files', `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}-${basename(outPath)}`) : undefined;
     if (backup) mkdirSync(dirname(backup), { recursive: true, mode: 0o700 });
     outFile.write(fileText, backup);
     if (backup) process.stderr.write(`compile-context: no record of what gbrain last wrote to ${outPath}, so its old text was kept in ${backup}\n`);

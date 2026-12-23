@@ -23,7 +23,7 @@ export function openUserFile(path: string): UserFile {
     text: before?.toString('utf8') ?? '',
     write(next, backupPath) {
       if (before) accessSync(path, constants.W_OK); // the rename below would also replace a file made read-only
-      if (backupPath && before) writeFileSync(backupPath, before, { mode: 0o600 });
+      if (backupPath && before) writeFileSync(backupPath, before, { mode: 0o600, flag: 'wx' }); // never over an earlier copy
       atomicWriteTextFile(path, next, { freshMode: 0o644, beforeReplace: () => {
         const now = read();
         if (before === null ? now !== null : !now?.equals(before)) {

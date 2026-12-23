@@ -6,8 +6,8 @@
  * block): exact-line marker match at column 0; no markers → append a fresh
  * block at EOF; exactly one in-order pair → replace the interior; anything
  * else (duplicates, an orphan, out of order) → THROW, because those are
- * hand-edits we must not guess through. Markers inside the body are quoted
- * (`> ` in front) so a body can never self-wedge the next splice. Text outside the markers is never touched.
+ * hand-edits we must not guess through. Markers inside the body are escaped
+ * (`&lt;`) so a body can never self-wedge the next splice. Text outside the markers is never touched.
  */
 
 import { readFileSync } from 'node:fs';
@@ -51,20 +51,14 @@ export function scanMarkers(m: BlockMarkers, lines: string[]): { begin: number; 
     else if (line.trim() === m.begin || line.trim() === m.end) inexact = true;
   });
   if (!inexact && begins.length === 0 && ends.length === 0) return 'absent';
-  const quoted = [m.begin, m.end].map((marker) => QUOTED + marker);
-  inexact ||= lines.slice(begins[0]! + 1, ends[0]).some((line) => (line.includes(m.begin) || line.includes(m.end)) && !quoted.includes(line.replace(/\r$/, '')));
+  inexact ||= lines.slice(begins[0]! + 1, ends[0]).some((line) => line.includes(m.begin) || line.includes(m.end));
   if (inexact || begins.length !== 1 || ends.length !== 1 || begins[0] > ends[0]) throw damagedMarkersError(m, begins.length, ends.length, inexact);
   return { begin: begins[0], end: ends[0] };
 }
 
-/** Before a marker that is part of the block's own text, so no later read takes it for a real one. */
-const QUOTED = '> ';
-
-/** `body` with every marker in it quoted, or escaped when it shares its line with other text. */
-function withoutMarkers(m: BlockMarkers, body: string): string {
-  return body.split('\n').map((line) => [m.begin, m.end].reduce((l, marker) => (l.trim() === marker ? QUOTED + marker
-    : l === QUOTED + m.begin || l === QUOTED + m.end ? l : l.replaceAll(marker, marker.replace('<', '&lt;'))), line)).join('\n');
-}
+/** `body` with every marker in it escaped, so no later read can take one for the block's own. */
+const withoutMarkers = (m: BlockMarkers, body: string): string =>
+  [m.begin, m.end].reduce((text, marker) => text.replaceAll(marker, marker.replace('<', '&lt;')), body);
 
 /** Non-throwing probe: absent, present (with its interior) or damaged. */
 export function probeBlock(m: BlockMarkers, text: string): { state: 'absent' | 'present' | 'damaged'; interior?: string } {
