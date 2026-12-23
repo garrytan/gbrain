@@ -40,7 +40,7 @@ import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { recordFallbackRename } from '../../core/belief/identity.ts';
 import { markBeliefCommits } from '../../core/belief/append.ts';
-import { classicDbOnlyVerdict, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig } from './db-only.ts';
+import { classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isWithinDbOnlyMove } from './db-only.ts';
 
 type RenamePlan = Pick<SyncPlan, 'opts' | 'company' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'dbOnlyScope'>;
 
@@ -284,11 +284,11 @@ async function applyRename(
   let originProtected = false;
   if (oldSlug !== undefined && !plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)) {
     const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, oldSlug, { recordedPath: from });
-    if (verdict !== false) {
+    if (verdict !== false && !isWithinDbOnlyMove(verdict, oldSlug, plan.dbOnlyScope, to, syncImportRoot)) {
       originProtected = true;
       emitClassicDbOnlyNotices(verdict === true ? [oldSlug] : [], verdict === 'unknown' ? [oldSlug] : []);
       if (verdict === 'unknown') run.storageInvalidKeptPaths.add(from);
-      if (newSlug === oldSlug) {
+      if (newSlug === oldSlug || destinationSlugOf(syncImportRoot, to) === oldSlug) {
         serr(`\n  WARNING: skipped importing ${to} because it resolves to the same protected storage.db_only slug (${oldSlug}) as ${from}; keeping the canonical database page intact.`);
         progress.tick(1, newSlug);
         return undefined;
@@ -330,7 +330,7 @@ async function applyRename(
       // through importFile threw UTF-8 errors). Same gate as import.ts.
       const result = isImageImportPath(to) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId })
-        : await importFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) });
+        : await importFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), dbOnlyScope: !plan.company ? plan.dbOnlyScope : undefined });
       importResult = result;
       noteTypeWarning(run, result.type_warning);
       noteScreenedImport(holds, to, result);

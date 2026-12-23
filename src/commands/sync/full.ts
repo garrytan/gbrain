@@ -143,6 +143,7 @@ export async function performFullSync(
       includeHidden: opts.includeHidden,
       includeGitignored: opts.includeGitignored,
       slugRoot,
+      dbOnlyScope: !company ? { gitContextRoot, syncScopeRoot, slugRootMode } : undefined,
       onUnreadable: (entry) => {
         if (entry.isDir === true && isPrunedUnreadableDir(entry.path, opts.includeHidden)) return;
         const excludedDir = opts.exclude?.length
@@ -661,7 +662,6 @@ async function reconcileFullSyncDeletes(
       }
     }
     const reconcilableCount = Math.max(0, rawPlan.reconcilableCount - dbOnlyProtectedPopulation);
-    const massDeleteFloor = Math.ceil(MASS_RECONCILE_MIN_PAGES * MASS_RECONCILE_RATIO);
     const plan = {
       ...rawPlan,
       reconcilableCount,
@@ -669,7 +669,6 @@ async function reconcileFullSyncDeletes(
       massDelete:
         rawPlan.reconcilableCount > MASS_RECONCILE_MIN_PAGES &&
         reconcilableCount > 0 &&
-        staleSlugs.length >= massDeleteFloor &&
         staleSlugs.length > reconcilableCount * MASS_RECONCILE_RATIO,
     };
     if (plan.staleSlugs.length > 0 && plan.massDelete && !massReconcileAllowed()) {

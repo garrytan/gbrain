@@ -2,14 +2,10 @@
  * Classic (unmanaged) sync `storage.db_only` delete protection (#13034, parity
  * with managed sync's `retireDbOnlyDeletes` #7324 / #8007 / #8015).
  *
- * Aligns `gbrain.yml` lookup with `manageGitignoreAtGitRoot` (`gitignore.ts`):
- * consults `syncScopeRoot/gbrain.yml` (source-local config) and, when scoped to
- * a monorepo subdirectory, also `gitContextRoot/gbrain.yml` with exact raw
- * NFC-lowercased scope prefix matching (including ancestor repo rules) so
- * repo-root declarations (`notes/meetings/`, `Team Notes/`) match nested
- * sources without leaking across sibling subtrees.
+ * Pure scope/verdict evaluation lives in `src/core/persistence/source-storage.ts`
+ * so sync, import, doctor, and restore share one source of truth without
+ * core -> commands edges.
  */
-import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { serr } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
@@ -18,186 +14,22 @@ import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import { parseMarkdown } from '../../core/markdown.ts';
 import { readSourceFileSync } from '../../core/minions/source-filesystem.ts';
 import { isPathContained } from '../../core/path-confine.ts';
-import { sourceDbOnlyVerdict, sourceDbOnlyVerdictInScope } from '../../core/persistence/source-storage.ts';
-import type { SlugRootMode } from '../../core/sync-anchor.ts';
-import { gitRelativePath } from '../../core/sync-git.ts';
+import {
+  classicDbOnlyVerdict,
+  hasClassicDbOnlyConfig,
+  type ClassicDbOnlyScope,
+  type ClassicDbOnlyVerdictOpts,
+  type DbOnlyVerdict,
+} from '../../core/persistence/source-storage.ts';
 import { DEFAULT_SOURCE_ID, resolveSlugForPath, slugifyPath } from '../../core/sync.ts';
 
-export type DbOnlyVerdict = boolean | 'unknown';
-
-export interface ClassicDbOnlyScope {
-  readonly gitContextRoot: string;
-  readonly syncScopeRoot: string;
-  readonly slugRootMode: SlugRootMode;
-}
-
-export interface ClassicDbOnlyVerdictOpts {
-  readonly recordedPath?: string | null;
-}
-
-function mergeDbOnlyVerdict(a: DbOnlyVerdict, b: DbOnlyVerdict): DbOnlyVerdict {
-  if (a === true || b === true) return true;
-  if (a === 'unknown' || b === 'unknown') return 'unknown';
-  return false;
-}
-
-function mayHaveGbrainYml(root: string): boolean {
-  try {
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- root is the verified realpath'd sync/git root and 'gbrain.yml' is a constant filename
-    lstatSync(join(root, 'gbrain.yml'));
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
-  }
-}
-
-/** True when any candidate `gbrain.yml` exists (including dangling symlinks or non-ENOENT). */
-export function hasClassicDbOnlyConfig(scope: ClassicDbOnlyScope): boolean {
-  if (mayHaveGbrainYml(scope.syncScopeRoot)) return true;
-  return scope.syncScopeRoot !== scope.gitContextRoot && mayHaveGbrainYml(scope.gitContextRoot);
-}
-
-function stripLeadingSlash(value: string): string {
-  return value.replace(/^(?:\.\/|\/)+/, '');
-}
-
-function expandNfcDir(dir: string): string[] {
-  const nfc = stripLeadingSlash(dir).normalize('NFC');
-  return nfc ? [nfc] : [];
-}
-
-function expandSlugDir(dir: string): string[] {
-  const nfc = stripLeadingSlash(dir).normalize('NFC');
-  const slugDir = slugifyPath(nfc);
-  if (nfc && slugDir) return [...new Set([nfc, `${slugDir}/`])];
-  return nfc ? [nfc] : slugDir ? [`${slugDir}/`] : [];
-}
-
-function normalizeRecordedPath(recordedPath?: string | null): string | null {
-  const cleaned = recordedPath ? stripLeadingSlash(recordedPath.trim().replace(/\\/g, '/')) : '';
-  return cleaned || null;
-}
-
-function isNonOverrideRecordedPath(slug: string, rawPath: string): boolean {
-  return slug === resolveSlugForPath(rawPath) || !rawPath.toLowerCase().endsWith('.md');
-}
-
-function evalAtRoot(root: string, slug: string, rawPath: string | null): DbOnlyVerdict {
-  const normSlug = slug.normalize('NFC').toLowerCase();
-  if (!rawPath) return sourceDbOnlyVerdict(root, normSlug, expandSlugDir);
-  const normPath = rawPath.normalize('NFC').toLowerCase();
-  const pathVerdict = sourceDbOnlyVerdict(root, normPath, expandNfcDir);
-  if (isNonOverrideRecordedPath(slug, rawPath)) {
-    return mergeDbOnlyVerdict(pathVerdict, sourceDbOnlyVerdict(root, normSlug, expandNfcDir));
-  }
-  return mergeDbOnlyVerdict(pathVerdict, sourceDbOnlyVerdict(root, normSlug, expandSlugDir));
-}
-
-function stripPrefix(value: string, prefixes: readonly string[]): string | null {
-  for (const p of prefixes) {
-    if (p && value.startsWith(`${p}/`)) return value.slice(p.length + 1);
-  }
-  return null;
-}
-
-function evalScopedRoot(
-  root: string,
-  localSlug: string | null,
-  localPath: string | null,
-  isNonOverride: boolean,
-  prefixes: readonly string[],
-  allowExactScope: boolean,
-  allowAncestorScope: boolean,
-): DbOnlyVerdict {
-  let verdict: DbOnlyVerdict = false;
-  if (localPath) {
-    verdict = mergeDbOnlyVerdict(
-      verdict,
-      sourceDbOnlyVerdictInScope(root, localPath, prefixes, {
-        allowExactScope,
-        allowAncestorScope,
-        expandSubDir: expandNfcDir,
-      }),
-    );
-  }
-  if (localSlug !== null) {
-    verdict = mergeDbOnlyVerdict(
-      verdict,
-      sourceDbOnlyVerdictInScope(root, localSlug, prefixes, {
-        allowExactScope,
-        allowAncestorScope,
-        expandSubDir: isNonOverride ? expandNfcDir : expandSlugDir,
-      }),
-    );
-  } else if (!localPath) {
-    // Still probe root config when neither localSlug nor localPath matched so an invalid gbrain.yml fails closed.
-    verdict = mergeDbOnlyVerdict(
-      verdict,
-      sourceDbOnlyVerdictInScope(root, '', prefixes, { allowExactScope: false, allowAncestorScope: false }),
-    );
-  }
-  return verdict;
-}
-
-/**
- * Evaluate whether `slug` (and optional `recordedPath`) is protected by
- * `storage.db_only` (`true`), must be held fail-closed because `gbrain.yml` is
- * invalid/ambiguous (`'unknown'`), or may be deleted normally (`false`).
- */
-export function classicDbOnlyVerdict(
-  scope: ClassicDbOnlyScope,
-  slug: string,
-  opts?: ClassicDbOnlyVerdictOpts,
-): DbOnlyVerdict {
-  const rawPath = normalizeRecordedPath(opts?.recordedPath);
-  const rel = gitRelativePath(scope.gitContextRoot, scope.syncScopeRoot);
-  if (!rel) return evalAtRoot(scope.syncScopeRoot, slug, rawPath);
-
-  const rawRel = rel.toLowerCase();
-  const rawRelNfc = stripLeadingSlash(rel).normalize('NFC').toLowerCase();
-  const probe = resolveSlugForPath(`${rel}/x.md`);
-  const slugifiedRel = probe.endsWith('/x') ? probe.slice(0, -'/x'.length) : '';
-  const normSlug = slug.normalize('NFC').toLowerCase();
-  const normPath = rawPath ? rawPath.normalize('NFC').toLowerCase() : null;
-  const nonOverride = rawPath !== null && isNonOverrideRecordedPath(slug, rawPath);
-
-  const localSlug = scope.slugRootMode === 'git-root'
-    ? stripPrefix(normSlug, [slugifiedRel, rawRelNfc, rawRel])
-    : normSlug;
-  const localPath = scope.slugRootMode === 'git-root'
-    ? (normPath ? stripPrefix(normPath, [rawRelNfc, rawRel]) : null)
-    : normPath;
-
-  // 1. Source-local gbrain.yml (at syncScopeRoot). In git-root mode, strip the
-  // scope's leading prefix so a source-local bare rule matching the subpath name
-  // only matches nested duplicates, while git-root-prefixed rules strictly deeper
-  // than "<prefix>/" match via allowExactScope: false, allowAncestorScope: false.
-  let verdict = evalAtRoot(scope.syncScopeRoot, localSlug ?? slug, localPath ?? (scope.slugRootMode === 'source-root' ? rawPath : null));
-  if (scope.slugRootMode === 'git-root' && (localSlug !== null || localPath !== null)) {
-    verdict = mergeDbOnlyVerdict(
-      verdict,
-      evalScopedRoot(
-        scope.syncScopeRoot,
-        localSlug,
-        localPath,
-        nonOverride,
-        [rawRelNfc, ...(slugifiedRel ? [slugifiedRel] : [])],
-        false,
-        false,
-      ),
-    );
-  }
-
-  // 2. Repo-root gbrain.yml (at gitContextRoot, aligned with manageGitignoreAtGitRoot).
-  // Match declarations rooted at this source's exact directory spelling or any exact
-  // ancestor directory (allowAncestorScope: true) without slugifying sibling names.
-  // For git-root identities outside syncScopeRoot (entering renames or unprefixed
-  // frontmatter slugs), evaluate repo-root gbrain.yml directly.
-  const repoVerdict = scope.slugRootMode === 'git-root' && localSlug === null && localPath === null
-    ? evalAtRoot(scope.gitContextRoot, slug, rawPath)
-    : evalScopedRoot(scope.gitContextRoot, localSlug, localPath, nonOverride, [rawRelNfc], true, true);
-  return mergeDbOnlyVerdict(verdict, repoVerdict);
-}
+export {
+  classicDbOnlyVerdict,
+  hasClassicDbOnlyConfig,
+  type ClassicDbOnlyScope,
+  type ClassicDbOnlyVerdictOpts,
+  type DbOnlyVerdict,
+};
 
 export interface ClassicDbOnlyPartition<T> {
   readonly remaining: T[];
@@ -286,29 +118,11 @@ export async function filterPreflightDbOnlyDeletes(
   return result;
 }
 
-export async function filterPreflightDbOnlyRenames<T extends { readonly from: string; readonly to: string }>(
-  engine: BrainEngine,
-  renames: readonly T[],
-  sourceId: string | undefined,
-  scope: ClassicDbOnlyScope,
-): Promise<{ partition: ClassicDbOnlyPartition<T>; storedSlugs: Map<string, string> }> {
-  if (renames.length === 0 || !hasClassicDbOnlyConfig(scope)) {
-    return { partition: { remaining: [...renames], dbOnlyKept: [], storageInvalidKept: [] }, storedSlugs: new Map() };
-  }
-  const storedSlugs = await resolveStoredSlugs(engine, renames.map(r => r.from), sourceId);
-  const partition = partitionClassicDbOnlyItems(
-    renames,
-    scope,
-    r => storedSlugs.get(r.from) ?? resolveSlugForPath(r.from),
-    r => r.from,
-  );
-  emitClassicDbOnlyNotices(
-    partition.dbOnlyKept.map(r => r.from),
-    partition.storageInvalidKept.map(r => r.from),
-  );
-  return { partition, storedSlugs };
-}
-
+/**
+ * Mirrors `importFromFile`'s slug resolution (normalization-equivalent explicit
+ * frontmatter `slug:` restore and empty-path fallback) so preflight and held
+ * rename guards agree with the importer on the target slug.
+ */
 export function destinationSlugOf(importRoot: string | undefined, relPath: string): string {
   const pathSlug = resolveSlugForPath(relPath);
   if (!importRoot || !relPath.toLowerCase().endsWith('.md')) return pathSlug;
@@ -317,12 +131,66 @@ export function destinationSlugOf(importRoot: string | undefined, relPath: strin
     const fullPath = join(importRoot, relPath);
     if (isPathContained(fullPath, importRoot)) {
       const parsed = parseMarkdown(readSourceFileSync(fullPath, 'utf-8'), relPath);
-      const explicit = typeof parsed.frontmatter.slug === 'string' ? slugifyPath(parsed.frontmatter.slug) : '';
-      if (explicit) return explicit;
+      if (!pathSlug) return parsed.slug || pathSlug;
+      if (parsed.slug && parsed.slug !== pathSlug && slugifyPath(parsed.slug) === pathSlug) return parsed.slug;
     }
   } catch { // silent-read-ok: missing or unreadable destination falls back to path-derived slug; import phase screens it
   }
   return pathSlug;
+}
+
+/**
+ * True when both ends of a rename are durably declared `storage.db_only`
+ * (`true`, never `'unknown'`) with distinct slugs, so moving the row in place
+ * preserves its identity and DB-only privacy labels rather than creating an
+ * unlabelled duplicate copy.
+ */
+export function isWithinDbOnlyMove(
+  originVerdict: DbOnlyVerdict,
+  originSlug: string,
+  destScope: ClassicDbOnlyScope,
+  destPath: string,
+  importRoot?: string,
+): boolean {
+  if (originVerdict !== true) return false;
+  const destSlug = destinationSlugOf(importRoot, destPath);
+  if (destSlug === originSlug) return false;
+  return classicDbOnlyVerdict(destScope, destSlug, { recordedPath: destPath }) === true;
+}
+
+export async function filterPreflightDbOnlyRenames<T extends { readonly from: string; readonly to: string }>(
+  engine: BrainEngine,
+  renames: readonly T[],
+  sourceId: string | undefined,
+  originScope: ClassicDbOnlyScope,
+  destScope: ClassicDbOnlyScope = originScope,
+  importRoot?: string,
+): Promise<{ partition: ClassicDbOnlyPartition<T>; storedSlugs: Map<string, string> }> {
+  if (renames.length === 0 || !hasClassicDbOnlyConfig(originScope)) {
+    return { partition: { remaining: [...renames], dbOnlyKept: [], storageInvalidKept: [] }, storedSlugs: new Map() };
+  }
+  const storedSlugs = await resolveStoredSlugs(engine, renames.map(r => r.from), sourceId);
+  const remaining: T[] = [];
+  const dbOnlyKept: T[] = [];
+  const storageInvalidKept: T[] = [];
+  for (const r of renames) {
+    const originSlug = storedSlugs.get(r.from) ?? resolveSlugForPath(r.from);
+    const verdict = classicDbOnlyVerdict(originScope, originSlug, { recordedPath: r.from });
+    if (verdict === true && isWithinDbOnlyMove(verdict, originSlug, destScope, r.to, importRoot)) {
+      remaining.push(r);
+    } else if (verdict === true) {
+      dbOnlyKept.push(r);
+    } else if (verdict === 'unknown') {
+      storageInvalidKept.push(r);
+    } else {
+      remaining.push(r);
+    }
+  }
+  emitClassicDbOnlyNotices(
+    dbOnlyKept.map(r => r.from),
+    storageInvalidKept.map(r => r.from),
+  );
+  return { partition: { remaining, dbOnlyKept, storageInvalidKept }, storedSlugs };
 }
 
 export async function applyPreflightDbOnlyProtection<R extends { readonly from: string; readonly to: string }>(
@@ -342,13 +210,16 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
   if (filtered.renamed.length > 0) {
     const inScopeRenames = filtered.renamed.filter((_, i) => renameOriginInScope[i]);
     const outOfScopeRenames = filtered.renamed.filter((_, i) => !renameOriginInScope[i]);
-    const inScopeRes = await filterPreflightDbOnlyRenames(engine, inScopeRenames, sourceId, scope);
+    const inScopeRes = await filterPreflightDbOnlyRenames(engine, inScopeRenames, sourceId, scope, scope, importRoot);
     const outScopeRes = scope.slugRootMode === 'git-root' && outOfScopeRenames.length > 0
-      ? await filterPreflightDbOnlyRenames(engine, outOfScopeRenames, sourceId, {
-        gitContextRoot: scope.gitContextRoot,
-        syncScopeRoot: scope.gitContextRoot,
-        slugRootMode: 'git-root',
-      })
+      ? await filterPreflightDbOnlyRenames(
+        engine,
+        outOfScopeRenames,
+        sourceId,
+        { gitContextRoot: scope.gitContextRoot, syncScopeRoot: scope.gitContextRoot, slugRootMode: 'git-root' },
+        scope,
+        importRoot,
+      )
       : { partition: { remaining: outOfScopeRenames, dbOnlyKept: [], storageInvalidKept: [] }, storedSlugs: new Map<string, string>() };
     const protectedRenames = [
       ...inScopeRes.partition.dbOnlyKept.map(r => ({ r, slug: inScopeRes.storedSlugs.get(r.from) ?? resolveSlugForPath(r.from) })),

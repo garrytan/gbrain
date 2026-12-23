@@ -533,7 +533,6 @@ src/commands/sync/deletes.ts#sweepUnsyncableModified	catch_empty	1
 src/commands/sync/finalize.ts#backstopAffectedPageFacts	catch_empty	1
 src/commands/sync/gitignore.ts#manageGitignore	catch_empty	2
 src/commands/sync/holds.ts#currentVersion	catch_empty	1
-src/commands/sync/holds.ts#moveHeldRenames	catch_empty	1
 src/commands/sync/holds.ts#openLegacyHolds	capability_refusal_swallowed	1
 src/commands/sync/holds.ts#openLegacyHolds	promise_catch_empty	1
 src/commands/sync/incremental.ts#readTypeWarningsEnabled	catch_empty	1

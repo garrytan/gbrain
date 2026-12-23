@@ -37,7 +37,7 @@ import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { bindOrigin } from '../../core/persistence/origin-guard.ts';
 import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isUnchangedSinceHead, type ClassicFileHold } from '../../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
-import { classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, type ClassicDbOnlyScope } from './db-only.ts';
+import { classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isWithinDbOnlyMove, type ClassicDbOnlyScope } from './db-only.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 
 /** The file at a repo-relative path from git or a hold row, or null when it is missing or resolves outside the source root. */
@@ -523,7 +523,7 @@ export async function moveHeldRenames(
     if (!current) continue;
     if (dbOnlyScope && hasClassicDbOnlyConfig(dbOnlyScope)) {
       const verdict = classicDbOnlyVerdict(dbOnlyScope, origin.slug, { recordedPath: origin.sourcePath });
-      if (verdict !== false) {
+      if (verdict !== false && !isWithinDbOnlyMove(verdict, origin.slug, dbOnlyScope, record.path, root)) {
         emitClassicDbOnlyNotices(verdict === true ? [origin.slug] : [], verdict === 'unknown' ? [origin.slug] : []);
         if (verdict === 'unknown') {
           await recordLegacyHold(engine, holds, {
@@ -547,12 +547,17 @@ export async function moveHeldRenames(
       continue;
     }
     try {
-      const slug = resolveSlugForPath(record.path);
+      const slug = destinationSlugOf(root, record.path);
       await maintenanceBeliefTransaction(engine, { sourceId: holds.sourceId, slugs: [origin.slug, slug], op: 'sync_rename' }, async tx => {
         if (await tx.updateSlug(origin.slug, slug, { sourceId: holds.sourceId }) === 0) return;
         await bindOrigin(tx, { sourceId: holds.sourceId, pageId: origin.pageId, sourcePath: record.path });
       });
-    } catch { /* the walk imports the file as an ordinary add; the old page stays until a full walk proves it gone */ }
+    } catch {
+      if (dbOnlyScope && hasClassicDbOnlyConfig(dbOnlyScope) && classicDbOnlyVerdict(dbOnlyScope, origin.slug, { recordedPath: origin.sourcePath }) !== false) {
+        await holdChangedRename(engine, holds, record.path, origin, screen.upstreamVersion);
+      }
+      /* otherwise the walk imports the file as an ordinary add; the old page stays until a full walk proves it gone */
+    }
   }
 }
 

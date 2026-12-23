@@ -8,6 +8,12 @@ import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { classifyPreservedSourcePath } from './classic-file-holds.ts';
+import {
+  classicDbOnlyVerdict,
+  hasClassicDbOnlyConfig,
+  resolveSourceDbOnlyScope,
+  type ClassicDbOnlyScope,
+} from './persistence/source-storage.ts';
 import { slugifyPath } from './sync.ts';
 
 export interface ImportIdentityInput {
@@ -20,6 +26,7 @@ export interface ImportIdentityInput {
   /** Repo-relative path and the directory it is relative to, when importing a file. */
   sourcePath?: string;
   sourceRoot?: string;
+  dbOnlyScope?: ClassicDbOnlyScope;
 }
 
 export type ImportIdentityDecision =
@@ -67,7 +74,7 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
     && dupPage.compiled_truth === input.body.compiled_truth && (dupPage.timeline ?? '') === input.body.timeline);
   const dupSourcePath = dupPage?.source_path ?? null;
   if (dupPage && dupSourcePath !== null && input.sourceRoot !== undefined && input.sourcePath !== undefined && dupSourcePath !== input.sourcePath
-    && await hasMoveEvidence(engine, input.sourceId, dupPage, dupSourcePath, input.sourceRoot, input.sourcePath, sameContent, input.body.title)) {
+    && await hasMoveEvidence(engine, input.sourceId, dupPage, dupSourcePath, input.sourceRoot, input.sourcePath, sameContent, input.body.title, input.dbOnlyScope)) {
     return { kind: 'move', dupSlug: dup.slug, dupSourcePath };
   }
   return sameContent ? { kind: 'duplicate', dupSlug: dup.slug } : { kind: 'shared_id', dupSlug: dup.slug };
@@ -86,12 +93,18 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
  *     and an origin that is gone, not hidden by a sparse checkout or a symlink (#12406).
  */
 async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page, dupSourcePath: string,
-  sourceRoot: string, sourcePath: string, sameContent: boolean, title: string): Promise<boolean> {
+  sourceRoot: string, sourcePath: string, sameContent: boolean, title: string, dbOnlyScope?: ClassicDbOnlyScope): Promise<boolean> {
   const origin = await recordedOrigin(engine, sourceId, dup, dupSourcePath);
   const incoming = pathUnderRoot(sourceRoot, sourcePath);
   if (!origin || !incoming) return false;
   if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming);
   if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return false;
+  // #13034: an absent file under a declared storage.db_only or invalid-config
+  // directory is expected to be untracked/absent on disk and is never move evidence.
+  const scope = await resolveSourceDbOnlyScope(engine, sourceId, origin.root, dbOnlyScope);
+  if (scope && hasClassicDbOnlyConfig(scope) && classicDbOnlyVerdict(scope, dup.slug, { recordedPath: dupSourcePath }) !== false) {
+    return false;
+  }
   if (sameContent) return true;
   return (basename(dupSourcePath) === basename(sourcePath) || dup.title === title) && !classifyPreservedSourcePath(origin.root, dupSourcePath);
 }
@@ -163,6 +176,38 @@ export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted
   } catch {
     return null;
   }
+}
+
+/**
+ * #13034: when a live page is owned by a different `source_path` whose stored
+ * origin is protected by `storage.db_only` (or fail-closed invalid `gbrain.yml`),
+ * an incoming file at another path resolving to the same canonical slug (e.g.
+ * `meeting-notes/a.md` vs untracked `Meeting Notes/a.md`, or `reunions/m.md`
+ * with `slug: réunions/m` vs `Réunions/m.md`) must never overwrite the
+ * canonical DB page or strip its private visibility labels — including on later
+ * edits and `gbrain sync --full`.
+ */
+export async function protectedDbOnlySlugCollisionOwner(
+  engine: Pick<BrainEngine, 'getSource' | 'getConfig'>,
+  sourceId: string,
+  existing: Pick<Page, 'slug' | 'source_path' | 'deleted_at'> | null,
+  sourceRoot: string | undefined,
+  sourcePath: string | undefined,
+  dbOnlyScope?: ClassicDbOnlyScope,
+): Promise<string | null> {
+  const owner = existing?.source_path;
+  if (!owner || existing?.deleted_at || sourceRoot === undefined || sourcePath === undefined || owner === sourcePath) return null;
+  const ownerFile = pathUnderRoot(sourceRoot, owner);
+  const candidateFile = pathUnderRoot(sourceRoot, sourcePath);
+  if (ownerFile && candidateFile && existsSync(ownerFile) && existsSync(candidateFile)) {
+    try {
+      if (realpathSync.native(ownerFile) === realpathSync.native(candidateFile)) return null;
+    } catch { // silent-read-ok: treat unresolvable paths as distinct
+    }
+  }
+  const scope = await resolveSourceDbOnlyScope(engine, sourceId, sourceRoot, dbOnlyScope);
+  if (!scope || !hasClassicDbOnlyConfig(scope)) return null;
+  return classicDbOnlyVerdict(scope, existing.slug, { recordedPath: owner }) !== false ? owner : null;
 }
 
 /**

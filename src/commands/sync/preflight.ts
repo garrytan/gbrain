@@ -1316,7 +1316,7 @@ async function computeFilteredDelta(
       filtered.deleted = [];
     }
     const { rawPageCount, pageCount, caps } = 'error' in read ? { rawPageCount: 0, pageCount: 0, caps: null } : read;
-    const rawFloorMassRatio = rawPageCount > MASS_RECONCILE_MIN_PAGES && pageCount > 0 && filtered.deleted.length >= Math.ceil(MASS_RECONCILE_MIN_PAGES * MASS_RECONCILE_RATIO) && filtered.deleted.length > pageCount * MASS_RECONCILE_RATIO;
+    const rawFloorMassRatio = rawPageCount > MASS_RECONCILE_MIN_PAGES && pageCount > 0 && filtered.deleted.length > pageCount * MASS_RECONCILE_RATIO;
     // The absolute caps and raw-floor mass ratio apply on a detached HEAD too.
     const trip = caps ? (syncDeleteTrip(filtered.deleted.length, pageCount, caps) ?? (rawFloorMassRatio ? 'mass_ratio' : null)) : null;
     if (trip && caps) {

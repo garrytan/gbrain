@@ -8,7 +8,7 @@ import { withUnmanagedBeliefs } from './belief/projection-point.ts';
 import { maintenanceTransaction, ownerSourceGateInput, suppliedTrustMarkerView, trustMarkerChanged, writeTrustOfGate } from './persistence/attribution.ts';
 import { assertImportBase, sameCanonicalImport, sameContentAnyKeyOrder } from './page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from './persistence/reconcile-safety.ts';
-import { decideImportIdentity, collidingSlugOwner, fileOriginUri } from './import-identity.ts';
+import { decideImportIdentity, collidingSlugOwner, protectedDbOnlySlugCollisionOwner, fileOriginUri } from './import-identity.ts';
 import { readSourceFileSync } from './minions/source-filesystem.ts';
 import { readFileSync, statSync, lstatSync } from 'fs';
 import { basename, extname, resolve } from 'path';
@@ -71,7 +71,7 @@ import { resolveImportContextualMode } from './import-contextual-mode.ts';
 import { runGuardrails } from './guardrails.ts';
 import { bodyUnread, pageBodySegmentedError } from './page-body/page-shape.ts';
 import { carryStoredDbOnlyLabels, preserveDbOnlyBodyFences, unbalancedStoredFenceRefusal } from './page-state/db-only-fences.ts';
-import { isImportDbOnlySlug } from './persistence/source-storage.ts';
+import { isImportDbOnlySlug, type ClassicDbOnlyScope } from './persistence/source-storage.ts';
 import { mergeHiddenFactRows } from './import-hidden-rows.ts';
 import { abortSegmentedStaging, bodyStorageOf, demoteSegmentedPage, materializedPage, materializedSnapshot, sealSegmentedPage, stageSegmentedImport,
   stringWriteStorage, type SegmentedImport } from './persistence/segmented-apply.ts';
@@ -254,7 +254,7 @@ export async function importFromContent(
      * so the identity dedup can tell a moved file (its recorded path is gone)
      * from a second file that shares a frontmatter.id.
      */
-    sourceRoot?: string;
+    sourceRoot?: string; dbOnlyScope?: ClassicDbOnlyScope;
     /** The source file's timestamps: the date of a new page that carries no date of its own. */
     fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date };
     /**
@@ -432,7 +432,7 @@ export async function importFromContent(
     if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
     if (opts.preserveDbOnlyFences === true && existing && !existing.deleted_at) carryStoredDbOnlyLabels(parsed.frontmatter, existing.frontmatter);
 
-    const collisionOwner = collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath);
+    const collisionOwner = collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath) ?? await protectedDbOnlySlugCollisionOwner(engine, sourceId ?? 'default', existing, opts.sourceRoot, opts.sourcePath, opts.dbOnlyScope);
     if (collisionOwner) {
       process.stderr.write(
         `[import] slug collision: ${opts.sourcePath} and ${collisionOwner} both map to ${slug} ` +
@@ -589,7 +589,7 @@ export async function importFromContent(
     const fmId = (parsed.frontmatter as Record<string, unknown> | undefined)?.id;
     const fmIdStr = typeof fmId === 'string' && fmId.length > 0 ? fmId : null;
     const identity = opts.forceRechunk ? { kind: 'none' as const } : await decideImportIdentity(engine, {
-      sourceId: sourceId ?? 'default', slug, hash, frontmatterId: fmIdStr, sourcePath: opts.sourcePath, sourceRoot: opts.sourceRoot,
+      sourceId: sourceId ?? 'default', slug, hash, frontmatterId: fmIdStr, sourcePath: opts.sourcePath, sourceRoot: opts.sourceRoot, dbOnlyScope: opts.dbOnlyScope,
       body: { title: parsed.title, compiled_truth: parsed.compiled_truth, timeline: parsed.timeline || '' },
     });
     if (identity.kind === 'move' && !existing && !opts.prepare
@@ -1020,7 +1020,7 @@ export async function importFromFile(
     /** Wave B: the segmented-storage policy, read once per command; with the switch on, a Markdown file over the single-string ceiling imports streamed. Absent: it refuses as before. */
     bodyPolicy?: PageBodyPolicy;
     /** GST-4056: the channel of this write, stored as the page's content author (importFromContent `content_author`). */
-    content_author?: string | null;
+    content_author?: string | null; dbOnlyScope?: ClassicDbOnlyScope;
   } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importFromFile(engine, filePath, relativePath, opts));
@@ -1184,7 +1184,7 @@ export async function importFromFile(
   const fileBasename = basename(relativePath, '.md');
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walks up from the caller's own file path by the depth of its own relative path to recover the import root; import-identity confines every probe under that root
   const sourceRoot = resolve(filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
-  const preserveDbOnlyFences = await isImportDbOnlySlug(engine, opts.sourceId ?? 'default', resolvedSlug, sourceRoot, relativePath);
+  const preserveDbOnlyFences = await isImportDbOnlySlug(engine, opts.sourceId ?? 'default', resolvedSlug, sourceRoot, relativePath, opts.dbOnlyScope);
   const imported = await importFromContent(engine, resolvedSlug, content, {
     ...opts, preserveGateMarkers: true, preserveDbOnlyFences, writeGate: await ownerSourceGateInput(engine, opts.sourceId ?? 'default', parsed.frontmatter),
     filename: fileBasename,

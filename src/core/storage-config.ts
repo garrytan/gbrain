@@ -67,12 +67,52 @@ type RawStorage = {
  * The values of a one-line flow list (`[]`, `[dir/, 'other/']`), or null when `text` is not one the parser resolves: not a
  * flow list, a nested list, or an unquoted value holding whitespace (a missing comma: `[a/ b/]`, #8015).
  */
+function isQuotedScalar(raw: string): boolean {
+  if (raw.length < 2) return false;
+  const q = raw[0];
+  if (q !== '"' && q !== "'") return false;
+  return raw[raw.length - 1] === q && !raw.slice(1, -1).includes(q);
+}
+
+function isMalformedBlockItem(raw: string): boolean {
+  if (!raw || isQuotedScalar(raw)) return false;
+  return raw.startsWith('"') || raw.startsWith("'") || /[\[\]{}]/.test(raw);
+}
+
 function parseFlowList(text: string): string[] | null {
   const flow = /^\[(.*)\]$/.exec(text);
-  if (!flow || /[[\]]/.test(flow[1]!)) return null;
-  const tokens = [...flow[1]!.matchAll(/\s*("[^"]*"|'[^']*'|[^,]*)\s*(?:,|$)/g)].map((m) => m[1]!.trim());
-  if (tokens.some((token) => !/^["']/.test(token) && /\s/.test(token))) return null;
-  return tokens.map((token) => token.replace(/^["']|["']$/g, '')).filter(Boolean);
+  if (!flow) return null;
+  const inner = flow[1]!.trim();
+  if (inner === '') return [];
+  const items: string[] = [];
+  let i = 0;
+  while (i < inner.length) {
+    while (i < inner.length && /\s/.test(inner[i]!)) i++;
+    if (i >= inner.length) return null;
+    const ch = inner[i]!;
+    if (ch === '"' || ch === "'") {
+      const end = inner.indexOf(ch, i + 1);
+      if (end === -1) return null;
+      const val = inner.slice(i + 1, end);
+      i = end + 1;
+      while (i < inner.length && /\s/.test(inner[i]!)) i++;
+      if (i < inner.length) {
+        if (inner[i] !== ',') return null;
+        i++;
+        if (i >= inner.length) return null;
+      }
+      if (val) items.push(val);
+    } else {
+      const comma = inner.indexOf(',', i);
+      const raw = (comma === -1 ? inner.slice(i) : inner.slice(i, comma)).trim();
+      if (!raw || /[\s"'\[\]{}]/.test(raw)) return null;
+      items.push(raw);
+      if (comma === -1) break;
+      i = comma + 1;
+      if (i >= inner.length) return null;
+    }
+  }
+  return items;
 }
 
 function parseStorageYaml(content: string, unknown: string[] = []): RawStorage | null {
@@ -110,7 +150,9 @@ function parseStorageYaml(content: string, unknown: string[] = []): RawStorage |
 
     if (indented.startsWith('-')) {
       if (!currentList) continue;
-      const value = indented.slice(1).trim().replace(/^["']|["']$/g, '');
+      const rawItem = indented.slice(1).trim();
+      if (isMalformedBlockItem(rawItem)) continue;
+      const value = rawItem.replace(/^["']|["']$/g, '');
       if (value) {
         if (!raw[currentList]) raw[currentList] = [];
         raw[currentList]!.push(value);
@@ -396,12 +438,28 @@ export function hasUnresolvedDbOnlyDeclaration(repoPath: string, config: Storage
  * the parser refuses counts even when another key resolved, so a partly read declaration never answers "not db_only".
  */
 export function unresolvedDbOnlyIn(content: string, config: StorageConfig | null): boolean {
-  const keys = content.split('\n').flatMap((line) => {
-    const trimmed = line.trim();
-    const key = trimmed.startsWith('#') ? null : /^(db_only|supabase_only)\s*:(.*)$/.exec(trimmed.replace(/\s+#.*$/, ''));
-    return key ? [key[2]!.trim()] : [];
-  });
-  if (keys.some((value) => value !== '' && parseFlowList(value) === null)) return true;
+  const keys: string[] = [];
+  let inDbOnlyBlock = false;
+  for (const rawLine of content.split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const noComment = trimmed.replace(/\s+#.*$/, '');
+    if (/^storage\s*:\s*\{.*\b(?:db_only|supabase_only)\b/.test(noComment)) return true;
+    if (/^["'](db_only|supabase_only)["']\s*:/.test(noComment)) return true;
+    const key = /^(db_only|supabase_only)\s*:(.*)$/.exec(noComment);
+    if (key) {
+      const value = key[2]!.trim();
+      if (value !== '' && parseFlowList(value) === null) return true;
+      keys.push(value);
+      inDbOnlyBlock = value === '';
+      continue;
+    }
+    if (inDbOnlyBlock && noComment.startsWith('-')) {
+      if (isMalformedBlockItem(noComment.slice(1).trim())) return true;
+      continue;
+    }
+    inDbOnlyBlock = false;
+  }
   if (config && config.db_only.length > 0) return false;
   return keys.some((value) => value.replace(/\s+/g, '') !== '[]');
 }

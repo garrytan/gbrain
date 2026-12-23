@@ -30,6 +30,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { resolvePageWriteTarget, scannerSlugRootMode } from '../write-through.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
+import { classicDbOnlyVerdict, hasClassicDbOnlyConfig } from './source-storage.ts';
 import { readGitSourceHolds } from './sync-holds.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
@@ -108,7 +109,6 @@ export async function assertRestoreOrigin(engine: BrainEngine, input: { sourceId
   if (!await managedPersistenceEnabled(engine)) {
     const target = await resolvePageWriteTarget(engine, slug, sourceId, { includeDeleted: true });
     if (target.ok && existsSync(target.writeRoot)) {
-      const { classicDbOnlyVerdict, hasClassicDbOnlyConfig } = await import('../../commands/sync/db-only.ts');
       const mode = await scannerSlugRootMode(engine, sourceId, target.writeRoot);
       const gitRoot = gitTopLevel(target.writeRoot);
       const dbOnlyScope = {
@@ -218,13 +218,14 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
   if (!absent.length) return result;
   const skipWorktree = gitRoot ? listSkipWorktreePaths(root) : null;
   if ((inGit || gitRoot) && (!gitRoot || skipWorktree === null)) return result;
-  const { partitionClassicDbOnlyItems } = await import('../../commands/sync/db-only.ts');
   const dbOnlyScope = {
     gitContextRoot: realpathSync(gitRoot ?? root),
     syncScopeRoot: realpathSync(root),
     slugRootMode: mode,
   };
-  const { remaining: candidates } = partitionClassicDbOnlyItems(absent, dbOnlyScope, row => row.slug, row => row.source_path);
+  const candidates = hasClassicDbOnlyConfig(dbOnlyScope)
+    ? absent.filter(row => classicDbOnlyVerdict(dbOnlyScope, row.slug, { recordedPath: row.source_path }) === false)
+    : absent;
   result.inspected -= absent.length - candidates.length;
   if (!candidates.length) return result;
   const heldOrigins = await heldRenameOriginPaths(engine, sourceId);
