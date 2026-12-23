@@ -106,6 +106,16 @@ describe('gbrain doctor --json goldens (PGLite + early stops)', () => {
     expect((fast as { stderr: string[] }).stderr).toEqual([start]);
   });
 
+  test('the check a slow run names in its progress line does not change the normalized report', () => {
+    const run = (stderr: string[]): GbrainRun => ({ args: ['doctor'], exitCode: 0, stdout: '', stderr: stderr.join('\n') + '\n', json: null, roots: {} });
+    const lines = (stderr: string[]) => (DOCTOR_JSON.apply(run(stderr)) as { stderr: string[] }).stderr;
+    const fast = ['[doctor.db_checks] start', '[doctor.db_checks] done'];
+    expect(lines(fast)).toEqual(fast);
+    expect(lines([fast[0], '[doctor.db_checks] sync_freshness', '[doctor.db_checks] jsonb_integrity.pages.frontmatter', fast[1]])).toEqual(fast);
+    const failure = '[doctor.db_checks] sync_freshness failed: connection closed';
+    expect(lines([fast[0], failure, fast[1]])).toEqual([fast[0], failure, fast[1]]);
+  });
+
   test('no config, unreachable Postgres, unreachable Postgres --fast', async () => {
     const c = await expectNormalizerStable(captureEarlyStops, ALL);
     expectGolden('doctor/json-no-config', c.noConfig, DOCTOR_JSON);
