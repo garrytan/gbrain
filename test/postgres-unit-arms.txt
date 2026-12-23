@@ -619,6 +619,7 @@ test/imessage-owned-folder.test.ts
 test/import-file-result-callback-gbra130.test.ts
 test/import-frontmatter-key-order-5158.test.ts
 test/import-inline-chunk-keep.test.ts
+test/import-keeps-file-bytes-13398.test.ts
 test/import-revision-concurrency.test.ts
 test/import-write-barrier.test.ts
 test/importer-trust-spoof-gst4056.test.ts
@@ -1027,6 +1028,7 @@ test/persistence-write-stall.test.ts
 test/persistence-writer-fences.test.ts
 test/pglite-leftover-proof-12630.test.ts
 test/pglite-timestamptz-utc-binding.test.ts
+test/phantom-redirect-residue-protection.test.ts
 test/physical-root-birth-tolerance-6501.test.ts
 test/physical-root-container-copy.test.ts
 test/physical-root-copied-brain-fix-7671.test.ts
@@ -1106,6 +1108,7 @@ test/remember-share-gst2243.test.ts
 test/remember-strict-held-gst2492.test.ts
 test/remote-bridge-errors.test.ts
 test/remote-round-trips-13054.test.ts
+test/remote-save-unreadable-facts.test.ts
 test/remove-link-strict-optional-13044.test.ts
 test/rename-atom-lineage-7462.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
