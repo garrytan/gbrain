@@ -173,7 +173,7 @@ export async function runFactsCatchUp(engine: BrainEngine, opts: CatchUpOptions)
   if (report.estimated_usd === null) throw opError('no_pricing', `No price is known for ${model}, so the limit of $${maxUsd} can't be kept and nothing was sent.`, `Register its price first: ${pricingSetCommand(model, 'chat')}`);
 
   for (const [lane, list] of [[NOTES, notes.excluded], [CONVERSATIONS, talks.excluded]] as const) for (const slug of list) await recordFactsSkip(engine, opts.sourceId, slug, 'excluded_conversation', lane.pipeline);
-  const tracker = new BudgetTracker({ maxCostUsd: maxUsd, label: 'facts-catch-up', pricingOverrides: await loadPricingOverrides(engine) });
+  const tracker = new BudgetTracker({ maxCostUsd: maxUsd, worstCaseInput: true, label: 'facts-catch-up', pricingOverrides: await loadPricingOverrides(engine) });
   await withBudgetTracker(tracker, async () => {
     for (const picked of notes.picked) {
       try {

@@ -150,6 +150,11 @@ export interface BudgetTrackerOpts {
    */
   providerRetries?: number;
   /**
+   * Reserve a chat call at more input tokens than the provider can bill for it, not at the usual estimate, so that
+   * no single call can pass the cap. For a cap applied to a run nobody watches.
+   */
+  worstCaseInput?: boolean;
+  /**
    * A4: where `maxCostUsd` came from. `user` (an explicit flag or configured
    * cap; the default whenever `maxCostUsd` is set) hard-fails an unpriced
    * model; `derived` (estimate x1.5 under `--yes`) and `default` warn and run.
@@ -327,6 +332,8 @@ export class BudgetTracker {
 
   /** The SDK retries each call under this tracker may make (BudgetTrackerOpts.providerRetries). */
   get pricingOverrides(): PricingOverrides | undefined { return this.opts.pricingOverrides; }
+
+  get worstCaseInput(): boolean { return this.opts.worstCaseInput === true; }
 
   get providerRetries(): number | undefined {
     return this.opts.providerRetries;

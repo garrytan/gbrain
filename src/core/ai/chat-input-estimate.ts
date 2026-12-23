@@ -9,6 +9,7 @@
  * estimated from its text blocks alone, so a prompt that had already crossed
  * a model's long-prompt pricing threshold (#6448 item 1) was reserved at the
  * base tier. Cap math stays best-effort; `record()` settles the exact count.
+ * A tracker with `worstCaseInput` reserves chatInputTokenCeiling instead.
  */
 
 export interface ChatInputEstimateOpts {
@@ -27,6 +28,14 @@ function jsonChars(value: unknown): number {
   } catch {
     return String(value).length;
   }
+}
+
+/** What the provider adds around the prompt itself: role markers and its own tool instructions. */
+const PROVIDER_FRAMING_TOKENS = 1_024;
+
+/** More input tokens than the provider can bill for this call: a token covers at least one byte of the text. */
+export function chatInputTokenCeiling(opts: ChatInputEstimateOpts): number {
+  return Buffer.byteLength(JSON.stringify([opts.system, opts.messages, opts.tools]), 'utf8') + PROVIDER_FRAMING_TOKENS;
 }
 
 export function estimateChatInputTokens(opts: ChatInputEstimateOpts): number {

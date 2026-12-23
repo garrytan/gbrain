@@ -78,6 +78,7 @@ than 50 pages, which makes no facts. Excluded conversations are never sent.
 
 - Without `--apply` nothing is sent. Show the user the pages and the cost, and
   use the amount they approve for `--max-usd`. A paid run without it stops at $1.
+  A call starts only if its highest possible cost still fits.
 - One run takes up to 100 pages; `--limit` changes that. Run it again for the rest.
 - With the default model, `anthropic:claude-haiku-5-5`, 100 notes cost at most about $0.13, and usually less. A larger
   model costs many times that. The preview names the model that will run (`facts.extraction_model`) and uses its price.

@@ -39,7 +39,7 @@ import { admitSingleEmbedReservation, DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FA
 export { splitByTokenBudget, capBatchItems, NO_BATCH_CAP_SUB_BATCH_ITEMS } from './embed-batch-plan.ts';
 import { BudgetTracker, type BudgetReservation } from '../budget/budget-tracker.ts';
 import { failedCallUsage, failedChatBudgetRecord, partialChatCostUsd, recordOnTracker } from './budget-record.ts';
-import { estimateChatInputTokens } from './chat-input-estimate.ts';
+import { chatInputTokenCeiling, estimateChatInputTokens } from './chat-input-estimate.ts';
 import { MULTIMODAL_IMAGE_TOKEN_CEILING, OCR_MAX_OUTPUT_TOKENS, OCR_SYSTEM_PROMPT, ocrInputTokenCeiling } from './image-token-ceilings.ts';
 import { chatWithFallback, normalizeChatFallbackChain } from './chat-fallback.ts';
 import { applyThinkingOff, setThinkingOffBaseUrls, thinkingOffMaxOutputTokens } from './thinking-off.ts';
@@ -3516,7 +3516,7 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
       });
     }
   }
-  const estimatedInputTokens = estimateChatInputTokens(opts);
+  const estimatedInputTokens = tracker?.worstCaseInput ? chatInputTokenCeiling(opts) : estimateChatInputTokens(opts);
   const maxOutputTokens = opts.thinking === 'off' ? thinkingOffOutputCap(modelStrEarly, opts.maxTokens ?? defaultMaxOutputTokens(modelStrEarly)) : (opts.maxTokens ?? defaultMaxOutputTokens(modelStrEarly));
 
   // TX5: reserve BEFORE the provider call (BudgetExhausted on cost, runtime,
