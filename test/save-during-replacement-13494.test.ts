@@ -24,7 +24,7 @@ import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 
-const CASES = ['update', 'create', 'delete', 'crash', 'crash_untouched'] as const;
+const CASES = ['update', 'create', 'delete', 'crash', 'crash_delete', 'crash_untouched'] as const;
 const CALLERS = ['local', 'remote'] as const;
 const SLUG = 'notes/example';
 const page = (body: string) => `---\ntype: note\ntitle: Example\n---\n\n${body}\n`;
@@ -101,11 +101,11 @@ async function each(name: typeof CASES[number], check: (b: Brain) => Promise<voi
   });
 }
 /** The write did not land, its request waits on the edited file, and the save is what the disk holds. */
-async function expectSaveKept(b: Brain, database: string | null) {
+async function expectSaveKept(b: Brain, database: string | null, staged: string[] = []) {
   expect(readFileSync(b.file, 'utf8')).toBe(SAVED);
   expect(await stored(b)).toBe(database);
   expect(await last(b)).toMatchObject({ state: 'recovering', blocked_reason: 'unexpected_file_bytes' });
-  expect(leftovers(b)).toEqual([]);
+  expect(leftovers(b).map(name => readFileSync(join(dirname(b.file), name), 'utf8'))).toEqual(staged.map(body => expect.stringContaining(body)));
 }
 
 test('a page is updated while someone saves its file', () => each('update', async b => {
@@ -130,6 +130,14 @@ test('gbrain stops right behind the swap that took a save out: recovery puts the
   replaceFileSeams.before = () => { delete replaceFileSeams.before; writeFileSync(b.file, SAVED); };
   replaceFileSeams.swapped = () => { delete replaceFileSeams.swapped; throw new Error('stopped'); };
   await run(b, 'put_page', { content: page('Second version.') });
+  // The version that didn't land waits under its staging name until someone decides.
+  await expectSaveKept(b, 'First version.', ['Second version.']);
+}), 120_000);
+
+test('gbrain stops while it deletes a page whose file someone just saved: recovery puts the save back', () => each('crash_delete', async b => {
+  replaceFileSeams.before = () => { delete replaceFileSeams.before; writeFileSync(b.file, SAVED); };
+  replaceFileSeams.swapped = () => { delete replaceFileSeams.swapped; throw new Error('stopped'); };
+  await run(b, 'delete_page');
   await expectSaveKept(b, 'First version.');
 }), 120_000);
 

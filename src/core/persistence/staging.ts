@@ -7,8 +7,8 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { sha256 } from './digest.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readJournalLimits } from './limits.ts';
-import { beforeStageCopyPath, hashDescriptor, hashFile, startsWithFile, streamingStagePath, validateBeforeStagePath } from './large-file.ts';
-import { replaceCheckedFile, swapFiles, type CheckedFile } from './replace-file.ts';
+import { beforeStageCopyPath, hashDescriptor, streamingStagePath, validateBeforeStagePath } from './large-file.ts';
+import { exchangePath, holds, removalPath, renameNew, replaceCheckedFile, swapFiles, type CheckedFile } from './replace-file.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { assertRecoveryVersion } from './recovery-version.ts';
 
@@ -18,7 +18,7 @@ export interface RecoveryStagingFile { path: string; hash: string; bytes: number
  * which recovery renames back instead of decoding an embedded before-image; kept until recovery decides.
  */
 export interface RecoveryStaging { publication?: RecoveryStagingFile; restoration?: RecoveryStagingFile; before?: RecoveryStagingFile }
-interface StagedRecovery { path: string; root: string; staging?: RecoveryStaging; beforeHash?: string | null; afterHash?: string | null }
+interface StagedRecovery { path: string; root: string; staging?: RecoveryStaging }
 interface StoredFileRecovery extends StagedRecovery { before?: string | null; after?: string | null }
 type StoredRecovery = StoredFileRecovery | { files: StoredFileRecovery[] };
 
@@ -41,6 +41,8 @@ function stages(record: StagedRecovery): RecoveryStagingFile[] {
   }
   return result;
 }
+/** A name the record reserves, for a removal that has no stage of its own (replace-file.ts `removalPath`). A record without one has no file to remove. */
+export function reservedStage(record: StagedRecovery): string { return stages(record)[0]?.path ?? atomicStagingPath(record.path); }
 function statIfPresent(path: string) {
   try { return lstatSync(path); }
   catch (error) {
@@ -97,37 +99,41 @@ function removeUnread(path: string): void {
  * renamed, so publication never started) is always removed, and `priorIntact` (the canonical file still holds the
  * recorded prior bytes, `beforeHash`) removes the before stage itself unread, so a copy a crash cut short at the stage's
  * name (a binary that copied in place) cannot block the worktree. `keepBefore`: a live request's recovery keeps the
- * prior file's copy until it has decided whether to rename it back (`restoreBeforeStage`). `live`: the publication is not
- * decided yet, so a save a crash left under a staging name goes back to its path (`settleReplacedFile`).
+ * prior file's copy until it has decided whether to rename it back (`restoreBeforeStage`).
  */
-export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefore?: boolean; priorIntact?: boolean; live?: boolean } = {}): void {
+export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefore?: boolean; priorIntact?: boolean } = {}): void {
   const before = record.staging?.before;
   discardStreamingStage(record);
   for (const stage of stages(record)) {
     if (stage === before) {
       removeUnread(beforeStageCopyPath(stage.path));
       if (opts.keepBefore) continue;
-      if (opts.priorIntact) { if (opts.live) settleReplacedFile(record, stage, true); removeUnread(stage.path); continue; }
+      if (opts.priorIntact) { removeUnread(stage.path); continue; }
     }
-    settleReplacedFile(record, stage, opts.live === true);
     withVerifiedStage(stage, () => unlinkSync(stage.path));
     flushParent(stage.path);
   }
 }
 
 /**
- * After a crash right behind the swap (replace-file.ts) a staging name holds the file that came out instead of the
- * stage's own bytes. The version the record replaced is removed. While the publication is `live`, any other whole file is
- * a save made in that instant: it goes back to its path, and the caller then finds an edited file. The start of the file at the path is a stage cut
- * short while it was written; like every other leaf it stays, and `withVerifiedStage` refuses it.
+ * Before recovery looks at a live request's files: undoes a replacement or removal a crash cut short (replace-file.ts), so
+ * the file that was at the path is there again, a save made in that instant included, and the stage has its own name back.
+ * Recovery then decides as if it had never begun. A file whose place someone has taken since stays where it is.
  */
-function settleReplacedFile(record: StagedRecovery, stage: RecoveryStagingFile, live: boolean): void {
-  const replaced = stage === record.staging?.publication ? record.beforeHash : record.afterHash;
-  const leaf = statIfPresent(stage.path);
-  if (!leaf || leaf.isDirectory() || !replaced || replaced === stage.hash) return;
-  const held = hashFile(stage.path);
-  if (held === replaced) unlinkSync(stage.path);
-  else if (live && held !== null && held !== stage.hash && hashFile(record.path) === stage.hash && !startsWithFile(record.path, stage.path)) swapFiles(stage.path, record.path);
+export function undoInterruptedReplacement(record: StagedRecovery): void {
+  for (const stage of stages(record)) {
+    const removed = removalPath(stage.path), exchanged = exchangePath(stage.path);
+    const interrupted = [removed, exchanged].filter(path => statIfPresent(path));
+    if (!interrupted.length) continue;
+    if (interrupted.includes(removed)) renameNew(removed, record.path);
+    if (interrupted.includes(exchanged)) {
+      if (!holds(exchanged, stage.hash) && holds(record.path, stage.hash)) swapFiles(exchanged, record.path);
+      // A stage written again since is the same bytes, so this copy of it can go.
+      if (holds(exchanged, stage.hash) && !renameNew(exchanged, stage.path) && holds(stage.path, stage.hash)) unlinkSync(exchanged);
+    }
+    flushParent(stage.path);
+    for (const path of interrupted) if (statIfPresent(path)) console.warn(`[persistence] ${record.path} changed after gbrain stopped while replacing it; the version from before is kept at ${path}`);
+  }
 }
 
 /**

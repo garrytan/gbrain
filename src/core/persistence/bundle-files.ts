@@ -8,7 +8,7 @@ import { sha256 } from './digest.ts';
 import type { BundleRecoveryRecord, FileRecoveryRecord, WriteRequest } from './model.ts';
 import type { WorktreeBinding } from './ownership.ts';
 import { removeCheckedFile, replaceCheckedFile } from './replace-file.ts';
-import { recoveryStagingFile } from './staging.ts';
+import { recoveryStagingFile, reservedStage } from './staging.ts';
 import { isStreamedContent, type StreamedFileContent } from './large-file.ts';
 
 export interface MutationFile {
@@ -201,7 +201,7 @@ export function publishStagedBundleFile(record: FileRecoveryRecord, boundary?: (
   if (bundleFileHash(record) !== record.beforeHash) throw changed();
   if (record.afterHash === null) {
     if (record.beforeHash === null) return;
-    removeCheckedFile(record.path, record.staging?.restoration?.path, { hash: record.beforeHash, changed });
+    removeCheckedFile(record.path, reservedStage(record), { hash: record.beforeHash, changed });
   } else {
     const stage = record.staging?.publication;
     if (!stage) throw unsafe();

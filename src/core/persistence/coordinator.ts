@@ -43,7 +43,7 @@ import { authorizePageVisibility } from './page-visibility.ts';
 import { withNoRepoWriteThroughWarning } from '../write-through.ts';
 import { assertUnboundPublication, classifyUnboundPage, unboundWriteWarning } from './unbound-source.ts';
 import { removeCheckedFile, replaceCheckedFile, type CheckedFile } from './replace-file.ts';
-import { assertRecoveryStagingAbsent, cleanupRecoveryStaging, recoveryStagingFile, restoreBeforeStage, upgradeRecoveryStaging, type RecoveryStagingFile } from './staging.ts';
+import { assertRecoveryStagingAbsent, cleanupRecoveryStaging, recoveryStagingFile, reservedStage, restoreBeforeStage, undoInterruptedReplacement, upgradeRecoveryStaging, type RecoveryStagingFile } from './staging.ts';
 import { assertManagedFilesystemWrite } from './filesystem-guard.ts';
 import { beforeStagePath, fileContentBytes, fileContentHash, hashDescriptor, hashFile, isStreamedContent, LARGE_FILE_MIN_BYTES, stageBeforeCopy, stageStreamedContent, type StreamedFileContent } from './large-file.ts';
 import { declarePublication, publicationTransaction } from './publication-deadline.ts';
@@ -197,14 +197,14 @@ function prepareParent(file: Pick<PageMutationFile, 'path' | 'root' | 'publishMo
     `A directory on the file's path was replaced (for example by a symlink) while gbrain created it, so the file was not written. ${confinementCheck}`,
     { fix: ownerStatusFix() });
 }
-/** `checked`: the version the caller compared, which is the only one this replaces or removes (replace-file.ts). */
-function publishFile(file: PageMutationFile, checked: CheckedFile & { aside?: string }, stagingPath?: string, afterStagingFlush?: () => void, mode?: number | null): void {
+/** `checked`: the version the caller compared, which is the only one this replaces or removes (replace-file.ts); `stage`: a name its record reserves. */
+function publishFile(file: PageMutationFile, checked: CheckedFile & { stage: string }, stagingPath?: string, afterStagingFlush?: () => void, mode?: number | null): void {
   prepareParent(file);
   const openMode = mode ?? file.publishMode;
   // #13398: a file that already holds these bytes is not replaced, so its inode, times and links stay its owner's.
   if (openMode === undefined && file.content !== null && !isStreamedContent(file.content) && fileHash(file.path) === fileContentHash(file.content)) return;
   const content = file.content;
-  if (content === null) removeCheckedFile(file.path, checked.aside, checked);
+  if (content === null) removeCheckedFile(file.path, checked.stage, checked);
   else if (isStreamedContent(content)) publishStagedContent(file.path, content, checked, stagingPath, afterStagingFlush);
   else atomicWriteFileSync(file.path, content, { durable: true, stagingPath, ...(openMode === undefined ? {} : { mode: openMode }), afterStagingFlush,
     replace: stage => replaceCheckedFile(stage, fileContentHash(content), file.path, checked) });
@@ -774,7 +774,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
             const changed = () => localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
             if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) throw changed();
             if (skill) publishStagedBundleFile(record, phase => hooks.fileBoundary?.(phase, row, index));
-            else publishFile(files[index], { hash: record.beforeHash, changed, aside: record.staging?.restoration?.path }, record.staging?.publication?.path, () => {
+            else publishFile(files[index], { hash: record.beforeHash, changed, stage: reservedStage(record) }, record.staging?.publication?.path, () => {
               hooks.stagingFlushed?.(row);
               hooks.fileBoundary?.('staging_flushed', row, index);
               // Again right before the rename: writing and flushing the stage leaves time for someone to save the file.
@@ -930,13 +930,14 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
         `A recovery file of request ${current.request_id} now resolves outside source ${current.source_id}'s canonical worktree (a moved checkout or a symlink), so recovery stopped without touching it and the request stays recovering. Inspect the owner and tell the user; the checkout must be repaired before recovery can finish.`,
         { fix: ownerStatusFix(current.source_id) });
       try {
+        if (!isTerminal(current)) await withFilesystemPublication([...new Set(records.map(record => record.root))], async () => { for (const record of records) undoInterruptedReplacement(record); });
         if (!isTerminal(current)) for (const record of records) {
           const actual = isBundleRecovery(current.recovery) ? bundleFileHash(record) : fileHash(record.path);
           if (actual !== record.beforeHash && actual !== record.afterHash) throw unexpectedRecoveryBytes('Canonical recovery bytes changed outside publication.', current, 'was edited outside gbrain and');
         }
         // A terminal outcome's prior-file copy is dropped unread when its canonical file still holds the prior bytes.
         await withFilesystemPublication([...new Set(records.map(record => record.root))], async () => {
-          for (const record of records) cleanupRecoveryStaging(record, { keepBefore: !isTerminal(current), live: !isTerminal(current),
+          for (const record of records) cleanupRecoveryStaging(record, { keepBefore: !isTerminal(current),
             priorIntact: isTerminal(current) && !!record.staging?.before && fileHash(record.path) === record.beforeHash });
         });
         // A live request's restoration runs inside this guard too, so a refusal there is recorded as its blocked reason.
@@ -953,7 +954,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
           } else if (record.staging?.before) {
             await withFilesystemPublication([record.root], async () => {
               if (actual === record.afterHash && actual !== record.beforeHash) restoreBeforeStage(record, { hash: actual, changed }, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
-              else cleanupRecoveryStaging(record, { priorIntact: actual === record.beforeHash, live: true });
+              else cleanupRecoveryStaging(record, { priorIntact: actual === record.beforeHash });
             });
           } else if (actual === record.afterHash && actual !== record.beforeHash) {
             await withFilesystemPublication([record.root], async () => {
@@ -961,11 +962,11 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
               if (isBundleRecovery(current.recovery!)) {
                 const restored = { ...record, beforeHash: record.afterHash, afterHash: record.beforeHash,
                   mode: record.afterHash === null ? null : record.afterMode ?? record.mode, afterMode: record.mode ?? undefined,
-                  staging: { publication: record.staging?.restoration } };
+                  staging: { publication: record.staging?.restoration, restoration: record.staging?.publication } };
                 stageBundleFile(file, restored);
                 if (file.content !== null) hooks.fileBoundary?.('restoration_staging_flushed', current, index);
                 publishStagedBundleFile(restored, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
-              } else publishFile(file, { hash: actual, changed, aside: record.staging?.publication?.path }, record.staging?.restoration?.path,
+              } else publishFile(file, { hash: actual, changed, stage: reservedStage(record) }, record.staging?.restoration?.path,
                 () => hooks.fileBoundary?.('restoration_staging_flushed', current, index), record.mode);
             });
           }

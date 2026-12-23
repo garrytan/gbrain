@@ -79,7 +79,7 @@ import { rebaseStaleEffectRecovery } from './effect-recovery.ts';
 import { trueUpRequests } from './receipt-true-up.ts';
 import { bundleFileHash } from './bundle-files.ts';
 import { mayReprepare } from './semantic.ts';
-import { cleanupRecoveryStaging, restoreBeforeStage, upgradeRecoveryStaging } from './staging.ts';
+import { cleanupRecoveryStaging, reservedStage, restoreBeforeStage, undoInterruptedReplacement, upgradeRecoveryStaging } from './staging.ts';
 import { FileBytes, hashDescriptor, hashFile, LARGE_FILE_MIN_BYTES, largeFileWork, validateBeforeStagePath } from './large-file.ts';
 import { SEGMENT_MAX_BYTES } from '../page-body/limits.ts';
 import { withFilesystemPublication } from './filesystem-guard.ts';
@@ -760,6 +760,7 @@ Promise<ResolutionResult & { replayed: boolean }> {
         await withFilesystemPublication([...new Set(staged.map(record => record.root))], async () => {
           for (const { index } of unexpected) {
             const record = staged[index];
+            undoInterruptedReplacement(record);
             if (record.staging?.before) {
               // A prior over the single-string ceiling: recovery's own restoration renames the verified staged copy back.
               cleanupRecoveryStaging(record, { keepBefore: true });
@@ -768,7 +769,7 @@ Promise<ResolutionResult & { replayed: boolean }> {
             }
             cleanupRecoveryStaging(record);
             const hash = hashFile(record.path) === record.beforeHash ? record.beforeHash : diskHashes[index];
-            publishPersistenceFile({ path: record.path, root: record.root, content: priorBytes(record) }, { hash, changed, aside: record.staging?.publication?.path }, record.staging?.restoration?.path, undefined, record.mode);
+            publishPersistenceFile({ path: record.path, root: record.root, content: priorBytes(record) }, { hash, changed, stage: reservedStage(record) }, record.staging?.restoration?.path, undefined, record.mode);
           }
         });
         await faultPoint('stuck_recovery:written', { requestId: item.request_id, sourceId: item.source_id });
@@ -850,9 +851,10 @@ Promise<ResolutionResult & { replayed: boolean }> {
       if (after === null) throw catalogueError('recovery_effect_unsupported', effectReason('withdrawal-mirror'),
         `Nothing was written; the edited bytes are backed up under ${started.backup_dir}. ${effectFix(item.source_id, item.request_id || null).user_message}`);
       await withFilesystemPublication([record.root], async () => {
+        undoInterruptedReplacement(record);
         cleanupRecoveryStaging(record);
         const hash = hashFile(record.path) === record.afterHash ? record.afterHash : started.original.disk_hashes[0];
-        publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(after, 'base64') }, { hash, changed: () => changedAgain(item, started.backup_dir, command) }, record.staging?.publication?.path);
+        publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(after, 'base64') }, { hash, changed: () => changedAgain(item, started.backup_dir, command), stage: reservedStage(record) }, record.staging?.publication?.path);
         if (record.mode !== null && existsSync(record.path)) chmodSync(record.path, record.mode);
       });
       await faultPoint('stuck_recovery:written', { requestId: item.request_id, sourceId: item.source_id });
