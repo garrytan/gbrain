@@ -9,7 +9,7 @@
  * 3. Real seams: put_page, the nightly cleanup, updateSlug and the managed sync, on PGLite and Postgres.
  */
 import { expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
@@ -70,14 +70,15 @@ for (const backend of testBackends()) {
     const id = await at.id(PERSON);
     mkdirSync(join(at.root, 'people'), { recursive: true });
     git(at.root, 'mv', `${PERSON}.md`, `${RENAMED}.md`);
-    mkdirSync(join(at.root, 'notes'), { recursive: true });
-    writeFileSync(join(at.root, 'notes/new-example.md'), note('Another page of the same commit.'));
+    appendFileSync(join(at.root, `${RENAMED}.md`), '\nWritten after the move.\n');
+    for (const folder of ['aa', 'zz']) { mkdirSync(join(at.root, folder)); writeFileSync(join(at.root, folder, 'new.md'), note(`A new note in ${folder}.`)); }
     git(at.root, 'add', '-A');
     git(at.root, 'commit', '-q', '-m', 'rename');
     await sync();
     expect(((await readGitSourceHolds(at.engine, { sourceIds: ['default'] }))[0]?.holds ?? []).map(hold => hold.code)).toEqual([]);
     expect(await at.id(RENAMED)).toBe(id);
-    expect(await at.engine.getPage('notes/new-example', { sourceId: 'default' })).toBeTruthy();
+    expect((await at.engine.getPage(RENAMED, { sourceId: 'default' }))!.compiled_truth).toContain('Written after the move.');
+    for (const folder of ['aa', 'zz']) expect((await at.engine.getPage(`${folder}/new`, { sourceId: 'default' }))?.compiled_truth).toContain(`A new note in ${folder}.`);
     git(at.root, 'commit', '-q', '--allow-empty', '-m', 'next');
     await performManagedSync(at.engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, full: true });
     await staysPurged(at);
