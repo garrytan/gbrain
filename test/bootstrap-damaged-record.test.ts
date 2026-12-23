@@ -105,7 +105,7 @@ for (const backend of testBackends()) {
       } as unknown as HarnessDeps;
       const harness = (fn: typeof applyHarness, ...args: string[]) => withEnv(env, async () => {
         log.length = 0;
-        try { return await fn(parseHarnessArgs(['--yes', '--url', SERVE, ...(args.includes('--harness') ? [] : ['--harness', 'codex']), '--no-hooks', '--skills', 'memory-only', ...args]), deps); } catch (e) { log.push((e as Error).message); return 1; }
+        try { return await fn(parseHarnessArgs(['--yes', '--url', SERVE, ...(args.includes('--harness') ? [] : ['--harness', 'codex']), '--no-hooks', ...(args.includes('--skills') ? [] : ['--skills', 'memory-only']), ...args]), deps); } catch (e) { log.push((e as Error).message); return 1; }
       });
       const record = harnessReceiptPath(join(home, '.gbrain')), folder = dirname(record);
       /** Every file a run could change, except what any gbrain command keeps for itself (notices, usage counts, locks). */
@@ -395,6 +395,18 @@ for (const backend of testBackends()) {
           expect(await settings(earlier!)).toMatchObject({ scopes, allowed_operations, takes_holders, min_trust, member_id, may_act_for });
         }, 180_000);
       }
+
+      test('a switch to followed skills that stops at the token step can be repeated, and the token can then follow them', async () => {
+        const { m } = await install([]);
+        m.fail.mint = 1;
+        expect(await m.harness(applyHarness, '--skills', 'follow')).toBe(1);
+        expect(JSON.parse(readFileSync(m.record, 'utf8')).skills_policy).toBe('memory-only');
+        await m.harness(applyHarness, '--skills', 'follow');
+        const fresh = (await rows())[1]!;
+        expect(fresh.scopes).toContain('skills_member_self');
+        expect(fresh.allowed_operations).toContain('join_brain');
+        expect(JSON.parse(readFileSync(m.record, 'utf8')).skills_policy).toBe('follow');
+      }, 180_000);
 
       const BOTH = ['--harness', 'all'];
       const twoApps = async () => {
