@@ -228,8 +228,9 @@ export class AutoBackupOff extends Error {}
  * added or changed meanwhile it starts again, up to three times, and then says what is not covered. Native files are
  * compared again too, because a program can renew one during a transfer.
  */
-export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: DestinationRules; /** The storage that the settings name now. */ storage: string | null } | { target: StoreTarget; /** Nobody asked for this upload, so it needs the switch to be on when each transfer starts. */ automatic?: boolean }, signIns: number, reserved: Reserved): Promise<BackupResult> {
-  for (let attempt = 1; ; attempt++) {
+export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: DestinationRules; /** The storage that the settings name now. */ storage: string | null } | { target: StoreTarget; /** Nobody asked for this upload, so it needs the switch to be on when each transfer starts. */ automatic?: boolean; /** Transfers that the whole request may still start. This call leaves `keep` of them. */ tries?: { left: number }; keep?: number }, signIns: number, reserved: Reserved): Promise<BackupResult> {
+  const tries = 'target' in to && to.tries || { left: 3 }, keep = 'target' in to && to.keep || 0;
+  for (;;) {
     const { built, snapshot } = await withStore(dirs, async session => {
       const bundle = await buildBundle(session, signIns, reserved);
       if ('out' in to) {
@@ -248,6 +249,7 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
       object = objectName(built.body);
       const failed = (step: string, message: string): never => { throw custodyError('custody_backup_unverified', message, { changed: 'unknown', detail: { step, destination, object, bundle_id: built.body.bundle_id } }); };
       if (to.automatic && !readState(dirs).auto_backup) throw new AutoBackupOff();
+      tries.left--;
       try { await to.target.storage.upload(object, built.bytes, 'application/octet-stream'); } catch { failed('upload', 'The upload failed, so it is not known whether the backup was stored.'); }
       let back: Buffer | null = null;
       try { back = await download(to.target, object); } catch { failed('download', 'The backup was uploaded but could not be read back.'); }
@@ -274,7 +276,7 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
     }
     // An automatic one leaves a renewed file to the next pass, so a token never causes more uploads than one.
     const isComplete = recorded.complete && recorded.renewed.length === 0;
-    if (!('out' in to) && attempt < 3 && (!recorded.complete || recorded.renewed.length > 0 && !to.automatic)) continue;
+    if (!('out' in to) && tries.left > keep && (!recorded.complete || recorded.renewed.length > 0 && !to.automatic)) continue;
     const omitted = [...built.omitted, ...[...new Set([...(recorded.complete ? [] : changedIds(snapshot, inventory(recorded.state))), ...recorded.renewed])].map(id => ({ id, version_id: null, reason: 'changed_during_backup' }))];
     const open = notProtected(dirs, recorded.state, 'target' in to ? countedPlace(to.target) : to.storage, new Set([...built.live, ...recorded.renewed, ...built.unusable.map(item => item.id), ...built.omitted.filter(item => item.reason === 'newest_does_not_fit').map(item => item.id)]));
     return {
