@@ -6,7 +6,8 @@
  * `crontab` is always a stand-in on the child's PATH. No case depends on the database engine.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { BOOTSTRAP_MARKER, stripBootstrapLines } from '../src/commands/autopilot/jobs.ts';
 import { COMPILED_BLOCK_BEGIN, COMPILED_BLOCK_END, runCompileContext } from '../src/commands/compile-context.ts';
@@ -38,14 +39,19 @@ function printed(): string[] {
 }
 
 const JOB = '# café backup\n\n0 1 * * * /usr/bin/true\n\n';
-/** A stand-in `crontab` over one file; `fail` holds the message `-l` fails with. */
+const LATE = '30 2 * * * /opt/late-job\n';
+/** A stand-in `crontab` over one file. `fail` is what `-l` runs instead, `late` a job someone saves right after the first `-l`. */
 function cronHost() {
-  const root = tempDir('gbrain-user-crontab-'), home = join(root, 'home'), bin = join(root, 'bin'), table = join(root, 'table'), fail = join(root, 'fail');
+  const root = tempDir('gbrain-user-crontab-'), home = join(root, 'home'), bin = join(root, 'bin'), table = join(root, 'table'), fail = join(root, 'fail'), late = join(root, 'late');
   mkdirSync(home); mkdirSync(bin);
   writeFileSync(join(bin, 'crontab'), `#!/bin/sh
 if [ "$1" = "-l" ]; then
-  if [ -f '${fail}' ]; then cat '${fail}' >&2; exit 1; fi
-  if [ -f '${table}' ]; then cat '${table}'; exit 0; fi
+  if [ -f '${fail}' ]; then . '${fail}'; fi
+  if [ -f '${table}' ]; then
+    cat '${table}'
+    if [ -f '${late}' ]; then cat '${late}' >> '${table}'; rm '${late}'; fi
+    exit 0
+  fi
   echo 'no crontab for user' >&2; exit 1
 fi
 if [ "$1" = "-" ]; then cat > '${table}'; else cat "$1" > '${table}'; fi
@@ -54,14 +60,19 @@ if [ "$1" = "-" ]; then cat > '${table}'; else cat "$1" > '${table}'; fi
   for (const name of readdirSync(bin)) chmodSync(join(bin, name), 0o755);
   const env = { HOME: home, GBRAIN_HOME: home, XDG_CONFIG_HOME: join(home, '.config'), PATH: `${bin}:${process.env.PATH ?? ''}`, OPENCLAW_HOME: undefined,
     DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, GEMINI_API_KEY: undefined };
-  return { root, home, table, fail, env };
+  return { root, home, table, fail, late, env };
 }
 type CronHost = ReturnType<typeof cronHost>;
 
 /** A crontab gbrain must not rewrite: what puts the host in that state, and what the refusal says. */
 const UNREADABLE: Array<[string, (h: CronHost) => Buffer, string]> = [
   ['holds a Latin-1 comment', (h) => { put(h.table, latin1(JOB)); return latin1(JOB); }, 'not UTF-8'],
-  ['cannot be listed', (h) => { put(h.table, JOB); put(h.fail, 'crontab: cannot open the spool: permission denied\n'); return Buffer.from(JOB); }, 'crontab -l failed'],
+  ...([
+    ['cannot be listed', "echo 'crontab: cannot open the spool: permission denied' >&2; exit 1"],
+    ['cannot be listed because another file is missing', "echo 'crontab: cannot open /etc/cron.allow: No such file or directory' >&2; exit 1"],
+    ['breaks off in a comment about "no crontab for"', "echo '# no crontab for old-user'; echo 'crontab: spool read error' >&2; exit 1"],
+    ['lists nothing but an error, with exit code 0', "echo 'crontab: input/output error' >&2; exit 0"],
+  ] as const).map(([state, fails]): [string, (h: CronHost) => Buffer, string] => [state, (h) => { put(h.table, JOB); put(h.fail, `${fails}\n`); return Buffer.from(JOB); }, 'crontab -l failed']),
 ];
 
 describe('gbrain autopilot --install --target linux-cron', () => {
@@ -73,7 +84,7 @@ describe('gbrain autopilot --install --target linux-cron', () => {
     const init = await runCli(['init', '--pglite', '--no-embedding', '--non-interactive'], { home: h.home, env: h.env, timeoutMs: 120_000 });
     expect(init.exitCode, init.stderr).toBe(0);
   }, 150_000);
-  afterEach(() => { Bun.spawnSync(['rm', '-f', h.fail]); });
+  afterEach(() => { for (const path of [h.fail, h.late]) rmSync(path, { force: true }); });
 
   for (const [state, arrange, says] of UNREADABLE) test(`a crontab that ${state} is left as it is and the install fails`, async () => {
     const bytes = arrange(h);
@@ -100,11 +111,36 @@ describe('gbrain autopilot --install --target linux-cron', () => {
       expect(refused.stderr).toContain(says);
       expect(refused.stdout).not.toContain('No autopilot install found');
     }
+    put(h.table, installed); put(h.late, LATE);
+    const raced = await autopilot('--uninstall');
+    same(h.table, installed + LATE);
+    expect(raced.exitCode).toBe(1);
+    expect(raced.stderr).toContain('changed while gbrain was editing it');
     put(h.table, installed);
     const removed = await autopilot('--uninstall');
     expect(removed.exitCode, removed.stderr).toBe(0);
     same(h.table, JOB);
   }, 240_000);
+
+  test('a job saved while install runs is kept, and the install says to run it again', async () => {
+    put(h.table, JOB); put(h.late, LATE);
+    const r = await install();
+    same(h.table, JOB + LATE);
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain('changed while gbrain was editing it');
+  }, 150_000);
+
+  test('uninstall leaves a job that only mentions gbrain autopilot in its comment', async () => {
+    const text = `0 3 * * * /opt/backup  # before gbrain autopilot starts\n0 4 * * * /opt/check 'a # b' # see autopilot-run.sh\n`;
+    put(h.table, text);
+    const r = await autopilot('--uninstall');
+    same(h.table, text);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.stdout).toContain('No autopilot install found');
+    put(h.table, `${text}*/5 * * * * echo "a # b"; gbrain autopilot --repo /srv/x # mine\n`);
+    expect((await autopilot('--uninstall')).exitCode).toBe(0);
+    same(h.table, text);
+  }, 150_000);
 });
 
 describe('the pull job of gbrain sources harden', () => {
@@ -137,22 +173,61 @@ describe('the pull job of gbrain sources harden', () => {
     });
   });
 
+  test('a job saved while install or removal runs is kept', async () => {
+    const h = cronHost();
+    await withEnv(h.env, async () => {
+      put(h.table, JOB); put(h.late, LATE);
+      expect(install().detail).toContain('changed while gbrain was editing it');
+      same(h.table, JOB + LATE);
+      install();
+      const installed = readFileSync(h.table, 'utf8');
+      put(h.late, LATE);
+      expect(() => removeDurabilityCron('wiki', false, undefined, 'linux')).toThrow('changed while gbrain was editing it');
+      same(h.table, installed + LATE);
+    });
+  });
+
   test('a removal where nothing was installed passes on a machine whose crontab cannot be listed', async () => {
     const h = cronHost();
-    put(h.fail, 'You (user) are not allowed to use this program (crontab)\n');
+    put(h.fail, "echo 'You (user) are not allowed to use this program (crontab)' >&2; exit 1\n");
     await withEnv(h.env, async () => { expect(removeDurabilityCron('wiki', false, undefined, 'linux')).toBe(false); });
   });
 });
 
-test('gbrain maintain --schedule and --unschedule leave a crontab with a Latin-1 comment as it is', async () => {
-  const h = cronHost();
-  await withEnv(h.env, async () => {
-    const env: ScheduleEnv = { platform: 'linux', executionEnv: 'local', home: h.home, dir: join(h.home, '.gbrain'), names: scheduleNames(null), gbrainCommand: ['gbrain'], runtimeDir: '', run: defaultCommandRunner, systemdBooted: false, interactive: false };
-    put(h.table, latin1(JOB));
-    for (const run of [installSchedule, uninstallSchedule]) {
-      expect((await run('linux-cron', env)).error).toContain('not UTF-8');
-      same(h.table, latin1(JOB));
-    }
+describe('gbrain maintain --schedule and --unschedule', () => {
+  const scheduleEnv = (h: CronHost): ScheduleEnv => ({ platform: 'linux', executionEnv: 'local', home: h.home, dir: join(h.home, '.gbrain'), names: scheduleNames(null), gbrainCommand: ['gbrain'], runtimeDir: '', run: defaultCommandRunner, systemdBooted: false, interactive: false });
+  for (const [state, arrange, says] of UNREADABLE) test(`a crontab that ${state} is left as it is`, async () => {
+    const h = cronHost();
+    await withEnv(h.env, async () => {
+      const bytes = arrange(h);
+      for (const run of [installSchedule, uninstallSchedule]) {
+        expect((await run('linux-cron', scheduleEnv(h))).error).toContain(says);
+        same(h.table, bytes);
+      }
+    });
+  });
+  test('a job saved while either runs is kept', async () => {
+    const h = cronHost(), env = scheduleEnv(h);
+    await withEnv(h.env, async () => {
+      put(h.table, JOB); put(h.late, LATE);
+      expect((await installSchedule('linux-cron', env)).error).toContain('changed while gbrain was editing it');
+      same(h.table, JOB + LATE);
+      expect((await installSchedule('linux-cron', env)).error).toBeUndefined();
+      const installed = readFileSync(h.table, 'utf8');
+      put(h.late, LATE);
+      expect((await uninstallSchedule('linux-cron', env)).error).toContain('changed while gbrain was editing it');
+      same(h.table, installed + LATE);
+    });
+  });
+  test('a byte order mark and a real U+FFFD in the user\'s comment come back unchanged', async () => {
+    const h = cronHost(), env = scheduleEnv(h), text = `\uFEFF# backup \uFFFD\n${JOB}`;
+    await withEnv(h.env, async () => {
+      put(h.table, text);
+      expect((await installSchedule('linux-cron', env)).error).toBeUndefined();
+      expect(readFileSync(h.table).subarray(0, Buffer.byteLength(text)).equals(Buffer.from(text))).toBe(true);
+      expect((await uninstallSchedule('linux-cron', env)).error).toBeUndefined();
+      same(h.table, text);
+    });
   });
 });
 
@@ -169,13 +244,13 @@ describe('an OpenClaw bootstrap script', () => {
     const bytes = latin1(`echo café${OURS}`), r = await strip(bytes);
     same(r.path, bytes);
     expect(readdirSync(dirname(r.path))).toEqual(['ensure-services.sh']);
-    expect(r.removed).toBe(0);
+    expect(r.removed).toEqual({ removed: 0, failed: 1 });
     expect(r.out).toContain('is not UTF-8 text');
   });
   test('gbrain\'s two lines go, everything else stays, and the backup holds the bytes from before', async () => {
     const text = `echo café${OURS}echo after\n`, r = await strip(text);
     same(r.path, 'echo café\necho after\n');
-    expect(r.removed).toBe(1);
+    expect(r.removed).toEqual({ removed: 1, failed: 0 });
     const backup = readdirSync(dirname(r.path)).find((name) => name.includes('.bak.'))!;
     same(join(dirname(r.path), backup), text);
   });
@@ -189,6 +264,25 @@ describe('an OpenClaw bootstrap script', () => {
     expect(readdirSync(dirname(path))).toEqual(['ensure-services.sh']);
     expect(r.stderr).toContain('is not UTF-8 text');
   }, 240_000);
+  test('gbrain autopilot --uninstall keeps the start script while a Latin-1 bootstrap still runs it, and finishes once that is UTF-8', async () => {
+    const h = cronHost(), claw = join(h.root, 'claw'), path = join(claw, 'hooks', 'bootstrap', 'ensure-services.sh'), env = { ...h.env, OPENCLAW_HOME: claw };
+    const cli = (...args: string[]) => runCli(args, { home: h.home, env, timeoutMs: 120_000 });
+    put(path, 'echo café\n');
+    expect((await cli('init', '--pglite', '--no-embedding', '--non-interactive')).exitCode).toBe(0);
+    await cli('autopilot', '--install', '--force', '--yes', '--target', 'ephemeral-container', '--inject-bootstrap', '--repo', h.root);
+    const injected = readFileSync(path, 'utf8'), script = /^bash '?([^'\n]+)'?$/m.exec(injected)![1]!;
+    put(path, latin1(injected));
+    const kept = await cli('autopilot', '--uninstall');
+    same(path, latin1(injected));
+    expect(existsSync(script)).toBe(true);
+    expect(kept.exitCode).toBe(1);
+    expect(kept.stderr).toContain('a bootstrap script still runs it');
+    put(path, injected);
+    const done = await cli('autopilot', '--uninstall');
+    expect(done.exitCode, done.stderr).toBe(0);
+    expect(existsSync(script)).toBe(false);
+    same(path, 'echo café\n');
+  }, 300_000);
 });
 
 describe('the skill resolver and AGENTS.md', () => {
@@ -220,7 +314,7 @@ describe('the skill resolver and AGENTS.md', () => {
   });
 
   for (const [damage, text] of [['no end marker', `${RULES}${BEGIN}\nold\n`], ['no begin marker', `${RULES}old\n${END}\n`], ['two blocks with a note between them', `${BEGIN}\nold\n${END}\n${RULES}${BEGIN}\nold\n${END}\n`],
-    ['a stray begin marker above the block', `${BEGIN}\n${RULES}${BEGIN}\nold\n${END}\n`]] as const) {
+    ['a stray begin marker above the block', `${BEGIN}\n${RULES}${BEGIN}\nold\n${END}\n`], ['a space after the first end marker', `${BEGIN}\nold\n${END} \n${RULES}${END}\n`]] as const) {
     test(`gbrain sources harden refuses AGENTS.md with ${damage}`, () => {
       const { w, path } = workspace(text);
       const r = patchManagedDurabilityBlock(w, 'default', false);
@@ -235,6 +329,26 @@ describe('the skill resolver and AGENTS.md', () => {
     writeFileSync(path, `${RULES}One more rule\n`);
     expect(() => file.write('gbrain\n')).toThrow('changed while gbrain was editing it');
     same(path, `${RULES}One more rule\n`);
+  });
+
+  test('a file someone saves while gbrain is still staging its version is not overwritten', () => {
+    const { w, path } = workspace(RULES), real = fs.writeFileSync, mine = `${RULES}One more rule\n`;
+    spies.push(spyOn(fs, 'writeFileSync').mockImplementation(((target: fs.PathOrFileDescriptor, ...rest: [string]) => {
+      real(target, ...rest);
+      if (String(target).startsWith(`${path}.tmp-`)) real(path, mine);
+    }) as typeof fs.writeFileSync));
+    const r = patchManagedDurabilityBlock(w, 'default', false);
+    while (spies.length) spies.pop()!.mockRestore();
+    same(path, mine);
+    expect(r.detail).toContain('changed while gbrain was editing it');
+    expect(readdirSync(w).filter((name) => name.includes('.tmp-'))).toEqual([]);
+  });
+
+  test('gbrain skillpack migrate-fence keeps the rows after a broken "Installed by gbrain" reminder', () => {
+    const rest = `<!-- Installed by gbrain 0.5\n${ROW}<!-- my note -->\n`;
+    const { w, path } = workspace(`${RULES}<!-- gbrain:skillpack:begin -->\n${rest}<!-- gbrain:skillpack:end -->\n`);
+    expect(runMigrateFence({ targetWorkspace: w }).status).toBe('fence_stripped');
+    expect(readFileSync(path, 'utf8')).toContain(rest);
   });
 });
 
@@ -263,6 +377,35 @@ describe('gbrain compile-context', () => {
       expect(readFileSync(path, 'utf8')).toStartWith('<!-- gbrain:compiled-context digest=');
     }, 60_000);
   }
+
+  test('a CLAUDE.md with the codex block, or with a note after gbrain\'s own output, is not replaced', async () => {
+    const cwd = tempDir('gbrain-user-compile-'), path = join(cwd, 'CLAUDE.md'), whole = ['--target', 'claude-code', '--out', 'CLAUDE.md'];
+    expect((await compile(cwd, '--target', 'codex', '--out', 'CLAUDE.md')).code).toBe(0);
+    const block = readFileSync(path, 'utf8') + NOTES;
+    put(path, block);
+    const r = await compile(cwd, ...whole);
+    same(path, block);
+    expect(r.text).toContain('was not written by gbrain compile-context');
+    rmSync(path);
+    expect((await compile(cwd, ...whole)).code).toBe(0);
+    const added = readFileSync(path, 'utf8') + NOTES;
+    put(path, added);
+    const again = await compile(cwd, ...whole);
+    same(path, added);
+    expect(again.code).toBe(2);
+    expect(again.text).toContain('has text of your own after what gbrain compile-context wrote');
+  }, 60_000);
+
+  test('codex refuses AGENTS.md whose first end marker has a space after it', async () => {
+    const cwd = tempDir('gbrain-user-compile-'), path = join(cwd, 'codex', 'AGENTS.md');
+    const text = `${COMPILED_BLOCK_BEGIN}\nold\n${COMPILED_BLOCK_END} \n${NOTES}${COMPILED_BLOCK_END}\n`;
+    put(path, text);
+    for (const args of [[], ['--remove-core']]) {
+      const r = await compile(cwd, '--target', 'codex-global', ...args);
+      same(path, text);
+      expect(r.code).toBe(2);
+    }
+  }, 60_000);
 
   for (const [damage, text] of [['a second begin marker above a note', `${COMPILED_BLOCK_BEGIN}\n${NOTES}${COMPILED_BLOCK_BEGIN}\nold\n${COMPILED_BLOCK_END}\n`], ['no end marker', `${NOTES}${COMPILED_BLOCK_BEGIN}\nold\n`]] as const) {
     test(`--remove-core refuses AGENTS.md with ${damage}`, async () => {

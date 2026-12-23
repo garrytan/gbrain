@@ -122,9 +122,10 @@ export const BOOTSTRAP_MARKER = '# gbrain:autopilot v0.11.0';
  * Remove the bootstrap lines that launch `scriptPath` (the marker line and the
  * `bash <script>` line after it) from every OpenClaw bootstrap candidate.
  * Another brain's injected lines name its own script and are left alone.
+ * `failed`: the candidates it could not change, which still run `scriptPath`.
  */
-export function stripBootstrapLines(scriptPath: string): number {
-  let removed = 0;
+export function stripBootstrapLines(scriptPath: string): { removed: number; failed: number } {
+  let removed = 0, failed = 0;
   try {
     const { bootstrapCandidates } = detectOpenClaw();
     for (const candidate of bootstrapCandidates) {
@@ -148,11 +149,12 @@ export function stripBootstrapLines(scriptPath: string): number {
         console.log(`Removed bootstrap marker from: ${candidate}`);
         removed++;
       } catch (e) {
+        failed++;
         console.error(`  [warn] bootstrap ${candidate}: ${e instanceof Error ? e.message : e}`);
       }
     }
   } catch { /* OpenClaw detection best-effort */ }
-  return removed;
+  return { removed, failed };
 }
 
 /**
@@ -180,8 +182,12 @@ export function replaceLegacySharedJob(job: AutopilotJob, target: InstallTarget)
   } else if (target === 'ephemeral-container') {
     const path = legacyStartScriptPath();
     if (path === job.startScriptPath || !own(scriptWrapperPath(readIfExists(path) ?? ''))) return;
+    // A bootstrap script that could not be changed still runs the shared one, so that one stays.
+    if (stripBootstrapLines(path).failed) {
+      console.error(`  Kept the shared start script ${path}: a bootstrap script still runs it.`);
+      return;
+    }
     unlinkSync(path);
-    stripBootstrapLines(path);
     console.log(`Replaced the shared start script ${path}, which ran this brain, with ${job.startScriptPath}.`);
     console.log(`  Update any bootstrap line that runs \`bash ${path}\` to run \`bash ${job.startScriptPath}\`.`);
   }
@@ -258,9 +264,10 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
  */
 export function crontabIndicatesAutopilotInstall(crontab: string): boolean {
   return crontab.split('\n').some((line) => {
-    if (line.trimStart().startsWith('#')) return false;
-    if (line.includes('autopilot-run.sh')) return true;
-    return line.includes('gbrain autopilot') && !line.includes('--status');
+    // The part `sh` runs: a `#` after a space, outside quotes, starts a comment.
+    const command = /^(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<=\S)#|[^#])*/.exec(line)![0];
+    if (command.includes('autopilot-run.sh')) return true;
+    return command.includes('gbrain autopilot') && !command.includes('--status');
   });
 }
 

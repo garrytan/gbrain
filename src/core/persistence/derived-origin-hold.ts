@@ -106,10 +106,11 @@ export async function pruneDerivedOriginParks(engine: SqlEngine): Promise<void> 
   await engine.executeRaw(`DELETE FROM op_checkpoints o WHERE o.op=$1 AND NOT ${TOMBSTONE}`, [DERIVED_ORIGIN_PARK_OP]);
 }
 
-/** Read-only: every park whose page is still a tombstone, oldest first, with the page's current revision. */
-export async function readDerivedOriginParks(engine: SqlEngine): Promise<Array<DerivedOriginPark & { revision: string }>> {
-  const rows = await engine.executeRaw<{ park: DerivedOriginPark | string; revision: string }>(
-    `SELECT o.completed_keys->0 AS park, p.knowledge_revision::text AS revision FROM op_checkpoints o JOIN pages p ON p.id::text = o.fingerprint AND p.deleted_at IS NOT NULL
+/** Read-only: every park whose page is still a tombstone, oldest first, with the page's current revision. `hold_current`: the owner purge it holds was for this deletion, not for an earlier one the page was restored from. */
+export async function readDerivedOriginParks(engine: SqlEngine): Promise<Array<DerivedOriginPark & { revision: string; hold_current: boolean }>> {
+  const rows = await engine.executeRaw<{ park: DerivedOriginPark | string; revision: string; hold_current: boolean }>(
+    `SELECT o.completed_keys->0 AS park, p.knowledge_revision::text AS revision,
+      COALESCE(${DELETED_US('p')} = o.completed_keys->0->>'held_deleted_us', false) AS hold_current FROM op_checkpoints o JOIN pages p ON p.id::text = o.fingerprint AND p.deleted_at IS NOT NULL
       WHERE o.op=$1 ORDER BY o.updated_at, o.fingerprint`, [DERIVED_ORIGIN_PARK_OP]);
-  return rows.map(row => ({ ...(typeof row.park === 'string' ? JSON.parse(row.park) as DerivedOriginPark : row.park), revision: row.revision }));
+  return rows.map(row => ({ ...(typeof row.park === 'string' ? JSON.parse(row.park) as DerivedOriginPark : row.park), revision: row.revision, hold_current: row.hold_current }));
 }

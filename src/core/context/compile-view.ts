@@ -329,12 +329,9 @@ async function entryLead(engine: CompileViewEngine, page: Page): Promise<string 
   return segmented ? overlaidBoundedPrefix(reader, { slug: page.slug, source_id: page.source_id ?? 'default', compiled_truth: lead }) : lead;
 }
 
-/** Every compiled file starts with it. */
-export const COMPILED_CONTEXT_HEADER = '<!-- gbrain:compiled-context';
-
 function headerLine(digestHex16: string, target: string, budget: number, core?: CompileViewInput['core']): string {
   const coreAttrs = core ? ` core_revision=${core.revision} refresh="${core.command}"` : '';
-  return `${COMPILED_CONTEXT_HEADER} digest=sha256:${digestHex16} target=${target} budget=${budget}${coreAttrs} -->`;
+  return `<!-- gbrain:compiled-context digest=sha256:${digestHex16} target=${target} budget=${budget}${coreAttrs} -->`;
 }
 
 function sha256Hex16(text: string): string {

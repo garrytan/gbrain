@@ -32,9 +32,10 @@ import { join, relative, resolve } from 'path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
-import { unreadableFileRefusal } from '../core/managed-block.ts';
+import { scanMarkers, unreadableFileRefusal } from '../core/managed-block.ts';
+import { openUserFile } from '../core/user-file.ts';
 import { readBrainRef } from '../core/brain-ref.ts';
-import { COMPILED_CONTEXT_HEADER, compileView, type CompileViewMeta } from '../core/context/compile-view.ts';
+import { compileView, type CompileViewMeta } from '../core/context/compile-view.ts';
 import { formatSensitivityDrop, loadSensitivityConfig, type SensitivityScanConfig } from '../core/context/sensitivity-scan.ts';
 import { resolveSourceId, ALL_SOURCES } from '../core/source-resolver.ts';
 import { homedir } from 'os';
@@ -153,26 +154,7 @@ const SPLICE_TARGETS: ReadonlySet<CompileTarget> = new Set(['codex', 'codex-glob
 
 // ── Codex AGENTS.md splice ──────────────────────────────────────────────────
 
-/** The one in-order marker pair in `lines`, null when there is none; damaged markers throw (findBlock discipline). */
-function findCompiledBlock(lines: string[]): { begin: number; end: number } | null {
-  const begins: number[] = [];
-  const ends: number[] = [];
-  lines.forEach((line, i) => {
-    const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-    if (clean === COMPILED_BLOCK_BEGIN) begins.push(i);
-    if (clean === COMPILED_BLOCK_END) ends.push(i);
-  });
-  if (begins.length === 0 && ends.length === 0) return null;
-  if (begins.length !== 1 || ends.length !== 1 || begins[0] > ends[0]) {
-    throw new Error(
-      `the gbrain compiled-context markers in this file are damaged ` +
-        `(${begins.length} begin / ${ends.length} end` +
-        `${begins.length === 1 && ends.length === 1 ? ', out of order' : ''}) — ` +
-        `the managed block was hand-edited. Fix the markers (or delete the whole block) and re-run.`,
-    );
-  }
-  return { begin: begins[0], end: ends[0] };
-}
+const COMPILED_BLOCK = { begin: COMPILED_BLOCK_BEGIN, end: COMPILED_BLOCK_END, label: 'compiled-context', rerun: 'gbrain compile-context' };
 
 /**
  * Splice the compiled text into the managed block. No markers → append a
@@ -182,7 +164,7 @@ function findCompiledBlock(lines: string[]): { begin: number; end: number } | nu
  */
 export function spliceCompiledBlock(existing: string, compiled: string): string {
   const lines = existing.length > 0 ? existing.split('\n') : [];
-  const block = findCompiledBlock(lines);
+  const block = scanMarkers(COMPILED_BLOCK, lines);
   // Neutralize marker-equal lines INSIDE the compiled body (adversarial
   // review): a page excerpt that is exactly a marker string would land as a
   // real marker line — the first splice succeeds, and every run after that
@@ -197,7 +179,7 @@ export function spliceCompiledBlock(existing: string, compiled: string): string 
     })
     .join('\n');
   const body = neutralized.endsWith('\n') ? neutralized.slice(0, -1) : neutralized;
-  if (!block) {
+  if (block === 'absent') {
     const head =
       existing.length === 0 ? '' : existing.endsWith('\n') ? existing : `${existing}\n`;
     return `${head}${COMPILED_BLOCK_BEGIN}\n${body}\n${COMPILED_BLOCK_END}\n`;
@@ -232,11 +214,20 @@ export function defaultOutPath(target: CompileTarget, cwd: string): string {
   }
 }
 
+/** True when `text` is the output recorded as `sha256` with something appended to it. */
+function textAddedAfter(text: string, sha256: string | null | undefined): boolean {
+  if (!sha256 || blockContentSha256(text) === sha256) return false;
+  for (let end = text.indexOf('\n') + 1; end > 0; end = text.indexOf('\n', end) + 1) {
+    if (blockContentSha256(text.slice(0, end)) === sha256) return text.slice(end).trim() !== '';
+  }
+  return false;
+}
+
 /** Removes the managed block from a splice target, leaving the user's own text; damaged markers throw. */
 export function removeCompiledBlock(existing: string): string {
   const lines = existing.split('\n');
-  const block = findCompiledBlock(lines);
-  return block ? [...lines.slice(0, block.begin), ...lines.slice(block.end + 1)].join('\n') : existing;
+  const block = scanMarkers(COMPILED_BLOCK, lines);
+  return block !== 'absent' ? [...lines.slice(0, block.begin), ...lines.slice(block.end + 1)].join('\n') : existing;
 }
 
 // ── Help ────────────────────────────────────────────────────────────────────
@@ -624,23 +615,25 @@ export async function runCompileContext(
 
     // Read current target file RIGHT before splicing/removing (after DB snapshot completes)
     // so concurrent hand-edits saved to AGENTS.md while compiling are never clobbered.
-    const unreadable = unreadableFileRefusal(outPath);
-    if (unreadable) throw unreadable;
-    const existingForWrite = existsSync(outPath) ? readFileSync(outPath, 'utf-8') : null;
+    const outFile = openUserFile(outPath), existingForWrite = outFile.text;
     if (flags.target === 'codex-global' && flags.removeCore) {
-      if (existingForWrite !== null) atomicWriteTextFile(outPath, removeCompiledBlock(existingForWrite), { freshMode: 0o644 });
+      if (existingForWrite) outFile.write(removeCompiledBlock(existingForWrite));
       updateCompiledCoreRecord(outPath, null);
       process.stdout.write(flags.json ? `${JSON.stringify(envelope({}))}\n` : `compile-context: removed core memory from ${outPath}\n`);
       return EXIT_OK;
     }
-    // The other targets own their whole file, so one that does not start with gbrain's header is somebody's own.
-    if (!SPLICE_TARGETS.has(flags.target) && existingForWrite?.trim() && !existingForWrite.trimStart().startsWith(COMPILED_CONTEXT_HEADER)) {
-      throw new Error(`${outPath} was not written by gbrain compile-context, so it was left unchanged: --target ${flags.target} replaces the whole file. ` +
-        `Pass another path with --out, or use --target codex, which only keeps its own block in the file.`);
+    // The other targets own their whole file, so text gbrain did not write there would be lost.
+    if (!SPLICE_TARGETS.has(flags.target) && existingForWrite.trim()) {
+      const foreign = !compiledHeaderInfo(existingForWrite.trimStart()) ? 'was not written by gbrain compile-context'
+        : textAddedAfter(existingForWrite, priorRecord?.block_sha256) ? 'has text of your own after what gbrain compile-context wrote' : null;
+      if (foreign) {
+        throw new Error(`${outPath} ${foreign}, so it was left unchanged: --target ${flags.target} replaces the whole file. ` +
+          `Move your text to another file, pass another path with --out, or use --target codex, which only keeps its own block in the file.`);
+      }
     }
     const fileText =
-      SPLICE_TARGETS.has(flags.target) ? spliceCompiledBlock(existingForWrite ?? '', text) : text;
-    atomicWriteTextFile(outPath, fileText, { freshMode: 0o644 });
+      SPLICE_TARGETS.has(flags.target) ? spliceCompiledBlock(existingForWrite, text) : text;
+    outFile.write(fileText);
     const emittedBlock = SPLICE_TARGETS.has(flags.target)
       ? (() => {
         const managed = extractManagedBlock(fileText);

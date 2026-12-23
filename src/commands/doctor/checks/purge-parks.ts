@@ -62,7 +62,7 @@ export async function checkDerivedOriginParked(engine: BrainEngine): Promise<Che
   }
   if (!parks.length) return { name: ORIGIN_NAME, status: 'ok', message: 'No soft-deleted page is kept from the purge to keep a page derived from it private.', details: { parked: 0, origins: [] } };
   const origins = parks.slice(0, SAMPLE).map(park => ({ source_id: park.source_id, slug: park.slug, blocking_slug: park.blocking_slug, code: park.code, reason: park.reason, parked_at: park.parked_at,
-    ...(park.held_request_id ? { held_request_id: park.held_request_id, finish_argv: finishPurgeArgv(park.source_id, park.slug, park.revision) } : {}) }));
+    ...(park.held_request_id && park.hold_current ? { held_request_id: park.held_request_id, finish_argv: finishPurgeArgv(park.source_id, park.slug, park.revision) } : {}) }));
   const finish = origins.filter(origin => origin.finish_argv).map(origin => `${origin.finish_argv!.join(' ')} (held request_id ${origin.held_request_id})`);
   const listed = origins.map(origin => `${origin.source_id}/${origin.slug} (blocked by ${origin.blocking_slug ?? 'a derived page that could not be read'}: ${origin.code ?? 'error'}: ${origin.reason})`).join(', ');
   const first = origins.find(origin => origin.blocking_slug);

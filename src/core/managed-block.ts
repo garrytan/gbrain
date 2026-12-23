@@ -22,11 +22,11 @@ export interface BlockMarkers {
   rerun: string;
 }
 
-function damagedMarkersError(m: BlockMarkers, begins: number, ends: number): Error {
+function damagedMarkersError(m: BlockMarkers, begins: number, ends: number, stray: boolean): Error {
   return new Error(
     `the gbrain ${m.label} markers in this file are damaged ` +
       `(${begins} begin / ${ends} end` +
-      `${begins === 1 && ends === 1 ? ', out of order' : ''}) — ` +
+      `${stray ? ', and one with spaces around it' : begins === 1 && ends === 1 ? ', out of order' : ''}) — ` +
       `the managed block was hand-edited. Fix the markers (or delete the whole block, ` +
       `markers included) and re-run \`${m.rerun}\`.`,
   );
@@ -37,15 +37,26 @@ function bare(line: string, i: number): string {
   return (i === 0 ? line.replace(/^\uFEFF/, '') : line).replace(/\r$/, '');
 }
 
-function scanMarkers(m: BlockMarkers, lines: string[]): { begin: number; end: number } | 'absent' {
+/** A marker with spaces around it; one with exactly one space before it is a body line `spliceBlock` neutralized. */
+function strayMarker(m: BlockMarkers, line: string, i: number): boolean {
+  return [m.begin, m.end].some((marker) => bare(line, i) !== marker && bare(line, i) !== ` ${marker}` && line.trim() === marker);
+}
+
+/**
+ * The one in-order marker pair in `lines`, 'absent' without markers; anything else throws, as does a marker with stray spaces
+ * around it: skipping that one would pair its partner with a later marker, over the user's own text.
+ */
+export function scanMarkers(m: BlockMarkers, lines: string[]): { begin: number; end: number } | 'absent' {
   const begins: number[] = [];
   const ends: number[] = [];
+  let stray = false;
   lines.forEach((line, i) => {
+    if (strayMarker(m, line, i)) stray = true;
     if (bare(line, i) === m.begin) begins.push(i);
     if (bare(line, i) === m.end) ends.push(i);
   });
-  if (begins.length === 0 && ends.length === 0) return 'absent';
-  if (begins.length !== 1 || ends.length !== 1 || begins[0] > ends[0]) throw damagedMarkersError(m, begins.length, ends.length);
+  if (!stray && begins.length === 0 && ends.length === 0) return 'absent';
+  if (stray || begins.length !== 1 || ends.length !== 1 || begins[0] > ends[0]) throw damagedMarkersError(m, begins.length, ends.length, stray);
   return { begin: begins[0], end: ends[0] };
 }
 
@@ -103,7 +114,7 @@ export function unreadableFileRefusal(path: string, begin: string | RegExp = '')
   return refusal && readFileSync(path, 'latin1').replaceAll('\0', '').search(begin) >= 0 ? refusal : null;
 }
 
-/** True when any exact marker line is present, well-formed or damaged. */
+/** True when any marker line is present, well-formed or damaged. */
 export function blockPresent(m: BlockMarkers, text: string): boolean {
-  return text.split('\n').some((l, i) => bare(l, i) === m.begin || bare(l, i) === m.end);
+  return text.split('\n').some((l, i) => bare(l, i) === m.begin || bare(l, i) === m.end || strayMarker(m, l, i));
 }

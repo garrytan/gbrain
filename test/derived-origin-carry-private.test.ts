@@ -600,6 +600,9 @@ for (const kind of testBackends()) {
       expect({ error: restored.isError, text: restored.text }).toMatchObject({ error: false });
       expect(await owedRows(id)).toEqual([]);
       await softDelete(origin);
+      const doctor = await checkDerivedOriginParked(engine);
+      expect((doctor.details as { origins: Array<{ slug: string; finish_argv?: string[] }> }).origins.find(o => o.slug === origin)?.finish_argv).toBeUndefined();
+      expect(doctor.message).not.toContain(`gbrain delete ${origin} --purge`);
       await backdate(origin);
       const first = await purgeDeletedPagesCoordinated(engine, 0, { automatic: true });
       const second = await purgeDeletedPagesCoordinated(engine, 0, { automatic: true });

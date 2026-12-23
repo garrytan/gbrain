@@ -32,7 +32,7 @@ import { openUserFile } from '../user-file.ts';
 const MANAGED_BEGIN = '<!-- gbrain:skillpack:begin -->';
 const MANAGED_END = '<!-- gbrain:skillpack:end -->';
 const RECEIPT_RE =
-  /<!-- gbrain:skillpack:manifest cumulative-slugs="([^"]*)" version="([^"]*)" -->/;
+  /<!-- gbrain:skillpack:manifest cumulative-slugs="([^"\n]*)" version="([^"\n]*)" -->/;
 const ROW_RE = /`skills\/([^/]+)\/SKILL\.md`/g;
 
 export interface MigrateFenceOptions {
@@ -203,7 +203,7 @@ export function stripFence(content: string, parsed: ParsedFence): string {
   // Strip the "Installed by gbrain X.Y.Z — do not hand-edit" reminder
   // (matches even when version varies).
   const innerSansReminder = innerSansReceipt.replace(
-    /<!-- Installed by gbrain [^>]*-->/,
+    /<!-- Installed by gbrain [^>\n]*-->/,
     '',
   );
 

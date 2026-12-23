@@ -71,7 +71,8 @@ function resolveWriteTarget(path: string): string {
 export function atomicWriteTextFile(
   path: string,
   text: string,
-  opts?: { freshMode?: number; forceMode?: number },
+  /** `beforeReplace` runs once the new text is staged, right before it replaces the file; a throw leaves the file as it is. */
+  opts?: { freshMode?: number; forceMode?: number; beforeReplace?: () => void },
 ): void {
   const target = resolveWriteTarget(path);
   assertNotLossyRewrite(target, text);
@@ -93,6 +94,7 @@ export function atomicWriteTextFile(
   try {
     writeFileSync(tmp, text, { encoding: 'utf8', ...(mode !== undefined ? { mode } : {}) });
     if (mode !== undefined) chmodSync(tmp, mode);
+    opts?.beforeReplace?.();
     renameSync(tmp, target);
   } catch (e) {
     try {

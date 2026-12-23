@@ -22,12 +22,13 @@ export function openUserFile(path: string): UserFile {
   return {
     text: before?.toString('utf8') ?? '',
     write(next, backupPath) {
-      const now = read();
-      if (before === null ? now !== null : !now?.equals(before)) {
-        throw Object.assign(new Error(`${path} changed while gbrain was editing it, so it was left unchanged. Run this again.`), { code: 'file_changed' });
-      }
       if (backupPath && before) writeFileSync(backupPath, before);
-      atomicWriteTextFile(path, next);
+      atomicWriteTextFile(path, next, { freshMode: 0o644, beforeReplace: () => {
+        const now = read();
+        if (before === null ? now !== null : !now?.equals(before)) {
+          throw Object.assign(new Error(`${path} changed while gbrain was editing it, so it was left unchanged. Run this again.`), { code: 'file_changed' });
+        }
+      } });
     },
   };
 }
