@@ -89,14 +89,16 @@ describe('synthesize_concepts holds an unpublishable concept before the model ca
     await runPhaseSynthesizeConcepts(engine, { _atoms: atoms('flywheel'), sourceId: 'default', _chat: chat(calls, { stopReason: 'length' }) });
     const recorded = JSON.parse((await engine.getConfig(CONCEPT_FAILED_ATTEMPTS_KEY))!);
     expect(recorded['default:concepts/flywheel']).toMatchObject({ attempts: 1 });
-    const rewrite = async () => {
+    const written = (await engine.getPage('concepts/flywheel', { sourceId: 'default' }))!.compiled_truth;
+    const rewrite = async (text = 'Edited elsewhere.') => {
       const page = await engine.getPage('concepts/flywheel', { sourceId: 'default' });
-      await importFromContent(engine, 'concepts/flywheel', serializeMarkdown(page!.frontmatter, 'Edited elsewhere.', '', { type: 'concept', title: page!.title, tags: [] }),
+      await importFromContent(engine, 'concepts/flywheel', serializeMarkdown(page!.frontmatter, text, '', { type: 'concept', title: page!.title, tags: [] }),
         { noEmbed: true, sourceId: 'default' });
     };
-    const deferred = await runPhaseSynthesizeConcepts(engine, { _atoms: atoms('flywheel'), sourceId: 'default', _chat: chat(calls, { during: rewrite }) });
+    const deferred = await runPhaseSynthesizeConcepts(engine, { _atoms: atoms('flywheel'), sourceId: 'default', _chat: chat(calls, { during: () => rewrite() }) });
     expect(details(deferred).publication_deferred.map((d: { concept: string }) => d.concept)).toEqual(['flywheel']);
     expect(JSON.parse((await engine.getConfig(CONCEPT_FAILED_ATTEMPTS_KEY))!)['default:concepts/flywheel']).toMatchObject({ attempts: 1 });
+    await rewrite(written); // #13355: an edited page is left alone, so the edit is taken back before the run that publishes
     await runPhaseSynthesizeConcepts(engine, { _atoms: atoms('flywheel'), sourceId: 'default', _chat: chat(calls) });
     expect(JSON.parse((await engine.getConfig(CONCEPT_FAILED_ATTEMPTS_KEY))!)['default:concepts/flywheel']).toBeUndefined();
     expect(calls.n).toBe(3);

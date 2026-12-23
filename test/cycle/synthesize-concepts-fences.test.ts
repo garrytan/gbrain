@@ -120,6 +120,19 @@ describe('pre-fix member hashes (D-N3 grandfathering)', () => {
     expect(page!.compiled_truth).toContain('Legacy narrative.');
   }, 120000);
 
+  test('a rehashed concept keeps a paragraph below the tables of a page with a curated section', async () => {
+    const fenced = atoms().map((a, i) => (i === 0 ? { ...a, body: withTake(a.body) } : a));
+    await seedLegacy(legacyHash(fenced), `${withTake('Legacy narrative.\n\n## Facets\n\n- Merged from [[concepts/wheel]].')}\n\nA floor keeps it turning.`);
+    const calls = { n: 0 };
+    const r = await run(fenced, calls);
+    expect(calls.n).toBe(0);
+    expect((r.details as Record<string, unknown>).rehashed).toEqual(['concepts/flywheel']);
+    const body = (await concept())!.compiled_truth;
+    expect(body.match(/A floor keeps it turning\./g)).toHaveLength(1);
+    expect(body.match(/^## Facets\s*$/gm)).toHaveLength(1);
+    expect(parseTakesFence(body).takes.map((t) => t.claim)).toEqual(['Flywheels compound']);
+  }, 120000);
+
   test('changed inputs under a legacy hash re-synthesize', async () => {
     await seedLegacy(legacyHash(atoms()));
     const calls = { n: 0 };

@@ -44,6 +44,8 @@ export interface ConceptWrite {
   rebuild?: ConceptRebuild | { purgedMembers: ConceptRebuild['members'] };
   /** #9653: set once the rebuilt page was written. */
   rebuilt?: boolean;
+  /** #13355: nothing tells whether somebody had edited the narrative this publication replaces. */
+  unproven?: boolean;
 }
 
 export interface ConceptWriterDeps {
@@ -61,7 +63,7 @@ export interface ConceptWriterDeps {
   publicationPending: Array<{ concept: string; reason: string }>;
   linkWarnings: Array<{ concept: string; warning: string }>;
   /** Called once per concept whose publication steps all landed. */
-  written: () => void;
+  written: (write: ConceptWrite) => void;
 }
 
 export function conceptWriter(deps: ConceptWriterDeps) {
@@ -151,16 +153,16 @@ export function conceptWriter(deps: ConceptWriterDeps) {
     const promote: ConceptWrite[] = [];
     for (const write of await publishManaged(writes, write => write.covered ? 'world' : 'private')) {
       if (await bankProvenance(write)) promote.push(write);
-      else deps.written();
+      else deps.written(write);
     }
-    for (const _ of await publishManaged(promote, () => 'world')) deps.written();
+    for (const write of await publishManaged(promote, () => 'world')) deps.written(write);
   };
   return {
     /** Unmanaged: the concept's publication steps, now; a recorded refusal skips the rest. */
     async publish(write: ConceptWrite): Promise<void> {
       if (!await publishClassic(write, write.covered ? 'world' : 'private')) return;
       if (await bankProvenance(write) && !await publishClassic(write, 'world')) return;
-      deps.written();
+      deps.written(write);
     },
     /** Managed: queue the concept; a full queue publishes. */
     async queue(write: ConceptWrite): Promise<void> {

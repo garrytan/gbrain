@@ -569,6 +569,8 @@ export interface CycleOpts {
    * loop bug (codex finding #3).
    */
   synthBypassDreamGuard?: boolean;
+  /** #13355: the one concept page synthesize_concepts refreshes, over somebody's edit of it. */
+  replaceEditedConcept?: string;
   /**
    * Force the orphans phase to scan brain-wide even when `brainDir` resolves to
    * a source. Used by autopilot global maintenance, whose phase set is
@@ -2632,7 +2634,7 @@ async function runCycleUnscoped(
           // v0.41.19.0 (T3): closure refreshes cycle lock + fires outer hook.
           yieldDuringPhase: buildYieldDuringPhase(lock, opts.yieldDuringPhase, onStolen),
           // v0.41.19.0 (T4): pass same reporter (not a child).
-          progress, signal: scSignal?.signal,
+          progress, signal: scSignal?.signal, replaceEdited: opts.replaceEditedConcept,
         }), 'synthesize_concepts').finally(() => scSignal?.dispose());
         result.duration_ms = duration_ms;
         phaseResults.push(result);

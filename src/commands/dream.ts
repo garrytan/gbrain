@@ -105,6 +105,8 @@ interface DreamArgs {
    * skillopt, drift) — a no-op for phases that always run when named directly.
    */
   once: boolean;
+  /** #13355: the edited concept page `--phase synthesize_concepts` rewrites with gbrain's version. */
+  replaceEdited: string | null;
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -304,6 +306,13 @@ function parseArgs(args: string[]): DreamArgs {
       'Example: gbrain dream --phase synthesize --once'), json);
   }
 
+  const replaceEditedValues = collectFlagValues(args, '--replace-edited');
+  if (!wantsHelp && (replaceEditedValues === null || replaceEditedValues.length > 1
+    || (replaceEditedValues.length === 1 && (!replaceEditedValues[0]!.startsWith('concepts/') || phases.length !== 1 || phases[0] !== 'synthesize_concepts')))) {
+    dreamExit(usageError('--replace-edited takes one concept page and needs --phase synthesize_concepts.',
+      'Example: gbrain dream --phase synthesize_concepts --replace-edited concepts/usage-pricing'), json);
+  }
+
   return {
     json,
     dryRun: args.includes('--dry-run'),
@@ -320,6 +329,7 @@ function parseArgs(args: string[]): DreamArgs {
     drain,
     windowSeconds,
     once,
+    replaceEdited: replaceEditedValues?.[0] ?? null,
   };
 }
 
@@ -428,6 +438,11 @@ Options:
                       --drain does not count (bare
                       --once, or --once with --input/--drain and no
                       explicit --phase, is a usage error).
+  --replace-edited <concepts/slug>
+                      With --phase synthesize_concepts: write gbrain's version
+                      of this one concept page over the text somebody edited
+                      in it. The edited text stays in gbrain history. Without
+                      it, an edited concept page is left alone and named.
   --eval-run          Eval harness run: honor GBRAIN_DECIDE_SLOTS (e.g. triage=on)
                       for System One slots in this process; consent keys, the
                       egress gate and the daily cap still apply
@@ -938,6 +953,7 @@ export async function runDream(
     synthFrom: opts.from ?? undefined,
     synthTo: opts.to ?? undefined,
     synthBypassDreamGuard: opts.bypassDreamGuard,
+    replaceEditedConcept: opts.replaceEdited ?? undefined,
     // issue #2860: exactly one phase is guaranteed here when opts.once is
     // set (parseArgs enforces --once requires a single explicit --phase).
     onceForPhase: opts.once ? opts.phases[0]! : undefined,
