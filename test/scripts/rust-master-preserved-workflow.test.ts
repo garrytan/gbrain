@@ -12,9 +12,8 @@ const gate = load(gateText) as {
 };
 const job = gate.jobs['contributor-gate']!;
 const history = job.steps.find(step => step.id === 'history')!;
-const rust = job.steps.find(step => step.run?.includes('check-master-preserved.ts'))!;
 
-test('the Rust check runs only inside contributor-gate', () => {
+test('the workflows contributor-gate replaced stay retired', () => {
   for (const retired of ['rust-master-preserved.yml', 'rust-master-preserved-base.yml', 'doc-deletion-guard.yml']) {
     expect(existsSync(join(WORKFLOWS, retired)), retired).toBe(false);
   }
@@ -45,26 +44,12 @@ test('fetches the PR as data, with all of master\'s commits and no other branch'
   expect(history.env).toEqual({ PR_HEAD: '${{ github.event.pull_request.head.sha }}', PR_NUMBER: '${{ github.event.pull_request.number }}' });
   expect(history.run).toContain('set -euo pipefail');
   expect(history.run).toContain('refs/pull/$PR_NUMBER/head');
-  // test/scripts/check-master-preserved.test.ts runs this step against a server.
+  // test/scripts/contributor-gate-job.test.ts runs this step against a server.
   expect(history.run!.match(/fetch .*\+refs\/heads\/.*/g)).toEqual(['fetch --depth=2147483647 --filter=blob:none origin +refs/heads/master:refs/remotes/origin/master']);
-  expect(job.steps.indexOf(history)).toBeLessThan(job.steps.indexOf(rust));
-});
-
-test('authoritative base launcher routes both Rust branch families and fails closed', () => {
-  expect(rust.env).toEqual({ HEAD_BRANCH: '${{ github.head_ref }}', PR_HEAD: '${{ github.event.pull_request.head.sha }}' });
-  expect(rust.run).toContain('--branch "$HEAD_BRANCH"');
-  expect(rust.run).toContain('set -euo pipefail');
-  expect(rust.run).toContain('show origin/master:scripts/check-master-preserved.ts');
-  expect(rust.run).toContain('bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD"');
-  expect(rust.run).toContain('cd "$RUNNER_TEMP"');
-  expect(rust.run).toContain('--no-fetch');
-  expect(gateText).not.toContain('--bootstrap-policy');
-  expect(gateText).not.toContain('secrets.');
-  expect(gateText).not.toContain('npm install');
-  expect(gateText).not.toContain('bun install');
 });
 
 test('no step checks out, switches to or runs a file from the PR', () => {
+  for (const never of ['secrets.', 'npm install', 'bun install']) expect(gateText).not.toContain(never);
   for (const step of Object.values(gate.jobs).flatMap(j => j.steps)) {
     expect(step.with?.ref, step.name ?? step.uses).toBeUndefined();
     expect(step.run ?? '').not.toMatch(/\bgit (?:-[cC] \S+ )*(checkout|switch|restore|reset|worktree|merge|pull|cherry-pick|apply|archive|read-tree|checkout-index)(?![\w-])/);

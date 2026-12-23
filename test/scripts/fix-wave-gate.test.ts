@@ -231,7 +231,7 @@ describe('fix-wave gate workflow', () => {
     }
     // Only the steps that fetch or compare the PR's commits as Git data may name them (test/scripts/rust-master-preserved-workflow.test.ts).
     const readsCommits = wf.jobs['contributor-gate'].steps.filter(s => /pull_request\.head|refs\/pull|head\.sha|head_ref/.test(JSON.stringify(s)));
-    expect(readsCommits.map(s => s.name)).toEqual(['Fetch master and the PR as Git data', 'Refuse a Rust PR that undoes master', 'Refuse a large CHANGELOG.md deletion or move']);
+    expect(readsCommits.map(s => s.name)).toEqual(['Fetch master and the PR as Git data', 'Refuse a large CHANGELOG.md deletion or move']);
     const decide = wf.jobs['contributor-gate'].steps.findIndex(s => s.run === 'bun scripts/fix-wave-gate.ts');
     expect(decide).toBeGreaterThan(0);
     expect(decide).toBeLessThan(wf.jobs['contributor-gate'].steps.indexOf(readsCommits[0]!));

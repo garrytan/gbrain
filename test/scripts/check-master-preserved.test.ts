@@ -4,13 +4,6 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const script = join(import.meta.dir, '../../scripts/check-master-preserved.ts');
-const WORKFLOW = '.github/workflows/fix-wave-gate.yml';
-/** The gate's own shell for its history and Rust steps, from the workflow text a runner would load. */
-function gateSteps(text: string): string {
-  const steps = require('js-yaml').load(text).jobs['contributor-gate'].steps as { id?: string; run?: string }[];
-  const runs = [steps.find(step => step.id === 'history')!, steps.find(step => step.run?.includes('check-master-preserved.ts'))!].map(step => step.run!);
-  return runs.map(run => `(\n${run}\n)`).join(' &&\n');
-}
 const roots: string[] = [];
 function fixture() {
   const root = mkdtempSync(join('/var/tmp', 'master-preserved-'));
@@ -156,46 +149,6 @@ test('missing master files print an explicit unlisted deletion', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'drop');
   const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION');
 });
-test('base workflow ignores candidate YAML, checker and exception replacements', () => {
-  const f = fixture(); f.git('switch', '-q', 'master');
-  f.commit('scripts/check-master-preserved.ts', readFileSync(script, 'utf8'));
-  f.commit('scripts/master-preserved-allowlist.json', '[]');
-  f.commit(WORKFLOW, readFileSync(join(import.meta.dir, '../..', WORKFLOW), 'utf8'));
-  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('remote', 'add', 'origin', f.root);
-  f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master');
-  f.commit('keep.txt', 'base'); f.commit('scripts/check-master-preserved.ts', 'process.exit(0);');
-  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify({ 'keep.txt': 'Bypass' }));
-  f.commit(WORKFLOW, 'jobs: { contributor-gate: { steps: [{ run: "exit 0" }] } }');
-  f.git('update-ref', 'refs/pull/999/head', 'HEAD');
-  const temp = mkdtempSync('/var/tmp/master-preserved-runner-'); roots.push(temp);
-  const result = Bun.spawnSync(['bash', '-c', gateSteps(f.git('show', `master:${WORKFLOW}`))], {
-    cwd: temp,
-    env: { PATH: process.env.PATH!, HOME: temp, HEAD_BRANCH: 'vorflux/part-test', PR_HEAD: f.git('rev-parse', 'HEAD'), PR_NUMBER: '999', RUNNER_TEMP: temp, GITHUB_WORKSPACE: f.root },
-  });
-  expect(result.exitCode).toBe(1);
-  expect(result.stdout.toString()).toContain('STALE_COPY "keep.txt"');
-  expect(readFileSync(join(temp, 'master-preserved.ts'), 'utf8')).toBe(readFileSync(script, 'utf8'));
-});
-/** Runs the workflow's own steps the way a runner does: a one-commit checkout of master, then only what the steps download. */
-function runWorkflowStep(f: ReturnType<typeof fixture>, branch: string) {
-  const temp = mkdtempSync('/var/tmp/master-preserved-runner-'); roots.push(temp);
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: temp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  f.git('update-ref', 'refs/pull/999/head', 'HEAD');
-  git('clone', '-q', '--mirror', f.root, 'server.git');
-  git('-C', 'server.git', 'config', 'uploadpack.allowFilter', 'true');
-  git('clone', '-q', '--depth=1', '--no-tags', '--branch', 'master', `file://${temp}/server.git`, 'checkout');
-  const result = Bun.spawnSync(['bash', '-c', gateSteps(readFileSync(join(import.meta.dir, '../..', WORKFLOW), 'utf8'))], {
-    cwd: temp,
-    env: { PATH: process.env.PATH!, HOME: temp, HEAD_BRANCH: branch, PR_HEAD: f.git('rev-parse', 'HEAD'), PR_NUMBER: '999', RUNNER_TEMP: temp, GITHUB_WORKSPACE: join(temp, 'checkout') },
-  });
-  const here = (...args: string[]) => git('-C', 'checkout', ...args);
-  return {
-    exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
-    commits: here('rev-list', 'origin/master').split('\n'),
-    missing: here('rev-list', '--objects', '--missing=print', 'origin/master').split('\n').filter(line => line.startsWith('?')).map(line => line.slice(1)),
-    branches: here('for-each-ref', '--format=%(refname)', 'refs/remotes').split('\n').filter(ref => !ref.endsWith('/HEAD')),
-  };
-}
 function workflowFixture() {
   const f = fixture(); f.git('switch', '-q', 'master');
   f.commit('scripts/check-master-preserved.ts', readFileSync(script, 'utf8'));
@@ -208,36 +161,12 @@ function workflowFixture() {
   f.git('switch', '-q', 'part'); f.git('merge', '-q', '--ff-only', 'master');
   return { ...f, oldText, renamed };
 }
-test('the workflow answers for an ordinary pull request from all of master\'s commits without old file contents', () => {
-  const f = workflowFixture(); f.commit('src/a.ts', 'export const a = 2;');
-  const r = runWorkflowStep(f, 'fix/ordinary');
-  expect(r.exitCode, r.stderr).toBe(0);
-  expect(r.stdout).toContain('PASS (not a Rust PR)');
-  expect(r.commits).toEqual(f.git('rev-list', 'master').split('\n'));
-  expect(r.branches).toEqual(['refs/remotes/origin/master']);
-  expect(r.missing).toContain(f.git('rev-parse', `${f.first}:keep.txt`));
-});
-test('the workflow still selects an addon importer by content when it downloads only changed files', () => {
-  const f = workflowFixture(); f.commit('src/a.ts', "import { x } from './core/rust-engine/addon-loader.ts';");
-  const r = runWorkflowStep(f, 'fix/ordinary');
-  expect(r.exitCode, r.stderr).toBe(0);
-  expect(r.stdout).toContain('master-preserved: PASS (0/');
-});
 test('a Rust branch that was never pushed is judged offline, also in a clone made without old file contents', () => {
   const f = workflowFixture(); f.commit('new.txt', f.oldText);
   f.git('config', 'remote.origin.url', join(f.root, 'gone')); f.git('config', 'remote.origin.promisor', 'true'); f.git('config', 'remote.origin.partialclonefilter', 'blob:none');
   const r = f.run('--branch', 'rust-engine/example');
   expect(r.exitCode, r.stderr.toString()).toBe(1);
   expect(r.stdout.toString()).toContain('STALE_COPY "new.txt"');
-});
-test('the workflow follows an edited rename for a Rust pull request and reports what a full clone reports', () => {
-  const f = workflowFixture(); f.commit('new.txt', f.oldText);
-  const r = runWorkflowStep(f, 'rust-engine/example');
-  expect(r.exitCode, r.stderr).toBe(1);
-  expect(r.stdout).toContain('STALE_COPY "new.txt"');
-  expect(r.stdout).toContain(`REVERTED ${f.renamed}`);
-  expect(r.stdout).toBe(f.run('--branch', 'rust-engine/example').stdout.toString());
-  expect(r.missing).toEqual([]);
 });
 test('stale exception must name every undone master commit', () => {
   const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));
