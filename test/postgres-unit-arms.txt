@@ -1028,6 +1028,7 @@ test/policy-hooks-b2.test.ts
 test/policy-rule-text.test.ts
 test/privacy-label-ignored.test.ts
 test/projection-rebuild-progress-9192.test.ts
+test/propose-cited-pages-12339.test.ts
 test/provenance-drift-7891.test.ts
 test/provenance-stamps-7873.test.ts
 test/prune-noisy-mentions-belief-fastpath.test.ts
