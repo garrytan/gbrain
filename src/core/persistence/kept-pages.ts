@@ -16,7 +16,7 @@ import { folderRestrictedSql, originAllowedSql, privacyAliasSql, privacyPartSql 
 import { contentHash } from '../utils.ts';
 import { raisePageLabelGuard } from '../trust/page-write.ts';
 import { opError } from '../ops/contract.ts';
-import { CREATED_SQL } from '../engine-sql/facts-purge.ts';
+import { CREATED_SQL, readPageName } from '../engine-sql/facts-purge.ts';
 import { addsNoText } from './kept-claims.ts';
 import { withStoredAttribution, withTrustBackfill, withTrustPromotion } from './context.ts';
 
@@ -129,18 +129,19 @@ export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: 
  * Of those it drops what the purge dropped: the copies at that name and of the purged page, known as replayedPage knows a
  * live one. A copy made since goes when it holds the purged page with a text the purge recorded, or adds nothing to one
  * that goes. Of other copies it takes the rows that came from the dropped pages, or then from the purged page or that name.
- * Returns the copies that stay although they can hold text the purge removed, because something was written there since.
+ * Returns the copies that stay although they can hold text the purge removed: those of the page that were written in since,
+ * and other copies with rows from that page while it stays, live or in a copy.
  */
-export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slug: string; pageId?: number; created?: string; existedBy: string | null; backup: string | null; copies: readonly string[]; hashes: readonly string[]; lifetimes?: readonly string[]; restoredId?: number }): Promise<Array<{ id: number; slug: string }>> {
+export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slug: string; pageId?: number; created?: string; existedBy: string | null; backup: string | null; copies: readonly string[]; hashes: readonly string[]; lifetimes?: readonly string[]; restoredId?: number }): Promise<Array<{ id: number; slug: string; source_id: string }>> {
   const then = purge.backup !== null && purge.existedBy !== null && Date.parse(purge.existedBy) < Date.parse(purge.backup) ? purge.existedBy : purge.backup;
   const there = (time: string, keys: string, by: string) => `(${copyKeySql('p')} = ANY(${keys}::text[]) OR COALESCE(${time} <= ${by}::timestamptz, false))`;
   const lifetime = purge.lifetimes ? 'OR p.page_id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($10::uuid[]))' : '';
-  const copies = (await tx.executeRaw<{ id: number; slug: string; page_id: number; mine: boolean; stated: boolean; there: boolean }>(`SELECT p.id, p.slug, p.page_id, p.hash = ANY($7::text[]) AS stated, ${there('LEAST(p.kept_at, GREATEST(p.updated, p.deleted_at))', '$2', '$3')} AS there,
-      COALESCE(CASE WHEN $5::bigint IS NULL THEN p.slug = $4 AND p.hash = ANY($7::text[]) ELSE p.page_id <> 0 AND $5::bigint IN (p.page_id, p.first_id) END AND CASE WHEN $6::text IS NULL THEN p.created_at <= $8::timestamptz ELSE ${CREATED_SQL.p} = $6 END, false)
+  const copies = (await tx.executeRaw<{ id: number; slug: string; page_id: number; first_id: number; mine: boolean; stated: boolean; there: boolean }>(`SELECT p.id, p.slug, p.page_id, p.first_id, p.hash = ANY($7::text[]) AS stated, ${there('LEAST(p.kept_at, GREATEST(p.updated, p.deleted_at))', '$2', '$3')} AS there,
+      COALESCE(CASE WHEN $5::bigint IS NULL THEN p.slug = $4 AND p.hash = ANY($7::text[]) ELSE $5::bigint IN (p.page_id, p.first_id) END AND CASE WHEN $6::text IS NULL THEN p.created_at <= $8::timestamptz ELSE ${CREATED_SQL.p} = $6 END, false)
         OR p.page_id <> 0 AND (COALESCE(p.page_id = $9::bigint, false) ${lifetime}) AS mine
     FROM (SELECT k.*, (r.data->>'id')::bigint AS first_id, (r.data->>'created_at')::timestamptz AS created_at, (r.data->>'updated_at')::timestamptz AS updated, COALESCE(r.data->>'content_hash', '') AS hash
       FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = 'pages' WHERE k.source_id = $1) p`,
-  [sourceId, [...purge.copies], then, purge.slug, purge.pageId ?? null, purge.created ?? null, [...purge.hashes], purge.existedBy, purge.restoredId ?? null, ...purge.lifetimes ? [purge.lifetimes] : []])).map(copy => ({ ...copy, id: Number(copy.id), page_id: Number(copy.page_id) }));
+  [sourceId, [...purge.copies], then, purge.slug, purge.pageId ?? null, purge.created ?? null, [...purge.hashes], purge.existedBy, purge.restoredId ?? null, ...purge.lifetimes ? [purge.lifetimes] : []])).map(copy => ({ ...copy, id: Number(copy.id), page_id: Number(copy.page_id), first_id: Number(copy.first_id) }));
   const known = copies.filter(copy => copy.there && (copy.mine || copy.slug === purge.slug) || copy.mine && copy.stated), gone = [...known], edited: typeof copies = [];
   for (const copy of copies.filter(one => !known.includes(one))) {
     const earlier = known.filter(old => old.page_id === copy.page_id && old.page_id).map(old => old.id);
@@ -155,7 +156,10 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
   await tx.executeRaw(`DELETE ${KEPT_FROM_PAGES_SQL}`, keptFromPagesParams(sourceId, [], pages));
   await tx.executeRaw(`DELETE FROM kept_page_rows WHERE id IN (SELECT r.id ${KEPT_FROM_PAGES_SQL}) AND kept_id IN (SELECT p.id FROM kept_pages p WHERE ${there('p.kept_at', '$3', '$4')})`,
     [...keptFromPagesParams(sourceId, [purge.slug], purge.pageId === undefined ? [] : [purge.pageId]), [...purge.copies], then]);
-  return edited.map(({ id, slug }) => ({ id, slug }));
+  const live = purge.pageId !== undefined && await readPageName(tx.executeRaw.bind(tx), sourceId, purge.pageId, purge.created) !== null ? [purge.pageId] : [];
+  return (await tx.executeRaw<{ id: number; slug: string; source_id: string }>(`SELECT k.id, k.slug, k.source_id FROM kept_pages k WHERE k.id = ANY($3::bigint[]) OR k.id IN (SELECT r.kept_id ${KEPT_FROM_PAGES_SQL}) ORDER BY k.id`,
+    // A move to another engine takes the numbers out of these rows and leaves the names.
+    [...keptFromPagesParams(sourceId, edited.filter(copy => !copy.page_id).map(copy => copy.slug), [...live, ...edited.flatMap(copy => [copy.page_id, copy.first_id])]), edited.map(copy => copy.id)])).map(copy => ({ ...copy, id: Number(copy.id) }));
 }
 
 /** A deleted source takes its sentences and events out of the copies of other sources; its own copies go with its row. */

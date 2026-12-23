@@ -41,6 +41,11 @@ const purgeFact = async (engine: BrainEngine, id: number) => {
   const dry = await call(engine, 'purge_fact', { id, dry_run: true });
   return call(engine, 'purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() });
 };
+/** What a move to another engine leaves of the numbers in the copies: other pages get them there. */
+const moveCopies = async (engine: BrainEngine) => {
+  await engine.executeRaw('UPDATE kept_pages SET page_id = 0');
+  await engine.executeRaw(`UPDATE kept_page_rows SET data = data || '{"from_page_id": null, "to_page_id": null, "origin_page_id": null}' WHERE tbl = 'links'`);
+};
 /** A deleted page whose copy holds a timeline entry linked to a fact, in other words than the fact's. */
 const linkedCopy = async (engine: BrainEngine): Promise<number> => {
   await put(engine, PERSON, 'Alice.');
@@ -162,6 +167,35 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
     expect((await copies(restored)).map(({ rows }) => String(rows.pages![0]!.compiled_truth).trim())).toEqual(['The old plan, edited.']);
     expect(edited_copies).toEqual([{ id: copy!.id, slug: PLAN, source_id: 'default' }]);
     expect(notes!.join('\n')).toContain(`gbrain pages kept erase ${copy!.id}`);
+  });
+
+  for (const moved of [false, true]) it(`a page purge replayed after a restore ${moved ? 'and a move to another engine ' : ''}names the copy of another page that holds a sentence of the edited page`, async (brain, replay) => {
+    await put(brain.engine, PLAN, 'The old plan.');
+    await put(brain.engine, PERSON, 'Alice.');
+    await put(brain.engine, LIST, 'A list.');
+    await brain.engine.addLink(PLAN, PERSON, 'Known to Alice only', 'mentions', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' });
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await purgePage(brain.engine, PLAN);
+    await put(restored, PLAN, 'The old plan. Written since.');
+    for (const slug of [PERSON, LIST, PLAN]) await night(restored, slug);
+    if (moved) await moveCopies(restored);
+    const { edited_copies, notes } = await replay(restored, archivedAt), left = await listKeptPages(restored);
+    expect(left).toHaveLength(3);
+    expect(edited_copies!.map(copy => copy.slug).sort()).toEqual([PLAN, PERSON].sort());
+    const person = left.find(copy => copy.slug === PERSON)!;
+    expect(notes.join('\n')).toContain(`gbrain pages kept show ${person.id}`);
+  });
+
+  for (const edited of [false, true]) it(`a page purge replayed after a restore and a move to another engine ${edited ? 'names' : 'drops'} the copy made in between`, async (brain, replay) => {
+    await put(brain.engine, PLAN, 'The old plan.');
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await purgePage(brain.engine, PLAN);
+    if (edited) await put(restored, PLAN, 'The old plan. Written since.');
+    await night(restored, PLAN);
+    await moveCopies(restored);
+    const { edited_copies } = await replay(restored, archivedAt), left = await listKeptPages(restored);
+    expect(left).toHaveLength(edited ? 1 : 0);
+    expect((edited_copies ?? []).map(copy => copy.id)).toEqual(left.map(copy => copy.id));
   });
 
   it('a page purge replayed after a restore keeps a new link to another page now at that name in a copy made since', async (brain, replay) => {

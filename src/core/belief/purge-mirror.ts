@@ -273,7 +273,7 @@ interface ReplayRun {
   rebuiltBySource: Map<string, ReplayedPurgeSourceRebuild>;
   /** The replayed fact purges per source, for one search of what their text is still in. */
   facts: Map<string, { requests: string[]; ids: number[]; claims: string[] }>;
-  /** Copies that may hold purged text and hold what was written here since the backup, so they stay. */
+  /** Copies that may hold purged text and what was written here since the backup, so they stay. */
   editedCopies: Array<{ id: number; slug: string; source_id: string }>;
 }
 
@@ -508,7 +508,7 @@ async function replayOnCopies(tx: BrainEngine, intent: ReplayedIntent, run: Repl
   if (intent.scope === 'page' && intent.slug) {
     const edited = await dropReplayedCopies(tx, src, { slug: intent.slug, pageId: intent.page_id, created: intent.page_id === undefined ? undefined : intent.created?.pages?.[intent.page_id], existedBy: intent.existed_by, backup: intent.backup,
       copies: intent.copies ?? [], hashes: intent.content_hashes ?? [], lifetimes: purged.lifetimes, restoredId: purged.restoredId });
-    run.editedCopies.push(...edited.map(copy => ({ ...copy, source_id: src })));
+    run.editedCopies.push(...edited.filter(copy => !run.editedCopies.some(one => one.id === copy.id)));
   }
   await redactKeptClaims(tx, src, [...new Set([...purged.stated, ...await keptClaimTexts(tx, src, purged.hashes)])]);
 }
@@ -837,7 +837,7 @@ export interface PurgeReplayResult { state: PurgeReplayState; replays: ReplayRec
   closed_sources?: string[];
   /** A dry run's: the pages this replay would delete. */
   would_delete?: Array<{ source_id: string; slug: string }>;
-  /** The owner's copies that stay although they may hold purged text, because something was written there since the backup. Only the owner's own command may say so. */
+  /** The owner's copies that stay although they may hold purged text, because they may also hold what was written since the backup. Only the owner's own command may say so. */
   edited_copies?: ReplayRun['editedCopies'];
   /** Why the original brain's own database was not compared with the record. */
   original?: 'in_use' | 'unreadable' }
@@ -867,7 +867,7 @@ export function purgeReplayNotes(result: PurgeReplayResult, backup?: string): st
         : !finished && !r.absent ? ` To finish it, run gbrain delete ${at} --purge --dry-run and then the command it prints.` : finished && !r.absent ? ' Look with gbrain search for what the page said.' : ''}${r.gone?.length ? ` It is no longer under that name, and if you did not delete it, its words may stand on another page now, for example after a rename.` : ''}`);
     }
   }
-  for (const copy of result.edited_copies ?? []) notes.push(`Your own copy ${copy.id} of page ${copy.slug} may hold text that a purge removed. Something was written on that page in this brain after the backup, so the copy stays. Only you can read it: gbrain pages kept show ${copy.id}. To delete it: gbrain pages kept erase ${copy.id}.`);
+  for (const copy of result.edited_copies ?? []) notes.push(`Your own copy ${copy.id} of page ${copy.slug} may hold text that a purge removed. It may also hold what was written in this brain after the backup, so it stays. Only you can read it: gbrain pages kept show ${copy.id}. To delete the whole copy: gbrain pages kept erase ${copy.id}.`);
   if (result.record?.state === 'incomplete') {
     const { damaged_lines: lines = [], damaged_requests: ids = [], lost_requests: lost = [], unmarked, gap, compared } = result.record, date = backup ? ` of ${backup}` : '';
     const found = [...(lines.length ? [`line ${lines.join(', ')} ${lines.length === 1 ? 'is' : 'are'} damaged${ids.length ? ` (purge ${ids.join(', ')})` : ''}`] : []), ...(lost.length ? [`purge ${lost.join(', ')} is not in it any more`] : []),
