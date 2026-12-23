@@ -2635,7 +2635,9 @@ for (const backend of testBackends()) {
           release: { holdId: 'test-hold-1', reason: 'shrunk' },
         });
         expect(relRes.state).toBe('published');
-        expect((await engine.getPage(txSlug, { sourceId: SRC }))!.compiled_truth).toContain('Released held transcript atom v1.');
+        // #13265: gbrain has no record of this atom, so it can't rule out an owner's edit: the release keeps it and names it.
+        expect(relRes).toMatchObject({ edited: [txSlug] });
+        expect((await engine.getPage(txSlug, { sourceId: SRC }))!.compiled_truth).toContain('Pre-ledger transcript atom v0.');
 
         // 2. publishManagedAtoms stamps retainedGenerationKey onto managed_atom_page intent, and retryManagedAtomBatch preserves requested_visibility + generationKey
         const retryOrigin = 'meetings/2026-07-13-managed-retry';
