@@ -861,10 +861,10 @@ function registerSuite(backend: TestBackend) {
           return provider.fetch(url, init);
         });
         expect((first as { error?: Error & { detail?: string } }).error?.detail).toBe(managed ? 'file_database_drift' : undefined);
-        expect(first.status).toBe(managed ? 'threw' : 'synced');
+        expect(first.status).toBe(managed ? 'threw' : 'partial');
         expect(second!.error?.name).toBe(managed ? 'LockUnavailableError' : 'SyncLockBusyError');
         expect(await s.shownTo(true)).toEqual([]);
-        if (managed) expect(readFileSync(s.file!, 'utf8')).toContain(MINE);
+        expect(readFileSync(s.file!, 'utf8')).toContain(MINE);
       }, 180_000);
 
       test(`managed writes ${managed ? 'on' : 'off'}: the sync command after one that died is not refused`, async () => {

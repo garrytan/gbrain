@@ -259,7 +259,8 @@ export async function forgetFactInFence(
   // active facts even if this best-effort mirror fails or a stale file returns.
   // Wave B (spec 11): a segmented page's row is struck in the segment holding its fence (a new generation; only the
   // rewritten occurrences' chunks are replaced), never by loading the body. As `strikeFenceRow` on the whole string,
-  // only the first facts fence, of truth then timeline, is a candidate; a first fence without the row strikes nothing.
+  // only the first facts fence is a candidate: of the compiled truth for the DB body (then of the timeline for a row that
+  // becomes private), of truth then timeline for the file mirror (the file holds both); a first fence without the row strikes nothing.
   const strikeSegments = async (pageId: number, regions: readonly BodyRegion[], strikeRow = strike): Promise<void> => {
     let first = true;
     await maintenanceTransaction(engine, tx => rewriteLiveSegmentedFences(tx, pageId, async (fence, at) => {
@@ -275,8 +276,8 @@ export async function forgetFactInFence(
     const expected = await readStoredBody(engine, row.source_id, slug);
     const page = await engine.getPage(slug, { sourceId: row.source_id });
     if (!page) return;
-    if (isSegmentedPage(page)) return strikeSegments(page.id, ['truth', 'timeline']);
-    const section = factsFenceSection(page);
+    if (isSegmentedPage(page)) return strikeSegments(page.id, opts.retiredPrivate ? ['truth', 'timeline'] : ['truth']);
+    const section = opts.retiredPrivate ? factsFenceSection(page) : 'compiled_truth';
     const struck = strikeFenceRow(page[section] ?? '', row.row_num, strike);
     if (struck === null) return;
     // The FILE was not rewritten on this tier, so the row must NOT keep the
