@@ -156,9 +156,9 @@ for (const kind of testBackends()) {
 
     test('a first setup never sends the user to a command that needs a brain', async () => {
       const engine = await connect(await create());
-      await engine.executeRaw('CREATE TABLE tasks (id int)');
+      await engine.executeRaw('CREATE TABLE oauth_codes (id int)');
       const error = await refusal(engine.initSchema());
-      expect(error.message).toContain('tasks.owner_id is missing');
+      expect(error.message).toContain('oauth_codes.code_hash is missing');
       expect(error.message).toContain('then run the same gbrain command again');
       expect(error.fix?.argv).toBeUndefined();
       expect(error.fix?.verify).toBeUndefined();
