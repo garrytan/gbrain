@@ -196,6 +196,39 @@ for (const backend of testBackends()) describe(`a file of the brain that gbrain 
     for (const tag of ['north', 'south', 'west']) expect(f.own()).toContain(tag);
   });
 
+  brain('after the advice was followed the folder imports again, whatever was typed, and what was typed is on the page or in its history', async f => {
+    const TAGS = 'tags: [north, west]';
+    const cases: { typed: string; key?: string; folder?: string[]; own?: string[] }[] = [
+      ...["captured_at: '2018-07-04'", "ingested_at: '2019-05-01T00:00:00Z'", 'trust_tier: external_untrusted', 'embed_skip: {reason: manual}', 'quarantine: {reason: manual}',
+        'content_flag: {reason: manual}', 'atoms_scan_hash: abc', 'ticket: #1234', 'my_note: ""', 'my_flag: null'].map(typed => ({ typed, key: typed.split(':')[0]! })),
+      { typed: 'embed_skip: {reason: oversized}' },
+      { typed: 'embed_skip:' },
+      { typed: 'trust_tier:' },
+      { typed: 'embed_skip: {reason: manual}', key: 'embed_skip', folder: [TAGS, 'embed_skip: {reason: manual, assessed_at: "2026-01-01T00:00:00Z"}'], own: ['tags: [north, # the office\n  south]'] },
+    ];
+    const pages = cases.map((c, n) => ({ ...c, slug: `cases/case-${n}`, path: `cases/case-${n}.md` }));
+    const each = async (text: string) => { for (const c of pages) f.save(c.path, (c.folder ?? []).reduce(withLine, `# Case\n\nAlice runs ${text}.\n`)); };
+    await each('sales');
+    expect((await f.run()).refused).toEqual([]);
+    for (const c of pages) {
+      const plain = f.own(c.path).split('\n').filter(text => !text.startsWith(`${c.typed.split(':')[0]}:`)).join('\n');
+      f.save(c.path, `${[...(c.own ?? []), c.typed].reduce(withLine, c.own ? '# Case\n\nAlice runs sales.\n' : plain).trimEnd()}\n\n${TYPED}\n`, f.root);
+    }
+    await each('marketing');
+    expect((await f.run()).refused).toHaveLength(pages.length);
+    for (const c of pages) expect((await f.run(join(f.root, c.path))).refused).toEqual([]);
+    for (const [text, flags] of [['marketing', ['--fresh']], ['finance', []]] as const) {
+      await each(text);
+      expect((await f.run(f.dir, ...flags)).refused).toEqual([]);
+      for (const c of pages) {
+        expect([c.typed, await f.text(c.slug)]).toEqual([c.typed, expect.stringContaining(text)]);
+        const { page } = (await f.engine.readPageSnapshot(c.slug, { sourceId: 'default' }))!;
+        const saved = [page, ...await f.engine.getVersions(c.slug, { sourceId: 'default' })];
+        expect([c.typed, saved.some(version => version.compiled_truth?.includes(TYPED) && (!c.key || c.key in version.frontmatter))]).toEqual([c.typed, true]);
+      }
+    }
+  });
+
   brain('keeps a new note that has no page yet', async f => {
     f.save('inbox.md', '# Inbox\n\nCall the printer.\n', f.root);
     f.save('inbox.md', '# Inbox\n\nAnother inbox.\n');

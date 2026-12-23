@@ -222,7 +222,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
           noEmbed: !!opts.noEmbed, ...(opts.activePack ? { activePack: opts.activePack } : {}) };
         const external = realpathOrResolve(member.target) !== realpathOrResolve(member.inputPath);
         // The file of the brain that this import would replace may hold text that exists nowhere else.
-        const assertRead = async () => { if (external && targetHash && targetHash !== member.inputHash && /\.mdx?$/i.test(member.path)) await assertCanonicalFileRead(engine, sourceId, root, member, snapshot, opts.activePack); };
+        const assertRead = async () => { if (external && targetHash && targetHash !== member.inputHash && /\.mdx?$/i.test(member.path)) await assertCanonicalFileRead(screening, binding, root, member, snapshot, opts.activePack); };
         let recorded = true;
         // A file inside the source root is the page's own file and holds what the brain wrote.
         if (opts.folder && snapshot && external && !isImageFilePath(member.sourcePath) && !isCodeFilePath(member.sourcePath)) {
@@ -340,10 +340,12 @@ async function submitManagedImports(ctx: OperationContext, batch: string, params
 /**
  * #13720: refuses an import that would replace a file of the brain holding text gbrain has not read, whether someone typed
  * it into a page's file or wrote a new file there. A file that says what its page says, or said in a saved version, is safe
- * to replace. No other write replaces such a file either (page-prepare.ts, compareFileTarget).
+ * to replace, and so is one whose own import would change nothing: the refusal's advice always has something to do. No other
+ * write replaces such a file either (page-prepare.ts, compareFileTarget).
  */
-async function assertCanonicalFileRead(engine: BrainEngine, sourceId: string, root: string, member: { slug: string; path: string; target: string; inputPath: string },
+async function assertCanonicalFileRead(ctx: OperationContext, binding: WorktreeBinding, root: string, member: { slug: string; path: string; target: string; inputPath: string },
   snapshot: PageSnapshot | null, activePack?: ImportPack): Promise<void> {
+  const { engine } = ctx, sourceId = binding.source_id;
   const bytes = readImportBytes(member.target), text = bytes.toString('utf8');
   const file = parseMarkdown(text, member.slug);
   if (snapshot && sameSafetyAssessments(file.frontmatter, snapshot.page.frontmatter ?? {}) && await fileMatchesSnapshot(engine, member.slug, text, snapshot, member.path, activePack)) return;
@@ -351,10 +353,24 @@ async function assertCanonicalFileRead(engine: BrainEngine, sourceId: string, ro
   // The file still says what the last import wrote there, or its page is kept in the database only and has everything the file says.
   if (snapshot && ((await readImportBases(engine, sourceId, root, [snapshot])).get(pageSnapshotKey(sourceId, member.slug))?.disk === sha256(bytes)
     || isSourceDbOnlySlug(root, member.slug, 'not_db_only') && pageHoldsFile((await materializedSnapshot(engine, snapshot))!, file))) return;
+  if (snapshot && !snapshot.page.deleted_at) {
+    const own = managedImportContent(member.path, bytes, activePack), hash = sha256(bytes);
+    const intent: ManagedImportIntent = { kind: 'managed_file_import', slug: own.slug, content: own.content, sourcePath: member.path, path: member.path, inputPath: member.target, inputHash: hash, targetHash: hash,
+      ownerEpoch: String(binding.owner_epoch), expected_revision: snapshot.revision, noEmbed: true, ...(activePack ? { activePack } : {}) };
+    if (own.slug === member.slug && await screenImport(ctx, binding, intent, snapshot).then(prepared => prepared.noop, () => false)) return;
+  }
   throw opError('source_changed', `${member.target} holds text gbrain has not read, so ${member.inputPath} was not imported over it. Read it first with gbrain import ${shellQuote(member.target)} --source ${sourceId}, then run this import again.`,
     `Nothing was changed for this file; the other files of the import continue. gbrain import ${shellQuote(member.target)} --source ${sourceId} puts what the brain's own file says on the page and in its history.`,
     { detail: 'file_database_drift', fix: { argv: ['gbrain', 'import', member.target, '--source', sourceId], consent: [], actor: 'agent', requires_exclusive: false,
       why: `Reads the brain's file of page ${member.slug} as it is now, so its text is on the page and in its history.` } });
+}
+
+/** What publishing the unadmitted import `intent` over `snapshot`'s page would do. */
+async function screenImport(ctx: OperationContext, binding: WorktreeBinding, intent: ManagedImportIntent, snapshot: PageSnapshot): Promise<PreparedMutation> {
+  const authority = await submissionAuthority(ctx, 'put_page', binding.source_id, binding.source_incarnation, intent.slug);
+  const row = screeningRequest({ source_id: binding.source_id, source_incarnation: binding.source_incarnation, slug: intent.slug,
+    page_id: snapshot.page.id, worktree_id: binding.worktree_id, authority, intent, operation: 'put_page' });
+  return prepareManagedImportMutation(ctx.engine, row, ctx.config, { snapshot });
 }
 
 /**
@@ -368,10 +384,7 @@ async function unchangedManagedImport(ctx: OperationContext, binding: WorktreeBi
   // screen would pay for every incomplete image and the owner would pay again. The owner decides the hash no-op (one importer call).
   if (isImageFilePath(intent.sourcePath)) return false;
   try {
-    const authority = await submissionAuthority(ctx, 'put_page', binding.source_id, binding.source_incarnation, intent.slug);
-    const row = screeningRequest({ source_id: binding.source_id, source_incarnation: binding.source_incarnation, slug: intent.slug,
-      page_id: snapshot.page.id, worktree_id: binding.worktree_id, authority, intent, operation: 'put_page' });
-    const prepared = await prepareManagedImportMutation(ctx.engine, row, ctx.config, { snapshot });
+    const prepared = await screenImport(ctx, binding, intent, snapshot);
     if ((await inspectUnchanged(ctx.engine, { prepared, snapshot, sourcePath: intent.sourcePath, databaseOnly: !prepared.file })).admitReason) return false;
     await prepared.validate?.(ctx.engine);
     if (intent.plainDirectorySync) await recordPlainDirectoryAgreement(ctx.engine, binding.source_id, binding.source_incarnation, snapshot);
