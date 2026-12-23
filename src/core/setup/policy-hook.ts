@@ -488,7 +488,9 @@ export function policyHooksHere(harness: PolicyHookHarness, paths: PolicyHookPat
 /**
  * Remove this gbrain folder's hooks and their Codex trust entries. Another hook in the same group stays, and so does
  * another folder's hook. Codex trusts a hook by its place in the file, so the entries of the user's own hooks that move up
- * are renamed with everything in them; when that cannot be done on its own, nothing is removed. The prefilter script stays
+ * are renamed with everything in them. An entry is ours only by its hash, never by its place: one that already fits the
+ * user's hook that lands there stays, and when it is unclear whose it is, or an entry would end up on another hook, nothing
+ * is removed. The prefilter script stays
  * (harmless without a hook). `commands`: the hooks the caller looked at; anything else there now is refused. Never throws.
  */
 export function removePolicyHook(opts: { harness: PolicyHookHarness; paths?: PolicyHookPaths; dryRun?: boolean; commands?: string[] }): PolicyHookOutcome & { failed?: boolean } {
@@ -500,39 +502,50 @@ export function removePolicyHook(opts: { harness: PolicyHookHarness; paths?: Pol
     if (opts.commands && JSON.stringify(mine.map(f => f.entry.command)) !== JSON.stringify(opts.commands)) throw new Error('they changed in the meantime; run this again');
     if (!mine.length) return { harness: opts.harness, action: 'skip', path, detail: `no policy hook in ${path}`, restart: false };
     const ours = new Set<unknown>(mine.map(f => f.entry));
-    const moves: Array<{ from: string; to: string }> = [];
+    const kept: Array<{ from: string; to: string; hash: string }> = [];
     for (const event of POLICY_HOOK_EVENTS) {
       const groups = doc.hooks?.[event];
       if (!Array.isArray(groups)) continue;
       const left: Group[] = [];
       groups.forEach((g, index) => {
         const hooks = Array.isArray(g?.hooks) ? g.hooks : null;
-        const kept = hooks?.filter(h => !ours.has(h)) ?? [];
-        if (hooks?.length && !kept.length) return;
-        kept.forEach((h, handler) => {
-          const from = trustKey(path, event, index, hooks!.indexOf(h));
-          const to = trustKey(path, event, left.length, handler);
-          if (from !== to) moves.push({ from, to });
+        const rest = hooks?.filter(h => !ours.has(h)) ?? [];
+        if (hooks?.length && !rest.length) return;
+        rest.forEach((h, handler) => {
+          kept.push({ from: trustKey(path, event, index, hooks!.indexOf(h)), to: trustKey(path, event, left.length, handler), hash: coversEveryTool({ group: g } as Found) ? trustHashOf(event, h) : '' });
         });
-        left.push(hooks && kept.length < hooks.length ? { ...g, hooks: kept } : g);
+        left.push(hooks && rest.length < hooks.length ? { ...g, hooks: rest } : g);
       });
       if (left.length) doc.hooks![event] = left; else delete doc.hooks![event];
     }
     if (doc.hooks && !Object.keys(doc.hooks).length) delete doc.hooks;
     const config = configOf(paths);
     let trust: (() => void) | null = null;
-    let gone: string[] = [];
+    let stays = false;
     if (opts.harness === 'codex') {
       const tables = trustTables(config);
-      gone = Object.entries(tables).filter(([key, t]) => mine.some(f => key === trustKey(path, f.event, f.index, f.handler)
-        || (key.startsWith(`${path}:${EVENTS[f.event].state}:`) && ownedHashes(f.event, [f.entry]).has(String(t?.trusted_hash))))).map(([key]) => key);
+      const at = mine.map(f => trustKey(path, f.event, f.index, f.handler));
+      const gone = Object.entries(tables).filter(([key, t]) => mine.some(f => key.startsWith(`${path}:${EVENTS[f.event].state}:`) && ownedHashes(f.event, [f.entry]).has(String(t?.trusted_hash)))).map(([key]) => key);
+      const unclear = () => new Error(`Codex's trust entries in ${config} for your own hooks could not be kept with those hooks on their own`);
+      const moves: Array<{ from: string; to: string }> = [];
+      const want = kept.map(({ from, to, hash }) => {
+        const have = gone.includes(from) ? undefined : tables[from];
+        const there = from !== to && at.includes(to) && !gone.includes(to) ? tables[to] : undefined;
+        if (there && (have || there.trusted_hash !== hash)) throw unclear();
+        if (have && from !== to) moves.push({ from, to });
+        return { to, table: there ?? have };
+      });
+      let after: Record<string, unknown>;
       try {
-        trust = planCodexTrust(config, { remove: gone.map(trustPath), set: moves.filter(m => tables[m.from] && !gone.includes(m.from)).map(m => ({ path: trustPath(m.to), from: trustPath(m.from), hash: null, owned: new Set() })) }).write;
-      } catch { throw new Error(`Codex's trust entries in ${config} for your own hooks after them could not be moved up on their own`); }
+        const plan = planCodexTrust(config, { remove: gone.map(trustPath), set: moves.map(m => ({ path: trustPath(m.to), from: trustPath(m.from), hash: null, owned: new Set() })) });
+        trust = plan.write;
+        after = ((plan.after.hooks as Record<string, unknown> | undefined)?.state ?? {}) as Record<string, unknown>;
+      } catch { throw unclear(); }
+      if (want.some(w => JSON.stringify(after[w.to]) !== JSON.stringify(w.table))) throw unclear();
+      stays = [...at, ...gone].some(key => key in after && !want.some(w => w.to === key));
     }
     if (!opts.dryRun) writeHooks(path, doc, trust);
-    const stays = !opts.dryRun && gone.some(key => !moves.some(m => m.to === key) && trustTables(config)[key]);
-    return { harness: opts.harness, action: 'remove', path, detail: `policy hooks (${[...new Set(mine.map(f => f.event))].join(', ')}) in ${path}${stays ? `; their trust entry in ${config} could not be cut out on its own and stays, which does nothing without the hook` : ''}`, restart: true };
+    return { harness: opts.harness, action: 'remove', path, detail: `policy hooks (${[...new Set(mine.map(f => f.event))].join(', ')}) in ${path}${stays ? `; an entry in ${config} for the place they stood in stays, because gbrain did not write it or could not cut it out on its own` : ''}`, restart: true };
   } catch (e) {
     return { harness: opts.harness, action: 'skip', path, detail: `the policy hooks in ${path} were left as they are (${(e as Error).message})`, restart: false, failed: true };
   }

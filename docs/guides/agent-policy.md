@@ -151,9 +151,9 @@ On a thin client (`gbrain init --mcp-only`), `gbrain policy setup` is refused; t
 
 `gbrain setup claude-code --remove` (or `codex`) and `gbrain bootstrap uninstall` also remove the policy hooks that belong to this gbrain folder, with their trust entries in Codex. The policy itself stays in the brain.
 
-When your policy may be enforced, you type a code first, in your own terminal: when the hook says enforced, when it's from an older gbrain and doesn't say, and when `served.json` says enforced or can't be read. `--yes` doesn't replace the code, and an agent session can't give it. Without the code, `setup --remove` removes the rest, leaves the hooks working, exits 1 and prints the command to run; `bootstrap uninstall` stops before it removes anything. `gbrain setup <harness> --remove --dry-run` says which hooks would go and whether it will ask.
+When your policy may be enforced, you type a code first, in your own terminal: when the hook says enforced, when it's from an older gbrain and doesn't say, and when the policy copy in the gbrain folder says enforced or can't be read. `--yes` doesn't replace the code, and an agent session can't give it. Without the code, `setup --remove` removes the rest, leaves the hooks working, exits 1 and prints the command to run; `bootstrap uninstall` stops before it removes anything. `gbrain setup <harness> --remove --dry-run` says which hooks would go and whether it will ask.
 
-Another gbrain folder's hook stays and is named. The hooks also stay while another `gbrain setup` connection still uses the same folder. If you have hooks of your own after gbrain's in Codex's `hooks.json`, their trust entries move up with them; if those can't be moved on their own, nothing is changed and the message says so. Start a new session afterwards, because a harness reads its hooks at session start.
+Another gbrain folder's hook stays and is named. The hooks also stay while another `gbrain setup` connection still uses the same folder. If you have hooks of your own after gbrain's in Codex's `hooks.json`, their trust entries move up with them; if gbrain can't tell whose an entry is, or can't move one on its own, nothing is changed and the message says so. Start a new session afterwards, because a harness reads its hooks at session start.
 
 ## Errors
 

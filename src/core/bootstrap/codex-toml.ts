@@ -780,9 +780,10 @@ export interface CodexTrustEdit {
  * Plan the hook trust entries for one write: `remove` drops stale tables (one that cannot be located stays), `set` gives
  * each path its hash. An owned hash is replaced where it stands, so the entry's other keys, comments and spelling (a
  * table, an inline table or a dotted key) survive; a missing entry is appended. Throws before anything is written when an
- * entry holds a hash the caller does not own, or when the edit would change anything else. `write` is null when nothing changes.
+ * entry holds a hash the caller does not own, or when the edit would change anything else. `write` is null when nothing changes;
+ * `after` is the whole document as it will be.
  */
-export function planCodexTrust(configPath: string, edits: { remove?: string[][]; set: CodexTrustEdit[]; comment?: string }): { write: (() => void) | null } {
+export function planCodexTrust(configPath: string, edits: { remove?: string[][]; set: CodexTrustEdit[]; comment?: string }): { write: (() => void) | null; after: Record<string, unknown> } {
   const file = readTomlText(configPath);
   let text = file.text;
   for (const path of edits.remove ?? []) {
@@ -815,7 +816,7 @@ export function planCodexTrust(configPath: string, edits: { remove?: string[][];
     }
     text = next;
   }
-  return { write: text === file.text ? null : () => file.write(text) };
+  return { write: text === file.text ? null : () => file.write(text), after: parseToml(text) };
 }
 
 /**

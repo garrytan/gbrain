@@ -9,7 +9,7 @@
  *    a process with no terminal; runBootstrap with a real receipt.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runBootstrap } from '../src/commands/bootstrap.ts';
@@ -20,6 +20,7 @@ import { DEFAULT_TOOL_MAP } from '../src/core/policy/tool-map.ts';
 import { writeServedSnapshot } from '../src/core/policy/served.ts';
 import { policyHookRemoval, uninstallPolicyHooks } from '../src/core/setup/policy-hook-removal.ts';
 import { inspectPolicyHook, removePolicyHook, syncPolicyHook, type PolicyHookHarness, type PolicyHookPaths } from '../src/core/setup/policy-hook.ts';
+import { permsEnforced } from './helpers/fs-perms.ts';
 import { createSetupFixture, setup, type Box } from './helpers/setup-fixture.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -96,6 +97,40 @@ for (const harness of HARNESSES) describe(`${harness}: whose word it takes`, () 
       await expect(remove(i, harness, agent)).rejects.toMatchObject({ code: 'policy_confirm_required' });
       expect(await remove(i, harness, owner())).toMatchObject({ action: 'remove', owner_code: true });
     }
+  });
+
+  test('a policy folder nobody can look into, or a tool map that says enforced beside an old or missing snapshot, needs the code', async () => {
+    const shut = at(root()), old = at(root()), gone = at(root());
+    for (const i of [shut, old, gone]) { install(i, harness, false); served(i.home, 'enforced'); }
+    served(old.home, 'advisory', DAYS_AGO(3));
+    rmSync(join(gone.paths.policyDir, 'served.json'));
+    for (const i of [old, gone]) writeFileSync(join(i.paths.policyDir, 'prefilter.tsv'), `#enforced-for\t${A}\nBash\tgbrain\n`);
+    if (permsEnforced()) {
+      chmodSync(shut.paths.policyDir, 0o000);
+      try { await expect(remove(shut, harness, agent)).rejects.toMatchObject({ code: 'policy_confirm_required' }); } finally { chmodSync(shut.paths.policyDir, 0o700); }
+    }
+    for (const i of [old, gone]) await expect(remove(i, harness, agent)).rejects.toMatchObject({ code: 'policy_confirm_required' });
+    for (const i of [shut, old, gone]) expect(inspectPolicyHook(harness, i.paths).state).toBe('active');
+    const deleted = at(root());
+    install(deleted, harness, false);
+    rmSync(deleted.home, { recursive: true });
+    expect(await remove(deleted, harness, agent)).toMatchObject({ action: 'remove', owner_code: false });
+  });
+
+  test('a connection set up while the owner types keeps the hooks', async () => {
+    const i = at(root());
+    install(i, harness, true);
+    const dir = dirname(fileOf(harness, i.paths));
+    const receipt = (name: string) => join(dir, `.gbrain-connection-${harness}-${name}.json`);
+    const probe: TerminalProbe = { ...owner(), readAnswer: async (p) => {
+      writeFileSync(receipt('gbrain-b'), JSON.stringify({ connection: 'local-stdio', setup_receipt_version: 2, status: 'installed', harness, name: 'gbrain-b', gbrain_home: i.home }));
+      return /Type (\w+)/.exec(p)![1]!;
+    } };
+    await withEnv({ CLAUDE_CONFIG_DIR: dirname(i.paths.claudeSettings), CODEX_HOME: dirname(i.paths.codexHooks) }, async () => {
+      const plan = await policyHookRemoval({ harnesses: [harness], home: i.home, argv: ARGV, paths: i.paths, probe, receiptPath: receipt('gbrain') });
+      expect(plan.apply()[0]).toMatchObject({ action: 'keep', detail: expect.stringContaining("'gbrain-b' still uses") });
+    });
+    expect(inspectPolicyHook(harness, i.paths).state).toBe('active');
   });
 
   test('--dry-run says what would go and that it asks, and changes nothing', async () => {
@@ -188,7 +223,7 @@ ${movable ? '' : `# see ${key(2)}\n`}`);
     const before = [readFileSync(p.codexHooks, 'utf8'), readFileSync(p.codexConfig, 'utf8')];
     const done = removePolicyHook({ harness: 'codex', paths: p });
     if (!movable) {
-      expect(done).toMatchObject({ failed: true, detail: expect.stringContaining('could not be moved up') });
+      expect(done).toMatchObject({ failed: true, detail: expect.stringContaining('could not be kept with those hooks') });
       expect([readFileSync(p.codexHooks, 'utf8'), readFileSync(p.codexConfig, 'utf8')]).toEqual(before);
       continue;
     }
@@ -196,6 +231,42 @@ ${movable ? '' : `# see ${key(2)}\n`}`);
     expect(readCodexTomlTable(p.codexConfig, ['hooks', 'state'])).toEqual({ [key(0)]: { trusted_hash: 'sha256:a' }, [key(1)]: { trusted_hash: 'sha256:b' }, [key(2)]: { enabled: false } });
     expect(readFileSync(p.codexConfig, 'utf8')).toContain('# first');
     expect(readFileSync(p.codexConfig, 'utf8')).toContain('# second');
+  }
+});
+
+/** Codex files with gbrain's pre hook first and one hook of the user's after it. */
+function withUserHook(state: (keys: { ours: string; theirs: string }, hashes: { ours: string; theirs: string }) => string) {
+  const p = at(root()).paths;
+  install({ home: '', paths: p }, 'codex', false);
+  const doc = read(p.codexHooks);
+  const mine = { type: 'command', command: 'echo mine', timeout: 5 };
+  doc.hooks.PreToolUse.push({ hooks: [mine] });
+  writeFileSync(p.codexHooks, JSON.stringify(doc));
+  const key = (g: number) => `${p.codexHooks}:pre_tool_use:${g}:0`;
+  const hash = (command: string) => codexHookTrustHash('pre_tool_use', command, 5);
+  writeFileSync(p.codexConfig, state({ ours: key(0), theirs: key(1) }, { ours: hash(doc.hooks.PreToolUse[0].hooks[0].command), theirs: hash('echo mine') }));
+  const files = () => [readFileSync(p.codexHooks, 'utf8'), readFileSync(p.codexConfig, 'utf8')];
+  return { p, key, files, hash: hash('echo mine'), remove: () => removePolicyHook({ harness: 'codex', paths: p }), states: () => readCodexTomlTable(p.codexConfig, ['hooks', 'state']) as Record<string, unknown> };
+}
+
+test('Codex: the user swapped the groups by hand, so their own entry stands in gbrain\'s place: it stays, with its setting and comment', () => {
+  const fx = withUserHook((k, h) => `[hooks.state."${k.ours}"]\n# user notes\ntrusted_hash = "${h.theirs}"\nenabled = false\n\n[hooks.state."${k.theirs}"]\ntrusted_hash = "${h.ours}"\n`);
+  expect(fx.remove().action).toBe('remove');
+  expect(fx.states()).toEqual({ [fx.key(0)]: { trusted_hash: fx.hash, enabled: false } });
+  expect(fx.files()[1]).toContain('# user notes');
+});
+
+test('Codex: an entry nobody can place, or one that would end up on the user\'s hook, stops the removal with both files as they were', () => {
+  for (const state of [
+    (k: { ours: string; theirs: string }) => `[hooks.state."${k.ours}"]\ntrusted_hash = "sha256:unknown"\n`,
+    (k: { ours: string; theirs: string }) => `[hooks.state."${k.ours}"]\nenabled = false\n`,
+    (k: { ours: string; theirs: string }, h: { ours: string; theirs: string }) => `[hooks.state."${k.ours}"]\ntrusted_hash = "${h.theirs}"\n\n[hooks.state."${k.theirs}"]\ntrusted_hash = "sha256:other"\n`,
+    (k: { ours: string; theirs: string }, h: { ours: string; theirs: string }) => `hooks.state."${k.ours}" = { trusted_hash = "${h.ours}", enabled = false }\n`,
+  ]) {
+    const fx = withUserHook(state);
+    const before = fx.files();
+    expect(fx.remove()).toMatchObject({ failed: true, detail: expect.stringContaining('could not be kept with those hooks') });
+    expect(fx.files()).toEqual(before);
   }
 });
 
@@ -234,6 +305,14 @@ test('gbrain setup --remove of one of two connections keeps the hooks the other 
   expect((await setup(b, ['codex', '--remove', '--json'])).doc.policy_hooks.hooks.action).toBe('remove');
   expect(inspectPolicyHook('codex', i.paths).state).toBe('missing');
 }, 120_000);
+
+test('the command the owner is told to run keeps a path with a space in one piece', async () => {
+  const i = at(root());
+  install(i, 'codex', true);
+  const e = await uninstallPolicyHooks(i.home, ['--workspace', '/srv/My Workspace'], { paths: i.paths, probe: agent }).then(() => null, (x) => x);
+  expect(e.fix.user_message).toContain("gbrain bootstrap uninstall --workspace '/srv/My Workspace' —");
+  expect(e.fix.argv).toEqual(['gbrain', 'bootstrap', 'uninstall', '--workspace', '/srv/My Workspace']);
+});
 
 test('gbrain bootstrap uninstall --yes: an enforced hook stops it before any teardown; otherwise the hooks go with the rest', async () => {
   const r = root();
