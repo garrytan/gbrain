@@ -17,6 +17,8 @@ import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { pendingConnectorResult, withConnectorSync } from '../src/core/persistence/connector-sync.ts';
+import { publishConnectorPage, type PublishSummary } from '../src/core/connectors/api-source.ts';
 import { slackApi } from '../src/core/slack/client.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
@@ -55,8 +57,8 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
   let engine: BrainEngine;
   let close: () => Promise<void>;
   let n = 0;
-  const restore: Array<() => void> = [];
-  afterEach(() => { for (const back of restore.splice(0).reverse()) back(); });
+  const restore: Array<() => void | Promise<void>> = [];
+  afterEach(async () => { for (const back of restore.splice(0).reverse()) await back(); });
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), 'gbrain-user-owned-facts-'));
     if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
@@ -176,10 +178,53 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
       await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [managed]);
     };
     const open = async () => (await engine.executeRaw<{ fact: string }>(`SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND visibility='world' ORDER BY fact`, [id])).map(r => r.fact);
-    return { id, channel, recall, remember, intercept, sync, copies, daySlug, confirm, raw };
+    return { id, channel, recall, remember, intercept, sync, prompts, runJobs, copies, daySlug, confirm, raw };
   }
   const scenario = (name: string, run: () => Promise<void>) => test(name, () => withEnv({ GBRAIN_HOME: home, ...KEYS }, run), 180_000);
 
+
+  for (const normalize of ['true', 'false']) scenario(`managed: a company page whose facts table can't be read stops no later sync (fences.normalize ${normalize})`, async () => {
+    const { channel, sync, copies, raw } = await slackBrain(true, { entityPage: true });
+    channel.messages.push(say(0, EARLY), ...talk(1, 3));
+    await sync();
+    expect(await copies(EARLY)).toHaveLength(1);
+    await engine.setConfig('fences.normalize', normalize);
+    restore.push(async () => { await engine.setConfig('fences.normalize', 'true'); });
+    await raw(`UPDATE pages SET compiled_truth=replace(compiled_truth,'<!--- gbrain:facts:end -->','| broken | row |' || chr(10) || '<!--- gbrain:facts:end -->') WHERE source_id=$1 AND slug='${ENTITY}'`);
+    channel.messages[0] = say(0, 'Never mind.');
+    channel.messages.push(say(5, HIRED));
+    await sync();
+    expect(await copies(HIRED)).toHaveLength(1);
+    channel.messages[0] = say(0, 'Never mind that.');
+    channel.messages.push(say(6, LATE));
+    await sync();
+    expect(await copies(LATE)).toHaveLength(1);
+  });
+
+  scenario('managed: a page that holds its own facts is read again after an edit', async () => {
+    const { id, copies, prompts, runJobs } = await slackBrain(true);
+    const config = parseSlackSourceConfig({ kind: 'slack', s_channels: ['CGENERAL01'], s_record: 'database' }, '');
+    const publish = async (body: string, noExtract = false) => {
+      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
+      await withConnectorSync(engine, id, 'slack', config, { noEmbed: true, noExtract } as never, async managed => {
+        await publishConnectorPage({ engine, sourceId: id, managed, summary, label: 'Slack', tag: 'slack', record: 'database', dir: null }, {
+          relPath: 'slack/CGENERAL01/2026-12-20.md', commitMessage: 'day', privateMessage: 'day', retireReason: 'the Slack day changed upstream',
+          markdown: `---\ntype: slack\ntitle: General\ndate: 2026-12-20\nslack_channel_id: CGENERAL01\nreadable_by:\n  - alice-example\n---\n\nAlice: ${body}\n` });
+        return { status: 'synced' } as never;
+      }, pendingConnectorResult as never);
+      await settleConnectorWrites(engine, id);
+      await runJobs();
+      return summary.factsRetired;
+    };
+    await publish(EARLY);
+    expect(await engine.executeRaw('SELECT source_markdown_slug AS page FROM facts WHERE source_id=$1 AND expired_at IS NULL', [id])).toEqual([{ page: 'slack/cgeneral01/2026-12-20' }]);
+    expect(await publish(CORRECTED)).toBe(1);
+    expect(await copies(EARLY)).toEqual([]);
+    expect(await copies(CORRECTED)).toHaveLength(1);
+    const sent = prompts.length;
+    await publish(HIRED, true);
+    expect(prompts).toHaveLength(sent);
+  });
 
   const edited = (i: number, text: string): Message => ({ ...say(i, text), edited: { ts: slackTs(NOW, 1) } } as never);
   for (const managed of [true, false]) for (const entityPage of [true, false]) {

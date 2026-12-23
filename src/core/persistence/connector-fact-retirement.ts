@@ -17,6 +17,7 @@ import { prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
 import { keptFactSql, type KeepFacts } from '../trust/tier.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
 import { digest } from './digest.ts';
+import { extractionPendingForPage } from './effect-facts.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -62,6 +63,8 @@ export async function prepareConnectorFactRetirement(engine: BrainEngine, row: W
   if (!live.length) return { observedRevision, noop: true, apply: async () => ({ facts_retired: 0 }) };
   const rowNums = live.flatMap(r => r.row_num === null ? [] : [r.row_num]);
   const page = rowNums.length ? await prepareFenceRowRetirement(engine, row, config, row.slug, { rowNum: rowNums, note: intent.note, validUntil: new Date(), facts: live }) : null;
+  // The page's new revision ends a read of it that still waits, so this write queues that read again.
+  const reread = page !== null && await extractionPendingForPage(engine, page.pageId!);
   const key = JSON.stringify(live);
   const validate = async (tx: BrainEngine) => {
     if (JSON.stringify(await ownedRows(tx, row, intent, true)) !== key) throw refusal(row, 'The connector\'s facts changed during preparation.', 'A fact this request retires changed while it was prepared.');
@@ -72,7 +75,7 @@ export async function prepareConnectorFactRetirement(engine: BrainEngine, row: W
       WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND expired_at IS NULL RETURNING id`, [row.source_id, live.map(r => r.id), intent.fact_source]);
     if (expired.length !== live.length) throw refusal(row, 'The connector\'s facts changed during publication.', 'A fact this request retires changed during publication, so the transaction rolled back.');
     const published = page ? await withPageTierKept(tx, { sourceId: row.source_id, slug: row.slug }, () => page.mutation.apply(tx, preimage ?? null)) : {};
-    return { ...published, facts_retired: live.length, fence_struck: page !== null, fact_ids: live.map(r => r.id) };
+    return { ...published, ...(reread ? { facts_backstop: { queued: true } } : {}), facts_retired: live.length, fence_struck: page !== null, fact_ids: live.map(r => r.id) };
   };
   return page ? { ...page.mutation, observedRevision: page.observedRevision, validate, apply } : { observedRevision, validate, apply };
 }
