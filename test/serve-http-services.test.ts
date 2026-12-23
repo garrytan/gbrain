@@ -173,6 +173,8 @@ describe('/admin/api/v1/services', () => {
       expect(await create()).not.toContain('service_write_unconfirmed');
       expect(service.tracker.calls.length).toBe(sent + 1);
     });
+    // The owner's word that a tool changes data counts more than the service's that it only reads.
+    expect((await must('PUT', `${ACCOUNT}/agents/codex`, { access: 'read', writes: ['close_issue'] })).agent).toMatchObject({ tools: ['list_issues', 'get_issue'], writes: ['close_issue'] });
     // Reading alone takes the change away again.
     await must('PUT', `${ACCOUNT}/agents/codex`, { access: 'read' });
     expect((await must('GET', API)).services[0].agents).toMatchObject([{ client: 'codex', writes: [] }]);

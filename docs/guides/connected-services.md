@@ -62,7 +62,7 @@ GBrain also can't see whether an agent read an answer it was given. If the agent
 
 ## From a page
 
-A web page that signs you in as the owner of `gbrain serve --http` can do all of this too. Its calls are under `/admin/api/v1/services`, with the same session, CSRF check and error format as `/admin/api/v1/connections`. An MCP token can't use them, not even one with admin rights.
+A web page that signs you in as the owner of `gbrain serve --http` can do all of this too. Its calls are under `/admin/api/v1`, with the same session, CSRF check and error format as `/admin/api/v1/connections`. An MCP token can't use them, not even one with admin rights.
 
 | Call | What it does |
 |---|---|
@@ -73,7 +73,7 @@ A web page that signs you in as the owner of `gbrain serve --http` can do all of
 | `POST …/accounts/<account>/login/finish` | `{"state", "code", "iss"}` as they arrived. Works once, in the same session, within ten minutes. Until it succeeds, the login before it stays |
 | `POST …/accounts/<account>/key` | Saves `{"key": …}` instead of a login |
 | `GET …/accounts/<account>/tools` | Signs in and lists the tools. It fails with `service_login_expired` (sign in again), `service_not_connected` (never signed in) or `service_unavailable` (no answer) |
-| `PUT …/accounts/<account>/agents/<agent>` | `{"access": "read"}` allows the tools the service marks as reading at that moment; `{"tools": […]}` names them. `"writes": […]` names the tools that may change data. Each call replaces the rule; `DELETE` removes it |
+| `PUT …/accounts/<account>/agents/<agent>` | `{"access": "read"}` allows the tools the service marks as reading at that moment, and the answer names them; `{"tools": […]}` allows exactly the ones the page showed you. `"writes": […]` names the tools that may change data. Each call replaces the rule; `DELETE` removes it |
 | `POST /service-writes/<id>/clear` | After you looked in the service: allows the tool of a change with an unknown result again. `GET /services` lists these in `unconfirmed_writes` |
 | `POST …/accounts/<account>/logout` | Deletes the login; `ended_at_service` says whether the service confirmed it |
 
@@ -103,6 +103,6 @@ Each one works at the agent's next call. You don't have to restart anything.
 
 **What it doesn't protect against:** `--client` is a label from the agent's own configuration. It stops an agent from getting another agent's access by mistake. It doesn't stop a hostile program that runs under your account, because that program can use another label, answer the questions above with `--yes`, clear a note, change the rules file, or read the vault file itself. Use a separate account on the computer for that.
 
-Only `add`, `login`, `allow` and `clear-write` ask first, because they give access. The first login changes the vault file to a format that GBrain versions without per-account logins refuse to open.
+Only `add`, `login`, `allow`, `allow-unencrypted` and `clear-write` ask first. The first login changes the vault file to a format that GBrain versions without per-account logins refuse to open.
 
 `gbrain services list --json` shows services, logins and rules without any secret. Every refusal has a [code](error-codes.md) and the next step.

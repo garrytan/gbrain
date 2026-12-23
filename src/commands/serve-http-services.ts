@@ -215,9 +215,10 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     const service = at(req);
     if (body.access !== undefined && body.tools !== undefined) throw new InputError('send either access or tools');
     if (body.access !== undefined && body.access !== 'read') throw new InputError('access must be "read"; name the tools that may change data in writes');
-    const tools = body.access === 'read' ? (await toolsOf(service)).filter(t => t.read_only).map(t => t.name) : body.tools ?? [];
     const writes = body.writes ?? [];
-    if (!Array.isArray(tools) || !Array.isArray(writes) || tools.length + writes.length === 0) throw new InputError(body.access === 'read' ? `${service.name} marks no tool as reading` : 'send access, or name at least one tool in tools or writes');
+    if (!Array.isArray(writes)) throw new InputError('writes must be a list of tool names');
+    const tools = body.access === 'read' ? (await toolsOf(service)).filter(t => t.read_only && !writes.includes(t.name)).map(t => t.name) : body.tools ?? [];
+    if (!Array.isArray(tools) || tools.length + writes.length === 0) throw new InputError(body.access === 'read' ? `${service.name} marks no tool as reading` : 'send access, or name at least one tool in tools or writes');
     const once = (names: string[]) => [...new Set(names)];
     const grant = { user: text(body, 'user') ?? 'owner', brain: brainFor(text(body, 'brain')), client: param(req, 'client'), service: service.name, account: service.account, tools: once(tools), ...(writes.length ? { writes: once(writes) } : {}) };
     await editRules(r => { r.grants = [...r.grants.filter(g => slotOf(g) !== slotOf(grant)), grant]; });
