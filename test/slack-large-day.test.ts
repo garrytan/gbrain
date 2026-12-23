@@ -201,7 +201,7 @@ for (const kind of testBackends()) describe(`a Slack day over 1 MiB (${kind})`, 
       const relPath = 'slack/CGENERAL01/2026-12-20.md';
       const file = join(dir!, relPath);
       const day = (last: string) => `---\ntype: slack\ntitle: General\ndate: 2026-12-20\nslack_channel_id: CGENERAL01\n---\n\n${EARLY}\n\n${large ? `${LONG}\n\n`.repeat(60) : ''}${last}\n`;
-      const publish = (last: string) => publishConnectorPage({ engine, sourceId: id, managed: undefined, label: 'Slack', tag: 'slack', record: 'git', dir,
+      const publish = (last: string) => publishConnectorPage({ engine, sourceId: id, managed: null, label: 'Slack', tag: 'slack', record: 'git', dir,
         summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } },
       { relPath, markdown: day(last), commitMessage: `slack(${id}): day`, privateMessage: `slack(${id}): private`, retireReason: 'the Slack day changed upstream' });
       await publish(LATE);
@@ -217,6 +217,21 @@ for (const kind of testBackends()) describe(`a Slack day over 1 MiB (${kind})`, 
       await expect(publish(LAST)).rejects.toMatchObject({ code: 'revision_conflict' });
       expect(await ended).toEqual([0, null]);
       expect(readFileSync(file, 'utf8')).toBe(saved);
+    });
+
+    if (git && !managed) for (const label of ['set by hand', "from its channel, which opens again"]) scenario(`${brain}: edits in the file of a short private day that are in no commit survive (${label})`, async () => {
+      const { id, channel, dir, sync, stored, raw } = await slackBrain(managed, { git });
+      channel.isPrivate = label !== 'set by hand';
+      channel.messages.push(say(0, EARLY));
+      await sync();
+      const file = join(dir!, (await stored()).source_path ?? `slack/CGENERAL01/${new Date(MORNING).toISOString().slice(0, 10)}.md`);
+      if (channel.isPrivate) mkdirSync(join(file, '..'), { recursive: true });
+      else await raw(`UPDATE pages SET frontmatter=frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND type='slack'`);
+      appendFileSync(file, '\nA note written by hand.\n');
+      channel.isPrivate = false;
+      channel.messages.push(say(1, LAST));
+      expect(await sync()).toMatchObject({ status: 'partial' });
+      expect(readFileSync(file, 'utf8')).toEndWith('\nA note written by hand.\n');
     });
 
     // A managed brain wrote such a day before this change, too; what it keeps of `readable_by` is not part of it.

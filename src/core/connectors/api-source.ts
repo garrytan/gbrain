@@ -443,7 +443,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
       const disk = readWorkingFile(filePath);
       // Until #13252 no sync wrote the file of a page stored in segments, so edits someone made there may exist nowhere else.
-      if (disk && (!existing || existing.body_bytes || (!isPrivate && existing.content_hash))) {
+      if (disk && (!existing || existing.body_bytes || (isPrivate ? isPrivacyDerivationPrivate(existing) : existing.content_hash))) {
         await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
       }
       const { commitPathsLocked } = await import('../git/commit-push.ts');
