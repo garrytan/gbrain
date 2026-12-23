@@ -131,7 +131,7 @@ describe('watchForRelease', () => {
     });
   });
 
-  test('a folder link switched to another brain while the open waits for the lock is refused under that lock', async () => {
+  test('a folder link switched to another brain is refused: before the watching starts, and while the open waits for the lock', async () => {
     await waiting(async h => {
       const home = dirname(h.brain);
       for (const d of ['a', 'b']) {
@@ -141,19 +141,27 @@ describe('watchForRelease', () => {
       const link = join(home, 'current');
       symlinkSync(join(home, 'a'), link, 'junction');
       const engine = { [DEGRADED_STATE]: () => true, [DEGRADED_REOPEN]: async () => {
-        expect(() => runPgliteCreateGuard(realpathSync(join(link, 'brain')))).not.toThrow();
+        refused = 'opened';
+        runPgliteCreateGuard(realpathSync(join(link, 'brain')));
         unlinkSync(link);
         symlinkSync(join(home, 'b'), link, 'junction');
-        refused = '';
         try { runPgliteCreateGuard(realpathSync(join(link, 'brain'))); } catch (e) { refused = (e as { code: string }).code; throw e; }
       } };
       let refused: string | null = null;
       h.setConfig(join(link, 'brain'));
       writeFileSync(join(home, 'a', 'brain', '.gbrain-lock', 'lock'), JSON.stringify({ pid: process.ppid, subcommand: 'serve', argv: ['gbrain', 'serve'] }));
       const state = initialStatusState('lock_held');
-      const watch = watchForRelease(engine, state, { isShuttingDown: () => false, intervalMs: TICK });
       rmSync(join(home, 'a', 'brain', '.gbrain-lock'), { recursive: true });
       rmSync(join(home, 'b', 'brain', '.gbrain-lock'), { recursive: true });
+      unlinkSync(link);
+      symlinkSync(join(home, 'b'), link, 'junction');
+      const early = watchForRelease(engine, { ...state }, { isShuttingDown: () => false, intervalMs: TICK });
+      await settle();
+      early.stop();
+      expect(refused).toBeNull();
+      unlinkSync(link);
+      symlinkSync(join(home, 'a'), link, 'junction');
+      const watch = watchForRelease(engine, state, { isShuttingDown: () => false, intervalMs: TICK });
       await settle();
       watch.stop();
       expect(refused as string | null).toBe('serve_status_only');

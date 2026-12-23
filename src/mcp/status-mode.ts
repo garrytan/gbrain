@@ -38,6 +38,8 @@ export interface StatusModeState {
   reason: StatusReason;
   /** PGLite data dir (lock_held) — what the lock owner holds. */
   brain_path?: string;
+  /** lock_held: the folder seen held (device and inode), the only one the server opens by itself. */
+  brain_folder?: string;
   config_path: string;
   lock_owner?: { pid?: number; transport: 'stdio' | 'http' | 'unknown'; serve: boolean; started_at?: string };
   /** repair_failed: the durable marker automatic PGLite repair left. */
@@ -65,6 +67,16 @@ function brainPathFor(cfg: GBrainConfig | null): string | undefined {
   if (!cfg || cfg.engine !== 'pglite') return undefined;
   if (cfg.database_url && cfg.database_path === undefined) return '';
   return cfg.database_path !== undefined ? (cfg.database_path as string) : gbrainPath('brain.pglite');
+}
+
+/** Which folder holds the brain now (device and inode); undefined when no PGLite brain is there. */
+function brainFolder(path: string): string | undefined {
+  try {
+    const st = statSync(path);
+    return existsSync(join(path, 'PG_VERSION')) ? `${st.dev}:${st.ino}` : undefined;
+  } catch { // silent-read-ok: no folder there, so nothing to open
+    return undefined;
+  }
 }
 
 /**
@@ -110,7 +122,7 @@ export function probeStatus(): Omit<StatusModeState, 'recovered'> | null {
   if (!holder.held || holder.pid === process.pid) return null;
   const peek = peekLock(trimmedDir);
   return {
-    reason: 'lock_held', config_path: cfgPath, brain_path: trimmedDir, checked_at: now,
+    reason: 'lock_held', config_path: cfgPath, brain_path: trimmedDir, brain_folder: brainFolder(trimmedDir), checked_at: now,
     lock_owner: { pid: holder.pid, transport: peek.isServe ? (peek.http ? 'http' : 'stdio') : 'unknown', serve: !!holder.serve,
       ...(peek.acquiredAt !== undefined ? { started_at: new Date(peek.acquiredAt).toISOString() } : {}) },
   };
@@ -123,8 +135,9 @@ export function probeStatus(): Omit<StatusModeState, 'recovered'> | null {
 export function initialStatusState(fallback: StatusReason): StatusModeState {
   const probed = probeStatus();
   if (probed) return { ...probed, recovered: false };
+  const heldPath = fallback === 'lock_held' ? brainPathFor(safeLoadConfig()) : undefined;
   return { reason: fallback, config_path: configPath(), recovered: false, checked_at: Date.now(),
-    ...(fallback === 'lock_held' ? { brain_path: brainPathFor(safeLoadConfig()), lock_owner: { transport: 'unknown' as const, serve: false } } : {}),
+    ...(fallback === 'lock_held' ? { brain_path: heldPath, brain_folder: heldPath ? brainFolder(heldPath.trim()) : undefined, lock_owner: { transport: 'unknown' as const, serve: false } } : {}),
     ...(fallback === 'brain_unopenable' ? { brain_path: brainPathFor(safeLoadConfig()) } : {}) };
 }
 
@@ -459,18 +472,8 @@ export function watchForRelease(
   let stopped = false;
   const done = () => stopped || opts.isShuttingDown() || !isEngineDegraded(engine);
 
-  const folderAt = (path: string): string | null => {
-    try {
-      const st = statSync(path);
-      return existsSync(join(path, 'PG_VERSION')) ? `${st.dev}:${st.ino}` : null;
-    } catch { // silent-read-ok: no folder there, so nothing to open
-      return null;
-    }
-  };
   const noteHeldBrain = (): void => {
-    const path = state.reason === 'lock_held' ? state.brain_path?.trim() : undefined;
-    const folder = path && !brain ? folderAt(path) : null;
-    if (path && folder) brain = { path, folder };
+    if (state.reason === 'lock_held' && state.brain_path && state.brain_folder) brain ??= { path: state.brain_path.trim(), folder: state.brain_folder };
   };
   noteHeldBrain();
 
@@ -478,10 +481,10 @@ export function watchForRelease(
     if (state.reason !== 'lock_held') return;
     const probed = probeStatus();
     if (probed) { Object.assign(state, probed); noteHeldBrain(); return; }
-    if (!brain || hostPgliteDataDir() !== brain.path || folderAt(brain.path) !== brain.folder || graduationHandoffRequested() || await sharedServerWaits() || done()) return;
+    if (!brain || hostPgliteDataDir() !== brain.path || brainFolder(brain.path) !== brain.folder || graduationHandoffRequested() || await sharedServerWaits() || done()) return;
     const { path, folder } = brain;
     const removeGuard = installPgliteCreateGuard(locked => {
-      if (folderAt(locked) !== folder) throw opError('serve_status_only', `The brain at ${path} was moved or replaced.`, 'Call gbrain_status.');
+      if (brainFolder(locked) !== folder) throw opError('serve_status_only', `The brain at ${path} was moved or replaced.`, 'Call gbrain_status.');
     });
     try {
       await opening(() => reopenUnasked(engine));
