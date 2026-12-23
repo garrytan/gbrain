@@ -82,6 +82,12 @@ describe.each(testBackends())('a long paragraph before the dash of a dated line 
       expect(refused).toMatchObject({ failed: true, body: { code: 'invalid_params' } });
       expect(JSON.stringify(refused.body)).toContain(`source is ${TIMELINE_SOURCE_MAX_BYTES + 1} bytes`);
       expect(await events(engine, slug)).toHaveLength(3);
+      // A source copied from a read counts without the quote marks the read put around it.
+      const read = (await call(engine, remote, 'get_timeline', { slug })).body as unknown as Array<{ date: string; source: string }>;
+      const { source } = read.find(row => row.date.startsWith('2026-03-01'))!;
+      expect(source.length > at.length).toBe(remote);
+      expect(await call(engine, remote, 'add_timeline_entry', { slug, date: '2026-03-06', summary: 'Copied', source })).toMatchObject({ failed: false });
+      expect((await events(engine, slug)).find(([, summary]) => summary === 'Copied')).toEqual([at, 'Copied', '']);
     }
   }), 240_000);
 

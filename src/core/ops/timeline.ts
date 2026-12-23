@@ -71,12 +71,13 @@ const add_timeline_entry: Operation = {
     enforceClientSlugFence(ctx, p.slug as string, 'add_timeline_entry');
     if (ctx.dryRun) return { dry_run: true, action: 'add_timeline_entry', slug: p.slug };
     assertTimelineDate(ctx, p.date);
-    const sourceBytes = typeof p.source === 'string' ? Buffer.byteLength(p.source.trim(), 'utf-8') : 0;
-    if (sourceBytes > TIMELINE_SOURCE_MAX_BYTES) throw opError('invalid_params', `The timeline entry's source is ${sourceBytes} bytes; a source can be at most ${TIMELINE_SOURCE_MAX_BYTES} bytes.`,
-      `Nothing was written. Pass ${opTransport(ctx) === 'cli' ? '--source' : '`source`'} as a short label or URL, and put the text in ${opTransport(ctx) === 'cli' ? 'the summary or --detail' : '`summary` or `detail`'}.`);
     // #8377: an entry an agent copied out of a quoted read (get_timeline, chronicle) is stored without the fence, so its replay key matches; #8384: its source too.
     const unquote = (v: unknown) => typeof v === 'string' && ctx.remote !== false ? unquoteTranscriptText(v, normalizeSlug(String(p.slug))) : v;
-    return submitPageMutation(ctx, { operation: 'add_timeline_entry', params: { ...p, summary: unquote(p.summary), ...(p.detail !== undefined ? { detail: unquote(p.detail) } : {}), ...(p.source !== undefined ? { source: unquote(p.source) } : {}) } });
+    const source = unquote(p.source);
+    const sourceBytes = typeof source === 'string' ? Buffer.byteLength(source.trim(), 'utf-8') : 0;
+    if (sourceBytes > TIMELINE_SOURCE_MAX_BYTES) throw opError('invalid_params', `The timeline entry's source is ${sourceBytes} bytes; a source can be at most ${TIMELINE_SOURCE_MAX_BYTES} bytes.`,
+      `Nothing was written. Pass ${opTransport(ctx) === 'cli' ? '--source' : '`source`'} as a short label or URL, and put the text in ${opTransport(ctx) === 'cli' ? 'the summary or --detail' : '`summary` or `detail`'}.`);
+    return submitPageMutation(ctx, { operation: 'add_timeline_entry', params: { ...p, summary: unquote(p.summary), ...(p.detail !== undefined ? { detail: unquote(p.detail) } : {}), ...(p.source !== undefined ? { source } : {}) } });
   },
   cliHints: { name: 'timeline-add', positional: ['slug', 'date', 'summary'] },
 };

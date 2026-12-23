@@ -22,6 +22,34 @@ export const TIMELINE_LINE_RE_CN = /^\s*(?:-\s*)?(?:\*\*)?(\d{4})年(\d{1,2})月
  * 2704 bytes, and the other columns and headers take 56. A line with more text before its first dash is one summary.
  */
 export const TIMELINE_SOURCE_MAX_BYTES = 2648;
+
+/**
+ * Index of the first dash (—, –, -) that has whitespace on both sides and sits
+ * outside every markdown-link span. Hyphens inside link targets
+ * (`../people/alice-example.md`) and dashes inside link labels
+ * (`[Deals — Q1 Review](...)`) are content, not delimiters — splitting on
+ * them shatters one entry into two fragments whose halves re-insert on
+ * every sync (the (page_id, date, summary, source) uniqueness sees each
+ * fragment shape as a new row). Returns -1 without one.
+ */
+export function firstSpacedDash(text: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '[' || c === '(') depth++;
+    else if (c === ']' || c === ')') { if (depth > 0) depth--; }
+    else if (
+      depth === 0 &&
+      (c === '—' || c === '–' || c === '-') &&
+      i > 0 && /\s/.test(text[i - 1]!) &&
+      i + 1 < text.length && /\s/.test(text[i + 1]!)
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 export const isDatedTimelineLine = (line: string): boolean => TIMELINE_LINE_RE.test(line) || TIMELINE_LINE_RE_CN.test(line);
 
 /**

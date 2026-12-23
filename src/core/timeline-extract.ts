@@ -12,7 +12,7 @@
  */
 
 import { parseInlineCitationTimelineEntries, findTimelineSourceDelimiter, parseTimelineEntries } from './link-extraction.ts';
-import { isDatedTimelineLine, isValidDate, supersededInlineCitationEntries } from './timeline-citations.ts';
+import { firstSpacedDash, isDatedTimelineLine, isValidDate, supersededInlineCitationEntries } from './timeline-citations.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { firstMaterializedMarkerIndex, materializedMarkerHash, timelineKey, timelineKeyHash } from './timeline-marker.ts';
@@ -128,7 +128,7 @@ function legacySplitBullets(content: string): TimelineTuple[] {
     if (at < 0 && start > 0 && start < rest.length - 1 && LEGACY_DASHES.includes(rest[start]!)) at = start;
     if (at >= 0) out.push({ date: m[1]!, source: rest.slice(0, at).trim(), summary: rest.slice(at + 1).trim() });
     // #13877: before the byte limit a longer source was stored when it compressed well enough.
-    const long = findDelimiterOutsideLinks(rest) < 0 ? findDelimiterOutsideLinks(rest, Infinity) : -1;
+    const long = findDelimiterOutsideLinks(rest) < 0 ? firstSpacedDash(rest) : -1;
     if (long >= 0) out.push({ date: m[1]!, source: rest.slice(0, long).trim(), summary: rest.slice(long + 1).trim() });
   }
   return out;

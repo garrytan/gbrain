@@ -23,7 +23,7 @@ import { isValidSourceId } from './source-id.ts';
 import { resolveQualifiedSlug } from './qualified-link-target.ts';
 import { attachResolverBatch, bodyLookup, createLinkTargetMetadataLoader, frontmatterTargets, getResolverBatch,
   hintedSlugCandidates, preloadBodyTargets, preloadFrontmatterTargets, rethrowInterruptedLinkRead } from './link-target-metadata.ts';
-import { isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_SOURCE_MAX_BYTES } from './timeline-citations.ts';
+import { firstSpacedDash, isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_SOURCE_MAX_BYTES } from './timeline-citations.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { exactSlugCandidates, RESOLVER_EXACT_SUPERSEDES, resolveExactSupersedesTarget, type ExactSupersedesFn } from './exact-slug-candidates.ts';
@@ -2177,33 +2177,12 @@ export interface TimelineCandidate {
 }
 
 /**
- * #3957 (moved from timeline-extract.ts so BOTH parsers share it): index of
- * the first dash (—, –, -) that can serve as the `Source — Summary`
- * delimiter: it must have whitespace on both sides and sit outside every
- * markdown-link span. Hyphens inside link targets
- * (`../people/alice-example.md`) and dashes inside link labels
- * (`[Deals — Q1 Review](...)`) are content, not delimiters — splitting on
- * them shatters one entry into two fragments whose halves re-insert on
- * every sync (the (page_id, date, summary, source) uniqueness sees each
- * fragment shape as a new row). Returns -1 when the line has no delimiter,
- * or more text before it than a source can hold (`maxBytes`, #13877).
+ * #3957: index of the dash that separates `Source — Summary` in a pipe bullet's text (firstSpacedDash), shared by both
+ * timeline parsers. -1 without one, or with more text before it than a source can hold (#13877).
  */
-export function findTimelineSourceDelimiter(text: string, maxBytes = TIMELINE_SOURCE_MAX_BYTES): number {
-  let depth = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '[' || c === '(') depth++;
-    else if (c === ']' || c === ')') { if (depth > 0) depth--; }
-    else if (
-      depth === 0 &&
-      (c === '—' || c === '–' || c === '-') &&
-      i > 0 && /\s/.test(text[i - 1]) &&
-      i + 1 < text.length && /\s/.test(text[i + 1])
-    ) {
-      return Buffer.byteLength(text.slice(0, i).trim(), 'utf-8') > maxBytes ? -1 : i;
-    }
-  }
-  return -1;
+export function findTimelineSourceDelimiter(text: string): number {
+  const at = firstSpacedDash(text);
+  return at >= 0 && Buffer.byteLength(text.slice(0, at).trim(), 'utf-8') > TIMELINE_SOURCE_MAX_BYTES ? -1 : at;
 }
 
 // Match: `- **YYYY-MM-DD** | summary` or `- **YYYY-MM-DD** -- summary`
