@@ -107,6 +107,7 @@ const CLASSIFIED: Record<string, Args | { skip: string }> = {
   volunteer_context: { window: 'Tell me about ' + SENTINEL },
   extract_entities: skip(MODEL),
   extraction_pending: {},
+  unread_conversations: {},
   recall: { query: SENTINEL, source_ids: [SRC, PLAIN] },
   context_pack: { entities: [GUEST] },
   delta: { since: '2026-01-01' },
