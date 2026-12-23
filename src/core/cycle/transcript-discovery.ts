@@ -23,7 +23,8 @@ import { withoutOffPeriodTurns } from '../context/capture-consent.ts';
 import { readSeatSidecar } from '../context/seat.ts';
 import { corpusFileSpeaker } from '../context/session-speaker.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
-import { hiddenLines } from '../trust/hidden-inputs.ts';
+import { asOtherReader, hiddenLines } from '../trust/hidden-inputs.ts';
+import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import type { OriginPage } from '../trust/origin-pages.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
@@ -45,6 +46,8 @@ export interface DiscoveredTranscript {
   speaker?: string;
   /** The conversation page (`gbrain-page://…`) that holds this file's text, when one does. */
   pagePath?: string;
+  /** Not every reader of its source could read that page when its text was read. */
+  limited?: boolean;
 }
 
 interface TranscriptDateFilter {
@@ -553,7 +556,7 @@ export function conversationPageRef(filePath: string): { source_id: string; slug
 /** The child-job field that names the conversation page a transcript's text is stored on; empty for a file alone. */
 export function originPagesOf(transcript: DiscoveredTranscript): { origin_pages?: OriginPage[] } {
   const page = conversationPageRef(transcript.pagePath ?? transcript.filePath);
-  return page ? { origin_pages: [{ ...page, ...(hiddenLines(transcript.content).length ? { hidden: true } : {}) }] } : {};
+  return page ? { origin_pages: [{ ...page, ...(transcript.limited || hiddenLines(transcript.content).length ? { hidden: true } : {}) }] } : {};
 }
 
 export interface ConversationPageDiscoverOpts extends TranscriptDateFilter {
@@ -569,6 +572,7 @@ interface ConversationRow {
   slug: string;
   compiled_truth: string;
   frontmatter: Record<string, unknown> | string | null;
+  limited: boolean;
 }
 
 function frontmatterOf(row: ConversationRow): Record<string, unknown> {
@@ -597,13 +601,13 @@ export async function discoverConversationPages(
   opts: ConversationPageDiscoverOpts,
 ): Promise<DiscoveredTranscript[]> {
   const minChars = opts.minChars ?? 2000;
-  const rows = await engine.executeRaw<ConversationRow>(
-    `SELECT slug, compiled_truth, frontmatter FROM pages
+  const rows = await asOtherReader(engine, () => engine.executeRaw<ConversationRow>(
+    `SELECT slug, compiled_truth, frontmatter, (${privatePagesFilterFragment('pages')}) IS NOT TRUE AS limited FROM pages
       WHERE source_id = $1 AND type = 'conversation' AND deleted_at IS NULL
         AND length(compiled_truth) >= $2::int
       ORDER BY slug`,
     [opts.sourceId, minChars],
-  );
+  ));
   const excludes = compileExcludePatterns(opts.excludePatterns);
   let excluded = 0;
   let guarded = 0;
@@ -626,6 +630,7 @@ export async function discoverConversationPages(
       content: row.compiled_truth,
       basename: row.slug.split('/').pop() ?? row.slug,
       inferredDate: date,
+      ...(row.limited ? { limited: true } : {}),
     });
   }
   if (excluded > 0) {
@@ -666,8 +671,8 @@ export async function withConversationPages(
     selfCaptureSessionIds: claudeCliSelfSessionIds(),
   });
   const seen = new Set(corpus.map((t) => t.contentHash));
-  const pagePaths = new Map(pages.map((p) => [p.contentHash, p.filePath]));
-  return [...corpus.map((t) => ({ ...t, ...(pagePaths.has(t.contentHash) ? { pagePath: pagePaths.get(t.contentHash)! } : {}) })), ...pages.filter((p) => !seen.has(p.contentHash))];
+  const stored = new Map(pages.map(({ contentHash, filePath, limited }) => [contentHash, { pagePath: filePath, ...(limited ? { limited } : {}) }]));
+  return [...corpus.map((t) => ({ ...t, ...stored.get(t.contentHash) })), ...pages.filter((p) => !seen.has(p.contentHash))];
 }
 
 /**

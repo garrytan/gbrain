@@ -6,7 +6,7 @@ import { storedWriteSlug } from '../persistence/legacy-slug-put.ts';
 import { normalizeSlug } from '../utils.ts';
 import { hiddenLines, readsHiddenInput } from './hidden-inputs.ts';
 
-/** A page a stored page is written from. `hidden`: the text that was read held a facts or takes row other readers don't get. */
+/** A page a stored page is written from. `hidden`: when its text was read, other readers didn't get the page or a facts or takes row in it. */
 export interface OriginPage { source_id: string; slug: string; hidden?: boolean }
 
 /** True when a reader of `sourceId` can't read one of the origins, or a facts or takes row in it. */
@@ -39,10 +39,9 @@ export async function childOriginPages(engine: BrainEngine, jobId: number, job: 
   return pages.length ? originsAsRead(engine, job, pages.map(({ slug }) => ({ source_id, slug })), key[2]!) : [{ source_id, slug: name, hidden: true }];
 }
 
-/** Marks the pages whose text, as the job was given it, held a hidden row. One part of a split conversation can start inside a table, so there the whole page decides, and one that changed since counts as hidden. The rows are looked for in the same read that compares the hash. */
+/** Marks the pages whose text, as the job was given it, other readers didn't get in full. A page that changed since counts as hidden. One part of a split conversation can start inside a table, so the whole page decides. The rows are looked for in the same read that compares the hash. */
 async function originsAsRead(engine: BrainEngine, job: SubagentHandlerData, pages: readonly OriginPage[], hash: string): Promise<readonly OriginPage[]> {
   if (hiddenLines(job.prompt).length) return pages.map(page => ({ ...page, hidden: true }));
-  if (!/-c\d+$/.test(job.oneshot_slug_suffix!)) return pages;
   return Promise.all(pages.map(async page => {
     const [same] = await engine.executeRaw<{ body: string }>(
       `SELECT compiled_truth AS body FROM pages WHERE source_id=$1 AND slug=$2 AND left(encode(sha256(convert_to(compiled_truth,'UTF8')),'hex'), length($3))=$3`, [page.source_id, page.slug, hash]);

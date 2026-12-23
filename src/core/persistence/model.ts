@@ -60,7 +60,7 @@ export interface WriteAuthority {
   delegated?: boolean;
   /** Minions job that accepted an OAuth-delegated write; a live `job` grant re-derives only that job's namespace from it. */
   delegatedJobId?: number;
-  /** The synthesis job writing from named pages (originPages): it may still write a private page it wrote itself (authorizePageVisibility). */
+  /** The synthesis job writing from named pages (originPages): its put_page may still write a private page it saved last (authorizePageVisibility). */
   originJobId?: number;
   takesHolders?: string[] | null;
   /** Actual holders touched by a published take mutation; retained after intent compaction. */

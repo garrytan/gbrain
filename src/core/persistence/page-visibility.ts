@@ -102,11 +102,12 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   throw pageNotVisibleError();
 }
 
-/** Whether the synthesis job behind this write has a committed write of the page, so a retry or a second version of its own page goes through. */
+/** Whether the page is as the synthesis job behind this write last saved it, so a retry or a second version of its own page goes through. */
 async function wroteItself(engine: SqlEngine, a: WriteAuthority, slug: string): Promise<boolean> {
   if (a.originJobId === undefined) return false;
-  return (await engine.executeRaw(`SELECT 1 FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND source_id=$3 AND source_incarnation=$4::uuid AND slug=$5
-    AND state='committed' AND authority->>'originJobId'=$6 LIMIT 1`, [a.principal.kind, a.principal.id, a.sourceId, a.sourceIncarnation, slug, String(a.originJobId)])).length > 0;
+  return (await engine.executeRaw(`SELECT 1 FROM persistence_requests r JOIN pages p ON p.source_id=r.source_id AND p.slug=r.slug AND p.knowledge_revision::text=r.outcome->>'revision'
+    WHERE r.principal_kind=$1 AND r.principal_id=$2 AND r.source_id=$3 AND r.source_incarnation=$4::uuid AND r.slug=$5
+      AND r.state='committed' AND r.authority->>'originJobId'=$6 LIMIT 1`, [a.principal.kind, a.principal.id, a.sourceId, a.sourceIncarnation, slug, String(a.originJobId)])).length > 0;
 }
 
 /**

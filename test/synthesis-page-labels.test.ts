@@ -2,7 +2,7 @@
  * A page the dream cycle writes from a conversation page carries that page's reading limits.
  *
  * Protects: a synthesized page is never more open than the conversation it was written from: `visibility: private`, a
- * readers list, a folder rule, or a facts row that is not world, also one the owner removes while the page is written. A page from an open conversation stays open. Pages an
+ * readers list, a folder rule, or a facts row that is not world, also when the owner takes the text out and opens the conversation while the page is written. A page from an open conversation stays open. Pages an
  * earlier version wrote are listed by the repair and hidden by its apply, and the owner can open one again.
  * Fails when: another reader gets the synthesized page or a line of it through get_page, search or a note's timeline, a note its readers had is closed or hidden, a later open conversation opens it
  * again, or an open one is closed. Runs with and without managed writes, on PGLite and Postgres.
@@ -53,6 +53,7 @@ const LIMITS = {
   folder: ['', ''],
   row: ['', PRIVATE_FACT],
   withdrawn: ['', PRIVATE_FACT],
+  opened: ['visibility: private\n', ''],
 } as const;
 type Limit = keyof typeof LIMITS;
 
@@ -139,7 +140,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await queueLikeAnEarlierVersion(engine);
     expect(await runPhaseSynthesize(engine, { brainDir: root, sourceId: 'default', dryRun: false })).toMatchObject({ status: 'ok' });
     expect(Object.fromEntries(Object.entries(await synthesized(engine)).map(([limit, page]) => [limit, page.visibility])))
-      .toEqual({ open: null, private: 'private', readers: 'private', folder: 'private', row: 'private', withdrawn: 'private' });
+      .toEqual({ open: null, private: 'private', readers: 'private', folder: 'private', row: 'private', withdrawn: 'private', opened: 'private' });
 
     // A part of a split conversation that starts inside the table names no table.
     const [job] = await engine.executeRaw<{ id: number }>(`SELECT id FROM minion_jobs WHERE name='subagent' ORDER BY id DESC LIMIT 1`);
@@ -202,6 +203,14 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await operationsByName.put_page!.handler(local(engine) as never, { slug: owned, content: '---\ntitle: Owned\ntype: note\nvisibility: private\n---\n\nThe owner wrote this.\n' });
     await expect(edit(1, owned, 'from the child')).rejects.toMatchObject({ code: 'page_not_found' });
     expect((await engine.getPage(owned, { sourceId: 'default' }))!.compiled_truth.trim()).toBe('The owner wrote this.');
+
+    // A timeline line keeps no list of the pages it comes from, so it would stay when the owner opens the page before it is saved.
+    await expect(childTool(engine, 1, 'brain_add_timeline_entry', { slug, date: '2026-09-20', summary: 'Said in private.' })).rejects.toMatchObject({ code: 'page_not_found' });
+    const owner = { ...local(engine), remote: false } as never;
+    await operationsByName.delete_page!.handler(owner, { slug, purge: true, expected_revision: await revision(engine, slug) });
+    await operationsByName.put_page!.handler(owner, { slug, content: '---\ntitle: Own\ntype: note\nvisibility: private\n---\n\nThe owner took this name.\n' });
+    await expect(edit(1, slug, 'third text')).rejects.toMatchObject({ code: 'page_not_found' });
+    expect((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth.trim()).toBe('The owner took this name.');
   }), 180_000);
 
   test('a synthesized page saved later by the repair of refused writes keeps the limit', () => brain(databaseUrl, managed, async engine => {
@@ -273,9 +282,11 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
 const NOTE = 'wiki/personal/reflections/shared-note';
 
 /** The owner takes the facts table out of a page. */
-async function removeFacts(engine: BrainEngine, managed: boolean, slug: string): Promise<void> {
+const removeFacts = (engine: BrainEngine, managed: boolean, slug: string) => ownerEdits(engine, managed, slug, `compiled_truth=split_part(compiled_truth, '## Facts', 1)`);
+
+async function ownerEdits(engine: BrainEngine, managed: boolean, slug: string, change: string): Promise<void> {
   await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
-  await engine.executeRaw(`UPDATE pages SET compiled_truth=split_part(compiled_truth, '## Facts', 1) WHERE slug=$1`, [slug]);
+  await engine.executeRaw(`UPDATE pages SET ${change} WHERE slug=$1`, [slug]);
   await engine.executeRaw('UPDATE persistence_brain SET enabled = $1 WHERE singleton = 1', [managed]);
 }
 
@@ -296,6 +307,9 @@ async function dreamStub(engine: BrainEngine, managed: boolean, note?: string): 
     const user = String(opts.messages?.[0]?.content ?? '');
     if (user.includes('markword_withdrawn') && !(opts.system ?? '').startsWith('You triage')) {
       await removeFacts(engine, managed, 'conversations/withdrawn');
+    }
+    if (user.includes('markword_opened') && !(opts.system ?? '').startsWith('You triage')) {
+      await ownerEdits(engine, managed, 'conversations/opened', `compiled_truth=replace(compiled_truth, 'Today we covered', 'We covered'), frontmatter=frontmatter-'visibility'`);
     }
     const hash = /hash suffix \(USE THIS in slugs\): ([a-z0-9-]+)/i.exec(user)?.[1] ?? 'missing';
     const text = (opts.system ?? '').startsWith('You triage a conversation transcript')
@@ -328,10 +342,11 @@ const local = (engine: BrainEngine) => ({ engine, sourceId: 'default', remote: f
 const child = (engine: BrainEngine, origin: Limit) => ({ ...local(engine), viaSubagent: true, subagentId: 1, allowedSlugPrefixes: ['wiki/personal/reflections/*', 'people/*'],
   originPages: [{ source_id: 'default', slug: `conversations/${origin}` }] }) as never;
 
-/** A page write through the tool a synthesis child of the private conversation gets, with the rights it has. */
-const childPut = (engine: BrainEngine, job: number, input: Record<string, unknown>) => buildBrainTools({ engine, config: { engine: engine.kind } as never, subagentId: job, sourceId: 'default',
+/** A write through the tools a synthesis child of the private conversation gets, with the rights it has. */
+const childPut = (engine: BrainEngine, job: number, input: Record<string, unknown>) => childTool(engine, job, 'brain_put_page', input);
+const childTool = (engine: BrainEngine, job: number, name: string, input: Record<string, unknown>) => buildBrainTools({ engine, config: { engine: engine.kind } as never, subagentId: job, sourceId: 'default',
   allowedSlugPrefixes: ['wiki/personal/reflections/*'], originPages: [{ source_id: 'default', slug: 'conversations/private' }] })
-  .find(tool => tool.name === 'brain_put_page')!.execute(input, { engine, jobId: job, remote: true });
+  .find(tool => tool.name === name)!.execute(input, { engine, jobId: job, remote: true });
 
 async function synthesized(engine: BrainEngine): Promise<Partial<Record<Limit, { slug: string; visibility: string | null }>>> {
   const rows = await engine.executeRaw<{ slug: string; body: string; visibility: string | null }>(
