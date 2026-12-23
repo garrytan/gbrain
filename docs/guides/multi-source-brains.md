@@ -166,6 +166,11 @@ gbrain sources set-private private-notes --to owner
 - **Pages saved earlier** have no file yet.
   `gbrain sources canonical <id> --to git --dry-run` lists them, and the same
   command with `--apply` adds them.
+- **One person, two pages.** When a person or project has a page under the same
+  name in the private source and in one other source, `recall` gives the facts
+  of both, each with its `source_id`, as far as the caller may read them.
+  Between other sources the same name still counts as two different people
+  until you link them with `entity_identity_link`.
 - **Not who reads through gbrain.** It grants no access. The private mark on
   each page still decides who gets it.
 
