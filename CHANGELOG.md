@@ -12,6 +12,15 @@ identifiers and attribution are available in the pre-removal Git revision
 
 ## [0.60.885.0] - 2026-12-23
 
+**This version also has the security fix from [v0.60.884.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.884.0). Please update.** On Windows this isn't fixed yet. Until the next update, don't open or trust folders from people you don't know.
+
+### Before you update from v0.60.883.0 or earlier
+- **On Alpine Linux, run `apk add coreutils` before you upgrade a gbrain that was installed with Bun.** Without it, the command won't start and only says `/usr/bin/env: unrecognized option: S`.
+- If your own scripts or scheduled jobs start GBrain with `bun …/src/cli.ts`, change them to the `gbrain` command.
+- Provider keys and most other settings no longer come from a project's `.env`. Put them in `~/.gbrain/.env`, or export them in your shell. The [notes of v0.60.884.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.884.0) list them by name.
+- If you use `GBRAIN_GUARDRAILS_MODULE` and that file imports through a path alias from `tsconfig.json`, change it to a relative path or an `imports` entry in its `package.json`. Otherwise gbrain stops at startup.
+- If you use Hermes and installed GBrain before 0.60.883.0, run `gbrain setup hermes --instructions-only` once after the upgrade. Until then the old hook stays broken; `gbrain doctor` tells you so.
+
 **Ending a Claude Code or Codex session no longer deletes files from a transcript folder you chose.**
 
 ### Fixed
@@ -25,19 +34,37 @@ identifiers and attribution are available in the pre-removal Git revision
 
 **The transcripts gbrain saves in your folder now stay too,** because nothing proves for certain which files gbrain wrote. Delete them yourself when you no longer want them. In gbrain's default folder, `~/.gbrain/transcripts/corpus`, old transcripts are still deleted as before.
 
+### Known issues
+- **Don't run `gbrain pages purge-deleted --yes`, even if `gbrain doctor` proposes it.** It ignores `purge.retention_hours` and always uses 72 hours ([#14116](https://github.com/garrytan/gbrain/issues/14116)).
+- **Known issue ([#14179](https://github.com/garrytan/gbrain/issues/14179)):** if you typed a line of your own into the table in `memory/unattributed.md`, a connected agent can't save facts that aren't about a person or company. Move the line below the table and run `gbrain sync`.
+- **Known issue: your agent can't read a page after marking it private.** This happens on a normal install for one person. You can still read the page with the `gbrain` command.
+- **Known issue: on a shared brain, someone who marks a page private can't read it any more, not even in their own source.** Until this is fixed, only the brain's owner should use the mark.
+- The other known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version, except #13401, which is fixed here.
+
 ## [0.60.884.0] - 2026-12-23
 
-**Includes a security fix. Please update.**
+**Includes a security fix. Please update.** On Windows this isn't fixed yet. Until the next update, don't open or trust folders from people you don't know.
+
+**On Alpine Linux, run `apk add coreutils` before you upgrade a gbrain that was installed with Bun. Without it, the command won't start and only says `/usr/bin/env: unrecognized option: S`.**
+
+If your own scripts or scheduled jobs start GBrain with `bun …/src/cli.ts`, change them to the `gbrain` command.
 
 **Two pull requests that both change the OpenClaw plugin bundle no longer conflict on every line.**
 
 ### Changed
-- From the `.env` of the folder it is started in, gbrain now takes only `GBRAIN_SOURCE`, `GBRAIN_BRAIN_ID` and settings for output, time limits and sizes. A provider key such as `OPENAI_API_KEY` has to come from `~/.gbrain/.env` or your shell, and those always win. If your key is only in a project's `.env`, move it, or search there runs without that provider. gbrain names each setting it ignores, and `gbrain doctor --only folder_env_names` lists them, also for the folders cron starts gbrain in.
-- On Alpine Linux, a gbrain installed with Bun needs `apk add coreutils` once.
+- From the `.env` of the folder it is started in, gbrain now takes only `GBRAIN_SOURCE`, `GBRAIN_BRAIN_ID` and settings for output, time limits and sizes. A provider key such as `OPENAI_API_KEY` has to come from `~/.gbrain/.env` or your shell, and those always win. If your key is only in a project's `.env`, move it, or search there runs without that provider. gbrain names most settings it ignores, and `gbrain doctor --only folder_env_names` lists them, also for the folders cron starts gbrain in.
+- These settings no longer come from a project's `.env`. Put the ones you need in `~/.gbrain/.env`, or export them in your shell:
+  - **Provider keys and Google sign-in:** `ANTHROPIC_API_KEY`, `AZURE_OPENAI_API_KEY`, `DASHSCOPE_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GROQ_API_KEY`, `JEV_TYPESAFE_API_KEY`, `LITELLM_API_KEY`, `LLAMA_SERVER_API_KEY`, `LLAMA_SERVER_RERANKER_API_KEY`, `LMSTUDIO_API_KEY`, `MINIMAX_API_KEY`, `MISTRAL_API_KEY`, `MOONSHOT_API_KEY`, `NAN_API_KEY`, `NVIDIA_API_KEY`, `OLLAMA_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `PARTICLE_API_KEY`, `PERPLEXITY_API_KEY`, `TOGETHER_API_KEY`, `TYPESAFE_API_KEY`, `VOYAGE_API_KEY`, `WAKESHIFT_API_KEY`, `ZHIPUAI_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+  - **Every other `GBRAIN_` setting that isn't about output, time limits or sizes,** for example `GBRAIN_ADMIN_BOOTSTRAP_TOKEN`, `GBRAIN_HTTP_CORS_ORIGIN`, `GBRAIN_HTTP_TRUST_PROXY`, `GBRAIN_GITHUB_PAT`, `GBRAIN_SKILLS_DIR` and `GBRAIN_RECIPES_DIR`.
+  - **These too, but gbrain doesn't tell you when it ignores them:** `DEEPGRAM_API_KEY`, `EXA_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN` and `X_API_BEARER_TOKEN`. Put them in `~/.gbrain/.env`, or export them in your shell. The same goes for the keys of integration recipes, such as `TWILIO_AUTH_TOKEN`, `NGROK_AUTHTOKEN`, `CIRCLEBACK_TOKEN` and `CLAWVISOR_AGENT_TOKEN`.
+- If you use `GBRAIN_GUARDRAILS_MODULE` and that file imports through a path alias from `tsconfig.json`, change it to a relative path or an `imports` entry in its `package.json`. Otherwise gbrain stops at startup.
 - To load the `.env` of gbrain's own checkout in full while working on gbrain, run `bun --env-file=.env src/cli.ts`.
-- On Windows, another update follows. Please install that one too.
 
-The known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version.
+### Known issues
+- **Don't run `gbrain pages purge-deleted --yes`, even if `gbrain doctor` proposes it.** It ignores `purge.retention_hours` and always uses 72 hours ([#14116](https://github.com/garrytan/gbrain/issues/14116)).
+- **Known issue: your agent can't read a page after marking it private.** This happens on a normal install for one person. You can still read the page with the `gbrain` command.
+- **Known issue: on a shared brain, someone who marks a page private can't read it any more, not even in their own source.** Until this is fixed, only the brain's owner should use the mark.
+- The known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version.
 
 <!-- behavior-change: startup_settings_files -->
 
@@ -209,7 +236,7 @@ If you use an agent policy, upgrade to this release: the problem it fixes is ser
 
 **GBrain now uses the OpenAI, Anthropic, Gemini and Voyage keys you save.** A key saved on the Connections page or with `gbrain creds set` was stored and never used, so calls failed as if you had no key.
 
-**Changes to saved rules now go through one shared check.**
+**Only the owner can change a saved send rule while enforcement is on.**
 
 **Saved send rules understand more everyday wording.**
 
@@ -260,7 +287,7 @@ If only you read your brain, nothing was exposed.
 
 - When a conversation page is edited and the new extraction returns only claims that were forgotten, purged or replaced, the page keeps its other facts. Before, they were all retired and nothing took their place. An answer with at least one new fact still replaces the earlier ones.
 - Renaming or moving a conversation page no longer makes GBrain send it to the model again. Pages renamed before this release count as done too, and `gbrain doctor` no longer lists them as waiting.
-- Extracting a conversation page again follows `forget` and `purge` more strictly, and so does remembering a purged claim. The [memory guide](../docs/guides/memory-boundaries.md#purge) says what each one covers. A fact extracted without a person is left out if the same words were forgotten or purged for anyone; you can save it by hand if it is true of someone else.
+- Extracting a conversation page again follows `forget` and `purge` more strictly, and so does remembering a purged claim. The [memory guide](docs/guides/memory-boundaries.md#purge) says what each one covers. A fact extracted without a person is left out if the same words were forgotten or purged for anyone; you can save it by hand if it is true of someone else.
 
 - Moving a file from one classic source's folder into another's now gives it a new page in the second source. Before, an unchanged page there whose source path matched the file's old Git path was renamed and given the moved file's text. Moves inside one source still keep their page. If an earlier sync replaced a page this way, `gbrain sync --full` brings its file back as a page. The replaced page's timeline, links and other saved records stay with the moved file. (#12406)
 - Undoing a rename that sync had put on hold now frees the held name. Before, the next file saved under that name could take over the original file's page, or delete it, even though the original file was back. This covers plain sync and `gbrain sync --full`, once the original file is committed again unchanged. (#12406)
@@ -404,7 +431,7 @@ If an earlier rebuild left your brain empty, add your folders again with `gbrain
 
 - After a restore, a note saved without naming a source could land in the skills source, among your skills. It happened on a brain with no pages in `default`, once the skills source was set up again (#13602). A restore now keeps the settings that prevent this.
 - **If you restored a brain with v0.60.882.0 or older,** run `gbrain doctor --fix --only shared_skills_sources`. It puts the settings back from the record the restore kept. `gbrain post-upgrade` and `gbrain skills personal-source --enable --yes` do the same, but on a freshly restored brain they can stop before that step.
-- Notes already saved in the wrong place stay there. `gbrain doctor` shows how many there are and how to move them (it doesn't count them on the Rust engine). To move one from `personal-skills`, check first who can read `default`. Then run `gbrain get <slug> --source personal-skills > note.md` and `gbrain put <slug> --source default < note.md`. Compare it with `gbrain get <slug> --source default`, and then remove the old one with `gbrain delete <slug> --source personal-skills --force`.
+- Notes already saved in the wrong place stay there. `gbrain doctor` shows how many there are (it doesn't count them on the Rust engine). To copy one from `personal-skills`, check first who can read `default`. Then read it with `gbrain get <slug> --source personal-skills` and save that text with `gbrain put <slug> --source default`. The copy doesn't have the old note's history or the links other pages make to it, so keep the old one unless you don't need those. **In this version, `gbrain doctor` still tells you to delete the old note. Leave that step out.**
 
 Reported by @DaCal90, whose test and proposed change this fix builds on.
 
@@ -581,11 +608,9 @@ A claim made with `gbrain sources writer claim` still stops sync until managed w
 - Audio transcription also accepts an OpenAI key from `config.json`.
 - Saved Exa and GitHub keys are stored but not used yet.
 
-- Changes to saved rules now go through one shared check.
 
 <!-- behavior-change: saved_rule_shared_check -->
 
-- Saved send rules understand more everyday wording. A rule that names a person, company or topic still applies only to that.
 
 - Saved `gbrain think` answers, automatic answers, drift reports and brainstorm pages are now `visibility: private` when they were made from something other readers can't see. So some new ones won't be visible to other people or agents. Set `visibility: world` on a page you want to share.
 - An open loop from a page that a reader can't open, or that no longer exists under that name, no longer shows in that reader's `open_loops` or learned list.
@@ -630,11 +655,35 @@ A claim made with `gbrain sources writer claim` still stops sync until managed w
 - **How serious the fix for facts and checkout refreshes is:** high for brains with a managed checkout, because facts that were already paid for could be lost. Upgrade to this release. (#13262)
 - `gbrain migrate` no longer deletes facts in the target database when it can't check whether there are any. Before, a failed check counted as "no facts", and they were deleted. (#13564)
 
+### Saved send rules
+This is a high-severity fix. If you use `policy.enforcement = enforced`, upgrade to this release.
+
+#### Fixed
+- While `policy.enforcement` is `enforced`, an agent on your machine could stop a saved send rule from applying without your code. It could forget, purge or correct the rule, edit or delete the page that held it, retire it, or change whom the brain serves. Now a saved rule that denies, asks before or drafts a send keeps applying until you release it.
+- A `forget` from a connected agent could also end a copy of the same claim that you had confirmed, whether or not enforcement was on. It now asks you first. When the copy is one the caller can't read, the answer says only that the claim is saved elsewhere.
+- A saved rule such as "Always save a draft first before sending" now applies whatever the send is about and whoever gets it. A rule that names a person, company or topic still applies only to that. Saved rules still count only in your own local sessions and in direct chats that GBrain can verify as yours.
+
+#### Added
+- `gbrain policy release` lists the saved send rules gbrain holds, and `gbrain policy release <number>` lets one go. Both need your own terminal.
+
+#### Changed
+- `gbrain rules retire` and `gbrain access member rm --yes` ask you for a short code while enforcement is on. `advisory` and `host` mode are unchanged.
+- After you upgrade, restart `gbrain serve`. Until then, `gbrain forget` and a purge may be refused while enforcement is on.
+
+Two limits:
+- Saved rules count in your own local sessions and in direct chats that GBrain can verify as yours. In groups, channels, relays, scheduled OpenClaw runs and other direct messages they don't stop a send, as before. To block sends there too, run `gbrain policy deny send`.
+- This doesn't protect against a program that runs as your own operating system user and edits the database or the harness's settings directly.
+
 ### Known issues
 - **Before you purge facts:** a purge can remove more than its preview shows, with `--yes` or without. Until this is fixed, purge only when the preview says it will remove exactly 1 fact, and don't use `--yes`.
 - **Known issue (also in v0.60.875.0):** On a managed brain, a note that still contains a sentence you purged can lose its new facts. If that sentence is about a person or company, GBrain saves none of the new facts from that note about them, although the model call was paid. The note itself and facts saved earlier stay. The facts aren't read again on their own: remove the purged sentence from the note and save it, and GBrain reads the note again. We plan to fix this by December 26.
 - The nightly cleanup permanently deletes a page and its history once the page has been deleted for 72 hours. It does the same with a source 72 hours after it was archived. Restore what you want to keep before then. A change to automatic deletion is planned for the next version.
-- **Known issue ([#13501](https://github.com/garrytan/gbrain/issues/13501), in v0.60.742.0 up to and including this release, and possibly in earlier versions): deleting a note can hide other pages 72 hours later.** On a brain with managed writes, the automatic purge of a deleted note also hides pages made from it, such as a person's page or a dream pattern page, even if you've added to them or they have other sources. To prevent it for now, run `gbrain config set purge.retention_hours 2160`, which keeps deleted pages for 90 days. Skip this if you've already set a higher number. While this is set, people who could read a deleted page may still be able to ask for it. Give new pages a new name instead of reusing a deleted page's name. Also, don't run `gbrain pages purge-deleted` without `--dry-run`.
+- **Known issue ([#13401](https://github.com/garrytan/gbrain/issues/13401)): gbrain can delete your own files from a transcript folder you chose.** This affects you if `dream.synthesize.session_corpus_dir` in `~/.gbrain/config.json` names a folder of your own. When a Claude Code or Codex session ends, old transcripts and some small files there are deleted for good. New in this version: with `facts.extraction_enabled` off, a sweep also deletes transcripts older than 90 days that it had begun to read. **Until the fix is released,** remove that setting from `~/.gbrain/config.json` and run `gbrain config unset dream.synthesize.session_corpus_dir`. gbrain then leaves your folder alone, and it also stops reading it. If older files are already missing, restore them from a backup; gbrain kept no copy.
+- **Known issue (also in v0.60.875.0): facts can move to the wrong person's page.** This affects a note at the top level of your notes folder, such as `alex.md`, that has only a heading and perhaps a Facts table. If exactly one page in `people/`, `companies/`, `projects/` or `hosts/` starts with the same name, such as `people/alex-example.md`, GBrain's upkeep treats the two as the same. It moves the facts there and deletes your note, even if it's a different Alex. There is no setting that turns off only this step. To protect a note, add a sentence of your own below its heading. Bring a deleted note back within 72 hours with `gbrain restore <page> --source-id <source> --force`, then correct the facts on the other page.
+- **Known issue ([#13897](https://github.com/garrytan/gbrain/issues/13897), also in earlier versions): a correct value can disappear after you take back a wrong one.** This affects brains with an embedding key. The nightly `consolidate` step marks an older value as ended when a similar, newer one is saved. If you then forget the newer one, `gbrain recall` shows no value at all. To prevent it, run `gbrain config set cycle.consolidate.enabled false`. That doesn't bring back values that have already ended: save the right one again with `gbrain remember`.
+- **Known issue: your agent can't read a page after marking it private.** This happens on a normal install for one person. You can still read the page with the `gbrain` command.
+- **Known issue: on a shared brain, someone who marks a page private can't read it any more, not even in their own source.** Until this is fixed, only the brain's owner should use the mark.
+- **Known issue ([#13501](https://github.com/garrytan/gbrain/issues/13501), in v0.60.742.0 up to and including this release, and possibly in earlier versions): deleting a note can hide other pages 72 hours later.** On a brain with managed writes, the automatic purge of a deleted note also hides pages made from it, such as a person's page or a dream pattern page, even if you've added to them or they have other sources. To prevent it for now, run `gbrain config set purge.retention_hours 2160`, which keeps deleted pages for 90 days. Skip this if you've already set a higher number. While this is set, people who could read a deleted page may still be able to ask for it. Give new pages a new name instead of reusing a deleted page's name. Also, don't run `gbrain pages purge-deleted` without `--dry-run`. Don't run `gbrain pages purge-deleted --yes`, even if `gbrain doctor` proposes it: it ignores this setting and always uses 72 hours ([#14116](https://github.com/garrytan/gbrain/issues/14116)).
 - **Known issue (#13495, also in earlier versions):** When two pages record the same file and have the same text, `gbrain sync` merges them by itself and can lose facts, takes, hand-made links and other records that only the deleted page holds, 72 hours later. Until the fix is out, turn it off with `gbrain config set sync.origin_twins.auto_resolve false`, and bring back a page merged in the last 72 hours with `gbrain restore <page> --source-id <source> --force`.
 - **Known issue (#13450):** Gmail sync can delete a saved email page even though the email is still in Gmail. This affects v0.60.857.0 and later. If you sync Gmail into GBrain, turn that sync off for now. #13450 has the steps, and shows how to get deleted pages back.
 - **Known issue (#13468, also in earlier versions):** `gbrain files clean <dir> --yes` deletes every file whose name ends in `.redirect` or `.redirect.yaml`, including your own notes. Don't run `gbrain files clean --yes` until this is fixed. #13468 has a check for files you would lose.

@@ -12,6 +12,7 @@ import type { HostedFailure, HostedPoll } from '../core/persistence/hosted-run.t
 import { requestPersistenceCapabilities, ownerAdministers, PersistenceIpcTransportError } from '../core/persistence/ipc.ts';
 import { maybeDelegateLocalAdministration, OWNER_STARTUP_WAIT_MS } from '../core/persistence/local-client.ts';
 import type { ResidentOwner } from '../core/persistence/resident-owner.ts';
+import { refusedAttempt } from '../core/persistence/write-wait.ts';
 import { registerCleanup, registerSignalOwner } from '../core/process-cleanup.ts';
 import { endSlowRead, noteInterrupted } from '../core/read-heartbeat.ts';
 import { CALLER_ENV, hookSessionCwd } from '../core/session-cwd.ts';
@@ -83,6 +84,8 @@ export async function followHostedRun(owner: ResidentOwner, send: HostedSend, cl
         if (interrupted && !stopped) { await send({ action: 'stop' }); stopped = true; }
         poll = await send({ action: 'poll', after }) as unknown as HostedPoll;
       } catch (error) {
+        // The owner had no room for the call for as long as it could wait, and the run goes on there.
+        if (refusedAttempt(error)) continue;
         // A long statement can hold the owner's event loop past one call; the same call is safe to repeat while it lives.
         const now = error instanceof PersistenceIpcTransportError ? await owner.inspect() : null;
         if (now?.held && now.pid === owner.holder.pid) { await new Promise(done => setTimeout(done, 250)); continue; }
