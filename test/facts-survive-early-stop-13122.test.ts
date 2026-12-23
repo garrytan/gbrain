@@ -305,6 +305,17 @@ for (const backend of testBackends()) {
         expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
       }, 60_000);
 
+      test('a changed day another sync finishes before its old facts are withdrawn keeps the new ones', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(1);
+        await slackRun(id, fake);
+        await work();
+        fake.channels[0]!.messages[0]!.text = decision(200);
+        const other = async () => { await slackRun(id, fake); await work(); };
+        await slackRun(id, fake, {}, null, { db: beside('source_session=$2 OR context=$3', 'before', other) });
+        await other();
+        expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
+      }, 60_000);
+
       test('a run over the page limit starts no paid call while it runs, nor after it was killed', async () => {
         const id = await connectorSource(SLACK), fake = workspace(53);
         await expect(slackRun(id, fake, {}, { days: 52, how: killed }, { reply: async nth => { if (nth === 52) await backgroundPass(); } })).rejects.toThrow();
@@ -401,6 +412,31 @@ for (const backend of testBackends()) {
           }
           await getFactsQueue().drainPending({ timeout: 30_000 });
           expect(calls).toEqual([]);
+        }, 60_000);
+
+        test('a day deleted while it is being offered is not sent', async () => {
+          const id = await connectorSource(SLACK), fake = workspace(2);
+          await expect(slackRun(id, fake, {}, { days: 1, how: killed })).rejects.toThrow();
+          fake.channels[0]!.messages.pop();
+          residentWithoutWorker();
+          await slackRun(id, fake, {}, null, { db: beside('SELECT compiled_truth, timeline FROM pages', 'after', on => on.executeRaw('UPDATE pages SET deleted_at = now() WHERE source_id = $1', [id])) });
+          await getFactsQueue().drainPending({ timeout: 30_000 });
+          expect([await pageCount(id), await orders(id), calls]).toEqual([0, [], []]);
+        }, 60_000);
+
+        test('days a closing process could not queue are read after its restart, once', async () => {
+          const id = await connectorSource(SLACK), fake = workspace(2);
+          await expect(slackRun(id, fake, {}, { days: 1, how: killed })).rejects.toThrow();
+          residentWithoutWorker();
+          await getFactsQueue().shutdown();
+          await slackRun(id, fake);
+          expect([await pageCount(id), calls]).toEqual([2, []]);
+          __resetFactsQueueForTests();
+          for (let run = 0; run < 2; run++) {
+            await slackRun(id, fake);
+            await getFactsQueue().drainPending({ timeout: 30_000 });
+          }
+          expect([await orders(id), paid()]).toEqual([[100, 101], [100, 101]]);
         }, 60_000);
 
         test('a page that cannot be read once is offered by the next sync, and paid for once', async () => {
@@ -528,7 +564,7 @@ for (const backend of testBackends()) {
         write(repo, 1);
         commit(repo);
         // The facts step reads each page again: this sync gets past its bookmark and not past that read, as when it is killed there.
-let bookmarked = false;
+        let bookmarked = false;
         const seen = beside('last_commit = $', 'after', async () => { bookmarked = true; });
         const db = new Proxy(seen, { get: (target, key, receiver) => key === 'getPage' && bookmarked ? async () => { throw new Error('synthetic stop'); } : Reflect.get(target, key, receiver) }) as BrainEngine;
         expect((await sync(repo, id, {}, db)).status).toBe('synced');
@@ -536,6 +572,27 @@ let bookmarked = false;
         expect((await sync(repo, id)).status).toBe('up_to_date');
         await work();
         expect([await orders(id), paid()]).toEqual([[1], [1]]);
+      }, 60_000);
+
+      test('notes a closing process could not queue are read after its restart, once', async () => {
+        const { repo, id } = await repoSource();
+        for (const order of ORDERS) write(repo, order);
+        commit(repo);
+        __resetShortLivedCliForTests();
+        setFactsDrainOff(engine, true);
+        try {
+          await getFactsQueue().shutdown();
+          expect((await sync(repo, id)).status).toBe('synced');
+          expect(calls).toEqual([]);
+          __resetFactsQueueForTests();
+          for (let run = 0; run < 2; run++) {
+            expect((await sync(repo, id)).status).toBe('up_to_date');
+            await getFactsQueue().drainPending({ timeout: 30_000 });
+          }
+          expect([await orders(id), paid()]).toEqual([ORDERS, ORDERS]);
+        } finally {
+          setFactsDrainOff(engine, false);
+        }
       }, 60_000);
 
       test('a sync blocked by one file reads the notes it saved, and the corrected file later', async () => {

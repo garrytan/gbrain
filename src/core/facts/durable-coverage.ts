@@ -320,7 +320,7 @@ export async function markUnmanagedInProcessFactsPending(
 ): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | 'superseded' | null }> {
   // silent-read-ok: unmanaged pending stamp is best-effort when page snapshot is not yet readable
   const snap = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); if (params.storedText) throw err; return null; });
-  if (!snap || snap.page.deleted_at) return { unmanaged: null, skipReason: null };
+  if (!snap || snap.page.deleted_at) return { unmanaged: null, skipReason: params.storedText ? 'superseded' : null };
   const segmented = isSegmentedPage(snap.page);
   if (params.storedText && !segmented && computeExtractableContentHash(snap.page.compiled_truth) !== params.storedText) return { unmanaged: null, skipReason: 'superseded' };
   const pageId = Number(snap.page.id);

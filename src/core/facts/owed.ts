@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { clearOwedFactsSql, listOwedFactsSql, recordOwedFactsSql } from '../engine-sql/facts-owed.ts';
+import type { FactsBackstopResult } from './backstop.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 
@@ -55,6 +56,9 @@ export async function openOwedFacts(engine: BrainEngine, run: FactsOwingRun): Pr
   };
 }
 
+/** Whether a page's offer was taken or decided. A full or closing queue and a switch turned off meanwhile leave the page owed. */
+export const offerTaken = ({ skipped }: FactsBackstopResult): boolean => skipped !== 'queue_overflow' && skipped !== 'extraction_disabled';
+
 /** Offers what earlier runs of this source left owed, next to the pages `offered` by the run that ends here. */
 export async function settleOwedFacts(engine: BrainEngine, run: FactsOwingRun & { offered: readonly string[]; session: (slug: string) => { sessionId: string; sourceSlug?: string } }): Promise<void> {
   const limit = FACTS_PAGES_PER_RUN - run.offered.length;
@@ -73,7 +77,7 @@ export async function settleOwedFacts(engine: BrainEngine, run: FactsOwingRun & 
       if (page && compiled_truth !== null && computeExtractableContentHash(compiled_truth) === text) {
         const result = await runFactsBackstop({ slug: page.slug, type: page.type, compiled_truth, frontmatter: page.frontmatter ?? {} },
           { engine, sourceId: run.sourceId, source: 'sync:import', mode: 'queue', durable: true, notabilityFilter: 'high-only', ...(remote ? { remote: true } : {}), ...run.session(page.slug) });
-        if (result.skipped === 'extraction_disabled') return;
+        if (!offerTaken(result)) continue;
       }
       await clearOwedFactsSql(engine, owner, { pageId: page_id });
     } catch (error) {

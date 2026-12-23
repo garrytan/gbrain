@@ -8,7 +8,7 @@ import { chunkerStamp } from '../../core/chunkers/code.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { clearOpCheckpoint } from '../../core/op-checkpoint.ts';
-import { FACTS_PAGES_PER_RUN } from '../../core/facts/owed.ts';
+import { FACTS_PAGES_PER_RUN, offerTaken } from '../../core/facts/owed.ts';
 import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 import { commitTimeMsAsync } from '../../core/source-health.ts';
 import { writeSyncAnchor, writeChunkerVersion } from '../../core/sync-anchor.ts';
@@ -814,7 +814,7 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
         // catch on the v0.40 plan review.
         const page = await engine.getPage(slug, { sourceId: factsSourceId });
         if (!page) continue;
-        await runFactsBackstop(
+        const result = await runFactsBackstop(
           {
             slug,
             type: page.type,
@@ -832,7 +832,7 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
             notabilityFilter: 'high-only',
           },
         );
-        offered.push(slug);
+        if (offerTaken(result)) offered.push(slug);
       } catch { /* per-page enqueue is best-effort; the next sync offers an owed page again */ }
     }
     await run.owed?.settled(offered).catch(rethrowCapabilityRefusal);
