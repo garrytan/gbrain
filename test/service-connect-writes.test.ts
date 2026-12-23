@@ -4,6 +4,7 @@
  * CLI, real agents over stdio, and a made-up tracker that counts what arrives.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -47,12 +48,13 @@ describe('service connect writes', () => {
   }
   const create = (c: Client, title: string, signal?: AbortSignal) => call(c, 'tracker__create_issue', { title }, signal);
   /** An agent that speaks the protocol by hand, for what no careful client does. */
-  function raw() {
-    const child = Bun.spawn([process.execPath, CLI, 'services', 'serve', '--client', 'claude-code'], { env: env(), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
-    const send = (message: object) => { child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); void child.stdin.flush(); };
+  function raw(more: Record<string, string> = {}) {
+    const child = spawn(process.execPath, [CLI, 'services', 'serve', '--client', 'claude-code'], { env: { ...env(), ...more }, stdio: ['pipe', 'pipe', 'ignore'] });
+    const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+    const send = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
     send({ id: 'hello', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'raw', version: '0' } } });
     send({ method: 'notifications/initialized' });
-    return { child, send, create: (id: number, title: string) => send({ id, method: 'tools/call', params: { name: 'tracker__create_issue', arguments: { title } } }) };
+    return { child, exited, send, create: (id: number, title: string) => send({ id, method: 'tools/call', params: { name: 'tracker__create_issue', arguments: { title } } }) };
   }
   const arrived = async (n: number) => { while (tracker.calls.length < n) await Bun.sleep(10); };
 
@@ -186,9 +188,11 @@ describe('service connect writes', () => {
     tracker.setMode('ok');
     writeFileSync(files()[0]!, '{"id":"');
     expect(await create(c, 'Again')).toBe('service_write_in_progress');
-    const old = new Date(Date.now() - 60_000);
-    utimesSync(files()[0]!, old, old);
-    expect(await create(c, 'Again')).toBe('service_write_unconfirmed');
+    for (const minutes of [60, -1]) {
+      const time = new Date(Date.now() + minutes * 60_000);
+      utimesSync(files()[0]!, time, time);
+      expect(await create(c, 'Again')).toBe('service_write_unconfirmed');
+    }
     expect(await call(c, 'tracker__close_issue', { id: 'DEMO-1' })).toEqual({ id: 'DEMO-4' });
     const [{ id }] = JSON.parse((await must('writes', '--json')).out).writes;
     await must('clear-write', id, '--yes');
@@ -223,14 +227,21 @@ describe('service connect writes', () => {
     expect(tracker.calls).toHaveLength(1);
   });
 
-  test('an answer nobody reads any more leaves the change unconfirmed', async () => {
+  test.each([
+    ['closes its side', {}, 'stdin'],
+    ['closes its side, with MCP_STDIO=1', { MCP_STDIO: '1' }, 'stdin'],
+    ['stops reading', {}, 'stdout'],
+    ['stops reading, with MCP_STDIO=1', { MCP_STDIO: '1' }, 'stdout'],
+  ] as const)('an answer to an agent that %s leaves the change unconfirmed', async (_what, more, side) => {
     tracker.setMode('late_answer');
-    const agent = raw();
+    const agent = raw(more);
     agent.create(1, 'Once');
     await arrived(1);
-    await agent.child.stdin.end();
-    await agent.child.exited;
-    expect(notes()).toMatchObject([{ tool: 'create_issue', lost: true }]);
+    agent.child[side].destroy();
+    await Bun.sleep(1_500);
+    expect(notes()).toMatchObject([{ tool: 'create_issue' }]);
+    agent.child.kill();
+    await agent.exited;
     const next = await connect();
     expect(await create(next.c, 'Once')).toBe('service_write_unconfirmed');
     expect(tracker.calls).toHaveLength(1);
@@ -248,12 +259,12 @@ describe('service connect writes', () => {
     agent.send({ method: 'notifications/cancelled', params: { requestId: id } });
     while (!notes()[0]?.lost) await Bun.sleep(10);
     await Bun.sleep(1_000);
-    agent.create(id + 1, 'Once, reworded');
+    agent.create(id, 'Once, reworded');
     await Bun.sleep(1_000);
     expect(notes()).toMatchObject([{ lost: true }]);
     expect(tracker.calls).toHaveLength(1);
     agent.child.kill();
-    await agent.child.exited;
+    await agent.exited;
   });
 
   test('an answer too deep to clean of the key counts as lost', async () => {

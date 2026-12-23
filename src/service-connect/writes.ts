@@ -50,13 +50,14 @@ function running(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
-const recent = (at: number) => at - Date.now() < CLOCK_SKEW_MS && Date.now() - at < IN_FLIGHT_MS;
+/** A time in the future means that the clock was set back, so it proves nothing. */
+const within = (at: number, limitMs: number) => at - Date.now() < CLOCK_SKEW_MS && Date.now() - at < limitMs;
 
 /** Whether the change may still be under way, as far as anyone can tell. */
 function underWay(path: string): boolean {
   const note = read(path);
-  if (note) return note.lost !== true && recent(Date.parse(note.at)) && running(note.pid);
-  try { return Date.now() - lstatSync(path).mtimeMs < CLOCK_SKEW_MS; } catch { return true; } // silent-read-ok: the note was removed while we looked, so its change has just finished
+  if (note) return note.lost !== true && within(Date.parse(note.at), IN_FLIGHT_MS) && running(note.pid);
+  try { return within(lstatSync(path).mtimeMs, CLOCK_SKEW_MS); } catch { return true; } // silent-read-ok: the note was removed while we looked, so its change has just finished
 }
 
 /** Put the note on disk, or refuse. Nothing may be sent before this returns. */

@@ -228,7 +228,7 @@ export function createServiceServer(who: Principal, deps: {
   }
 
   const server = new Server({ name: 'gbrain-connect', version: VERSION }, { capabilities: { tools: { listChanged: true } } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) => {
     pending++;
     try {
       return { tools: (await Promise.all([...grants().values()].map(list))).flat() };
@@ -237,6 +237,7 @@ export function createServiceServer(who: Principal, deps: {
       return { tools: [] };
     } finally {
       pending--;
+      if (extra.signal.aborted) waiting.delete(extra.requestId); // the SDK sends no answer to a cancelled request
     }
   });
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
@@ -253,6 +254,7 @@ export function createServiceServer(who: Principal, deps: {
       return refused(agentRefusal('internal_error', 'GBrain Connect failed before sending anything to the service.', 'Run gbrain doctor --json.', ['gbrain', 'doctor', '--json']));
     } finally {
       pending--;
+      if (extra.signal.aborted) waiting.delete(extra.requestId); // the SDK sends no answer to a cancelled request
     }
   });
   /** A change counts as answered only once the agent has the answer. One that was cancelled or not delivered keeps its note. */

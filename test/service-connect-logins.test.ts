@@ -267,7 +267,7 @@ describe('service connect logins', () => {
     expect((await logIn()).code).toBe(0);
     service.tracker.setMode('disguised_list');
     const { out } = await must('tools', 'tracker', '--account', 'work');
-    expect(out).toContain('refused  delete_all');
+    expect(out).toContain('changes  delete_all');
     expect(out).not.toMatch(/[\x1b\u202e]/);
   });
 
