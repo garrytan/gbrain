@@ -160,6 +160,22 @@ describe('gbrain auth acts on the named brain', () => {
     expect((await auth(['--brain', 'host', 'auth', 'list'], {}, odd)).exitCode).toBe(0);
   }, 600_000);
 
+  test("a directory this user can't look into refuses only when another brain is mounted", async () => {
+    const { unusableFolderBrain } = await import('../src/core/brain-resolver.ts');
+    const loop = join(b.root, 'loop'), closed = join(b.root, 'closed'), inside = join(closed, 'work');
+    symlinkSync(loop, loop);
+    mkdirSync(inside, { recursive: true });
+    const team = { id: 'example-team', path: join(b.root, 'team-clone'), engine: 'pglite' as const, database_path: teamDb, enabled: true };
+    chmodSync(closed, 0o000);
+    try {
+      for (const dir of process.getuid?.() === 0 ? [loop] : [loop, inside]) {
+        expect(unusableFolderBrain(dir, () => [])).toBeNull();
+        expect(unusableFolderBrain(dir, () => [team])).toContain("can't be read");
+        expect(unusableFolderBrain(dir, () => { throw new Error('unreadable mounts file'); })).toContain("can't be read");
+      }
+    } finally { chmodSync(closed, 0o700); }
+  });
+
   test('a brain id wins over another brain with that alias', async () => {
     const mounts = join(b.root, 'aliased-mounts.json');
     writeFileSync(mounts, JSON.stringify({ version: 1, mounts: [

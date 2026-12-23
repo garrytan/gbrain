@@ -143,9 +143,16 @@ export function resolveBrainId(
   return HOST_BRAIN_ID;
 }
 
+/** Whether a directory could name a brain other than host. An unreadable mounts file counts as yes. */
+function hasOtherBrain(mountsLoader: () => MountEntry[]): boolean {
+  try { return mountsLoader().length > 0; } catch { return true; /* silent-read-ok: the caller then refuses, so nothing is hidden */ }
+}
+
 /**
  * Why the directory's own brain can't be used, or null. resolveBrainId skips an unusable .gbrain-mount and a disabled
- * mount and falls through to host, which is wrong for a command that changes access or stores private data.
+ * mount and falls through to host, which is wrong for a command that changes access or stores private data. A directory
+ * this user can't look into counts only when another brain is mounted: a container or service account that starts in
+ * one still reaches the only brain there is.
  */
 export function unusableFolderBrain(cwd: string = hookSessionCwd(), mountsLoader: () => MountEntry[] = loadMounts): string | null {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- cwd is this session's own directory; the walk only goes up from it.
@@ -154,7 +161,7 @@ export function unusableFolderBrain(cwd: string = hookSessionCwd(), mountsLoader
     const candidate = join(dir, DOTFILE);
     let st: Stats | null = null;
     try { st = lstatSync(candidate); } catch (error) {
-      if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return `${candidate} can't be read`;
+      if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '') && hasOtherBrain(mountsLoader)) return `${candidate} can't be read`;
     }
     if (st) {
       if (!isTrustedDotfile(st)) return `${candidate} is a link, belongs to another user, or can be changed by anyone`;
@@ -202,9 +209,7 @@ export function brainLabel(brainId: string): string {
  * with one brain, where there is nothing to choose; an unreadable mounts file counts as more than one.
  */
 export function brainFlagText(brainId: string): string {
-  if (brainId === HOST_BRAIN_ID) {
-    try { if (loadMounts().length === 0) return ''; } catch { /* silent-read-ok: an unreadable mounts file counts as more than one brain, so the flag is printed */ }
-  }
+  if (brainId === HOST_BRAIN_ID && !hasOtherBrain(loadMounts)) return '';
   return ` --brain ${brainId}`;
 }
 
