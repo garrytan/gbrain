@@ -236,6 +236,8 @@ describe('#9068 the batch hard delete scrubs what names the page', () => {
       await deleteConnectorPage({ engine, sourceId: 'default', managed: null, summary, label: 'Meetings', tag: 'meetings', record: 'database', dir: null },
         `${slug}.md`, 'delete', 'deleted upstream');
       expect(summary.deleted).toBe(1);
+      // #13632: the delete hides the page; the retention purge erases it with its rows.
+      expect((await engine.purgeDeletedPages(0)).slugs).toEqual([slug]);
       expect({ engine: engine.kind, residue: await residue(engine, 'default', slug) }).toEqual({ engine: engine.kind, residue: NONE });
       expect(await residue(engine, 'source-b', slug)).toEqual({ retrieval_event_pages: 1, retrieval_event_links: 1, retrieval_feedback: 2, retrieval_weights: 2,
         context_volunteer_events: 1, mention_gazetteer_entries: 1 });
@@ -273,6 +275,7 @@ describe('#9068 the transcript stale-part delete scrubs what names the part', ()
       const query = `stale part ${randomUUID()}`;
       await engine.logEvalCandidate(candidate(query, [stale, OTHER], ['default']));
       expect((await ingest(session(dir, id, 2))).partsDeleted).toBe(parts - 1);
+      expect((await engine.purgeDeletedPages(0)).slugs).toContain(stale);
       expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id = 'default' AND slug = $1`, [stale])).toHaveLength(0);
       expect({ engine: engine.kind, residue: await residue(engine, 'default', stale) }).toEqual({ engine: engine.kind, residue: NONE });
       expect(await capturedSlugs(engine, query)).toEqual([[OTHER]]);

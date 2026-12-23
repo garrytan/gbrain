@@ -1279,6 +1279,10 @@
       },
       {
         "category": "brain",
+        "name": "kept_deleted_pages"
+      },
+      {
+        "category": "brain",
         "name": "purge_mirror"
       },
       {
