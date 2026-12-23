@@ -512,5 +512,12 @@ test('the copy of a tool call belongs to that call: a rewind to it leaves an ear
     const copies = [summary('s1', 20), ack('a1', 20), tool('d3', 20, 'three')];
     const again = i ? [{ $set: { messages: copies } }] : swap([...early, ...spoken].map(m => m.id), copies, 20);
     expect(await turns([...live([...early, ...spoken]), ...again, tool('d3', 20, 'three', 'Let me check.'), tick(21), ...live(next)])).toEqual(said([...early, ...spoken, ...next]));
+    // What the copy says later is its own turn, unless it is what the call said.
+    for (const other of [tool('d3', 20, 'three', 'No.'), tool('d3', 20, 'three', 'No results in the whole folder.')])
+      for (const later of [{ $patch: { id: 'd3', content: other.content } }, { $set: { messages: [...copies.slice(0, 2), other] } }, other]) {
+        const session = await parse([...live([...early, ...spoken]), ...again, later, tick(21)]);
+        expect(session.messages.map(m => [m.timestamp, m.role, m.text])).toEqual(said([...early, ...spoken, other]));
+        expect(session.filteredMessageIds ?? []).not.toContain(archiveMessageId({ role: 'assistant', timestamp: at(20), text: said([other])[0]![2]! }));
+      }
   }
 });

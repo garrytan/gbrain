@@ -61,6 +61,7 @@ interface GeminiMessage {
   type?: string;
   content?: unknown;
   displayContent?: unknown;
+  toolCalls?: unknown;
 }
 
 interface GeminiMetadata {
@@ -456,7 +457,7 @@ class GeminiLog {
       this.withoutId.set(key, nth + 1);
       id = `__msg_${nth}_${key}`;
     }
-    const known = this.last.has(id);
+    const before = this.last.get(id);
     this.last.set(id, msg);
     this.recorded.push({ id, msg });
     const original = this.standIns.get(id);
@@ -464,8 +465,8 @@ class GeminiLog {
       // A copy is written again when its tool call ends, or with the rest of the answer: still the same turn, unless it
       // now says something else.
       const turn = this.messages.get(original ?? '');
-      const completes = !!turn && saidBy(msg).startsWith(saidBy(turn));
-      if (original === null || !saidBy(msg) || completes || saidBy(turn).startsWith(saidBy(msg)) || (from !== 'turn' && !saysMore(msg, turn))) {
+      const completes = !!turn && !!saidBy(turn) && saidBy(msg).startsWith(saidBy(turn));
+      if (original === null || !saidBy(msg) || completes || saidBy(turn).startsWith(saidBy(msg)) || (from !== 'turn' && saidBy(before) && !saysMore(msg, turn))) {
         if (completes && saysMore(msg, turn)) this.keep(original!, { ...msg, id: turn.id, timestamp: turn.timestamp });
         if (original !== null) this.sentAs(original, msg);
         return id;
@@ -478,7 +479,7 @@ class GeminiLog {
       return id;
     }
     this.shortened.delete(id);
-    if (from === 'turn' && !(known && this.sent.includes(id))) this.sent.push(id);
+    if (from === 'turn' && !(before && this.sent.includes(id))) this.sent.push(id);
     this.keep(id, earlier && !utcTimestamp(msg.timestamp) ? { ...msg, timestamp: earlier.timestamp } : msg);
     return id;
   }
@@ -576,7 +577,7 @@ class GeminiLog {
       }
       const what = saidBy(news[i]);
       if (!what) {
-        // Tool calls and their results say nothing; the call's id tells which one is copied.
+        // A tool call or its result can say nothing; then the call's id tells what it is a copy of.
         const same = toolCallIds(news[i]);
         const copied = calls.filter((one) => one.calls.some((call) => same.includes(call)));
         const call = copied.findLast((one) => freeCalls.has(one) && one.type === news[i]!.type) ?? copied.at(-1);
@@ -649,18 +650,27 @@ class GeminiLog {
   }
 
   /**
-   * The turns that follow text the model read from a reference library, or null when it read none. The result of a tool
-   * call can stand only in a copy of it, so every version of a turn counts.
+   * The turns that follow text the model read from a reference library, or null when it read none. The result can stand
+   * only in a copy of the call, whatever the copy says, so it counts from the first message with that call's id on.
    */
   afterLibraryText(): Set<string> | null {
     const read = new LibraryMarkTracker();
     const versions = new Map<string, GeminiMessage[]>();
+    const results = new Map<string, GeminiMessage[]>();
+    const caller = new Map<string, string>();
+    const add = (to: Map<string, GeminiMessage[]>, id: string, msg: GeminiMessage) => {
+      const all = to.get(id);
+      if (all) all.push(msg);
+      else to.set(id, [msg]);
+    };
     for (const { id, msg } of this.recorded) {
       read.observe(msg);
       const turn = this.turnOf(id) ?? id;
-      const all = versions.get(turn);
-      if (all) all.push(msg);
-      else versions.set(turn, [msg]);
+      add(versions, turn, msg);
+      for (const call of toolCallIds(msg)) {
+        if (!caller.has(call)) caller.set(call, turn);
+        else if (caller.get(call) !== turn) add(results, caller.get(call)!, msg);
+      }
     }
     if (!read.marked) return null;
     const after = new Set<string>();
@@ -668,6 +678,7 @@ class GeminiLog {
     for (const id of this.messages.keys()) {
       for (const msg of versions.get(id) ?? []) library.observe(msg);
       if (library.marked) after.add(id);
+      for (const msg of results.get(id) ?? []) library.observe(msg);
     }
     return after;
   }

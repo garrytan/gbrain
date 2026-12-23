@@ -395,6 +395,19 @@ describe('Gemini CLI: a chat that compressed itself', () => {
     }
   });
 
+  test('withholds the answer when the result is only in a copy whose text differs from the call', async () => {
+    const [full, short] = ['I will look in the archive.', 'I will look …'];
+    for (const [original, copy] of [[full, short], ['', full]] as const) {
+      const told = [...early.slice(0, 3), cite({ ...early[3]!, content: original }), early[5]!];
+      const history = [...copies.slice(0, 2), cite({ ...copies[2]!, content: copy }, EXCERPT), copies.at(-1)!];
+      for (const log of [[...told, ...compress(history)], [...told, { $set: { messages: history } }]]) {
+        const got = spoken([await read([...log, ...next])]);
+        expect(got.filter((line) => line.startsWith('user'))).toEqual([KEPT[0]!, KEPT[2]!, 'user: Thanks.']);
+        expect(got.join()).not.toMatch(/1906|tents/);
+      }
+    }
+  });
+
   test('keeps withholding after a rewind to the copy of a later tool call that has nothing to do with the library', async () => {
     const file = { ...say('m8', 8, 'gemini', ''), toolCalls: [{ id: 't2', name: 'read_file', args: {}, result: [{ functionResponse: { id: 't2', name: 'read_file', response: { output: '' } } }] }] };
     const told = [...early.slice(0, 3), cite({ ...early[3]!, content: '' }, EXCERPT), file, say('m9', 9, 'gemini', 'The file is empty.')];
