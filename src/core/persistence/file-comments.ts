@@ -3,8 +3,8 @@
  * with a render of the page, so a comment that isn't in the file's version at HEAD either would be gone for good. Such a
  * write is refused until the note is committed.
  */
-import { FrontmatterLanguageError, parseDataFrontmatter, scanDataFrontmatter } from '../data-frontmatter.ts';
-import { parseMarkdown, stripLeadingBlanksBeforeFence } from '../markdown.ts';
+import { FrontmatterLanguageError, parseDataFrontmatter, scanDataFrontmatter, stripLeadingBlanksBeforeFence } from '../data-frontmatter.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
 import { digest } from './digest.ts';
 import { FileBytes } from './large-file.ts';

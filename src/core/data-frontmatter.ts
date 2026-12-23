@@ -216,6 +216,25 @@ export function dumpFrontmatterYaml(data: unknown, opts: { lineWidth?: number } 
   } });
 }
 
+/**
+ * #4526: gray-matter only recognizes a frontmatter fence at byte 0, but the
+ * rest of the pipeline (markdown.ts frontmatterBodyOffset, collectValidationErrors'
+ * MISSING_OPEN check) tolerates leading blank lines before the opener.
+ * A content blob with a single leading newline therefore silently lost its
+ * whole frontmatter block: empty data, the block left embedded in the body,
+ * and the title humanized from the slug — a raw UUID for `fact/<uuid>`
+ * pages. Strip leading blank lines when (and only when) the first non-empty
+ * line is a fence, so the parse matches what the validators already accept.
+ */
+export function stripLeadingBlanksBeforeFence(content: string): string {
+  if (!/^[ \t\r]*\n/.test(content)) return content; // fast path: first line non-blank
+  const lines = content.split('\n');
+  let i = 0;
+  while (i < lines.length && lines[i].trim().length === 0) i++;
+  if (i === 0 || i >= lines.length || lines[i].trim() !== '---') return content;
+  return lines.slice(i).join('\n');
+}
+
 /** Serialize metadata without ever interpreting the body as frontmatter. */
 export function stringifyDataFrontmatter(content: string, data: Record<string, unknown>): string {
   const yaml = dumpFrontmatterYaml(data).trim();
