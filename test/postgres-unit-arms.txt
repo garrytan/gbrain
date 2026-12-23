@@ -1370,6 +1370,8 @@ test/vector-manifest-probe-bound.test.ts
 test/visibility-fail-closed-derived-writes.test.ts
 test/visibility-repair-scale.test.ts
 test/wave6-concept-provenance-beliefs.test.ts
+test/withdrawal-files-load.test.ts
+test/withdrawal-files-write.test.ts
 test/withdrawal-files.test.ts
 test/withdrawal-keeps-trust-9739.test.ts
 test/withdrawal-overlay-concurrency.test.ts

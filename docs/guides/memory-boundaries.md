@@ -531,8 +531,8 @@ accepted and pending, and the fact is still recalled. The withdrawal itself is
 a database row, and it gets a small file of its own in the source's repository
 (`.gbrain/withdrawals/`) with a fingerprint of the claim, never its text. A brain
 rebuilt from Git reads those files and still refuses the claim. Some withdrawals
-have no such file, for example those on private pages of a `canonical: git`
-source: [which ones, and why](../architecture/system-of-record.md#withdrawals-in-git).
+have no such file, for example those on private pages that aren't in Git:
+[which ones, and why](../architecture/system-of-record.md#withdrawals-in-git).
 Only the database backup has them. A page write or sync of a struck row imports
 an expired fact and withdraws nothing by itself.
 

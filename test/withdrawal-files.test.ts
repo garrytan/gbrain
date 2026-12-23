@@ -4,56 +4,23 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { censusGitGap, describeGitGap } from '../src/commands/sources-git-gap.ts';
 import { performSync } from '../src/commands/sync.ts';
-import type { BrainEngine } from '../src/core/engine.ts';
 import { parseWithdrawal, serializeWithdrawal, syncWithdrawalFiles, withdrawalPath, WITHDRAWALS_DIR, type FiledWithdrawal } from '../src/core/facts/withdrawal-files.ts';
 import { isFactWithdrawn } from '../src/core/facts/withdrawal.ts';
-import type { OperationContext } from '../src/core/ops/contract.ts';
-import { operationsByName } from '../src/core/operations.ts';
 import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
-import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
-import { durableGitRepo, git } from './helpers/git-publication.ts';
+import { git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { call, commitEntry, databaseOnlyFact, entry, filed, ledger, oldWithdrawal, person, setup, strict, subjects, sync } from './helpers/withdrawal-files.ts';
 
 const CLAIM = 'Keeps a rooftop beehive wfiles';
-const setup = ({ root }: { root: string }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); };
-const strict = (engine: BrainEngine) => engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
-const call = (ctx: OperationContext, name: string, params: Record<string, unknown>) =>
-  operationsByName[name]!.handler(ctx, { request_id: randomUUID(), wait_ms: 30_000, ...params }) as Promise<Record<string, any>>;
-const person = (name: string, extra = '') => `---\ntype: person\ntitle: ${name}\n${extra}---\n\nFictional.\n`;
-const filed = (root: string) => git(root, 'ls-tree', '-r', '--name-only', 'HEAD', '--', '.gbrain/withdrawals').split('\n').filter(Boolean);
-const subjects = (root: string) => filed(root).map(path => JSON.parse(/subject: (.*)/.exec(git(root, 'show', `HEAD:${path}`))![1]!) as string).sort();
-const sync = (engine: BrainEngine) => performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
-const ledger = (engine: BrainEngine) => engine.executeRaw<{ subject: string }>(`SELECT subject FROM fact_withdrawals WHERE source_id='default' ORDER BY subject`).then(rows => rows.map(row => row.subject));
-
-/** A fact with no row in any file; with `conversation`, one that extraction made from that page. */
-async function databaseOnlyFact(engine: BrainEngine, fact: string, entity: string, conversation: string | null = null): Promise<number> {
-  const attribution = await maintenanceAttribution(engine);
-  const [row] = await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw<{ id: number }>(
-    `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num)
-     VALUES ('default', $1, $2, 'fact', 'world', $3, $4, $5) RETURNING id`,
-    [entity, fact, conversation ? 'cli:extract-conversation-facts' : 'chat', conversation, conversation ? 1 : null]), attribution));
-  return Number(row!.id);
-}
-
-const entry = async (engine: BrainEngine, claim: string, subject: string): Promise<FiledWithdrawal> => ({ visibility: 'world', subject, withdrawn_on: '2026-01-02',
-  fact_hash: (await engine.executeRaw<{ hash: string }>('SELECT gbrain_fact_fingerprint($1) AS hash', [claim]))[0]!.hash });
-
-function commitEntry(root: string, withdrawal: FiledWithdrawal, path = withdrawalPath(withdrawal)): void {
-  mkdirSync(dirname(join(root, path)), { recursive: true });
-  writeFileSync(join(root, path), serializeWithdrawal(withdrawal));
-  git(root, 'add', '--', path);
-  git(root, 'commit', '-qm', 'a forgotten fact from another clone');
-}
 
 test('a withdrawal file reads back as written, and one whose content is not its name does not validate', () => {
   const withdrawal: FiledWithdrawal = { visibility: 'private', subject: '*', fact_hash: 'ab'.repeat(32), withdrawn_on: '2026-12-23' };
@@ -174,7 +141,7 @@ for (const backend of testBackends()) describe(`[${backend}] forgotten facts in 
   test('on an ordinary source, a private page with a committed file may be named and one without may not', () => managedBrain(async ({ engine, ctx, root }) => {
     expect(await call(ctx, 'put_page', { slug: 'people/secret-example', content: person('Secret Example', 'visibility: private\n') })).toMatchObject({ state: 'committed' });
     await settleManagedGitEffects(engine);
-    await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash) SELECT 'default','world','people/secret-example', gbrain_fact_fingerprint($1)`, [CLAIM]);
+    await oldWithdrawal(engine, CLAIM, 'people/secret-example');
     await engine.executeRaw(`UPDATE pages SET source_path=NULL WHERE slug='people/secret-example'`);
     expect((await censusGitGap(engine, 'default', { sample: 0 })).withdrawals).toEqual({ in_git: 0, to_commit: 0, kept_in_database: { private_page: 1 } });
     await engine.executeRaw(`UPDATE pages SET source_path='people/secret-example.md' WHERE slug='people/secret-example'`);
@@ -182,24 +149,26 @@ for (const backend of testBackends()) describe(`[${backend}] forgotten facts in 
     expect(filed(root)).toEqual([]);
   }, { databaseUrl, setup }), 180_000);
 
-  test('withdrawals made before the upgrade get their files at the next sync, and git-gap counts them first without writing', () => managedBrain(async ({ engine, root }) => {
-    await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash) SELECT 'default','world','people/p-' || n, gbrain_fact_fingerprint('Old claim ' || n) FROM generate_series(1,40) n`);
+  test('withdrawals made before the upgrade get their files at the next sync, and git-gap counts them first without writing', () => managedBrain(async ({ engine, ctx, root }) => {
+    await call(ctx, 'put_page', { slug: 'people/alice-example', content: person('Alice Example') });
+    await settleManagedGitEffects(engine);
+    for (let n = 1; n <= 5; n++) await oldWithdrawal(engine, `Old claim ${n}`, 'people/alice-example');
+    await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash) SELECT 'default','world','people/p-' || n, gbrain_fact_fingerprint('Gone claim ' || n) FROM generate_series(1,40) n`);
     const head = git(root, 'rev-parse', 'HEAD');
     const census = await censusGitGap(engine, 'default', { sample: 0 });
-    expect(census.withdrawals).toEqual({ in_git: 0, to_commit: 40, kept_in_database: {} });
-    expect(describeGitGap(census)).toContain('0 with a file in Git, 40 for the next sync to write');
+    expect(census.withdrawals).toEqual({ in_git: 0, to_commit: 5, kept_in_database: { origin_unknown: 40 } });
+    expect(describeGitGap(census)).toContain('0 with a file in Git, 5 for the next sync to write');
     expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
     expect(git(root, 'status', '--porcelain')).toBe('');
     await sync(engine);
-    expect(filed(root)).toHaveLength(40);
-    expect((await censusGitGap(engine, 'default', { sample: 0 })).withdrawals).toEqual({ in_git: 40, to_commit: 0, kept_in_database: {} });
+    expect(filed(root)).toHaveLength(5);
+    expect((await censusGitGap(engine, 'default', { sample: 0 })).withdrawals).toEqual({ in_git: 5, to_commit: 0, kept_in_database: { origin_unknown: 40 } });
   }, { databaseUrl, setup }), 180_000);
 
   test('a checkout whose .gitignore covers the folder keeps them in the database and leaves no file behind', () => managedBrain(async ({ engine, root }) => {
     writeFileSync(join(root, '.gitignore'), '.gbrain/\n');
     git(root, 'commit', '-qam', 'ignore');
-    const { fact_hash } = await entry(engine, CLAIM, '*');
-    await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash) VALUES('default','world','*',$1)`, [fact_hash]);
+    await oldWithdrawal(engine, CLAIM, '*');
     await sync(engine);
     expect(filed(root)).toEqual([]);
     expect(existsSync(join(root, WITHDRAWALS_DIR))).toBe(false);
@@ -207,8 +176,7 @@ for (const backend of testBackends()) describe(`[${backend}] forgotten facts in 
   }, { databaseUrl, setup }), 180_000);
 
   test('a read-only mirror and a brain that writes no files get no file', () => managedBrain(async ({ engine, root }) => {
-    const { fact_hash } = await entry(engine, CLAIM, '*');
-    await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash) VALUES('default','world','*',$1)`, [fact_hash]);
+    await oldWithdrawal(engine, CLAIM, '*');
     await engine.executeRaw(`UPDATE sources SET config = config || '{"mirror_read_only":"true"}'::jsonb WHERE id='default'`);
     await syncWithdrawalFiles(engine, 'default', root, { write: true });
     expect(filed(root)).toEqual([]);
@@ -226,6 +194,7 @@ for (const backend of testBackends()) describe(`[${backend}] forgotten facts in 
       setup({ root: dir });
       await engine.executeRaw(`UPDATE sources SET local_path=$1 WHERE id='default'`, [dir]);
       const { fact_hash } = await entry(engine, CLAIM, '*');
+      await engine.executeRaw(`INSERT INTO facts(source_id,fact,kind,visibility,source,expired_at) VALUES('default',$1,'fact','world','chat',now())`, [CLAIM]);
       await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at) VALUES('default','world','*',$1,'2026-01-02T10:00:00Z')`, [fact_hash]);
       writeFileSync(join(dir, 'draft.md'), 'Not committed yet.\n');
       const run = () => performSync(engine, { sourceId: 'default', repoPath: dir, noPull: true, noEmbed: true, noExtract: true });

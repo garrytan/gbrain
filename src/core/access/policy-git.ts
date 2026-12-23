@@ -316,7 +316,7 @@ export async function withCommittedPolicy<T>(engine: BrainEngine, sourceId: stri
   const root = repoPath ?? await sourcePolicyRoot(engine, sourceId);
   await syncAccessPolicyAt(engine, sourceId, root, 'HEAD');
   const { syncWithdrawalFiles } = await import('../facts/withdrawal-files.ts');
-  await syncWithdrawalFiles(engine, sourceId, root);
+  await syncWithdrawalFiles(engine, sourceId, root, { required: true, log: serr });
   const result = await run();
   await syncAccessPolicyAt(engine, sourceId, root, 'HEAD', serr);
   await syncWithdrawalFiles(engine, sourceId, root, { write: true, log: serr });

@@ -432,13 +432,18 @@ Do not delete these files.
 - A struck `forgotten:` row in a page is no withdrawal by itself, because anyone
   who may write the page can type one.
 - After a rebuild the withdrawal has its day, without the time.
+- After a rename the claim stays withdrawn under both names.
+- A sync that can't read these files stops before it imports a page, because the
+  forgotten facts could come back. In a sparse partial clone, run
+  `git sparse-checkout add .gbrain/withdrawals` once.
 
 These withdrawals stay in the database only, and `git-gap` counts them by reason:
 
 | Reason | Which |
 |---|---|
-| `private_page` | The page, or the page the fact came from, is private and has no file in Git. On a `canonical: git` source that is every private page. |
-| `origin_unknown` | On a `canonical: git` source: the fact or its page is gone from the database, or the fact is about a name without a page and isn't on any page. GBrain can't tell whether it was private. |
+| `private_page` | The page, or a page the fact came from, is private and its file isn't in Git. On a `canonical: git` source that is every private page. |
+| `origin_unknown` | The fact or its page is gone from the database, or the fact is about a name without a page and isn't on a `memory/unattributed` page. GBrain can't tell whether it was private. |
+| `commits_off` | GBrain doesn't commit pages in this checkout. `gbrain sources writer git-durability <source-id> --enable` turns that on for a managed source. |
 | `db_only_prefix` | The page is under a `storage.db_only` folder. |
 | `git_ignored` | The repository's `.gitignore` covers `.gbrain/`. |
 | `mirror_source`, `other_writer` | GBrain doesn't write this checkout. |

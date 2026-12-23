@@ -121,7 +121,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   // when .gbrain/access.yml is the only changed path (the delta below skips dot paths).
   if (!opts.dryRun) {
     await syncAccessPolicyAt(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, headCommit, serr);
-    await syncWithdrawalFiles(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, { rev: headCommit });
+    await syncWithdrawalFiles(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, { rev: headCommit, required: true, log: serr });
   }
 
   opts = await applyPersistedScopeConfig(engine, opts);
