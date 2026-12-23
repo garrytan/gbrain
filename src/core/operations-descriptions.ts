@@ -58,7 +58,7 @@ export function buildQueryDescription(c: CallableToolPredicate = ALL_CALLABLE): 
     ? ' Personal: ' + personal.join(', ') + '; transcripts: `gbrain transcripts recent`.'
     : ' Transcripts: `gbrain transcripts recent`.';
   return (
-    'Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call, needs a chat key (adds synonyms). Still top-K; return_unit: sections or chats.' +
+    'Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call, needs a chat key (synonym expansion). Still top-K; return_unit: sections or chats.' +
     (c('list_pages') ? ' Lists: list_pages.' : '') +
     (c('search') ? ' Exact tokens: `search` is cheaper.' : '') +
     personalClause +
