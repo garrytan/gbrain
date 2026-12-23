@@ -11,9 +11,11 @@
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
+import { sealPageTextProjection } from '../page-state/projections.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { sha256 } from './digest.ts';
 import { gitBytes } from './pending-import.ts';
+import { sealSegmentedPage } from './segmented-apply.ts';
 import { readBlobs } from './sync-git-stream.ts';
 import { readSyncImportProvenance } from './sync-holds.ts';
 import { gbrainWroteHeldBytes } from './unimported-file.ts';
@@ -32,6 +34,7 @@ export async function tagsFileLost(engine: BrainEngine, input: {
   if (!record) return { lost: [], checked: false };
   const had = new Set<string>();
   const read = async (oids: ReadonlyArray<string | null | undefined>): Promise<boolean> => {
+    // silent-read-ok: unread versions answer false, so `checked` stays unset and a later sync --full reads the page again
     const blobs = await readBlobs(root, [...new Set(oids.filter(oid => typeof oid === 'string'))], BLOB_BYTES).catch(() => null);
     if (!blobs) return false;
     for (const blob of blobs.values()) for (const tag of parseMarkdown(blob.toString('utf8'), `${page.slug}.md`).tags) had.add(tag);
@@ -45,6 +48,19 @@ export async function tagsFileLost(engine: BrainEngine, input: {
     checked = !!versions && await read(versions);
   }
   return { lost: missing.filter(tag => had.has(tag)), checked };
+}
+
+/** Takes the lost tags off the page. An import that writes nothing else saved no version of it, so the one that holds the tags is saved here. */
+export async function takeLostTags(tx: BrainEngine, at: { source_id: string; slug: string }, lost: readonly string[], noop: boolean, preimage?: PageSnapshot | null): Promise<void> {
+  const source = { sourceId: at.source_id };
+  if (noop) await tx.createVersion(at.slug, preimage ? { ...source, preimage } : source);
+  for (const tag of lost) await tx.removeTag(at.slug, tag, source);
+}
+
+/** Losing a tag moved the page's revision and left its text as it is, so text that was current stays current. */
+export async function sealAfterTagsLost(tx: BrainEngine, at: { source_id: string; slug: string }, base: PageSnapshot | null | undefined, live: PageSnapshot | null): Promise<void> {
+  if (!live || base?.page.text_projection_revision !== base?.revision) return;
+  await (isSegmentedPage(live.page) ? sealSegmentedPage(tx, Number(live.page.id)) : sealPageTextProjection(tx, at.slug, at.source_id, live));
 }
 
 /** The file's blobs since the page exists, back to the commit that added the file, the one before each commit included: an older, deleted file at the path is no version of this page. */

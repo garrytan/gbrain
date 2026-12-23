@@ -101,7 +101,7 @@ export async function pageCameFromBytes(engine: BrainEngine, snapshot: PageSnaps
   const parsed = parseMarkdown(file, `${page.slug}.md`);
   if (storedLabelsToKeep(page.frontmatter as Record<string, unknown>, parsed.frontmatter).length
     || preserveDbOnlyBodyFences({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: page.compiled_truth, tail: page.timeline ?? '' }).preserved) return false;
-  const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [page.source_id]);
+  const source = await engine.readSourceIncarnation(page.source_id);
   const record = source && await readSyncImportProvenance(engine, page.source_id, source.incarnation, Number(page.id));
   if (!record || record.revision !== revision || record.disk_sha256 !== hash) return false;
   const head = await committedBlob(root, path);

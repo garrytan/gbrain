@@ -729,7 +729,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   const settings = await readLevelSettings(engine, context, scope, input);
   timings.setup = t();
   if (!settings) return null;
-  const { slugMode, exclude, pack, mirror, strategy, includeHidden, keepDbPrefixes, storage, dbOnlyUnknown, workingConfig, metafilePages, strict } = settings;
+  const { slugMode, exclude, pack, mirror, strategy, includeHidden, keepDbPrefixes, storage, dbOnlyUnknown, workingConfig, metafilePages, strict, recheckTags } = settings;
   const sourceRelative = (gitPath: string) => (scope ? gitPath.slice(scope.length + 1) : gitPath);
   let metafilePage: (gitPath: string) => boolean = () => false;
   // Eligibility of a path outside the cached tree (every path of the tree is eligible); origins validate per call: a
@@ -774,8 +774,6 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     treeReuse = reuse; if (cache) cache.tree = { key: treeKey, tree, colon };
     return { tree, colon };
   };
-  // #13300: a full pass reads a tagged page of a checkout nothing on this host commits again until an import checked its tags.
-  const recheckTags = (input.pass ? !!input.pass.episodeFullId : input.full === true) && await foreignCheckout(engine, sourceId, context.binding);
   // The Git level, the database snapshot and the holds are independent reads: they overlap, so each key times its own
   // read and `reads` is the wall time of the three together.
   const timed = async <T>(key: string, read: () => Promise<T>): Promise<T> => { const st = timer(); try { return await read(); } finally { timings[key] = st(); } };
@@ -1040,9 +1038,9 @@ async function eligibleListing(gitRoot: string, head: string, scope: string, opt
   return { tree, colon, reuse: listed.reuse };
 }
 
-async function readLevelSettings(engine: BrainEngine, context: ManagedSyncContext, scope: string, input: { workingTree?: boolean; pass?: PassLevelInput }) {
+async function readLevelSettings(engine: BrainEngine, context: ManagedSyncContext, scope: string, input: { full?: boolean; workingTree?: boolean; pass?: PassLevelInput }) {
   const { sourceId, root } = context;
-  const [company, slugModeRead, excludeRead, includeHiddenRead, workingRead, packRead, mirrorRead, metafilePagesRead] = await Promise.allSettled([
+  const [company, slugModeRead, excludeRead, includeHiddenRead, workingRead, packRead, mirrorRead, metafilePagesRead, foreignRead] = await Promise.allSettled([
     currentCompanyBrainSync(sourceId) ? Promise.resolve(true) : getCompanyBrainProfile(engine, sourceId).then(profile => !!profile),
     scope && input.pass?.slugMode ? Promise.resolve(input.pass.slugMode) : scope ? resolveSlugRootMode(engine, { sourceId, explicitGitRoot: false, slugPrefix: resolveSlugForPath(join(scope, 'x.md')).slice(0, -2), dryRun: true }) : Promise.resolve('git-root' as const),
     syncExcludePatterns(engine, [...input.pass?.exclude ?? []]),
@@ -1051,12 +1049,14 @@ async function readLevelSettings(engine: BrainEngine, context: ManagedSyncContex
     input.pass?.noSchemaPack ? Promise.resolve(null) : loadActivePackForEngine(engine, { remote: false, sourceId }).catch(() => null),
     sourceMirrorReadOnly(engine, sourceId),
     readMetafilePagesMode(engine),
+    // #13300: a full pass reads a tagged page of a checkout nothing on this host commits again until an import checked its tags.
+    (input.pass ? !!input.pass.episodeFullId : input.full === true) ? foreignCheckout(engine, sourceId, context.binding) : Promise.resolve(false),
   ]);
   const settled = <T>(read: PromiseSettledResult<T>): T => { if (read.status === 'rejected') throw read.reason; return read.value; };
   if (settled(company)) return null;
   let storageInvalid = false;
   const storage = (() => { try { return loadStorageConfig(root); } catch { storageInvalid = true; return null; } })();
-  return { slugMode: settled(slugModeRead), exclude: settled(excludeRead), pack: settled(packRead), mirror: settled(mirrorRead), workingConfig: settled(workingRead),
+  return { slugMode: settled(slugModeRead), exclude: settled(excludeRead), pack: settled(packRead), mirror: settled(mirrorRead), workingConfig: settled(workingRead), recheckTags: settled(foreignRead),
     metafilePages: settled(metafilePagesRead), strict: context.source.config?.canonical === 'git', strategy: input.pass?.strategy ?? (context.source.config?.strategy as string | undefined) ?? 'markdown',
     includeHidden: [...new Set([...input.pass?.includeHidden ?? [], ...(settled(includeHiddenRead) ?? '').split(/[\n,]/).map(v => v.trim()).filter(Boolean)].map(v => v.endsWith('/') ? `${v}**` : v))],
     keepDbPrefixes: storage?.keep_db ?? [], storage, dbOnlyUnknown: storageInvalid || hasUnresolvedDbOnlyDeclaration(root, storage) };
