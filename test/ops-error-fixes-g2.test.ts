@@ -182,6 +182,13 @@ describe('get_write_attribution', () => {
     expect(cli.fix?.argv).toEqual(['gbrain', 'attribution', 'notes/x', '--fact', '1']);
   });
 
+  test('#11636: the suggestion does not promise a row the fix may not pick', async () => {
+    const cli = await envelopeOf('get_write_attribution', ctx('cli'), { slug: 'notes/x', take: 7, fact: 3 });
+    expect(cli.fix?.argv).toEqual(['gbrain', 'attribution', 'notes/x', '--fact', '3']);
+    expect(cli.suggestion).toContain('attributes one of the rows you named');
+    expect(cli.suggestion).not.toContain('first');
+  });
+
   test('a non-positive row id names the param on MCP', async () => {
     const env = await envelopeOf('get_write_attribution', ctx('http'), { slug: 'notes/x', fact: -1 });
     expect(env.code).toBe('invalid_params');

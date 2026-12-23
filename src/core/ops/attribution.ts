@@ -166,7 +166,7 @@ const get_write_attribution: Operation = {
     const timeline = positiveInt(ctx, p.timeline, 'timeline');
     if ([fact, take, timeline].filter(v => v !== undefined).length > 1) {
       throw opError('invalid_params', `Pass at most one of ${paramName(ctx, 'fact')}, ${paramName(ctx, 'take')} or ${paramName(ctx, 'timeline')}.`,
-        'Make one call per row; fix attributes the first row you named.',
+        'Make one call per row; fix attributes one of the rows you named.',
         { docs: DOCS, ...(SLUG.test(slug) ? { fix: attributionCall(slug, { fact, take, timeline }) } : {}) });
     }
     const policy = await readPolicyOpts(ctx);

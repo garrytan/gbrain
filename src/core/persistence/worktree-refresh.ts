@@ -1415,7 +1415,7 @@ async function resumeHeld(engine: BrainEngine, git: Git, sourceId: string, refre
   }
   const recovered = { refresh_id: row.id, state: row.state, previous_holder: (row.outcome.previous_holder as RefreshHolder | null | undefined) ?? null };
   if (row.state !== 'syncing') return { ...empty, status: 'abandoned', refresh_id: row.id, source_ids: row.source_ids, old_head: row.old_head,
-    target_head: row.target_head, upstream_ref: row.upstream_ref, next: `The interrupted refresh was rolled back without moving HEAD; start again with gbrain sources refresh ${sourceId}`,
+    target_head: row.target_head, upstream_ref: row.upstream_ref,
     recovered: { ...recovered, status: 'abandoned' } };
   startPersistenceConsumer(engine, consumerConfig(engine));
   const sync = await syncMembers(engine, git, row, root, syncBudgetMs, undefined, run);

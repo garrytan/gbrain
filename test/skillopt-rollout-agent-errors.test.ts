@@ -89,6 +89,19 @@ describe('GST-1054: SkillOpt rollout tool errors carry the MCP error text', () =
     expect(asAgentToolError(stop, 'get_page', { sourceId: 'default' }, new Set(['get_page']))).toBe(stop);
   });
 
+  test('#8463: a read error names a source the grant can read, and none when it can read none', async () => {
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-a-example', 'source-a-example'), ('source-b-example', 'source-b-example') ON CONFLICT DO NOTHING");
+    await engine.executeRaw("INSERT INTO oauth_clients (client_id, client_name, scope, source_id, federated_read) VALUES ('narrowed-example', 'narrowed-example', 'read', 'source-a-example', ARRAY['source-a-example'])");
+    const asking = (sources: string[]) => ({ engine, config: { engine: 'pglite' }, remote: true, sourceId: sources[0]!, dryRun: false, logger: { info() {}, warn() {}, error() {} },
+      auth: { token: 'fixture', clientId: 'narrowed-example', principal: { kind: 'oauth_client', id: 'narrowed-example' }, scopes: ['read'], allowedSources: sources, allowedOperations: ['get_page'] } }) as OperationContext;
+    const narrowed = await thrownMessage(await rolloutHandlers(asking(['default', 'source-a-example'])), asOfWindow);
+    expect((JSON.parse(narrowed) as { fix?: { argv?: string[] } }).fix?.argv).toEqual(['gbrain', 'get', '--known-as-of', '2026-10-01T12:00:00Z', '--source', 'source-a-example', '--', SLUG]);
+    const denied = await thrownMessage(await rolloutHandlers(asking(['source-b-example'])), asOfWindow);
+    expect(JSON.parse(denied).code).toBe('invalid_params');
+    expect(denied).not.toContain('__denied__');
+    expect(denied).not.toContain('source-b-example');
+  });
+
   test('a remote rollout whose grant was revoked reads the permission_denied error with its fix', async () => {
     const remote: OperationContext = { engine, config: { engine: 'pglite' }, remote: true, sourceId: 'default', dryRun: false,
       logger: { info() {}, warn() {}, error() {} },
