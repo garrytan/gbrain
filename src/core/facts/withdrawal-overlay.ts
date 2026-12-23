@@ -314,7 +314,7 @@ export function plainFactsLayout(body: string): string {
   return body;
 }
 
-/** Both bodies of a page with `render` applied, for a comparison: `renderFactsFences` leaves out what rendering loses, `plainFactsLayout` only the layout. */
+/** Both bodies of a page with `render` applied, for a comparison: `renderFactsFences` leaves out what rendering loses, `plainFactsLayout` only the layout (#13031: older versions stored a page with a forgotten row with its table rendered, and left the file as its author laid it out). */
 export function renderFactsBodies(page: { compiled_truth: string; timeline?: string | null }, render = renderFactsFences) {
   return { compiled_truth: render(page.compiled_truth), timeline: render(page.timeline ?? '') };
 }

@@ -703,6 +703,16 @@ function verdictToResolution(verdict: JudgeVerdict, resolvedByLabel: string): Ta
  */
 const GRADE_TAKES_PHASE_DEADLINE_MS = 30 * 60 * 1000;
 
+/**
+ * A managed write of a verdict failed: drop the cached verdict so the next run grades the take again instead of skipping
+ * it as already applied. Where the next run would be refused too, keep the paid verdict for `gbrain takes grades`
+ * instead of buying it again every run (#13031).
+ */
+async function releaseUnappliedVerdict(engine: BrainEngine, refused: boolean, key: [takeId: number, promptVersion: string, judgeModelId: string, evidenceSignature: string]): Promise<void> {
+  await engine.executeRaw(`${refused ? 'UPDATE take_grade_cache SET applied=false' : 'DELETE FROM take_grade_cache'}
+    WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`, key);
+}
+
 class GradeTakesPhase extends BaseCyclePhase {
   readonly name = 'grade_takes' as CyclePhase;
   protected readonly budgetUsdKey = 'cycle.grade_takes.budget_usd';
@@ -1081,12 +1091,7 @@ class GradeTakesPhase extends BaseCyclePhase {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
-          // Managed: drop the cached verdict so the next run grades the take
-          // again instead of skipping it as already applied. Where the next run would be refused too, keep the paid
-          // verdict for `gbrain takes grades` instead of buying it again every run (#13031).
-          if (managed) await engine.executeRaw(`${refuses ? 'UPDATE take_grade_cache SET applied=false' : 'DELETE FROM take_grade_cache'}
-            WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`,
-          [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
+          if (managed) await releaseUnappliedVerdict(engine, refuses, [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
         }
       }
 
