@@ -58,6 +58,12 @@ const originals = { pglite: PGLiteEngine.prototype.getRawData, postgres: Postgre
     const older = await source.insertFact({ fact: 'synthetic older fact', kind: 'fact', source: 'test', visibility: 'world', valid_from: new Date('2026-01-02T03:04:05.678Z') }, { source_id: 'default' });
     const newer = await source.insertFact({ fact: 'synthetic newer fact', kind: 'fact', source: 'test' }, { source_id: 'default' });
     await source.executeRaw('UPDATE facts SET superseded_by = $1, expired_at = now() WHERE id = $2', [newer.id, older.id]);
+    await source.executeRaw(`DO $$ BEGIN
+      PERFORM set_config('gbrain.write_trust_tier', 'operator_curated', true), set_config('gbrain.write_origin', '{"op": "remember"}', true),
+        set_config('gbrain.write_principal_kind', 'local_cli', true), set_config('gbrain.write_principal_id', 'owner', true);
+      INSERT INTO facts (source_id, fact, kind, source) VALUES ('default', 'synthetic attributed fact', 'fact', 'test');
+      UPDATE facts SET superseded_by = (SELECT max(id) FROM facts), expired_at = now() WHERE fact = 'synthetic older fact';
+    END $$`);
     await source.executeRaw("INSERT INTO loop_suppressions (source_id, kind, value) VALUES ('default', 'sender', 'alice@example.com')");
     await source.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, evidence, detector, confidence) VALUES ('default', 'k1', 'decision_pending', 'synthetic loop', '[{"b": 1.50, "a": "x"}]', 'manual', 0.7)`);
     await source.executeRaw(`INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
@@ -121,7 +127,7 @@ const originals = { pglite: PGLiteEngine.prototype.getRawData, postgres: Postgre
       expect(before).toHaveLength(1);
       expect(await target.executeRaw(kept)).toEqual(before);
       expect(await target.executeRaw('SELECT (SELECT count(*)::int FROM pages) AS pages, (SELECT count(*)::int FROM facts) AS facts, (SELECT count(*)::int FROM open_loops) AS loops, (SELECT count(*)::int FROM loop_suppressions) AS mutes, (SELECT count(*)::int FROM files) AS files, (SELECT count(*)::int FROM links) AS links, (SELECT count(*)::int FROM timeline_entries) AS entries'))
-        .toEqual([{ pages: 4, facts: 2, loops: 1, mutes: 1, files: 1, links: 1, entries: 2 }]);
+        .toEqual([{ pages: 4, facts: 3, loops: 1, mutes: 1, files: 1, links: 1, entries: 2 }]);
     } finally { if (down) await target.disconnect(); }
     for (const table of ['pages', 'facts', 'open_loops', 'loop_suppressions', 'files']) await brain.engine.executeRaw(`DELETE FROM ${table}`);
   }, 240_000);

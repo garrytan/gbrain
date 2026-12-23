@@ -92,27 +92,40 @@ const REFILLED_BY_PAGE = {
            WHERE te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%'`,
 };
 
-/** Set by the target itself: its page ids, the time of its own last write, and vectors, which can have another size there. Every other column is copied as it is. */
+/** Set by the target itself: its page ids, the time of its own last write, and vectors, which can have another size there. */
 const TARGET_OWN_COLUMNS: ReadonlySet<string> = new Set(['page_id', 'last_written_at', 'embedding']);
+
+/** What the copier can leave where the source has something else: the target's triggers reset who wrote a fact, and `superseded_by` is filled in last. */
+const LEFT_BY_COPY: Readonly<Record<string, string | null>> = {
+  trust_tier: 'unknown', write_origin: null, last_write_request_id: null, last_write_principal_kind: null, last_write_principal_id: null, superseded_by: null,
+};
+/** The columns of `files` that the copier fills in when the source has none: any time, but only empty metadata. */
+const FILLED_BY_COPY: Readonly<Record<string, (held: string | null) => boolean>> = { metadata: (held) => held === '{}', created_at: () => true };
+const asCopied = (column: string, held: string | null, from: string | null) =>
+  held === from || (column in LEFT_BY_COPY && held === LEFT_BY_COPY[column]) || (from === null && FILLED_BY_COPY[column]?.(held) === true);
 
 const plain = (value: unknown) => value === null || value === undefined ? null : value instanceof Date ? value.toISOString() : typeof value === 'object' ? JSON.stringify(value) : String(value);
 
 /** What the target would lose if the copier refilled its tables now: the first kind of row that the source does not have in the same form. */
 async function targetOnlyRows(source: BrainEngine, target: BrainEngine): Promise<string | null> {
-  const count = (held: string[], from: string[]) => { const known = new Set(from); return held.filter((row) => !known.has(row)).length; };
   const message = (table: string, rows: number) => `the target's ${table} table has ${rows} row(s) that are not on the source or differ from it.`;
   for (const table of ['facts', 'open_loops', 'loop_suppressions', 'files']) {
     const onSource = new Set(await tableColumns(source, table));
     const columns = (await tableColumns(target, table)).filter((column) => onSource.has(column) && !TARGET_OWN_COLUMNS.has(column));
     if (columns.length === 0) continue;
     const read = async (engine: BrainEngine) => (await engine.executeRaw<Record<string, unknown>>(`SELECT ${columns.map((column) => `"${column}"`).join(', ')} FROM ${table}`))
-      .map((row) => JSON.stringify(columns.map((column) => plain(row[column]))));
-    const held = await read(target), rows = held.length === 0 ? 0 : count(held, await read(source));
+      .map((row) => columns.map((column) => plain(row[column])));
+    const held = await read(target);
+    if (held.length === 0) continue;
+    const fixed = columns.map((column) => !(column in LEFT_BY_COPY) && !(column in FILLED_BY_COPY));
+    const name = (row: Array<string | null>) => JSON.stringify(row.filter((_value, i) => fixed[i]));
+    const from = Map.groupBy(await read(source), name);
+    const rows = held.filter((row) => !from.get(name(row))?.some((other) => columns.every((column, i) => asCopied(column, row[i], other[i])))).length;
     if (rows > 0) return message(table, rows);
   }
   for (const [table, sql] of Object.entries(REFILLED_BY_PAGE)) {
     const read = async (engine: BrainEngine) => (await engine.executeRaw<{ name: string }>(sql)).map((row) => row.name);
-    const held = await read(target), rows = held.length === 0 ? 0 : count(held, await read(source));
+    const held = await read(target), from = new Set(held.length === 0 ? [] : await read(source)), rows = held.filter((row) => !from.has(row)).length;
     if (rows > 0) return message(table, rows);
   }
   return null;

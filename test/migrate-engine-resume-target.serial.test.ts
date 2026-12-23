@@ -212,6 +212,10 @@ describe('gbrain migrate continues only when the target is still what the first 
     ['a link a tool made under its own name', (target: PGLiteEngine) => target.addLink('notes/kept', 'notes/edited', '', 'mentions', 'citation-graph'), 'links table has 1 row(s)'],
     ['an entry that belongs to an event page', (target: PGLiteEngine) => target.executeRaw(`INSERT INTO timeline_entries (page_id, event_page_id, date, source, summary, detail)
       SELECT k.id, e.id, '2026-01-02', 'life-chronicle:event:notes/edited', 'Only here', '' FROM pages k, pages e WHERE k.slug = 'notes/kept' AND e.slug = 'notes/edited'`), 'timeline_entries table has 1 row(s)'],
+    ['a copied fact confirmed by its owner', (target: PGLiteEngine) => target.executeRaw(`DO $$ BEGIN
+      PERFORM set_config('gbrain.write_trust_promotion', 'user_confirmed', true);
+      UPDATE facts SET trust_tier = 'user_confirmed';
+    END $$`), 'facts table has 1 row(s)'],
     ['a copied fact made private', (target: PGLiteEngine) => target.executeRaw("UPDATE facts SET visibility = 'private'"), 'facts table has 1 row(s)'],
   ])('%s, only on the target', async (_what, write, named) => {
     if (named.startsWith('facts')) await source.insertFact({ fact: 'synthetic copied fact', kind: 'fact', source: 'test', visibility: 'world' }, { source_id: 'default' });
@@ -233,10 +237,18 @@ describe('gbrain migrate continues only when the target is still what the first 
     const older = await source.insertFact({ fact: 'synthetic older fact', kind: 'fact', source: 'test', visibility: 'world', valid_from: new Date('2026-01-02T03:04:05.678Z') }, { source_id: 'default' });
     const newer = await source.insertFact({ fact: 'synthetic newer fact', kind: 'fact', source: 'test' }, { source_id: 'default' });
     await source.executeRaw('UPDATE facts SET superseded_by = $1, expired_at = now() WHERE id = $2', [newer.id, older.id]);
+    await source.executeRaw(`DO $$ BEGIN
+      PERFORM set_config('gbrain.write_trust_tier', 'operator_curated', true), set_config('gbrain.write_origin', '{"op": "remember"}', true),
+        set_config('gbrain.write_principal_kind', 'local_cli', true), set_config('gbrain.write_principal_id', 'owner', true);
+      INSERT INTO facts (source_id, fact, kind, source) VALUES ('default', 'synthetic attributed fact', 'fact', 'test');
+      UPDATE facts SET superseded_by = (SELECT max(id) FROM facts), expired_at = now() WHERE fact = 'synthetic older fact';
+    END $$`);
     await source.executeRaw("INSERT INTO loop_suppressions (source_id, kind, value) VALUES ('default', 'sender', 'alice@example.com')");
     await source.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, evidence, detector, confidence) VALUES ('default', 'k1', 'decision_pending', 'synthetic loop', '[{"b": 1.50, "a": "x"}]', 'manual', 0.7)`);
     await source.executeRaw(`INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
       SELECT source_id, slug, id, 'scan.pdf', 'notes/kept/scan.pdf', 'application/pdf', 10, 'sha256:synthetic', '{"b": 1, "a": [1, 2]}' FROM pages WHERE slug = 'notes/kept'`);
+    await source.executeRaw('ALTER TABLE files ALTER COLUMN metadata DROP NOT NULL');
+    await source.executeRaw("INSERT INTO files (source_id, filename, storage_path, content_hash, metadata) VALUES ('default', 'old.pdf', 'old.pdf', 'sha256:synthetic-old', NULL)");
     for (const linkSource of ['manual', 'citation-graph', 'markdown']) await source.addLink('notes/kept', 'notes/edited', 'why', 'mentions', linkSource);
     await source.addLink('notes/edited', 'notes/fails-once', 'to the page that fails', 'mentions', 'manual');
     await source.executeRaw(`INSERT INTO timeline_entries (page_id, event_page_id, date, source, summary, detail)
@@ -244,7 +256,23 @@ describe('gbrain migrate continues only when the target is still what the first 
     await interruptedRun();
     expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
     const counts = 'SELECT (SELECT count(*)::int FROM facts) AS facts, (SELECT count(*)::int FROM open_loops) AS loops, (SELECT count(*)::int FROM loop_suppressions) AS mutes, (SELECT count(*)::int FROM files) AS files, (SELECT count(*)::int FROM links) AS links, (SELECT count(*)::int FROM timeline_entries) AS entries';
-    expect(await onTarget((target) => target.executeRaw(counts))).toEqual([{ facts: 2, loops: 1, mutes: 1, files: 1, links: 4, entries: 1 }]);
+    expect(await onTarget((target) => target.executeRaw(counts))).toEqual([{ facts: 3, loops: 1, mutes: 1, files: 2, links: 4, entries: 1 }]);
+  }, 180_000);
+
+  test('a run that stopped before it restored which fact replaced which does not block the retry', async () => {
+    const older = await source.insertFact({ fact: 'synthetic older fact', kind: 'fact', source: 'test' }, { source_id: 'default' });
+    const newer = await source.insertFact({ fact: 'synthetic newer fact', kind: 'fact', source: 'test' }, { source_id: 'default' });
+    await source.executeRaw('UPDATE facts SET superseded_by = $1 WHERE id = $2', [newer.id, older.id]);
+    const executeRaw = PGLiteEngine.prototype.executeRaw;
+    let opened: PGLiteEngine | undefined;
+    PGLiteEngine.prototype.executeRaw = function (this: PGLiteEngine, sql: string, ...rest: unknown[]) {
+      if (sql.startsWith('UPDATE facts SET superseded_by')) { opened = this; throw new Error('simulated interruption'); }
+      return executeRaw.call(this, sql, ...rest as []);
+    } as typeof executeRaw;
+    try { await expect(migrate()).rejects.toThrow('simulated interruption'); } finally { PGLiteEngine.prototype.executeRaw = executeRaw; }
+    await opened?.disconnect();
+    expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+    expect(await onTarget((target) => target.executeRaw('SELECT superseded_by::int AS by FROM facts WHERE id = $1', [older.id]))).toEqual([{ by: Number(newer.id) }]);
   }, 180_000);
 
   test('chunks the source has cleared since the page failed do not stay on the target', async () => {

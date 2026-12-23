@@ -432,6 +432,7 @@ the target matches it.
 |---|---|
 | `The target no longer holds any page the previous run copied` | Nothing. The copy starts from the beginning. |
 | `Cannot continue the interrupted migration` | If the target holds anything you need, save it first. Then run the command again with `--force`, which empties the target and copies everything as it is now, or choose an empty target. |
+| `an older gbrain version started it` | The same as above. `--force` keeps the settings that are on the target, also ones you have since removed from your brain, so an empty target is safer. |
 | `the target does not match the source` | Something wrote to your brain during the copy. Stop it, then run the command the message names. |
 | `the target's setting <name> differs from the source`, or `the target has the setting <name> and the source does not` | An earlier run may have copied an old value. Change or remove it on the target, or choose an empty target. |
 
