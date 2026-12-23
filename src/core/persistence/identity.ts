@@ -46,13 +46,16 @@ const credentialMismatch = (path: string, id: string, lane: string) => opError('
 const defaultGrant = (): LocalGrant => ({ sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null });
 export function persistenceHome(): string { return join(configDir(), 'persistence'); }
 
-/** Without hard links another process's file is empty for an instant before `publishExclusive` fills it, so an empty one is read again. */
+/** Without hard links another process's new file is empty for an instant (`publishExclusive`), so an empty one is read again. */
 function readPrivateJson<T>(path: string): T {
   let text = readFileSync(path, 'utf8');
   for (let i = 0; text === '' && i < 20; i++) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     text = readFileSync(path, 'utf8');
   }
+  if (text === '') throw opError('writer_identity_invalid', `${path} is empty.`,
+    'gbrain keeps its own identity or credential in this file, and there is nothing in it; nothing was changed. It is left behind when gbrain is stopped just as it creates the file. If gbrain worked here before, restore the file from a backup. Otherwise delete the empty file and run the command again.',
+    { fix: doctorFix('Checks this installation\'s persistence identity and owner state without changing anything.') });
   return JSON.parse(text) as T;
 }
 /** Exclusive create keeps simultaneous installations on one identity without replacing it. */
@@ -333,7 +336,7 @@ export function takeRegisteredWriterRow(id: string): LocalWriterRow | undefined 
 
 /** Commit replacement and revocation together, then atomically publish the private credential. */
 async function rotateLocalWriter(engine: BrainEngine, lane: 'cli' | 'stdio', grant: LocalGrant, path: string): Promise<LocalRegistration> {
-  const old = JSON.parse(readFileSync(path, 'utf8')) as LocalRegistration;
+  const old = readPrivateJson<LocalRegistration>(path);
   if (old.lane !== lane || typeof old.id !== 'string' || typeof old.credential !== 'string') {
     throw invalidIdentityFile('Local writer registration is invalid.', path, `${lane} writer registration`);
   }
@@ -382,7 +385,7 @@ export async function readLocalWriter(engine: LocalWriterEngine, lane: 'cli' | '
   const brain = await brainIdentity(engine);
   const path = join(persistenceHome(), `${brain}.${lane}.json`);
   if (!existsSync(path)) throw new OperationError('writer_registration_required', 'This installation has no local writer registration.', 'Register it locally, or use authenticated HTTP access.');
-  const local = JSON.parse(readFileSync(path, 'utf8')) as LocalRegistration;
+  const local = readPrivateJson<LocalRegistration>(path);
   await verifyLocalWriter(engine, local);
   return local;
 }

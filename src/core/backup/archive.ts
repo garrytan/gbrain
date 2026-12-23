@@ -1,9 +1,9 @@
 /** Private, bounded, streaming backup container. Paths are data, never shell arguments. */
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, fstatSync, mkdirSync, openSync, readSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, fsyncSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AgentInstallError, assertNoSymlinks, checkedRelativePath, confinedPath, syncDirectory } from '../agent-install/state.ts';
-import { publishExclusive } from '../fs-durable.ts';
+import { isHardlinkUnsupportedCode } from '../fs-durable.ts';
 import { protectNewBackupPath } from './private-path.ts';
 
 const MAGIC = Buffer.from('GBRAIN-BACKUP-1\n');
@@ -60,6 +60,22 @@ export function hashFile(file: string): { size: number; sha256: string } {
   return { size, sha256: hash.digest('hex') };
 }
 
+/**
+ * Gives the finished archive its name, and never replaces a file that has it. Without hard links an exclusively created
+ * empty file takes the name first and the archive is renamed over it: a copy would need the space twice.
+ */
+function publishArchive(temporary: string, output: string): void {
+  try { linkSync(temporary, output); return; }
+  catch (error) { if (!isHardlinkUnsupportedCode((error as NodeJS.ErrnoException).code)) throw error; }
+  const fd = openSync(output, 'wx', 0o600);
+  const empty = fstatSync(fd);
+  closeSync(fd);
+  const now = lstatSync(output, { throwIfNoEntry: false });
+  if (now?.size !== 0 || now.ino !== empty.ino || now.dev !== empty.dev) throw Object.assign(new Error(`EEXIST: another program wrote to '${output}'`), { code: 'EEXIST', path: output });
+  try { renameSync(temporary, output); }
+  catch (error) { if (lstatSync(output, { throwIfNoEntry: false })?.size === 0) unlinkSync(output); throw error; }
+}
+
 /** The finished archive gets its name last, and never replaces a file that has it. */
 export async function writeBackupArchive(output: string, metadata: Record<string, unknown>, files: ArchiveInput[]): Promise<ArchiveManifest> {
   assertNoSymlinks(output);
@@ -75,7 +91,7 @@ export async function writeBackupArchive(output: string, metadata: Record<string
   if (encoded.length > MAX_MANIFEST) fail('Backup manifest is too large.');
   const sizeHeader = Buffer.alloc(4); sizeHeader.writeUInt32BE(encoded.length);
   const temporary = `${output}.partial-${randomUUID()}`;
-  const fd = openSync(temporary, 'wx', 0o600);
+  let fd: number | undefined = openSync(temporary, 'wx', 0o600);
   try {
     await protectNewBackupPath(temporary, 'file');
     writeAll(fd, MAGIC); writeAll(fd, sizeHeader); writeAll(fd, encoded);
@@ -95,9 +111,11 @@ export async function writeBackupArchive(output: string, metadata: Record<string
       if (copied !== entries[i].size || hash.digest('hex') !== entries[i].sha256) fail('A file changed during backup; quiesce writers and retry.');
     }
     fsyncSync(fd);
-    publishExclusive(temporary, output);
+    closeSync(fd);
+    fd = undefined;
+    publishArchive(temporary, output);
     syncDirectory(dirname(output));
-  } finally { closeSync(fd); rmSync(temporary, { force: true }); }
+  } finally { if (fd !== undefined) closeSync(fd); rmSync(temporary, { force: true }); }
   return manifest;
 }
 

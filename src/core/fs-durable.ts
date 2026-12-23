@@ -10,7 +10,7 @@
  * cover the paths that have no descriptor. scripts/check-durable-flush.ts
  * fails on an fsyncSync of a read-only descriptor anywhere else in src/.
  */
-import { closeSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 
 /** Errors Windows returns where it has no directory flush; the rename is already durable there. */
 const WIN32_NO_DIRECTORY_FLUSH = new Set(['EISDIR', 'EPERM', 'EINVAL', 'ENOTSUP']);
@@ -41,12 +41,11 @@ export function isHardlinkUnsupportedCode(code: string | undefined): boolean {
 }
 
 /**
- * Give a finished, flushed and closed file its final name in the same folder. A file that already has that name is
- * never replaced: EEXIST. The caller removes `temporary` afterwards, which may be gone already.
+ * Give a small finished file its final name in the same folder. A file that already has that name is never replaced:
+ * EEXIST. The caller removes `temporary` afterwards.
  *
- * link(2) does this in one step. Without hard links, an exclusively created empty file takes the name first and the
- * finished file is renamed over it, so nobody sees half a file and a large one needs no second copy. A reader can
- * find the empty file for an instant, and a process killed in that instant leaves it behind.
+ * link(2) does this in one step. Without hard links the bytes are written into an exclusively created file, so a
+ * reader can find it empty for an instant, and a process killed in that instant leaves it behind.
  */
 export function publishExclusive(temporary: string, target: string): void {
   try {
@@ -55,14 +54,22 @@ export function publishExclusive(temporary: string, target: string): void {
   } catch (error) {
     if (!isHardlinkUnsupportedCode(errorCode(error))) throw error;
   }
-  closeSync(openSync(target, 'wx', 0o600));
+  const bytes = readFileSync(temporary);
+  const fd = openSync(target, 'wx', 0o600);
   try {
-    if (lstatSync(target).size !== 0) throw Object.assign(new Error(`EEXIST: another process wrote to '${target}'`), { code: 'EEXIST', path: target });
-    renameSync(temporary, target);
+    writeFileSync(fd, bytes);
+    fsyncSync(fd);
   } catch (error) {
-    try { if (lstatSync(target).size === 0) unlinkSync(target); } catch { /* silent-read-ok: the error below says what failed */ }
+    if (isStillAt(fd, target)) unlinkSync(target);
     throw error;
-  }
+  } finally { closeSync(fd); }
+}
+
+/** Whether `path` still names the open file. */
+function isStillAt(fd: number, path: string): boolean {
+  const open = fstatSync(fd);
+  const now = lstatSync(path, { throwIfNoEntry: false });
+  return now?.ino === open.ino && now.dev === open.dev;
 }
 
 export interface DirectoryFlushOptions {

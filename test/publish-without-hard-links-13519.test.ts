@@ -19,6 +19,8 @@ import { writePrivateTokenFile } from '../src/relay-session/paths.ts';
 import { WAVE1B_FIXTURES } from './fixtures/usage-ledger/wave1b-contract-v1.fixtures.ts';
 import { withEnv } from './helpers/with-env.ts';
 
+const EVENT_TIME = Date.parse('2026-12-08T00:01:00.000Z');
+const EVENT = { ...WAVE1B_FIXTURES.pricing_cases[0].event, event_id: 'oc:drive:usage_events:1', source_db_id: 'drive', source_row_id: 1, timestamp_ms: EVENT_TIME };
 let root: string;
 let output: string;
 let spies: Array<{ mockRestore(): void }> = [];
@@ -91,12 +93,33 @@ test('what another program writes into the empty file is not replaced', async ()
   expect(fs.readFileSync(output, 'utf8')).toBe('another backup');
 });
 
-test('when the finished file cannot take the name, no empty file stays behind', () => {
+test('a file that another program moves onto the empty one is not replaced', async () => {
+  noHardLinks();
+  const theirs = join(root, 'drive', 'theirs');
+  fs.writeFileSync(theirs, '');
+  const open = fs.openSync;
+  spies.push(spyOn(fs, 'openSync').mockImplementation(((file, flags, mode) => {
+    const fd = open(file, flags, mode);
+    if (file === output) fs.renameSync(theirs, output);
+    return fd;
+  }) as typeof fs.openSync));
+  await expect(backUp()).rejects.toMatchObject({ code: 'EEXIST' });
+  expect(fs.readFileSync(output, 'utf8')).toBe('');
+});
+
+test('when the finished archive cannot take the name, no empty file stays behind', async () => {
+  noHardLinks();
+  spies.push(spyOn(fs, 'renameSync').mockImplementation(() => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); }));
+  await expect(backUp()).rejects.toThrow('EIO');
+  expect(fs.readdirSync(join(root, 'drive'))).toEqual([]);
+});
+
+test('when a small file cannot be written under its name, no part of it stays behind', () => {
   noHardLinks();
   const temporary = join(root, 'drive', 'finished');
   fs.writeFileSync(temporary, 'finished');
-  spies.push(spyOn(fs, 'renameSync').mockImplementation(() => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); }));
-  expect(() => publishExclusive(temporary, output)).toThrow('EIO');
+  spies.push(spyOn(fs, 'fsyncSync').mockImplementation(() => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); }));
+  expect(() => publishExclusive(temporary, output)).toThrow('ENOSPC');
   expect(fs.readdirSync(join(root, 'drive'))).toEqual(['finished']);
 });
 
@@ -124,13 +147,52 @@ test.skipIf(process.platform === 'win32')('an identity file that another process
   await child.exited;
 }));
 
+test('an identity file that stays empty is named, and is not replaced', () => inHome(() => {
+  const path = join(persistenceHome(), 'host.json');
+  fs.mkdirSync(persistenceHome(), { recursive: true });
+  fs.writeFileSync(path, '');
+  expect(() => localHostId()).toThrow(`${path} is empty`);
+  expect(fs.readFileSync(path, 'utf8')).toBe('');
+}));
+
+test('a usage lock that is still empty is not taken away because the disk has a slower clock', () => {
+  const spoolDir = join(root, 'spool');
+  fs.mkdirSync(spoolDir, { mode: 0o700 });
+  const lock = join(spoolDir, '.spool.lock');
+  fs.writeFileSync(lock, '');
+  const now = Date.now;
+  let ahead = 60_000;
+  spies.push(spyOn(Date, 'now').mockImplementation(() => now() + (ahead += 700)));
+  expect(() => appendSpoolEvent(EVENT, { spoolDir, nowMs: EVENT_TIME })).toThrow('Timed out');
+  expect(fs.existsSync(lock)).toBe(true);
+});
+
+test('a process whose usage lock was taken away does not go on as if it had it', () => {
+  const spoolDir = join(root, 'spool');
+  const lock = join(spoolDir, '.spool.lock');
+  noHardLinks();
+  const sync = fs.fsyncSync;
+  let taken = false;
+  spies.push(spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+    sync(fd);
+    if (taken || !fs.existsSync(lock)) return;
+    taken = true;
+    fs.unlinkSync(lock);
+    fs.writeFileSync(lock, `${process.pid}:other`);
+  }));
+  const now = Date.now;
+  let ahead = 0;
+  spies.push(spyOn(Date, 'now').mockImplementation(() => now() + (ahead += 700)));
+  expect(() => appendSpoolEvent(EVENT, { spoolDir, nowMs: EVENT_TIME })).toThrow('Timed out');
+  expect(fs.readFileSync(lock, 'utf8')).toBe(`${process.pid}:other`);
+  expect(fs.existsSync(join(spoolDir, 'pending.jsonl'))).toBe(false);
+});
+
 test('a usage event, a relay token and a reconcile preview are written, and none replaces a file', () => {
   noHardLinks();
   const spoolDir = join(root, 'spool');
-  const event = { ...WAVE1B_FIXTURES.pricing_cases[0].event, event_id: 'oc:drive:usage_events:1', source_db_id: 'drive', source_row_id: 1, timestamp_ms: Date.parse('2026-12-08T00:00:00.000Z') };
-  const nowMs = Date.parse('2026-12-08T00:01:00.000Z');
-  appendSpoolEvent(event, { spoolDir, nowMs });
-  appendSpoolEvent(event, { spoolDir, nowMs });
+  appendSpoolEvent(EVENT, { spoolDir, nowMs: EVENT_TIME });
+  appendSpoolEvent(EVENT, { spoolDir, nowMs: EVENT_TIME });
   expect(fs.readFileSync(join(spoolDir, 'pending.jsonl'), 'utf8').trim().split('\n')).toHaveLength(2);
   expect(fs.readdirSync(spoolDir).filter(name => name.includes('lock'))).toEqual([]);
 

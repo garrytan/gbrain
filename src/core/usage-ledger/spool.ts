@@ -25,7 +25,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { publishExclusive } from '../fs-durable.ts';
 import {
   ensureSecureDir,
@@ -91,7 +91,8 @@ function tryAtomicLinkLock(lockPath: string, token: string): boolean {
     writeFileSync(tmpPath, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
     ensureSecureFileMode(tmpPath);
     publishExclusive(tmpPath, lockPath);
-    return true;
+    // Without hard links the lock is empty for an instant, so another process may have taken it for an abandoned one.
+    try { return readFileSync(lockPath, 'utf8').trim() === token; } catch { return false; } // silent-read-ok: another process removed the lock, so it isn't ours
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'EEXIST') return false;
@@ -108,19 +109,26 @@ function tryAtomicLinkLock(lockPath: string, token: string): boolean {
   }
 }
 
+/** The time by the disk's own clock: a network share can set file times minutes away from this computer's clock. */
+function diskNow(dir: string): number {
+  const probe = join(dir, `.clock.${process.pid}.${Math.random().toString(16).slice(2, 10)}.tmp`);
+  writeFileSync(probe, '', { mode: 0o600 });
+  try { return statSync(probe).mtimeMs; } finally { unlinkSync(probe); }
+}
+
 function isLockTokenReapable(lockPath: string): string | null {
   try {
     const raw = readFileSync(lockPath, 'utf8').trim();
     if (!raw) {
       const st = statSync(lockPath);
-      return Date.now() - st.mtimeMs > CORRUPT_LOCK_AGE_MS ? '' : null;
+      return diskNow(dirname(lockPath)) - st.mtimeMs > CORRUPT_LOCK_AGE_MS ? '' : null;
     }
     const ownerPid = Number(raw.split(':')[0]);
     if (Number.isInteger(ownerPid) && ownerPid > 0) {
       return isPidAlive(ownerPid) ? null : raw;
     }
     const st = statSync(lockPath);
-    return Date.now() - st.mtimeMs > CORRUPT_LOCK_AGE_MS ? raw : null;
+    return diskNow(dirname(lockPath)) - st.mtimeMs > CORRUPT_LOCK_AGE_MS ? raw : null;
   } catch { // silent-read-ok: lock file disappeared or raced with owner release
     return null;
   }

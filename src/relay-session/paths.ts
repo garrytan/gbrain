@@ -275,6 +275,8 @@ export function writePrivateTokenFile(
   }
   closeSync(fd);
   try {
+    // A disk without file permissions can't keep the token private; say so before it has its name.
+    assertPrivateFile(tmpPath, 'relay v2 token file');
     if (opts.overwrite) {
       renameSync(tmpPath, abs);
     } else {
