@@ -396,16 +396,25 @@ describe('wave-C review: splice-under-lock, never whole-file regeneration', () =
       summary: 'Latest milestone',
       source: 'manual',
     });
+    await addTimelineEntryOp.handler(makeCtx(), {
+      slug,
+      date: '2026-06-15',
+      summary: 'Earlier milestone',
+      source: 'manual',
+    });
 
     const disk = fs.readFileSync(filePath, 'utf8');
-    const bullet = disk.indexOf('- **2026-07-20** | manual — Latest milestone');
+    const newer = disk.indexOf('- **2026-07-20** | manual — Latest milestone');
     const first = disk.indexOf('- **2026-07-01**');
+    const older = disk.indexOf('- **2026-06-15** | manual — Earlier milestone');
     const fenceBegin = disk.indexOf('gbrain:facts:begin');
-    expect(bullet).toBeGreaterThan(first);
-    // The bullet stays inside the timeline section — it must not be appended
-    // past the trailing `## Facts` fence.
-    expect(fenceBegin).toBeGreaterThan(bullet);
-    expect(extractTimelineFromContent(disk, slug).length).toBe(2);
+    // #11787: a single-bullet timeline defaults newest-first, while an older bullet
+    // splices after the last bullet and still before the trailing `## Facts` fence.
+    expect(newer).toBeGreaterThan(-1);
+    expect(first).toBeGreaterThan(newer);
+    expect(older).toBeGreaterThan(first);
+    expect(fenceBegin).toBeGreaterThan(older);
+    expect(extractTimelineFromContent(disk, slug).length).toBe(3);
   });
 
   test('concurrent fence + timeline writers both land (page-lock serialization pin)', async () => {

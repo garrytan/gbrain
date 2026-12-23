@@ -59,10 +59,13 @@ for (const kind of backends) {
       );
     };
 
-    test('generationsSelectionRefusal permits --mode cleanup --held for fence kinds and rejects non-fence kinds', () => {
+    test('generationsSelectionRefusal permits --mode cleanup --held for fence and page-origin kinds and rejects non-page-origin kinds', () => {
       expect(generationsSelectionRefusal({ kind: 'fact_fence', mode: 'cleanup', held: true })).toBeNull();
       expect(generationsSelectionRefusal({ kind: 'take_fence', mode: 'cleanup', held: true })).toBeNull();
-      expect(generationsSelectionRefusal({ kind: 'atom', mode: 'cleanup', held: true })).not.toBeNull();
+      expect(generationsSelectionRefusal({ kind: 'atom', mode: 'cleanup', held: true })).toBeNull();
+      expect(generationsSelectionRefusal({ kind: 'chronicle_event', mode: 'cleanup', held: true })).toBeNull();
+      expect(generationsSelectionRefusal({ kind: 'synthesis', mode: 'cleanup', held: true })).not.toBeNull();
+      expect(generationsSelectionRefusal({ kind: 'consolidation', mode: 'cleanup', held: true })).not.toBeNull();
     });
 
     test('doctor separates orphaned purged-page fence holds and preview/apply cleanup drops only verified orphans', async () => {

@@ -61,7 +61,7 @@ doesn't know. These are the ones it reads:
 | `type` | The page type, one of the types the active schema pack declares (`person`, `company`, `concept`, `deal`, ...). When it is missing, the pack infers it from the path prefix (`people/` → `person`). Search and query filter on it (`--types`). |
 | `title` | The display title. Without one, gbrain uses the first `# ` heading, then the file name. |
 | `tags` | A list of tags. |
-| `aliases` | Other names for the page. Entity lookup (`entity`, `recall <name>`, `remember --entity <name>`) and `gbrain whois` match them. A wikilink resolves by slug or file name, so write `[[people/alice-example]]` for a dependable link. |
+| `aliases` | Other names for the page. Entity lookup (`entity`, `recall <name>`, `remember --entity <name>`) and `gbrain whois` match them. They do not resolve wikilinks: a wikilink resolves by slug, and by bare file name (`[[alice-example]]`) only with `link_resolution.global_basename` on, which is off by default ([capabilities](capabilities.md)). Write `[[people/alice-example]]` for a dependable link. |
 | `email`, `emails` | Exact identity for `gbrain whois`. |
 | `visibility` | `private` hides the page from remote (MCP) callers by default and keeps facts derived from it private; on a [git-canonical](../designs/GIT_CANONICAL_MEMORY.md) source a private page is never committed. A page without `visibility` is normally world, but some are private anyway: privacy aliases such as `access: private`, derived pages whose origin is private, and pinned-question pages. The brain owner's credentials read them all. Write it only when the content needs it: [access designations](access-designations.md). |
 | `status` | A free-form state such as `draft` or `archived`, returned on every search row. |

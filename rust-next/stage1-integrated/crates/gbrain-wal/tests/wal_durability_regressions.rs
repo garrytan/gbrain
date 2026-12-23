@@ -2358,3 +2358,545 @@ fn empty_leading_segment_before_valid_scrub_anchor_recovers_cleanly() {
     assert_eq!(rec.durable_lsn, scrub_lsn);
     assert_eq!(wal2.checkpoint_lsn(), scrub_lsn);
 }
+
+#[test]
+fn preallocated_segment_truncation_fails_closed() {
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 8192,
+        preallocate: true,
+        ..Default::default()
+    };
+    let uuid = [0xA7; 16];
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), uuid).unwrap();
+    let r1 = wal.commit_op(sample_put(1, Some("prealloc-1"), 64)).unwrap();
+    assert_eq!(r1.lsn, Lsn(1));
+    drop(wal);
+
+    // Truncate preallocated segment 1 below declared segment_size_bytes (8192) while keeping
+    // header + frame 1 intact. Recovery must fail closed with CorruptHeader.
+    let seg1 = Path::new("wal/wal-00000000000000000001.log");
+    let orig_len = sim.file_len(seg1).unwrap();
+    assert_eq!(orig_len, 8192);
+    sim.set_len(seg1, 4096).unwrap();
+    sim.full_sync_file(seg1).unwrap();
+
+    let err = WalEngine::open_or_create(sim, cfg, uuid)
+        .err()
+        .expect("truncated preallocated segment must fail closed");
+    assert!(matches!(
+        err,
+        WalError::Contract(ContractError::CorruptHeader(_))
+    ));
+}
+
+#[test]
+fn interrupted_first_init_empty_segment_recovers_while_nonempty_fails_closed() {
+    // 1. Simulate crash after creating initial wal-00000000000000000001.log (0 frames)
+    //    but before format.meta is persisted: open_or_create must recover cleanly.
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 4096,
+        preallocate: true,
+        ..Default::default()
+    };
+    let uuid = [0xA8; 16];
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), uuid).unwrap();
+    drop(wal);
+    sim.remove_file(Path::new("format.meta")).unwrap();
+    sim.sync_dir(Path::new("")).unwrap();
+
+    let (wal2, rec2) = WalEngine::open_or_create(sim.clone(), cfg.clone(), uuid)
+        .expect("empty fresh-init orphan segment 1 without format.meta must recover cleanly");
+    assert_eq!(rec2.durable_lsn, Lsn::ZERO);
+    assert!(sim.exists(Path::new("format.meta")));
+
+    // 2. Once ANY frame is committed, removing format.meta must fail closed (never discard committed data).
+    wal2.commit_op(sample_put(1, Some("init-committed"), 64))
+        .unwrap();
+    drop(wal2);
+    sim.remove_file(Path::new("format.meta")).unwrap();
+    sim.sync_dir(Path::new("")).unwrap();
+
+    let err = WalEngine::open_or_create(sim, cfg, uuid)
+        .err()
+        .expect("missing format.meta with committed WAL frames must fail closed");
+    assert!(matches!(
+        err,
+        WalError::Contract(ContractError::CorruptHeader(_))
+    ));
+}
+
+#[test]
+fn uncheckpointed_burst_snapshot_sharing_is_linear_and_exact() {
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 4 * 1024 * 1024,
+        preallocate: false,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(sim, cfg, [0xA9; 16]).unwrap();
+
+    let started = std::time::Instant::now();
+    let total_ops = 1_500_u32;
+    for i in 0..total_ops {
+        wal.commit_op(sample_put(i, Some(&format!("burst-{i}")), 32))
+            .unwrap();
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed.as_secs() < 10,
+        "1500 uncheckpointed commits should scale linearly without O(N^2) blowup, took {elapsed:?}"
+    );
+
+    let (cp1, dur1, _, _, mask1, tail1) = wal.snapshot_with_tail_ops();
+    let (cp2, dur2, _, _, mask2, tail2) = wal.snapshot_with_tail_ops();
+    assert_eq!((cp1, dur1), (Lsn::ZERO, Lsn(u64::from(total_ops))));
+    assert_eq!((cp2, dur2), (cp1, dur1));
+    assert!(Arc::ptr_eq(&mask1, &mask2), "repeated snapshot reads must share Arc<WalTailMask>");
+    assert!(Arc::ptr_eq(&tail1, &tail2), "repeated snapshot reads must share tail ops slice");
+    assert_eq!(tail1.len(), total_ops as usize);
+    assert_eq!(mask1.shadowed_slots.len(), total_ops as usize);
+
+    // Partial checkpoint pruning appends a CheckpointMarker at Lsn(1501) while preserving exact post-checkpoint tail & mask.
+    wal.mark_checkpointed(Lsn(1_000), 1).unwrap();
+    let (cp3, dur3, _, _, mask3, tail3) = wal.snapshot_with_tail_ops();
+    assert_eq!(cp3, Lsn(1_000));
+    assert_eq!(dur3, Lsn(u64::from(total_ops) + 1));
+    assert_eq!(tail3.len(), 501);
+    assert_eq!(tail3[0].0, Lsn(1_001));
+    assert_eq!(mask3.shadowed_slots.len(), 500);
+}
+
+#[test]
+fn missing_idempotency_receipts_after_reclamation_fails_closed() {
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 2048,
+        max_wal_retain_bytes: 2048,
+        preallocate: true,
+        ..Default::default()
+    };
+    let uuid = [0xAA; 16];
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), uuid).unwrap();
+    // Commit ops with NO request_id so idempotency map is empty while still triggering rollover + reclamation.
+    for i in 0..8_u32 {
+        wal.commit_op(sample_put(i, None, 512)).unwrap();
+    }
+    let last = wal.durable_lsn();
+    let reclaimed = wal.mark_checkpointed(last, 1).unwrap();
+    assert!(
+        !reclaimed.is_empty(),
+        "expected at least one prefix segment reclaimed"
+    );
+    assert!(
+        sim.exists(Path::new("wal/idempotency_receipts.json")),
+        "idempotency_receipts.json must be persisted unconditionally before reclamation even when empty"
+    );
+    drop(wal);
+
+    // Normal reopen succeeds.
+    let (wal_ok, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), uuid).unwrap();
+    drop(wal_ok);
+
+    // Removing idempotency_receipts.json after prefix reclamation must fail closed!
+    sim.remove_file(Path::new("wal/idempotency_receipts.json"))
+        .unwrap();
+    sim.sync_dir(Path::new("wal")).unwrap();
+    let err = WalEngine::open_or_create(sim, cfg, uuid)
+        .err()
+        .expect("missing idempotency_receipts.json after prefix reclamation must fail closed");
+    assert!(matches!(
+        err,
+        WalError::Contract(ContractError::CorruptHeader(_))
+    ));
+}
+
+#[test]
+fn delete_and_purge_page_clear_stale_policy_overrides_and_edge_deltas() {
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 256 * 1024,
+        preallocate: false,
+        ..Default::default()
+    };
+    let uuid = [0xAB; 16];
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), uuid).unwrap();
+
+    // Seed slots 10, 11, and 12 with PutPage (public) + explicit edges + UpdatePolicy.
+    wal.commit_op(sample_put(10, Some("del-10"), 32)).unwrap();
+    wal.commit_op(sample_put(11, Some("del-11"), 32)).unwrap();
+    wal.commit_op(sample_put(12, Some("keep-12"), 32)).unwrap();
+    wal.commit_op(WalOp::UpdatePolicy {
+        acl_ref: 55,
+        policy_json: r#"{"scope":"restricted"}"#.into(),
+        is_public_world: false,
+        affected_slots: vec![10, 11, 12],
+        new_policy_epoch: 1,
+    })
+    .unwrap();
+
+    let pre = wal.snapshot_coords_arc().4;
+    assert!(pre.policy_overrides.contains_key(&10));
+    assert!(pre.policy_overrides.contains_key(&11));
+    assert!(pre.policy_overrides.contains_key(&12));
+    assert!(pre.edge_deltas.iter().any(|e| e.src_slot == 10 || e.dst_slot == 10));
+    assert!(pre.edge_deltas.iter().any(|e| e.src_slot == 11 || e.dst_slot == 11));
+
+    // Delete slot 10 and purge slot 11: both must clear stale policy_overrides and edge_deltas touching them.
+    wal.commit_op(WalOp::DeletePage {
+        page_id: 10,
+        dense_slot: 10,
+        deleted_at_us: 1_700_000_000_000_100,
+        request_id: Some("del-op-10".into()),
+    })
+    .unwrap();
+    wal.commit_op(WalOp::PurgePage {
+        page_id: 11,
+        dense_slot: 11,
+        purged_at_us: 1_700_000_000_000_200,
+        request_id: Some("purge-op-11".into()),
+    })
+    .unwrap();
+
+    let post_live = wal.snapshot_coords_arc().4;
+    assert!(!post_live.policy_overrides.contains_key(&10));
+    assert!(!post_live.policy_overrides.contains_key(&11));
+    assert!(post_live.policy_overrides.contains_key(&12));
+    assert!(post_live.deleted_or_purged_slots.contains(&10));
+    assert!(post_live.deleted_or_purged_slots.contains(&11));
+    assert!(
+        post_live
+            .edge_deltas
+            .iter()
+            .all(|e| e.src_slot != 10 && e.dst_slot != 10 && e.src_slot != 11 && e.dst_slot != 11)
+    );
+    assert!(post_live.edge_deltas.iter().any(|e| e.src_slot == 12));
+
+    // Recovery after reopen must produce the identical tail mask.
+    drop(wal);
+    let (wal2, _) = WalEngine::open_or_create(sim, cfg, uuid).unwrap();
+    let post_rec = wal2.snapshot_coords_arc().4;
+    assert_eq!(*post_rec, *post_live);
+}
+
+#[test]
+fn os_durable_fs_lru_eviction_and_sealed_segment_fd_eviction() {
+    use gbrain_wal::fs::{FD_CACHE_MAX_ENTRIES, OsDurableFs};
+    let tmp = std::env::temp_dir().join(format!(
+        "gbrain-wal-fd-lru-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let os_fs = Arc::new(OsDurableFs::new(tmp.clone()).unwrap());
+
+    // 1. Writing more than FD_CACHE_MAX_ENTRIES distinct files must strictly cap fd_cache.
+    for i in 0..(FD_CACHE_MAX_ENTRIES + 24) {
+        let p = PathBuf::from(format!("f-{i}.bin"));
+        os_fs.write_at(&p, 0, b"payload").unwrap();
+        assert!(
+            os_fs.cached_fd_count() <= FD_CACHE_MAX_ENTRIES,
+            "fd_cache must never exceed FD_CACHE_MAX_ENTRIES ({FD_CACHE_MAX_ENTRIES})"
+        );
+    }
+
+    // 2. WAL segment rollover must evict sealed segment fds immediately.
+    let wal_dir = tmp.join("wal_evict_store");
+    std::fs::create_dir_all(&wal_dir).unwrap();
+    let wal_fs = Arc::new(OsDurableFs::new(wal_dir).unwrap());
+    let cfg = WalConfig {
+        segment_bytes: 2048,
+        preallocate: true,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(wal_fs.clone(), cfg, [0xAC; 16]).unwrap();
+    for i in 0..10_u32 {
+        wal.commit_op(sample_put(i, None, 512)).unwrap();
+    }
+    assert!(
+        wal_fs.cached_fd_count() <= 2,
+        "sealed WAL segments must be evicted on rollover, leaving only active segment(s); got {}",
+        wal_fs.cached_fd_count()
+    );
+    drop(wal);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn oracle_individual_grouped_recovered_state_equivalence() {
+    // Independent oracle verifying that the same sequence of operations produces bit-identical
+    // durable LSN, epochs, WalTailMask, per-request_id WriteRequestReceiptV2, and tail_ops across:
+    //   (1) individual commit_op / commit_ops_atomic,
+    //   (2) grouped commit_op_grouped / commit_ops_atomic_grouped, and
+    //   (3) crash-reopened recovery via open_or_create.
+    let build_workload = || -> Vec<Vec<WalOp>> {
+        vec![
+            vec![sample_put(1, Some("tx-single-1"), 64)],
+            vec![
+                sample_put(2, Some("tx-multi-a"), 48),
+                sample_put(3, None, 48),
+            ],
+            vec![WalOp::UpdatePolicy {
+                acl_ref: 77,
+                policy_json: r#"{"scope":"restricted"}"#.into(),
+                is_public_world: false,
+                affected_slots: vec![1, 2],
+                new_policy_epoch: 1,
+            }],
+            vec![WalOp::RevokeGrant {
+                principal_id: "member:alice-example".into(),
+                revoked_rule_id: Some("7".into()),
+                new_caller_grant_epoch: 1,
+                revoked_at_us: 1_700_000_000_000_400,
+            }],
+            vec![WalOp::DeletePage {
+                page_id: 1,
+                dense_slot: 1,
+                deleted_at_us: 1_700_000_000_000_500,
+                request_id: Some("tx-del-1".into()),
+            }],
+            vec![sample_put(4, Some("tx-single-4"), 40)],
+        ]
+    };
+
+    let cfg = WalConfig {
+        segment_bytes: 256 * 1024,
+        preallocate: false,
+        gc_max_wait_ms: 1,
+        ..Default::default()
+    };
+    let uuid = [0xAD; 16];
+
+    // Path 1: individual commits + idempotent retry + conflict check.
+    let sim_ind = Arc::new(SimDiskFs::new());
+    let (wal_ind, _) = WalEngine::open_or_create(sim_ind.clone(), cfg.clone(), uuid).unwrap();
+    let mut ind_lsns = Vec::new();
+    for tx in build_workload() {
+        let r = if tx.len() == 1 {
+            wal_ind.commit_op(tx.into_iter().next().unwrap()).unwrap()
+        } else {
+            wal_ind.commit_ops_atomic(tx).unwrap()
+        };
+        ind_lsns.push(r.lsn);
+    }
+    let retry_ind = wal_ind
+        .commit_ops_atomic(vec![
+            sample_put(2, Some("tx-multi-a"), 48),
+            sample_put(3, None, 48),
+        ])
+        .unwrap();
+    assert_eq!(retry_ind.lsn, ind_lsns[1]);
+    assert!(matches!(
+        wal_ind.commit_op(sample_put(99, Some("tx-single-1"), 64)),
+        Err(WalError::IdempotencyConflict(_))
+    ));
+
+    // Path 2: grouped commits + idempotent retry + conflict check.
+    let sim_grp = Arc::new(SimDiskFs::new());
+    let (wal_grp, _) = WalEngine::open_or_create(sim_grp.clone(), cfg.clone(), uuid).unwrap();
+    let mut grp_lsns = Vec::new();
+    for tx in build_workload() {
+        let r = wal_grp.commit_ops_grouped(tx).unwrap();
+        grp_lsns.push(r.lsn);
+    }
+    let retry_grp = wal_grp
+        .commit_ops_grouped(vec![
+            sample_put(2, Some("tx-multi-a"), 48),
+            sample_put(3, None, 48),
+        ])
+        .unwrap();
+    assert_eq!(retry_grp.lsn, grp_lsns[1]);
+    assert!(matches!(
+        wal_grp.commit_ops_grouped(vec![sample_put(99, Some("tx-single-1"), 64)]),
+        Err(WalError::IdempotencyConflict(_))
+    ));
+
+    // Path 3: reopen from disk (recovered state of grouped run).
+    let (cp_i, dur_i, pe_i, ge_i, mask_i, tail_i) = wal_ind.snapshot_with_tail_ops();
+    let (cp_g, dur_g, pe_g, ge_g, mask_g, tail_g) = wal_grp.snapshot_with_tail_ops();
+    let rids = ["tx-single-1", "tx-multi-a", "tx-del-1", "tx-single-4"];
+    let receipts_i: Vec<_> = rids
+        .iter()
+        .map(|rid| {
+            let r = wal_ind.get_write_request(rid);
+            (r.request_id, r.status, r.epoch, r.lsn, r.checkpoint_state, r.payload_sha256)
+        })
+        .collect();
+    let receipts_g: Vec<_> = rids
+        .iter()
+        .map(|rid| {
+            let r = wal_grp.get_write_request(rid);
+            (r.request_id, r.status, r.epoch, r.lsn, r.checkpoint_state, r.payload_sha256)
+        })
+        .collect();
+    drop(wal_grp);
+
+    let (wal_rec, _) = WalEngine::open_or_create(sim_grp, cfg, uuid).unwrap();
+    let (cp_r, dur_r, pe_r, ge_r, mask_r, tail_r) = wal_rec.snapshot_with_tail_ops();
+    let receipts_r: Vec<_> = rids
+        .iter()
+        .map(|rid| {
+            let r = wal_rec.get_write_request(rid);
+            (r.request_id, r.status, r.epoch, r.lsn, r.checkpoint_state, r.payload_sha256)
+        })
+        .collect();
+
+    assert_eq!(ind_lsns, grp_lsns);
+    assert_eq!((cp_i, dur_i, pe_i, ge_i), (cp_g, dur_g, pe_g, ge_g));
+    assert_eq!((cp_g, dur_g, pe_g, ge_g), (cp_r, dur_r, pe_r, ge_r));
+    assert_eq!(*mask_i, *mask_g);
+    assert_eq!(*mask_g, *mask_r);
+    assert_eq!(tail_i.len(), tail_g.len());
+    assert_eq!(tail_g.len(), tail_r.len());
+    for ((li, oi), ((lg, og), (lr, or_))) in tail_i
+        .iter()
+        .map(|e| &**e)
+        .zip(tail_g.iter().map(|e| &**e).zip(tail_r.iter().map(|e| &**e)))
+    {
+        assert_eq!(li, lg);
+        assert_eq!(lg, lr);
+        assert_eq!(oi, og);
+        assert_eq!(og, or_);
+    }
+    assert_eq!(receipts_i, receipts_g);
+    assert_eq!(receipts_g, receipts_r);
+}
+
+#[test]
+fn soft_delete_and_restore_preserves_prior_tail_edge_removals() {
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 256 * 1024,
+        preallocate: false,
+        ..Default::default()
+    };
+    let uuid = [0xCD; 16];
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), uuid).unwrap();
+
+    // Remove a pre-existing edge (10 -> 20), soft-delete slot 10, then restore slot 10 without the edge.
+    wal.commit_op(WalOp::MutateEdgesPacked {
+        deltas: vec![PackedEdgeDelta {
+            src_slot: 10,
+            dst_slot: 20,
+            kind: LinkKind::Mention,
+            op: EdgeDeltaOp::Remove,
+        }],
+        request_id: None,
+    })
+    .unwrap();
+    wal.commit_op(WalOp::DeletePage {
+        page_id: 10,
+        dense_slot: 10,
+        deleted_at_us: 100,
+        request_id: None,
+    })
+    .unwrap();
+    let mut restore_put = sample_put(10, Some("restore-10"), 32);
+    if let WalOp::PutPage { edge_deltas, .. } = &mut restore_put {
+        edge_deltas.clear();
+    }
+    wal.commit_op(restore_put).unwrap();
+
+    let mask = wal.snapshot_coords_arc().4;
+    assert!(
+        !mask.is_deleted_or_purged(10),
+        "restored slot 10 must be live again"
+    );
+    assert!(
+        mask.edge_deltas.iter().any(|e| {
+            e.src_slot == 10
+                && e.dst_slot == 20
+                && e.kind == LinkKind::Mention
+                && e.op == EdgeDeltaOp::Remove
+        }),
+        "prior tail edge removal must survive soft-delete + restore in the same WAL tail"
+    );
+}
+
+#[test]
+fn acl_ref_zero_policy_restore_clears_prior_demotion_without_sweeping_private_pages() {
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 2048,
+        preallocate: false,
+        max_wal_retain_bytes: 2048,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), [0xF8; 16]).unwrap();
+
+    // 1. Blanket demote acl_ref=0 and checkpoint+reclaim so known_acl_policies[0] = false persists.
+    let r_demote = wal
+        .commit_op(WalOp::UpdatePolicy {
+            acl_ref: 0,
+            policy_json: r#"{"scope":"restrict-0"}"#.into(),
+            is_public_world: false,
+            affected_slots: vec![],
+            new_policy_epoch: 0,
+        })
+        .unwrap();
+    let r_pad = wal.commit_op(sample_put(1, None, 1600)).unwrap();
+    wal.commit_op(sample_put(2, None, 1600)).unwrap();
+    assert!(r_pad.lsn > r_demote.lsn);
+    wal.mark_checkpointed(r_pad.lsn, 1).unwrap();
+
+    // 2. Policy-level restore (affected_slots = []) must lift known_acl_policies[0] back to true.
+    wal.commit_op(WalOp::UpdatePolicy {
+        acl_ref: 0,
+        policy_json: r#"{"scope":"restore-0"}"#.into(),
+        is_public_world: true,
+        affected_slots: vec![],
+        new_policy_epoch: 0,
+    })
+    .unwrap();
+
+    // 3. Subsequent public PutPage on acl_ref=0 must become public, while private PutPage stays private.
+    let mut pub_put = sample_put(9, None, 32);
+    if let WalOp::PutPage {
+        acl_ref,
+        is_public_world,
+        ..
+    } = &mut pub_put
+    {
+        *acl_ref = 0;
+        *is_public_world = true;
+    }
+    let mut priv_put = sample_put(10, None, 32);
+    if let WalOp::PutPage {
+        acl_ref,
+        is_public_world,
+        ..
+    } = &mut priv_put
+    {
+        *acl_ref = 0;
+        *is_public_world = false;
+    }
+    wal.commit_op(pub_put).unwrap();
+    wal.commit_op(priv_put).unwrap();
+
+    let mask_live = wal.snapshot_with_tail_ops().4;
+    assert_eq!(
+        mask_live.resolve_policy_override(9, 0).map(|(a, p, _)| (a, p)),
+        Some((0, true))
+    );
+    assert_eq!(
+        mask_live.resolve_policy_override(10, 0).map(|(a, p, _)| (a, p)),
+        Some((0, false))
+    );
+    drop(wal);
+
+    // Reopen and verify restored known_acl_policies[0]=true persisted identically.
+    let (wal2, _) = WalEngine::open_or_create(sim, cfg, [0xF8; 16]).unwrap();
+    let mask_reopen = wal2.snapshot_with_tail_ops().4;
+    assert_eq!(
+        mask_reopen.resolve_policy_override(9, 0).map(|(a, p, _)| (a, p)),
+        Some((0, true))
+    );
+    assert_eq!(
+        mask_reopen.resolve_policy_override(10, 0).map(|(a, p, _)| (a, p)),
+        Some((0, false))
+    );
+}

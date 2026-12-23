@@ -31,6 +31,7 @@ import {
 import { lockSkill, snapshotSkill } from "../core/skills/versions.ts";
 import { recordSkillSave } from "./skill-save-log.ts";
 import type { SkillBrainClient } from "./skill-brain-bridge.ts";
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
@@ -348,8 +349,7 @@ export async function verifyThinClientPersonalAccess(
       reason: `This remote credential is not granted access to source "${sourceId}".`,
     };
   }
-  const list = await client.call<SharedSkillList>('list_skills', { schema_version: 2, source_id: sourceId }, { source: sourceId });
-  const st = list?.source_status;
+  const { skills, sourceStatus: st } = await listAllSkillsForSource(client, sourceId);
   if (!st || st.source_id !== sourceId || typeof st.source_incarnation !== 'string' || !st.source_incarnation) {
     return {
       ok: false,
@@ -377,7 +377,7 @@ export async function verifyThinClientPersonalAccess(
   return {
     ok: true,
     ownerMember: member,
-    skillsCount: Array.isArray(list?.skills) ? list.skills.length : 0,
+    skillsCount: skills.length,
     sourceIncarnation: st.source_incarnation,
   };
 }
@@ -545,7 +545,7 @@ async function fetchFollowedSkillBundle(
     }, { source: sourceId });
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    return { kind: 'transient_error', message: err instanceof Error ? err.message : String(err) };
+    return { kind: 'transient_error', message: redactedErrorMessage(err) };
   }
 
   const prefix = `skills/${item.name}/`;
@@ -597,7 +597,7 @@ async function fetchFollowedSkillBundle(
         buf = Buffer.from(asset.content, 'base64');
       } catch (err) {
         rethrowCapabilityRefusal(err);
-        return { kind: 'transient_error', message: err instanceof Error ? err.message : String(err) };
+        return { kind: 'transient_error', message: redactedErrorMessage(err) };
       }
     }
     fetchedBytes += buf.length;

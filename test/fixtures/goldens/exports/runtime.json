@@ -2599,6 +2599,7 @@
         "rerank",
         "resetGateway",
         "resolveNativeBaseUrl",
+        "settleSavedKeyModels",
         "splitByTokenBudget",
         "thinkingOffOutputCap",
         "toAISDKTools",

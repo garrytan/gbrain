@@ -60,7 +60,8 @@
  * ran out of eligible chunks).
  */
 import type { SearchOpts } from '../types.ts';
-import { hnswIndexExpected } from '../vector-index.ts';
+import { PGVECTOR_HNSW_HALFVEC_MAX_DIMS, hnswIndexExpected } from '../vector-index.ts';
+import type { HalfvecStage1Plan } from './vector-halfvec-index.ts';
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { buildVectorCastFragment, normalizeEngineColumn } from './embedding-column.ts';
 import { frontmatterWhereClauses } from './frontmatter-where.ts';
@@ -86,6 +87,8 @@ export interface VectorSearchStatementInput {
   chunkManifest?: boolean;
   /** Estimated chunks in the whole brain (`brainChunkEstimateLoader`); read only for a date-bounded search. */
   brainChunks?: number;
+  /** Postgres halfvec Stage-1 candidate plan (HALFVEC-289839 / AUTOPLAN-290144). Default undefined (canonical fp32). */
+  halfvecStage1?: HalfvecStage1Plan;
 }
 
 export interface VectorSearchStatement {
@@ -109,6 +112,8 @@ export interface VectorSearchStatement {
   scopeScanSql?: string;
   /** The joined statement's ANN attempts run with JOINED_STATEMENT_SETTINGS although it backs no walk (DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS). */
   dateFilterMaterialOff: boolean;
+  /** True when ANN search walks the Postgres halfvec expression HNSW index directly (Stage-1 halfvec cosine scores ~1e-3). */
+  halfvecActive?: boolean;
 }
 
 /**
@@ -397,10 +402,81 @@ export function vectorStatementForms(build: (chunkManifest: boolean) => VectorSe
   };
 }
 
+function buildHalfvecJoinedCandidates(p: {
+  candidateColumns: string; hashCurrent: string; relax: boolean; hvDistance: string;
+  candidateFrom: string; innerLimitParam: string;
+}): string {
+  return `
+      WITH hnsw_candidates AS (
+        SELECT
+          ${p.candidateColumns}${p.relax ? `
+          ${p.hashCurrent} AS hash_current,` : ''}
+          1 - (${p.hvDistance}) AS raw_score
+        ${p.candidateFrom}
+        ORDER BY ${p.hvDistance}
+        LIMIT ${p.innerLimitParam}
+      ),`;
+}
+
+function buildHalfvecIndexWalkCandidates(p: {
+  col: string; hvDistance: string; modalityFilter: string; chunkFilters: string[];
+  relaxedGeneration: string; innerLimitParam: string; overfetch: number; pageFilters: string[];
+  hardExcludeClause: string; walkVisibilityClause: string; candidateColumns: string; hashCurrent: string;
+}): string {
+  const hvDistanceOnC = p.hvDistance.replaceAll('cc.', 'c.');
+  return `
+      -- chunk-visibility-ok: walk_hits enforces p.walkVisibilityClause (buildVisibilityClause with chunkAlias 'ann') before any row exits
+      WITH ann AS NOT MATERIALIZED (
+        SELECT cc.id, cc.page_id, cc.body_generation
+        FROM content_chunks cc
+        WHERE cc.${p.col} IS NOT NULL ${p.modalityFilter}
+          ${p.chunkFilters.join('\n          ')}
+          ${p.relaxedGeneration}
+        ORDER BY ${p.hvDistance}
+        LIMIT ${p.innerLimitParam}::int * ${p.overfetch}
+      ),
+      walk_hits AS NOT MATERIALIZED (
+        SELECT ann.id AS walk_chunk_id, p.*
+        FROM ann
+        CROSS JOIN LATERAL (SELECT ${INDEX_WALK_PAGE_COLUMNS.map(c => `pg.${c}`).join(', ')} FROM pages pg WHERE pg.id = ann.page_id OFFSET 0) p
+        CROSS JOIN LATERAL (SELECT src.archived FROM sources src WHERE src.id = p.source_id OFFSET 0) s
+        WHERE true
+          ${p.pageFilters.join('\n          ')}
+          ${p.hardExcludeClause}
+          ${p.walkVisibilityClause}
+        LIMIT ${p.innerLimitParam}::int
+      ),
+      hnsw_candidates AS (
+        SELECT
+          ${p.candidateColumns}
+          ${p.hashCurrent} AS hash_current,
+          cc.hv_score AS raw_score
+        FROM walk_hits p
+        -- chunk-visibility-ok: p comes from walk_hits after p.walkVisibilityClause; PK probe reads surviving chunk columns only (zero TOAST detoasts on rejected ann rows)
+        CROSS JOIN LATERAL (
+          SELECT ${INDEX_WALK_CHUNK_COLUMNS.map(c => `c.${c}`).join(', ')},
+            1 - (${hvDistanceOnC}) AS hv_score
+          FROM content_chunks c
+          WHERE c.id = p.walk_chunk_id
+          OFFSET 0
+        ) cc
+      ),`;
+}
+
 export function buildVectorSearchStatement(input: VectorSearchStatementInput): VectorSearchStatement {
   const { dialect, limit, offset, opts } = input;
   const resolvedCol = normalizeEngineColumn(opts?.embeddingColumn);
-  const indexed = hnswIndexExpected(resolvedCol.type, resolvedCol.dimensions);
+  const hv = dialect === 'postgres'
+    && resolvedCol.name === 'embedding'
+    && resolvedCol.type === 'vector'
+    && input.halfvecStage1
+    && Number.isInteger(input.halfvecStage1.dims)
+    && input.halfvecStage1.dims >= 1
+    && input.halfvecStage1.dims <= PGVECTOR_HNSW_HALFVEC_MAX_DIMS
+    && input.embedding.length === input.halfvecStage1.dims
+    ? { dims: input.halfvecStage1.dims }
+    : undefined;
+  const indexed = Boolean(hv) || hnswIndexExpected(resolvedCol.type, resolvedCol.dimensions);
   // innerLimit scales with offset to preserve the pagination contract.
   const innerLimit = offset + Math.max(limit * 5, 100);
   // issue #160: the guard predicate is projected as `unverified_stub` so
@@ -493,8 +569,13 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
           cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
           (${unverifiedExtractionFragment('p')}) AS unverified_stub,`;
 
+  const hvDistance = hv ? `(cc.${col}::halfvec(${hv.dims})) <=> $1::text::halfvec(${hv.dims})` : null;
+
   const joinedCandidates = (exact: boolean) => {
     const relax = relaxed && !exact;
+    if (hv && !exact && hvDistance) {
+      return buildHalfvecJoinedCandidates({ candidateColumns, hashCurrent, relax, hvDistance, candidateFrom: candidateFrom(relax ? relaxedGeneration : guardedGeneration), innerLimitParam });
+    }
     return `
       WITH hnsw_candidates AS (
         SELECT
@@ -507,7 +588,9 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
       ),`;
   };
 
-  const indexWalkCandidates = `
+  const indexWalkCandidates = hv && hvDistance
+    ? buildHalfvecIndexWalkCandidates({ col, hvDistance, modalityFilter, chunkFilters, relaxedGeneration, innerLimitParam, overfetch, pageFilters, hardExcludeClause, walkVisibilityClause, candidateColumns, hashCurrent })
+    : `
       WITH ann AS NOT MATERIALIZED (
         SELECT cc.id, cc.page_id, cc.body_generation, cc.${col} <=> ${castSql} AS distance
         FROM content_chunks cc
@@ -622,6 +705,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     relaxed,
     indexWalkOverfetch: overfetch,
     dateFilterMaterialOff,
+    ...(hv ? { halfvecActive: true } : {}),
     ...(walk ? { indexWalkSql: statement(indexWalkCandidates, true) } : {}),
     ...(scopeScan ? { scopeScanSql: statement(scopeScanCandidates, true) } : {}),
   };

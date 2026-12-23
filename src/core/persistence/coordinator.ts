@@ -52,7 +52,7 @@ import { assertBundleRecoveryBinding, bundleFileHash, prepareBundleRecovery, pub
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { headCommit, landedCommit, PENDING_IMPORT, SYNC_HELD } from './pending-import.ts';
-import { CANONICAL_FILE_MISSING, CHECKOUT_REFUSAL_ORIGINS, sharedFileAudienceReason, type SharedFileAudienceReason, type CheckoutRefusalOrigin, GRANDFATHER_RETIRED, SOURCE_CHANGED_ORIGINS, type SourceChangedDetail, type SourceChangedOrigin, databaseRefusal, ownerExceptionFailure, stagingFailureDetail, trustLoweringFailureDetail, withAttempt, type PublicationFailure, type PublicationFailureDetail, type PublicationStage } from './publication-failure.ts';
+import { CANONICAL_FILE_MISSING, CHECKOUT_REFUSAL_ORIGINS, sharedFileAudienceReason, type SharedFileAudienceReason, type CheckoutRefusalOrigin, GRANDFATHER_RETIRED, SOURCE_CHANGED_ORIGINS, type SourceChangedDetail, type SourceChangedOrigin, databaseRefusal, largePageFailureDetail, ownerExceptionFailure, stagingFailureDetail, trustLoweringFailureDetail, withAttempt, type PublicationFailure, type PublicationFailureDetail, type PublicationStage } from './publication-failure.ts';
 import { trustLoweringTiersOf } from '../trust/page-write.ts';
 import { timelineOmissionFailureDetail } from './timeline-omission.ts';
 import { SYNC_CURSOR_REPLACED, SYNC_PASS_SUPERSEDED } from './sync-checkpoint-replaced.ts';
@@ -199,6 +199,8 @@ function prepareParent(file: Pick<PageMutationFile, 'path' | 'root' | 'publishMo
 function publishFile(file: PageMutationFile, stagingPath?: string, afterStagingFlush?: () => void, mode?: number | null): void {
   prepareParent(file);
   const openMode = mode ?? file.publishMode;
+  // #13398: a file that already holds these bytes is not replaced, so its inode, times and links stay its owner's.
+  if (openMode === undefined && file.content !== null && !isStreamedContent(file.content) && fileHash(file.path) === fileContentHash(file.content)) return;
   if (file.content === null) {
     try { unlinkSync(file.path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   } else if (isStreamedContent(file.content)) publishStagedContent(file.path, file.content, stagingPath, afterStagingFlush);
@@ -264,6 +266,7 @@ function requestError(error: unknown): PublicationFailure {
       ?? sharedFileAudienceDetail(error)
       ?? trustLoweringFailureDetail(error, trustLoweringTiersOf(error))
       ?? timelineOmissionFailureDetail(error)
+      ?? largePageFailureDetail(error)
       ?? (editFailureDetail(error) as PublicationFailure['detail'] | undefined);
     return { code: error.code, message: error.message, ...(detail ? { detail } : {}) };
   }
@@ -770,6 +773,8 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
             else publishFile(files[index], record.staging?.publication?.path, () => {
               hooks.stagingFlushed?.(row);
               hooks.fileBoundary?.('staging_flushed', row, index);
+              // Again right before the rename: writing and flushing the stage leaves time for someone to save the file.
+              if (fileHash(record.path) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
             });
             hooks.fileBoundary?.('after_file', row, index);
           }

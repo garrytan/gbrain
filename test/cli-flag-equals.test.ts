@@ -466,6 +466,8 @@ describe('#7619 split rules', () => {
       'src/relay-session/handoff-git.ts': 'git child argv',
       'src/relay-session/handoff-stage.ts': 'git child argv',
       'src/commands/upgrade.ts': 'bun child argv (--backend=copyfile)',
+      'src/core/bun-start-flags.ts': 'bun child argv (--config=, --tsconfig-override=)',
+      'src/core/env-trust.ts': 'reads the flags Bun itself was started with (--env-file=), not a gbrain flag',
       'src/cli/edit-file-args.ts': 'op command preprocessor for edit_page (--edits-file=/--section-file= parsed before parseOpArgs)',
       'src/core/facts/write-promise-ops.ts': 'parses Bash gbrain write commands from transcript tool_use payloads, not CLI argv',
       'src/commands/transcripts-audit-unwritten.ts': 'own = parser (OWN_EQUALS_PARSERS: transcripts audit-unwritten)',
@@ -699,6 +701,7 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
     expect(parseAddTypeArgs(['note', '--primitive=entity', '--no-prefix'])).toMatchObject({ noPrefix: true });
     expect(parseMovementArgs(['source-a', '--json=true'])).toMatchObject({ json: true });
     expect(() => parseAddTypeArgs(['note', '--primitive=entity', '--no-prefix', '--json=true'])).not.toThrow();
+    expect(parseAppendArgs(['notes/a', '--json=true'])).toMatchObject({ slug: 'notes/a', json: true });
   });
 
   test('own = parsers behind the gate refuse a value on consent and mutation switches', () => {

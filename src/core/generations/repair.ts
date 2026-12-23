@@ -37,8 +37,10 @@ import { readGenerationsConfig, restoreDaysHint } from './config.ts';
 import { RELEASABLE_HELD_REASONS, type GenerationAdapter, type GenerationKey, type HeldReason, type ProposedItem } from './contract.ts';
 import { listOrphanCandidates, listPendingMembers, planManagedGeneration, requestUuid } from './managed.ts';
 import { admitInPlaceGeneration } from './managed-retire.ts';
-import { SYNTHESIS_CLEANUP_RETIRED_BY } from './adapters/synthesis.ts';
+import { TRANSCRIPT_KEY_PREFIX } from './adapters/atoms.ts';
+import { SYNTHESIS_CLEANUP_RETIRED_BY, SYNTHESIS_KIND } from './adapters/synthesis.ts';
 import { deleteOrphanedFenceHoldRow, listOrphanedFenceHoldRows, lockGenerationKey } from '../engine-sql/fence-holds.ts';
+import { deleteOrphanedOriginHoldRow, listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORIGIN_KINDS, readHeldProposalsByIds, type HeldGenerationInspectRow } from '../engine-sql/generation-holds.ts';
 import { fenceSlugOf } from './fence.ts';
 import { applyFenceRestore, planFenceRestore } from './fence-restore.ts';
 import { activateGeneration, assertItemsLive, generationKeyLock, itemSetHash, lockGeneration, publishGeneration, readLiveGeneration, type LedgerItem } from './publish.ts';
@@ -57,10 +59,17 @@ export function generationsSelectionArgv(selection: GenerationsSelection): strin
 }
 
 /** The read-only preview a notice prints for a kind (and optionally one key): the restore window, or the held set. */
-export function generationsPreviewArgv(target: { kind: string; ownerKey?: string; sourceId?: string }, mode: GenerationMode = 'restore'): string[] {
-  const useHeld = mode === 'release-held' || (mode === 'cleanup' && Boolean(generationAdapter(target.kind)?.fence));
+/** Kinds whose page-origin holds can be cleaned up via `--mode cleanup --held` after the origin page is physically purged. */
+export const isOrphanedOriginCleanupKind = (kind: string): boolean => (ORPHANED_ORIGIN_KINDS as readonly string[]).includes(kind);
+
+export function generationsPreviewArgv(
+  target: { kind: string; ownerKey?: string; sourceId?: string },
+  mode: GenerationMode = 'restore',
+  opts?: { held?: boolean },
+): string[] {
+  const useHeld = mode === 'release-held' || (mode === 'cleanup' && (opts?.held === true || Boolean(generationAdapter(target.kind)?.fence)));
   return ['gbrain', 'repair', 'generations', '--kind', target.kind, '--mode', mode, ...(target.sourceId ? ['--source', target.sourceId] : []),
-    ...(target.ownerKey ? ['--key', target.ownerKey] : useHeld ? ['--held'] : ['--since', `${restoreDaysHint()}d`]), '--json'];
+    ...(target.ownerKey ? ['--key', target.ownerKey, ...(mode === 'cleanup' && opts?.held === true ? ['--held'] : [])] : useHeld ? ['--held'] : ['--since', `${restoreDaysHint()}d`]), '--json'];
 }
 
 const usage = (message: string, suggestion: string, selection: Partial<GenerationsSelection>) => opError('invalid_params', message, suggestion,
@@ -80,8 +89,9 @@ export function generationsSelectionRefusal(selection: Partial<GenerationsSelect
   if (!selection.run && !selection.since && !selection.key && selection.generation === undefined && !selection.held) {
     return usage('gbrain repair generations needs a selector: --run, --since, --key, --generation or --held.', `Bound the set, e.g. ${example(selection.mode === 'release-held' ? 'release-held' : 'restore')}.`, selection);
   }
-  const fenceCleanup = selection.mode === 'cleanup' && Boolean(generationAdapter(selection.kind)?.fence);
-  if (selection.held && selection.mode !== 'release-held' && !fenceCleanup) return usage('--held selects held results, which only --mode release-held (or --mode cleanup for fence kinds) uses.', `Run ${example('release-held')}.`, selection);
+  const adapter = generationAdapter(selection.kind)!;
+  const heldCleanup = selection.mode === 'cleanup' && (Boolean(adapter.fence) || isOrphanedOriginCleanupKind(adapter.kind));
+  if (selection.held && selection.mode !== 'release-held' && !heldCleanup) return usage('--held selects held results, which only --mode release-held (or --mode cleanup for fence and page-origin kinds) uses.', `Run ${example('release-held')}.`, selection);
   return null;
 }
 
@@ -90,13 +100,13 @@ interface RestoreEntry {
   revive: string[]; retire: string[]; refused: string[];
 }
 interface ReleaseEntry {
-  mode: 'release-held'; id: number; source_id: string; owner_key: string; reason: HeldReason; hold_id: string; input_pin: string | null;
+  mode: 'release-held'; id: number; source_id: string; owner_key: string; reason: HeldReason; hold_id: string; input_pin: string | null; partial: boolean;
   attempts: number; proposal_bytes: number | null; items: number; refused: string[];
 }
 interface CleanupEntry {
   mode: 'cleanup'; id: number; source_id: string; owner_key: string; slug: string; activation_id: string;
-  state: 'pending_overwrite' | 'retire_pending' | 'orphan_candidate' | 'unmatched_predecessor' | 'orphaned_fence_hold'; refused: string[];
-  /** unmatched_predecessor / orphaned_fence_hold: generation row id and preview-bound identity/hold metadata. */
+  state: 'pending_overwrite' | 'retire_pending' | 'orphan_candidate' | 'unmatched_predecessor' | 'orphaned_fence_hold' | 'orphaned_origin_hold'; refused: string[];
+  /** unmatched_predecessor / orphaned_fence_hold / orphaned_origin_hold: generation row id and preview-bound identity/hold metadata. */
   generation_id?: number; identity?: string; why?: string; missing?: { claims: number; quotes: number; citations: number } | null;
   hold_id?: string; reason?: HeldReason;
 }
@@ -125,11 +135,14 @@ async function planRestore(db: BrainEngine, adapter: GenerationAdapter<unknown>,
   const liveRecords = new Map(items.filter(item => Number(item.generation_id) === liveId).map(item => [item.item_key, item]));
   const rows = await adapter.readItems(db, key, [...new Set([...target.keys(), ...current.keys()])]);
   const revive: string[] = []; const retire: string[] = []; const refused: string[] = [];
+  const untouched = new Set<string>();
   const preimages = new Map<string, Record<string, unknown>>();
   for (const [itemKey, identity] of target) {
     const row = rows.get(itemKey);
     if (row?.live && row.identityHash === identity) continue;
     const record = liveRecords.get(itemKey);
+    // #13265: a release that kept an edited page left it alone; so does its undo. Both generations record the same identity for it.
+    if (adapter.releaseKeepsEdited && row?.live && record?.action === 'kept' && record.identity_hash === identity) { untouched.add(itemKey); continue; }
     const expectedNow = record?.action === 'retired' ? (row ? !row.live : false) : (row?.live === true && row.identityHash === record?.identity_hash);
     if (!record?.preimage || adapter.preimageIdentity(record.preimage) !== identity) { refused.push(`${itemKey}: no_preimage`); continue; }
     if (!expectedNow) { refused.push(`${itemKey}: edited_since`); continue; }
@@ -142,7 +155,7 @@ async function planRestore(db: BrainEngine, adapter: GenerationAdapter<unknown>,
     if (row.identityHash !== identity) refused.push(`${itemKey}: edited_since`);
     else retire.push(itemKey);
   }
-  return { target, revive: revive.sort(), retire: retire.sort(), refused: refused.sort(), preimages, rows };
+  return { target, revive: revive.sort(), retire: retire.sort(), refused: refused.sort(), preimages, rows, untouched };
 }
 
 /** The earlier outputs live generations of an in-place kind left live unmatched, still live, unedited and still theirs. */
@@ -170,6 +183,24 @@ async function unmatchedPredecessors(db: BrainEngine, adapter: GenerationAdapter
 async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown>, sources: string[], selection: GenerationsSelection, id?: number): Promise<Entry[]> {
   const params: unknown[] = [sources, adapter.kind];
   if (selection.mode === 'cleanup') {
+    if (selection.held && isOrphanedOriginCleanupKind(adapter.kind)) {
+      const orphanedOrigins = await listOrphanedOriginHoldRows(db.executeRaw.bind(db), sources, [adapter.kind], {
+        ownerKey: selection.key, runId: selection.run, since: selection.since, id: selection.generation,
+      });
+      return orphanedOrigins.map((row, index) => ({
+        mode: 'cleanup' as const,
+        id: index + 1,
+        source_id: row.source_id,
+        owner_key: row.owner_key,
+        slug: row.origin_slug,
+        activation_id: `hold:${row.hold_id}`,
+        state: 'orphaned_origin_hold' as const,
+        generation_id: row.id,
+        hold_id: row.hold_id,
+        reason: row.held_reason as HeldReason,
+        refused: [],
+      }));
+    }
     const since = selection.since ? Date.parse(selection.since) : null;
     const keyed = (row: { owner_key: string }) => !selection.key || row.owner_key === selection.key;
     const pending = (await listPendingMembers(db, sources, adapter.kind)).filter(keyed)
@@ -214,20 +245,29 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
     }
     return entries;
   }
-  const where = id === undefined ? selectorSql(selection, params, 'g') : (params.push(id), ` AND g.id = $${params.length}`);
   const config = await readGenerationsConfig(db);
   const managed = await managedPersistenceEnabled(db);
-  const rows = await db.executeRaw<{ id: number; source_id: string; owner_key: string; held_reason: HeldReason; hold_id: string; input_pin: string | null;
-    attempts: number; proposal_bytes: number | null; items: number | null }>(
-    `SELECT g.id, g.source_id, g.owner_key, g.held_reason, g.hold_id, g.input_pin, g.attempts, g.proposal_bytes, jsonb_array_length(g.proposal) AS items
-       FROM derived_generations g WHERE g.source_id = ANY($1::text[]) AND g.kind = $2 AND g.state = 'held'${where} ORDER BY g.id`, params);
+  const filter = id === undefined
+    ? { runId: selection.run, since: selection.since, ownerKey: selection.key, id: selection.generation }
+    : { id };
+  const rows = await listHeldGenerationsForInspect(db.executeRaw.bind(db), sources, { kind: adapter.kind, filter });
+  const refusals = await evaluateHeldRefusals(db, rows, { managed, maxItems: config.maxItems });
   return rows.map(row => {
-    const refused = !RELEASABLE_HELD_REASONS.has(row.held_reason) ? [`${row.owner_key}: ${row.held_reason} is not releasable`]
-      : row.items === null ? [`${row.owner_key}: no retained proposal`]
-      : managed && !managedReleasable(adapter.kind, row.owner_key) ? [`${row.owner_key}: ${MANAGED_RELEASE_ATOM_ONLY}`]
-      : row.held_reason === 'oversize' && Number(row.items) > config.maxItems ? [`${row.owner_key}: oversize until generations.max_items is raised`] : [];
-    return { mode: 'release-held' as const, id: Number(row.id), source_id: row.source_id, owner_key: row.owner_key, reason: row.held_reason, hold_id: row.hold_id,
-      input_pin: row.input_pin, attempts: Number(row.attempts), proposal_bytes: row.proposal_bytes === null ? null : Number(row.proposal_bytes), items: Number(row.items ?? 0), refused };
+    const reason = refusals.get(row.id);
+    return {
+      mode: 'release-held' as const,
+      id: row.id,
+      source_id: row.source_id,
+      owner_key: row.owner_key,
+      reason: row.held_reason as HeldReason,
+      hold_id: row.hold_id,
+      input_pin: row.input_pin,
+      partial: row.partial,
+      attempts: row.attempts,
+      proposal_bytes: row.proposal_bytes,
+      items: row.items ?? 0,
+      refused: reason ? [reason] : [],
+    };
   });
 }
 
@@ -235,6 +275,9 @@ function describeEntry(entry: Entry): string {
   const refused = entry.refused.length ? `; refused: ${entry.refused.join(', ')}` : '';
   if (entry.mode === 'cleanup' && entry.state === 'orphaned_fence_hold') {
     return `orphaned fence hold for purged page ${entry.slug} (generation ${entry.generation_id}, reason ${entry.reason ?? 'unknown'}, no page row and no active rows remain)`;
+  }
+  if (entry.mode === 'cleanup' && entry.state === 'orphaned_origin_hold') {
+    return `orphaned origin hold for purged page ${entry.slug} (generation ${entry.generation_id}, reason ${entry.reason ?? 'unknown'}, origin page no longer exists)`;
   }
   if (entry.mode === 'cleanup' && entry.state === 'unmatched_predecessor') {
     const missing = entry.missing ? `; holds alone ${entry.missing.claims} claim(s), ${entry.missing.quotes} quote(s), ${entry.missing.citations} citation(s)` : '';
@@ -247,8 +290,11 @@ function describeEntry(entry: Entry): string {
 
 async function hashParts(engine: BrainEngine, scope: RepairScope, selection: GenerationsSelection, entries: Entry[]) {
   const sources = await engine.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
-  return { kind: 'generations-v1', brain_id: scope.brain_id, sources, selection, entries };
+  return { kind: selection.mode === 'release-held' ? 'generations-v2' : 'generations-v1', brain_id: scope.brain_id, sources, selection, entries };
 }
+
+/** #13265: releases have their own approvals, so a gbrain from before they kept edited pages finds none and refuses, instead of applying this preview its own way. */
+const approvalCommand = (selection: GenerationsSelection) => selection.mode === 'release-held' ? 'generations-release' as const : 'generations' as const;
 
 function previewCommand(scope: RepairScope, selection: GenerationsSelection): string {
   return ['gbrain', 'repair', 'generations', ...(scope.source_ids.length === 1 ? ['--source', scope.source_ids[0]!] : []), ...generationsSelectionArgv(selection)].join(' ');
@@ -276,13 +322,14 @@ export const generationsRepair: RepairHandler = {
     if (!opts?.apply) {
       const entries = await selectEntries(engine, adapter, scope.source_ids, selection);
       const hash = previewHash(await hashParts(engine, scope, selection, entries));
-      if (entries.length) await saveApprovedSet<Approved>(engine, { command: 'generations', hash }, entries.map(entry => ({ ...entry, selection, sources: scope.source_ids })));
+      if (entries.length) await saveApprovedSet<Approved>(engine, { command: approvalCommand(selection), hash }, entries.map(entry => ({ ...entry, selection, sources: scope.source_ids })));
       return { items: entries.map((entry, index) => item(entry, hash, index === entries.length - 1)), preview_hash: hash,
         residuals: { keys: entries.length, refused: entries.filter(entry => entry.refused.length).length },
         listing: entries.map(entry => ({ item: `${entry.source_id}:${entry.mode === 'cleanup' ? entry.slug : entry.owner_key}`,
           class: entry.mode === 'cleanup' ? entry.state : entry.refused.length ? 'refused' : entry.mode, detail: describeEntry(entry) })) };
     }
-    if (selection.mode === 'cleanup' && !adapter.publishesInPlace && !adapter.fence) {
+    const originHoldCleanup = selection.held === true && isOrphanedOriginCleanupKind(adapter.kind);
+    if (selection.mode === 'cleanup' && !adapter.publishesInPlace && !adapter.fence && !originHoldCleanup) {
       throw new OperationError('invalid_params', `gbrain repair generations --mode cleanup only lists pending members and orphan candidates for --kind ${selection.kind}; there is nothing to apply.`,
         `Pending members resume on the next extraction run of their source. An orphan candidate is never retired automatically: show the user ${command} and delete one only if they decide to.`,
         'docs/guides/repair.md#generations');
@@ -291,7 +338,7 @@ export const generationsRepair: RepairHandler = {
       throw new OperationError('invalid_params', 'gbrain repair generations --apply applies only the set a preview printed.',
         `Preview first: ${command} — then run the apply command it prints: ${command} --apply --expect <preview-hash> --yes`, 'docs/guides/repair.md#generations');
     }
-    const approved = await loadApprovedSet<Approved>(engine, { command: 'generations', hash: opts.expect, previewCommand: command,
+    const approved = await loadApprovedSet<Approved>(engine, { command: approvalCommand(selection), hash: opts.expect, previewCommand: command,
       emptyHash: async () => previewHash(await hashParts(engine, scope, selection, [])) });
     if (approved.items.some(entry => stableJson(entry.selection) !== stableJson(selection) || stableJson(entry.sources) !== stableJson(scope.source_ids))) {
       throw previewChangedError(opts.expect, command);
@@ -303,7 +350,7 @@ export const generationsRepair: RepairHandler = {
     const { entry, hash, last, selection } = raw as EntryItem;
     const adapter = generationAdapter(selection.kind)!;
     const outcome = await applyEntry(ctx, adapter, entry, selection);
-    if (last) await clearApprovedSet(ctx.engine, { command: 'generations', hash });
+    if (last) await clearApprovedSet(ctx.engine, { command: approvalCommand(selection), hash });
     return outcome;
   },
   async report(_ctx, _scope, result, opts) {
@@ -317,18 +364,63 @@ export const generationsRepair: RepairHandler = {
 async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unknown>, approved: Entry, selection: GenerationsSelection): Promise<RepairItemOutcome> {
   const changed = (reason: string): RepairItemOutcome => ({ applied: false, outcome: 'changed_since_preview', reason });
   if (approved.mode === 'cleanup' && approved.state === 'orphaned_fence_hold') return dropOrphanedFenceHold(ctx.engine, adapter, approved);
+  if (approved.mode === 'cleanup' && approved.state === 'orphaned_origin_hold') return dropOrphanedOriginHold(ctx.engine, adapter, approved);
   if (approved.mode === 'cleanup' && approved.state === 'unmatched_predecessor') return retireUnmatched(ctx.engine, adapter, approved);
   if (approved.mode === 'cleanup') return { applied: false, outcome: 'listed', reason: `${approved.slug}: ${approved.state.replace('_', ' ')} entries are listed, never applied` };
   if (approved.refused.length) return { applied: false, outcome: 'refused', reason: approved.refused.join(', ') };
   const key = keyOf(adapter.kind, approved.source_id, approved.owner_key);
   if (approved.mode === 'release-held') {
-    const [row] = await ctx.engine.executeRaw<{ proposal: ProposedItem[] | null; hold_id: string }>(
-      `SELECT proposal, hold_id FROM derived_generations WHERE id=$1 AND state='held'`, [approved.id]);
+    const [row] = await ctx.engine.executeRaw<{ proposal: ProposedItem[] | null; hold_id: string; held_context: { partial?: boolean } | null; input_pin: string | null; input_size: number | null }>(
+      `SELECT proposal, hold_id, held_context, input_pin, input_size FROM derived_generations WHERE id=$1 AND state='held'`, [approved.id]);
     if (!row || row.hold_id !== approved.hold_id || !row.proposal) return changed('the held result changed or was released since the preview');
-    if (await managedPersistenceEnabled(ctx.engine)) return releaseManaged(ctx.engine, adapter, key, approved, row.proposal);
-    const outcome = await publishGeneration(ctx.engine, adapter, { key, items: row.proposal, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason } });
+    const partial = row.held_context?.partial === true;
+    if (partial !== approved.partial) return changed('the held result changed between partial and complete since the preview');
+    const managed = await managedPersistenceEnabled(ctx.engine);
+    if (adapter.kind === 'chronicle_event') {
+      const { releaseChronicleHold } = await import('../chronicle/publish.ts');
+      return releaseChronicleHold(ctx.engine, {
+        sourceId: approved.source_id,
+        ownerKey: approved.owner_key,
+        holdId: approved.hold_id,
+        reason: approved.reason,
+        proposal: row.proposal,
+        managed,
+        inputPin: approved.input_pin,
+        partial,
+      });
+    }
+    if (managed) return releaseManaged(ctx.engine, adapter, key, approved, row.proposal, partial);
+    const [inspected] = await listHeldGenerationsForInspect(ctx.engine.executeRaw.bind(ctx.engine), [approved.source_id], { kind: adapter.kind, filter: { id: approved.id } });
+    if (!inspected || inspected.hold_id !== approved.hold_id) return changed('the held result changed or was released since the preview');
+    if (inspected.origin_slug !== null && inspected.origin_live !== true) return changed(`origin page ${inspected.origin_slug} is no longer live`);
+    if (adapter.publishesInPlace) {
+      const { releasedFilesDrifted } = await import('../cycle/derived-write-through.ts');
+      const drifted = await releasedFilesDrifted(ctx.engine, key.sourceId, row.proposal);
+      if (drifted.length) return changed(`${approved.owner_key}: the file of ${drifted.join(', ')} was edited or removed and is not synced yet; nothing was retired`);
+    }
+    // The input the result was derived from: a page changed since is refused (`pin_moved`), a transcript's is what the generation records.
+    const input = adapter.releaseKeepsEdited && row.input_pin ? { pin: row.input_pin, size: Number(row.input_size ?? 0) } : undefined;
+    let outcome: Awaited<ReturnType<typeof publishGeneration>>;
+    try {
+      outcome = await publishGeneration(ctx.engine, adapter, {
+        key,
+        items: row.proposal,
+        ...(partial ? { partial: true } : {}),
+        ...(input ? { input, ...(key.ownerKey.startsWith(TRANSCRIPT_KEY_PREFIX) ? { context: { transcriptInput: input } } : {}) } : {}),
+        runId: `release:${approved.hold_id}`,
+        release: { holdId: approved.hold_id, reason: approved.reason },
+      });
+    } catch (error) {
+      if (error instanceof OperationError && error.code === 'generation_fenced') {
+        return changed(`${approved.owner_key}: ${error.message}`);
+      }
+      if (adapter.releaseKeepsEdited && error instanceof OperationError && error.code === 'generation_live_conflict') return changed(error.message);
+      throw error;
+    }
     if (outcome.state === 'held') return { applied: false, outcome: 'refused', reason: `${approved.owner_key}: still held (${outcome.reason})` };
-    return { applied: true, outcome: 'released', detail: { generation: outcome.generation, ...(outcome.state === 'published' ? { retired: outcome.retired.length } : {}) } };
+    if (outcome.state === 'unchanged') return { applied: true, outcome: 'released', detail: { generation: outcome.generation, ...keptEdited(outcome.edited) } };
+    const files = adapter.publishesInPlace ? await removeReleasedFiles(ctx.engine, key.sourceId, outcome.retired) : {};
+    return { applied: true, outcome: 'released', detail: { generation: outcome.generation, retired: outcome.retired.length, ...keptEdited(outcome.edited), ...files } };
   }
   if (adapter.fence) {
     const restored = await applyFenceRestore(ctx, key, approved);
@@ -380,6 +472,29 @@ async function dropOrphanedFenceHold(engine: BrainEngine, adapter: GenerationAda
   return { applied: true, outcome: 'dropped', detail: { generation_id: approved.generation_id, hold_id: approved.hold_id, reason: approved.reason } };
 }
 
+/** #13086: drops one verified orphaned page-origin hold under its generation key lock; refuses if the origin page reappeared or the hold changed since preview. */
+async function dropOrphanedOriginHold(engine: BrainEngine, adapter: GenerationAdapter<unknown>, approved: CleanupEntry): Promise<RepairItemOutcome> {
+  const key = keyOf(adapter.kind, approved.source_id, approved.owner_key);
+  if (approved.generation_id === undefined || !approved.hold_id) {
+    return { applied: false, outcome: 'changed_since_preview', reason: `${approved.slug}: orphaned hold metadata missing from preview` };
+  }
+  const dropped = await engine.transaction(async tx => {
+    const raw = tx.executeRaw.bind(tx);
+    await lockGenerationKey(raw, generationKeyLock(key));
+    return deleteOrphanedOriginHoldRow(raw, {
+      id: approved.generation_id!,
+      sourceId: approved.source_id,
+      kind: adapter.kind,
+      ownerKey: approved.owner_key,
+      holdId: approved.hold_id!,
+    });
+  });
+  if (!dropped) {
+    return { applied: false, outcome: 'changed_since_preview', reason: `${approved.slug}: the origin page or held generation changed since the preview` };
+  }
+  return { applied: true, outcome: 'dropped', detail: { generation_id: approved.generation_id, hold_id: approved.hold_id, reason: approved.reason } };
+}
+
 async function retireUnmatched(engine: BrainEngine, adapter: GenerationAdapter<unknown>, approved: CleanupEntry): Promise<RepairItemOutcome> {
   const key = keyOf(adapter.kind, approved.source_id, approved.owner_key);
   const changed = (why: string): RepairItemOutcome => ({ applied: false, outcome: 'changed_since_preview', reason: `${approved.slug}: ${why}` });
@@ -403,6 +518,22 @@ async function retireUnmatched(engine: BrainEngine, adapter: GenerationAdapter<u
   const file = await removeDreamPageFile(engine, '', approved.slug, key.sourceId, '');
   return { applied: true, outcome: 'retired', detail: { generation: outcome.generation, retired_by: SYNTHESIS_CLEANUP_RETIRED_BY, ...(file.held ? { file_held: file.held } : {}) } };
 }
+
+/** Takes the files of the pages a release retired out of the checkout (`removeReleasedPageFile`): the folders they went to, and an entry for each file that stays. */
+async function removeReleasedFiles(engine: BrainEngine, sourceId: string, retired: readonly string[]): Promise<{ files_moved_to?: string[]; file_holds?: string[] }> {
+  const { removeReleasedPageFile } = await import('../cycle/derived-write-through.ts');
+  const folders = new Set<string>();
+  const held: string[] = [];
+  for (const slug of retired) {
+    const file = await removeReleasedPageFile(engine, slug, sourceId);
+    if (file.movedTo) folders.add(file.movedTo);
+    if (file.held) held.push(file.held);
+  }
+  return { ...(folders.size ? { files_moved_to: [...folders] } : {}), ...(held.length ? { file_holds: held } : {}) };
+}
+
+/** The pages a release left live because they no longer say what gbrain recorded, or it has no record of them. */
+const keptEdited = (edited: readonly string[] | undefined) => edited?.length ? { kept_edited: [...edited] } : {};
 
 /**
  * GBRA-161 PR 4: the files of an in-place kind (synthesis pages) after its unmanaged restore committed: each revived page is
@@ -429,7 +560,7 @@ async function restoreGeneration(tx: BrainEngine, adapter: GenerationAdapter<unk
   if (plan.refused.length) return plan.refused;
   for (const itemKey of plan.revive) await adapter.restoreItem(tx, key, itemKey, plan.preimages.get(itemKey)!);
   await adapter.retireItems(tx, key, plan.retire, 'generation-restore');
-  await assertItemsLive(tx, adapter, key, plan.target);
+  await assertItemsLive(tx, adapter, key, new Map([...plan.target].filter(([itemKey]) => !plan.untouched.has(itemKey))));
   const items: LedgerItem[] = [
     ...[...plan.target].map(([itemKey, identity]) => ({ key: itemKey, identityHash: identity, action: plan.revive.includes(itemKey) ? 'revived' as const : 'kept' as const,
       ...(plan.revive.includes(itemKey) && plan.rows.get(itemKey)?.live ? { preimage: plan.rows.get(itemKey)!.preimage() } : {}) })),
@@ -473,18 +604,75 @@ export async function prepareGenerationRestore(engine: BrainEngine, row: WriteRe
     apply: async tx => ({ restore: await restoreGeneration(tx, adapter, key, approved) }) };
 }
 
-/** #9842: the managed release rule, shared by the release-held preview and its apply so the preview never lists a key the apply refuses. */
-const MANAGED_RELEASE_ATOM_ONLY = 'a managed release publishes atom page keys only';
-const managedReleasable = (kind: string, ownerKey: string): boolean => kind === 'atom' && ownerKey.startsWith('source_slug:');
+/** #9842/#13086: the managed release rule, shared by doctor, release-held preview, and apply so they never disagree. */
+export const MANAGED_RELEASE_SUPPORTED_ONLY = 'a managed release publishes atom page keys and chronicle_event depth keys only';
+export const managedReleasable = (kind: string, ownerKey: string): boolean =>
+  (kind === 'atom' && ownerKey.startsWith('source_slug:') && ownerKey.length > 'source_slug:'.length)
+  || (kind === 'chronicle_event' && ownerKey.startsWith('depth:') && ownerKey.length > 'depth:'.length);
+
+/** Kinds whose adapters cannot publish from `derived_generations.proposal` without live producer context. */
+const NON_SELF_CONTAINED_RELEASE_KINDS = new Set<string>([
+  'fact_fence', 'take_fence', 'dream_summary', 'think_synthesis', 'drift_report', 'synthesis', 'consolidation',
+]);
+
+/** #13265: a transcript's synthesis pages are already live when its result is held, so a release only records them and retires what they cover. */
+const releasesLivePages = (row: { kind: string; owner_key: string }): boolean => row.kind === SYNTHESIS_KIND && row.owner_key.startsWith(TRANSCRIPT_KEY_PREFIX);
+
+/** Synchronous release-held refusal check shared by doctor `generation_held` and `repair generations --mode release-held`. */
+export function syncReleaseHeldRefusal(
+  row: Pick<HeldGenerationInspectRow, 'kind' | 'owner_key' | 'held_reason' | 'items' | 'origin_slug' | 'origin_live'>,
+  opts: { managed: boolean; maxItems: number },
+): string | null {
+  const reason = row.held_reason as HeldReason;
+  if (!RELEASABLE_HELD_REASONS.has(reason)) return `${row.owner_key}: ${reason} is not releasable`;
+  if (row.items === null) return `${row.owner_key}: no retained proposal`;
+  if (opts.managed && !managedReleasable(row.kind, row.owner_key)) return `${row.owner_key}: ${MANAGED_RELEASE_SUPPORTED_ONLY}`;
+  if (!opts.managed && NON_SELF_CONTAINED_RELEASE_KINDS.has(row.kind) && !releasesLivePages(row)) return `${row.owner_key}: release-held is not supported for ${row.kind} holds without a fresh producer run`;
+  if (row.origin_slug === null && (row.owner_key === 'source_slug:' || row.owner_key === 'depth:' || row.owner_key.startsWith('page:'))) return `${row.owner_key}: malformed origin key`;
+  if (row.origin_slug !== null && row.origin_live !== true) return `${row.owner_key}: origin page ${row.origin_slug} is gone; the held result cannot publish`;
+  if (reason === 'oversize' && row.items > opts.maxItems) return `${row.owner_key}: oversize until generations.max_items is raised`;
+  return null;
+}
 
 /**
- * GBRA-161 PR 1b: a managed source publishes a released held result through its writer (generations/managed.ts): the
- * retained proposal is admitted as one activation batch against the origin's current input. Atom page keys only; a
- * transcript key's held result clears when its next extraction lands on a different result.
+ * Full release-held refusal evaluation (including chronicle_event revision-pin freshness and privacy non-widening)
+ * shared by doctor `generation_held` and `gbrain repair generations --mode release-held`.
  */
-async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<unknown>, key: GenerationKey, approved: ReleaseEntry, proposal: ProposedItem[]): Promise<RepairItemOutcome> {
+export async function evaluateHeldRefusals(
+  db: BrainEngine,
+  rows: readonly HeldGenerationInspectRow[],
+  opts: { managed: boolean; maxItems: number },
+): Promise<Map<number, string | null>> {
+  const out = new Map<number, string | null>();
+  const chronicleRows: HeldGenerationInspectRow[] = [];
+  for (const row of rows) {
+    const syncRefusal = syncReleaseHeldRefusal(row, opts);
+    out.set(row.id, syncRefusal);
+    if (syncRefusal === null && row.kind === 'chronicle_event' && row.origin_slug) {
+      chronicleRows.push(row);
+    }
+  }
+  if (chronicleRows.length) {
+    const proposals = await readHeldProposalsByIds(db.executeRaw.bind(db), chronicleRows.map(r => r.id));
+    const { chronicleProposalPrivacyRefusal } = await import('../chronicle/publish.ts');
+    for (const row of chronicleRows) {
+      const proposal = proposals.get(row.id);
+      if (!proposal) { out.set(row.id, `${row.owner_key}: no retained proposal`); continue; }
+      const privacyRefusal = await chronicleProposalPrivacyRefusal(db, row.source_id, row.origin_slug!, proposal, row.input_pin);
+      if (privacyRefusal) out.set(row.id, `${row.owner_key}: ${privacyRefusal}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * GBRA-161 PR 1b: a managed source publishes a released held atom result through its writer (generations/managed.ts): the
+ * retained proposal is admitted as one activation batch against the origin's current input. Chronicle holds use
+ * `releaseChronicleHold`; a transcript key's held result clears when its next extraction lands on a different result.
+ */
+async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<unknown>, key: GenerationKey, approved: ReleaseEntry, proposal: ProposedItem[], partial = false): Promise<RepairItemOutcome> {
   const refused = (reason: string): RepairItemOutcome => ({ applied: false, outcome: 'refused', reason: `${approved.owner_key}: ${reason}` });
-  if (!managedReleasable(adapter.kind, key.ownerKey)) return refused(MANAGED_RELEASE_ATOM_ONLY);
+  if (!managedReleasable(adapter.kind, key.ownerKey)) return refused(MANAGED_RELEASE_SUPPORTED_ONLY);
   const atoms = await import('../persistence/atom-maintenance.ts');
   const session = await atoms.managedAtomSession(engine, key.sourceId);
   if (!session) return refused('the source is no longer managed; preview again');
@@ -493,10 +681,21 @@ async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<un
   if (!page?.content_hash) return refused(`origin page ${slug} is gone; the held result cannot publish`);
   assertInlineBody(page, 'repair generations release-held');
   const origin = await atoms.readAtomOrigin(engine, session, { kind: 'page', slug, content: page.compiled_truth, contentHash: page.content_hash });
-  const outcome = await atoms.publishManagedAtomGeneration(engine, session, origin, proposal.map(item => ({ slug: item.key, content: item.content, links: [] })),
-    { key, content: page.compiled_truth, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason } });
+  if (approved.input_pin && atoms.atomOriginPin(origin) !== approved.input_pin) {
+    return { applied: false, outcome: 'changed_since_preview', reason: `${approved.owner_key}: origin page ${slug} changed after the result was held; the next extraction reads it again` };
+  }
+  let outcome: Awaited<ReturnType<typeof atoms.publishManagedAtomGeneration>>;
+  try {
+    outcome = await atoms.publishManagedAtomGeneration(engine, session, origin, proposal.map(item => ({ slug: item.key, content: item.content, links: [] })),
+      { key, content: page.compiled_truth, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason }, ...(partial ? { partial: true } : {}) });
+  } catch (error) {
+    if (error instanceof OperationError && (error.code === 'generation_fenced' || error.code === 'generation_live_conflict')) {
+      return { applied: false, outcome: 'changed_since_preview', reason: `${approved.owner_key}: ${error.message}` };
+    }
+    throw error;
+  }
   if (outcome.state === 'held') return refused(`still held (${outcome.reason})`);
   const failed = outcome.receipts.filter(receipt => receipt.state !== 'committed');
   if (failed.length) return refused(`${failed.length} request(s) of the release did not commit (${failed.map(receipt => receipt.request_id).join(', ')})`);
-  return { applied: true, outcome: 'released', detail: { requests: outcome.receipts.length } };
+  return { applied: true, outcome: 'released', detail: { requests: outcome.receipts.length, ...keptEdited(outcome.edited) } };
 }

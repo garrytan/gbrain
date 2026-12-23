@@ -10,6 +10,7 @@ import {
   currentSourceFilesystemSignal,
   assertSourceFilesystemActive,
 } from '../../core/minions/source-filesystem.ts';
+import { withClaimedFolders } from '../../core/persistence/claimed-sync.ts';
 import { currentJobSignal, currentSubmissionAuthority } from '../../core/minions/submission-authority.ts';
 import { currentCompanyBrainSync, getCompanyBrainProfile } from '../../core/company-brain/profile.ts';
 import { endSyncDispatchRead, syncDispatchRow } from '../../core/sync-dispatch-read.ts';
@@ -55,7 +56,13 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     result = await routeSync(engine, opts);
   }
   const sourceId = opts.sourceId ?? 'default';
-  if (baseSignal?.aborted || opts.yieldSignal?.aborted || result.drain?.stop_reason === 'deadline' || deadlineExceeded()) {
+  if (
+    isPreBookmarkPartialStop(result)
+    || baseSignal?.aborted
+    || opts.yieldSignal?.aborted
+    || result.drain?.stop_reason === 'deadline'
+    || deadlineExceeded()
+  ) {
     return result;
   }
   const tailAbort = opts.deadlineAtMs !== undefined ? new AbortController() : null;
@@ -131,6 +138,12 @@ async function syncStartedAt(engine: BrainEngine, signal?: AbortSignal): Promise
   try { return (await engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at', undefined, signal ? { signal } : undefined))[0]?.at ?? null; } catch { return null; }
 }
 
+/** #13100: pre-bookmark-verification stops must skip post-sync side effects (syncIdentityDecisions, recordUpstreamObservation). */
+function isPreBookmarkPartialStop(result: SyncResult): boolean {
+  return result.status === 'partial'
+    && (result.reason === 'behind_other_host' || result.reason === 'pull_timeout' || result.reason === 'timeout');
+}
+
 async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult> {
   assertSyncDispatchActive();
   const inheritedSignal = currentSourceFilesystemSignal();
@@ -139,6 +152,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   const managed = await resolveSyncPersistenceMode(engine, opts);
   const finish = async (result: SyncResult, refresh = false): Promise<SyncResult> => {
     assertSyncDispatchActive();
+    if (isPreBookmarkPartialStop(result)) return result;
     if (refresh && !opts.dryRun && (result.pagesAffected.length > 0 || result.deleted > 0)) {
       await refreshProjectionStatistics(engine, result.pagesAffected.length + result.deleted);
     }
@@ -186,10 +200,11 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
     let entered = false;
     let result: SyncResult | undefined;
     try {
-      return finish(await withSourceFilesystemLock(engine, filesystemRoot, async () => {
+      return finish(await withClaimedFolders(engine, opts.sourceId ?? 'default', filesystemRoot, opts.signal, confirm => withSourceFilesystemLock(engine, filesystemRoot, async () => {
+        await confirm();
         entered = true;
         return result = await performSyncWithRecursionFlag(engine, opts, true);
-      }, { signal: opts.signal }));
+      }, { signal: opts.signal })));
     } catch (err) {
       if (err instanceof LockStolenError) throw err;
       const isCallerAbort = err === opts.signal?.reason || (err instanceof Error && err.name === 'AbortError');

@@ -6,7 +6,7 @@
  * duplicate-origin twin (#6948), which sync then holds `origin_conflict`. put_page and capture refuse a new such slug;
  * this counts the pages that already exist.
  *
- * Read-only and bounded: one read of candidate rows (a slug pattern every non-derivable slug matches, in page id
+ * Read-only and bounded: one read of candidate rows (a slug pattern every non-derivable slug matches, or a path other than the slug's default file path, in page id
  * order, at most SLUG_PATH_SCAN_LIMIT), then at most SLUG_PATH_FILE_LIMIT recorded files read on this host to tell a
  * stamped file from an unstamped one. Unstamped files warn and name `gbrain repair frontmatter --source <id>`, whose
  * preview proposes the stamp as a safe repair; a twin that already forked is `origin_twins`'s to report.
@@ -25,7 +25,7 @@ import { getWorktreeBinding } from '../../../core/persistence/ownership.ts';
 import { localHostId } from '../../../core/persistence/identity.ts';
 
 const DOCS = 'docs/guides/repair.md#slug-path-mismatch';
-/** Candidate rows one run reads (pages whose slug matches the pattern, in id order). */
+/** Candidate rows one run reads (pages whose slug matches the pattern or whose recorded path differs from the slug's default path, in id order). */
 export const SLUG_PATH_SCAN_LIMIT = 20_000;
 /** Recorded files one run reads to tell stamped from unstamped. */
 export const SLUG_PATH_FILE_LIMIT = 200;
@@ -62,7 +62,8 @@ async function runSlugPathMismatch(ctx: DoctorContext): Promise<Check[]> {
     const scope = doctorSourceIds(ctx);
     const rows = await engine.executeRaw<{ source_id: string; slug: string; source_path: string }>(
       `SELECT p.source_id, p.slug, p.source_path FROM pages p JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
-        WHERE p.deleted_at IS NULL AND NULLIF(btrim(p.source_path), '') IS NOT NULL AND p.slug ~ $1${scope ? ' AND p.source_id = ANY($2::text[])' : ''}
+        WHERE p.deleted_at IS NULL AND NULLIF(btrim(p.source_path), '') IS NOT NULL
+          AND ((COALESCE(p.page_kind, 'markdown') = 'markdown' AND regexp_replace(lower(p.source_path), '[[:space:]]+', '-', 'g') NOT IN (p.slug || '.md', p.slug || '.mdx')) OR p.slug ~ $1)${scope ? ' AND p.source_id = ANY($2::text[])' : ''}
         ORDER BY p.id LIMIT ${SLUG_PATH_SCAN_LIMIT + 1}`, scope ? [CANDIDATE_PATTERN, scope] : [CANDIDATE_PATTERN]);
     const truncated = rows.length > SLUG_PATH_SCAN_LIMIT;
     const inspected = rows.slice(0, SLUG_PATH_SCAN_LIMIT);

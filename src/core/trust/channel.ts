@@ -63,14 +63,15 @@ export const OWN_SESSION_HARNESSES: readonly string[] = [
  * `canonical_reconcile`, `code_projection_reindex`), or ''. A caller's own `kind`
  * param (a fact kind on remember, a take kind on takes_add) is not a channel.
  */
-function internalIntentKind(intent: Record<string, unknown> | null | undefined): string {
-  const kind = typeof intent?.kind === 'string' ? intent.kind : '';
+function internalIntentKind(row: Pick<WriteRequest, 'operation' | 'intent'>): string {
+  if (row.operation === 'capture') return '';
+  const kind = typeof row.intent?.kind === 'string' ? row.intent.kind : '';
   return /^(?:managed_|connector_v2_|canonical_|code_projection_)/.test(kind) ? kind : '';
 }
 
 /** The origin channel name of a journaled request, e.g. `mcp:put_page`, `cli:remember`, `connector:google`. */
 export function requestChannel(row: Pick<WriteRequest, 'operation' | 'authority' | 'intent'>): string {
-  const kind = internalIntentKind(row.intent);
+  const kind = internalIntentKind(row);
   if (kind.startsWith('connector_v2_') || kind.startsWith('managed_connector_')) return `connector:${kind}`;
   if (kind) return kind;
   return `${row.authority?.remote === true ? 'mcp' : 'cli'}:${row.operation}`;
@@ -88,7 +89,7 @@ export function intentContentOrigin(intent: Record<string, unknown> | null | und
  * maintenance) or that write no tiered rows. Undeclared rows stamp `unknown`.
  */
 export function requestChannelTrust(row: Pick<WriteRequest, 'id' | 'operation' | 'authority' | 'intent'>): WriteTrust | undefined {
-  const kind = internalIntentKind(row.intent);
+  const kind = internalIntentKind(row);
   const declared = row.intent?.content_origin;
   const origin = { channel: requestChannel(row), request_id: row.id,
     ...((CONTENT_ORIGINS as readonly unknown[]).includes(declared) ? { content_origin: declared as ContentOrigin } : {}) };

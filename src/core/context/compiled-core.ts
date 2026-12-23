@@ -398,7 +398,7 @@ export function compiledHeaderInfo(block: string): { digest: string; target: str
  */
 export function compiledCoreRevision(text: string, opts?: { isSplice?: boolean }): string | null {
   let block = text;
-  if (opts?.isSplice || text.split('\n').some(l => (l.endsWith('\r') ? l.slice(0, -1) : l) === COMPILED_BLOCK_BEGIN)) {
+  if (opts?.isSplice ?? text.split('\n').some(l => (l.endsWith('\r') ? l.slice(0, -1) : l) === COMPILED_BLOCK_BEGIN)) {
     const managed = extractManagedBlock(text);
     if (!managed.ok) return null;
     block = managed.block;

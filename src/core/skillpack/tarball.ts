@@ -165,6 +165,7 @@ export function packTarball(opts: TarballPackOptions): TarballPackResult {
   //   --sort=name: entries in lexicographic order
   //   --mtime='@0': all entries dated epoch 0
   //   --owner=0 --group=0 --numeric-owner: no uid/gid leak
+  //   --mode=a-s,a-t,u=rwX,go=rX: strip setuid/setgid/sticky and normalize to 0644/0755 regardless of umask or setgid parent dirs
   //   --pax-option=exthdr.name=...,delete=atime,delete=ctime: strip nondeterministic pax atime/ctime
   //   GZIP=-n: gzip header without original filename + mtime
   //   TZ=UTC: align mtime serialization regardless of host TZ
@@ -188,6 +189,7 @@ export function packTarball(opts: TarballPackOptions): TarballPackResult {
       '--owner=0',
       '--group=0',
       '--numeric-owner',
+      '--mode=a-s,a-t,u=rwX,go=rX',
       '--pax-option=delete=atime,delete=ctime,exthdr.name=%d/PaxHeaders/%f',
       '-C',
       sourceParent,

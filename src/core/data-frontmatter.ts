@@ -27,7 +27,29 @@ const calendarTimestamp = new Type('tag:yaml.org,2002:timestamp', {
   instanceOf: Date,
   represent: baseTimestamp.represent,
 });
-export const FRONTMATTER_SCHEMA = DEFAULT_SCHEMA.extend({ implicit: [calendarTimestamp] });
+// #11920: js-yaml parses integers with parseInt, rounding 19-digit IDs (Discord, X).
+// Preserve integers outside JS safe-integer range as the exact digits written.
+type IntegerBehavior = {
+  resolve(data: string): boolean;
+  construct(data: string): number;
+  predicate?: (data: object) => boolean;
+  represent?: Record<string, (data: object) => string>;
+  defaultStyle?: string;
+};
+const baseInteger = (DEFAULT_SCHEMA as unknown as { compiledTypeMap: { scalar: Record<string, IntegerBehavior> } })
+  .compiledTypeMap.scalar['tag:yaml.org,2002:int']!;
+const safeInteger = new Type('tag:yaml.org,2002:int', {
+  kind: 'scalar',
+  resolve: (data: string) => baseInteger.resolve(data),
+  construct: (data: string) => {
+    const value = baseInteger.construct(data);
+    return Number.isSafeInteger(value) ? value : data;
+  },
+  predicate: baseInteger.predicate,
+  represent: baseInteger.represent,
+  defaultStyle: baseInteger.defaultStyle,
+});
+export const FRONTMATTER_SCHEMA = DEFAULT_SCHEMA.extend({ implicit: [calendarTimestamp, safeInteger] });
 
 /**
  * Most characters a YAML document's aliases may add once expanded. js-yaml
@@ -131,12 +153,15 @@ export function scanDataFrontmatter(input: string): {
   };
 }
 
+/** Half a surrogate pair, which a YAML or JSON escape (`"\ud83c"`) can spell in an ASCII file and jsonb refuses. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
 /**
- * GST-3170: every string and plain-object key inside `value` without U+0000, every other character as written. Values
- * that are not strings, arrays or plain objects (a frontmatter Date) and anything holding no U+0000 come back unchanged.
+ * GST-3170 / #11929: every string and plain-object key inside `value` without U+0000 and with lone surrogates
+ * replaced by U+FFFD, every other character as written. Non-plain values (such as a frontmatter Date) come back unchanged.
  */
 function withoutNulJson<T>(value: T): T {
-  if (typeof value === 'string') return (value.includes('\u0000') ? value.replaceAll('\u0000', '') : value) as T;
+  if (typeof value === 'string') return (value.includes('\u0000') ? value.replaceAll('\u0000', '') : value).replace(LONE_SURROGATE, '\ufffd') as T;
   if (Array.isArray(value)) {
     const out = value.map(withoutNulJson);
     return (out.some((item, i) => item !== value[i]) ? out : value) as T;
@@ -146,7 +171,7 @@ function withoutNulJson<T>(value: T): T {
   const out = entries.map(([key, item]) => [withoutNulJson(key), withoutNulJson(item)] as const);
   const keys = new Set<string>();
   for (const [key] of out) {
-    if (keys.has(key)) throw new Error(`Frontmatter key ${JSON.stringify(key)} appears twice once U+0000 is removed`);
+    if (keys.has(key)) throw new Error(`Frontmatter key ${JSON.stringify(key)} appears twice once U+0000 is removed and lone surrogates are replaced`);
     keys.add(key);
   }
   return (out.some(([key, item], i) => key !== entries[i]![0] || item !== entries[i]![1]) ? Object.fromEntries(out) : value) as T;

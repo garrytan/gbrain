@@ -41,7 +41,7 @@ import { isMissingSchemaObject, normalizeSlug } from '../utils.ts';
 import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
-import { BASENAME_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
+import { BASENAME_DIRS, NAME_KEY_PAGE_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
 
 /** Cutoff and read-policy options for shared entity resolution (B2). */
 export interface EntityResolveOpts {
@@ -155,16 +155,51 @@ async function selectLiveSlugs(
   source_id: string,
   slugs: string[],
   ctx: NormalizedResolveCtx,
-): Promise<Array<{ slug: string; type: string | null }>> {
+): Promise<Array<{ slug: string; type: string | null; title: string }>> {
   const unique = [...new Set(slugs)];
   if (!unique.length) return [];
   const params: unknown[] = [source_id, unique];
   const policy = resolvePagePolicySql('p', ctx, params);
-  return engine.executeRaw<{ slug: string; type: string | null }>(
-    `SELECT p.slug, p.type FROM pages p
+  return engine.executeRaw<{ slug: string; type: string | null; title: string }>(
+    `SELECT p.slug, p.type, p.title FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[])${policy}`,
     params,
   );
+}
+
+/** A markdown file name without a folder. Left in a reference only when no page is that file's (referenceText). */
+const MARKDOWN_FILE = /^[^\s/]+\.mdx?$/i;
+
+/**
+ * A reference as resolution reads it: trimmed, and a markdown file name with no whitespace
+ * (`people/alice-example.md`, `alice-example.mdx`) names the page its file holds (#12452).
+ * A file name without a folder names a live page with exactly that slug, or, for a name of two or more words, the one
+ * under it in an entity directory (the same spelling first, then the one without accents); else the one entity page titled
+ * with the file name itself (`projects/claude-md`, "CLAUDE.md"). Any other (`CLAUDE.md`, `README.md`) stays a file name,
+ * which only an alias matches: read as a name, it would land on a person, company or project that shares the word (#13278)
+ * or whose own name ends in MD.
+ */
+async function referenceText(engine: BrainEngine, source_id: string, raw: string, ctx: NormalizedResolveCtx): Promise<string> {
+  const trimmed = raw.trim();
+  if (!/^(?:\S*[^/\s])\.mdx?$/i.test(trimmed)) return trimmed;
+  const file = trimmed.replace(/^(?:\.?\/)+/, '');
+  const base = file.replace(/\.mdx?$/i, '');
+  if (base.includes('/')) return base;
+  const spelled = normalizeSlug(base);
+  const inDirs = (name: string) => name.includes('-') ? NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${name}`) : [];
+  for (const own of [[base, ...inDirs(spelled)], inDirs(fallbackSlugify(base) ?? '')]) {
+    const found = await selectLiveSlugs(engine, source_id, own, ctx);
+    if (found.length === 1) return found[0].slug;
+    if (found.length > 1) return slugify(base) === spelled ? base : file;
+  }
+  const titled = (await selectLiveSlugs(engine, source_id, NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${fallbackSlugify(file)}`), ctx))
+    .filter(row => normalizeSlug(row.title) === normalizeSlug(file));
+  return titled.length === 1 ? titled[0].slug : file;
+}
+
+/** The ASCII token names are matched by; empty for a markdown file name, which is never matched as a name. */
+function matchToken(raw: string): string {
+  return MARKDOWN_FILE.test(raw) ? '' : slugify(raw);
 }
 
 /**
@@ -197,10 +232,10 @@ export async function resolveEntitySlug(
   opts?: EntityResolveOpts,
 ): Promise<string | null> {
   if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
   const ctx = normalizeResolveOpts(opts, true);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const trimmed = await referenceText(engine, source_id, raw, ctx);
+  if (!trimmed) return null;
 
   // 1. Exact match on slug. If raw already looks like a slug (or matches
   //    a row exactly), use it.
@@ -627,7 +662,7 @@ function isBareName(raw: string): boolean {
   // One-token input. Whitespace-tokenize: "Alice" → 1, "Alice Example" → 2.
   const tokens = raw.trim().split(/\s+/).filter(Boolean);
   if (tokens.length !== 1) return false;
-  const slug = slugify(raw);
+  const slug = matchToken(raw);
   if (!slug) return false;
   // Reject hyphenated multi-token slugs like "alice-example" — those
   // should hit the exact-slug or fuzzy path, not prefix expansion.
@@ -643,7 +678,7 @@ async function findExactBasenameCandidates(
   raw: string,
   ctx: NormalizedResolveCtx = normalizeResolveOpts(),
 ): Promise<Array<{ slug: string }>> {
-  const token = slugify(raw);
+  const token = matchToken(raw);
   if (raw.includes('/') || !token.includes('-')) return [];
   let rows: Array<{ slug: string }>;
   assertCutoffSqlCapable(engine, ctx.beforeDate);
@@ -697,10 +732,10 @@ export async function resolveEntitySlugWithSource(
   opts?: EntityResolveOpts,
 ): Promise<ResolveResult | null> {
   if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
   const ctx = normalizeResolveOpts(opts, true);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const trimmed = await referenceText(engine, source_id, raw, ctx);
+  if (!trimmed) return null;
 
   // Mirror resolveEntitySlug's resolution chain but tag each branch.
   const slugForm = exactSlugForm(trimmed);
@@ -775,12 +810,12 @@ export async function resolveStrictEntityReference(
   engine: BrainEngine,
   source_id: string,
   raw: string,
-  opts: EntityResolveOpts & { sameName?: boolean } = {},
+  opts: EntityResolveOpts & { sameName?: boolean; wholeWordBasename?: boolean } = {},
 ): Promise<StrictResolution> {
-  const trimmed = raw.trim();
-  if (!trimmed) return { slug: null, miss: 'no_page' };
   const ctx = normalizeResolveOpts(opts, false);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const trimmed = await referenceText(engine, source_id, raw, ctx);
+  if (!trimmed) return { slug: null, miss: 'no_page' };
   const live = (slugs: string[]) => selectLiveSlugs(engine, source_id, slugs, ctx);
   // The source pack's linkable entity types (accounts, CRM records, ...) are fact entities too.
   let linkable: Set<string> | null = null;
@@ -805,8 +840,10 @@ export async function resolveStrictEntityReference(
     const exact = await pick(await live([exactSlugForm(trimmed)]), 'exact_page');
     if (exact) return exact;
   }
-  const token = slugify(trimmed);
-  if (!trimmed.includes('/') && token.includes('-')) {
+  const token = matchToken(trimmed);
+  // #12451: a one-word name matches a page's whole basename only when the caller explicitly named the entity;
+  // inferred subjects keep the multi-word rule so bare prose words never attach to a page.
+  if (!trimmed.includes('/') && (token.includes('-') || (opts.wholeWordBasename === true && token !== ''))) {
     const basename = await pick(await live(BASENAME_DIRS.map(dir => `${dir}/${token}`)), 'basename');
     if (basename) return basename;
   }
@@ -818,7 +855,7 @@ export async function resolveStrictEntityReference(
   } catch (err) {
     if (!isMissingSchemaObject(err, 'table', 'page_aliases')) throw err;
   }
-  if (opts.sameName && !isBareName(trimmed)) {
+  if (opts.sameName && !isBareName(trimmed) && !MARKDOWN_FILE.test(trimmed)) {
     try {
       const params: unknown[] = [source_id, trimmed.toLowerCase(), token];
       const policy = resolvePagePolicySql('p', ctx, params);
@@ -857,14 +894,15 @@ export async function entityReferenceCandidates(
   raw: string,
   opts: EntityResolveOpts = {},
 ): Promise<string[]> {
-  const trimmed = raw.trim();
-  const token = slugify(trimmed);
-  if (!token) return [];
   const ctx = normalizeResolveOpts(opts, false);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const trimmed = await referenceText(engine, source_id, raw, ctx);
+  const token = slugify(trimmed);
+  // A file name is suggested pages by its whole name only: what is left of `東京-acme-example.md` in ASCII names something else.
+  if (!token || (MARKDOWN_FILE.test(trimmed) && token !== fallbackSlugify(trimmed))) return [];
   const aliases = await aliasHitSlugs(engine, source_id, trimmed, ctx).catch(err => { rethrowCapabilityRefusal(err); return [] as string[]; });
   const prefixed = (await findPrefixCandidates(engine, source_id, token, ctx)).map(c => c.slug);
-  const namedParams: unknown[] = [source_id, [...new Set([...BASENAME_DIRS.map(dir => `${dir}/${token}`), ...orgDirVariants(trimmed), ...aliases, ...prefixed])]];
+  const namedParams: unknown[] = [source_id, [...new Set([...(trimmed.includes('/') ? [trimmed] : []), ...BASENAME_DIRS.map(dir => `${dir}/${token}`), ...orgDirVariants(trimmed), ...aliases, ...prefixed])]];
   const namedPolicy = resolvePagePolicySql('p', ctx, namedParams);
   const named = await engine.executeRaw<{ slug: string }>(
     `SELECT p.slug FROM pages p
@@ -1210,6 +1248,7 @@ async function tryFuzzyMatch(
   sameNameOnly = true,
   ctx: NormalizedResolveCtx = normalizeResolveOpts(),
 ): Promise<string | null> {
+  if (sameNameOnly && MARKDOWN_FILE.test(raw)) return null;
   const lc = raw.toLowerCase();
   const fragment = slugify(raw);
   // Prefer titles (display names) over slug fragments since user input

@@ -163,6 +163,159 @@ describe('dropZombieIndexes', () => {
     const r = await dropZombieIndexes(fakeEngine);
     expect(r.dropped).toEqual([]);
   });
+
+  test('Postgres: uses DROP INDEX CONCURRENTLY on reserved connection with lock_timeout and fails closed when pg_stat_activity is restricted', async () => {
+    const reservedSqls: string[] = [];
+    const okEngine = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        return [];
+      },
+      withReservedConnection: async <T>(fn: (c: { executeRaw: (s: string) => Promise<unknown[]> }) => Promise<T>) => {
+        return fn({
+          executeRaw: async (s: string) => { reservedSqls.push(s); return []; },
+        });
+      },
+    } as never;
+    const r1 = await dropZombieIndexes(okEngine);
+    expect(r1.dropped).toEqual(['idx_chunks_embedding_halfvec']);
+    expect(reservedSqls.some(s => s.includes('DROP INDEX CONCURRENTLY IF EXISTS "idx_chunks_embedding_halfvec"'))).toBe(true);
+    expect(reservedSqls.some(s => s.includes("SET lock_timeout = '5s'"))).toBe(true);
+    expect(reservedSqls.some(s => s === 'RESET lock_timeout')).toBe(true);
+
+    // Idle other-role '<insufficient privilege>' in pg_stat_activity + clean 0-row
+    // pg_stat_progress_create_index clears restricted so non-superuser zombie cleanup works
+    const nonSuperDrops: string[] = [];
+    const nonSuperIdleOtherRole = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        if (sql.includes('pg_stat_activity')) return [{ pid: 888, query: '<insufficient privilege>', application_name: null, state: null }];
+        if (sql.includes('pg_stat_progress_create_index')) {
+          expect(sql).toContain('datname = current_database()');
+          return [];
+        }
+        if (sql.includes('DROP INDEX')) nonSuperDrops.push(sql);
+        return [];
+      },
+    } as never;
+    const rIdle = await dropZombieIndexes(nonSuperIdleOtherRole);
+    expect(rIdle.dropped).toEqual(['idx_chunks_embedding_halfvec']);
+    expect(nonSuperDrops.length).toBe(1);
+
+    // Fail-closed when pg_stat_activity hides another backend's query AND progress view errors
+    const restrictedDrops: string[] = [];
+    const restrictedEngine = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        if (sql.includes('pg_stat_activity')) return [{ pid: 888, query: '<insufficient privilege>', application_name: null, state: null }];
+        if (sql.includes('pg_stat_progress_create_index')) throw new Error('permission denied for view pg_stat_progress_create_index');
+        if (sql.includes('DROP INDEX')) restrictedDrops.push(sql);
+        return [];
+      },
+    } as never;
+    const r2 = await dropZombieIndexes(restrictedEngine);
+    expect(r2.dropped).toEqual([]);
+    expect(restrictedDrops).toEqual([]);
+
+    // Detects active build via pg_stat_progress_create_index even if pg_stat_activity did not match query text
+    const progDrops: string[] = [];
+    const progEngine = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        if (sql.includes('pg_stat_progress_create_index')) return [{ pid: 999, command: 'CREATE INDEX CONCURRENTLY' }];
+        if (sql.includes('DROP INDEX')) progDrops.push(sql);
+        return [];
+      },
+    } as never;
+    const r3 = await dropZombieIndexes(progEngine);
+    expect(r3.dropped).toEqual([]);
+    expect(progDrops).toEqual([]);
+
+    // PG16/17 hidden rows clear restricted on clean 0-row progress view, and fail closed on progress error or index_relid: null
+    const pg16IdleCleared = await checkActiveBuild({
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => sql.includes('pg_stat_activity') ? [{ pid: 777, query: '<insufficient privilege>', application_name: null, state: null }] : [],
+    } as never, 'idx_chunks_embedding_halfvec');
+    expect(pg16IdleCleared).toEqual({ active: false });
+
+    const pg16ProgError = await checkActiveBuild({
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_stat_activity')) return [{ pid: 777, query: '<insufficient privilege>', application_name: null, state: null }];
+        if (sql.includes('pg_stat_progress_create_index')) throw new Error('permission denied');
+        return [];
+      },
+    } as never, 'idx_chunks_embedding_halfvec');
+    expect(pg16ProgError).toEqual({ active: false, restricted: true });
+
+    const progNullRelid = await checkActiveBuild({
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => sql.includes('pg_stat_progress_create_index') ? [{ pid: 778, command: 'CREATE INDEX', index_relid: null }] : [],
+    } as never, 'idx_chunks_embedding_halfvec');
+    expect(progNullRelid).toEqual({ active: false, restricted: true });
+
+    // Even if pg_stat_activity returned [], an unreadable pg_stat_progress_create_index fails closed
+    const progDeniedEmptyAct = await checkActiveBuild({
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_stat_progress_create_index')) throw new Error('permission denied for view pg_stat_progress_create_index');
+        return [];
+      },
+    } as never, 'idx_chunks_embedding_halfvec');
+    expect(progDeniedEmptyAct).toEqual({ active: false, restricted: true });
+
+    // Transaction-mode pooler (prepare === false) skips session SET lock_timeout in dropZombieIndexes
+    const txSqls: string[] = [];
+    const txEngine = {
+      kind: 'postgres' as const,
+      sql: { options: { prepare: false } },
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        if (sql.startsWith('DROP INDEX')) txSqls.push(sql);
+        return [];
+      },
+      withReservedConnection: async () => { throw new Error('must not send session SET lock_timeout over tx pooler'); },
+    } as never;
+    const r4 = await dropZombieIndexes(txEngine);
+    expect(r4.dropped).toEqual(['idx_chunks_embedding_halfvec']);
+    expect(txSqls).toEqual(['DROP INDEX CONCURRENTLY IF EXISTS "idx_chunks_embedding_halfvec"']);
+
+    // B2: short_lived dual-pool uses openDedicatedDdlClient() and never falls back to withReservedConnection/this.sql
+    const dedicatedDrops: string[] = [];
+    let closedDedicated = false;
+    const dualEngine = {
+      kind: 'postgres' as const,
+      sql: { options: { prepare: false } },
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        return [];
+      },
+      withReservedConnection: async () => { throw new Error('must prefer openDedicatedDdlClient'); },
+      connectionManager: {
+        isDualPoolActive: () => true,
+        hasDirectDdlRoute: () => true,
+        openDedicatedDdlClient: async () => ({
+          sql: {
+            options: { prepare: true },
+            reserve: async () => ({
+              unsafe: async (s: string) => { dedicatedDrops.push(s); return []; },
+              release: () => {},
+            }),
+          },
+          close: async () => { closedDedicated = true; },
+        }),
+      },
+    } as never;
+    const r5 = await dropZombieIndexes(dualEngine);
+    expect(r5.dropped).toEqual(['idx_chunks_embedding_halfvec']);
+    expect(closedDedicated).toBe(true);
+    expect(dedicatedDrops.some(s => s.includes("SET lock_timeout = '5s'"))).toBe(true);
+    expect(dedicatedDrops.some(s => s.includes('DROP INDEX CONCURRENTLY IF EXISTS "idx_chunks_embedding_halfvec"'))).toBe(true);
+  });
 });
 
 describe('dropAndRebuild — A3 atomic-swap', () => {

@@ -27,7 +27,7 @@ import { privatePagesFilterFragment, privateSnapshotFilterFragment, privatePages
 import { validDateSql } from '../valid-time.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
-import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
+import { normalizeSlug, validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
 import { DELETE_BATCH_SIZE } from '../engine-constants.ts';
 import { derivedOriginPurgeHold, OWED_PURGE_OP } from '../persistence/derived-origin-hold.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
@@ -826,6 +826,13 @@ export async function resolveSlugs(
     const visible = trustedSql(rederiveHiddenSql('pages', 'pages'));
     const exact = await exec.run<{ slug: string }>(sqlFragment`SELECT slug FROM pages WHERE slug = ${partial} AND deleted_at IS NULL AND ${visible}${scopeFragment}${privacy}`);
     if (exact.rows.length > 0) return [exact.rows[0].slug];
+
+    const nfc = partial.normalize('NFC');
+    const normalized = partial.includes('/') ? normalizeSlug(partial) : nfc;
+    if (normalized !== partial) {
+      const again = await exec.run<{ slug: string }>(sqlFragment`SELECT slug FROM pages WHERE slug = ${normalized} AND deleted_at IS NULL AND ${visible}${scopeFragment}${privacy}`);
+      if (again.rows.length > 0) return [again.rows[0].slug];
+    }
 
     // Fuzzy match via pg_trgm
     const fuzzy = await exec.run<{ slug: string }>(sqlFragment`

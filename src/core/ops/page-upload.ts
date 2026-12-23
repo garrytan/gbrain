@@ -13,17 +13,17 @@
  */
 import { normalizeSlug } from '../utils.ts';
 import { randomUUID } from 'node:crypto';
+import { stripNul } from '../batch-rows.ts';
 import type { Operation, OperationContext } from './contract.ts';
 import { OperationError, opError } from './contract.ts';
 import { enforceClientSlugFence, enforceSubagentSlugFence, sourceScopeOpts, validatePageSlug } from './context.ts';
-import { initializeLocalPersistence, pageMutationSource, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
+import { initializeLocalPersistence, pageMutationSource, requestPrincipalForContext, submitPageMutation, withoutReadQuotes } from '../persistence/page-mutations.ts';
 import { CONTENT_ORIGIN_PARAM, PAGE_MUTATION_PARAMS, WRITE_WAIT_PARAM } from '../persistence/params.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { isWriteRequestId } from '../persistence/types.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { submissionAuthority } from '../persistence/authority.ts';
 import { pageNotVisibleError } from '../persistence/page-visibility.ts';
-import { assertLargePageAdmission } from '../persistence/large-page-guard.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { isTerminal, type Principal, type WriteRequest } from '../persistence/model.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -32,10 +32,10 @@ import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { contentRefusalError, loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { admitPageAppend } from '../persistence/page-append.ts';
-import { screenUploadedSecrets } from '../persistence/write-secrets.ts';
+import { onWriteMode, screenUploadedSecrets } from '../persistence/write-secrets.ts';
 import {
   abortUpload, appendPart, expireIfLapsed, partBytes, partMaxFrameBytes, partSha256, readUpload, readUploadByRequest, reserveUpload,
-  isStagingBodyRef, sealUpload, stagedSha256, stagedUploadParts, transitionUploads, uploadExpired, uploadNotFound, uploadPartFrameBytes, uploadPartLimit, type StagingBodyRef, type UploadMode, type UploadRow,
+  isStagingBodyRef, sealUpload, stagedSha256, stagedUploadParts, stagedUploadText, transitionUploads, uploadExpired, uploadNotFound, uploadPartFrameBytes, uploadPartLimit, type StagingBodyRef, type UploadMode, type UploadRow,
 } from '../persistence/page-upload.ts';
 
 const MODES: readonly UploadMode[] = ['create', 'replace', 'append'];
@@ -376,7 +376,11 @@ const commit_page_upload: Operation = {
     // secrets.on_write: every call that would submit a sealed body screens it whole, including one that lost the seal
     // race or resumes after a crash, so a secret split across parts is found; a refused upload is discarded.
     if (!submitted) {
-      const secret = await screenUploadedSecrets(ctx, () => stagedUploadParts(ctx.engine, bodyRef));
+      let secret = await screenUploadedSecrets(ctx, () => stagedUploadParts(ctx.engine, bodyRef));
+      // #13054: preparation takes a read's quote fences off, so the text without them is screened too.
+      const sent = !secret && ctx.remote !== false && onWriteMode() !== 'off' && bodyRef.bytes <= PAGE_MAX_BYTES ? stripNul(await stagedUploadText(ctx.engine, bodyRef) ?? '') : null;
+      const unquoted = sent === null ? null : withoutReadQuotes(row.slug, sent, row.mode === 'append');
+      if (unquoted !== sent) secret = await screenUploadedSecrets(ctx, async function* () { yield Buffer.from(unquoted!, 'utf8'); });
       if (secret) {
         await abortUpload(ctx.engine, row.id);
         throw secret;
@@ -395,18 +399,21 @@ const commit_page_upload: Operation = {
       ...Object.fromEntries(PUT_PAGE_FLAGS.filter(key => p[key] !== undefined).map(key => [key, p[key]])),
       ...(p.wait_ms !== undefined ? { wait_ms: p.wait_ms } : {}) };
     if (!submitted && row.mode === 'replace') {
+      await submissionAuthority(ctx, 'put_page', row.source_id, row.source_incarnation, row.slug);
       const current = await ctx.engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
       if (current?.revision !== row.base_revision) {
         await abortUpload(ctx.engine, row.id);
         throw revisionChanged(row.slug, row.source_id);
       }
-      if (ctx.remote !== false) await assertLargePageAdmission(ctx.engine, row.slug, row.source_id, params);
     }
     try {
       // pages-02: the source was fixed at begin, so a commit that names none re-checks that a new page was not meanwhile written in one other source.
       return await submitPageMutation(ctx, { operation: 'put_page', params, stagedBody: true, ...(row.mode === 'create' ? { unsourcedForkGuard: true as const } : {}) });
     } catch (error) {
-      if (row.mode === 'replace' && error instanceof OperationError && error.code === 'revision_conflict') throw revisionChanged(row.slug, row.source_id);
+      if (row.mode === 'replace' && error instanceof OperationError && error.code === 'revision_conflict') {
+        await abortUpload(ctx.engine, row.id);
+        throw revisionChanged(row.slug, row.source_id);
+      }
       throw error;
     } finally {
       await settleCommit(ctx, principal, row).catch(() => undefined);

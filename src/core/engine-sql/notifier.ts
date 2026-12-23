@@ -103,6 +103,19 @@ export async function recordNotifierSyncerHost(exec: RawExec, sourceId: string, 
      WHERE sync_notifier_sources.syncer_host_id IS DISTINCT FROM EXCLUDED.syncer_host_id`, [sourceId, hostId]);
 }
 
+/** Reads the host that last advanced a classic source's current incarnation, or null when unrecorded. */
+export async function readNotifierSyncerHost(exec: RawExec, sourceId: string): Promise<string | null> {
+  const [row] = await exec.executeRaw<{ syncer_host_id: string | null }>(
+    `SELECT n.syncer_host_id
+       FROM sources s
+       JOIN sync_notifier_sources n
+         ON n.source_id = s.id AND n.source_incarnation IS NOT DISTINCT FROM s.incarnation::text
+      WHERE s.id = $1`,
+    [sourceId],
+  );
+  return optStr(row?.syncer_host_id);
+}
+
 /** Deletes the freshness and pull markers of `sourceIds` that name the head the source already reached. */
 export async function pruneSatisfiedWantedMarkers(exec: RawExec, sourceIds: string[]): Promise<void> {
   await exec.executeRaw(

@@ -152,6 +152,46 @@ describe('embeddingMismatchMessage', () => {
     expect(msg).not.toContain('CREATE INDEX IF NOT EXISTS idx_chunks_embedding\n  ON content_chunks USING hnsw');
   });
 
+  test('Postgres recipe drops idx_chunks_embedding_halfvec before ALTER and clears search.vector_halfvec_state', () => {
+    const msg = embeddingMismatchMessage({
+      currentDims: 3072,
+      requestedDims: 1536,
+      requestedModel: 'openai:text-embedding-3-large',
+      source: 'init',
+      engineKind: 'postgres',
+    });
+    const dropHvIdx = msg.indexOf('DROP INDEX IF EXISTS idx_chunks_embedding_halfvec;');
+    const alterIdx = msg.indexOf('ALTER TABLE content_chunks ALTER COLUMN embedding TYPE vector(1536);');
+    expect(dropHvIdx).toBeGreaterThan(-1);
+    expect(alterIdx).toBeGreaterThan(-1);
+    expect(dropHvIdx).toBeLessThan(alterIdx);
+    expect(msg).toContain("DELETE FROM config WHERE key = 'search.vector_halfvec_state'");
+  });
+
+  test('Postgres branch recommends gbrain embeddings halfvec build for 2001-4000d and exact scan above 4000d', () => {
+    for (const targetDim of [2001, 2048, 3072, 4000]) {
+      const msg = embeddingMismatchMessage({
+        currentDims: 1536,
+        requestedDims: targetDim,
+        requestedModel: 'openai:text-embedding-3-large',
+        source: 'init',
+        engineKind: 'postgres',
+      });
+      expect(msg).toContain('gbrain embeddings halfvec build');
+      expect(msg).not.toContain('falls back to exact scan');
+      expect(msg).not.toContain('CREATE INDEX IF NOT EXISTS idx_chunks_embedding\n  ON content_chunks USING hnsw');
+    }
+    const overCap = embeddingMismatchMessage({
+      currentDims: 1536,
+      requestedDims: 4096,
+      requestedModel: 'custom:wide',
+      source: 'init',
+      engineKind: 'postgres',
+    });
+    expect(overCap).toContain('falls back to exact scan');
+    expect(overCap).not.toContain('gbrain embeddings halfvec build');
+  });
+
   test('source: doctor uses a different header than source: init', () => {
     const initMsg = embeddingMismatchMessage({ currentDims: 1536, requestedDims: 768, source: 'init', engineKind: 'postgres' });
     const doctorMsg = embeddingMismatchMessage({ currentDims: 1536, requestedDims: 768, source: 'doctor', engineKind: 'postgres' });

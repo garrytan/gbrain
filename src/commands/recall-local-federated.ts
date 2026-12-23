@@ -87,6 +87,7 @@ export interface RecallLocalHelpers {
   noteEntitySplit: (positional: string, name: string, slug: string, topic: string, n: number) => void;
   rankByTopic: (rows: FactRow[], topic: string) => FactRow[];
   onAmbiguousEntity?: (candidates: EntityCandidate[]) => void;
+  rowFilter?: (rows: FactRow[]) => FactRow[];
 }
 
 export async function listRowsLocalFederated(
@@ -130,7 +131,8 @@ export async function listRowsLocalFederated(
             excludeAuditRows: true,
             eligibility: {},
           })));
-      return { slug, lists, rows: lists.flat() };
+      const filteredLists = helpers.rowFilter ? lists.map(l => helpers.rowFilter!(l)) : lists;
+      return { slug, lists: filteredLists, rows: filteredLists.flat() };
     }));
     if (sourceIds.length > 1) {
       const { unlinkedNamesakes } = await import('../core/facts/question-recall.ts');
@@ -140,6 +142,7 @@ export async function listRowsLocalFederated(
         return [];
       }
     }
+    const filter = (rs: FactRow[]) => (helpers.rowFilter ? helpers.rowFilter(rs) : rs);
     const rows = mergeNewestFacts(
       perSource.flatMap(p => p.lists),
       flags.limit,
@@ -155,11 +158,11 @@ export async function listRowsLocalFederated(
         excludeAuditRows: true,
         eligibility: {},
       })));
-      const textRows = mergeNewestFacts(
+      const textRows = filter(mergeNewestFacts(
         textLists,
         flags.limit,
         resolvedSince && !windowEventTime ? r => r.created_at : r => r.valid_from ?? r.created_at,
-      );
+      ));
       if (textRows.length > 0) {
         helpers.noteEntityTextFallback(flags.entity, textRows.length);
         return textRows;
@@ -186,7 +189,8 @@ export async function listRowsLocalFederated(
           excludeAuditRows: true,
           eligibility: {},
         })));
-    return mergeNewestFacts(lists, flags.limit, resolvedSince && windowEventTime ? r => r.valid_from ?? r.created_at : r => r.created_at);
+    const sessionRows = mergeNewestFacts(lists, flags.limit, resolvedSince && windowEventTime ? r => r.valid_from ?? r.created_at : r => r.created_at);
+    return helpers.rowFilter ? helpers.rowFilter(sessionRows) : sessionRows;
   }
   if (resolvedSince) {
     const lists = await Promise.all(sourceIds.map(src => engine.listFactsSince(src, resolvedSince, {
@@ -198,7 +202,8 @@ export async function listRowsLocalFederated(
       excludeAuditRows: true,
       eligibility: {},
     })));
-    return mergeNewestFacts(lists, flags.limit, windowEventTime ? r => r.valid_from ?? r.created_at : r => r.created_at);
+    const sinceRows = mergeNewestFacts(lists, flags.limit, windowEventTime ? r => r.valid_from ?? r.created_at : r => r.created_at);
+    return helpers.rowFilter ? helpers.rowFilter(sinceRows) : sinceRows;
   }
   const lists = await Promise.all(sourceIds.map(src => engine.listFactsSince(src, new Date(0), {
     eventTime: true,

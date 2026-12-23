@@ -5,7 +5,7 @@
  */
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { TimelineOpts } from '../../src/core/types.ts';
-import type { LegacyUnscopedRead } from '../../src/core/engine-sql/brands.ts';
+import type { ScopedRead } from '../../src/core/engine-sql/brands.ts';
 import { renderFragment, type SqlFragment } from '../../src/core/engine-sql/fragment.ts';
 import { getTimeline } from '../../src/core/engine-sql/timeline.ts';
 
@@ -15,7 +15,7 @@ export interface PlanScan { node: string; index?: string; cond?: string }
 export async function timelinePageScans(engine: BrainEngine, slug: string, opts?: TimelineOpts): Promise<PlanScan[]> {
   let statement: SqlFragment | undefined;
   const recorder = { dialect: engine.kind, run: async (f: SqlFragment) => { statement = f; return { rows: [], affectedRows: 0 }; } };
-  await getTimeline(recorder as unknown as LegacyUnscopedRead, slug, opts);
+  await getTimeline(recorder as unknown as ScopedRead, slug, opts);
   const { text, params } = renderFragment(statement!);
   const [row] = await engine.executeRaw<Record<string, unknown>>(`EXPLAIN (FORMAT JSON) ${text}`, params);
   const raw = row['QUERY PLAN'];

@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawnSync } from './spawn.ts';
 import { lstatSync, realpathSync } from 'fs';
 import { join, relative, resolve } from 'path';
-import { gitChildEnv } from './git-env.ts';
+import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
+import { HARDENED_GIT_ARGS, noLazyFetchEnv } from './hardened-git.ts';
 import { relativeEscapesRoot } from './path-confine.ts';
 
 export interface GitLsFilesResult {
@@ -59,8 +60,8 @@ export function gitLsFilesWithStderr(dir: string, args: string[]): GitLsFilesRes
   if (cache?.has(key)) return cache.get(key)!;
   let result: GitLsFilesResult | null = null;
   if (!knownOutsideGitRepo(dir)) {
-    const res = spawnSync('git', ['-C', dir, 'ls-files', ...args], {
-      env: gitChildEnv({ LC_ALL: 'C' }),
+    const res = spawnSync('git', [...HARDENED_GIT_ARGS, '-C', dir, 'ls-files', ...args], {
+      env: gitChildEnv({ ...GIT_READ_ENV, ...noLazyFetchEnv(), GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', LC_ALL: 'C' }),
       encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
     });
     if (!res.error && res.status === 0) {

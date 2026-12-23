@@ -21,6 +21,7 @@ import type { BrainEngine } from '../engine.ts';
 import { PostgresEngine } from '../postgres-engine.ts';
 import { normalizeDirectUrl, isNetworkUnreachableError } from '../connection-manager.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
+import { MIN_VECTOR_HALFVEC_VERSION } from '../vector-index.ts';
 import type { EmbeddingColumn, GraduationBlocker, TargetIdentity, TargetProbe, TargetRoutes, TriggerBypass } from './engine-graduation.types.ts';
 import { targetAuthFailedError, targetDdlUnreachableError, targetUnsupportedError } from './graduation-errors.ts';
 
@@ -30,8 +31,7 @@ export type ResolvedTargetRoutes = TargetRoutes & { mainUrl: string; ddlUrl: str
 export const DEFAULT_TARGET_URL_ENV = 'GBRAIN_TARGET_URL';
 /** Oldest server the copy and the schema are tested against. */
 export const MIN_TARGET_SERVER_VERSION_NUM = 140000;
-/** pgvector release that added halfvec (facts.embedding, query_cache.embedding). */
-export const MIN_VECTOR_HALFVEC_VERSION = '0.7.0';
+export { MIN_VECTOR_HALFVEC_VERSION };
 
 export function targetPlanArgv(routes: Pick<TargetRoutes, 'urlEnv'>, to: 'postgres' | 'supabase' = 'postgres'): string[] {
   return ['gbrain', 'migrate', '--to', to, '--url-env', routes.urlEnv ?? DEFAULT_TARGET_URL_ENV, '--plan', '--json'];

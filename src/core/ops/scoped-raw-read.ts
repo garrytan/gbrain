@@ -2,17 +2,15 @@ import type { BrainEngine } from '../engine.ts';
 import { rlsScopeBindingEnabled } from '../postgres-engine/rls-scope-binding.ts';
 
 /**
- * Run a raw read query while honoring opt-in Postgres RLS source-scope binding
+ * Run a read callback while honoring opt-in Postgres RLS source-scope binding
  * (`GBRAIN_RLS_SCOPE_BINDING=1|true`), matching `PostgresEngine.withScopedReadTransaction`.
- * When the flag is off, runs `engine.executeRaw` directly with zero transaction overhead.
+ * When the flag is off, runs `fn(engine)` directly with zero transaction overhead.
  */
-export async function scopedRawRead<T>(
+export async function withScopedEngineRead<T>(
   engine: BrainEngine,
   scope: { sourceId?: string; sourceIds?: string[] },
-  sql: string,
-  params: unknown[],
-): Promise<T[]> {
-  const run = (target: BrainEngine) => target.executeRaw<T>(sql, params);
+  fn: (target: BrainEngine) => Promise<T>,
+): Promise<T> {
   if (rlsScopeBindingEnabled() && typeof engine.transaction === 'function') {
     const scopesValue = scope.sourceIds && scope.sourceIds.length > 0
       ? scope.sourceIds.join(',')
@@ -25,12 +23,26 @@ export async function scopedRawRead<T>(
         ? (await tx.executeRaw<{ v: string | null }>("SELECT current_setting('app.scopes', true) AS v", []))[0]?.v ?? ''
         : undefined;
       await setScopes(tx, scopesValue);
-      const rows = await run(tx);
+      const result = await fn(tx);
       if (prior !== undefined) {
         await setScopes(tx, prior);
       }
-      return rows;
+      return result;
     }, { readOnly: true });
   }
-  return run(engine);
+  return fn(engine);
+}
+
+/**
+ * Run a raw read query while honoring opt-in Postgres RLS source-scope binding
+ * (`GBRAIN_RLS_SCOPE_BINDING=1|true`), matching `PostgresEngine.withScopedReadTransaction`.
+ * When the flag is off, runs `engine.executeRaw` directly with zero transaction overhead.
+ */
+export async function scopedRawRead<T>(
+  engine: BrainEngine,
+  scope: { sourceId?: string; sourceIds?: string[] },
+  sql: string,
+  params: unknown[],
+): Promise<T[]> {
+  return withScopedEngineRead(engine, scope, (tx) => tx.executeRaw<T>(sql, params));
 }

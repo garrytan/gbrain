@@ -237,6 +237,35 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
 }
 
 /**
+ * Deepen a shallow clone with the same SSRF-defensive flags and no-prompt env
+ * as `pullRepo` (`durableSsrfFlags()`, `GIT_SSRF_SUBCOMMAND_FLAGS`, `GIT_ENV`).
+ * Throws `GitOperationError('fetch', ...)` on failure (abort/timeout recognized
+ * by `isStoppedGitPull`).
+ */
+export async function deepenShallowRepo(
+  repoPath: string,
+  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<void> {
+  assertManagedFilesystemWrite(repoPath);
+  const fetch = await execFileBounded(
+    'git',
+    ['-C', repoPath, ...durableSsrfFlags(), 'fetch', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--unshallow'],
+    {
+      timeout: opts.timeoutMs ?? 300_000,
+      env: gitChildEnv({ ...GIT_ENV }),
+      signal: opts.signal,
+    },
+  );
+  if (fetch.error) {
+    throw new GitOperationError(
+      'fetch',
+      `git fetch --unshallow failed in ${repoPath}: ${fetch.stderr.trim() || fetch.error.message}`,
+      fetch.error,
+    );
+  }
+}
+
+/**
  * Whether a `pullRepo` rejection means the pull was stopped (its deadline
  * passed, its signal aborted, or something outside sent git SIGTERM) rather
  * than git reporting a failure. GitOperationError keeps the subprocess error

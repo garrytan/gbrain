@@ -37,6 +37,9 @@ const sync_brain: Operation = {
   scope: 'admin',
   localOnly: true,
   handler: async (ctx, p) => {
+    if (typeof p.source_id === 'string' && p.source_id.trim() === '') {
+      throw opError('invalid_params', 'source_id cannot be empty.', 'Pass a registered source id or omit source_id.');
+    }
     const { performSync } = await import('../../commands/sync.ts');
     // #3765 routing precedence: explicit source_id param > repo-derived source
     // (dotfile / registered local_path anchored at the REPO dir, #3765) >

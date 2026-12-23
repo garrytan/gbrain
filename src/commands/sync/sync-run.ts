@@ -86,6 +86,8 @@ export interface SyncPlan {
   readonly reasons?: import('../../core/reason-trailers.ts').SyncReasonScan | null;
   /** #12104: working-tree paths whose absence could not be verified (EACCES/EIO); keeps sync state from advancing. */
   readonly workingTreeUncheckable?: ReadonlyArray<import('./uncheckable.ts').UncheckablePath>;
+  /** #13056: canonical-DB chunker-upgrade re-chunk results carried into incremental finalization when incremental work also ran. */
+  readonly upgradeRechunk?: import('./rechunk.ts').ChunkerUpgradeRechunkSummary;
 }
 
 export interface SyncRun {

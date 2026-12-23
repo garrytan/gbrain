@@ -14,10 +14,11 @@ import { opTransport } from './op-fix.ts';
 import { localFederatedScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { resolvePreferredPageSnapshot } from './get-page-twin.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
-import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
+import { withScopedEngineRead } from './scoped-raw-read.ts';
 import { unquoteTranscriptText } from '../search/transcript-quote.ts';
 import {
   enforceSubagentSlugFence,
@@ -97,7 +98,7 @@ const get_timeline: Operation = {
     // #9920: a malformed window date or limit is the caller's input, never a database internal_error.
     for (const field of ['after', 'before', 'since', 'until'] as const) {
       const value = p[field];
-      if (typeof value !== 'string' || value === '') continue;
+      if (typeof value !== 'string') continue;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) {
         throw opError('invalid_params', `get_timeline: ${field} "${value}" is not a YYYY-MM-DD calendar date.`,
           `Pass ${opTransport(ctx) === 'cli' ? `--${field}` : `\`${field}\``} as a date such as 2026-04-03.`);
@@ -150,12 +151,14 @@ const get_timeline: Operation = {
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     const entries = await ctx.engine.getTimeline(targetSlug, {
       ...scope,
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
       ...(after ? { after } : {}),
       ...(before ? { before } : {}),
       ...(limit !== undefined ? { limit } : {}),
       eligibility,
     });
-    return quoteTimelineRows(ctx, targetSlug, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id));
+    const stamped = await withScopedEngineRead(ctx.engine, scope, tx => stampRowTrust(tx, 'timeline_entries', entries, e => (e as { id: number }).id));
+    return quoteTimelineRows(ctx, targetSlug, stamped, scope);
   },
   scope: 'read',
   cliHints: { name: 'timeline', positional: ['slug'] },

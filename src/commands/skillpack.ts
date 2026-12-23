@@ -1325,11 +1325,13 @@ async function cmdHarvest(args: string[]): Promise<void> {
       console.log(`harvest ${slug}: ${result.status}`);
       if (result.filesCopied.length)
         console.log(`  files: ${result.filesCopied.length} copied`);
+      else if (result.status === 'harvested')
+        console.log('  files: 0 copied (harvest never replaces a file gbrain already has)');
       if (result.pairedSources.length)
         console.log(`  paired sources: ${result.pairedSources.join(', ')}`);
       if (result.manifestUpdated) console.log('  openclaw.plugin.json updated');
       if (result.lintHits.length) {
-        console.log('  privacy-lint hits (harvest rolled back):');
+        console.log('  privacy-lint hits (nothing copied):');
         for (const h of result.lintHits) console.log(`    ${h}`);
       }
     }

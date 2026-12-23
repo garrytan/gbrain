@@ -61,7 +61,7 @@ import { confirmBodyPin, hiddenBefore, openSegmentedBody, projectedLayout, type 
 import { OUTLINE_MAX_HEADINGS, type FactsSlot, type OutlineHeading } from '../page-body/segmenter.ts';
 import { inlineRegions, inlineTailDigest } from '../page-body/tail-digest.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
-import { normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown-sections.ts';
+import { normalizeParsedSectionHeading, normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown-sections.ts';
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
 import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-quote.ts';
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
@@ -307,13 +307,27 @@ export async function resolveSlugLineAnchor(
   return { slug: anchorInfo.anchor.baseSlug, bodyRequest: parseBodyRequest(ctx, p, anchorInfo.anchor) };
 }
 
-export async function inlineBodyBytes(ctx: Pick<OperationContext, 'engine' | 'config'>): Promise<number> {
-  try {
-    const n = Number(await ctx.engine.getConfig(INLINE_BODY_BYTES_KEY));
-    if (Number.isFinite(n) && n > 0) return Math.floor(n);
-  } catch { /* config unreadable: the file plane, then the default */ }
-  const file = Number((ctx.config?.mcp as Record<string, unknown> | undefined)?.inline_body_bytes);
-  return Number.isFinite(file) && file > 0 ? Math.floor(file) : DEFAULT_INLINE_BODY_BYTES;
+function positiveInlineBytes(raw: unknown): number | null {
+  if (typeof raw !== 'number' && typeof raw !== 'string') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : null;
+}
+
+export async function inlineBodyBytes(
+  ctx: { engine: Pick<OperationContext['engine'], 'getConfig'>; config?: OperationContext['config'] },
+  opts?: { failClosed?: boolean },
+): Promise<number> {
+  let raw: unknown;
+  if (opts?.failClosed) {
+    raw = await ctx.engine.getConfig(INLINE_BODY_BYTES_KEY);
+  } else {
+    try {
+      raw = await ctx.engine.getConfig(INLINE_BODY_BYTES_KEY);
+    } catch { /* config unreadable: the file plane, then the default */ }
+  }
+  const n = positiveInlineBytes(raw);
+  if (n !== null) return n;
+  return positiveInlineBytes((ctx.config?.mcp as Record<string, unknown> | undefined)?.inline_body_bytes) ?? DEFAULT_INLINE_BODY_BYTES;
 }
 
 /** Bytes of the body a full read returns (compiled truth plus timeline). */
@@ -637,7 +651,9 @@ async function countSegmentedSectionMatches(
 ): Promise<number> {
   const seg = doc.segments;
   if (!seg) return 1;
-  const want = normalizeSectionHeading(heading);
+  const wantExact = normalizeParsedSectionHeading(heading);
+  const wantStripped = normalizeSectionHeading(heading);
+  const wantFallback = wantStripped !== wantExact ? wantStripped : null;
   const { body } = seg;
   const layout = await projectedLayout(ctx.engine, body);
   const visibleRows = body.rows
@@ -645,7 +661,7 @@ async function countSegmentedSectionMatches(
     .filter(({ row, i }) => row.region === region && layout.rowStart[i]! >= 0);
   const canUseOutline = !body.stale
     && body.flags.outline_commonmark === true
-    && want.length < HEADING_MAX_CHARS
+    && wantExact.length < HEADING_MAX_CHARS
     && visibleRows.every(({ row }) => row.outlineCount < OUTLINE_MAX_HEADINGS);
   if (!canUseOutline) {
     return (await scanMarkdownSectionsStream(doc.stream(), {
@@ -664,7 +680,8 @@ async function countSegmentedSectionMatches(
   const toJson = (v: unknown) => typeof v === 'string' ? JSON.parse(v) as unknown : v;
   const cutoff = timelineCutoffByte !== undefined && (seg.timelineByte < 0 || timelineCutoffByte < seg.timelineByte)
     ? timelineCutoffByte : undefined;
-  let count = 0;
+  let exactCount = 0;
+  let fallbackCount = 0;
   for (const { row, i } of withHeadings) {
     const m = byOcc.get(row.occurrenceId);
     if (!m) continue;
@@ -676,10 +693,12 @@ async function countSegmentedSectionMatches(
         slots.forEach((slot, k) => { if (slot.proj_byte <= h.proj_byte) byte += facts[k] ?? 0; });
         if (byte >= cutoff) continue;
       }
-      if (normalizeSectionHeading(h.text) === want) count++;
+      const norm = normalizeParsedSectionHeading(h.text);
+      if (norm === wantExact) exactCount++;
+      else if (wantFallback !== null && norm === wantFallback) fallbackCount++;
     }
   }
-  return count;
+  return exactCount > 0 ? exactCount : fallbackCount;
 }
 
 /** next_cursor plus `next`, the exact call that reads on (the starter surface does not advertise `cursor`; dispatch accepts it). */

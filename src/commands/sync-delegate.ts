@@ -512,7 +512,7 @@ async function printDelegatedResult(wire: WireSyncResult, options: DelegatedSync
   }
   // Mirror runSync's verdict rule (#3068): a pull_failed partial will not
   // self-heal — exit non-zero so cron sees the wedge. #5984: a blocked drain too.
-  if ((result.status === 'partial' && result.reason === 'pull_failed') || syncOutcome(result) === 'blocked') {
+  if ((result.status === 'partial' && (result.reason === 'pull_failed' || result.reason === 'behind_other_host')) || syncOutcome(result) === 'blocked') {
     await setVerdict(1);
   }
 }

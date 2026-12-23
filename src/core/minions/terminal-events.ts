@@ -24,7 +24,7 @@ export function parseTerminalCursor(raw: string): { micros: string; id: number }
 
 const FINISHED_US = "(EXTRACT(EPOCH FROM finished_at) * 1000000)::bigint";
 
-export async function listFinishedSince(engine: BrainEngine, since: string, opts: { queue?: string; name?: string; limit?: number; owner?: JobOwner } = {}): Promise<{ jobs: MinionJob[]; next_cursor: string }> {
+export async function listFinishedSince(engine: BrainEngine, since: string, opts: { status?: string; queue?: string; name?: string; limit?: number; owner?: JobOwner } = {}): Promise<{ jobs: MinionJob[]; next_cursor: string }> {
   const cursor = parseTerminalCursor(since);
   const params: unknown[] = [cursor.micros, cursor.id];
   const where = [
@@ -32,6 +32,7 @@ export async function listFinishedSince(engine: BrainEngine, since: string, opts
     `finished_at >= to_timestamp($1::bigint / 1000000.0) - interval '1 second'`,
     `(${FINISHED_US}, id) > ($1::bigint, $2::bigint)`,
   ];
+  if (opts.status) { params.push(opts.status); where.push(`status = $${params.length}`); }
   if (opts.queue) { params.push(opts.queue); where.push(`queue = $${params.length}`); }
   if (opts.name) { params.push(opts.name); where.push(`name = $${params.length}`); }
   if (opts.owner) { where.push(jobOwnedSql(params.length + 1)); params.push(...jobOwnerParams(opts.owner)); }

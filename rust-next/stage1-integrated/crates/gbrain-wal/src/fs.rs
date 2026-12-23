@@ -31,12 +31,15 @@ pub fn trigger_failpoint(fp: CrashFailpoint) {
     }
 }
 
+pub const FD_CACHE_MAX_ENTRIES: usize = 64;
+
 /// Production pure-safe `DurableFs` backed by `FileExt::{read_at, write_all_at}`,
 /// `rustix::fs::fallocate` + zero-fill preallocation, and strict no-swallow `fdatasync` / `F_FULLFSYNC`.
 #[derive(Debug)]
 pub struct OsDurableFs {
     root: PathBuf,
-    fd_cache: RwLock<HashMap<PathBuf, Arc<File>>>,
+    fd_cache: RwLock<HashMap<PathBuf, (Arc<File>, AtomicU64)>>,
+    fd_cache_tick: AtomicU64,
 }
 
 impl OsDurableFs {
@@ -50,32 +53,50 @@ impl OsDurableFs {
         Ok(Self {
             root,
             fd_cache: RwLock::new(HashMap::new()),
+            fd_cache_tick: AtomicU64::new(1),
         })
     }
 
+    /// Returns the number of currently cached open file descriptors.
+    pub fn cached_fd_count(&self) -> usize {
+        self.fd_cache.read().unwrap().len()
+    }
+
     fn get_or_open_rw(&self, path: &Path) -> io::Result<Arc<File>> {
-        if let Some(f) = self.fd_cache.read().unwrap().get(path) {
+        if let Some((f, tick)) = self.fd_cache.read().unwrap().get(path) {
+            tick.store(
+                self.fd_cache_tick.fetch_add(1, Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
             return Ok(Arc::clone(f));
         }
         // Hold fd_cache write lock across open_rw so concurrent atomic_rename/remove_file
         // cannot unlink the inode between open and cache insertion.
         let mut w = self.fd_cache.write().unwrap();
-        if let Some(f) = w.get(path) {
+        if let Some((f, tick)) = w.get(path) {
+            tick.store(
+                self.fd_cache_tick.fetch_add(1, Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
             return Ok(Arc::clone(f));
         }
         let f = Arc::new(self.open_rw(path)?);
-        if w.len() >= 64 {
-            // Evict one non-WAL entry (or an arbitrary older key) instead of clearing active WAL fds.
+        while w.len() >= FD_CACHE_MAX_ENTRIES {
+            // Evict least-recently-used non-WAL entry first, falling back to overall LRU.
             let victim = w
-                .keys()
-                .find(|k| !k.to_string_lossy().contains("/wal/wal-"))
-                .or_else(|| w.keys().next())
-                .cloned();
+                .iter()
+                .filter(|(k, _)| !k.to_string_lossy().contains("/wal/wal-"))
+                .min_by_key(|(_, (_, t))| t.load(Ordering::Relaxed))
+                .or_else(|| w.iter().min_by_key(|(_, (_, t))| t.load(Ordering::Relaxed)))
+                .map(|(k, _)| k.clone());
             if let Some(v) = victim {
                 w.remove(&v);
+            } else {
+                break;
             }
         }
-        w.insert(path.to_path_buf(), Arc::clone(&f));
+        let now_tick = self.fd_cache_tick.fetch_add(1, Ordering::Relaxed);
+        w.insert(path.to_path_buf(), (Arc::clone(&f), AtomicU64::new(now_tick)));
         Ok(f)
     }
 
@@ -286,7 +307,17 @@ impl DurableFs for OsDurableFs {
 
     fn full_sync_file(&self, rel_path: &Path) -> io::Result<()> {
         let path = self.resolve(rel_path)?;
-        if let Some(file) = self.fd_cache.read().unwrap().get(&path).cloned() {
+        let cached = {
+            let r = self.fd_cache.read().unwrap();
+            r.get(&path).map(|(file, tick)| {
+                tick.store(
+                    self.fd_cache_tick.fetch_add(1, Ordering::Relaxed),
+                    Ordering::Relaxed,
+                );
+                Arc::clone(file)
+            })
+        };
+        if let Some(file) = cached {
             return sync_file_strict(&file);
         }
         let file = OpenOptions::new()
@@ -359,6 +390,12 @@ impl DurableFs for OsDurableFs {
                 Err(_) => true,
             },
             Err(_) => false,
+        }
+    }
+
+    fn evict_cached_fd(&self, rel_path: &Path) {
+        if let Ok(path) = self.resolve(rel_path) {
+            self.fd_cache.write().unwrap().remove(&path);
         }
     }
 

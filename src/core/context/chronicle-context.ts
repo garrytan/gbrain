@@ -39,14 +39,15 @@ export async function loadChronicleContext(
   const since = daysAgoIso(days);
   const scope = { sourceId: opts.sourceId, sourceIds: opts.sourceIds };
 
+  const excludeDiary = opts.excludeDiary === true || opts.remote !== false;
   const recent_timeline = await engine.getSince(since, {
-    ...scope, excludePrivate: opts.excludePrivate, limit: opts.limit ?? 50,
+    ...scope, excludePrivate: opts.excludePrivate, ...(excludeDiary ? { excludeDiary: true } : {}), limit: opts.limit ?? 50,
   });
 
   const ontologies: Record<string, OntologyValue[]> = {};
   for (const slug of opts.entities ?? []) {
-    let vals = await engine.getOntology(slug, { ...scope, excludePrivate: opts.excludePrivate, visibility: worldOnlyFacts(opts.remote) ? ['world'] : undefined, excludeDiary: opts.remote !== false });
-    if (opts.remote) vals = vals.filter((v) => !(v.source ?? '').startsWith('life/diary/'));
+    let vals = await engine.getOntology(slug, { ...scope, excludePrivate: opts.excludePrivate, visibility: worldOnlyFacts(opts.remote) ? ['world'] : undefined, excludeDiary });
+    if (excludeDiary) vals = vals.filter((v) => !(v.source ?? '').toLowerCase().startsWith('life/diary/'));
     if (vals.length) ontologies[slug] = vals;
   }
   return { since, recent_timeline, ontologies };

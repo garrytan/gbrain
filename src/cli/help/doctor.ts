@@ -16,7 +16,7 @@ export const help: CliHelpSpec = {
   flags: [
     { name: '--verbose', type: 'boolean', desc: 'List every passing, info, and skipped check on local brains instead of the default summary of failures and warnings.' },
     { name: '--json', type: 'boolean', desc: 'Print one JSON document (checks, score, findings) on stdout.' },
-    { name: '--only', type: 'string', desc: 'Read-only: run just the named checks (comma-separated or repeated; no migrations). The usual fix.verify. An unknown name exits 2 with the valid list.' },
+    { name: '--only', type: 'string', desc: 'Run just the named checks (comma-separated or repeated; no migrations). Read-only except fence_integrity, which saves its scan position so the next run resumes where it stopped. The usual fix.verify. An unknown name exits 2 with the valid list.' },
     { name: '--alert', type: 'boolean', desc: 'What an agent cron pages on: runs only the page-class checks (database, writes, migrations, builds, sync and maintenance stalls, corrupt rows, schema exposure, paid-loop breaker), fresh, under a 30 s budget, and exits 0 (alert none), 17 (act: alert.items carry each fix) or 18 (unknown: a page-class check did not run fresh; alert.consecutive_unknown counts the runs in a row). Read-only. With --tier, grades that tier\'s full run instead.' },
     { name: '--fast', type: 'boolean', desc: 'Skip database checks; filesystem and config checks only.' },
     { name: '--tier', type: 'enum', values: ['ops', 'quick', 'standard', 'deep'], desc: 'ops: only the operational sections (capacity, write failures, embedding state, sync movement, compaction, serve build, schema pack) under a 4 s deadline, observational (no migrations). quick: the health gate for agents on large brains: the ops sections plus schema version, sync failures, queue health and partial embeddings under a 10 s deadline; every other check is reported from its last known result with its age, checks with none from the last 24 h are named as unknown, and a background doctor-refresh job is queued to measure them. standard (default): ops first, then the rest; a brain-wide run records each finished check as its last known result. deep: adds full scans (orphan_ratio on brains over 50,000 pages).' },
@@ -29,7 +29,7 @@ export const help: CliHelpSpec = {
     { name: '--skills-dir', type: 'string', desc: 'Override the auto-detected skills/ directory.' },
     { name: '--no-migrate', type: 'boolean', desc: 'Report on the database as-is; do not apply pending schema migrations first.' },
     { name: '--locks', type: 'boolean', desc: 'List idle-in-transaction backends holding locks (Postgres) and exit.' },
-    { name: '--probe', type: 'boolean', desc: 'Also send one tiny paid test request to the configured embedding provider (plain doctor never calls a provider). Non-interactive runs need --yes.', consent: ['paid', 'egress'] },
+    { name: '--probe', type: 'boolean', desc: 'Also send one tiny test request (a fraction of a cent) to the configured embedding provider. Plain doctor never calls a provider.' },
     { name: '--probe-pglite', type: 'boolean', desc: 'Run the PGLite runtime probe (a 5-20 s cold start) even when the disk diagnosis explains a failed connect.' },
     { name: '--index-audit', type: 'boolean', desc: 'Check Postgres for invalid or unready indexes and report healthy indexes with zero recorded scans. Never drops anything.' },
     { name: '--content-audit', type: 'boolean', desc: 'Scan every page in the content-quality check instead of the first 1000.' },

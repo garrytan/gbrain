@@ -1872,14 +1872,15 @@ export function makeResolver(
       return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug, loader.get);
     },
 
-    async resolve(name: string, dirHint?: string | string[], resolveOpts?: ResolveOptions): Promise<string | null> {
+    async resolve(name: string, dirHint?: string | string[], resolveOpts?: ResolveOptions & { exactOnly?: boolean }): Promise<string | null> {
       if (!name || typeof name !== 'string') return null;
       const trimmed = name.trim();
       if (!trimmed) return null;
 
       const historical = resolveOpts?.historical === true;
       const basenameKey = (resolveOpts?.globalBasename ? `\u0000basename:${resolveOpts.selfSlug ?? ''}` : '')
-        + (historical ? '\u0000historical' : '');
+        + (historical ? '\u0000historical' : '')
+        + (resolveOpts?.exactOnly ? '\u0000exact' : '');
       const cacheKey = `${trimmed}\u0000${Array.isArray(dirHint) ? dirHint.join(',') : (dirHint || '')}${basenameKey}`;
       if (cache.has(cacheKey)) return cache.get(cacheKey)!;
 
@@ -1924,6 +1925,8 @@ export function makeResolver(
       // evidence about some other page — the exact-name-first precedence of
       // resolveEntitySlug (#5769). Without it the live keyword step let a
       // transcript that repeats the term take over a correct frontmatter edge.
+      if (resolveOpts?.exactOnly) { cache.set(cacheKey, null); return null; }
+
       if (resolveOpts?.globalBasename) {
         const matches = (await liveBasenameMatches(trimmed, undefined, historical)).filter(s => s !== resolveOpts.selfSlug);
         if (matches.length === 1) { cache.set(cacheKey, matches[0]); return matches[0]; }
@@ -2094,8 +2097,9 @@ export async function extractFrontmatterLinks(
         ? await resolver.resolveQualified(qualified.sourceId, qualified.slug)
         : await resolver.resolve(linkTarget, mapping.dirHint, historical ? { historical: true } : undefined);
     } else {
-      const resolveOpts: ResolveOptions | undefined = allowBasename || historical
-        ? { ...(allowBasename ? { globalBasename: true, selfSlug: slug } : {}), ...(historical ? { historical: true } : {}) }
+      const exactOnly = field === 'source' && !lookupValue.trim().startsWith('[[');
+      const resolveOpts: (ResolveOptions & { exactOnly?: boolean }) | undefined = allowBasename || historical || exactOnly
+        ? { ...(allowBasename ? { globalBasename: true, selfSlug: slug } : {}), ...(historical ? { historical: true } : {}), ...(exactOnly ? { exactOnly: true } : {}) }
         : undefined;
       resolved = await (resolveExact
         ? resolveExact(linkTarget)
@@ -2104,7 +2108,7 @@ export async function extractFrontmatterLinks(
           : parsedAttendance?.sourcePrefix
             ? Promise.resolve(null)
             : resolver.resolve(linkTarget, mapping.dirHint, resolveOpts));
-      if (!resolved && !exactOnlySupersedes && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
+      if (!resolved && !exactOnlySupersedes && !exactOnly && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
         && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
         const rawMatches = (await resolver.resolveBasenameMatches(linkTarget, historical ? { historical: true } : undefined)).filter((s) => s !== slug);
         if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);

@@ -21,5 +21,5 @@ export function beginCommandRead(command: string, args: readonly string[]): () =
   if (args.includes('--help') || args.includes('-h') || getCliOptions().quiet) return () => {};
   const label = findCliCommand(command)?.slowRead?.(args);
   if (!label || THIN_CLIENT_REFUSED_COMMANDS.has(command) && isThinClient(tryLoadConfig())) return () => {};
-  return beginSlowRead(label, { json: jsonRequested(args) });
+  return beginSlowRead(label, { json: jsonRequested([command, ...args]) });
 }

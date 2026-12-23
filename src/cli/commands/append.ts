@@ -223,7 +223,8 @@ export function parseAppendArgs(args: string[]): AppendArgs {
     const arg = args[i]!;
     if (arg === '--') { if (args[i + 1] !== undefined && out.slug === undefined) out.slug = args[++i]; continue; }
     if (arg === '--help' || arg === '-h') { out.help = true; continue; }
-    if (arg === '--json') { out.json = true; continue; }
+    if (arg === '--json' || arg === '--json=true') { out.json = true; continue; }
+    if (arg.startsWith('--json=')) throw usageError('--json is a switch and takes no value.', 'Write --json on its own, or leave it out.');
     if (arg === '--refuse-lowering') { out.refuse_lowering = true; continue; }
     const m = /^(--[a-z-]+)(?:=(.*))?$/s.exec(arg);
     if (m && APPEND_FLAGS[m[1]!]) {
@@ -449,7 +450,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     const output = opts.format('put_page', result, params);
     if (output) await writeStdoutFinal(output);
   } catch (error) {
-    const json = params.json === true || (params.json === undefined && (jsonRequested(args) || jsonRequested(process.argv.slice(2))));
+    const json = params.json === true || (params.json === undefined && (jsonRequested(['put', ...args]) || jsonRequested(process.argv.slice(2))));
     await reportFailure(error, 'put', json, typeof params.request_id === 'string' ? params.request_id : undefined);
   } finally {
     await caller?.close();

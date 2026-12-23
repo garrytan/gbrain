@@ -21,7 +21,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FORMAT_META_PATH: &str = "format.meta";
@@ -29,6 +29,7 @@ const POISON_MARKER_PATH: &str = "poison.marker";
 const WAL_DIR: &str = "wal";
 const IDEMPOTENCY_RECEIPTS_PATH: &str = "wal/idempotency_receipts.json";
 const ACL_POLICY_STATE_PATH: &str = "wal/acl_policy_state.json";
+const MAX_RETAINED_CHECKPOINTED_RECEIPTS: usize = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct PersistedAclPolicy {
@@ -217,6 +218,95 @@ struct GroupQueue {
     last_commit_at: Option<Instant>,
 }
 
+/// Immutable persistent batch node in the uncheckpointed WAL tail chain.
+/// Enables O(1) snapshot sharing across uncheckpointed write bursts without deep-cloning prior ops.
+struct TailBatchNode {
+    prev: Option<Arc<TailBatchNode>>,
+    ops: Arc<[Arc<(Lsn, WalOp)>]>,
+    min_lsn: Lsn,
+    max_lsn: Lsn,
+    total_len: usize,
+}
+
+impl TailBatchNode {
+    fn push_onto(
+        prev: Option<Arc<TailBatchNode>>,
+        ops: Vec<Arc<(Lsn, WalOp)>>,
+    ) -> Option<Arc<TailBatchNode>> {
+        if ops.is_empty() {
+            return prev;
+        }
+        let min_lsn = ops.first().unwrap().0;
+        let max_lsn = ops.last().unwrap().0;
+        let prev_len = prev.as_ref().map_or(0, |n| n.total_len);
+        let total_len = prev_len + ops.len();
+        Some(Arc::new(Self {
+            prev,
+            ops: Arc::from(ops),
+            min_lsn,
+            max_lsn,
+            total_len,
+        }))
+    }
+
+    fn collect_all_arcs(head: &Option<Arc<TailBatchNode>>) -> Vec<Arc<(Lsn, WalOp)>> {
+        let Some(top) = head else {
+            return Vec::new();
+        };
+        let mut nodes: Vec<&TailBatchNode> = Vec::new();
+        let mut cur: Option<&TailBatchNode> = Some(top.as_ref());
+        while let Some(n) = cur {
+            nodes.push(n);
+            cur = n.prev.as_deref();
+        }
+        let mut out = Vec::with_capacity(top.total_len);
+        for n in nodes.into_iter().rev() {
+            out.extend(n.ops.iter().map(Arc::clone));
+        }
+        out
+    }
+
+    fn collect_after_arcs(
+        head: &Option<Arc<TailBatchNode>>,
+        after_lsn: Lsn,
+    ) -> Vec<Arc<(Lsn, WalOp)>> {
+        let mut nodes: Vec<&TailBatchNode> = Vec::new();
+        let mut cur: Option<&TailBatchNode> = head.as_deref();
+        while let Some(n) = cur {
+            if n.max_lsn <= after_lsn {
+                break;
+            }
+            nodes.push(n);
+            cur = n.prev.as_deref();
+        }
+        let mut out = Vec::new();
+        for n in nodes.into_iter().rev() {
+            if n.min_lsn > after_lsn {
+                out.extend(n.ops.iter().map(Arc::clone));
+            } else {
+                for entry in n.ops.iter() {
+                    if entry.0 > after_lsn {
+                        out.push(Arc::clone(entry));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Drop for TailBatchNode {
+    fn drop(&mut self) {
+        let mut cur = self.prev.take();
+        while let Some(node) = cur {
+            match Arc::try_unwrap(node) {
+                Ok(mut inner) => cur = inner.prev.take(),
+                Err(_) => break,
+            }
+        }
+    }
+}
+
 struct WalCore {
     format_meta: StoreFormatV2Meta,
     segments: Vec<WalSegmentInfo>,
@@ -229,7 +319,11 @@ struct WalCore {
     wal_tail_mask: WalTailMask,
     checkpoint_acl_policies: BTreeMap<u32, PersistedAclPolicy>,
     known_acl_policies: BTreeMap<u32, PersistedAclPolicy>,
-    tail_ops: Vec<(Lsn, WalOp)>,
+    published_base_mask: Arc<WalTailMask>,
+    published_base_known_acl: Arc<BTreeMap<u32, PersistedAclPolicy>>,
+    published_base_lsn: Lsn,
+    ops_since_base_mask: usize,
+    tail_head: Option<Arc<TailBatchNode>>,
     idempotency: HashMap<String, WriteRequestReceiptV2>,
     consumers: Vec<WalConsumerSlot>,
     poisoned: Option<String>,
@@ -239,17 +333,67 @@ struct WalCore {
     total_wal_bytes_written: u64,
 }
 
-/// Atomic read-snapshot tuple of WAL coordinates, tail mask, and matching tail operations.
-pub type WalTailSnapshot = (Lsn, Lsn, u64, u64, WalTailMask, Arc<[(Lsn, WalOp)]>);
+impl WalCore {
+    fn tail_len(&self) -> usize {
+        self.tail_head.as_ref().map_or(0, |n| n.total_len)
+    }
 
-#[derive(Clone)]
+    fn reset_published_base_mask(&mut self) {
+        self.published_base_mask = Arc::new(self.wal_tail_mask.clone());
+        self.published_base_known_acl = Arc::new(self.known_acl_policies.clone());
+        self.published_base_lsn = self.durable_lsn;
+        self.ops_since_base_mask = 0;
+    }
+
+    fn refresh_published_base_mask_if_needed(&mut self) {
+        let threshold = 64_usize.max(self.tail_len() / 4);
+        if self.ops_since_base_mask >= threshold {
+            self.reset_published_base_mask();
+        }
+    }
+}
+
+/// Shared immutable slice of tail `(Lsn, WalOp)` entries returned by WAL snapshots.
+pub type SharedTailOps = Arc<[Arc<(Lsn, WalOp)>]>;
+
+/// Atomic read-snapshot tuple of WAL coordinates, Arc-shared tail mask, and Arc-shared tail ops.
+pub type WalTailSnapshot = (Lsn, Lsn, u64, u64, Arc<WalTailMask>, SharedTailOps);
+
 struct PublishedWalSnapshot {
     checkpoint_lsn: Lsn,
     durable_lsn: Lsn,
     policy_epoch: u64,
     caller_grant_epoch: u64,
-    wal_tail_mask: WalTailMask,
-    tail_ops: Arc<[(Lsn, WalOp)]>,
+    base_mask: Arc<WalTailMask>,
+    base_known_acl: Arc<BTreeMap<u32, PersistedAclPolicy>>,
+    base_lsn: Lsn,
+    tail_head: Option<Arc<TailBatchNode>>,
+    materialized_mask: OnceLock<Arc<WalTailMask>>,
+    materialized_tail_ops: OnceLock<SharedTailOps>,
+}
+
+impl PublishedWalSnapshot {
+    fn wal_tail_mask(&self) -> Arc<WalTailMask> {
+        if self.base_lsn >= self.durable_lsn {
+            return Arc::clone(&self.base_mask);
+        }
+        Arc::clone(self.materialized_mask.get_or_init(|| {
+            let mut mask = (*self.base_mask).clone();
+            let mut known = (*self.base_known_acl).clone();
+            let suffix = TailBatchNode::collect_after_arcs(&self.tail_head, self.base_lsn);
+            for entry in suffix {
+                apply_op_to_tail_mask(&mut mask, &mut known, entry.0, &entry.1);
+            }
+            Arc::new(mask)
+        }))
+    }
+
+    fn tail_ops_arc(&self) -> SharedTailOps {
+        Arc::clone(
+            self.materialized_tail_ops
+                .get_or_init(|| Arc::from(TailBatchNode::collect_all_arcs(&self.tail_head))),
+        )
+    }
 }
 
 pub struct WalEngine {
@@ -554,9 +698,10 @@ fn record_known_acl_policy(
     if let WalOp::UpdatePolicy {
         acl_ref,
         is_public_world,
+        affected_slots,
         ..
     } = op
-        && (*acl_ref != 0 || !*is_public_world)
+        && (*acl_ref != 0 || !*is_public_world || affected_slots.is_empty())
         && known.get(acl_ref).is_none_or(|prev| lsn >= prev.lsn)
     {
         known.insert(
@@ -588,11 +733,9 @@ fn apply_op_to_tail_mask(
             let clamped_by_tail = mask
                 .acl_policy_overrides
                 .get(acl_ref)
-                .filter(|a| *acl_ref != 0 || !a.is_public_world)
                 .is_none_or(|a| a.is_public_world);
             let clamped_by_known = known_acl_policies
                 .get(acl_ref)
-                .filter(|a| *acl_ref != 0 || !a.is_public_world)
                 .is_none_or(|a| a.is_public_world);
             let effective_public = *is_public_world && clamped_by_tail && clamped_by_known;
             mask.policy_overrides.insert(
@@ -608,6 +751,11 @@ fn apply_op_to_tail_mask(
         WalOp::DeletePage { dense_slot, .. } | WalOp::PurgePage { dense_slot, .. } => {
             mask.deleted_or_purged_slots.insert(*dense_slot);
             mask.shadowed_slots.insert(*dense_slot, lsn);
+            mask.policy_overrides.remove(dense_slot);
+            mask.edge_deltas.retain(|ed| {
+                ed.op == gbrain_contract::EdgeDeltaOp::Remove
+                    || (ed.src_slot != *dense_slot && ed.dst_slot != *dense_slot)
+            });
         }
         WalOp::UpdatePolicy {
             acl_ref,
@@ -617,7 +765,7 @@ fn apply_op_to_tail_mask(
             ..
         } => {
             record_known_acl_policy(known_acl_policies, lsn, op);
-            if *acl_ref != 0 || !*is_public_world {
+            if *acl_ref != 0 || !*is_public_world || affected_slots.is_empty() {
                 mask.acl_policy_overrides.insert(
                     *acl_ref,
                     WalAclPolicyOverride {
@@ -626,6 +774,8 @@ fn apply_op_to_tail_mask(
                         lsn,
                     },
                 );
+            }
+            if *acl_ref != 0 || !*is_public_world {
                 for ov in mask.policy_overrides.values_mut() {
                     if ov.acl_ref == *acl_ref {
                         ov.is_public_world = *is_public_world;
@@ -636,11 +786,9 @@ fn apply_op_to_tail_mask(
             let clamped_by_tail = mask
                 .acl_policy_overrides
                 .get(acl_ref)
-                .filter(|a| *acl_ref != 0 || !a.is_public_world)
                 .is_none_or(|a| a.is_public_world);
             let clamped_by_known = known_acl_policies
                 .get(acl_ref)
-                .filter(|a| *acl_ref != 0 || !a.is_public_world)
                 .is_none_or(|a| a.is_public_world);
             let effective_public = *is_public_world && clamped_by_tail && clamped_by_known;
             for &slot in affected_slots {
@@ -761,19 +909,82 @@ fn apply_op_to_tail_mask(
     }
 }
 
+/// Builds a committed idempotency receipt preserving transaction-specific `tx_last_lsn`
+/// for multi-op atomic transactions and per-op `op_lsn` for standalone operations.
+fn build_tx_receipt(
+    request_id: &str,
+    op_hash: Option<String>,
+    tx_fp: Option<&str>,
+    op_lsn: Lsn,
+    tx_last_lsn: Lsn,
+    committed_at_us: i64,
+) -> WriteRequestReceiptV2 {
+    let (receipt_lsn, effective_hash) = match tx_fp {
+        Some(fp) => (tx_last_lsn, Some(fp.to_string())),
+        None => (op_lsn, op_hash),
+    };
+    WriteRequestReceiptV2 {
+        request_id: request_id.to_string(),
+        status: WriteRequestStatus::Committed,
+        epoch: Some(receipt_lsn.get()),
+        lsn: Some(receipt_lsn),
+        checkpoint_state: Some(CheckpointState::WalDurable),
+        payload_sha256: effective_hash,
+        committed_at_us: Some(committed_at_us),
+    }
+}
+
+/// Applies ONE durably-synced live transaction's ops into `WalCore`, computing its exact
+/// transaction-specific `tx_last_lsn` internally so grouped commits can never flatten waiter LSNs
+/// to the outer batch's ending LSN.
+fn apply_committed_tx_ops(
+    core: &mut WalCore,
+    first_lsn: Lsn,
+    tx_ops: impl ExactSizeIterator<Item = WalOp>,
+    tx_fp: Option<&str>,
+    committed_at_us: i64,
+    out_tail_entries: &mut Vec<Arc<(Lsn, WalOp)>>,
+) -> Lsn {
+    let count = tx_ops.len();
+    debug_assert!(count > 0);
+    let tx_last_lsn = Lsn(first_lsn.get() + count as u64 - 1);
+    for (i, op) in tx_ops.enumerate() {
+        let op_lsn = Lsn(first_lsn.get() + i as u64);
+        {
+            let WalCore {
+                ref mut wal_tail_mask,
+                ref mut known_acl_policies,
+                ..
+            } = *core;
+            apply_op_to_tail_mask(wal_tail_mask, known_acl_policies, op_lsn, &op);
+        }
+        let (req_id, hash) = op_request_id_and_hash(&op);
+        if let Some(rid) = req_id {
+            core.idempotency.insert(
+                rid.to_string(),
+                build_tx_receipt(rid, hash, tx_fp, op_lsn, tx_last_lsn, committed_at_us),
+            );
+        }
+        out_tail_entries.push(Arc::new((op_lsn, op)));
+        core.ops_since_base_mask += 1;
+    }
+    tx_last_lsn
+}
+
 impl WalEngine {
     fn load_idempotency_receipts(
         fs: &dyn DurableFs,
-    ) -> Result<HashMap<String, WriteRequestReceiptV2>, WalError> {
+    ) -> Result<(HashMap<String, WriteRequestReceiptV2>, bool), WalError> {
         let p = Path::new(IDEMPOTENCY_RECEIPTS_PATH);
         let raw = match fs.read_all(p) {
             Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((HashMap::new(), false)),
             Err(e) => return Err(WalError::Io(e.to_string())),
         };
-        let map: HashMap<String, WriteRequestReceiptV2> = serde_json::from_slice(&raw)
-            .map_err(|e| WalError::Io(format!("corrupt idempotency_receipts.json: {e}")))?;
-        Ok(map)
+        let map: HashMap<String, WriteRequestReceiptV2> = serde_json::from_slice(&raw).map_err(
+            |_| WalError::Contract(ContractError::CorruptHeader("corrupt WAL idempotency_receipts.json")),
+        )?;
+        Ok((map, true))
     }
 
     fn persist_idempotency_receipts(
@@ -800,6 +1011,35 @@ impl WalEngine {
             let _ = fs.remove_file(tmp);
         }
         res
+    }
+
+    fn prune_bounded_checkpointed_receipts(
+        idempotency: &mut HashMap<String, WriteRequestReceiptV2>,
+    ) {
+        if idempotency.len() <= MAX_RETAINED_CHECKPOINTED_RECEIPTS {
+            return;
+        }
+        let excess = idempotency.len() - MAX_RETAINED_CHECKPOINTED_RECEIPTS;
+        let mut by_tx_lsn: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for (k, r) in idempotency.iter() {
+            if r.checkpoint_state == Some(CheckpointState::Checkpointed) {
+                by_tx_lsn
+                    .entry(r.lsn.map_or(0, Lsn::get))
+                    .or_default()
+                    .push(k.clone());
+            }
+        }
+        let mut removed = 0_usize;
+        for (_, keys) in by_tx_lsn {
+            if removed >= excess {
+                break;
+            }
+            for k in keys {
+                if idempotency.remove(&k).is_some() {
+                    removed += 1;
+                }
+            }
+        }
     }
 
     fn load_acl_policy_state(
@@ -895,12 +1135,17 @@ impl WalEngine {
                 let _ = fs.sync_dir(Path::new(WAL_DIR));
             }
         }
-        let mut seg_ids: Vec<u64> = wal_entries
-            .into_iter()
-            .filter_map(|n| parse_seg_id(&n))
-            .collect();
+        let mut has_non_seg_wal_sidecar = false;
+        let mut seg_ids: Vec<u64> = Vec::new();
+        for name in wal_entries {
+            if let Some(sid) = parse_seg_id(&name) {
+                seg_ids.push(sid);
+            } else if !(name.starts_with("wal-tmp-") && name.ends_with(".log")) {
+                has_non_seg_wal_sidecar = true;
+            }
+        }
         seg_ids.sort_unstable();
-        let max_existing_seg_id = seg_ids.iter().copied().max().unwrap_or(0);
+        let mut max_existing_seg_id = seg_ids.iter().copied().max().unwrap_or(0);
 
         let mut durable_lsn = Lsn::ZERO;
         let mut checkpoint_lsn = Lsn::ZERO;
@@ -908,7 +1153,7 @@ impl WalEngine {
         let mut caller_grant_epoch = 0_u64;
         let mut recovered_ops: Vec<(Lsn, WalOp)> = Vec::new();
         let mut segments: Vec<WalSegmentInfo> = Vec::new();
-        let mut idempotency: HashMap<String, WriteRequestReceiptV2> =
+        let (mut idempotency, idempotency_receipts_existed) =
             Self::load_idempotency_receipts(fs.as_ref())?;
         let (mut checkpoint_acl_policies, acl_policy_state_existed) =
             Self::load_acl_policy_state(fs.as_ref())?;
@@ -929,6 +1174,47 @@ impl WalEngine {
         let mut active_offset = WAL_SEGMENT_HEADER_BYTES as u64;
         let mut first_seg_base_lsn: Option<Lsn> = None;
 
+        // Interrupted brand-new store initialization recovery: format.meta is written strictly AFTER
+        // creating initial wal-000001.log. If power failed in that window, wal-000001.log is the
+        // sole file in wal/, carries a valid base_lsn=1 header, has zero acknowledged frames
+        // (all-zero body), and zero sidecars exist. Cleanly discard that empty orphan segment so
+        // fresh initialization completes; fail closed on any non-empty segment or sidecar.
+        if !format_existed && !seg_ids.is_empty() {
+            let mut recovered_empty_init = false;
+            if seg_ids.as_slice() == [1]
+                && !idempotency_receipts_existed
+                && !acl_policy_state_existed
+                && !has_non_seg_wal_sidecar
+            {
+                let rel1 = seg_rel_path(1);
+                let data1 = fs.read_all(&rel1)?;
+                if data1.len() >= WAL_SEGMENT_HEADER_BYTES {
+                    let hdr_arr: [u8; WAL_SEGMENT_HEADER_BYTES] = data1
+                        [0..WAL_SEGMENT_HEADER_BYTES]
+                        .try_into()
+                        .unwrap();
+                    if let Ok(sh1) = WalSegmentHeader::decode(&hdr_arr)
+                        && sh1.segment_id == 1
+                        && sh1.base_lsn == Lsn(1)
+                        && ((sh1.flags & WAL_FLAG_PREALLOCATED) == 0
+                            || (data1.len() as u64) >= sh1.segment_size_bytes)
+                        && data1[WAL_SEGMENT_HEADER_BYTES..].iter().all(|&b| b == 0)
+                    {
+                        fs.remove_file(&rel1)?;
+                        fs.sync_dir(Path::new(WAL_DIR))?;
+                        seg_ids.clear();
+                        max_existing_seg_id = 0;
+                        recovered_empty_init = true;
+                    }
+                }
+            }
+            if !recovered_empty_init {
+                return Err(WalError::Contract(ContractError::CorruptHeader(
+                    "format.meta missing while WAL segments exist",
+                )));
+            }
+        }
+
         let total_segs = seg_ids.len();
         if total_segs == 0 && !idempotency.is_empty() {
             return Err(WalError::Contract(ContractError::CorruptHeader(
@@ -938,11 +1224,6 @@ impl WalEngine {
         if total_segs == 0 && format_existed {
             return Err(WalError::Contract(ContractError::CorruptHeader(
                 "WAL segments missing for existing format.meta",
-            )));
-        }
-        if total_segs > 0 && !format_existed {
-            return Err(WalError::Contract(ContractError::CorruptHeader(
-                "format.meta missing while WAL segments exist",
             )));
         }
         for (idx, seg_id) in seg_ids.iter().copied().enumerate() {
@@ -961,6 +1242,13 @@ impl WalEngine {
                 .try_into()
                 .unwrap();
             let sh = WalSegmentHeader::decode(&hdr_arr).map_err(WalError::Contract)?;
+            if (sh.flags & WAL_FLAG_PREALLOCATED) != 0
+                && (data.len() as u64) < sh.segment_size_bytes
+            {
+                return Err(WalError::Contract(ContractError::CorruptHeader(
+                    "preallocated WAL segment truncated below segment_size_bytes",
+                )));
+            }
             if sh.store_uuid != format_meta.store_uuid {
                 return Err(WalError::Contract(ContractError::StoreUuidMismatch));
             }
@@ -1190,19 +1478,16 @@ impl WalEngine {
                     let (req_id, hash) = op_request_id_and_hash(&op);
                     if let Some(rid) = req_id {
                         let (ref tx_fp, tx_last_lsn) = tx_meta[i];
-                        let effective_hash = tx_fp.clone().or(hash);
-                        let receipt_lsn = if tx_fp.is_some() { tx_last_lsn } else { op_lsn };
                         idempotency.insert(
                             rid.to_string(),
-                            WriteRequestReceiptV2 {
-                                request_id: rid.to_string(),
-                                status: WriteRequestStatus::Committed,
-                                epoch: Some(receipt_lsn.get()),
-                                lsn: Some(receipt_lsn),
-                                checkpoint_state: Some(CheckpointState::WalDurable),
-                                payload_sha256: effective_hash,
-                                committed_at_us: Some(bh.tx_timestamp_us),
-                            },
+                            build_tx_receipt(
+                                rid,
+                                hash,
+                                tx_fp.as_deref(),
+                                op_lsn,
+                                tx_last_lsn,
+                                bh.tx_timestamp_us,
+                            ),
                         );
                     }
                     recovered_ops.push((op_lsn, op));
@@ -1271,6 +1556,11 @@ impl WalEngine {
                     "WAL acl_policy_state.json missing after prefix segment reclamation",
                 )));
             }
+            if first_base > Lsn(1) && !idempotency_receipts_existed {
+                return Err(WalError::Contract(ContractError::CorruptHeader(
+                    "WAL idempotency_receipts.json missing after prefix segment reclamation",
+                )));
+            }
         }
 
         // Phase 3: all invariants verified; fence any active-segment torn tail on disk.
@@ -1300,13 +1590,14 @@ impl WalEngine {
         }
         let mut known_acl_policies = checkpoint_acl_policies.clone();
         let mut wal_tail_mask = WalTailMask::default();
-        let mut tail_ops = Vec::new();
+        let mut tail_arcs: Vec<Arc<(Lsn, WalOp)>> = Vec::new();
         for (lsn, op) in &recovered_ops {
             if *lsn > checkpoint_lsn {
                 apply_op_to_tail_mask(&mut wal_tail_mask, &mut known_acl_policies, *lsn, op);
-                tail_ops.push((*lsn, op.clone()));
+                tail_arcs.push(Arc::new((*lsn, op.clone())));
             }
         }
+        let tail_head = TailBatchNode::push_onto(None, tail_arcs);
 
         let mut created_initial_seg: Option<u64> = None;
         if active_segment_id == 0 && !cfg.read_only {
@@ -1370,13 +1661,19 @@ impl WalEngine {
             segments_scanned: total_segs,
         };
 
+        let published_base_mask = Arc::new(wal_tail_mask.clone());
+        let published_base_known_acl = Arc::new(known_acl_policies.clone());
         let initial_snap = Arc::new(PublishedWalSnapshot {
             checkpoint_lsn,
             durable_lsn,
             policy_epoch,
             caller_grant_epoch,
-            wal_tail_mask: wal_tail_mask.clone(),
-            tail_ops: Arc::from(tail_ops.as_slice()),
+            base_mask: Arc::clone(&published_base_mask),
+            base_known_acl: Arc::clone(&published_base_known_acl),
+            base_lsn: durable_lsn,
+            tail_head: tail_head.clone(),
+            materialized_mask: OnceLock::new(),
+            materialized_tail_ops: OnceLock::new(),
         });
         let engine = Arc::new(Self {
             fs,
@@ -1393,7 +1690,11 @@ impl WalEngine {
                 wal_tail_mask,
                 checkpoint_acl_policies,
                 known_acl_policies,
-                tail_ops,
+                published_base_mask,
+                published_base_known_acl,
+                published_base_lsn: durable_lsn,
+                ops_since_base_mask: 0,
+                tail_head,
                 idempotency,
                 consumers,
                 poisoned: None,
@@ -1738,9 +2039,14 @@ impl WalEngine {
                 }
                 return Err(err);
             }
+            let mut sealed_seg_id = None;
             if let Some(last_seg) = core.segments.last_mut() {
                 last_seg.sealed = true;
                 last_seg.last_lsn = cur_durable;
+                sealed_seg_id = Some(last_seg.segment_id);
+            }
+            if let Some(sid) = sealed_seg_id {
+                self.fs.evict_cached_fd(&seg_rel_path(sid));
             }
             core.active_segment_id = new_seg_id;
             core.active_offset = WAL_SEGMENT_HEADER_BYTES as u64;
@@ -1821,36 +2127,18 @@ impl WalEngine {
             last_seg.last_lsn = last_lsn;
             last_seg.bytes_on_disk = last_seg.bytes_on_disk.max(cur_off);
         }
-        for (i, op) in to_write.into_iter().enumerate() {
-            let op_lsn = Lsn(first_lsn.get() + i as u64);
-            {
-                let WalCore {
-                    ref mut wal_tail_mask,
-                    ref mut known_acl_policies,
-                    ..
-                } = *core;
-                apply_op_to_tail_mask(wal_tail_mask, known_acl_policies, op_lsn, &op);
-            }
-            let (req_id, hash) = op_request_id_and_hash(&op);
-            if let Some(rid) = req_id {
-                let effective_hash = tx_fp.clone().or(hash);
-                let receipt_lsn = if tx_fp.is_some() { last_lsn } else { op_lsn };
-                core.idempotency.insert(
-                    rid.to_string(),
-                    WriteRequestReceiptV2 {
-                        request_id: rid.to_string(),
-                        status: WriteRequestStatus::Committed,
-                        epoch: Some(receipt_lsn.get()),
-                        lsn: Some(receipt_lsn),
-                        checkpoint_state: Some(CheckpointState::WalDurable),
-                        payload_sha256: effective_hash,
-                        committed_at_us: Some(tx_ts),
-                    },
-                );
-            }
-            core.tail_ops.push((op_lsn, op));
-        }
-        self.publish_snapshot(&core);
+        let mut batch_tail = Vec::with_capacity(batch_size);
+        let applied_last_lsn = apply_committed_tx_ops(
+            &mut core,
+            first_lsn,
+            to_write.into_iter(),
+            tx_fp.as_deref(),
+            tx_ts,
+            &mut batch_tail,
+        );
+        debug_assert_eq!(applied_last_lsn, last_lsn);
+        core.tail_head = TailBatchNode::push_onto(core.tail_head.take(), batch_tail);
+        self.publish_snapshot(&mut core);
 
         Ok(CommitReceipt {
             lsn: last_lsn,
@@ -2187,9 +2475,14 @@ impl WalEngine {
                 }
                 return;
             }
+            let mut sealed_seg_id = None;
             if let Some(last_seg) = core.segments.last_mut() {
                 last_seg.sealed = true;
                 last_seg.last_lsn = cur_durable;
+                sealed_seg_id = Some(last_seg.segment_id);
+            }
+            if let Some(sid) = sealed_seg_id {
+                self.fs.evict_cached_fd(&seg_rel_path(sid));
             }
             core.active_segment_id = new_seg_id;
             core.active_offset = WAL_SEGMENT_HEADER_BYTES as u64;
@@ -2272,49 +2565,25 @@ impl WalEngine {
         }
 
         let batch_writers = to_write_waiters.len();
+        let mut batch_tail = Vec::with_capacity(to_write_ops.len());
         let mut op_iter = to_write_ops.into_iter();
         let mut cur_lsn_val = first_lsn.get();
         let mut completions: Vec<(usize, Lsn)> = Vec::with_capacity(to_write_waiters.len());
         for (w_idx, count, w_tx_fp) in to_write_waiters {
-            let waiter_last_lsn = Lsn(cur_lsn_val + count as u64 - 1);
-            for _ in 0..count {
-                let op = op_iter.next().unwrap();
-                let op_lsn = Lsn(cur_lsn_val);
-                cur_lsn_val += 1;
-                {
-                    let WalCore {
-                        ref mut wal_tail_mask,
-                        ref mut known_acl_policies,
-                        ..
-                    } = *core;
-                    apply_op_to_tail_mask(wal_tail_mask, known_acl_policies, op_lsn, &op);
-                }
-                let (req_id, hash) = op_request_id_and_hash(&op);
-                if let Some(rid) = req_id {
-                    let effective_hash = w_tx_fp.clone().or(hash);
-                    let receipt_lsn = if w_tx_fp.is_some() {
-                        waiter_last_lsn
-                    } else {
-                        op_lsn
-                    };
-                    core.idempotency.insert(
-                        rid.to_string(),
-                        WriteRequestReceiptV2 {
-                            request_id: rid.to_string(),
-                            status: WriteRequestStatus::Committed,
-                            epoch: Some(receipt_lsn.get()),
-                            lsn: Some(receipt_lsn),
-                            checkpoint_state: Some(CheckpointState::WalDurable),
-                            payload_sha256: effective_hash,
-                            committed_at_us: Some(tx_ts),
-                        },
-                    );
-                }
-                core.tail_ops.push((op_lsn, op));
-            }
+            let tx_ops: Vec<WalOp> = op_iter.by_ref().take(count).collect();
+            let waiter_last_lsn = apply_committed_tx_ops(
+                &mut core,
+                Lsn(cur_lsn_val),
+                tx_ops.into_iter(),
+                w_tx_fp.as_deref(),
+                tx_ts,
+                &mut batch_tail,
+            );
+            cur_lsn_val += count as u64;
             completions.push((w_idx, waiter_last_lsn));
         }
-        self.publish_snapshot(&core);
+        core.tail_head = TailBatchNode::push_onto(core.tail_head.take(), batch_tail);
+        self.publish_snapshot(&mut core);
         drop(core);
         let mut primary_lsns: HashMap<usize, Lsn> = HashMap::with_capacity(completions.len());
         for (w_idx, waiter_last_lsn) in completions {
@@ -2344,14 +2613,19 @@ impl WalEngine {
         }
     }
 
-    fn publish_snapshot(&self, core: &WalCore) {
+    fn publish_snapshot(&self, core: &mut WalCore) {
+        core.refresh_published_base_mask_if_needed();
         let snap = Arc::new(PublishedWalSnapshot {
             checkpoint_lsn: core.checkpoint_lsn,
             durable_lsn: core.durable_lsn,
             policy_epoch: core.policy_epoch,
             caller_grant_epoch: core.caller_grant_epoch,
-            wal_tail_mask: core.wal_tail_mask.clone(),
-            tail_ops: Arc::from(core.tail_ops.as_slice()),
+            base_mask: Arc::clone(&core.published_base_mask),
+            base_known_acl: Arc::clone(&core.published_base_known_acl),
+            base_lsn: core.published_base_lsn,
+            tail_head: core.tail_head.clone(),
+            materialized_mask: OnceLock::new(),
+            materialized_tail_ops: OnceLock::new(),
         });
         *self.published_snap.write().unwrap() = snap;
         self.durable_lsn_atomic
@@ -2359,18 +2633,25 @@ impl WalEngine {
     }
 
     pub fn snapshot_coords(&self) -> (Lsn, Lsn, u64, u64, WalTailMask) {
+        let (cp, dur, pe, ge, mask) = self.snapshot_coords_arc();
+        (cp, dur, pe, ge, (*mask).clone())
+    }
+
+    /// Zero-clone Arc-shared snapshot coordinates + tail mask for hot readers.
+    pub fn snapshot_coords_arc(&self) -> (Lsn, Lsn, u64, u64, Arc<WalTailMask>) {
         let snap = Arc::clone(&self.published_snap.read().unwrap());
         (
             snap.checkpoint_lsn,
             snap.durable_lsn,
             snap.policy_epoch,
             snap.caller_grant_epoch,
-            snap.wal_tail_mask.clone(),
+            snap.wal_tail_mask(),
         )
     }
 
-    /// Atomically returns consistent coordinates, tail mask, and the exact matching WAL tail ops
-    /// covering `(checkpoint_lsn, durable_lsn]` so concurrent checkpoints never split mask and ops.
+    /// Atomically returns consistent coordinates, Arc-shared tail mask, and the exact matching
+    /// Arc-shared WAL tail ops covering `(checkpoint_lsn, durable_lsn]` so concurrent checkpoints
+    /// never split mask and ops.
     pub fn snapshot_with_tail_ops(&self) -> WalTailSnapshot {
         let snap = Arc::clone(&self.published_snap.read().unwrap());
         (
@@ -2378,8 +2659,8 @@ impl WalEngine {
             snap.durable_lsn,
             snap.policy_epoch,
             snap.caller_grant_epoch,
-            snap.wal_tail_mask.clone(),
-            Arc::clone(&snap.tail_ops),
+            snap.wal_tail_mask(),
+            snap.tail_ops_arc(),
         )
     }
 
@@ -2393,11 +2674,9 @@ impl WalEngine {
                 found: since_lsn,
             }));
         }
-        Ok(snap
-            .tail_ops
-            .iter()
-            .filter(|(lsn, _)| *lsn > since_lsn)
-            .cloned()
+        Ok(TailBatchNode::collect_after_arcs(&snap.tail_head, since_lsn)
+            .into_iter()
+            .map(|e| (*e).clone())
             .collect())
     }
 
@@ -2426,7 +2705,7 @@ impl WalEngine {
             changed = true;
         }
         if changed {
-            self.publish_snapshot(&core);
+            self.publish_snapshot(&mut core);
         }
     }
 
@@ -2544,29 +2823,28 @@ impl WalEngine {
             }
         }
         let cp = core.checkpoint_lsn;
-        {
-            let WalCore {
-                ref mut checkpoint_acl_policies,
-                ref tail_ops,
-                ..
-            } = *core;
-            for (lsn, op) in tail_ops {
-                if *lsn <= cp {
-                    record_known_acl_policy(checkpoint_acl_policies, *lsn, op);
-                }
+        let all_tail = TailBatchNode::collect_all_arcs(&core.tail_head);
+        let mut remaining_tail: Vec<Arc<(Lsn, WalOp)>> = Vec::new();
+        for entry in all_tail {
+            if entry.0 <= cp {
+                record_known_acl_policy(&mut core.checkpoint_acl_policies, entry.0, &entry.1);
+            } else {
+                remaining_tail.push(entry);
             }
         }
-        core.tail_ops.retain(|(lsn, _)| *lsn > cp);
         let mut new_known = core.checkpoint_acl_policies.clone();
         let mut new_mask = WalTailMask::default();
-        for (lsn, op) in &core.tail_ops {
-            apply_op_to_tail_mask(&mut new_mask, &mut new_known, *lsn, op);
+        for entry in &remaining_tail {
+            apply_op_to_tail_mask(&mut new_mask, &mut new_known, entry.0, &entry.1);
         }
+        core.tail_head = TailBatchNode::push_onto(None, remaining_tail);
         core.known_acl_policies = new_known;
         core.wal_tail_mask = new_mask;
+        core.reset_published_base_mask();
+        Self::prune_bounded_checkpointed_receipts(&mut core.idempotency);
         // Publish updated checkpoint_lsn, wal_tail_mask, and tail_ops immediately so readers never
         // observe stale coordinates if receipt persistence or segment unlinking fails.
-        self.publish_snapshot(&core);
+        self.publish_snapshot(&mut core);
 
         let cp_lsn = core.checkpoint_lsn;
         let active_seg_id = core.active_segment_id;
@@ -2584,7 +2862,7 @@ impl WalEngine {
 
         // Persist idempotency receipts and checkpoint ACL policy flags (unconditionally before any
         // prefix reclamation, even when empty) BEFORE unlinking any reclaimed segments.
-        if !core.idempotency.is_empty() && !self.cfg.read_only {
+        if !self.cfg.read_only && (!core.idempotency.is_empty() || !reclaimed.is_empty()) {
             Self::persist_idempotency_receipts(self.fs.as_ref(), &core.idempotency)?;
         }
         if !self.cfg.read_only && (!core.checkpoint_acl_policies.is_empty() || !reclaimed.is_empty()) {
@@ -2644,7 +2922,7 @@ impl WalEngine {
                 }
             }
         }
-        self.publish_snapshot(&core);
+        self.publish_snapshot(&mut core);
         if let Some(err) = unlink_err {
             return Err(err);
         }
@@ -2671,11 +2949,12 @@ impl WalEngine {
                 core.checkpoint_lsn.get()
             )));
         }
-        if let Some((lsn, _)) = core
-            .tail_ops
+        let uncheckpointed_tail = TailBatchNode::collect_after_arcs(&core.tail_head, checkpoint_lsn);
+        if let Some(entry) = uncheckpointed_tail
             .iter()
-            .find(|(lsn, op)| *lsn > checkpoint_lsn && !matches!(op, WalOp::CheckpointMarker { .. }))
+            .find(|e| !matches!(e.1, WalOp::CheckpointMarker { .. }))
         {
+            let lsn = entry.0;
             return Err(WalError::InvalidOp(format!(
                 "cannot physically scrub WAL at checkpoint_lsn={} while uncheckpointed operation at lsn={} remains (durable_lsn={})",
                 checkpoint_lsn.get(),
@@ -2769,9 +3048,14 @@ impl WalEngine {
 
         // The new segment is now durably synced on disk; advance core active coordinates and seal prior segments.
         let cur_durable_before_scrub = prev_lsn;
+        let mut sealed_seg_id = None;
         if let Some(last_seg) = core.segments.last_mut() {
             last_seg.sealed = true;
             last_seg.last_lsn = cur_durable_before_scrub;
+            sealed_seg_id = Some(last_seg.segment_id);
+        }
+        if let Some(sid) = sealed_seg_id {
+            self.fs.evict_cached_fd(&seg_rel_path(sid));
         }
         core.active_segment_id = new_seg_id;
         core.active_offset = WAL_SEGMENT_HEADER_BYTES as u64 + frame_bytes;
@@ -2785,19 +3069,14 @@ impl WalEngine {
                 rec.checkpoint_state = Some(CheckpointState::Checkpointed);
             }
         }
-        {
-            let WalCore {
-                ref mut checkpoint_acl_policies,
-                ref tail_ops,
-                ..
-            } = *core;
-            for (lsn, op) in tail_ops {
-                record_known_acl_policy(checkpoint_acl_policies, *lsn, op);
-            }
+        for entry in TailBatchNode::collect_all_arcs(&core.tail_head) {
+            record_known_acl_policy(&mut core.checkpoint_acl_policies, entry.0, &entry.1);
         }
         core.known_acl_policies = core.checkpoint_acl_policies.clone();
-        core.tail_ops.clear();
+        core.tail_head = None;
         core.wal_tail_mask = WalTailMask::default();
+        core.reset_published_base_mask();
+        Self::prune_bounded_checkpointed_receipts(&mut core.idempotency);
         core.segments.push(WalSegmentInfo {
             segment_id: new_seg_id,
             first_lsn: base_lsn,
@@ -2811,17 +3090,15 @@ impl WalEngine {
         });
 
         // Persist idempotency receipts and checkpoint ACL policy flags (even when empty) BEFORE
-        // unlinking any old segments so reopen can require the sidecar whenever first_base > 1.
-        if !core.idempotency.is_empty()
-            && let Err(e) = Self::persist_idempotency_receipts(self.fs.as_ref(), &core.idempotency)
-        {
-            self.publish_snapshot(&core);
+        // unlinking any old segments so reopen can require both sidecars whenever first_base > 1.
+        if let Err(e) = Self::persist_idempotency_receipts(self.fs.as_ref(), &core.idempotency) {
+            self.publish_snapshot(&mut core);
             return Err(e);
         }
         if let Err(e) =
             Self::persist_acl_policy_state(self.fs.as_ref(), &core.checkpoint_acl_policies)
         {
-            self.publish_snapshot(&core);
+            self.publish_snapshot(&mut core);
             return Err(e);
         }
 
@@ -2884,7 +3161,7 @@ impl WalEngine {
             }
         }
 
-        self.publish_snapshot(&core);
+        self.publish_snapshot(&mut core);
         if let Some(err) = unlink_err {
             return Err(err);
         }
@@ -2905,11 +3182,12 @@ impl WalEngine {
         if core.downgraded {
             return Err(downgraded_v1_error());
         }
-        if let Some((lsn, _)) = core
-            .tail_ops
+        let uncheckpointed_tail = TailBatchNode::collect_all_arcs(&core.tail_head);
+        if let Some(entry) = uncheckpointed_tail
             .iter()
-            .find(|(_, op)| !matches!(op, WalOp::CheckpointMarker { .. }))
+            .find(|e| !matches!(e.1, WalOp::CheckpointMarker { .. }))
         {
+            let lsn = entry.0;
             return Err(WalError::InvalidOp(format!(
                 "cannot downgrade_to_v1 while uncheckpointed WAL operation at lsn={} remains (checkpoint_lsn={}, durable_lsn={})",
                 lsn.get(),
@@ -2982,10 +3260,11 @@ impl WalEngine {
         };
 
         core.segments.clear();
-        core.tail_ops.clear();
+        core.tail_head = None;
         core.wal_tail_mask = WalTailMask::default();
+        core.reset_published_base_mask();
         core.idempotency.clear();
-        self.publish_snapshot(&core);
+        self.publish_snapshot(&mut core);
         Ok(DowngradeToV1Receipt {
             drained_through_lsn: drained_lsn,
             live_pages_materialized: live_pages,
@@ -3162,5 +3441,52 @@ mod tests {
             err,
             WalError::Contract(ContractError::UnsupportedVersion { found: 1, expected: 2 })
         ));
+    }
+
+    #[test]
+    fn prune_bounded_checkpointed_receipts_evicts_whole_transactions_atomically() {
+        let mut map = HashMap::new();
+        // Insert a 3-op multi-op transaction at LSN 10 (all 3 receipts share lsn=10).
+        for idx in 0..3 {
+            map.insert(
+                format!("tx-oldest-{idx}"),
+                WriteRequestReceiptV2 {
+                    request_id: format!("tx-oldest-{idx}"),
+                    status: WriteRequestStatus::Committed,
+                    epoch: Some(10),
+                    lsn: Some(Lsn(10)),
+                    checkpoint_state: Some(CheckpointState::Checkpointed),
+                    payload_sha256: Some("fp-10".into()),
+                    committed_at_us: Some(10),
+                },
+            );
+        }
+        // Fill remaining capacity so total == MAX_RETAINED_CHECKPOINTED_RECEIPTS + 1 (excess = 1).
+        for i in 0..(MAX_RETAINED_CHECKPOINTED_RECEIPTS - 2) {
+            let lsn_v = 100 + i as u64;
+            map.insert(
+                format!("tx-{lsn_v}"),
+                WriteRequestReceiptV2 {
+                    request_id: format!("tx-{lsn_v}"),
+                    status: WriteRequestStatus::Committed,
+                    epoch: Some(lsn_v),
+                    lsn: Some(Lsn(lsn_v)),
+                    checkpoint_state: Some(CheckpointState::Checkpointed),
+                    payload_sha256: None,
+                    committed_at_us: Some(lsn_v as i64),
+                },
+            );
+        }
+        assert_eq!(map.len(), MAX_RETAINED_CHECKPOINTED_RECEIPTS + 1);
+        WalEngine::prune_bounded_checkpointed_receipts(&mut map);
+        // All 3 companion receipts from LSN 10 must be evicted together (never split mid-tx).
+        let remaining_lsn10 = (0..3)
+            .filter(|idx| map.contains_key(&format!("tx-oldest-{idx}")))
+            .count();
+        assert_eq!(
+            remaining_lsn10, 0,
+            "boundary transaction at LSN 10 must be pruned whole, never half-evicted"
+        );
+        assert_eq!(map.len(), MAX_RETAINED_CHECKPOINTED_RECEIPTS - 2);
     }
 }

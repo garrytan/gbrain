@@ -21,6 +21,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "lookback_days?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -1354,6 +1355,7 @@
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
           "degreeLinkTypes: string[]",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "linkTypes: string[]",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -1375,6 +1377,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "kind?: string | undefined",
           "limit?: number | undefined",
@@ -1630,6 +1633,7 @@
           "database_url?: string | undefined",
           "engine?: \"postgres\" | \"pglite\" | \"rust\" | undefined",
           "keyword_statement_timeout_ms?: number | undefined",
+          "mounted?: boolean | undefined",
           "pglite_shared_buffers?: string | undefined",
           "pool_max?: number | undefined"
         ],
@@ -1752,6 +1756,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeDeleted?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -2059,6 +2064,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -2074,6 +2080,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -2180,7 +2187,7 @@
           "completeSyncedRefresh: (refreshId: string) => Promise<boolean>",
           "completeWriteRow: (completion: WriteCompletion) => Promise<CompletedWriteRow | null>",
           "computeFactFingerprints: (texts: string[]) => Promise<string[]>",
-          "connect: (config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; }) => Promise<void>",
+          "connect: (config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; workerOf?: BrainEngine; }) => Promise<void>",
           "connectedDatabaseUrl: string | undefined",
           "connectionManager: ConnectionManager | null",
           "consolidateFact: (id: number, takeId: number) => Promise<void>",
@@ -3441,6 +3448,7 @@
           "beforeDateInclusive?: boolean | undefined",
           "depth?: number | undefined",
           "direction?: \"both\" | \"in\" | \"out\" | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeMentions?: boolean | undefined",
           "limit?: number | undefined",
@@ -3496,6 +3504,7 @@
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
           "days?: number | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -3538,6 +3547,7 @@
           "crossModal?: \"image\" | \"text\" | \"both\" | \"auto\" | undefined",
           "detail?: \"low\" | \"medium\" | \"high\" | undefined",
           "embeddingColumn?: string | ResolvedColumn | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "exclude_slug_prefixes?: string[] | undefined",
           "exclude_slugs?: string[] | undefined",
@@ -3584,6 +3594,7 @@
           "types?: string[] | undefined",
           "until?: string | undefined",
           "useCache?: boolean | undefined",
+          "vectorHalfvecIndex?: boolean | undefined",
           "vectorLegacyGuard?: boolean | undefined",
           "walkDepth?: number | undefined",
           "where?: FrontmatterWhere | undefined"
@@ -3773,6 +3784,7 @@
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -4625,6 +4637,13 @@
       },
       {
         "kind": "function",
+        "name": "settleSavedKeyModels",
+        "signature": [
+          "(engine: BrainEngine) => Promise<void>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "splitByTokenBudget",
         "signature": [
           "(texts: string[], budgetTokens: number, charsPerToken?: number) => string[][]"
@@ -4987,11 +5006,12 @@
           "hooks?: { stop_push_debounce_min?: number | string; } | undefined",
           "integrations?: { memorable?: { enabled?: boolean; }; } | undefined",
           "litellm_api_key?: string | undefined",
-          "mcp?: { instructions?: string; default_surface_claude_code?: \"core\" | \"full\" | \"starter\"; default_surface_codex?: \"core\" | \"full\" | \"starter\"; default_surface_hermes?: \"core\" | \"full\" | \"starter\"; publish_skills?: boolean; publish_advisor?: boolean; publish_episodes?: boolean; skills_dir?: string; strict_params?: \"reject\" | \"warn\"; default_surface_dcr?: \"core\" | \"full\" | \"starter\" | \"verbs\"; advertised_surface?: \"core\" | \"full\" | \"starter\" | \"verbs\"; result_rows?: \"full\" | \"lean\"; allow_session_widen?: boolean | string; } | undefined",
+          "mcp?: { instructions?: string; default_surface_claude_code?: \"core\" | \"full\" | \"starter\"; default_surface_codex?: \"core\" | \"full\" | \"starter\"; default_surface_hermes?: \"core\" | \"full\" | \"starter\"; publish_skills?: boolean; skills_only_access?: boolean; publish_advisor?: boolean; publish_episodes?: boolean; skills_dir?: string; strict_params?: \"reject\" | \"warn\"; default_surface_dcr?: \"core\" | \"full\" | \"starter\" | \"verbs\"; advertised_surface?: \"core\" | \"full\" | \"starter\" | \"verbs\"; result_rows?: \"full\" | \"lean\"; allow_session_widen?: boolean | string; } | undefined",
           "mcp_surface?: \"core\" | \"verbs\" | \"starter\" | \"full\" | undefined",
           "memory?: { auto_writeback?: string; auto_writeback_transient_ttl?: string; visibility_posture?: string; } | undefined",
           "migrate?: { graduation?: boolean; } | undefined",
           "minions?: { terminal_hook?: string[] | { argv: string[]; timeout_ms?: number; }; } | undefined",
+          "mounted?: boolean | undefined",
           "openai_api_key?: string | undefined",
           "openrouter_api_key?: string | undefined",
           "persistence?: { write_wait_ms?: number | string; } | undefined",
@@ -5006,7 +5026,7 @@
           "retrieval_reflex_volunteer?: boolean | undefined",
           "retrieval_reflex_window_turns?: number | undefined",
           "schema_pack?: string | undefined",
-          "search?: { adaptive_return?: boolean; adaptive_return_entity_max?: number; adaptive_return_other_max?: number; adaptive_return_min_keep?: number; vector_legacy_guard?: boolean; hnsw_iterative_scan?: string; cjk_keyword_deadline_ms?: number; keyword_statement_timeout_ms?: number; } | undefined",
+          "search?: { adaptive_return?: boolean; adaptive_return_entity_max?: number; adaptive_return_other_max?: number; adaptive_return_min_keep?: number; vector_legacy_guard?: boolean; hnsw_iterative_scan?: string; vector_halfvec_index?: boolean; cjk_keyword_deadline_ms?: number; keyword_statement_timeout_ms?: number; } | undefined",
           "search_embedding_column?: string | undefined",
           "secrets?: { on_push?: \"redact\" | \"refuse\"; on_write?: \"off\" | \"redact\" | \"block\"; } | undefined",
           "self_upgrade?: { mode?: \"auto\" | \"notify\" | \"off\"; channel?: \"stable\" | \"alpha\" | \"latest\"; mode_prompted?: boolean; quiet_hours?: { start?: number; end?: number; tz?: string; }; failed_versions?: string[]; attempting_version?: string; last_check_ts?: number; last_applied_version?: string; autopilot_launcher?: \"external\"; serve_launcher?: \"external\"; worker_launcher?: \"external\"; } | undefined",
@@ -5071,7 +5091,7 @@
         "kind": "function",
         "name": "ensureGitignore",
         "signature": [
-          "() => void"
+          "(dir?: string) => void"
         ]
       },
       {
@@ -7070,6 +7090,7 @@
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
           "bucketSize?: number | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "holder?: string | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -7518,6 +7539,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeDeleted?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -7819,6 +7841,7 @@
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "holder?: string | undefined",
           "kind?: string | undefined",
@@ -7863,6 +7886,7 @@
           "beforeDateInclusive?: boolean | undefined",
           "domainPrefix?: string | undefined",
           "domainPrefixAlso?: string[] | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "holder?: string | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -7937,6 +7961,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "frontierCap?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -8659,7 +8684,7 @@
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
         ]
       },
       {
@@ -9582,7 +9607,7 @@
         "kind": "variable",
         "name": "RECOVERY_VERSION",
         "signature": [
-          "2"
+          "3"
         ]
       },
       {
@@ -9990,7 +10015,8 @@
           "spend?: JobSpendContext | undefined",
           "submission_authority?: SubmissionAuthority | null | undefined",
           "updateProgress: (progress: unknown) => Promise<void>",
-          "updateTokens: (tokens: TokenUpdate) => Promise<void>"
+          "updateTokens: (tokens: TokenUpdate) => Promise<void>",
+          "workerStopping?: (() => boolean) | undefined"
         ],
         "name": "MinionJobContext"
       },
@@ -10151,6 +10177,7 @@
           "private releaseClaimForPause",
           "private running",
           "private shutdownAbort",
+          "private slotWaiter",
           "private suspectOverdue",
           "private suspectProbeDueAt",
           "private wakeDrain",
@@ -10379,6 +10406,7 @@
           "params: Record<string, ParamDef>",
           "policyVerb?: \"other\" | \"send\" | \"publish\" | \"spend\" | \"delete\" | \"sign_up\" | \"call\" | \"book\" | \"cancel\" | \"dispute\" | \"submit\" | \"return\" | \"use\" | \"renew\" | \"remind\" | undefined",
           "publishGateKey?: \"mcp.publish_advisor\" | \"mcp.publish_episodes\" | \"mcp.publish_memory_settings\" | \"mcp.publish_skills\" | \"mcp.publish_wakeshift\" | undefined",
+          "refuse?: ((ctx: OperationContext, params: Record<string, unknown>) => void) | undefined",
           "requiredScopes?: readonly string[] | undefined",
           "scope?: \"agent\" | \"read\" | \"write\" | \"admin\" | \"sources_admin\" | \"users_admin\" | undefined",
           "verb?: boolean | undefined",
@@ -12453,6 +12481,7 @@
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
           "detail?: \"low\" | \"medium\" | \"high\" | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -12977,6 +13006,7 @@
           "dedupOpts?: { cosineThreshold?: number; maxTypeRatio?: number; maxPerPage?: number; } | undefined",
           "detail?: \"low\" | \"medium\" | \"high\" | undefined",
           "embeddingColumn?: string | ResolvedColumn | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "exclude_slug_prefixes?: string[] | undefined",
           "exclude_slugs?: string[] | undefined",
@@ -13039,6 +13069,7 @@
           "types?: string[] | undefined",
           "until?: string | undefined",
           "useCache?: boolean | undefined",
+          "vectorHalfvecIndex?: boolean | undefined",
           "vectorLegacyGuard?: boolean | undefined",
           "walkDepth?: number | undefined",
           "where?: FrontmatterWhere | undefined"
@@ -13077,6 +13108,7 @@
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
           "decayMap?: RecencyDecayMap | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "fallback?: RecencyDecayConfig | undefined",
           "floorRatio?: number | undefined",
@@ -13905,6 +13937,7 @@
           "persist_base?: { sourceId: string; slug: string; revision: string | null; } | undefined",
           "question: string",
           "quote_check?: { grounded: number; repaired: number; unverified: number; } | undefined",
+          "quotes_hidden?: boolean | undefined",
           "requested_model?: string | undefined",
           "room_extra?: ({ table: \"pages\"; sourceId: string; slug: string; } | { table: \"calibration\"; id: number; })[] | undefined",
           "rounds: number",
@@ -14068,6 +14101,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "lookback_days?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -14181,6 +14215,7 @@
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
           "degreeLinkTypes: string[]",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "linkTypes: string[]",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -14202,6 +14237,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "kind?: string | undefined",
           "limit?: number | undefined",
@@ -14457,6 +14493,7 @@
           "database_url?: string | undefined",
           "engine?: \"postgres\" | \"pglite\" | \"rust\" | undefined",
           "keyword_statement_timeout_ms?: number | undefined",
+          "mounted?: boolean | undefined",
           "pglite_shared_buffers?: string | undefined",
           "pool_max?: number | undefined"
         ],
@@ -14579,6 +14616,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeDeleted?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -14886,6 +14924,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -14901,6 +14940,7 @@
         "members": [
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -14976,6 +15016,7 @@
           "beforeDateInclusive?: boolean | undefined",
           "depth?: number | undefined",
           "direction?: \"both\" | \"in\" | \"out\" | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeMentions?: boolean | undefined",
           "limit?: number | undefined",
@@ -15031,6 +15072,7 @@
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
           "days?: number | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -15073,6 +15115,7 @@
           "crossModal?: \"image\" | \"text\" | \"both\" | \"auto\" | undefined",
           "detail?: \"low\" | \"medium\" | \"high\" | undefined",
           "embeddingColumn?: string | ResolvedColumn | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "exclude_slug_prefixes?: string[] | undefined",
           "exclude_slugs?: string[] | undefined",
@@ -15119,6 +15162,7 @@
           "types?: string[] | undefined",
           "until?: string | undefined",
           "useCache?: boolean | undefined",
+          "vectorHalfvecIndex?: boolean | undefined",
           "vectorLegacyGuard?: boolean | undefined",
           "walkDepth?: number | undefined",
           "where?: FrontmatterWhere | undefined"
@@ -15308,6 +15352,7 @@
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
+          "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",

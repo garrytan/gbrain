@@ -328,6 +328,27 @@ describe('capabilities (d7)', () => {
     expect(grant).toMatchObject({ op: 'policy_check', callable: false, reason: 'blocked_grant' });
     expect(missing).toMatchObject({ op: 'no_such_op_example', served: false, reason: 'unsupported_build' });
   });
+
+  test('#11849: 50 ops succeed while 51+ refuse with invalid_params instead of silently slicing', async () => {
+    const fifty = Array.from({ length: 50 }, (_, i) => `fixture_operation_${i + 1}`);
+    const okOut = await run({ toolAccess: { connection: () => conn(() => true) } }, fifty);
+    expect(rows(okOut).map((r) => r.op)).toEqual(fifty);
+
+    const fiftyOne = [...fifty, 'fixture_operation_51'];
+    let mcpErr: unknown;
+    try { await run({ toolAccess: { connection: () => conn(() => true) } }, fiftyOne); } catch (e) { mcpErr = e; }
+    const e1 = mcpErr as { code?: string; message?: string; suggestion?: string };
+    expect(e1?.code).toBe('invalid_params');
+    expect(e1?.message).toContain('50');
+    expect(e1?.message).toContain('51');
+    expect(e1?.suggestion).toContain('ops');
+
+    let cliErr: unknown;
+    try { await run({ remote: false, transport: undefined }, fiftyOne); } catch (e) { cliErr = e; }
+    const e2 = cliErr as { code?: string; suggestion?: string };
+    expect(e2?.code).toBe('invalid_params');
+    expect(e2?.suggestion).toContain('--ops');
+  });
 });
 
 describe('reserved config key authority fallback', () => {

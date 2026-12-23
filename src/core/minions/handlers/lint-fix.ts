@@ -16,6 +16,7 @@ export function makeLintFixHandler(engine: BrainEngine): MinionHandler {
     const { cycleLintExcludes } = await import('../../cycle/lint-fix-setting.ts');
     const target = typeof job.data.dir === 'string' ? job.data.dir : '.';
     // issue #1678: reuse the worker's live engine (see 'lint' handler). #6134: honors cycle.lint_exclude.
-    return await runLintCore({ target, fix: true, dryRun: false, engine, signal: job.signal, exclude: await cycleLintExcludes(engine) });
+    const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
+    return await runLintCore({ target, fix: true, dryRun: false, engine, sourceId, signal: job.signal, exclude: await cycleLintExcludes(engine) });
   };
 }

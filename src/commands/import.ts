@@ -16,7 +16,7 @@ import { importFile, importImageFile, isImageFilePath, type ImportResult } from 
 import { gitFirstCommitDates } from '../core/git-first-commit.ts';
 import { gitLsFiles, gitLsFilesWithStderr, gitWorktreeRootAndPrefix } from '../core/git-visible-files.ts';
 import { currentCompanyBrainSync, importCompanyBrainFile } from '../core/company-brain/profile.ts';
-import { loadConfig, gbrainPath } from '../core/config.ts';
+import { gbrainPath } from '../core/config.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import {
@@ -225,7 +225,7 @@ function resealEmbeddingUsd(chars: number): number | null {
 
 /** Bug 9 — surface per-file failures so callers (performFullSync) can gate state advances. */
 export interface RunImportResult {
-  imported: number;
+  imported: number; /** An interrupted run: the files it set out to import, so its partial can say how many remain. */ total?: number;
   skipped: number;
   errors: number;
   chunksCreated: number;
@@ -497,7 +497,7 @@ export async function runImport(
   // v0.22.13 (PR #490 Q2): shared parseWorkers helper rejects bad input
   // (--workers 0, -3, "foo") with a loud error instead of silently falling
   // through to 1. Mirrors sync.ts's flag handling.
-  const { clampWorkersForConnectionBudget, parseWorkers, resolveMaxConnections } = await import('../core/sync-concurrency.ts');
+  const { clampWorkersForConnectionBudget, parseWorkers, resolveMaxConnections, workerDatabaseUrl } = await import('../core/sync-concurrency.ts');
   let workerCount: number;
   try {
     workerCount = parseWorkers(workersArg ?? undefined) ?? 1;
@@ -878,20 +878,17 @@ export async function runImport(
   let workerFailed = false;
   try {
     if (actualWorkers > 1) {
-      // v0.22.13 (PR #490 A1 + Q3): use engine.kind discriminator (not config.engine
-      // string sniff) and fall back to serial when database_url is unset. Both
-      // checks belt-and-suspenders so we never crash on a null assertion.
-      const config = loadConfig();
-      if (engine.kind === 'pglite' || !config?.database_url) {
+      const databaseUrl = workerDatabaseUrl(engine);
+      if (!databaseUrl) {
         for (let i = 0, batch: string[]; i < files.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(files, i, managedImport && !company));
       } else {
         const { PostgresEngine } = await import('../core/postgres-engine.ts');
-        const { connectWithRetry, resolvePoolSize } = await import('../core/db.ts');
+        const { connectWithRetry: connect, resolvePoolSize } = await import('../core/db.ts');
+        const connectWithRetry = (await import('../core/postgres-engine/worker-database.ts')).connectWorkersOf(engine, connect);
         // Each child keeps the established two-connection pool. GBRAIN_POOL_SIZE
         // controls the parent pool; GBRAIN_MAX_CONNECTIONS clamps the child
         // count above so the combined footprint stays within the operator's cap.
         const workerPoolSize = Math.min(2, resolvePoolSize(2));
-        const databaseUrl = config.database_url;
 
         // v0.22.13 (PR #490 A2): connect workers serially so a partial failure
         // leaves us with the connected ones already pushed onto workerEngines
@@ -975,7 +972,7 @@ export async function runImport(
     if (!signal?.aborted) return;
     preserveCompletedPaths();
     console.error(`Import interrupted: ${imported} pages imported; completed paths preserved for resume.`);
-    throw new ImportAbortError('interrupted', 1, { imported, skipped, errors, chunksCreated, failures });
+    throw new ImportAbortError('interrupted', 1, { imported, skipped, errors, chunksCreated, failures, total: files.length });
   }
   if (errors > 0 || workerFailed) preserveCompletedPaths();
   if (workerFailed) throw workerError;

@@ -51,9 +51,10 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   const unchanged = await finishWithoutChanges(engine, plan, swept);
   if (unchanged) return unchanged;
 
-  const noEmbed = opts.noEmbed || totalChanges > 100;
-  if (totalChanges > 100) {
-    slog(`Large sync (${totalChanges} files). Importing text, deferring embeddings.`);
+  const combinedChanges = totalChanges + (plan.upgradeRechunk?.pagesAffected.length ?? 0);
+  const noEmbed = opts.noEmbed || opts.embedDeferred === true || combinedChanges > 100;
+  if (combinedChanges > 100) {
+    slog(`Large sync (${combinedChanges} files). Importing text, deferring embeddings.`);
   }
 
   // v0.42.x (#1794): we have real work — persist the PIN now so a crash before

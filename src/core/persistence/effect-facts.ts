@@ -162,7 +162,7 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
       throw error;
     }
-  }
+  } else if (typeof data.page_id === 'number' && Number(snapshot.page.id) !== data.page_id) return { skipped: 'superseded' } as const;
   return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
 }
 
@@ -206,7 +206,7 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
     // #6231: the page-write filter in force when the effect dispatches; the job keeps it across retries.
     const notabilityFilter = await resolvePageWriteNotabilityFilter(tx);
     // #9552: a connector page keeps the connector path's session (its facts are retired with the item) and its high-only filter.
-    const connector = isConnectorIntentKind(row!.intent?.kind);
+    const connector = row!.operation !== 'capture' && isConnectorIntentKind(row!.intent?.kind);
     const job = await new MinionQueue(tx).add('facts-absorb', {
       // #6333: a stable per-page session (mirrors sync's `sync:<slug>`) so a re-extraction feeds the same-page shadow counter.
       slug: effect.data.slug, sourceId: effect.source_id, source: connector ? 'sync:import' : 'mcp:put_page',

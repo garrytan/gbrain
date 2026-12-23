@@ -26,10 +26,11 @@ import { assertReplayIntent, getWriteRequest, intentDigest } from '../persistenc
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { serializeMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
+import { isStrictIsoDateTime } from '../utils.ts';
 import { slugifySegment } from '../sync.ts';
 import { isAgentVerb } from '../agent-verbs.ts';
 import {
-  accountNumberFields, cadenceDays, capText, GIFT_STATES, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_SCHEMA, HOUSEHOLD_TYPE,
+  accountNumberFields, cadenceDays, capText, dateOfDay, dayNumber, GIFT_STATES, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_SCHEMA, HOUSEHOLD_TYPE,
   RECURS, readHouseholdRecord, strictDate, strictMonthDay, type HouseholdIssue, type HouseholdKind, type HouseholdRecord,
 } from '../household/record.ts';
 import { assessHouseholdRecord, calendarDay, rankAssessments, type HouseholdAssessment, type HouseholdState } from '../household/assess.ts';
@@ -66,7 +67,7 @@ async function brainDay(ctx: OperationContext, asOf: unknown, tool: string): Pro
   if (asOf === undefined || asOf === null) return { day: calendarDay(Date.now(), timezone), timezone, unset };
   const strict = strictDate(asOf);
   if (strict) return { day: strict, timezone, unset };
-  const ms = typeof asOf === 'string' ? Date.parse(asOf) : NaN;
+  const ms = isStrictIsoDateTime(asOf) ? Date.parse(asOf) : NaN;
   if (!Number.isFinite(ms)) throw invalidParam(ctx, tool, 'as_of', `${tool}: as_of must be a date (YYYY-MM-DD) or an ISO 8601 time.`, { example: '2026-12-01' });
   return { day: calendarDay(ms, timezone), timezone, unset };
 }
@@ -623,7 +624,7 @@ const household_mark: Operation = {
     const due = p.due === undefined ? null : strictDate(p.due);
     if (p.due !== undefined && !due) throw invalidParam(ctx, 'household_mark', 'due', 'household_mark: due must be YYYY-MM-DD.', { example: '2026-12-10' });
     const sourceId = pageMutationSource(ctx, p, 'household_mark');
-    const { day } = await brainDay(ctx, p.on, 'household_mark');
+    const { day, timezone } = await brainDay(ctx, p.on, 'household_mark');
     const snap = await ctx.engine.readPageSnapshot(slug, { sourceId });
     if (!snap || snap.page.deleted_at || await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) {
       throw opError('page_not_found', `No household record at ${slug}.`, 'Pick a slug from household_due.', { fix: dueFix('Lists the household records this connection can read.', { include: 'all' }) });
@@ -640,6 +641,19 @@ const household_mark: Operation = {
     }
     assertInlineBody(snap.page, 'household_mark');
     const fm = { ...(snap.page.frontmatter ?? {}) };
+    if ((read.record.kind === 'supply' || read.record.kind === 'appointment') && (event === 'bought' || event === 'done')) {
+      const today = calendarDay(Date.now(), timezone);
+      const tomorrow = dateOfDay(dayNumber(today) + 1);
+      if (day > tomorrow) {
+        throw invalidParam(
+          ctx,
+          'household_mark',
+          'on',
+          `household_mark: on ${day} is after today (${today}), and a ${read.record.kind} restarts its cadence from that day; nothing was marked.`,
+          { def: household_mark.params.on, example: today },
+        );
+      }
+    }
     applyEvent(ctx, read.record, fm, event, day, due);
     const timeline = [snap.page.timeline?.trim(), timelineLine(day, event, note)].filter(Boolean).join('\n');
     const result = await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, expected_revision: snap.revision,

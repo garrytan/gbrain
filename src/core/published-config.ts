@@ -8,8 +8,40 @@
  * mounted brain. Weak so a disconnected engine does not pin its config for the life of the process.
  */
 import type { GBrainConfig } from './config.ts';
+import { engineKey } from './engine-key.ts';
 
 export const MERGED_CONFIG_BY_ENGINE = new WeakMap<object, GBrainConfig>();
+
+const FILE_CONFIG_SYM = Symbol.for('gbrain.engine.fileConfig');
+type EngineWithFileConfig = { [FILE_CONFIG_SYM]?: GBrainConfig };
+
+/**
+ * The file-plane (pre-DB-merge) config selected for each connected engine.
+ * Stored as a non-enumerable symbol property on the unwrapped engine instance
+ * (no extra module-level collection; inherited by `Object.create(root)` views
+ * and GC'd with the engine) so callers that distinguish explicit `config.json`
+ * settings from DB `config` rows (such as `search.vector_halfvec_index`) see
+ * the file plane even before DB-plane hydration completes.
+ */
+export const FILE_CONFIG_BY_ENGINE: WeakMap<object, GBrainConfig> = {
+  [Symbol.toStringTag]: 'WeakMap',
+  get(engine: object): GBrainConfig | undefined {
+    return (engineKey(engine) as EngineWithFileConfig)[FILE_CONFIG_SYM];
+  },
+  set(engine: object, config: GBrainConfig): WeakMap<object, GBrainConfig> {
+    Object.defineProperty(engineKey(engine), FILE_CONFIG_SYM, { value: config, writable: true, configurable: true });
+    return FILE_CONFIG_BY_ENGINE;
+  },
+  has(engine: object): boolean {
+    return (engineKey(engine) as EngineWithFileConfig)[FILE_CONFIG_SYM] !== undefined;
+  },
+  delete(engine: object): boolean {
+    const target = engineKey(engine) as EngineWithFileConfig;
+    const had = target[FILE_CONFIG_SYM] !== undefined;
+    delete target[FILE_CONFIG_SYM];
+    return had;
+  },
+};
 
 /**
  * `serve.cli_socket` (docs/guides/cli-socket.md) joins the merge from the bulk config snapshot only, never a per-key
