@@ -8,9 +8,9 @@
  * - one person (a bound connection, the one person a shared agent acts for, an attested person): that member's own line;
  * - a group (several people, a group or guest audience, a scope read, an answer going into a room): one line about the
  *   group and never a person's, from the connection's own member when that member is an audience member (access member
- *   kind), else from the connection itself; none when the connection belongs to a person, whose key may carry words
- *   about someone who had it before;
- * - a connection bound to nobody: the connection's own line (auth rescope --about, serve --about);
+ *   kind); none when it belongs to a person;
+ * - a connection bound to nobody: the connection's own line, whoever the call names as its group (auth rescope --about,
+ *   serve --about). A bound key's own line is never read: it may be about someone who had the key before;
  * - the brain owner: none.
  *
  * The server instructions carry it too where every read is for the same reader (personLineInstruction).
@@ -21,7 +21,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { AuthInfo } from '../ops/contract.ts';
 import { inertText } from '../agent-output.ts';
-import { withTimeout } from '../timeout.ts';
+import { OperationTimeoutError, withTimeout } from '../timeout.ts';
 import { PERSON_LINE_MARKER } from './person-line-text.ts';
 import { anyAboutWritten, readConnectionAbout, readMemberAbout, readPageWriters, type ConnectionRef, type PageWriterRow } from '../engine-sql/person-line.ts';
 
@@ -49,8 +49,7 @@ export async function loadPersonLine(engine: Pick<BrainEngine, 'executeRaw'>, ta
   if ('person' in target) return (await readMemberAbout(engine, target.person))?.about ?? null;
   if (target.member) {
     const member = await readMemberAbout(engine, target.member);
-    if (!member?.audience) return null;
-    if (member.about) return member.about;
+    return member?.audience ? member.about : null;
   }
   const ref = connectionRef(connection.auth);
   return ref ? readConnectionAbout(engine, ref) : connection.stdioAbout ?? null;
@@ -105,6 +104,9 @@ export function personLineBlock(about: string, writers: string): string {
 
 /** How long an answered read waits for the page writers; the lookup takes about a millisecond, so only a lock or a stuck database reaches this. */
 const PAGE_WRITERS_WAIT_MS = 2_000;
+/** After such a wait no read asks again for a minute: the query left behind keeps its connection, and more of them would use up the pool. */
+const PAGE_WRITERS_PAUSE_MS = 60_000;
+const pausedUntil = new WeakMap<object, number>();
 
 /**
  * The block for one answered read. `pages`: the ids the read found and the text it answers with, so a page an answer
@@ -112,10 +114,14 @@ const PAGE_WRITERS_WAIT_MS = 2_000;
  */
 export async function renderPersonLine(engine: Pick<BrainEngine, 'executeRaw'>, about: string, pages: { ids: readonly number[]; result: string }, asker: string | null, owner: string | null, warn: (message: string) => void): Promise<string> {
   let writers = '';
+  if ((pausedUntil.get(engine) ?? 0) > Date.now()) return personLineBlock(about, writers);
   try {
     const rows = await withTimeout(readPageWriters(engine, pages.ids.slice(0, PAGE_WRITERS_MAX)), PAGE_WRITERS_WAIT_MS, 'page writers');
     writers = pageWritersText(rows.filter(r => pages.result.includes(r.slug)), asker, owner);
     if (writers && pages.ids.length > PAGE_WRITERS_MAX) writers += ` Only the first ${PAGE_WRITERS_MAX} pages found were looked up.`;
-  } catch (e) { warn(`[person-line] the page writers could not be read, so the block goes out without them: ${e instanceof Error ? e.message : String(e)}`); }
+  } catch (e) {
+    if (e instanceof OperationTimeoutError) pausedUntil.set(engine, Date.now() + PAGE_WRITERS_PAUSE_MS);
+    warn(`[person-line] the page writers could not be read, so the block goes out without them: ${e instanceof Error ? e.message : String(e)}`);
+  }
   return personLineBlock(about, writers);
 }

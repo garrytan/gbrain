@@ -24,6 +24,17 @@ export async function readConnectionAbout(exec: MemberLookupRead, connection: Co
   return row?.about ?? null;
 }
 
+const CLIENT_MEMBER_SQL = 'SELECT member_id FROM oauth_clients WHERE client_id = $1 AND member_id IS NOT NULL';
+const TOKEN_MEMBER_SQL = 'SELECT member_id FROM access_tokens WHERE id::text = $1 AND member_id IS NOT NULL AND revoked_at IS NULL';
+const NAMED_TOKEN_MEMBER_SQL = 'SELECT member_id FROM access_tokens WHERE name = $1 AND member_id IS NOT NULL AND revoked_at IS NULL LIMIT 1';
+
+/** The member a token (by name or id) or an OAuth client is bound to. */
+export async function readBoundMember(exec: MemberLookupRead, target: { name: string } | { id: string } | { clientId: string }): Promise<string | null> {
+  const [sql, value] = 'clientId' in target ? [CLIENT_MEMBER_SQL, target.clientId] : 'id' in target ? [TOKEN_MEMBER_SQL, target.id] : [NAMED_TOKEN_MEMBER_SQL, target.name];
+  const [row] = await exec.executeRaw<{ member_id: string }>(sql, [value]);
+  return row?.member_id ?? null;
+}
+
 /** Whether the owner wrote any line on this brain, so a brain without one says nothing about it. */
 export async function anyAboutWritten(exec: MemberLookupRead): Promise<boolean> {
   const [row] = await exec.executeRaw<{ found: boolean }>('SELECT EXISTS (SELECT 1 FROM access_members WHERE about IS NOT NULL) OR EXISTS (SELECT 1 FROM access_tokens WHERE about IS NOT NULL) OR EXISTS (SELECT 1 FROM oauth_clients WHERE about IS NOT NULL) AS found');

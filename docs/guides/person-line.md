@@ -62,9 +62,9 @@ gbrain auth rescope --token family-bot --about "Our family chat. The kids read a
 gbrain serve --about "Our family chat. The kids read along."                             # a local server an agent starts
 ```
 
-A key keeps its own line only while it belongs to nobody or to a group chat. When
-you give the key to someone else, or turn a person into a group, the old line is
-removed. For one person, write the line on the person.
+A key has its own line only while it belongs to nobody. When you bind it to a
+member, or turn a person into a group, the old line is removed: write a new one on
+the member.
 
 ## What it can't do
 

@@ -41,7 +41,7 @@ import { credentialCensus, credentialReadSources, exposureServes, sharedTokenNot
 import { assertActiveSourceIds, clientReadsChange, parseCreateSourceFlags, readSetLines, readsChangeLines } from './auth-read-shared.ts';
 import { migrateLegacyTokens, parseRescopeTokenArgs, renderLegacyGrantAxis, rescopeLegacyToken, resolveRescopeTarget, type MigrateLegacyResult, type RescopeTokenResult } from '../core/grants/legacy-token.ts';
 import { bindCredential, type BindingPatch, type BindingResult } from '../core/access/members.ts';
-import { bindingLine, checkBindingTarget, takeBindingFlags } from './auth-binding.ts';
+import { bindingLine, checkAboutTarget, checkBindingTarget, takeBindingFlags } from './auth-binding.ts';
 import { mintToken } from './auth-mint.ts';
 import { assertCredentialScoped, logReadsUnscopedChange } from '../core/access/requester-scope.ts';
 import { exitCliError } from '../cli/cli-error.ts';
@@ -891,6 +891,7 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
       await checkBindingTarget(engine, binding.patch);
       if (target.kind === 'client') {
         const clientId = target.clientId;
+        await checkAboutTarget(engine, binding.patch, { clientId });
         const parsedClient = clientParser ? clientParser(command.args) : parseClientRescopeArgs(clientId, command.args);
         const bindLater = async () => {
           const bound = await bindCredential(engine, { kind: 'client', id: clientId }, binding.patch!, { dryRun });
@@ -901,6 +902,7 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
       }
       const tokenArgv = command.kind === 'bare' ? [command.name, ...command.args] : command.args;
       const parsed = parseRescopeTokenArgs(tokenArgv);
+      await checkAboutTarget(engine, binding.patch, parsed.target);
       const result = await rescopeLegacyToken(engine, parsed);
       const bound = await bindCredential(engine, { kind: 'token', id: result.id }, binding.patch, { dryRun });
       auditReadsUnscoped(bound, `token ${result.name}`, dryRun);
@@ -1360,11 +1362,9 @@ Usage:
      --attest-read <person|scope|none>                    How an attested call that names sources reads them:
                                                           person, or scope (every call must then name a person);
                                                           none (default) reads them as the scope
-     --about <text|none>                                  Who this connection answers when it belongs to nobody or
-                                                          to a group chat, in your words (at most 200 characters);
-                                                          its reads carry the line so the model can judge what to
-                                                          share. It never opens or closes a page. For one person use
-                                                          gbrain access member set <id> --about
+     --about <text|none>                                  Who this connection answers when it belongs to nobody, in
+                                                          your words (at most 200 characters), so the model can judge
+                                                          what to share; for a member use access member set --about
      --private-pages <granted-sources|none>               Remote reads see visibility: private pages in the
                                                           sources this grant names explicitly (never the
                                                           no-grant floor, federation, a client's bound source

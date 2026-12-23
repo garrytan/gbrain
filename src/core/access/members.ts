@@ -121,7 +121,7 @@ function toRecord(row: Record<string, unknown>): MemberRecord {
   };
 }
 
-const MEMBER_SELECT = `SELECT m.id, m.display_name, m.email, m.about, m.kind, m.labelled_only, m.disabled_at, m.tombstoned_at, m.created_at,
+const MEMBER_SELECT = `SELECT m.id, m.display_name, m.email, to_jsonb(m)->>'about' AS about, m.kind, m.labelled_only, m.disabled_at, m.tombstoned_at, m.created_at,
   COALESCE(array_agg(g.group_id ORDER BY g.group_id) FILTER (WHERE g.group_id IS NOT NULL), '{}') AS groups
   FROM access_members m LEFT JOIN access_group_members g ON g.member_id = m.id`;
 
@@ -446,7 +446,7 @@ export function parseMemberFlag(raw: string): string | null {
 
 /** GST-359 C1: attestActor names the system whose actor header this credential may send (null clears it, attestOps and attestRead). */
 /** GST-1113: attestSources lists the scope sources an attested memory_write may name (null clears it; access/attest-sources.ts). */
-/** about: the owner's line for a connection that belongs to nobody or a group (access/person-line.ts); null clears it, and so does moving the key without a new one. */
+/** about: the owner's line for a connection that belongs to nobody (access/person-line.ts); null clears it, and so does binding the key. */
 /** GST-363: readsUnscoped true sets reads_unscoped (kept when already set), false clears it; undefined leaves it. */
 export interface BindingPatch { member?: string | null; mayActFor?: string[] | null; attestActor?: string | null; attestOps?: string[] | null; attestSources?: string[] | null; attestRead?: 'person' | 'scope' | null; readsUnscoped?: boolean; about?: string | null }
 export interface BindingResult { member: string | null; may_act_for: string[] | null; attest_actor?: string; attest_ops?: string[] | null; attest_sources?: string[] | null; attest_read?: 'person' | 'scope' | null; reads_unscoped?: boolean; about?: string | null; changed: boolean }
@@ -455,10 +455,10 @@ function attestRefused(message: string, suggestion: string): OperationError {
   return opError('invalid_params', message, suggestion, { why: 'Only a credential bound to no member that authenticates as itself (a client-credentials client with a secret, or a legacy token) may name the people a trusted system serves.' });
 }
 
-export function aboutOnPersonKey(member: string): OperationError {
-  return opError('invalid_params', `This key belongs to "${member}", one person, so the line goes on that person.`,
-    `Write it there: gbrain access member set ${member} --about, followed by the line. A key carries its own line only when it belongs to nobody or to a group chat.`,
-    { reason: 'about_on_person_key', why: 'A line on a person\'s key would show up in answers that go to a group.' });
+export function aboutOnBoundKey(member: string): OperationError {
+  return opError('invalid_params', `This key belongs to "${member}", so the line goes on that member.`,
+    `Write it there: gbrain access member set ${member} --about, followed by the line. Only a key that belongs to nobody carries its own.`,
+    { reason: 'about_on_bound_key', why: 'A line kept on the key would stay with it when the key goes to someone else.' });
 }
 
 /**
@@ -475,7 +475,7 @@ export async function bindCredential(engine: BrainEngine, target: { kind: 'token
   return engine.transaction(async tx => {
     const unscopedPatch = patch.readsUnscoped !== undefined;
     const [before] = await tx.executeRaw<{ member_id: string | null; may_act_for: string[] | null; attest_actor: string | null; attest_ops: string[] | null; attest_sources: string[] | null; attest_read: 'person' | 'scope' | null; grant_types?: string[] | null; confidential?: boolean; reads_unscoped?: unknown; about?: string | null }>(
-      `SELECT member_id, may_act_for, attest_actor, attest_ops, attest_sources, attest_read${target.kind === 'client' ? ', grant_types, client_secret_hash IS NOT NULL AS confidential' : ''}${unscopedPatch ? ', reads_unscoped' : ''}, about FROM ${table} WHERE ${key} = $1 FOR UPDATE`, [target.id]);
+      `SELECT member_id, may_act_for, attest_actor, attest_ops, attest_sources, attest_read${target.kind === 'client' ? ', grant_types, client_secret_hash IS NOT NULL AS confidential' : ''}${unscopedPatch ? ', reads_unscoped' : ''}, to_jsonb(${table})->>'about' AS about FROM ${table} WHERE ${key} = $1 FOR UPDATE`, [target.id]);
     if (!before) {
       throw opError('invalid_params', `No ${target.kind === 'token' ? 'token' : 'OAuth client'} "${target.id}" exists.`,
         target.kind === 'token' ? 'List tokens with gbrain auth list.' : 'List clients with gbrain auth clients --json.');
@@ -522,9 +522,9 @@ export async function bindCredential(engine: BrainEngine, target: { kind: 'token
       changed = true;
       if (!opts.dryRun) await tx.executeRaw(`UPDATE ${table} SET reads_unscoped = CASE WHEN $2::boolean THEN now() ELSE NULL END WHERE ${key} = $1`, [target.id, readsUnscoped]);
     }
-    // A key's line is about whoever it answered until now, so it goes when the key moves, unless this change writes a new one.
+    // A key's line is about whoever it answered until now, so it goes when the key moves.
     const about = patch.about !== undefined ? patch.about : member !== before.member_id && before.about != null ? null : undefined;
-    if (about != null && member !== null && (await getMember(tx, member))?.kind !== 'audience') throw aboutOnPersonKey(member);
+    if (about != null && member !== null) throw aboutOnBoundKey(member);
     if (about !== undefined && about !== (before.about ?? null)) {
       changed = true;
       if (!opts.dryRun) await writeConnectionAbout(tx, target, about);

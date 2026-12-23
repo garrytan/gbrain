@@ -1,6 +1,7 @@
 /** GBRA-218: the member-binding flags shared by auth create, rescope and register-client. */
 import type { BrainEngine } from '../core/engine.ts';
-import { aboutOnPersonKey, getMember, memberIdentity, parseMayActFor, parseMemberFlag, type BindingPatch, type BindingResult } from '../core/access/members.ts';
+import { aboutOnBoundKey, memberIdentity, parseMayActFor, parseMemberFlag, type BindingPatch, type BindingResult } from '../core/access/members.ts';
+import { readBoundMember } from '../core/engine-sql/person-line.ts';
 import { assertAbout } from '../core/access/person-line-text.ts';
 import { ATTEST_SYSTEMS, DEFAULT_ATTEST_OPS, parseAttestOps } from '../core/access/actor.ts';
 import { operationsByName } from '../core/operations.ts';
@@ -91,7 +92,14 @@ export function takeBindingFlags(args: string[]): { args: string[]; patch: Bindi
 export async function checkBindingTarget(engine: BrainEngine, patch: BindingPatch | null): Promise<void> {
   if (!patch?.member) return;
   await memberIdentity(engine, patch.member);
-  if (patch.about != null && (await getMember(engine, patch.member))?.kind !== 'audience') throw aboutOnPersonKey(patch.member);
+  if (patch.about != null) throw aboutOnBoundKey(patch.member);
+}
+
+/** Refuses a line on a key that already belongs to someone, before a rescope changes the key's grants. */
+export async function checkAboutTarget(engine: BrainEngine, patch: BindingPatch, target: Parameters<typeof readBoundMember>[1]): Promise<void> {
+  if (patch.about == null || patch.member !== undefined) return;
+  const member = await readBoundMember(engine, target);
+  if (member !== null) throw aboutOnBoundKey(member);
 }
 
 export function bindingLine(b: BindingResult, dryRun = false): string {

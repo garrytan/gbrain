@@ -200,7 +200,7 @@ for (const kind of testBackends()) {
       expect((await read('handed-on', { room: { header: 'guest' } })).all).not.toContain(KEY);
     });
 
-    test('a key\'s line goes when the key moves, and one person\'s key takes none', async () => {
+    test('a key\'s line goes when the key is bound, and a bound key takes none', async () => {
       const KEY = 'Carol, our lawyer. Leaves in March.';
       const t = await mintLegacyToken(engine, { name: 'moved', scopes: ['read'], takesHolders: ['world'], sourceGrant: [SRC] });
       tokens.moved = t.token;
@@ -211,13 +211,13 @@ for (const kind of testBackends()) {
       expect(await stored()).toBe(KEY);
       expect(await bindCredential(engine, target, { member: 'dan-example' })).toMatchObject({ member: 'dan-example', about: null, changed: true });
       expect(await stored()).toBeNull();
-      await expect(bindCredential(engine, target, { about: KEY })).rejects.toMatchObject({ reason: 'about_on_person_key' });
-      await expect(bindCredential(engine, target, { member: 'alice-example', about: KEY })).rejects.toMatchObject({ reason: 'about_on_person_key' });
+      await expect(bindCredential(engine, target, { about: KEY })).rejects.toMatchObject({ reason: 'about_on_bound_key' });
+      await expect(bindCredential(engine, target, { member: 'alice-example', about: KEY })).rejects.toMatchObject({ reason: 'about_on_bound_key' });
       expect(await stored()).toBeNull();
       await engine.executeRaw('UPDATE access_tokens SET about = $2 WHERE id::text = $1', [t.id, KEY]);
       for (const extra of [{}, { room: { header: 'guest' } }, { room: { header: 'alice-example, dan-example' } }]) expect((await read('moved', extra)).all).not.toContain(KEY);
-      expect(await bindCredential(engine, target, { member: 'chat-example', about: 'The van crew chat.' })).toMatchObject({ member: 'chat-example', about: 'The van crew chat.' });
-      expect(await bindCredential(engine, target, { member: null })).toMatchObject({ member: null, about: null });
+      await expect(bindCredential(engine, target, { member: 'chat-example', about: KEY })).rejects.toMatchObject({ reason: 'about_on_bound_key' });
+      await bindCredential(engine, target, { member: null, about: null });
       await bindCredential(engine, target, { about: KEY });
       await addMember(engine, 'eve-example', { bindToken: 'moved' });
       expect(await stored()).toBeNull();
@@ -425,8 +425,12 @@ for (const kind of testBackends()) {
     test('a writer lookup that hangs holds the read up for a moment only', async () => {
       const opts = await asAlice();
       const started = Date.now();
-      const hung = await dispatchToolCall(on(/LEFT JOIN LATERAL/, () => new Promise<never>(() => {})), 'get_page', { slug: HARBOR }, opts);
+      let lookups = 0;
+      const stuck = on(/LEFT JOIN LATERAL/, () => { lookups++; return new Promise<never>(() => {}); });
+      const hung = await dispatchToolCall(stuck, 'get_page', { slug: HARBOR }, opts);
       expect(personLineOf(hung.content)).toContain(quoted(LINES.alice));
+      for (let i = 0; i < 3; i++) expect(personLineOf((await dispatchToolCall(stuck, 'get_page', { slug: HARBOR }, opts)).content)).toContain(quoted(LINES.alice));
+      expect(lookups).toBe(1);
       expect(Date.now() - started).toBeLessThan(10_000);
     }, 30_000);
 
@@ -453,6 +457,8 @@ for (const kind of testBackends()) {
       await engine.setConfig('version', '360');
       const behind = await read('bob');
       expect([behind.isError, behind.line, JSON.parse(behind.first).slug]).toEqual([false, null, HARBOR]);
+      expect((await bindCredential(engine, { kind: 'token', id: ids.dan! }, { mayActFor: ['guest'] })).changed).toBe(true);
+      expect((await bindCredential(engine, { kind: 'token', id: ids.dan! }, { member: 'dan-example', mayActFor: null })).may_act_for).toBeNull();
       await engine.initSchema();
       expect(await engine.getConfig('version')).toBe(String(LATEST_VERSION));
       expect((await getMember(engine, 'bob-example'))?.about).toBeNull();

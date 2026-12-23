@@ -74,6 +74,14 @@ for (const kind of testBackends()) {
       expect(await check()).toBe('Our shared office assistant.');
       expect((await cli(['auth', 'rescope', '--token', 'office-bot', '--about', 'none'], { member: null })).exitCode).toBe(0);
       expect(await check()).toBeNull();
+      const mintBound = await cli(['auth', 'create', 'bobs-laptop', '--scopes', 'read', '--member', 'bob-example', '--about', 'Bob.'], { member: null });
+      expect({ failed: mintBound.exitCode !== 0, says: mintBound.stderr.includes('belongs to "bob-example"') }).toEqual({ failed: true, says: true });
+      expect((await cli(['auth', 'create', 'bobs-laptop', '--scopes', 'read', '--member', 'bob-example'], { member: null })).exitCode).toBe(0);
+      const scopes = async () => JSON.stringify(await brain.withBrain(engine => engine.executeRaw(`SELECT scopes, about FROM access_tokens WHERE name = 'bobs-laptop' AND revoked_at IS NULL`)));
+      const before = await scopes();
+      const refused = await cli(['auth', 'rescope', '--token', 'bobs-laptop', '--scopes', 'read,write', '--about', 'Bob.'], { member: null });
+      expect({ failed: refused.exitCode !== 0, says: refused.stderr.includes('belongs to "bob-example"') }).toEqual({ failed: true, says: true });
+      expect(await scopes()).toBe(before);
     }, 300_000);
 
     test('serve --about gives a server that belongs to nobody its line; it refuses --http and a line that is too long', async () => {
