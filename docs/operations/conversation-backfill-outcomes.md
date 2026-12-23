@@ -219,7 +219,8 @@ try a declined window again. A page where every window and half declined
 stays unfinished (`failed_pages`). Any other window failure, a rate limit
 included, fails the page but keeps the windows finished before it: the page
 stays unfinished, and the next run starts at the window that failed. On a page
-with no facts yet, the finished windows' facts are visible at once; on a page that has facts, the old ones stay until the
+with no facts yet, the finished windows' facts are visible at once, never wider
+than the page itself; on a page that has facts, the old ones stay until the
 whole page is done and are then replaced together. Repeated failures can pause
 that page as described below, and a paused page keeps its finished windows.
 

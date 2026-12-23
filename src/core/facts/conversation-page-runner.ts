@@ -274,8 +274,8 @@ async function enqueueManagedPartialOnCut(opts: {
 }
 
 /**
- * writeDerivedFacts with the page held for the whole write and this run's page lock confirmed inside it: a page edit
- * can't land between the checks and the rows, and a run that lost its lock can't overwrite its successor's work.
+ * writeDerivedFacts with the page held for the whole write and this run's page lock confirmed inside it: a page edit or
+ * access rule can't land between the checks and the rows, and a run that lost its lock can't overwrite its successor's work.
  */
 export function writeHeldPage<T>(state: Pick<WholePageRunState, 'engine' | 'sourceId' | 'lock'>, page: Pick<Page, 'id' | 'slug'>, fn: (db: BrainEngine) => Promise<T>): Promise<T> {
   return writeDerivedFacts(state.engine, state.sourceId, page.slug, async (db) => {
