@@ -2,25 +2,27 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, un
 import { join, resolve } from 'node:path';
 import { chat, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { withAIInvocationGuard, type AIInvocationUsage } from '../src/core/ai/invocation-guard.ts';
+import { frontierJudgeFor, frontierModel } from '../src/core/eval/frontier-models.ts';
 import { BudgetTracker } from '../src/core/budget/budget-tracker.ts';
 import { canonicalLookup } from '../src/core/model-pricing.ts';
 import { normalizeSessions, haystackToPages, opaqueSessionId, type LongMemEvalQuestion } from '../src/eval/longmemeval/adapter.ts';
 import { buildEvidencePacket, renderFullSessions, type EvidenceSession } from '../src/eval/longmemeval/evidence-packet.ts';
-import { buildReaderUserText, READER_SYSTEM_TEXT, READER_MAX_TOKENS, READER_MAX_SESSION_CHARS } from '../src/eval/longmemeval/reader.ts';
+import { buildReaderUserText, READER_SYSTEM_TEXT, READER_THINKING_MAX_TOKENS, READER_MAX_SESSION_CHARS } from '../src/eval/longmemeval/reader.ts';
 import { sanitizeChatContent } from '../src/eval/longmemeval/sanitize.ts';
-import { buildJudgePrompt, classifyJudgeResponse, DEFAULT_JUDGE_MODEL, JUDGE_MAX_TOKENS, JUDGE_TEMPERATURE } from '../src/eval/longmemeval/judge.ts';
+import { buildJudgePrompt, classifyJudgeResponse, judgeOutputCap } from '../src/eval/longmemeval/judge.ts';
 import { runJudge } from '../src/eval/shared/judge-runner.ts';
 import { configureEvalGateway } from '../src/eval/shared/gateway-bootstrap.ts';
 import { bootstrapMeanCi } from '../src/eval/shared/bootstrap.ts';
 import { redactSecrets, sha256Hex, stableStringify } from '../src/eval/longmemeval/run-config.ts';
 
-export const READER = 'anthropic:claude-sonnet-4-6';
+export const READER = frontierModel('anthropic/sonnet');
+export const JUDGE = frontierJudgeFor(READER);
 export const VARIANTS = { v1: { anchorRounds: 2, adjacentRounds: 1 }, v2: { anchorRounds: 4, adjacentRounds: 2 } } as const;
 const DATA_SHA = 'd6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442';
 const RECEIPT_SHA = '65ffeaa8299586e5a1dd6a9e10f269bab33462ab5470a95e329fbf189a703140';
 const CAP = 20;
 const HOLDOUT_RESERVE = 12;
-const CODE_PATHS = ['scripts/eval-answer-packet.ts', 'src/eval/longmemeval/evidence-packet.ts', 'src/eval/longmemeval/reader.ts', 'src/eval/longmemeval/sanitize.ts', 'src/eval/longmemeval/adapter.ts', 'src/eval/longmemeval/judge.ts', 'src/eval/shared/judge-runner.ts', 'src/eval/shared/bootstrap.ts', 'src/eval/longmemeval/run-config.ts', 'src/core/search/title-match.ts', 'src/core/search/token-budget.ts', 'src/core/think/sanitize.ts', 'src/core/ai/gateway.ts', 'src/core/ai/invocation-guard.ts', 'src/core/budget/budget-tracker.ts', 'src/core/model-pricing.ts', 'bun.lock'];
+const CODE_PATHS = ['scripts/eval-answer-packet.ts', 'src/eval/longmemeval/evidence-packet.ts', 'src/eval/longmemeval/reader.ts', 'src/eval/longmemeval/sanitize.ts', 'src/eval/longmemeval/adapter.ts', 'src/eval/longmemeval/judge.ts', 'src/eval/shared/judge-runner.ts', 'src/eval/shared/bootstrap.ts', 'src/eval/longmemeval/run-config.ts', 'src/core/search/title-match.ts', 'src/core/search/token-budget.ts', 'src/core/think/sanitize.ts', 'src/core/ai/gateway.ts', 'src/core/ai/invocation-guard.ts', 'src/core/budget/budget-tracker.ts', 'src/core/model-pricing.ts', 'src/core/eval/frontier-models.json', 'bun.lock'];
 type Question = LongMemEvalQuestion & { question_date?: string };
 type Receipt = { question_id: string; retrieved_session_ids: string[] };
 type Variant = keyof typeof VARIANTS;
@@ -94,7 +96,7 @@ export function selectCohorts(questions: readonly Question[], splits: { dev40: s
 }
 
 export function readerRequest(q: Pick<Question, 'question' | 'question_date'>, rendered: string): ChatOpts {
-  return { model: READER, system: READER_SYSTEM_TEXT, messages: [{ role: 'user', content: buildReaderUserText({ question: q.question, questionDate: q.question_date, rendered }) }], maxTokens: READER_MAX_TOKENS };
+  return { model: READER, system: READER_SYSTEM_TEXT, messages: [{ role: 'user', content: buildReaderUserText({ question: q.question, questionDate: q.question_date, rendered }) }], maxTokens: READER_THINKING_MAX_TOKENS };
 }
 
 export function completedReaderText(response: Pick<ChatResult, 'text' | 'stopReason'>, id: string): string {
@@ -264,10 +266,10 @@ async function main(args: string[]) {
     }));
     const pins = { dataset_sha: DATA_SHA, receipt_sha: RECEIPT_SHA, split_sha: sha256Hex(stableStringify(splits)), code: codePins(), cohorts,
       case_metadata: caseMetadata,
-      reader: READER, judge: DEFAULT_JUDGE_MODEL, variants: VARIANTS, cap_usd: CAP, holdout_reserve_usd: HOLDOUT_RESERVE,
-      pricing: { [READER]: canonicalLookup(READER), [DEFAULT_JUDGE_MODEL]: canonicalLookup(DEFAULT_JUDGE_MODEL) },
+      reader: READER, judge: JUDGE, variants: VARIANTS, cap_usd: CAP, holdout_reserve_usd: HOLDOUT_RESERVE,
+      pricing: { [READER]: canonicalLookup(READER), [JUDGE]: canonicalLookup(JUDGE) },
       accounting: 'UTF-8 byte upper bound + 1024 input overhead; max output; worst cache-write reserve; one guarded attempt, SDK retries disabled',
-      token_ceiling: 'baseline provider token-count estimate + 1024 safety overhead + 512 output; packet provider count must not exceed baseline count' };
+      token_ceiling: `baseline provider token-count estimate + 1024 safety overhead + ${READER_THINKING_MAX_TOKENS} output; packet provider count must not exceed baseline count` };
     if (command === 'prepare') {
       saveJson(manifestPath, pins);
       for (const id of [...cohorts.dev, ...cohorts.holdout]) {
@@ -326,7 +328,7 @@ async function main(args: string[]) {
         countCandidate = stableStringify(baseline) === stableStringify(candidate) ? countBaseline : await countReader(candidate);
         if (countCandidate > countBaseline) { candidate = baseline; countCandidate = countBaseline; providerCountFallback = true; }
         saveJson(promptPath, { baseline, candidate, packet, provider_count_fallback: providerCountFallback, count_baseline: countBaseline, count_candidate: countCandidate,
-          common_input_output_ceiling: countBaseline + 1024 + READER_MAX_TOKENS });
+          common_input_output_ceiling: countBaseline + 1024 + READER_THINKING_MAX_TOKENS });
       }
       const outcomes: JsonRecord = {};
       const order = index % 2 ? ['candidate', 'baseline'] : ['baseline', 'candidate'];
@@ -336,14 +338,14 @@ async function main(args: string[]) {
         const maxUsd = phase === 'dev' ? CAP - HOLDOUT_RESERVE : CAP;
         const response = await recordedCall(journal, `${prefix}/reader`, arm === 'baseline' ? baseline : candidate, maxUsd);
         const answer = completedReaderText(response, prefix);
-        if (response.usage.input_tokens + READER_MAX_TOKENS > countBaseline + 1024 + READER_MAX_TOKENS) throw new Error('Reader exceeded common input/output ceiling');
-        const judge = await runJudge({ model: DEFAULT_JUDGE_MODEL, prompt: buildJudgePrompt({ ...q, answer: String(q.answer), hypothesis: answer }).prompt,
-          maxTokens: JUDGE_MAX_TOKENS, temperature: JUDGE_TEMPERATURE, parse: classifyJudgeResponse, retries: 0,
+        if (response.usage.input_tokens + READER_THINKING_MAX_TOKENS > countBaseline + 1024 + READER_THINKING_MAX_TOKENS) throw new Error('Reader exceeded common input/output ceiling');
+        const judge = await runJudge({ model: JUDGE, prompt: buildJudgePrompt({ ...q, answer: String(q.answer), hypothesis: answer }).prompt,
+          maxTokens: judgeOutputCap(JUDGE), thinking: 'off', parse: classifyJudgeResponse, retries: 0,
           client: opts => recordedCall(journal, `${prefix}/judge`, opts, maxUsd) });
         if (judge.kind !== 'verdict') { appendRecord(journal, { event: 'judge_error', id: `${prefix}/judge`, judge }); throw new Error(`Incomplete judge: ${prefix} ${judge.judge_error}`); }
         outcomes[`${arm}_correct`] = judge.verdict === 'correct';
       }
-      const row = { phase, variant, question_id: id, category: q.question_type, abstention: id.endsWith('_abs'),
+      const row = { phase, variant, reader_model: READER, judge_model: JUDGE, question_id: id, category: q.question_type, abstention: id.endsWith('_abs'),
         retrieval_complete: q.answer_session_ids.length > 0 && q.answer_session_ids.every(gold => receipts.find(r => r.question_id === id)!.retrieved_session_ids.includes(gold)),
         ...outcomes, arm_order: order, budget_fallback: packet.budget_fallback, provider_count_fallback: providerCountFallback,
         baseline_input_count: countBaseline, candidate_input_count: countCandidate };

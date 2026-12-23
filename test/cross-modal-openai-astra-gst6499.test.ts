@@ -50,12 +50,14 @@ import {
   canonicalLookup,
   priceAtPromptSize,
 } from '../src/core/model-pricing.ts';
+import { frontierModel } from '../src/core/eval/frontier-models.ts';
 import { DEFAULT_ALIASES, openaiStaticTierFallback } from '../src/core/model-config.ts';
 import { getPricing as takesQualityPricing } from '../src/core/takes-quality-eval/pricing.ts';
 import { maxOutputTokensFor } from '../src/core/think/index.ts';
 import { priceUsageEvent } from '../src/core/usage-ledger/pricing.ts';
 import { emptyHome, withEnv } from './helpers/with-env.ts';
 
+const OPUS_SEAT = frontierModel('anthropic/opus');
 const NO_EXPLICIT = { A: undefined, B: undefined, C: undefined };
 const THREE_PROVIDER_ENV = {
   GOOGLE_GENERATIVE_AI_API_KEY: 'stub-key',
@@ -100,7 +102,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT, line => lines.push(line));
       expect(out).toEqual([
         { id: 'A', model: 'google:gemini-4-neon' },
-        { id: 'B', model: 'anthropic:claude-opus-5-5' },
+        { id: 'B', model: OPUS_SEAT },
         { id: 'C', model: 'openai:gpt-6.3-astra' },
       ]);
       expect(lines).toEqual([
@@ -119,7 +121,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
     });
     expect(substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT).map(s => s.model)).toEqual([
       'openai:gpt-6.3-astra',
-      'anthropic:claude-opus-5-5',
+      OPUS_SEAT,
       'anthropic:claude-sonnet-5-5',
     ]);
 
@@ -180,7 +182,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
           { id: 'C', model: 'deepseek:deepseek-v4-pro' },
         ]);
         expect(lines).toEqual([
-          '[eval cross-modal] slot B default anthropic:claude-opus-5-5 has no usable provider here; ' +
+          '[eval cross-modal] slot B default ' + OPUS_SEAT + ' has no usable provider here; ' +
             'using available provider model openai:gpt-6.3-astra instead (#4636).\n',
         ]);
       },
@@ -201,7 +203,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       const solOnly = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
       expect(solOnly).toEqual([
         { id: 'A', model: 'google:gemini-4-neon' },
-        { id: 'B', model: 'anthropic:claude-opus-5-5' },
+        { id: 'B', model: OPUS_SEAT },
         { id: 'C', model: 'openai:gpt-6.2-sol' },
       ]);
 
@@ -216,7 +218,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       const withAstra = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
       expect(withAstra).toEqual([
         { id: 'A', model: 'google:gemini-4-neon' },
-        { id: 'B', model: 'anthropic:claude-opus-5-5' },
+        { id: 'B', model: OPUS_SEAT },
         { id: 'C', model: 'openai:gpt-6.3-astra' },
       ]);
     });
@@ -263,7 +265,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
 
     expect(judgedSingle).toEqual([[
       { id: 'A', model: 'google:gemini-4-neon' },
-      { id: 'B', model: 'anthropic:claude-opus-5-5' },
+      { id: 'B', model: OPUS_SEAT },
       { id: 'C', model: 'openai:gpt-6.3-astra' },
     ]]);
     expect(stderr).toContain('using available provider model openai:gpt-6.3-astra instead (#4636).');
@@ -291,7 +293,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       },
     });
     expect(exitBatch).toBe(0);
-    const expectedPanel = ['google:gemini-4-neon', 'anthropic:claude-opus-5-5', 'openai:gpt-6.3-astra'];
+    const expectedPanel = ['google:gemini-4-neon', OPUS_SEAT, 'openai:gpt-6.3-astra'];
     expect(judgedBatch.map(slots => slots.map(s => s.model))).toEqual([expectedPanel]);
     const summary = JSON.parse(readFileSync(summaryPath, 'utf8'));
     expect(summary.slots.map((s: SlotConfig) => s.model)).toEqual(expectedPanel);
@@ -316,7 +318,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
     const report = JSON.parse(stdout);
     expect(report.nightly_probe.slots).toEqual([
       { id: 'A', model: 'google:gemini-4-neon', source: 'panel default' },
-      { id: 'B', model: 'anthropic:claude-opus-5-5', source: 'panel default' },
+      { id: 'B', model: OPUS_SEAT, source: 'panel default' },
       { id: 'C', model: 'openai:gpt-6.3-astra', source: 'substitute for deepseek:deepseek-v4-pro (no usable provider)' },
     ]);
   });
@@ -407,7 +409,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       const panel = estimateCost(
         [
           { id: 'A', model: 'google:gemini-4-neon' },
-          { id: 'B', model: 'anthropic:claude-opus-5-5' },
+          { id: 'B', model: OPUS_SEAT },
           { id: 'C', model: id },
         ],
         1,
@@ -555,7 +557,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
     configureGateway({ env: THREE_PROVIDER_ENV });
     const pinnedSol = [
       { id: 'A', model: 'google:gemini-4-carbon' },
-      { id: 'B', model: 'anthropic:claude-opus-5-5' },
+      { id: 'B', model: OPUS_SEAT },
       { id: 'C', model: 'openai:gpt-6.2-sol' },
     ];
     expect(
@@ -573,12 +575,12 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
     });
     const pinnedSlashAstra = [
       { id: 'A', model: 'google:gemini-4-neon' },
-      { id: 'B', model: 'anthropic:claude-opus-5-5' },
+      { id: 'B', model: OPUS_SEAT },
       { id: 'C', model: 'openai/gpt-6.3-astra' },
     ];
     expect(
       substituteUnavailableDefaultSlots(pinnedSlashAstra, { A: undefined, B: undefined, C: 'openai/gpt-6.3-astra' }).map(s => s.model),
-    ).toEqual(['anthropic:claude-sonnet-5-5', 'anthropic:claude-opus-5-5', 'openai/gpt-6.3-astra']);
+    ).toEqual(['anthropic:claude-sonnet-5-5', OPUS_SEAT, 'openai/gpt-6.3-astra']);
 
     // Explicitly configured OpenAI chat_model stays respected and reports configured fallback honestly.
     configureGateway({
@@ -588,7 +590,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
     const configuredLines: string[] = [];
     expect(
       substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT, line => configuredLines.push(line)).map(s => s.model),
-    ).toEqual(['google:gemini-4-neon', 'anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol']);
+    ).toEqual(['google:gemini-4-neon', OPUS_SEAT, 'openai:gpt-6.2-sol']);
     expect(configuredLines).toEqual([
       '[eval cross-modal] slot C default deepseek:deepseek-v4-pro has no usable provider here; ' +
         'using the configured chat model openai:gpt-6.2-sol instead (#4636).\n',
@@ -771,7 +773,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       configureGateway({ env: THREE_PROVIDER_ENV });
       expect(substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT).map(s => s.model)).toEqual([
         'google:gemini-4-neon',
-        'anthropic:claude-opus-5-5',
+        OPUS_SEAT,
         'openai:gpt-6.2-sol',
       ]);
 
@@ -787,7 +789,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       expect(latestOpenAITiers()).toEqual(priorTiers);
       expect(substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT).map(s => s.model)).toEqual([
         'google:gemini-4-neon',
-        'anthropic:claude-opus-5-5',
+        OPUS_SEAT,
         'openai:gpt-6.3-astra',
       ]);
 
@@ -855,7 +857,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       const lines: string[] = [];
       expect(
         substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT, line => lines.push(line)).map(s => s.model),
-      ).toEqual(['google:gemini-4-neon', 'anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol']);
+      ).toEqual(['google:gemini-4-neon', OPUS_SEAT, 'openai:gpt-6.2-sol']);
       expect(lines.join('')).toContain('openai:gpt-6.2-sol');
       expect(lines.join('')).not.toContain('gpt-6.3-astra');
     });

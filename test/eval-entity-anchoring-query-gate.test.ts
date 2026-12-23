@@ -5,12 +5,12 @@
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { decideGate } from '../evals/entity-anchoring/query-gate.ts';
-import { TIER_DEFAULTS } from '../src/core/model-config.ts';
+import { frontierModel } from '../src/core/eval/frontier-models.ts';
 
 const SCRIPT = join(import.meta.dir, '..', 'evals', 'entity-anchoring', 'query-gate.ts');
 
 describe('entity-anchoring query gate (offline plan & decision)', () => {
-  test('--plan defaults reader_model to TIER_DEFAULTS.reasoning; --run refuses without --yes', async () => {
+  test('--plan defaults reader_model to the newest Sonnet; --run refuses without --yes', async () => {
     const plan = Bun.spawn([process.execPath, SCRIPT, '--plan', '--json', '--seeds', '42', '--entities', '2'], {
       stdout: 'pipe',
       stderr: 'pipe',
@@ -19,7 +19,7 @@ describe('entity-anchoring query gate (offline plan & decision)', () => {
     expect(await plan.exited).toBe(0);
     const parsed = JSON.parse(planOut);
     expect(parsed.mode).toBe('plan');
-    expect(parsed.reader_model).toBe(TIER_DEFAULTS.reasoning);
+    expect(parsed.reader_model).toBe(frontierModel('anthropic/sonnet'));
     expect(parsed.est_usd).toBeGreaterThan(0);
 
     const refused = Bun.spawn([process.execPath, SCRIPT, '--run', '--max-usd', '0.01'], {

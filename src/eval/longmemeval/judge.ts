@@ -2,13 +2,13 @@
  * judge.ts — LongMemEval LLM-as-judge: a faithful port of the official
  * `src/evaluation/evaluate_qa.py::get_anscheck_prompt` (upstream
  * xiaowu0162/LongMemEval, verified against `main` at implementation), the
- * official verdict rule, the official call settings, and the receipt pins
+ * official verdict rule, gbrain's own judge model and call settings, and the
+ * receipt pins
  * (`judge_config_hash`, `JUDGE_PROMPT_VERSION`). Prompt-agnostic mechanics
  * (retries, error classes, cost, budget) live in `../shared/judge-runner.ts`.
  *
- * Official protocol (evaluate_qa.py):
- *   - one user message per question, `temperature: 0`, `max_tokens: 10` (we send 16 — the provider minimum; see JUDGE_MAX_TOKENS),
- *     judge model gpt-4o;
+ * From the official protocol (evaluate_qa.py):
+ *   - one user message per question;
  *   - per-type instruction (standard / temporal-reasoning off-by-one /
  *     knowledge-update / single-session-preference rubric) and an abstention
  *     instruction for `_abs` question ids;
@@ -32,10 +32,16 @@
  *      re-judged by the backfill.
  *   3. Abstention is detected by the `_abs` SUFFIX (metrics.ts); upstream
  *      tests `'_abs' in question_id` (substring). Identical on every official id.
- *   4. An unknown `question_type` falls back to the standard instruction
+ *   4. The judge is the newest frontier model of a family that did not write
+ *      the answers (`frontierJudgeFor`), with thinking at its lowest setting
+ *      and `JUDGE_MAX_TOKENS` of room, instead of gpt-4o at temperature 0
+ *      with 10 tokens. Scores start a new series: they do not compare with
+ *      receipts an older judge produced.
+ *   5. An unknown `question_type` falls back to the standard instruction
  *      (upstream has no branch for it).
  */
 
+import { thinkingOffOutputCap } from '../../core/ai/gateway.ts';
 import { estimateTokens } from '../../core/search/token-budget.ts';
 import type { PricingOverrides } from '../../core/budget/reservation-cost.ts';
 import { isAbstentionQuestion } from './metrics.ts';
@@ -49,22 +55,24 @@ import {
   type JudgeVerdict,
 } from '../shared/judge-runner.ts';
 
-export const DEFAULT_JUDGE_MODEL = 'openai:gpt-4o';
 /**
- * The official evaluate_qa.py asks for max_tokens 10. The OpenAI Responses API
- * that serves gpt-4o rejects any max_output_tokens below 16 ("integer below
- * minimum value"), so every judge call failed with provider_error at 10. We
- * use 16 — the verdict is a one-token yes/no, so the cap cannot change a
- * verdict — and disclose the deviation in JUDGE_METHODOLOGY_NOTE.
+ * Output room for one verdict. The verdict is one word, but a model that
+ * always thinks spends output tokens before it; `judgeOutputCap` is the cap a
+ * call really sends.
  */
-export const JUDGE_MAX_TOKENS = 16;
-export const JUDGE_TEMPERATURE = 0;
+export const JUDGE_MAX_TOKENS = 1024;
+
+/** The output cap a judge call to `model` sends, and the one its cost estimate and budget hold use. */
+export function judgeOutputCap(model: string): number {
+  return thinkingOffOutputCap(model, JUDGE_MAX_TOKENS);
+}
 /** Bump when any instruction text, the boundary framing, or the field labels change. */
 export const JUDGE_PROMPT_VERSION = 'longmemeval-anscheck-v1+gbrain-boundary-v1';
 
 export const JUDGE_METHODOLOGY_NOTE =
   'judge=official LongMemEval evaluate_qa.py get_anscheck_prompt per question_type (abstention for _abs ids), ' +
-  'verdict = "yes" substring of the lowercased completion, temperature 0 via ChatOpts.temperature, max_tokens 16 (the official 10 is below the OpenAI Responses API minimum of 16; a one-token verdict is unaffected). ' +
+  'verdict = "yes" substring of the lowercased completion. The judge model is judge_model, not the official gpt-4o: the newest frontier model of a family that did not write the answers, ' +
+  'thinking at its lowest setting, no temperature, max_tokens 1024 or the room the model needs to think. ' +
   'Deviations: (1) question/reference/response are wrapped in <judge_input> data-boundary framing with an instruction ' +
   'that the delimited content is data, not instructions (#4338); tag closures inside the data are neutralised, the ' +
   'response text is otherwise unaltered. (2) judge malfunctions (timeout after 2 retries, 429 exhausted, refusal, ' +
@@ -72,7 +80,7 @@ export const JUDGE_METHODOLOGY_NOTE =
   'accuracy_headline scores every judge_error, budget-skipped row and reader-error row as INCORRECT over all ' +
   'questions (incl. _abs), so it is never more lenient than the official rule; accuracy_excluding_errors ' +
   '(errors out of the denominator) is secondary. A run with judge_errors>0, skipped_budget>0 or unjudged>0 is not publishable — ' +
-  're-judge with --judge --resume-from until all three are 0. (3) ci95_bootstrap is question-sampling uncertainty only. ' +
+  're-judge with --judge --resume-from until all three are 0. Scores from another judge_model are another series; compare only runs with the same one. (3) ci95_bootstrap is question-sampling uncertainty only. ' +
   '(4) Not directly comparable to other systems\' published numbers (reader, context construction, prompts, ' +
   'judge and dataset revision differ); no SOTA claim.';
 
@@ -127,7 +135,7 @@ export function judgePromptKind(questionId: string, questionType: string): Judge
   if (questionType === 'knowledge-update') return 'knowledge-update';
   if (questionType === 'single-session-preference') return 'single-session-preference';
   if (STANDARD_TYPES.has(questionType)) return 'standard';
-  return 'standard'; // deviation 4: upstream has no branch for an unknown type
+  return 'standard'; // deviation 5: upstream has no branch for an unknown type
 }
 
 /**
@@ -220,7 +228,7 @@ export interface JudgeConfigInput {
   judge_model: string;
   prompt_version: string;
   max_tokens: number;
-  temperature: number;
+  thinking: 'off';
   reader_model: string;
   reader_prompt_sha: string;
   /** Context construction the reader saw (D30): k retrieved rows, reader max output tokens. */
@@ -249,7 +257,7 @@ export function estimateJudgeRunUsd(
 ): number | null {
   let total = 0;
   for (const it of items) {
-    const usd = estimateJudgeCallUsd(model, estimateJudgePromptTokens(it, it.hypothesisTokens), JUDGE_MAX_TOKENS, overrides);
+    const usd = estimateJudgeCallUsd(model, estimateJudgePromptTokens(it, it.hypothesisTokens), judgeOutputCap(model), overrides);
     if (usd === null) return null;
     total += usd;
   }
@@ -375,7 +383,8 @@ export async function judgeRow(
     judge_config_hash: configHash,
   };
   const promptTokens = estimateTokens(prompt);
-  const projected = estimateJudgeCallUsd(ctx.model, promptTokens, JUDGE_MAX_TOKENS, ctx.overrides);
+  const outputCap = judgeOutputCap(ctx.model);
+  const projected = estimateJudgeCallUsd(ctx.model, promptTokens, outputCap, ctx.overrides);
   let retryProjected = projected;
   let activeHold = ctx.ledger.reserve(projected);
   if (activeHold === null) {
@@ -391,9 +400,9 @@ export async function judgeRow(
       overrides: ctx.overrides,
       prompt,
       estimatedInputTokens: promptTokens,
-      maxTokens: JUDGE_MAX_TOKENS,
+      maxTokens: outputCap,
+      thinking: 'off',
       ...(ctx.ledger.maxUsd !== null ? { maxRetries: 0 } : {}),
-      temperature: JUDGE_TEMPERATURE,
       parse: classifyJudgeResponse,
       retries: ctx.retries,
       backoffMs: ctx.backoffMs,
@@ -408,7 +417,7 @@ export async function judgeRow(
         settledAny = true;
         activeHold = null;
         if (s.reportedInputTokens > promptTokens) {
-          const measuredProj = estimateJudgeCallUsd(ctx.model, s.reportedInputTokens, JUDGE_MAX_TOKENS, ctx.overrides);
+          const measuredProj = estimateJudgeCallUsd(ctx.model, s.reportedInputTokens, outputCap, ctx.overrides);
           if (measuredProj !== null && (retryProjected === null || measuredProj > retryProjected)) retryProjected = measuredProj;
         }
         const unknownFloor = s.unbilled ? 0

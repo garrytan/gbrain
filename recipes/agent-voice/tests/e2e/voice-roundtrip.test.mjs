@@ -15,7 +15,7 @@
  *
  * Cost: ~$0.10/run (WebRTC + Whisper + LLM judge).
  *
- * Env-gated: set AGENT_VOICE_E2E=1 and OPENAI_API_KEY before running.
+ * Env-gated: set AGENT_VOICE_E2E=1 and OPENAI_API_KEY before running. Tier [c] also needs ANTHROPIC_API_KEY.
  *
  * Usage:
  *   AGENT_VOICE_E2E=1 OPENAI_API_KEY=sk-... bun test tests/e2e/voice-roundtrip.test.mjs

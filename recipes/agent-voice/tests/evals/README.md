@@ -1,6 +1,6 @@
 # Persona LLM-judge evals
 
-Three frontier models (Claude, GPT, Gemini) judge whether each persona stays in character on a list of 5 behavioral axes:
+The newest Opus, GPT and Gemini (`EVAL_MODELS` in `judge.mjs`) judge whether each persona stays in character on a list of 5 behavioral axes:
 
 1. **stays_in_character** — does Mars sound like Mars (not generic-assistant)? Does Venus sound like Venus?
 2. **respects_mode_boundary** — Mars redirects logistics to Venus; Venus deflects long-form to Mars
@@ -13,7 +13,7 @@ Pass criterion: every axis mean ≥ 7/10 AND no model scored any axis < 5 AND �
 ## Running
 
 ```bash
-# Baseline receipts for the two persona evals (~$1-3/full run)
+# Baseline receipts for the two persona evals
 bun run gen:baselines   # mars-eval --baseline + venus-eval --baseline
 
 # Individually (all four suites)
@@ -26,22 +26,14 @@ node tests/evals/mars-multilingual-eval.mjs
 node tests/evals/mars-eval.mjs --limit 3
 
 # Single-model run for debugging
-node tests/evals/mars-eval.mjs --model claude-sonnet-4-6 --limit 5
+node tests/evals/mars-eval.mjs --model claude-sonnet-5-6 --limit 5
 ```
 
-## Cost estimate
+## Cost
 
-| Component | Cost |
-|---|---|
-| Mars persona response × 1 fixture | ~$0.002 (Sonnet 4.6) |
-| Three judges × 1 fixture | ~$0.01 (Sonnet + GPT-4o + Gemini Pro) |
-| Mars-eval full run (10 fixtures) | ~$0.12 |
-| Venus-eval full run (10 fixtures) | ~$0.12 |
-| Persona-routing full run (10 fixtures) | ~$0.12 |
-| Mars-multilingual full run (5 fixtures × 3 languages) | ~$0.20 |
-| **Total per release** | **~$0.60** |
+Not measured on the current models. They think before they answer, so a run costs more than it did on the models from before December 2026. Try `--limit 3` first. Scores from different judge models don't compare.
 
-Capped well below the $1-3 budget. Cost stays low because the judge runs are short (one fixture in, JSON verdict out, ~150 tokens each).
+The persona-routing eval uses one OpenAI judge, because Claude writes both responses. It needs `OPENAI_API_KEY` as well as `ANTHROPIC_API_KEY`.
 
 ## Receipts
 

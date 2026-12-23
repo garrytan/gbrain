@@ -30,6 +30,7 @@ import {
   resetGateway,
 } from '../src/core/ai/gateway.ts';
 import { getRecipe } from '../src/core/ai/recipes/index.ts';
+import { frontierModel } from '../src/core/eval/frontier-models.ts';
 import { splitProviderModelId } from '../src/core/model-id.ts';
 import { canonicalLookup } from '../src/core/model-pricing.ts';
 
@@ -68,10 +69,10 @@ describe('cross-modal DEFAULT_SLOTS ↔ recipe consistency', () => {
     expect(canonicalLookup(CROSS_MODAL_OPENAI_FRONTIER_MODEL)).toBeDefined();
   });
 
-  test('slots pin the 3-provider frontier default panel (Gemini 4 Neon, Opus 5.5, DeepSeek V4 Pro)', () => {
+  test('slots pin the 3-provider frontier default panel (newest Gemini, newest Opus, DeepSeek V4 Pro)', () => {
     expect(DEFAULT_SLOTS).toEqual([
-      { id: 'A', model: 'google:gemini-4-neon' },
-      { id: 'B', model: 'anthropic:claude-opus-5-5' },
+      { id: 'A', model: frontierModel('google/frontier') },
+      { id: 'B', model: frontierModel('anthropic/opus') },
       { id: 'C', model: 'deepseek:deepseek-v4-pro' },
     ]);
   });
@@ -142,7 +143,7 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
     });
     const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
     expect(out.map(s => s.id)).toEqual(['A', 'B', 'C']);
-    expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
+    expect(out[1]!.model).toBe(frontierModel('anthropic/opus'));
     expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
     expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
     expect(new Set(out.map(s => s.model)).size).toBe(3);
@@ -158,9 +159,9 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
     });
     const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
     expect(out.map(s => s.model)).toEqual([
-      'google:gemini-4-neon',
-      'anthropic:claude-opus-5-5',
-      'anthropic:claude-sonnet-5-5',
+      frontierModel('google/frontier'),
+      frontierModel('anthropic/opus'),
+      frontierModel('anthropic/sonnet'),
     ]);
   });
 
@@ -173,9 +174,9 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
       },
     });
     const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
-    expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
+    expect(out[1]!.model).toBe(frontierModel('anthropic/opus'));
     expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
-    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
+    expect(out[2]!.model).toBe(frontierModel('anthropic/sonnet'));
   });
 
   test('OpenAI + Anthropic install with claude-cli:opus alias resolves alias before deduplicating Opus', () => {
@@ -187,9 +188,9 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
       },
     });
     const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
-    expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
+    expect(out[1]!.model).toBe(frontierModel('anthropic/opus'));
     expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
-    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
+    expect(out[2]!.model).toBe(frontierModel('anthropic/sonnet'));
   });
 
   test('all three default providers keyed: slots are untouched', () => {

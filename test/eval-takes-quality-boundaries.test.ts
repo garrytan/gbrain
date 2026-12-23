@@ -6,6 +6,7 @@
  *   - --budget-usd with model not in pricing.ts → fail-closed BEFORE any call
  */
 import { describe, test, expect, beforeAll, afterAll, afterEach } from 'bun:test';
+import { frontierModel } from '../src/core/eval/frontier-models.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { checkJudgePanelQuorum, DEFAULT_MODEL_PANEL, runEval } from '../src/core/takes-quality-eval/runner.ts';
@@ -290,7 +291,7 @@ describe('runner boundaries — pre-LLM (no API calls fire)', () => {
     });
     const res = checkJudgePanelQuorum(DEFAULT_MODEL_PANEL);
     expect(res.ok).toBe(true);
-    expect(res.usable).toEqual(['google:gemini-4-neon', 'anthropic:claude-opus-5-5']);
+    expect(res.usable).toEqual([frontierModel('google/frontier'), frontierModel('anthropic/opus')]);
     expect(res.unavailable).toEqual(['deepseek:deepseek-v4-pro']);
   });
 });

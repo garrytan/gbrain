@@ -537,8 +537,10 @@ gold labels, so loosely comparable). The 90-96% figures from Mem0, Mastra,
 MemCog, Zep, Hindsight, ByteRover and Supermemory are LLM-judged answer
 accuracy, a different quantity that moves with the reader and judge model.
 gbrain's own judged answer-accuracy lane (`--judge`, "Judged answer accuracy"
-below) uses the official prompts and judge model with full protocol
-disclosure. Its current number is **468/500 (93.6%)** with a Sonnet 5.5
+below) uses the official prompts and, since December 2026, the newest
+frontier model as judge instead of gpt-4o. No score from the new judge is
+published yet, and one can't be compared with the scores below: they are dated
+history under the gpt-4o judge. The last one is **468/500 (93.6%)** with a Sonnet 5.5
 benchmark notes reader on the release retrieval at gbrain `c5fb0201`
 (v0.60.95.0, official gpt-4o judge), and Opus 5.5 answers 474/500 on the
 frozen 2026-09-29 retrieval (`a7cb37b`). Both use gbrain's benchmark reader,
@@ -623,10 +625,10 @@ gbrain eval longmemeval ~/datasets/longmemeval/longmemeval_s_cleaned.json \
 # Judged answer accuracy (see "Judged answer accuracy" below): the reader answers
 # each question from the retrieved sessions (a chat key for the reader model) and
 # the in-repo judge grades every answer with LongMemEval's official evaluate_qa.py
-# prompts (OPENAI_API_KEY for the gpt-4o judge). --max-usd caps JUDGE spend only.
+# prompts (OPENAI_API_KEY for the gpt-6.3-astra judge). --max-usd caps JUDGE spend only.
 gbrain eval longmemeval ~/datasets/longmemeval/longmemeval_s_cleaned.json \
   --top-k 5 --no-trajectory --mode balanced --reranker on \
-  --judge --judge-model openai:gpt-4o --max-usd 5 --yes \
+  --judge --max-usd 5 --yes \
   --output ~/lme-receipts/judged.ndjson
 
 # Re-judge until judge_errors and skipped_budget are both 0: a judge-only backfill
@@ -679,14 +681,17 @@ original cutoff inputs through the packaged reader request and gateway at 1024:
 all nine finished naturally with nonempty outputs (445–603 tokens), at $0.562143
 for nine calls and no retries. This selected-case completion check was not a
 fresh accuracy comparison; the original 512-token labels remain unchanged.
-Judge `openai:gpt-4o`, official
-`evaluate_qa.py` prompt per question type, temperature 0, `max_tokens` 16 —
-the OpenAI API's minimum; the official 10 is rejected, and a one-token yes/no
-verdict is unaffected. Gold and hypothesis sit inside a data-boundary wrapper
+The judge is the newest frontier model of a family that didn't write the
+answers: `openai:gpt-6.3-astra`, or `anthropic:claude-opus-5-6` when the reader
+is an OpenAI model. It gets the official `evaluate_qa.py` prompt per question
+type, thinking at its lowest setting, and `max_tokens` 1024 or the room the
+model needs to think. The results below used the official gpt-4o judge at
+temperature 0 and `max_tokens` 16; never put them in one table or trend with a
+newer judge's scores. Rerun the baseline with the new judge instead. Gold and hypothesis sit inside a data-boundary wrapper
 (disclosed deviation). Every row carries the provider-reported reader and
 judge snapshot ids and the reader prompt sha.
 
-**Current result (2026-10-06, gbrain `c5fb0201` / v0.60.95.0, measured in gbrain-evals):**
+**Last result with the gpt-4o judge (2026-10-06, gbrain `c5fb0201` / v0.60.95.0, measured in gbrain-evals):**
 468/500 (93.6%, exact 95% interval 91.1–95.6%) under the official judge with a
 `claude-sonnet-5-5` benchmark notes reader (3,500 output tokens, low effort),
 opaque session ids, release retrieval. Opus 5.5 on the frozen 2026-09-29
@@ -744,10 +749,10 @@ reader pins and the judge pins all land on one receipt.
   temporal-reasoning off-by-one-days clause, the knowledge-update
   instruction, the single-session-preference rubric, and the abstention
   instruction for `_abs` question ids. One user message per question, judge
-  model `gpt-4o` (`--judge-model` overrides), `temperature 0` (threaded
-  through the gateway's `ChatOpts.temperature`), `max_tokens 16` (the
-  official 10 is below the OpenAI API minimum; a one-token verdict is
-  unaffected), verdict = `yes` substring of the lowercased completion.
+  model the newest frontier model outside the reader's family
+  (`--judge-model` overrides) instead of the official gpt-4o, thinking at its
+  lowest setting, no temperature, `max_tokens` 1024 or the room the model
+  needs to think, verdict = `yes` substring of the lowercased completion.
 - **Data-boundary framing (disclosed deviation).** The question, the
   reference and the reader's response sit inside `<judge_input>` tags with an
   instruction that the delimited content is data to grade, never instructions
@@ -901,7 +906,7 @@ Unknown flags exit 1 before any work starts.
 | Flag | Default | Purpose |
 |---|---|---|
 | `--limit N` | run all | Run only the first N questions (after `--question-ids` filtering) |
-| `--model M` | `GBRAIN_MODEL`, else `sonnet` | Answer-generation model. A standalone run opens no brain, so it never reads `models.eval.longmemeval` or `models.tier.*`; the nightly probe resolves those against the brain and passes the result here |
+| `--model M` | `GBRAIN_MODEL`, else the newest Sonnet (`anthropic:claude-sonnet-5-6`) | Answer-generation model. A standalone run opens no brain, so it never reads `models.eval.longmemeval` or `models.tier.*`; the nightly probe resolves those against the brain and passes the result here |
 | `--retrieval-only` | off | Skip LLM answer generation; emit the retrieved sessions as the hypothesis |
 | `--keyword-only` | off | Skip vector embedding: pure keyword retrieval (no reranker, no embed cache) |
 | `--expansion` | **off** | LLM multi-query expansion. Off for EVERY mode — the per-call setting beats the bundle, so `--mode tokenmax` alone does not expand. One Haiku call per question, non-deterministic; each row records `expansion_variants` |
@@ -934,8 +939,8 @@ Unknown flags exit 1 before any work starts.
 | `--decide-force-on SLOT` | off | Bypass the action-precision gate for SLOT (loud stderr WARN, recorded in `run_config.decide.force_on`) |
 | `--decide-dataset JSONL` | none | The frozen labelled dataset (`gbrain decide dataset`): the run keeps only question ids in its eval half, and refuses (exit 1, `split_mismatch`) a calibration whose `split_hash` differs or whose `calibrate_only` is false |
 | `--record` | off | Append an `EvalRunRecord` (suite `longmemeval`, params = `run_config`, error text secret-redacted) to `.gbrain-evals/eval-results.jsonl` |
-| `--judge` | off | LLM-judge each reader answer against the gold with the official LongMemEval `evaluate_qa.py` prompts (temperature 0, max_tokens 16 — the official 10 is below the OpenAI API minimum; a one-token verdict is unaffected). Implies `--by-type` (the summary gains `qa_accuracy`, whose headline scores judge errors as incorrect); incompatible with `--retrieval-only`. With `--resume-from FILE`: judge-only backfill of rows lacking a settled verdict (no reader call; `judge_error` rows are re-judged), then `qa_accuracy` is rebuilt from ALL rows and FILE is rewritten with the judged rows |
-| `--judge-model M` | `openai:gpt-4o` | Judge model (the official scorer's model); a bare id is read as an `openai` model |
+| `--judge` | off | LLM-judge each reader answer against the gold with the official LongMemEval `evaluate_qa.py` prompts (thinking at its lowest setting, max_tokens 1024 or more). Implies `--by-type` (the summary gains `qa_accuracy`, whose headline scores judge errors as incorrect); incompatible with `--retrieval-only`. With `--resume-from FILE`: judge-only backfill of rows lacking a settled verdict (no reader call; `judge_error` rows are re-judged), then `qa_accuracy` is rebuilt from ALL rows and FILE is rewritten with the judged rows |
+| `--judge-model M` | `openai:gpt-6.3-astra`; `anthropic:claude-opus-5-6` when the reader is an OpenAI model | Judge model. The default comes from `src/core/eval/frontier-models.json` and moves when a new model ships. Scores from two judge models are two series: compare only runs with the same one. A bare id is read as an `openai` model |
 | `--max-usd N\|off` | 5 | Cap on JUDGE spend only (the reader / extractor lanes are not metered here). Preflight refuses an estimate over the cap without `--yes` (exit 2); at run time the lane soft-stops at the cap and stamps the remaining rows `judge_skipped: "budget"` (not publishable). An unpriced judge model requires `off` |
 | `--yes` | off | Proceed when the judge estimate exceeds `--max-usd` (the cap still soft-stops the run) |
 | `--judge-concurrency N` | 1 | Parallel judge calls during a `--resume-from` backfill (live rows are judged inline after each reader call) |
@@ -1356,7 +1361,7 @@ a key-aware default can differ from the daemon's.
 |---|---|---|
 | Reader | `models.eval.longmemeval` → `models.tier.reasoning` → `models.default` → `GBRAIN_MODEL` → key-aware reasoning default | `gbrain eval longmemeval --model` |
 | Trajectory extractor | `models.tier.utility` → `models.default` → `GBRAIN_MODEL` → key-aware utility default | the claim extractor; the rows' `methodology_note` names it |
-| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `google:gemini-4-neon` / `anthropic:claude-opus-5-5` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
+| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `google:gemini-4-neon` / `anthropic:claude-opus-5-6` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
 
 A slot key always wins, even when its provider has no key here (that slot
 then errors at call time). An unset slot whose default provider has no key on
@@ -1379,10 +1384,10 @@ so no judge grades its own answers. One provider is enough, for example three
 claude-cli models from different families:
 
 ```bash
-gbrain config set models.tier.reasoning claude-cli:claude-opus-5-5
+gbrain config set models.tier.reasoning claude-cli:claude-opus-5-6
 gbrain config set models.tier.utility claude-cli:claude-sonnet-5
 gbrain config set models.eval.cross_modal.slot_a claude-cli:claude-fable-5-1
-gbrain config set models.eval.cross_modal.slot_b claude-cli:claude-sonnet-5-5
+gbrain config set models.eval.cross_modal.slot_b claude-cli:claude-sonnet-5-6
 gbrain config set models.eval.cross_modal.slot_c claude-cli:claude-haiku-4-5-20251001
 gbrain models   # the "Nightly quality probe" block shows every route and its source
 ```
@@ -1454,7 +1459,7 @@ Cost: two numbers that cover different calls, so neither bounds the other.
 - `est_cost_usd` is the batch's pre-flight estimate for its judge calls
   only (an assumed 5,000 input tokens plus each judge's thinking-off output
   cap per call: 32,000 for `google:gemini-4-neon`, 4,096 for
-  `anthropic:claude-opus-5-5`, and 4,000 for `deepseek:deepseek-v4-pro`). At
+  `anthropic:claude-opus-5-6`, and 4,000 for `deepseek:deepseek-v4-pro`). At
   the fixture's 10 questions it depends on the panel: about $6.20 on the
   default three-provider panel and $2.00 on a sonnet/opus/sonnet panel (the
   #4636 substitute on an Anthropic-only brain). Unpriced judges such as

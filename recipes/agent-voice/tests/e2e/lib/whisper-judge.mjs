@@ -10,10 +10,12 @@
  *      Uses OpenAI's whisper-1 via the standard `/audio/transcriptions` endpoint.
  *      Saves the bytes to a tmpfile (Whisper API requires multipart upload).
  *   2. judgeResponse(question, transcript, model?) → {verdict, reason}
- *      Uses chat completion to judge whether the transcript answers the question.
+ *      Asks the newest Opus whether the transcript answers the question: OpenAI's
+ *      realtime model spoke the answer, so no OpenAI model grades it.
  *      verdict: 'pass' | 'fail' | 'inconclusive'
  *
- * Requires OPENAI_API_KEY in the env. Throws with classified errors so the
+ * Requires OPENAI_API_KEY (Whisper) and ANTHROPIC_API_KEY (the judge; without it
+ * the verdict is inconclusive). Throws with classified errors so the
  * caller's upstream-classifier can soft-fail on 429/500/503.
  */
 
@@ -21,10 +23,9 @@ import { writeFileSync, unlinkSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { askClaude, EVAL_MODELS } from '../../evals/judge.mjs';
 
 const WHISPER_URL = 'https://api.openai.com/v1/audio/transcriptions';
-const CHAT_URL = 'https://api.openai.com/v1/chat/completions';
-const DEFAULT_JUDGE_MODEL = 'gpt-4o-mini';
 
 /**
  * Transcribe response audio via Whisper.
@@ -81,15 +82,15 @@ export async function transcribeWithWhisper(audioBytes, mimeType = 'audio/webm')
  * @param {string} question — the prompt that was asked (e.g., "what is 2+2")
  * @param {string} transcript — Whisper output
  * @param {object} [opts]
- * @param {string} [opts.model] — default 'gpt-4o-mini'
+ * @param {string} [opts.model] — default: the newest Opus (`EVAL_MODELS.claude`)
  * @param {string} [opts.expectedAnswer] — e.g., '4' or 'four'
  * @returns {Promise<{verdict:'pass'|'fail'|'inconclusive', reason:string, transcript:string}>}
  */
 export async function judgeResponse(question, transcript, opts = {}) {
-  const { model = DEFAULT_JUDGE_MODEL, expectedAnswer } = opts;
+  const { model = EVAL_MODELS.claude, expectedAnswer } = opts;
 
-  if (!process.env.OPENAI_API_KEY) {
-    return { verdict: 'inconclusive', reason: 'OPENAI_API_KEY not set', transcript };
+  if (!process.env.ANTHROPIC_API_KEY) {
+    return { verdict: 'inconclusive', reason: 'ANTHROPIC_API_KEY not set', transcript };
   }
   if (!transcript || transcript.length === 0) {
     return { verdict: 'fail', reason: 'transcript empty', transcript };
@@ -107,29 +108,9 @@ export async function judgeResponse(question, transcript, opts = {}) {
     'Do not include anything outside the JSON object.',
   ].join('\n');
 
-  const res = await fetch(CHAT_URL, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      messages: [{ role: 'user', content: prompt }],
-      temperature: 0,
-      response_format: { type: 'json_object' },
-    }),
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    return {
-      verdict: 'inconclusive',
-      reason: `judge model HTTP ${res.status}: ${text.slice(0, 100)}`,
-      transcript,
-    };
-  }
-  const body = await res.json();
-  const raw = body.choices?.[0]?.message?.content || '{}';
+  const judged = await askClaude(prompt, model);
+  if (!judged.ok) return { verdict: 'inconclusive', reason: `judge model: ${judged.reason}`, transcript };
+  const raw = judged.raw.match(/\{[\s\S]*\}/)?.[0] ?? judged.raw;
   let parsed;
   try { parsed = JSON.parse(raw); } catch {
     return { verdict: 'inconclusive', reason: `judge returned non-JSON: ${raw.slice(0, 100)}`, transcript };

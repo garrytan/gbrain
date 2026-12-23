@@ -79,7 +79,7 @@ describe('gbrain eval longmemeval — invalid flag values exit 1 before any work
     expect(stderr).toContain('gbrain eval longmemeval <dataset.jsonl> [options]');
     expect(stderr).toContain('--search-pin KEY=VALUE');
     expect(stderr).toContain('--expansion-variant-budget beat a pin');
-    expect(stderr).toContain('max_tokens 16');
+    expect(stderr).toContain('max_tokens 1024 or more');
     expect(stderr).toContain('until all three are 0');
     expect(stderr).toContain('Search mode: conservative|balanced|tokenmax');
   });

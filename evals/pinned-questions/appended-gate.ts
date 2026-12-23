@@ -24,7 +24,7 @@
  *   bun evals/pinned-questions/appended-gate.ts --plan
  *   bun evals/pinned-questions/appended-gate.ts --offline --json
  *   bun evals/pinned-questions/appended-gate.ts --run --yes --max-usd 10 \
- *     --refresh-models anthropic:claude-opus-5-5,anthropic:claude-sonnet-5-5 --json
+ *     --refresh-models anthropic:claude-opus-5-6,anthropic:claude-sonnet-5-6 --json
  *
  * Run 3 adds --seeds 42,7,1234, --embeddings voyage:voyage-4 (embed after every batch) and --partial <file>
  * (per-seed results written as each seed finishes); every run reports the anchored-retrieval and
@@ -337,8 +337,9 @@ if (import.meta.main) {
   const flag = (n: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
   const json = args.includes('--json');
   const seeds = (flag('--seeds') ?? flag('--seed') ?? '42').split(',').map(Number);
-  const { resolveModel, TIER_DEFAULTS } = await import('../../src/core/model-config.ts');
-  const readerModel = flag('--reader-model') ?? TIER_DEFAULTS.reasoning;
+  const { resolveModel } = await import('../../src/core/model-config.ts');
+  const { frontierModel } = await import('../../src/core/eval/frontier-models.ts');
+  const readerModel = flag('--reader-model') ?? frontierModel('anthropic/sonnet');
   const embeddingModel = flag('--embeddings');
   const defaultModel = await resolveModel(null, { configKey: 'models.standing_questions', tier: 'deep', fallback: 'opus' });
   const refreshModels = (flag('--refresh-models') ?? defaultModel).split(',').map(s => s.trim()).filter(Boolean);

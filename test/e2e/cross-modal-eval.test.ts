@@ -17,7 +17,11 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
+import { frontierModel } from '../../src/core/eval/frontier-models.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
+
+const GOOGLE_SEAT = frontierModel('google/frontier');
+const OPUS_SEAT = frontierModel('anthropic/opus');
 
 let tempDir: string;
 
@@ -46,7 +50,7 @@ afterEach(() => {
 
 function makeChatStub(scoresBySlot: Record<string, number[]>) {
   let callIdx = 0;
-  const order = ['google:gemini-4-neon', 'anthropic:claude-opus-5-5', 'deepseek:deepseek-v4-pro'];
+  const order = [GOOGLE_SEAT, OPUS_SEAT, 'deepseek:deepseek-v4-pro'];
   return mock(async (opts: { model?: string }) => {
     const model = opts.model ?? '';
     callIdx++;
@@ -135,7 +139,7 @@ describe('gbrain eval cross-modal — judge call shape (#4338 data boundary)', (
       expect(call.messages![0]!.content).toContain('<candidate_output>\nsample output content\n</candidate_output>');
       // #5331: non-adaptive judges turn thinking off; adaptive-only Opus 5.5
       // sends low-effort adaptive thinking at the 4096-token judge cap.
-      if (call.model === 'anthropic:claude-opus-5-5') {
+      if (call.model === OPUS_SEAT) {
         expect(call.thinking).toBeUndefined();
         expect(call.maxTokens).toBe(4096);
         expect(call.providerOptions).toEqual({
@@ -151,8 +155,8 @@ describe('gbrain eval cross-modal — judge call shape (#4338 data boundary)', (
 describe('gbrain eval cross-modal — runner verdict contract', () => {
   test('PASS: 3 happy responses, all dims >=7', async () => {
     const chatStub = makeChatStub({
-      'google:gemini-4-neon': [9, 8],
-      'anthropic:claude-opus-5-5': [8, 7],
+      [GOOGLE_SEAT]: [9, 8],
+      [OPUS_SEAT]: [8, 7],
       'deepseek:deepseek-v4-pro': [8, 8],
     });
     mock.module('../../src/core/ai/gateway.ts', () => ({
@@ -182,8 +186,8 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
 
   test('FAIL: one dim mean below 7', async () => {
     const chatStub = makeChatStub({
-      'google:gemini-4-neon': [9, 6],
-      'anthropic:claude-opus-5-5': [8, 6],
+      [GOOGLE_SEAT]: [9, 6],
+      [OPUS_SEAT]: [8, 6],
       'deepseek:deepseek-v4-pro': [8, 6],
     });
     mock.module('../../src/core/ai/gateway.ts', () => ({
@@ -207,8 +211,8 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
 
   test('FAIL: min-score floor caught when one model scores <5 (Q2)', async () => {
     const chatStub = makeChatStub({
-      'google:gemini-4-neon': [9, 8],
-      'anthropic:claude-opus-5-5': [8, 8],
+      [GOOGLE_SEAT]: [9, 8],
+      [OPUS_SEAT]: [8, 8],
       'deepseek:deepseek-v4-pro': [4, 8], // goal=4 trips the floor
     });
     mock.module('../../src/core/ai/gateway.ts', () => ({
@@ -232,7 +236,7 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
 
   test('INCONCLUSIVE: 2 of 3 mock 5xx -> exit 2 contract (Q3)', async () => {
     const chatStub = mock(async (opts: { model?: string }) => {
-      if (opts.model === 'google:gemini-4-neon') {
+      if (opts.model === GOOGLE_SEAT) {
         return {
           text: JSON.stringify({
             scores: { goal: { score: 8 } },
