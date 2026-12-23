@@ -1,6 +1,3 @@
----
-important: security
----
 **Text saved with `gbrain sync --no-extract` no longer reaches the paid model through an older fact extraction for the same page.**
 
 ### Fixed
