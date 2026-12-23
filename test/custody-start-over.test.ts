@@ -1,7 +1,7 @@
 /** A start-over that is killed at any step says what happened, and every way on brings all credentials back, with and without the old recovery key. */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanMachines, machine, piped, tree, type Machine } from './helpers/custody-home.ts';
 
@@ -177,6 +177,12 @@ describe('the old recovery key is lost', () => {
       const said = await m.text(['doctor']), folders = [...new Set([...(said.out + said.err).matchAll(/gbrain custody restore (\S+)/g)].map(match => match[1]!))];
       expect(folders.length).toBe(2);
       for (const folder of folders) { const plan = await m.run(['restore', folder]); await m.run(['restore', folder, '--apply', '--expect', plan.json.hash]); }
+      // The older version came from the first folder and the newer one from the second, so nothing says which was in use.
+      const get = (...more: string[]) => m.run(['get', 'two', ...more, '--recovery-key-stdin'], piped(keyIn(out))), unsure = await get('--out', join(m.root, 'unsure'));
+      expect([unsure.exit, unsure.json.versions.length, existsSync(join(m.root, 'unsure'))]).toEqual([2, 2, false]);
+      const newest = [...unsure.json.versions].sort((a, b) => a.updated_at < b.updated_at ? 1 : -1)[0].version_id;
+      expect((await get('--version', newest, '--out', join(m.root, 'newest'))).exit).toBe(0);
+      expect(readFileSync(join(m.root, 'newest'), 'utf8')).toBe('a newer synthetic value of two');
       const listed = (await m.run(['list'])).json, text = JSON.stringify(listed);
       expect([text.includes('one'), text.includes('two'), (await m.run(['status'])).json.unverified, (await m.run(['doctor'])).out.includes('custody_old_store')]).toEqual([true, true, 2, false]);
     } finally { rmSync(other, { recursive: true, force: true }); }
@@ -191,6 +197,16 @@ describe('the old recovery key is lost', () => {
     expect(doctor).not.toContain('or without it');
     for (const path of [folder, other.m.gbrain]) expect((await m.run(['restore', path])).json.code).toBe('custody_recovery_key_required');
     await bringBack(m, key, keyIn(out));
+  }, 60_000);
+
+  test('a folder that has the name of a credential file in the old set is reported and stops nothing', async () => {
+    const { m, out } = await stored();
+    expect((await m.run(['init', '--start-over', '--recovery-out', out])).exit).toBe(0);
+    const old = join(m.gbrain, readdirSync(m.gbrain).find(name => name.startsWith('custody.old-'))!);
+    mkdirSync(join(old, 'creds', 'extra.yaml.age'));
+    expect((await m.text(['doctor'])).out).toContain('or without it');
+    const plan = await m.run(['restore', old]), done = await m.run(['restore', old, '--apply', '--expect', plan.json.hash]);
+    expect([plan.json.new, plan.json.unreadable_total, done.exit, done.json.restored]).toEqual([IDS, 1, 1, IDS]);
   }, 60_000);
 
   test('at a terminal it names rotate first and does nothing without a yes, and elsewhere it says so and goes on', async () => {

@@ -332,7 +332,11 @@ export function pickVersion(state: CustodyState, id: string, choice: { version: 
   const all = [...(entry ? [entry.current, ...entry.previous] : []), ...waiting];
   let record: VersionRecord | undefined;
   if (choice.version !== null) record = all.find(item => item.version_id === choice.version);
-  else if (!choice.previous) record = entry?.current ?? waiting.find(item => item.role === 'current') ?? waiting[0];
+  else if (!choice.previous) {
+    record = entry?.current ?? waiting.find(item => item.role === 'current') ?? waiting[0];
+    // Versions that came from several places have no newest one that gbrain can vouch for.
+    if (!entry && record!.role !== 'current' && waiting.length > 1) throw invalid('More than one version of it was restored, and gbrain cannot tell which one was in use. Choose one with --version.', { next: `gbrain custody status ${id} lists them with their dates.`, detail: { field: 'version', versions: waiting.map(item => ({ version_id: item.version_id, updated_at: item.updated_at })) } });
+  }
   else if (older.length > 1) throw invalid('There is more than one older version. Choose one with --version.', { detail: { field: 'previous', versions: older.map(item => item.version_id) } });
   else record = older[0];
   if (!record) throw custodyError('custody_not_found', choice.version !== null ? 'That credential has no version with that id.' : 'That credential has no older version.', { detail: { id } });

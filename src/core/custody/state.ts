@@ -303,7 +303,7 @@ export async function keysOfOldStore(dirs: CustodyDirs, folder: string): Promise
   const set = allOldStores(dirs).find(item => item.folders.some(path => realpathSync(path) === realpathSync(folder)));
   if (!set) return null;
   // A start-over that stopped half-way can leave files in another set than their record. The record knows them byte for byte.
-  const digests = new Set(set.folders.flatMap(filesIn).map(({ path }) => digestAt(path)));
+  const digests = new Set(set.folders.flatMap(filesIn).filter(({ path }) => lstatSync(path).isFile()).map(({ path }) => digestAt(path)));
   const own = recordAt(join(dirs.home, set.name, 'state.json')), knows = (item: CustodyState | null): boolean => item !== null && recordsOf(item).some(({ sealed_sha256 }) => digests.has(sealed_sha256));
   const record = knows(own) ? own : allOldStores(dirs).map(item => recordAt(join(dirs.home, item.name, 'state.json'))).find(knows) ?? own;
   if (!record || !keysMatch(record)) return null;
