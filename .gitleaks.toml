@@ -232,3 +232,25 @@ paths = ['''^test/serve-http-connections-v1\.test\.ts$''']
 regexTarget = "secret"
 # Character classes break the synthetic strings so this exact pin does not itself resemble a credential.
 regexes = ['''^(ff-bad-replacemen[t]-9999|exa-secre[t]-never-return-1234)$''']
+
+[[allowlists]]
+description = "Exact synthetic nonfunctional credential used by the reference-library credential resolution test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/libraries/wave0-contracts\.test\.ts$''']
+regexTarget = "secret"
+# A character class keeps this exact fixture exception from resembling a credential.
+regexes = ['''^secre[t]-val-456$''']
+
+[[allowlists]]
+description = "Exact synthetic nonfunctional credentials used by the conversation redaction tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''^test/libraries/(session-mark|memory-isolation-e2e\.serial)\.test\.ts$''',
+  '''^test/session-receipts\.test\.ts$''',
+  '''^test/transcripts-export-tool-results\.test\.ts$''',
+]
+regexTarget = "secret"
+# Character classes keep these exact fixture exceptions from resembling credentials.
+regexes = ['''^(q7Rk2ZpX9vL[m]4TnB8sWc|Zt4Wm9QxK2v[R]7pLc8NbY3sHd)$''']

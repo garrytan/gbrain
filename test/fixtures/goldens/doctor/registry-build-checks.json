@@ -222,6 +222,10 @@
         "name": "mount_path_boundary"
       },
       {
+        "category": "ops",
+        "name": "relay_parent_cards"
+      },
+      {
         "category": "meta",
         "name": "default_source_local_path"
       },
@@ -1340,6 +1344,10 @@
       {
         "category": "brain",
         "name": "storage_manifest"
+      },
+      {
+        "category": "brain",
+        "name": "libraries"
       },
       {
         "category": "brain",

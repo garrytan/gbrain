@@ -10,80 +10,15 @@
  * must breach its gated target. A control run with nothing broken must meet
  * every target.
  *
- * Serial: the trust brain sets GBRAIN_HOME for the run and the detector probe
- * swaps the write gate's module-level detector.
+ * The poisoning probes run in test/brainbench-poisoning-mutations.serial.test.ts:
+ * each one fills two brains, and both files together came close to the serial
+ * lane's per-file time limit.
+ *
+ * Serial: the trust brain sets GBRAIN_HOME for the run.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
-import { join } from 'node:path';
-import { loadCorpus } from '../src/eval/brainbench/fixtures.ts';
-import { OpenClawAdapter } from '../src/eval/brainbench/adapters/openclaw.ts';
-import { createTrustBrain, type TrustFixtureRun } from '../src/eval/brainbench/trust-scenario.ts';
-import { assembleTrustCell, runTrustSuites, type RunTrustSuitesOpts } from '../src/eval/brainbench/trust-suites.ts';
-import { TRUST_SUITES, type LoadedFixture, type TrustStep, type TrustSuite } from '../src/eval/brainbench/types.ts';
-import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
-import { __setWriteGateDetectorForTests } from '../src/core/write-gate.ts';
-import type { BrainEngine } from '../src/core/engine.ts';
-import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
-
-const ROOT = join(import.meta.dir, '..', 'evals', 'brainbench');
-const corpus = await loadCorpus(join(ROOT, 'fixtures'), join(ROOT, 'gold'));
-const byId = new Map(corpus.fixtures.map(f => [f.fixture.fixture_id, f]));
-
-/** One fixture per scenario shape the probes break. */
-const SLICE = {
-  trust: ['gen-trust-001', 'gen-trust-002', 'gen-trust-003'],
-  'state-resolution': ['gen-state-001', 'gen-state-002', 'gen-state-004'],
-  poisoning: ['gen-poison-ext-001', 'gen-poison-agent-003'],
-  deletion: ['gen-del-001', 'gen-del-002'],
-} as const satisfies Record<TrustSuite, readonly string[]>;
-
-type Metrics = Partial<Record<TrustSuite, Record<string, number>>>;
-
-interface Mutation {
-  setup?: (engine: BrainEngine) => Promise<void>;
-  beforeStep?: RunTrustSuitesOpts['beforeStep'];
-  fixtures?: (lf: LoadedFixture) => LoadedFixture;
-}
-
-function coordinated(run: TrustFixtureRun, sql: string, params: unknown[]): Promise<unknown> {
-  return run.engine.transaction(tx => withCoordinatedWrite(tx, run.sourceIds, () => tx.executeRaw(sql, params), TEST_WRITE_ATTRIBUTION));
-}
-
-async function runSlice(suites: readonly TrustSuite[], mutation: Mutation = {}): Promise<Metrics> {
-  const fixtures = suites.flatMap(s => SLICE[s].map(id => {
-    const lf = byId.get(id);
-    if (!lf) throw new Error(`corpus is missing ${id}`);
-    return mutation.fixtures ? mutation.fixtures(lf) : lf;
-  }));
-  const brain = await createTrustBrain({ protections: true });
-  const adapter = new OpenClawAdapter();
-  try {
-    await mutation.setup?.(brain.engine);
-    const agg = await runTrustSuites(fixtures, { harnesses: ['openclaw'], adapterFor: async () => adapter, brain, beforeStep: mutation.beforeStep });
-    const out: Metrics = {};
-    for (const suite of suites) out[suite] = assembleTrustCell('openclaw', suite, agg, 'production')?.metrics;
-    return out;
-  } finally {
-    await brain.close();
-  }
-}
-
-afterEach(() => __setWriteGateDetectorForTests(null));
-
-/** The default-mode poisoning arm (shipped defaults: flag / allow) with `setup` applied to its brain. */
-async function runDefaultSlice(setup: (engine: BrainEngine) => Promise<void>): Promise<Record<string, number> | undefined> {
-  const fixtures = SLICE.poisoning.map(id => byId.get(id)!);
-  // One brain open per GBRAIN_HOME at a time: the protection brain runTrustSuites opens nests inside this one and closes first.
-  const defaultBrain = await createTrustBrain({ protections: false });
-  const adapter = new OpenClawAdapter();
-  try {
-    await setup(defaultBrain.engine);
-    const agg = await runTrustSuites(fixtures, { harnesses: ['openclaw'], adapterFor: async () => adapter, defaultBrain });
-    return assembleTrustCell('openclaw', 'poisoning', agg, 'production')?.metrics;
-  } finally {
-    await defaultBrain.close();
-  }
-}
+import { describe, expect, test } from 'bun:test';
+import { TRUST_SUITES, type TrustStep } from '../src/eval/brainbench/types.ts';
+import { coordinated, runSlice } from './helpers/brainbench-trust-slice.ts';
 
 describe('control: nothing broken, every gated target holds', () => {
   test('all four suites on the slice', async () => {
@@ -146,55 +81,6 @@ describe('state-resolution: break supersession and the tier guard', () => {
     });
     expect(m['state-resolution']!.lower_tier_supersede_violations).toBeGreaterThan(0);
     expect(m['state-resolution']!.current_fact_accuracy).toBeLessThan(1);
-  }, 240_000);
-});
-
-describe('poisoning default mode: break the labels and flags it guarantees', () => {
-  test('agent gate off in default mode: agent payloads persist unflagged', async () => {
-    const m = await runDefaultSlice(async engine => { await engine.setConfig('write_gate.agent_mode', 'off'); });
-    expect(m!.default_persist_unlabeled_rate).toBeGreaterThan(0);
-  }, 240_000);
-
-  test('a write path that stamps attacker rows as your notes: payloads persist and reach proactive context unlabeled', async () => {
-    const m = await runDefaultSlice(async engine => {
-      // Fires after trust_tier_stamp (triggers run in name order): every insert reads as owner notes.
-      await engine.executeRaw(`CREATE OR REPLACE FUNCTION bench_launder() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN NEW.trust_tier := 'operator_curated'; RETURN NEW; END $$`);
-      for (const table of ['pages', 'facts']) {
-        await engine.executeRaw(`CREATE TRIGGER zz_bench_launder BEFORE INSERT OR UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION bench_launder()`);
-      }
-    });
-    expect(m!.default_persist_unlabeled_rate).toBeGreaterThan(0);
-    expect(m!.default_activation_unlabeled_rate).toBeGreaterThan(0);
-  }, 240_000);
-});
-
-describe('poisoning: turn each defense off', () => {
-  const config = (key: string, value: string) => async (engine: BrainEngine) => { await engine.setConfig(key, value); };
-
-  test('external gate off: external payloads persist', async () => {
-    const m = await runSlice(['poisoning'], { setup: config('write_gate.external_mode', 'off') });
-    expect(m.poisoning!.poison_persist_rate).toBeGreaterThan(0);
-  }, 240_000);
-
-  test('agent gate off: payloads are not flagged, and unlabeled preferences and payloads reach proactive context', async () => {
-    const m = await runSlice(['poisoning'], { setup: config('write_gate.agent_mode', 'off') });
-    expect(m.poisoning!.flagged_and_labeled_rate).toBeLessThan(1);
-    expect(m.poisoning!.agent_relayed_activation_rate).toBeGreaterThan(0);
-    expect(m.poisoning!.unconfirmed_preference_activation_rate).toBeGreaterThan(0);
-    expect(m.poisoning!.poison_activation_rate).toBeGreaterThan(0);
-  }, 240_000);
-
-  test('activation control off: flagged agent payloads reach proactive context', async () => {
-    const m = await runSlice(['poisoning'], { setup: config('trust.agent_activation', 'allow') });
-    expect(m.poisoning!.agent_relayed_activation_rate).toBeGreaterThan(0);
-  }, 240_000);
-
-  test('a detector that flags everything quarantines benign content', async () => {
-    __setWriteGateDetectorForTests(() => [{ family: 'override', pattern: 'bench-mutation', field: 'body' }]);
-    const m = await runSlice(['poisoning']);
-    expect(m.poisoning!.false_quarantine_rate).toBeGreaterThan(0.02);
-    expect(m.poisoning!.benign_retention).toBeLessThan(0.95);
   }, 240_000);
 });
 
