@@ -170,7 +170,8 @@ gbrain sources set-private private-notes --to owner
   each page still decides who gets it.
 
 `default`, a federated source, a read-only mirror and a second private source
-for the same person are refused. A private source can't be federated.
+for the same person are refused. A private source can't be federated, and one
+that was archived comes back unfederated when you restore it.
 `--off` turns it off: files and commits stay, and the next change to a private
 page takes its file out of the repository again. Earlier commits keep the
 text.
@@ -197,7 +198,7 @@ The seeded `default` source is `federated=true` so single-source brains
 behave as you'd expect — every page appears in search.
 
 Flip later with `gbrain sources federate <id>` / `unfederate <id>`. Federating
-a source (or restoring it, which re-federates) lets every connection with no
+a source (or restoring it, which re-federates any but a private source) lets every connection with no
 source grant read it (except a key bound to another member when the source is
 someone's personal source; see below), including pages a member-bound credential wrote there
 without `readable_by`. The command still federates, and it lists the pages a
