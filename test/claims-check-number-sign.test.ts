@@ -45,11 +45,19 @@ describe('check_claims reads the sign of a number', () => {
   });
 
   test('a hyphen after a number\'s own unit is a range, not a sign', () => {
-    for (const range of ['10%-12%', '10€-12€', '$10-$12']) {
-      const top = range.slice(range.indexOf('-') + 1);
+    for (const range of ['10%-12%', '10€-12€', '10 €-12 €', '10 €−12 €', '10k€-12k€', '10k €-12k €', '2.1 million €-3 million €', '$10-$12']) {
+      const top = range.split(/[-−]/)[1]!;
       expect(status(`Prices grew by ${top} last year.`, `- 2026-01-01: Prices grew by ${range} last year. Source: finance export.`)).toBe('supported');
+      expect(status(`Prices grew by -${top} last year.`, `- 2026-01-01: Prices grew by ${range} last year. Source: finance export.`)).toBe('conflicts');
     }
-    expect(status('Prices grew by -12% last year.', '- 2026-01-01: Prices grew by 10%-12% last year. Source: finance export.')).toBe('conflicts');
+  });
+
+  test('a minus after a currency symbol is a sign when the symbol belongs to the number after it', () => {
+    for (const loss of ['lost $-2.1M', 'in Q3 $-2.1M', 'in 2026 $-2.1M', 'lost $-2,100,000, $300,000 over plan', 'lost €-2.1M']) {
+      const line = `- 2026-01-01: Net income ${loss}. Source: finance export.`;
+      expect(status(`Net income was ${loss.includes('€') ? '€' : '$'}2.1M.`, line)).toBe('conflicts');
+      expect(status(`Net income was -${loss.includes('€') ? '€' : '$'}2.1M.`, line)).toBe('supported');
+    }
   });
 
   test('a list bullet or a spaced dash before a number is not a sign', () => {
