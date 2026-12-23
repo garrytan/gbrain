@@ -17,6 +17,7 @@ import type { ExtractedFact } from '../src/core/facts/extract.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { allowDeletedDay } from '../src/core/transcripts/archive-deleted.ts';
 import { runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
@@ -82,6 +83,12 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const revision = (await engine.readPageSnapshot(slug, { sourceId: 'conversations' }))?.revision;
     await op('delete_page', { slug, ...(purge ? { purge: true } : {}), expected_revision: revision });
     expect((await pages()).map(p => p.slug)).not.toContain(slug);
+  };
+  /** A change past the coordinator. */
+  const directly = async (change: () => Promise<unknown>) => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    await change();
+    await engine.executeRaw(`UPDATE persistence_brain SET enabled = ${managed} WHERE singleton = 1`);
   };
   const save = async (harness?: 'claude-code' | 'codex' | 'gemini-cli') => {
     expect(await archive('2026-11-10T09', morning, { harness })).toMatchObject({ errors: [], written: 1 });
@@ -163,6 +170,16 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await pages()).map(p => p.body).join()).toContain(SECRET);
   }, 120_000);
 
+  test('the owner can allow a day again that was purged under another name', async () => {
+    const slug = await save();
+    await directly(() => engine.updateSlug(slug, 'notes/widget-plan', { sourceId: 'conversations' }));
+    await remove('notes/widget-plan', true);
+    expect((await archive('2026-11-10T13', [...morning, noon])).days.map(d => d.status)).toEqual(['deleted']);
+    expect(await local(async () => allowDeletedDay(await ctx(), { slug }))).toMatchObject({ slug });
+    expect(await archive('2026-11-10T14', [...morning, noon])).toMatchObject({ errors: [], written: 1 });
+    expect((await pages()).map(p => p.slug)).toEqual([slug]);
+  }, 120_000);
+
   test.each([['deleted', false], ['purged', true]] as const)('a fact taken from a day goes with the day when it is %s', async (_, purge) => {
     const slug = await save();
     const claim = 'The widget code is marigold.';
@@ -225,6 +242,32 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     for (const backfill of [false, true, true]) {
       expect((await run('2026-11-14T09', { backfill })).days.map(d => d.status)).toEqual(backfill ? ['deleted'] : []);
       expect(await pages()).toEqual([]);
+    }
+  }, 120_000);
+
+  test.skipIf(!managed).each([['deleted', 'no run'], ['deleted and past its restore window', 'no run'], ['deleted and past its restore window', 'a run'], ['purged', 'no run']] as const)('a later part of a long day whose first save was only accepted stays gone once it is %s, with %s in between', async (how, between) => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    const long: Turn[] = [...morning, ...Array.from({ length: 12 }, (_, i): Turn => ['user', `2026-11-10T08:${10 + i}:00.000Z`, `Note ${i}: ${'the lid is teal. '.repeat(300)}`])];
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    consumer.doTick = async () => {};
+    const run = (at: string, turns: Turn[], deadlineAtMs?: number) => local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns)])], now: new Date(`${at}:00:00Z`),
+      ...(deadlineAtMs ? { deadlineAtMs } : {}), makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+    expect((await run('2026-11-10T09', long, Date.now() + 1_500)).days.map(d => d.status)).toEqual(['accepted']);
+    delete consumer.doTick;
+    consumer.wake(true);
+    await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict')")).length === 0, { timeoutMs: 30_000, label: 'the first save publishes' });
+    const [slug, part] = (await pages()).map(p => p.slug).sort();
+    expect(part).toBe(`${slug}-p2`);
+    await remove(part!, how === 'purged');
+    if (between === 'a run') expect((await run('2026-11-10T12', long)).days.map(d => d.status)).toEqual(['deleted']);
+    if (how.endsWith('window')) {
+      await directly(() => engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE deleted_at IS NOT NULL"));
+      expect((await local(() => purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true }))).slugs).toEqual([part]);
+    }
+    const before = await pages();
+    for (const at of ['2026-11-10T13', '2026-11-10T14']) {
+      expect((await run(at, [...long, noon])).days.map(d => d.status)).toEqual(['deleted']);
+      expect(await pages()).toEqual(before);
     }
   }, 120_000);
 

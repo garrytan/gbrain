@@ -12,6 +12,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { pageItemKeys } from '../facts/page-items.ts';
 import { git } from '../git/git-run.ts';
 import { literalPathspecs } from '../git-env.ts';
 import { parseMarkdown } from '../markdown.ts';
@@ -23,7 +24,8 @@ import { effectiveSource, ledgerKey, queueDayIndexes, readArchiveLedger, writeLe
 /** How many of the day's pages were saved: an update the coordinator has only accepted keeps the count before it. */
 export const savedParts = (day: ArchiveLedgerEntry | undefined) => (day?.hash ? day.parts ?? 1 : day?.saved ?? 0);
 
-export const partsOf = (day: ArchiveLedgerEntry) => Array.from({ length: Math.max(1, savedParts(day)) }, (_, i) => (i ? `${day.slug}-p${i + 1}` : day.slug!));
+/** The names of the day's pages, also of those a waiting update adds. */
+export const partsOf = (day: ArchiveLedgerEntry) => Array.from({ length: Math.max(1, savedParts(day), day.pending ? day.parts ?? 1 : 0) }, (_, i) => (i ? `${day.slug}-p${i + 1}` : day.slug!));
 
 type DayId = Pick<ArchiveLedgerEntry, 'harness' | 'conversation_key_hash' | 'day'>;
 export const dayKey = (day: DayId) => `${day.harness}.${day.conversation_key_hash}.${day.day}`;
@@ -55,6 +57,16 @@ export async function pageExists(engine: BrainEngine, sourceId: string, slug: st
   return (await pageStates(engine, sourceId, [slug])).get(slug)?.state === 'live';
 }
 
+/** By `dayKey`, the days with a page the user purged from the source, under whatever name, and the names the purges have. The brain refuses every page of such a day that is not live. */
+async function purgedDays(engine: BrainEngine, sourceId: string, days: DayId[]): Promise<Map<string, string[]>> {
+  if (!days.length) return new Map();
+  const keys = new Map(days.map(({ harness, conversation_key_hash, day }) => [pageItemKeys({ transcript_archive: { harness, conversation_key_hash, day } })[0]!, dayKey({ harness, conversation_key_hash, day })]));
+  const rows = await engine.executeRaw<{ slug: string; item_keys: string[] }>('SELECT slug, item_keys FROM page_purges WHERE source_id = $1 AND item_keys && $2::text[]', [sourceId, [...keys.keys()]]);
+  const out = new Map<string, string[]>();
+  for (const row of rows) for (const key of row.item_keys) if (keys.has(key)) out.set(keys.get(key)!, [...out.get(keys.get(key)!) ?? [], row.slug]);
+  return out;
+}
+
 interface MovedPage { slug: string; part: number; live: boolean }
 
 /** By `dayKey`, the pages of these days that somebody moved to another name, each with the part of the day it is. */
@@ -64,7 +76,8 @@ async function movedPages(engine: BrainEngine, sourceId: string, days: ArchiveLe
        frontmatter->'transcript_archive'->>'harness' AS harness, frontmatter->'transcript_archive'->>'conversation_key_hash' AS conversation_key_hash, frontmatter->'transcript_archive'->>'day' AS day
      FROM pages WHERE source_id = $1 AND frontmatter->'transcript_archive'->>'conversation_key_hash' = ANY($2::text[])`,
     [sourceId, [...new Set(days.map(day => day.conversation_key_hash))], leaving]);
-  return new Map(days.map(day => [dayKey(day), rows.filter(row => shownDay(row) === dayKey(day) && !partsOf(day).includes(row.slug))]));
+  const shown = Map.groupBy(rows, shownDay);
+  return new Map(days.map(day => [dayKey(day), (shown.get(dayKey(day)) ?? []).filter(row => !partsOf(day).includes(row.slug))]));
 }
 
 /** What a page's file shows, as `shownDay` says it; null for a file whose frontmatter cannot be read. */
@@ -100,17 +113,18 @@ function missingFiles(root: string, slugs: string[]): { tracked: Set<string>; re
   return { tracked, removed: list(['log', '-z', '--relative', '--no-renames', '--diff-filter=D', '--name-only', '--format=', 'HEAD'], files.filter(file => !tracked.has(file.slice(0, -'.md'.length)))) };
 }
 
-/** Of these days, those whose first save the coordinator had only accepted when it was recorded, and has published since. */
-async function publishedSince(engine: BrainEngine, days: ArchiveLedgerEntry[]): Promise<Set<ArchiveLedgerEntry>> {
-  const waiting = days.filter(day => !savedParts(day) && day.pending?.requests.length);
+/** Of these days, the pages (`dayKey`, a space, the name) the coordinator had only accepted when the day was recorded, and has published since. */
+async function publishedSince(engine: BrainEngine, days: ArchiveLedgerEntry[]): Promise<Set<string>> {
+  const waiting = days.filter(day => !day.hash && day.pending?.requests.length);
   if (!waiting.length) return new Set();
   const rows = await engine.executeRaw<{ id: string; slug: string }>("SELECT request_id::text AS id, slug FROM persistence_requests WHERE state = 'committed' AND request_id::text = ANY($1::text[])", [waiting.flatMap(day => day.pending!.requests)]);
-  return new Set(waiting.filter(day => rows.some(row => row.slug === day.slug && day.pending!.requests.includes(row.id))));
+  const slugs = new Map(rows.map(row => [row.id, row.slug]));
+  return new Set(waiting.flatMap(day => day.pending!.requests.flatMap(id => (slugs.has(id) ? [`${dayKey(day)} ${slugs.get(id)}`] : []))));
 }
 
 /**
  * Of the recorded days, those with a page that is gone; `beforeWrite` also reads the files. Each part of a long day is
- * looked at by itself: one that lives on under another name was moved, not deleted. The brain decides: it deleted or
+ * looked at by itself: one that lives on under another name was moved, not deleted, unless the user purged a page of the day. The brain decides: it deleted or
  * purged the page (`leaving`: is about to), under its own name or the one it was moved to. A source with a
  * checkout (`root`) can be ahead of the brain, so there a file that a commit removed is gone too, and a page the brain
  * does not have proves nothing: it may be committed and not synced yet, in a checkout that is missing, half cloned or
@@ -133,13 +147,15 @@ export async function deletedDays(engine: BrainEngine, days: ArchiveLedgerEntry[
       || (!!root && beforeWrite && existsSync(join(root, `${slug}.md`)) && ![dayKey(day), null].includes(fileShows(join(root, `${slug}.md`))));
     const published = await publishedSince(engine, own);
     // A row of an update accepted by an earlier release does not say that the day was saved before; its deleted page does, and the mark an earlier run gave it.
-    const saved = (day: ArchiveLedgerEntry) => savedParts(day) > 0 || !!day.deleted || published.has(day);
-    const moved = await movedPages(engine, sourceId, own, leaving);
+    const saved = (day: ArchiveLedgerEntry, slug: string, part: number) => part <= savedParts(day) || (part === 1 && !!day.deleted) || published.has(`${dayKey(day)} ${slug}`);
+    const moved = await movedPages(engine, sourceId, own, leaving), purged = await purgedDays(engine, sourceId, own);
     const gone = (day: ArchiveLedgerEntry, slug: string, part: number) => {
+      const state = states.get(slug)?.state;
+      if (state === 'purged' || (purged.has(dayKey(day)) && state !== 'live' && saved(day, slug, part))) return true;
       const elsewhere = moved.get(dayKey(day))!.filter(page => page.part === part);
       if (elsewhere.some(page => page.live)) return false;
-      return away(slug) || (saved(day) && (removed(day, slug) || replaced(day, slug)))
-        || (elsewhere.length > 0 && savedParts(day) > 0 && !states.has(slug) && !(root && !absent.has(slug)));
+      if (!saved(day, slug, part)) return part === 1 && away(slug);
+      return away(slug) || removed(day, slug) || replaced(day, slug) || (elsewhere.length > 0 && !states.has(slug) && !(root && !absent.has(slug)));
     };
     for (const day of own) if (partsOf(day).some((slug, i) => gone(day, slug, i + 1))) out.add(day);
   }
@@ -221,8 +237,11 @@ export async function dropDeletedDays<W extends { ledger?: ArchiveLedgerEntry; p
     if (!root || !existsSync(join(root, `${slug}.md`))) return false;
     return fileShows(join(root, `${slug}.md`)) !== key || (!write.ledger && editedIndex(root, slug));
   };
+  const purged = await purgedDays(engine, sourceId, writes.flatMap(write => write.ledger ?? []));
   return writes.filter(write => {
-    if (write.prior && gone.has(write.prior)) write.outcome.status = 'deleted';
+    const purge = write.ledger && write.parts.some(part => states.get(part.slug)?.state !== 'live') ? purged.get(dayKey(write.ledger)) : undefined;
+    if (write.prior && (purge || gone.has(write.prior))) write.outcome.status = 'deleted';
+    else if (purge) Object.assign(write.outcome, { status: 'error', code: 'purged_content', message: `purged_content: a page of this day was purged from this source, so the day was not saved again; gbrain pages unpurge ${purge[0]} lets it back in` });
     else {
       const other = slugsOf(write).find(slug => taken(write, slug));
       if (!other) return true;
@@ -248,8 +267,8 @@ export interface AllowedDay { slug: string; harness: string; day: string; source
 
 /**
  * gbrain transcripts archive allow: the owner lets the archive save a deleted day again. Drops the day's ledger row, in
- * the source it was deleted from and in the twin that skips it too, and the purge records of its pages, which would
- * refuse the same content. Writes no page. Null when no deleted day has this slug.
+ * the source it was deleted from and in the twin that skips it too, and the purge records of its pages, also under a name
+ * they were moved to, which would refuse the same content. Writes no page. Null when no deleted day has this slug.
  */
 export async function allowDeletedDay(ctx: OperationContext, opts: { slug: string; sourceId?: string }): Promise<AllowedDay | null> {
   const { sourceId } = await effectiveSource(ctx.engine, opts.sourceId);
@@ -261,7 +280,8 @@ export async function allowDeletedDay(ctx: OperationContext, opts: { slug: strin
   if (!found) return null;
   const { unpurgePage } = await import('../persistence/page-purge.ts');
   for (const row of rows.filter(row => row.slug && dayKey(row) === dayKey(found))) {
-    for (const slug of partsOf(row)) await unpurgePage(ctx, { slug, source_id: row.source_id });
+    const purged = await purgedDays(ctx.engine, row.source_id, [row]);
+    for (const slug of new Set([...partsOf(row), ...[...purged.values()].flat()])) await unpurgePage(ctx, { slug, source_id: row.source_id });
     await ctx.engine.unsetConfig(ledgerKey(row.source_id, row.harness, row.conversation_key_hash, row.day));
   }
   return { slug: found.slug!, harness: found.harness, day: found.day, source_id: found.source_id };

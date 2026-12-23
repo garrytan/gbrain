@@ -212,6 +212,22 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
     expect({ pages: (await oldDay()).map(p => [p.slug, p.body]), files: files() }).toEqual(before);
   }, 120_000);
 
+  for (const kind of ['no folder', 'plain folder', 'checkout'] as const) test.skipIf(backend === 'postgres' && kind !== 'no folder')(`${kind}: a purged day whose moved copy the user keeps is left out, and the chat's next day is saved`, async () => {
+    const run = await source(kind);
+    await run(`${OLD}T09:00:00Z`, first);
+    const { slug } = (await oldDay())[0]!;
+    const copy = await move(kind, slug, 'notes/widget-plan');
+    await run(`${OLD}T13:00:00Z`, more);
+    expect((await oldDay()).map(p => p.slug)).toEqual([slug]);
+    await op('delete_page', { slug, purge: true, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'conversations' }))?.revision });
+    rmSync(join(folder, `${slug}.md`), { force: true });
+    const after = await run('2026-02-11T09:00:00Z', [...more, ['user', '2026-02-11T08:00:00.000Z', 'Now the launch date.']]);
+    expect(after).toMatchObject({ errors: [], written: 1 });
+    expect(after.days.map(d => [d.day, d.status]).sort()).toEqual([[OLD, 'deleted'], ['2026-02-11', 'written']]);
+    expect(await oldDay()).toEqual([]);
+    expect((await archivedPages(engine)).map(p => p.slug)).toContain(copy);
+  }, 120_000);
+
   for (const kind of ['no folder', 'plain folder', 'checkout'] as const) for (const mode of ['run', 'backfill'] as const) test(`${kind}: a preview of ${mode} after a page was deleted or restored changes nothing`, async () => {
     const run = await source(kind);
     await run(`${OLD}T09:00:00Z`, first);
