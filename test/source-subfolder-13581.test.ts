@@ -40,6 +40,10 @@ describe('every folder below a source belongs to that source', () => {
     }
   });
 
+  test.if(process.platform === 'win32')('a folder typed in other letter case, as after `cd C:\\\\NOTES`', async () => {
+    expect(await lookups(join(notes, 'projects').toUpperCase())).toEqual({ id: 'notes', tier: 'local_path', registered: 'notes', repo: 'notes' });
+  });
+
   test('a folder whose name only starts the same, or the folder above, belongs to no source', async () => {
     for (const dir of [sibling, join(sibling, 'inbox'), root]) expect(await lookups(dir)).toMatchObject({ registered: null, repo: null, tier: expect.not.stringContaining('local_path') });
   });
