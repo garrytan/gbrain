@@ -29,6 +29,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
@@ -42,21 +43,29 @@ const MARKERS: BlockMarkers = { begin: '# gbrain:turn-rule:begin', end: '# gbrai
 const EVENT = 'pre_llm_call';
 const ALLOWLIST = 'shell-hooks-allowlist.json';
 
+/** The file names gbrain itself runs under (a release binary keeps its asset name). */
+const isGbrainFile = (path: string | undefined): boolean => /^gbrain(?:-(?:darwin|linux|windows)-(?:arm64|x64))?(?:\.exe)?$/.test(basename(path ?? ''));
+
 /**
- * Every wording of the rule gbrain has written into Hermes (renderBrainFirstTurnRule), whole: a rule the user shortened,
- * extended or reworded is the user's. When the wording changes, add the new one here and keep the old ones.
+ * Every wording of the rule gbrain has written into Hermes (renderBrainFirstTurnRule), whole, for the server or gbrain
+ * path this text names: a rule the user shortened, extended or reworded is the user's. When the wording changes, add
+ * the new one here and keep the old ones.
  */
-const RULE_WORDINGS = new RegExp([
-  '^GBrain: before answering this turn, check GBrain first \\(',
-  '(?:`(.+) search "<names>"` or `\\1 query "<question>"`|(?:`recall` or `entity`|`search` or `query`) on the `[^`]+` MCP server)',
-  '\\) for the people, companies, projects, meetings and decisions it touches\\.',
-  '(?: Its tools are not listed directly: find them with `tool_search` \\(they register as `mcp_[^`]+_(?:recall|search)`(?:, `mcp_[^`]+_(?:entity|remember|search|query|get_page)`)+\\) and call the one it returns\\.)?',
-  ' (?:Results span every source it holds: use only what the current requester may see|This connection reads only what the person asking may read)\\.',
-  ' Then answer and finish the task\\.$',
-].join(''));
+function shippedRules(text: string): string[] {
+  const [, launcher, server] = /^GBrain: before answering this turn, check GBrain first \((?:`(.+) search "<names>"`|[^)]* on the `([^`]+)` MCP server\))/.exec(text) ?? [];
+  const wording = (how: string, find: string, results: string) => `GBrain: before answering this turn, check GBrain first (${how}) for the people, companies, projects, meetings and decisions it touches.${find} ${results} Then answer and finish the task.`;
+  const all = 'Results span every source it holds: use only what the current requester may see.';
+  if (launcher !== undefined) return isGbrainFile(launcher) ? [wording(`\`${launcher} search "<names>"\` or \`${launcher} query "<question>"\``, '', all)] : [];
+  if (server === undefined) return [];
+  const namespace = server.replace(/[^A-Za-z0-9_]/g, '_');
+  const surfaces = [['recall', 'entity', ['recall', 'entity', 'remember']], ['search', 'query', ['search', 'query', 'get_page']], ['search', 'query', ['recall', 'entity', 'search', 'query']]] as const;
+  return surfaces.flatMap(([one, two, tools]) => [
+    '', ...['mcp_', 'mcp__'].map((lead) => ` Its tools are not listed directly: find them with \`tool_search\` (they register as ${tools.map((t) => `\`${lead}${namespace}${lead.slice(3)}${t}\``).join(', ')}) and call the one it returns.`),
+  ].flatMap((find) => [all, 'This connection reads only what the person asking may read.'].map((results) => wording(`\`${one}\` or \`${two}\` on the \`${server}\` MCP server`, find, results))));
+}
 
 function isValidTurnRuleText(text: unknown): text is string {
-  return typeof text === 'string' && RULE_WORDINGS.test(text);
+  return typeof text === 'string' && shippedRules(text).includes(text);
 }
 
 function buildContinuityHookScript(base: string, explicitHome: string | null, srcFilter: string | null, ownFilter: string | null): string {
@@ -165,12 +174,12 @@ const LANES: Record<HermesHookLane, { timeout: number; what: string }> = {
   'turn-rule': { timeout: 10, what: 'per-turn rule hook' },
   'skill-resolver': { timeout: 15, what: 'skill-resolver lane hook' },
 };
-/** Exactly the command hermesResolverCommand writes, for any gbrain path: a wrapper or an argument of the user's makes it theirs. */
+/** The command hermesResolverCommand writes, word for word, for any path to gbrain: a wrapper or an argument of the user's makes it theirs. */
 function isResolverEntryCommand(command: string): boolean {
   const words = shellWords(command) ?? [];
   const [launcher, bin, ...args] = words.slice(words[2]?.startsWith('GBRAIN_HOME=') ? 3 : 2);
   return words[0] === '/usr/bin/env' && words[1] === SKILL_RESOLVER_LANE_TOKEN && basename(launcher ?? '') === HOOK_LAUNCHER_NAME
-    && basename(bin ?? '').startsWith('gbrain') && args.join(' ') === 'hook user-prompt --harness hermes';
+    && isGbrainFile(bin) && isDeepStrictEqual(args, ['hook', 'user-prompt', '--harness', 'hermes']);
 }
 
 /** Only a command gbrain writes is gbrain's; every other hook in the block is the user's. `written`: the one this run writes. */

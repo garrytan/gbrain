@@ -14,6 +14,7 @@
  * the file cannot be read, the answer is null and the caller changes nothing.
  */
 import { isDeepStrictEqual } from 'node:util';
+import { dump } from 'js-yaml';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { probeBlock, removeBlock, type BlockMarkers } from '../managed-block.ts';
 
@@ -39,7 +40,8 @@ export function readHermesConfig(text: string): Mapping | null {
   try {
     const doc = loadBoundedYaml(text) ?? {};
     return isMapping(doc) ? doc : null;
-  } catch { // silent-read-ok: null says the file is not YAML gbrain can read, and every caller then leaves it as it is
+    // silent-read-ok: null says the file is not YAML gbrain can read, and every caller then leaves it as it is
+  } catch {
     return null;
   }
 }
@@ -124,8 +126,9 @@ class BlockLines<L extends string> {
    * user added, a changed or annotated timeout line.
    */
   drop(entry: OwnEntry<L>): void {
+    const written = `timeout: ${this.b.lanes[entry.lane].timeout}`;
     const kept = this.lines.slice(entry.at, entry.to).flatMap((line, i) => {
-      const note = i === 0 ? ENTRY_LINE.exec(line)![3] : /^\s*timeout: \d+\s*$/.test(line) ? undefined : `# ${line.trim()}`;
+      const note = i === 0 ? ENTRY_LINE.exec(line)![3] : line.trim() === written ? undefined : `# ${line.trim()}`;
       return note ? [`${' '.repeat(indentOf(this.lines[entry.at]!))}${note.trimEnd()}${this.cr}`] : [];
     });
     this.lines.splice(entry.at, entry.to - entry.at, ...kept);
@@ -239,8 +242,9 @@ const isEmptyHooks = (hooks: unknown) => hooks === undefined || hooks === null |
 
 /**
  * `now`, which Hermes wrote from `aside`, with the hooks: section of `text` in place of its own (at the end when it
- * has none). In order: the block and all it holds, only its hooks: section, only the user's own hooks. The first that
- * reads as `now` with those hooks and nothing else changed is the answer; null when none does.
+ * has none). In order: the block and all it holds, only its hooks: section, only the user's own hooks, and last the
+ * hooks written out anew, for lines that no longer read the same without something Hermes dropped (a YAML anchor). The
+ * first that reads as `now` with those hooks and nothing else changed is the answer; null when none does.
  */
 function withHooksBack<L extends string>(b: HookBlock<L>, text: string, aside: string, now: string): string | null {
   const bom = now.startsWith('\uFEFF') ? '\uFEFF' : '';
@@ -259,13 +263,14 @@ function withHooksBack<L extends string>(b: HookBlock<L>, text: string, aside: s
     return [lines.slice(Math.min(begin, key), Math.max(stop + 1, end)), [b.markers.begin, ...inner, b.markers.end]];
   };
   const keys = [...body.split('\n').entries()].filter(([, l]) => HOOKS_KEY.test(l)).map(([i]) => i);
-  for (const [from, candidates] of [[text, section(text, true)], [aside, section(aside, false)]] as const) {
+  const anew = () => dump({ hooks: readHermesConfig(text)?.hooks }, { lineWidth: -1, noRefs: true, forceQuotes: true, quotingType: '"' }).trimEnd().split('\n');
+  for (const [from, candidates] of [[text, section(text, true)], [aside, section(aside, false)], [text, [[b.markers.begin, ...anew(), b.markers.end]]]] as const) {
     const expected = { ...during, hooks: readHermesConfig(from)?.hooks };
     for (const candidate of candidates) {
       const added = candidate.map((l) => l.replace(/\r$/, '') + cr);
       for (const key of 'hooks' in during ? keys : [-1]) {
-        // An empty config is written as `{}`, which nothing can be appended to.
-        const lines = Object.keys(during).length ? body.split('\n') : [''];
+        // An empty config is written as `{}`, which nothing can be appended to; comments beside it stay.
+        const lines = Object.keys(during).length ? body.split('\n') : [...body.split('\n').filter((l) => isComment(l)), ''];
         const at = key >= 0 ? key : lines.at(-1) === '' ? lines.length - 1 : lines.length;
         lines.splice(at, key >= 0 ? sectionEnd(lines, key, false) - key : 0, ...added);
         const next = bom + (lines.at(-1) === '' ? lines : [...lines, '']).join('\n');
