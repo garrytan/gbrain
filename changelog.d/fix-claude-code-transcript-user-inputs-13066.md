@@ -1,0 +1,13 @@
+---
+bump: patch
+important: data-loss
+---
+
+**Preserve Claude Code mid-turn queued prompts, tool-rejection reasons, and AskUserQuestion answers across the Dream corpus, transcripts ingest, and conversation archive (#13066, #12395, #12638).**
+
+### Fixed
+
+- Preserved mid-turn Claude Code `queued_command` attachments (`commandMode` set to `prompt`, human or absent origin, non-wrapper, non-meta) across both `parseTranscript` and `parseClaudeSessionFile` while keeping `interactive` ownership intact when attachment lines omit `entrypoint` and tracking accepted and excluded lines accurately in `messageRecords`, `turnShapedLines`, and `excludedUserLines` (#12395, #13066).
+- Preserved genuine user tool-rejection reasons only when `tool_result.is_error === true`, the entry carries trusted host-side user-rejection provenance (per-block `tool_result_meta`, or single-block `toolDenialKind`, `permissionDecision`, exact `toolUseResult`, or `userFeedback` with no `mcpMeta` or contradictory decision), and the text matches Claude Code's anchored rejection-with-reason prefix at offset zero, stripping trailing boilerplate notes and failing closed to `[tool result]` when provenance is absent (#12638, #13066).
+- Preserved `AskUserQuestion` answers only when `tool_result.is_error !== true` and `tool_use_id` joins to a preceding non-skipped assistant `AskUserQuestion` `tool_use` block (consumed once), reading structured `toolUseResult.answers` and `toolUseResult.annotations[q].notes` first while omitting assistant-authored option previews, falling back to longest-anchor `tool_use.input.questions` prose parsing across legacy and Claude Code 2.1.355 prefixes, endings, and `(no option selected)` notes, emitting numbered multi-pair assistant-question and user-answer turns so duplicate answers survive archive deduplication, preserving unmatched or structurally ambiguous answers verbatim under the assistant role without marking them as genuine user speech, and keeping the original `[tool result]` turn intact with block chronology on mixed `[tool_result, text]` lines so upgrades remain strictly additive and never drop saved archive IDs (#12638, #13066).
+- Blocked untrusted tool outputs, MCP or unverified tool errors matching the rejection prefix without trusted host-side provenance, non-`AskUserQuestion` or unjoined/replayed `tool_result` payloads, subagent sidechain records, standalone non-human-origin queued `<cross-session-message>`, `<teammate-message>`, `<agent-message>`, and `<task-notification>` wrappers, and non-`queued_command` attachments from spoofing `[user]` turns in either parser while preserving plain-user text and any human-origin or quoted-tag messages (#13066).
