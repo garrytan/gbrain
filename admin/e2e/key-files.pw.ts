@@ -8,6 +8,17 @@ const open = async (page: Page, brain: { url: string; loginLink: () => Promise<s
   await page.goto(`${brain.url}/admin/#credentials`);
 };
 
+test('leaving the page while the recovery key is shown takes it off the page', async ({ page, brain }) => {
+  await open(page, brain);
+  await page.getByRole('button', { name: 'Set up encryption', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Set up encryption', exact: true });
+  await dialog.getByRole('button', { name: 'Show my recovery key', exact: true }).click();
+  await expect(dialog.getByTestId('recovery-key')).toContainText('AGE-SECRET-KEY-PQ-1');
+  await page.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText('AGE-SECRET-KEY-PQ-1');
+});
+
 test('the owner sets up encryption, then keeps, looks at, replaces and removes a private key file', async ({ page, brain }) => {
   await open(page, brain);
   await expect(page.getByText('What you save here is kept as plain text on the computer that runs GBrain until you set up encryption.')).toBeVisible();
@@ -64,8 +75,7 @@ test('the owner sets up encryption, then keeps, looks at, replaces and removes a
 test('a set-up that was started at a terminal asks for the key and names the copy that is still there', async ({ page, brain }) => {
   const answers = [false, true];
   await page.route('**/admin/api/v1/key-files', async route => {
-    const body = await (await route.fetch()).json();
-    await route.fulfill({ json: { ...body, encryption: { state: 'unconfirmed', keys_encrypted: false, recovery_id: 'rk_made_up', recovery_key_files: ['/home/alice-example/recovery.key'], machine_key_folder: '/x' } } });
+    await route.fulfill({ json: { csrf_token: 'made-up', can_show_keys: true, files: [], encryption: { state: 'unconfirmed', keys_encrypted: false, recovery_id: 'rk_made_up', recovery_key_files: ['/home/alice-example/recovery.key'], machine_key_folder: '/x' } } });
   });
   await page.route('**/admin/api/v1/encryption/confirm', route => { const confirmed = answers.shift()!; return route.fulfill({ json: { confirmed, encryption: { state: 'on', keys_encrypted: true }, notices: confirmed ? [] : [{ code: 'custody_recovery_unconfirmed', message: 'made-up: still there' }] } }); });
   await open(page, brain);

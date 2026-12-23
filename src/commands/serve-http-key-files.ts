@@ -7,6 +7,7 @@
  * routes need the web admin session, as every route of the Credentials page does.
  */
 import { randomUUID } from 'node:crypto';
+import { existsSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Express, Request, RequestHandler, Response } from 'express';
 import { buildProblemDetails, ConnectionProblemError, isConnectionProblemError, type ProblemDetails } from '../core/creds/problem-details.ts';
@@ -16,7 +17,7 @@ import { autoUpload, tendSavedKeys, type Target } from '../core/custody/after-ch
 import { countedPlace } from '../core/custody/bundle.ts';
 import type { CustodyDirs } from '../core/custody/change.ts';
 import { inspectSshKey, MAX_FILE_BYTES } from '../core/custody/content.ts';
-import { initWithExistingKey, previewRemove, putCredential, readCredential, removeCredential, requireId, summaryOf, type GivenKey, type Notice } from '../core/custody/entries.ts';
+import { initWithExistingKey, previewRemove, putCredential, readCredential, removeCredential, requireId, requireVersion, summaryOf, type GivenKey, type Notice } from '../core/custody/entries.ts';
 import { custodyError, invalid, isCustodyError } from '../core/custody/errors.ts';
 import { custodyFailure } from '../core/custody/failure.ts';
 import { listCredentials } from '../core/custody/inspect.ts';
@@ -60,6 +61,8 @@ const text = (body: Body, field: string): string => {
   return value;
 };
 
+const realPath = (path: string): string => existsSync(path) ? realpathSync(path) : path;
+
 /** An SSH key that GBrain can check is stored as one. Every other file is kept as it is. */
 function typeOf(bytes: Buffer): 'ssh_private_key' | 'secret_file' {
   try { inspectSshKey(bytes); return 'ssh_private_key'; } catch { return 'secret_file'; } // silent-read-ok: not an SSH key
@@ -70,7 +73,7 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
   if (!(vault instanceof FileVaultBackend)) return; // the store of private key files is beside the vault file
   const savedKeys = vault, dirs: CustodyDirs = custodyDirs(dirname(vault.path));
   // The settings are those of this process's own gbrain folder. The storage in them isn't for another folder's keys.
-  const own = dirs.home === gbrainPath();
+  const own = realPath(dirs.home) === realPath(gbrainPath());
   const target: Target = deps.target ?? (own ? configuredTarget : async () => null);
   const storage = async (): Promise<string | null> => deps.target ? countedPlace(await deps.target()) : own ? (await configuredDestination()).destination : null;
   const rules = async () => destinationRules(dirs, null, { git: false, unchecked: false }, await loadSourcePaths(deps.engine));
@@ -109,11 +112,6 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
   const requireReady = (): void => {
     if (storeStatus(dirs) === 'absent' || !readState(dirs).recovery.confirmed_at) throw custodyError('custody_not_initialized', 'Set up encryption first. Private key files are only kept encrypted.', { next: 'Choose Set up encryption on the Credentials page.' });
   };
-  const requireVersion = (id: string, expected: unknown): void => {
-    const now = readState(dirs).credentials.find(entry => entry.id === id)?.current.version_id;
-    if (now === undefined) throw custodyError('custody_not_found', 'No stored credential has that name.');
-    if (now !== expected) throw custodyError('custody_preview_changed', 'This file was replaced somewhere else in the meantime. Nothing was changed.', { next: 'Look at the list again.' });
-  };
 
   async function encryption(): Promise<Body> {
     const facts = { keys_encrypted: await savedKeys.encrypted(), machine_key_folder: machineKeyFolder() };
@@ -150,7 +148,8 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
     } else {
       const done = await confirmRecovery(dirs, given, await target(), await rules());
       if (done.restore_failed) throw custodyError('custody_restore_unproven', 'The key is right, but the newest backup in storage did not restore with it.', { changed: 'partial' });
-      if (!done.confirmed) return { recovery_id: given.key.id, confirmed: false, encryption: await encryption(), notices: done.notices };
+      const damaged = done.damaged.length > 0 ? [{ code: 'custody_entry_damaged', message: `The key is right, but it can't open these stored files, which are damaged: ${done.damaged.join(', ')}. Bring them back from a backup with gbrain custody restore on the computer that runs GBrain, then try again.` }] : [];
+      if (!done.confirmed || damaged.length > 0) return { recovery_id: given.key.id, confirmed: false, encryption: await encryption(), notices: [...done.notices, ...damaged] };
     }
     recordUse('recovery_confirm', []);
     await logged(req, 'set_up_encryption', `recovery-key:${given.key.id}`);
@@ -169,10 +168,9 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
     const id = fileId(body.id), encoded = text(body, 'content_base64'), bytes = Buffer.from(encoded, 'base64');
     if (bytes.toString('base64') !== encoded) throw invalid('The file did not arrive whole.', { detail: { field: 'content_base64' } });
     const replace = body.expected_version !== undefined;
-    if (replace) requireVersion(id, body.expected_version);
-    const type = replace ? readState(dirs).credentials.find(entry => entry.id === id)!.current.type : typeOf(bytes);
+    const type = replace ? requireVersion(readState(dirs), id, String(body.expected_version)).type : typeOf(bytes);
     // Replacing is the owner's choice on the page, which says what goes: the version before the one that is replaced now.
-    const done = await putCredential(dirs, { id, type, bytes, filename: typeof body.filename === 'string' ? body.filename : null, mode: null, remote: null, file: null, replace, acceptLoss: replace, storage: await storage(), heldElsewhere: async () => null });
+    const done = await putCredential(dirs, { id, type, bytes, filename: typeof body.filename === 'string' ? body.filename : null, mode: null, remote: null, file: null, replace, ...(replace ? { expectedVersion: String(body.expected_version) } : {}), acceptLoss: replace, storage: await storage(), heldElsewhere: async () => null });
     await logged(req, replace ? 'replace' : 'save', `file:${id}`);
     const notices = await autoUpload(dirs, target);
     const state = readState(dirs), record = state.credentials.find(entry => entry.id === id)?.current;
@@ -182,7 +180,7 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
   app.post('/admin/api/v1/key-files/:id/show', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body, correlationId) => {
     refusePublic(req, correlationId);
     const id = fileId(req.params.id);
-    requireVersion(id, body.expected_version);
+    requireVersion(readState(dirs), id, String(body.expected_version));
     const read = await readCredential(dirs, id, { version: String(body.expected_version), previous: false }, null);
     try { await logSavedKeyAction(deps.engine, 'show', `file:${id}`, deps.sessionOf(req)); } catch { // silent-read-ok: refused by name; the database error can hold connection details
       throw new ConnectionProblemError(buildProblemDetails({ code: 'KEY_VIEW_NOT_LOGGED', detail: 'The file was not shown, because GBrain could not write down that you looked at it.', correlationId }));
@@ -192,9 +190,7 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
 
   app.post('/admin/api/v1/key-files/:id/remove', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body) => {
     const id = fileId(req.params.id), place = await storage();
-    requireVersion(id, body.expected_version);
-    const { hash } = previewRemove(dirs, id, null, true, place);
-    await removeCredential(dirs, id, null, { acceptLoss: true, expect: hash, storage: place, heldElsewhere: async () => null });
+    await removeCredential(dirs, id, null, { acceptLoss: true, expect: previewRemove(dirs, id, null, true, place, String(body.expected_version)).hash, storage: place, heldElsewhere: async () => null });
     await logged(req, 'remove', `file:${id}`);
     return { id, notices: await autoUpload(dirs, target) };
   }));

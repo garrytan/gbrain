@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { copyText, saveToComputer } from './Briefly';
 import { Dialog } from './Dialog';
@@ -47,6 +47,8 @@ function SetUp({ now, canShow, csrf, onClose, onDone }: { now: EncryptionState; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const files = now.recovery_key_files ?? [];
+  // A browser can keep a page that was left and show it again with everything on it. Closing drops the key.
+  useEffect(() => { window.addEventListener('pagehide', onClose); return () => window.removeEventListener('pagehide', onClose); }, [onClose]);
 
   const make = async () => {
     setBusy(true); setError('');

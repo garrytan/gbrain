@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, te
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { AddressInfo, Server } from 'node:net';
 import { join } from 'node:path';
 import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
@@ -123,6 +123,21 @@ describe('turning encryption on', () => {
     expect((await post('encryption/confirm', { recovery_key: key })).body).toMatchObject({ confirmed: true, encryption: { state: 'on', keys_encrypted: true } });
   });
 
+  test('says which stored file is damaged instead of claiming that the key is confirmed', async () => {
+    const { key, keyFile } = await m.init();
+    await m.run(['put', 'note', '--type', 'secret_file', '--stdin'], piped('fake-file-content'));
+    rmSync(keyFile);
+    const stored = readdirSync(m.creds, { recursive: true, encoding: 'utf8' }).map(name => join(m.creds, name)).filter(path => path.endsWith('.age') && path.includes('note'));
+    expect(stored).toHaveLength(1);
+    const whole = readFileSync(stored[0]!);
+    writeFileSync(stored[0]!, 'not an envelope');
+    const res = await post('encryption/confirm', { recovery_key: key });
+    expect(res.body).toMatchObject({ confirmed: false, encryption: { state: 'unconfirmed' } });
+    expect(res.body.notices.map((notice: { message: string }) => notice.message).join(' ')).toContain('damaged: note.');
+    writeFileSync(stored[0]!, whole);
+    expect((await post('encryption/confirm', { recovery_key: key })).body).toMatchObject({ confirmed: true, encryption: { state: 'on' } });
+  });
+
   test('puts the machine key where the owner says, and refuses a place inside the gbrain folder', async () => {
     const { recovery_key } = (await post('encryption/new-recovery-key')).body;
     const refused = await post('encryption/confirm', { recovery_key, machine_key_path: join(m.gbrain, 'machine.key') });
@@ -172,6 +187,47 @@ describe('private key files', () => {
     expect((await get()).files.map((row: any) => row.id)).toEqual(['store.p12']);
     expect((await rows()).slice(1)).toEqual(['save file:deploy-key', 'save file:store.p12', 'show file:deploy-key', 'replace file:deploy-key', 'show file:deploy-key', 'remove file:deploy-key']);
     expect(logs.join('\n')).not.toContain('PRIVATE KEY');
+  });
+
+  test('of two changes to the same version only one happens, and the version it replaced is still there', async () => {
+    await setUp();
+    const file = (text: string) => ({ id: 'note', filename: 'note', content_base64: Buffer.from(text).toString('base64') });
+    const { version_id: expected_version } = (await post('key-files', file('one'))).body;
+    const both = await Promise.all([post('key-files', { ...file('two'), expected_version }), post('key-files', { ...file('three'), expected_version })]);
+    expect(both.map(answer => answer.status).sort()).toEqual([200, 409]);
+    expect(both.find(answer => answer.status === 409)!.body.code).toBe('custody_preview_changed');
+    const entry = m.state().credentials.find((item: { id: string }) => item.id === 'note');
+    expect([entry.current.version_id, entry.previous.map((old: { version_id: string }) => old.version_id)]).toEqual([both.find(answer => answer.status === 200)!.body.version_id, [expected_version]]);
+
+    const now = entry.current.version_id;
+    const mixed = await Promise.all([post('key-files/note/remove', { expected_version: now }), post('key-files', { ...file('four'), expected_version: now })]);
+    expect(mixed.map(answer => answer.status === 200)).toContain(false);
+    expect((await get()).files.length).toBe(mixed[0]!.status === 200 ? 0 : 1);
+  });
+
+  test('a file that a terminal replaces while Remove is checked stays', async () => {
+    await setUp();
+    const file = (text: string) => ({ id: 'note', filename: 'note', content_base64: Buffer.from(text).toString('base64') });
+    const first = (await post('key-files', file('one'))).body.version_id;
+    const places = [join(m.gbrain, 'custody'), m.creds], keep = (name: string) => places.forEach((place, at) => cpSync(place, join(m.root, `${name}-${at}`), { recursive: true, preserveTimestamps: true }));
+    keep('before');
+    const second = (await post('key-files', { ...file('two'), expected_version: first })).body.version_id;
+    keep('after');
+    const put = (name: string) => places.forEach((place, at) => { rmSync(place, { recursive: true }); cpSync(join(m.root, `${name}-${at}`), place, { recursive: true, preserveTimestamps: true }); });
+    put('before');
+    const headers = { cookie: COOKIE, origin: base, 'content-type': 'application/json', 'x-gbrain-csrf': (await get()).csrf_token };
+    const real = JSON.parse;
+    let reads = 0;
+    const spy = spyOn(JSON, 'parse').mockImplementation(((text: string, ...rest: []) => {
+      const value = real(text, ...rest);
+      if (value?.credentials && value.recovery && reads++ === 0) put('after');
+      return value;
+    }) as typeof JSON.parse);
+    let answer: Response;
+    try { answer = await fetch(`${base}/admin/api/v1/key-files/note/remove`, { method: 'POST', headers, body: JSON.stringify({ expected_version: first }) }); } finally { spy.mockRestore(); }
+    expect(reads).toBeGreaterThan(1);
+    expect([answer.status, (await answer.json() as { code: string }).code]).toEqual([409, 'custody_preview_changed']);
+    expect((await get()).files[0].version_id).toBe(second);
   });
 
   test('the key of the saved keys is not a file of the owner: not listed, shown, replaced or removed', async () => {

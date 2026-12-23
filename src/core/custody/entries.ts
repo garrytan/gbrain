@@ -239,12 +239,21 @@ export function requireRecoveryKey(state: CustodyState, key: OpenKey): void {
 export interface PutInput {
   id: string; type: CredentialType; bytes: Buffer; filename: string | null; mode: number | null; remote: string | null;
   file: InputFile | null; replace: boolean; acceptLoss: boolean;
+  /** The version the owner saw and wants replaced. Another one is left as it is. */
+  expectedVersion?: string;
   /** The storage that the settings name now. */
   storage: string | null;
   /** Reads a backup of these versions back, because their files are about to go. */
   heldElsewhere: HeldElsewhere;
 }
 export type HeldElsewhere = (state: CustodyState, records: readonly VersionRecord[]) => Promise<Cover | null>;
+
+export function requireVersion(state: CustodyState, id: string, expected: string): VersionRecord {
+  const current = state.credentials.find(entry => entry.id === id)?.current;
+  if (!current) throw custodyError('custody_not_found', 'No stored credential has that name.');
+  if (current.version_id !== expected) throw custodyError('custody_preview_changed', 'This file was replaced somewhere else in the meantime. Nothing was changed.', { next: 'Look at the list again.' });
+  return current;
+}
 
 export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise<{ entry: EntrySummary; replaced: boolean; notices: Notice[]; recovery_id: string }> {
   requireId(input.id);
@@ -259,6 +268,7 @@ export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise
     if (state.unverified.some(record => record.id === input.id)) {
       throw custodyError('custody_exists', 'A restored credential with this name is waiting to be accepted.', { next: `Preview it with gbrain custody accept ${input.id}.`, detail: { id: input.id } });
     }
+    if (input.expectedVersion !== undefined) requireVersion(session.state, input.id, input.expectedVersion);
     if (existing && !input.replace) throw custodyError('custody_exists', 'A credential with this name already exists.', { detail: { id: input.id } });
     if (existing && existing.current.type !== input.type) throw invalid(`This credential is stored as ${existing.current.type}.`, { detail: { field: 'type' } });
     const base = existing ? (await openVersion(session, session.machine.identity, existing.current, currentPath(dirs, input.id))).document : null;
@@ -360,7 +370,12 @@ function planRemove(state: CustodyState, id: string, version: string | null, acc
   return { plan: { hash, versions, protected: versions.every(item => item.protected) }, records: covered, all: version === null };
 }
 
-export const previewRemove = (dirs: CustodyDirs, id: string, version: string | null, acceptLoss: boolean, storage: string | null): RemovePlan => planRemove(readState(dirs), requireId(id), version, acceptLoss, storage).plan;
+/** `expected` is the current version the owner saw. It's checked on the same read as the plan, so the hash stands for it. */
+export function previewRemove(dirs: CustodyDirs, id: string, version: string | null, acceptLoss: boolean, storage: string | null, expected?: string): RemovePlan {
+  const state = readState(dirs);
+  if (expected !== undefined) requireVersion(state, id, expected);
+  return planRemove(state, requireId(id), version, acceptLoss, storage).plan;
+}
 
 export async function removeCredential(dirs: CustodyDirs, id: string, version: string | null, options: { acceptLoss: boolean; expect: string; storage: string | null; heldElsewhere: HeldElsewhere; assertStillAllowed?: () => void }): Promise<string[]> {
   requireId(id);
