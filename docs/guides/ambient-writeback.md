@@ -237,8 +237,9 @@ the file's claim and before any provider call:
    gbrain sweep --discard-dropped-commands --apply # lets the text go; the files age out as usual
    ```
 
-   If a read fails, its messages stay unread and the next run tries them
-   again. While `memory.auto_writeback` is `off`, nothing is read. The
+   If a read fails, or a page refuses the facts (`facts_refused`, for example
+   a facts table that needs repair), its messages stay unread and the next run
+   tries them again. While `memory.auto_writeback` is `off`, nothing is read. The
    [conversation archive](conversation-archive.md) keeps the same text on its
    pages, but saves no facts from it by itself.
 
