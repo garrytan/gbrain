@@ -173,7 +173,7 @@ export async function queryAgentClientSpend(engine: BrainEngine): Promise<AgentC
 }
 
 /** Admin auth middleware over the server's cookie-session map (sessionId -> expiresAt). */
-export function createRequireAdmin(adminSessions: Map<string, number>): RequestHandler {
+export function createRequireAdmin(adminSessions: AdminSessions): RequestHandler {
   return function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
       const sessionId = (req.cookies as Record<string, string>)?.gbrain_admin;
       const isV1 = req.path.startsWith('/admin/api/v1/');
@@ -207,7 +207,7 @@ export function createRequireAdmin(adminSessions: Map<string, number>): RequestH
 
 /** POST /admin/login: bootstrap-credential login that opens a cookie session. */
 export function mountAdminLogin(app: Express, ctx: ServeHttpContext): void {
-  const { adminLimits, bootstrapHash, adminSessions, adminCookie } = ctx;
+  const { adminLimits, bootstrapHash } = ctx;
   // ---------------------------------------------------------------------------
   // Admin authentication (cookie-based)
   // ---------------------------------------------------------------------------
@@ -229,11 +229,7 @@ export function mountAdminLogin(app: Express, ctx: ServeHttpContext): void {
     }
 
     res.locals.ownerAuthenticated = true;
-    const sessionId = randomBytes(32).toString('hex');
-    const expiresAt = Date.now() + 24 * 60 * 60 * 1000; // 24 hours
-    adminSessions.set(sessionId, expiresAt);
-
-    res.cookie('gbrain_admin', sessionId, adminCookie(req, 24 * 60 * 60 * 1000));
+    startAdminSession(ctx, req, res, true);
     res.json({ status: 'authenticated' });
   });
 }
@@ -263,7 +259,12 @@ function mountAdminOverviewApi(app: Express, ctx: ServeHttpContext): void {
   // Admin API endpoints
   // ---------------------------------------------------------------------------
 
-  // Sign-out-everywhere: nuke ALL active admin sessions in-memory. Every
+  app.post('/admin/api/sign-out', requireAdmin, (req: Request, res: Response) => {
+    endAdminSession(ctx, req, res);
+    res.json({ signed_out: true });
+  });
+
+  // Sign-out-everywhere: end ALL active admin sessions, saved ones too. Every
   // browser/tab fails its next request, gets 401, redirects to login.
   // The bootstrap token itself is unaffected (still valid for new
   // magic-link mints) — this only revokes existing cookie sessions.
