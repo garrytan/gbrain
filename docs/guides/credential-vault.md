@@ -15,6 +15,7 @@ GBrain keeps outbound provider credentials in one provider-agnostic vault at `~/
 | `gbrain creds list [--provider <p>] [--json]` | Redacted vault inventory (never prints secrets) |
 | `gbrain creds set <provider> [options] (--from-env <VAR> \| --stdin) [--json]` | Store an `api_key` or `bearer` credential with fail-closed input rules and CAS generation protection |
 | `gbrain creds status [--provider <p> \| --ids <csv>] [--json]` | Secret-free authoritative readiness snapshot (`ready`, `expired`, or `missing`) |
+| `gbrain creds use <openai\|anthropic\|gemini\|voyage> on\|off [--yes] [--json]` | Let GBrain call that provider with its saved key, or stop it and keep the key |
 | `gbrain creds remove <id> [--json]` | Remove a credential (records a generation tombstone so stale refreshes cannot write back) |
 | `gbrain creds export --out <file> [--ids a,b] [--passphrase-env VAR] [--json]` | Write a passphrase-encrypted transfer bundle (`0600`) |
 | `gbrain creds import <file> [--passphrase-env VAR] [--json]` | Import an encrypted transfer bundle with fresh grant generations |
@@ -47,6 +48,20 @@ gbrain creds set exa --account work --replace --from-env EXA_WORK_API_KEY --json
 - `--from-env <VAR>` / `--stdin` — exact XOR: pass one or the other, never both and never neither.
 - `--json` — structured redacted JSON output.
 
+### Keys GBrain itself uses
+
+GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved for each. Saving one, on the Connections page or with `creds set`, switches it on for every call, background jobs included. The usual spending limits and approvals still apply. Other providers and accounts in the vault are stored for you and not used for AI calls. Saved Exa and GitHub keys are stored but not used yet.
+
+- **An environment variable or `config.json` wins.** The save says so, for example `Saved, but OPENAI_API_KEY is in use.`
+- **Changes apply at once.** A running server or worker uses a saved, replaced, switched-off or removed key from its next call, with no restart.
+- **To stop the spending and keep the key,** run `gbrain creds use openai off`. To switch it on again, run `gbrain creds use openai on`; it asks first, or takes `--yes`. A key you replace while it is off stays off, on the Connections page and with `creds set --replace`.
+- **A stopped key stops its provider.** After you remove a key or switch it off, calls to that provider fail with the reason. GBrain doesn't move the work to another key or provider, not even to a model in `chat_fallback_chain`. To change provider, choose another model. A key past the expiry date saved with it stops too. GBrain notes which providers it used a saved key for in `~/.gbrain/used-provider-keys.json`, which holds no key.
+- **Keys saved before this feature stay off,** and so do imported ones, until you run `gbrain creds use <provider> on` or save the key again. `gbrain doctor --only embedding_key_source` lists each saved key and whether it is on.
+- **Other people who use your brain can spend with your key, but not see or change it.** A saved key works for the whole brain, as a key from an environment variable does, so a teammate's search can call Voyage at your cost. Only someone with the admin login, or access to your account on this computer, can list, save, switch or remove keys.
+- **A damaged `config.json` stops saved keys too,** because a key or an address in it would come first. Repair the file and they work again.
+- **Saved keys belong to this computer's main brain.** With `--brain`, `GBRAIN_BRAIN_ID` or a `.gbrain-mount` file they aren't used, and the error says so. Set the environment variable there instead.
+- **A saved key goes only to an address you set on this computer.** If the brain's own settings hold `provider_base_urls.voyage`, the saved Voyage key isn't used, because other people may be able to change the settings of a shared brain. Put the address in `config.json`, or set `VOYAGE_API_KEY`.
+
 ### Fail-closed custody rules
 
 1. **No secrets on the command line:** positional secret arguments and unknown flags are rejected immediately with exit code `2` and `nothing stored`, without echoing the rejected value.
@@ -54,7 +69,8 @@ gbrain creds set exa --account work --replace --from-env EXA_WORK_API_KEY --json
 3. **No blank, control-character, invalid-UTF-8, or multi-line values:** unset `--from-env` variables exit `2` with `creds_env_missing` (without echoing the supplied name, preventing accidental secret echo); empty, whitespace-only, tab/control-character, or multi-line values exit `2` with `creds_secret_empty`; invalid UTF-8 bytes on `--stdin` exit `2` with `creds_input_invalid`. Nothing is written.
 4. **Compare-and-swap (CAS) generation writes:** `creds set` requires an atomic `GrantVault` backend (`commitGrant()`), refusing non-CAS backends and surfacing `vault_generation_changed` if a concurrent writer raced the same id.
 5. **Redacted metadata with zero migrations:** `mutating`, `offline_capable`, `label`, and `grant_generation` live inside the existing `meta` JSON object on both `FileVaultBackend` and hosted `EngineVaultBackend` and are exposed through `redactEntry()` without ever serializing secret fields.
-6. **Scrubbed internal traces:** unexpected internal failures are wrapped as `creds_internal`, scrubbed against sensitive runtime values and common token shapes, and written best-effort to a `0600` trace file under `~/.gbrain/creds/logs/`.
+6. **Kept out of Git:** every save writes the same `.gitignore` as `gbrain init` into `~/.gbrain`, and refuses with `vault_tracked_by_git` when Git would still commit the file or can't say.
+7. **Scrubbed internal traces:** unexpected internal failures are wrapped as `creds_internal`, scrubbed against sensitive runtime values and common token shapes, and written best-effort to a `0600` trace file under `~/.gbrain/creds/logs/`.
 
 ## Checking readiness (`gbrain creds status`)
 
@@ -146,6 +162,13 @@ Readiness values:
 - **Meaning:** A credential already exists for `<provider>:<account>` and `--replace` was not passed; nothing stored.
 - **Fix:** Re-run with `--replace` to overwrite the stored credential, bump `grant_generation`, and revoke synced device copies on next sync.
 
+<a id="vault_tracked_by_git"></a>
+### `vault_tracked_by_git`
+
+- **Exit code:** `2`
+- **Meaning:** The GBrain folder is inside a Git checkout, and Git already tracks the credential file or would add it. The next commit or push would publish the secret, so nothing was stored.
+- **Fix:** In the folder named in the error, run `git rm --cached` on the file, cover it with a `.gitignore`, commit, then save again. If the error says Git could not answer, run `git status` there and fix what it reports, for example a checkout that belongs to another user. If the file was ever pushed, replace every key in it at its provider: removing it from Git now doesn't remove it from the history.
+
 <a id="creds_internal"></a>
 ### `creds_internal`
 
@@ -164,5 +187,5 @@ Readiness values:
 ### `vault_lock_busy`
 
 - **Exit code:** `1`
-- **Meaning:** Another gbrain process held `~/.gbrain/credentials.json.lock` for the full wait window; gbrain never writes unlocked.
-- **Fix:** Retry after the other process finishes, or check for a stuck gbrain process.
+- **Meaning:** Another gbrain process held `~/.gbrain/credentials.json.lock` for the full wait window, or took it over while this save was paused for more than a minute, for example because the computer slept. gbrain never writes unlocked, so nothing was changed.
+- **Fix:** Run the command again after the other process finishes, or check for a stuck gbrain process.

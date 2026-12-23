@@ -245,6 +245,12 @@ export interface ContextPackRequest {
    * OpenClaw assemble poll.
    */
   manifestOnly?: boolean;
+  /** Additive, read-only: return only the slugs of the reference libraries this serve's agent may read now. */
+  librarySlugsOnly?: boolean;
+  /** librarySlugsOnly companion: also return who may read them over a connection, as digests. */
+  libraryAccess?: boolean;
+  /** librarySlugsOnly companion: the caller's GBRAIN_ENFORCED_MEMBER, answered as that member and never as the owner. */
+  enforcedMember?: string;
   /**
    * Always-loaded core (additive, read-only): return only the core block for
    * the session source — no assembly, no cursor advance, no banking. Used by
@@ -933,12 +939,13 @@ function roundTrip(
     const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 1;
     const sock = new net.Socket();
     sock.setTimeout(ms);
+    sock.setEncoding('utf8');
     sock.once('connect', () => {
       if (settled) return;
       try { sock.write(requestLine + '\n'); } catch { finish(IPC_UNAVAILABLE); }
     });
     sock.on('data', (chunk) => {
-      buf += chunk.toString('utf8');
+      buf += chunk;
       if (buf.length > MAX_MSG_BYTES) return finish(IPC_UNAVAILABLE);
       const nl = buf.indexOf('\n');
       if (nl < 0) return;
