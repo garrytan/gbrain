@@ -76,8 +76,12 @@ export interface FetchFarOpts {
   sourceIds?: string[];
   /** Override the prefix-cache TTL (tests only). */
   prefixCacheTtlMs?: number;
-  /** Override the prefix list (tests — bypasses cache + enumeration). */
+  /** Replay selected prefixes on resume, bypassing cache and enumeration. */
   prefixListOverride?: string[];
+  /** Repeat the fallback draw against the current eligible corpus. */
+  corpusSeed?: number;
+  /** A run's own output page cannot be an input to that run. */
+  excludeSlug?: string;
   /** Default embedding column for distance calc + getEmbeddingsByChunkIds lookup. */
   embeddingColumn?: string;
   /**
@@ -343,7 +347,8 @@ export async function fetchFar(
   }
   const allCandidatePrefixes = allPrefixes.filter((p) => !closePrefixSet.has(p));
   const availablePrefixes = allCandidatePrefixes.length;
-  const closeSlugs = opts.closeSet.map((c) => c.slug);
+  const excludedSlugs = opts.closeSet.map((c) => c.slug);
+  if (opts.excludeSlug) excludedSlugs.push(opts.excludeSlug);
 
   // ---- Step 2.5: cap the prefix list to `maxFarSet` (cost guardrail) ----
   //
@@ -375,7 +380,7 @@ export async function fetchFar(
   const primaryRows: DomainBankRow[] = [];
   if (candidatePrefixes.length > 0) {
     let pendingPrefixes = candidatePrefixes;
-    const primaryExclude = new Set<string>(closeSlugs);
+    const primaryExclude = new Set<string>(excludedSlugs);
     const MAX_PREFIX_RETRIES = 3;
     for (let attempt = 0; attempt <= MAX_PREFIX_RETRIES && pendingPrefixes.length > 0; attempt++) {
       const batch = await engine.listPrefixSampledPages({
@@ -409,7 +414,7 @@ export async function fetchFar(
   if (primaryRows.length < m) {
     const need = m - primaryRows.length;
     const excludeForFallback = new Set<string>([
-      ...closeSlugs,
+      ...excludedSlugs,
       ...primaryRows.map((r) => r.slug),
     ]);
     const MAX_FALLBACK_ROUNDS = 3;
@@ -420,6 +425,7 @@ export async function fetchFar(
         : remaining;
       const batch = await engine.listCorpusSample({
         n: fetchN,
+        seed: opts.corpusSeed,
         excludeSlugs: [...excludeForFallback],
         sourceId: opts.sourceId,
         sourceIds: opts.sourceIds,
