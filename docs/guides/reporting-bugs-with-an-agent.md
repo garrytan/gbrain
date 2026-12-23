@@ -4,9 +4,9 @@ Give this page to your agent before it searches for bugs or writes a fix.
 
 **Before you file**
 1. Say who gets hurt and how you know: seen on a real brain, reproduced in a test setup, or only read in the code.
-2. Search open and closed reports for the same cause. File one report per cause and add new cases to it.
+2. Search open and closed issues and pull requests for the same cause, and test on the newest `master`; name the commit. File one report per cause and add new cases to it.
 3. Send at most ten a week, worst first. Lost data and security problems don't count toward the ten. Report security problems privately, as [SECURITY.md](../../SECURITY.md) says.
-4. Send a pull request if you have a fix, or an issue if you don't. Never both.
+4. Send a pull request if you have a fix, or an issue if you don't. Never both. You can have at most 20 pull requests open, drafts included.
 
 **Before you send a fix**
 5. Find every other place with the same fault: command line, MCP, sync, full sync, import, connectors, managed and unmanaged brains, PGLite and Postgres. Fix them, or list the ones you left out.
