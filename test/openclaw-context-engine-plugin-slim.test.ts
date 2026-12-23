@@ -603,7 +603,7 @@ console.log(JSON.stringify({
     const raw = execFileSync('node', [runner], {
       cwd: isolated,
       encoding: 'utf8',
-      env: { ...process.env, HOME: homeDir, GBRAIN_HOME: homeDir },
+      env: { ...process.env, DATABASE_URL: '', GBRAIN_DATABASE_URL: '', HOME: homeDir, GBRAIN_HOME: homeDir }, // config.json names the database
     });
     const out = JSON.parse(raw.trim());
     expect(out.checkpoint).toEqual({ status: 'banked', reason: 'sweep_deferred' });

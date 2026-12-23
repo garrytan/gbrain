@@ -15,6 +15,7 @@ import { buildMemoryWritebackCheck } from '../src/commands/doctor/checks/memory-
 import { runHook } from '../src/commands/hook.ts';
 import { __setChatTransportForTests, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { BrainRegistry, HOST_BRAIN_ID, loadMounts } from '../src/core/brain-registry.ts';
+import { databaseUrlFingerprint } from '../src/core/autopilot-heartbeat.ts';
 import { resolveBrainId } from '../src/core/brain-resolver.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
 import { resolveSocketPathForConfig, socketHasLiveListener } from '../src/core/context/resolve-ipc.ts';
@@ -142,6 +143,17 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
       stdin: JSON.stringify({ session_id: id, transcript_path: transcript, cwd: tmp }), cwd: tmp, transcriptRoot: join(tmp, 'claude', 'projects'),
     })).toBe(0);
   }
+  /** OpenClaw compacts a session, for the database its environment names. */
+  async function compactInOpenClaw(id: string, text: string): Promise<void> {
+    const sessionFile = join(tmp, `${id}.jsonl`);
+    writeFileSync(sessionFile, [
+      { type: 'session', id, cwd: tmp, timestamp: '2026-08-01T10:00:00Z' },
+      { type: 'message', timestamp: '2026-08-01T10:00:01Z', message: { role: 'user', content: [{ type: 'text', text: `${text} ${'We keep the plan in one place. '.repeat(20)}` }] } },
+    ].map(line => JSON.stringify(line)).join('\n') + '\n');
+    await createGBrainContextEngine({ workspaceDir: tmp }).compact({ sessionId: id, sessionFile });
+  }
+  /** The folder of the sessions kept for the database at `at`. */
+  const keptFor = (at: string) => join(home, 'transcripts', 'separate', databaseUrlFingerprint(at)!);
   /** The hooks read `target` as their own brain, as they do when only they inherit its database URL. */
   const pointHooksAtTarget = () => hostSettings({ ...target, ...(target.engine === 'postgres' ? { database_path: undefined } : {}) });
   /** A whole host session through the hooks: it starts, talks about someone the brain knows, compacts and resumes. */
@@ -297,21 +309,14 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     ] as const) {
       test(`with ${setup}, it reads an OpenClaw session of its own and none kept for a separate database`, async () => {
         await configure();
-        const compactInOpenClaw = async (id: string, text: string) => {
-          const sessionFile = join(tmp, `${id}.jsonl`);
-          writeFileSync(sessionFile, [
-            { type: 'session', id, cwd: tmp, timestamp: '2026-08-01T10:00:00Z' },
-            { type: 'message', timestamp: '2026-08-01T10:00:01Z', message: { role: 'user', content: [{ type: 'text', text: `${text} ${'We keep the plan in one place. '.repeat(20)}` }] } },
-          ].map(line => JSON.stringify(line)).join('\n') + '\n');
-          await createGBrainContextEngine({ workspaceDir: tmp }).compact({ sessionId: id, sessionFile });
-        };
-        process.env.GBRAIN_DATABASE_URL = 'postgresql://owner:pw@127.0.0.1:1/separate';
+        const separate = 'postgresql://owner:pw@127.0.0.1:1/separate';
+        process.env.GBRAIN_DATABASE_URL = separate;
         await compactInOpenClaw('oc-separate', 'SEPARATE the offer was turned down.');
         delete process.env.GBRAIN_DATABASE_URL;
         await sweep(host);
         await extractAtoms(host);
         expect(read.join()).not.toContain('SEPARATE');
-        expect(readdirSync(join(home, 'transcripts', 'separate', 'sourced')).filter(name => name.endsWith('.txt'))).toHaveLength(1);
+        expect(readdirSync(join(keptFor(separate), 'sourced')).filter(name => name.endsWith('.txt'))).toHaveLength(1);
         await compactInOpenClaw('oc-own', 'OWN the launch moved to Friday.');
         await __drainCheckpointHarvestForTests();
         await sweep(host);
@@ -340,18 +345,36 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     for (const variable of ['GBRAIN_DATABASE_URL', 'DATABASE_URL']) {
       test(`${variable} for another database than config.json names keeps the host's folders out`, async () => {
         process.env[variable] = elsewhere;
-        expect(await dirs()).toEqual([]);
+        expect(await dirs()).toEqual([keptFor(elsewhere)]);
         hostSettings({ engine: 'postgres', database_path: undefined, database_url: 'postgresql://owner:first@db.example.com:5432/diary' });
-        expect(await dirs()).toEqual([]);
+        expect(await dirs()).toEqual([keptFor(elsewhere)]);
       });
     }
+
+    test('a separate database learns from the OpenClaw sessions kept for it, and from no others', async () => {
+      const [first, second] = ['postgresql://owner:pw@127.0.0.1:1/first', 'postgresql://owner:pw@127.0.0.1:1/second'];
+      const opened = new PGLiteEngine();
+      await opened.connect({});
+      await opened.initSchema();
+      try {
+        process.env.GBRAIN_DATABASE_URL = first;
+        await compactInOpenClaw('oc-first', 'FIRST the offer was turned down.');
+        process.env.GBRAIN_DATABASE_URL = second;
+        await compactInOpenClaw('oc-second', 'SECOND the launch moved to Friday.');
+        await opened.setConfig(KEY, join(tmp, 'own'));
+        expect((await sweep(opened)).corpusIngested).toBe(1);
+        expect(read.join()).toContain('SECOND');
+        expect(read.join()).not.toContain('FIRST');
+        expect(read.join()).not.toContain('sess-private');
+      } finally { await opened.disconnect(); }
+    }, 60_000);
 
     test('settings that cannot be read keep the folders out too', async () => {
       process.env.GBRAIN_DATABASE_URL = elsewhere;
       hostSettings({ engine: 'postgres', database_path: undefined });
       expect(await dirs()).toEqual([personal]);
       mkdirSync(join(home, '.env'));
-      expect(await dirs()).toEqual([]);
+      expect(await dirs()).toEqual([keptFor(elsewhere)]);
       const opened = { kind: 'postgres' };
       markEngineBrain(opened, HOST_BRAIN_ID);
       expect(brainOfEngine(opened)).toBe('replaced');

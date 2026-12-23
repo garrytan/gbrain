@@ -32,3 +32,12 @@ export function databaseUrlReplacesHostBrain(): boolean {
   if (file?.database_url && !localEngine) return !sameDatabase(url, file.database_url);
   return Boolean(file?.database_path) || localEngine;
 }
+
+/**
+ * Where OpenClaw keeps its sessions while the environment names another database, or null when it doesn't. One folder
+ * for each database: only that database learns from it, and this machine's own brain never does.
+ */
+export function separateCorpusDir(): string | null {
+  if (!databaseUrlReplacesHostBrain()) return null;
+  return gbrainPath('transcripts', 'separate', databaseUrlFingerprint(effectiveEnvDatabaseUrl(), process.env) ?? 'unknown');
+}

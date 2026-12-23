@@ -7,13 +7,15 @@
  * takes the hooks' folder away.
  *
  * `config.json`, the hooks and the default folder belong to the host brain. A mounted brain, or another database named
- * by a URL in the environment, learns only from the folder its own database names.
+ * by a URL in the environment, learns only from the folder its own database names, the second also from the sessions
+ * OpenClaw keeps for it.
  */
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { loadConfig, loadConfigWithEngine, type GBrainConfig } from '../config.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
 import { brainOfEngine } from '../host-brain.ts';
+import { separateCorpusDir } from '../host-database-url.ts';
 import { resolveCorpusDirValue } from './checkpoint-policy.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 import { corpusDirIdentity, corpusSpoolDir } from './corpus-segments.ts';
@@ -34,7 +36,11 @@ export async function sessionCorpusDirs(
   read: (key: string) => Promise<string | null> = key => engine.getConfig(key),
 ): Promise<string[]> {
   const inDatabase = await read(CORPUS_KEY);
-  if (brainOfEngine(engine) !== 'host') return inDatabase && isAbsolute(inDatabase.trim()) ? [inDatabase.trim()] : [];
+  const brain = brainOfEngine(engine);
+  if (brain !== 'host') {
+    const separate = brain === 'replaced' ? separateCorpusDir() : null;
+    return [...(inDatabase && isAbsolute(inDatabase.trim()) ? [inDatabase.trim()] : []), ...(separate ? [separate] : [])];
+  }
   const inFile = fileSetting();
   const configured = resolveCorpusDirValue(inDatabase, inFile, defaultDir(), isAbsolute);
   const hooks = resolveCorpusDirValue(null, inFile, defaultDir(), isAbsolute);
