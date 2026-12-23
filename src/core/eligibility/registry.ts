@@ -70,6 +70,9 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   correct_explain: 'labeled',
   // Continuity Phase A: task_context returns owner task summaries/corrections without trust-tier filtering.
   task_context: 'labeled',
+  // GBLIB-289767: external reference libraries (library_list is metadata-only; library_cite returns external archive slices).
+  library_list: 'text_free',
+  library_cite: 'labeled',
 };
 
 /** The class an op resolves to; an unlisted read op is held to the strictest (`labeled`) rule. */

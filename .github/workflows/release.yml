@@ -79,6 +79,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       - id: v
         name: Read VERSION and check for an existing complete release
         env:
@@ -233,6 +234,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       # A since: 'TBD' BEHAVIOR_CHANGES row never ships, and a release commit folds every changelog
       # fragment and dates every behavior-change row (scripts/check-behavior-since.ts --stamped).
       - name: Refuse a since 'TBD' row, an unfolded fragment or a stale behavior-change table
@@ -271,11 +273,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
-      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
-        with:
-          path: ~/.bun/install/cache
-          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock', 'admin/bun.lock') }}
-          restore-keys: bun-cache-${{ runner.os }}-
+          no-cache: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
@@ -393,6 +391,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       # rustup reads the pinned version from rust/rust-toolchain.toml, as in rust-engine.yml.
       - name: Install the pinned Rust toolchain
         shell: bash
@@ -439,6 +438,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           pattern: gbrain-engine-rust-*
@@ -518,6 +518,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
@@ -557,6 +558,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
@@ -591,6 +593,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           path: artifacts
@@ -641,6 +644,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           path: artifacts
@@ -978,6 +982,7 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       - id: pointer-gate
         if: steps.gate.outputs.publish == 'true'
         name: Check monotonic release version before publishing template
@@ -996,12 +1001,6 @@ jobs:
             --dest-branch "main" \
             --dest-token-env "TEMPLATE_REPO_PAT" \
             --output "$GITHUB_OUTPUT"
-      - if: steps.gate.outputs.publish == 'true' && steps.pointer-gate.outputs.advance == 'true'
-        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
-        with:
-          path: ~/.bun/install/cache
-          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-cache-${{ runner.os }}-
       - if: steps.gate.outputs.publish == 'true' && steps.pointer-gate.outputs.advance == 'true'
         name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
@@ -1091,6 +1090,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       - id: pointer-gate
         name: Check monotonic release version before publishing codex-plugin
         env:

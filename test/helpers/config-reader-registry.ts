@@ -24,6 +24,7 @@ export interface InternalConfigState {
 }
 
 export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
+  { key: 'restore.', prefix: true, reason: 'what each backup restore detached (backup/quarantine.ts, rust-snapshot.ts), one record per restore; backup/restored-sources.ts reads the settings an older restore dropped from a skills source' },
   { key: 'dedupe.exa_spent_usd', reason: 'the running total gbrain dedupe --exa has paid Exa (entities/evidence/exa.ts); the total cap dedupe.exa_total_cap_usd is checked against it' },
   { key: 'dedupe.exa_cache.', prefix: true, reason: 'one cached Exa answer per query hash (entities/evidence/exa.ts), so a query is never paid for twice' },
   { key: 'dedupe.auto.', prefix: true, reason: 'the per-class switch gbrain dedupe auto --off/--on writes (entities/evidence/auto.ts, dedupe.auto.c2 and dedupe.auto.c7); planAutoLinks reads it' },
@@ -57,6 +58,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'access.serves_derived', reason: 'whether two or more members are enabled, kept by the v309 trigger on access_members (search/private-visibility.ts servesPolicyFrom); a hand edit would lie about whom the brain serves' },
   { key: 'access.serves_since', reason: 'when the brain first served several people, set once by the v309 trigger and never cleared; it starts the unscoped-read grace (access/requester-scope.ts)' },
   { key: 'access.restrictions_present', reason: 'sticky member-access marker a v282 trigger sets once a page names readers or a member exists (search/private-visibility.ts); clearing it would send remote reads down the unrestricted fast path' },
+  { key: 'libraries.attached', reason: 'set by the statement that attaches a reference library (engine-sql/libraries.ts) and never cleared; search reads it to skip the libraries table on a brain that never attached one, so a hand edit would turn default library search off' },
   { key: '_internal.link_extraction_generation', reason: 'link-extraction watermark generation (link-extraction-watermark.ts)' },
   { key: '_internal.brain.audience_origin', reason: 'marks automatic init/setup brain.audience=personal stamps so explicit shared declarations or multi-user conversion take precedence (facts/writeback-audience.ts, #11372)' },
   { key: 'extract.all_db.links_progress', reason: 'cross-rerun links-walk resume state for gbrain extract all --source db (core/extract-db-progress.ts, #10477)' },
@@ -76,6 +78,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'ocr_skipped_budget', reason: 'image-OCR run counter (import-file.ts), read by doctor queue_assets' },
   { key: 'page_state.revision_backfill', reason: 'page-state revision backfill progress marker' },
   { key: 'schema_migration_timeout', reason: 'the last schema migration that ran out of its statement budget, written and cleared by migrate.ts (migration-timeout.ts, #7108)' },
+  { key: 'persistence.claim_origins', reason: 'who claimed each source while managed writing is off, a save or a person (persistence/claim-origins.ts); written when a folder is claimed or released' },
   { key: 'persistence.database_only_sources', reason: 'list maintained by gbrain sources writer activate/deactivate; config unset (which takes any key) is the documented escape hatch' },
   { key: 'persistence.writer_admin_lock', reason: 'writer administration lock written only by gbrain sources writer lock|unlock; generic config writes refuse it' },
   { key: 'persistence.maintenance.last_compaction', reason: 'receipt compaction pass cursor (compaction-pass.ts)' },
@@ -129,7 +132,6 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/commands/doctor/checks/keyword-plan.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/checks/sync-config-keys.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/checks/timeline-history.ts', expr: 'key', why: P },
-  { file: 'src/commands/doctor/probe-consent.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/skill-checks.ts', expr: 'key', why: P },
   { file: 'src/commands/init-mode-picker.ts', expr: 'k', why: P },
   { file: 'src/commands/models.ts', expr: 'overrideKey', why: 'per-task model override key from the model-tier table (models.* prefix)' },
@@ -208,5 +210,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/sync-config-keys.ts', expr: 'key', why: P },
   { file: 'src/core/think/pages-budget.ts', expr: 'key', why: P },
   { file: 'src/core/vector-halfvec-lifecycle.ts', expr: 'key', why: P },
+  { file: 'src/core/libraries/host-access.ts', expr: 'key', why: P },
+  { file: 'src/libraries/runtime.ts', expr: 'key', why: P },
   { file: 'src/mcp/publish-gates.ts', expr: 'key', why: P },
 ];
