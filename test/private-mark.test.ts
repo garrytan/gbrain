@@ -124,6 +124,6 @@ describe('the agent gets one text about the mark, wherever it looks', () => {
 
   test('remember lists the setting on the starter surface', () => {
     const remember = buildToolDefs(filterOpsForSurface(operations, 'starter')).find(d => d.name === 'remember');
-    expect(JSON.stringify(remember?.inputSchema.properties.visibility)).toContain('only the owner reads it');
+    expect(JSON.stringify(remember?.inputSchema.properties.visibility)).toContain('private: owner only');
   });
 });

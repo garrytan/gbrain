@@ -1465,7 +1465,7 @@ async function dispatchResolvedCall(
     const rerankDegradedCalls = recordRerankDegradation(responseMeta, opts);
     if (!currentScopedGrant()) notices.push(...recallInteropNotices(name, result, responseMeta, safeParams,
       { config: ctx.config, transport: dispatchRenderContext(opts).transport, binding: ctx.explicitReadBinding, rerankDegradedCalls }));
-    if (!currentScopedGrant()) notices.push(...accessPolicyNotices(name, ctx), ...await hiddenContentNotices(engine, name, result, ctx, opts), ...await privateItemsNotices(engine, op, result, ctx.sourceId, responseMeta.retrieval));
+    if (!currentScopedGrant()) notices.push(...accessPolicyNotices(name, ctx), ...await hiddenContentNotices(engine, name, result, ctx, opts), ...(opts.remote === false ? [] : await privateItemsNotices(engine, op, result, ctx.sourceId, responseMeta.retrieval)));
     // Monthly backup-coverage: one AGGREGATE notice per process (counts only —
     // never a local path or source id). The refresher runs on the stdio
     // transport ONLY — the WP1/D7 locality axis localOnly ops use; 'http' or

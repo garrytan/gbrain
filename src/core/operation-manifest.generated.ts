@@ -97,7 +97,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "world",
           "private"
         ],
-        "description": "private: only the owner reads it."
+        "description": "private: owner only."
       },
       "replaces": {
         "type": "string",
@@ -260,7 +260,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "id": {
         "type": "string",
-        "description": "fact_id alias."
+        "description": "fact_id alias.",
+        "fullSurfaceOnly": true
       },
       "reason": {
         "type": "string",

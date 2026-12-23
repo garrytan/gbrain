@@ -238,7 +238,7 @@ MEMORY VERB (v1): expire a remembered fact by id — the protocol delete verb. `
 | --- | --- | --- | --- |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
 | `fact_id` | string | starter | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
-| `id` | string | starter | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
+| `id` | string | starter (callable) | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
 | `reason` | string | starter | Optional reason, written to the fact's audit trail. Default: "forgotten". |
 | `semantic_review` | boolean | full only | false: skip overnight rewording review. |
 
