@@ -35,10 +35,11 @@ import { basename, join } from 'node:path';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
+import type { EchoDictionary, RedactOpts, redactFindings } from '../secret-scan.ts';
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
 import { classifyNoiseTurn, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
-import { LibraryMarkTracker } from '../libraries/session-mark.ts';
+import { LibraryMarkTracker, withheldText } from '../libraries/session-mark.ts';
 import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /** Length of the hex content-hash slice in segment filenames. */
@@ -230,6 +231,13 @@ export function splitByBoundaries(
   return { windows, remainder: turns.slice(prev) };
 }
 
+/** The turns as redacted corpus text. Withheld replies aren't in the file, so the scan reads them here, with the transcript rules. */
+export function redactCorpusText(scan: typeof import('../secret-scan.ts'), turns: WindowTurn[], opts: RedactOpts = {}): ReturnType<typeof redactFindings> {
+  const echoValues: EchoDictionary = new Map();
+  for (const text of turns.flatMap(withheldText)) scan.planRedaction(text, { ...scan.TRANSCRIPT_LANE_SCAN_OPTS, echoValues });
+  return scan.redactFindings(toCorpusText(turns), { ...opts, echoValues });
+}
+
 /**
  * Render a window to redacted corpus text. Returns null when the secret
  * scanner is unavailable — a SEGMENT is never written unscanned (unlike the
@@ -241,10 +249,9 @@ export async function renderSegmentText(
   turns: WindowTurn[],
 ): Promise<{ text: string; redactions: number } | null> {
   if (!turns.length) return { text: '', redactions: 0 };
-  const text = toCorpusText(turns);
   try {
     const scan = await import('../secret-scan.ts');
-    const redacted = scan.redactFindings(text);
+    const redacted = redactCorpusText(scan, turns);
     return { text: redacted.text, redactions: redacted.redactions.length };
   } catch {
     return null;

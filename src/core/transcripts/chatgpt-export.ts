@@ -29,6 +29,7 @@ import type {
 } from './types.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 import { loadExportConversations } from './export-json.ts';
+import { scanOnly } from './render.ts';
 
 export const CHATGPT_SPEC_TARGET: HostSpecTarget = {
   id: 'chatgpt-export-2026-08',
@@ -166,7 +167,7 @@ export const chatgptExportAdapter: TranscriptAdapter = {
       sessions++;
       // ChatGPT writes the title from the conversation, so it can repeat what an excerpt said.
       const title = typeof c.title === 'string' && !library.marked ? c.title : null;
-      yield {
+      yield scanOnly({
         meta: {
           harness: 'chatgpt',
           sessionId,
@@ -180,7 +181,7 @@ export const chatgptExportAdapter: TranscriptAdapter = {
           ownerBasis: 'export_user',
         },
         messages,
-      };
+      }, title === null && typeof c.title === 'string' ? c.title : undefined);
     }
     return {
       bytesRead: size,

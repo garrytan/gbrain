@@ -39,7 +39,7 @@ import type { ConfineTranscriptResult, ParsedTranscript, ToolCallRecord } from '
 import { capToolCallInput, TRANSCRIPT_HARD_CAP_BYTES, TRANSCRIPT_MAX_BYTES_DEFAULT } from './claude-code-jsonl.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isRepeatedCodexUserTurn, mapCodexLine } from './codex.ts';
-import { LibraryMarkTracker } from '../libraries/session-mark.ts';
+import { LibraryMarkTracker, withholdInput } from '../libraries/session-mark.ts';
 import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /** Head window kept on over-budget reads: session_meta is byte 0 of a rollout
@@ -214,7 +214,8 @@ export function parseCodexHookTranscript(
         if (collectToolCalls) {
           // Same per-string bound as the claude lane's record — one ceiling
           // for every harness, or the receipt-size cap only holds for one.
-          toolCalls.push({ name: mapped.name, input: library.marked && opts.checkSkippedForLibraries === true ? {} : capToolCallInput(mapped.input) });
+          const call = { name: mapped.name, input: capToolCallInput(mapped.input) };
+          toolCalls.push(library.marked && opts.checkSkippedForLibraries === true ? withholdInput(call) : call);
           toolCallTurnIndexes.push(turns.length);
         }
         break;

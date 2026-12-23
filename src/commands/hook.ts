@@ -68,6 +68,7 @@ import {
   bankCompactSegment,
   bankWritebackTurn,
   decideCorpusMode,
+  redactCorpusText,
   gcCorpusArtifacts,
   gcCorpusTurnFiles,
   CORPUS_FAILURE_SUFFIX, CORPUS_PROGRESS_SUFFIX,
@@ -1881,7 +1882,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
             // the moment the integration is on, the corpus scan runs with the
             // same highEntropy posture as the tool-calls JSON below — the
             // local-only default keeps the cheaper vendor-prefix-only scan.
-            const redacted = scan.redactFindings(text, memorableAllowed ? { highEntropy: true } : {});
+            const redacted = redactCorpusText(scan, corpusTurns, memorableAllowed ? { highEntropy: true } : {});
             text = redacted.text;
             // COUNT only — the findings themselves never land in telemetry [S3#7].
             redactionsN = redacted.redactions.length;

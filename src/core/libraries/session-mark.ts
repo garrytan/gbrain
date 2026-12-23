@@ -16,6 +16,32 @@ import { connectionSlugsInText, extractLibrarySlugsFromText, BINARY_NAME, hasLib
 
 export const LIBRARY_REPLY_WITHHELD = '[reply omitted: it followed text from a connected reference library]';
 
+/** What withheld turns and tool calls said. Only the secret scan reads it; it is never saved. */
+let withheld: WeakMap<object, readonly string[]> | undefined;
+export const withheldText = (turn: object): readonly string[] => withheld?.get(turn) ?? [];
+
+function addWithheld(turn: object, texts: readonly string[]): void {
+  if (texts.length) (withheld ??= new WeakMap()).set(turn, [...new Set([...withheldText(turn), ...texts])]);
+}
+
+/** A copy of a turn, or the turn that stands for it, carries what was withheld from the original. */
+export function carryWithheld<T extends object>(from: object, to: T): T {
+  if (from !== to) addWithheld(to, withheldText(from));
+  return to;
+}
+
+export function withholdReply<T extends { text: string }>(turn: T): T {
+  const out = { ...turn, text: LIBRARY_REPLY_WITHHELD };
+  addWithheld(out, [turn.text]);
+  return out;
+}
+
+export function withholdInput<T extends { input: unknown }>(call: T): T {
+  const out = { ...call, input: {} };
+  addWithheld(out, [payloadText(call.input)]);
+  return out;
+}
+
 export const LIBRARY_SERVING_TOOL_RE = /(?:^|[_.:/-])(?:query|search|recall|library_cite)$/;
 const LIBRARY_LIST_TOOL_RE = /(?:^|[_.:/-])library_list$/;
 const SHELL_TOOL_RE = /^(?:bash|shell|exec|exec_command|local_shell|run_shell_command|run_terminal_cmd|terminal|execute)$/i;
@@ -306,6 +332,6 @@ export class LibraryMarkTracker {
 
   /** The turn as personal memory may keep it. */
   keep<T extends { role: string; text: string }>(turn: T): T {
-    return this.marked && turn.role === 'assistant' ? { ...turn, text: LIBRARY_REPLY_WITHHELD } : turn;
+    return this.marked && turn.role === 'assistant' ? withholdReply(turn) : turn;
   }
 }
