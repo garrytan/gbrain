@@ -24,9 +24,10 @@ const SYSTEM_TOOLS = '/usr/bin:/bin:/usr/sbin:/sbin';
 export interface MemoryFolder { /** Where the text goes. */ path: string; /** What a later command names. */ root: string; remove(): boolean }
 
 const places = (): string[] => MAC ? [tmpdir()] : [`/run/user/${process.getuid!()}`, '/dev/shm'];
-let inMemory = (place: string): boolean => { try { const { type } = statfsSync(place); return type === TMPFS || type === RAMFS; } catch { return false; } }; // silent-read-ok: a place that isn't there or can't be asked isn't used
+const isInMemory = (place: string): boolean => { try { const { type } = statfsSync(place); return type === TMPFS || type === RAMFS; } catch { return false; } }; // silent-read-ok: a place that isn't there or can't be asked isn't used
+let inMemory = isInMemory;
 /** Test seam: which of these places are in memory. */
-export function __setInMemoryForTest(test: ((place: string) => boolean) | null): void { if (test) inMemory = test; }
+export function __setInMemoryForTest(test: ((place: string) => boolean) | null): void { inMemory = test ?? isInMemory; }
 
 const run = (command: string, ...args: string[]): { ok: boolean; out: string } => {
   const done = spawnSync(command, args, { encoding: 'utf8', env: { PATH: SYSTEM_TOOLS }, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 });

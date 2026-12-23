@@ -82,6 +82,26 @@ describe('the gate in front of every deletion', () => {
     expect(found).toEqual(allowed);
   });
 
+  test('no other code opens a file for writing or changes its mode, and none of these is a file that programs read', () => {
+    const allowed: Record<string, number> = {
+      'core/custody/access.ts': 1, // adds a line to gbrain's own audit log
+      'core/custody/change.ts': 1, // a new file only, in the store
+      'core/custody/edit-session.ts': 1, // the text of an edit, in a new folder in memory
+      'core/custody/keys.ts': 1, // a new key file only
+      'core/custody/memory-folder.ts': 2, // a disk in memory that this process made
+      'core/custody/owner-only.ts': 1, // a file or folder that this process just made
+      'core/custody/state.ts': 1, // gbrain's own folder
+      'core/custody/unnamed.ts': 4, // new files only
+    };
+    const found: Record<string, number> = {};
+    for (const file of [...readdirSync(join(SRC, 'core', 'custody')).map(name => `core/custody/${name}`), 'commands/custody.ts', 'cli/commands/custody.ts']) {
+      // test-reads-source-ok[structural]: no run can show that no other place writes; a new one has to be listed here with its reason.
+      const count = readFileSync(join(SRC, file), 'utf8').split('\n').filter(line => !/^import |^\s*(?:\*|\/\/|\/\*\*)/.test(line)).join('\n').match(/O_(?:WRONLY|RDWR)\b|openSync\([^\n]*?'(?:[wa]x?\+?|r\+)'|\b(?:f?chmodSync|l?utimesSync|futimesSync|f?chownSync|lchownSync|writeFileSync|appendFileSync|createWriteStream|(?<!\.)open|writeFile|appendFile)\((?!\))/g)?.length ?? 0;
+      if (count > 0) found[file] = count;
+    }
+    expect(found).toEqual(allowed);
+  });
+
   test('no custody code ever deletes from storage', () => {
     // test-reads-source-ok[structural]: deleting from storage must stay absent, and no run can show that.
     for (const name of readdirSync(join(SRC, 'core', 'custody'))) expect([name, /storage\.delete/.test(readFileSync(join(SRC, 'core', 'custody', name), 'utf8'))]).toEqual([name, false]);

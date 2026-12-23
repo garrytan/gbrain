@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import type { CustodyDeps } from '../src/commands/custody.ts';
 import type { Edited } from '../src/core/custody/edit-session.ts';
 import { pickEditor } from '../src/core/custody/editor.ts';
-import { foldersLeft, swapIsReadable } from '../src/core/custody/memory-folder.ts';
+import { __setInMemoryForTest, foldersLeft, makeMemoryFolder, swapIsReadable } from '../src/core/custody/memory-folder.ts';
 import { __trustFoldersAboveForTest } from '../src/core/custody/native.ts';
 import { cleanMachines, findLeaks, hasSshKeygen, machine, memoryStorage, piped, sshKey, tree, type Answer, type Machine } from './helpers/custody-home.ts';
 import { launchTty, ptySupported, type TtySession } from './helpers/tty-harness.ts';
@@ -20,7 +20,7 @@ const editFolders = (): string[] => foldersNow().filter(path => !elsewhere.has(p
 /** With the line that gbrain itself names. */
 const clearFolders = (): void => { for (const left of foldersLeft()) if (!elsewhere.has(left.path)) expect(Bun.spawnSync(['bash', '-c', left.fix]).exitCode).toBe(0); };
 const sessions: TtySession[] = [];
-afterEach(async () => { __trustFoldersAboveForTest(null); for (const session of sessions.splice(0)) await session.close(); clearFolders(); cleanMachines(); });
+afterEach(async () => { __trustFoldersAboveForTest(null); __setInMemoryForTest(null); for (const session of sessions.splice(0)) await session.close(); clearFolders(); cleanMachines(); });
 
 const closed = (text: string | Buffer): Edited => ({ end: 'closed', text: Buffer.from(text), why: null, left: { folder: null, processes: [] } });
 interface Sitting { done: Answer; shown: string[]; asked: string[]; said: string }
@@ -180,6 +180,11 @@ test('swap counts as readable unless it is in memory or encrypted', () => {
   expect([table(), table('/dev/zram0'), table('/swapfile'), table('/dev/zram0', '/dev/dm-99')].map(text => swapIsReadable(text))).toEqual([false, false, true, true]);
 });
 
+test.skipIf(process.platform !== 'linux')('no place that is really in memory: no folder is made anywhere', () => {
+  __setInMemoryForTest(() => false);
+  expect([makeMemoryFolder(), editFolders()]).toEqual([null, []]);
+});
+
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
 /** An editor for these tests. It passes for vim, shows the text, does what its commands say and then waits. */
 const EDITOR = `#!/bin/bash
@@ -205,17 +210,18 @@ async function openReal(editor?: string): Promise<Open> {
   await session.waitForAny([/Type yes:/, new RegExp(canary)], { timeoutMs: 30_000 });
   if (/Type yes:/.test(session.visible())) { session.send('yes\r'); await session.waitFor(new RegExp(canary), { timeoutMs: 30_000 }); }
   const beside = (): number => ps().find(item => item.parent === session.pid() && item.command.includes('--beside-editor'))?.id ?? 0;
-  return { m, key, session, canary, beside, editor: () => ps().find(item => item.parent === beside())?.id ?? 0 };
+  return { m, key, session, canary, beside, editor: () => { const id = beside(); return ps().find(item => item.parent === id)?.id ?? 0; } };
 }
 const until = async (done: () => boolean, ms = 15_000): Promise<boolean> => { for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (done()) return true; return done(); };
 const leaks = (m: Machine, canary: string): string[] => findLeaks(m.root, [Buffer.from(canary)]);
 
 describe.skipIf(!ptySupported() || !['linux', 'darwin'].includes(process.platform))('the open text is only in memory', () => {
-  const real = ['vim', 'nano'].filter(name => { const path = Bun.which(name); return path !== null && pickEditor({ PATH: process.env.PATH, EDITOR: name })?.name === name && existsSync(realpathSync(path)); });
+  const real = ['vim', 'nvim', 'nano', 'emacs'].filter(name => { const path = Bun.which(name); return path !== null && pickEditor({ PATH: process.env.PATH, EDITOR: name })?.name === name && existsSync(realpathSync(path)); });
   test.each(real)('a real %s saves, and leaves nothing', async name => {
     const { m, key, session, canary } = await openReal(name);
     await session.waitForQuiet({ quietMs: 300 });
-    if (name === 'vim') { session.send(':%s/on disk only/changed/\r'); await Bun.sleep(200); session.send(':!touch /tmp/zz\r'); await Bun.sleep(200); session.send('\r:wq\r'); }
+    if (name === 'emacs') { session.send('\x13disk only\r'); await Bun.sleep(300); session.send(' changed'); await Bun.sleep(300); session.send('\x18\x13'); await Bun.sleep(300); session.send('\x18\x03'); }
+    else if (name !== 'nano') { session.send(':%s/on disk only/changed/\r'); await Bun.sleep(200); session.send(':!touch /tmp/zz\r'); await Bun.sleep(200); session.send('\r:wq\r'); }
     else { session.send('\x1b[B'.repeat(4)); await Bun.sleep(100); session.send('\x05'); await Bun.sleep(100); session.send(' changed'); await Bun.sleep(100); session.send('\x13'); await Bun.sleep(300); session.send('\x18'); }
     expect([await session.waitForExit(20_000), editFolders()]).toEqual([0, []]);
     expect([(await text(m, 'demo', key)).includes('changed'), existsSync('/tmp/zz')]).toEqual([true, false]);
