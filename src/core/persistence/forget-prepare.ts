@@ -139,9 +139,10 @@ export async function refuseForgetReachingDifferentFacts(tx: BrainEngine, source
   const different = reached.filter(other => !accepted.has(other));
   if (!different.length) return;
   const named = different.map(other => `#${other}`).join(', '), one = different.length === 1;
+  const deleted = [...new Set(others.flatMap(other => (accepted.has(other.id) ? [] : other.deleted_page ?? [])))];
   const error = verbError('invalid_params',
-    `claim_similar: forgetting fact #${id} would also end ${named}, because a forget ignores capitals and punctuation, such as a minus sign or a percent sign. Nothing was forgotten.`,
-    `Show the user #${id} and ${named}, and ask which should go. If all of them, forget #${id} again with also: ${JSON.stringify(different.map(String))}. To keep ${one ? named : 'one of them'}, first remember it in clearly different words with replaces: "${one ? different[0] : '<its id>'}", then forget #${id}.`);
+    `claim_similar: forgetting fact #${id} would also end ${named}${deleted.length ? ` (on the deleted page ${deleted.join(', ')}, which can still be restored)` : ''}, because a forget ignores capitals and punctuation, such as a minus sign or a percent sign. Nothing was forgotten.`,
+    `Show the user #${id} and ${named}, and ask which should go. If all of them, forget #${id} again with also: ${JSON.stringify(different.map(String))}. To keep ${one ? named : 'one of them'}, ${deleted.length ? `first restore ${deleted.join(', ')} (gbrain restore), then` : 'first'} remember it in clearly different words with replaces: "${one ? different[0] : '<its id>'}", then forget #${id}.`);
   error.fix = { ask_user: true, argv: ['gbrain', 'forget', String(id), '--source', sourceId, '--also', different.join(',')], consent: [], actor: 'agent', requires_exclusive: false,
     why: `Forgets #${id} and ends ${named} with it.`, user_message: `Forgetting fact #${id} would also end ${named}, because gbrain ignores punctuation such as a minus sign when it forgets. Should ${one ? 'both' : 'all of them'} go?` };
   throw error;

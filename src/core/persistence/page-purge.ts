@@ -50,6 +50,7 @@ import { carryingNeedles, findRequestsCarrying, findRequestsForSlugs, JOURNAL_SW
   type IntentRedactionTarget, type JournalRecheck, type JournalSweep } from './intent-redaction.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { claimMarks } from '../facts-fence.ts';
+import { deletedPageFactSql, keepableFactSql } from '../facts/withdrawal.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { derivedRowsFrom, hideDerivedRows } from '../facts/derivation-inputs.ts';
@@ -309,19 +310,23 @@ async function journalLookup<T>(row: WriteRequest, point: PurgeLookupPoint, slug
 
 /**
  * #13216: a tombstone matches a claim without its punctuation, so purging a page that says "drift was -5ms" would also
- * drop "drift was 5ms" from another page about the same entity. The purge stops instead and names that fact.
+ * drop "drift was 5ms" from another page about the same entity, or from a soft-deleted page once it is restored. The purge
+ * stops instead and names that fact.
  */
 async function refusePurgeReachingOppositeFacts(tx: BrainEngine, sourceId: string, slug: string): Promise<void> {
-  const rows = await tx.executeRaw<{ id: number | string; fact: string; purged: string }>(`SELECT o.id, o.fact, p.fact AS purged
+  const rows = await tx.executeRaw<{ id: number | string; fact: string; purged: string; deleted_page: string | null }>(`SELECT o.id, o.fact, p.fact AS purged,
+      CASE WHEN ${deletedPageFactSql('o')} THEN o.source_markdown_slug END AS deleted_page
     FROM (SELECT fact, visibility, entity_slug FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')}) p
     JOIN facts o ON o.source_id=$1 AND o.visibility=p.visibility AND gbrain_fact_fingerprint(o.fact)=gbrain_fact_fingerprint(p.fact)
       AND (p.entity_slug IS NULL OR o.entity_slug=p.entity_slug OR ${unbackedEntitySql('o')})
-    WHERE o.expired_at IS NULL AND ${pageFactsSql('o')} IS NOT TRUE
+    WHERE ${keepableFactSql('o')} AND ${pageFactsSql('o')} IS NOT TRUE
     ORDER BY o.id`, [sourceId, slug]);
-  const ids = [...new Set(rows.filter(row => claimMarks(row.fact) !== claimMarks(row.purged)).map(row => `#${row.id}`))];
-  if (!ids.length) return;
-  throw opError('invalid_params', `purge_similar: purging ${slug} would also remove fact ${ids.join(', ')} from another page, because a purge ignores a sign such as a minus or a percent sign. Nothing was purged.`,
-    `Show the user ${ids.join(', ')}. To keep it, first remember it in clearly different words with replaces, such as "plus 5" for "5". If it should go too, forget it. Then purge ${slug} again.`);
+  const opposite = rows.filter(row => claimMarks(row.fact) !== claimMarks(row.purged));
+  if (!opposite.length) return;
+  const ids = [...new Set(opposite.map(row => `#${row.id}`))].join(', ');
+  const deleted = [...new Set(opposite.flatMap(row => row.deleted_page ?? []))];
+  throw opError('invalid_params', `purge_similar: purging ${slug} would also remove fact ${ids} from ${deleted.length ? `the deleted page ${deleted.join(', ')}, which can still be restored` : 'another page'}, because a purge ignores a sign such as a minus or a percent sign. Nothing was purged.`,
+    `Show the user ${ids}. ${deleted.length ? `Restore ${deleted.join(', ')} first (gbrain restore). ` : ''}To keep it, first remember it in clearly different words with replaces, such as "plus 5" for "5". If it should go too, forget it. Then purge ${slug} again.`);
 }
 
 /** The text-free tombstones of an owner-requested page purge: its facts, takes, and the content hash of the page and every retained version. */

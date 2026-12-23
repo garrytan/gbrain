@@ -444,7 +444,7 @@ async function projectCommitmentFact(
       return null;
     }
     const { writeSingleFact } = await import('../facts/write-single.ts');
-    return (await writeSingleFact(engine, opts.sourceId, { ...fact, derivation: opts.derivation, gate, remote: false })).id;
+    return (await writeSingleFact(engine, opts.sourceId, { ...fact, derivation: opts.derivation, gate, extracted: true, remote: false })).id;
   } catch (err) {
     const code = (err as { code?: unknown })?.code;
     if (transientDatabaseFailure(err) || transientInterruption(err) || (typeof code === 'string' && DOOR_TRANSIENT_CODES.has(code))) {

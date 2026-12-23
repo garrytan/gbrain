@@ -484,6 +484,48 @@ for (const backend of testBackends()) {
       expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was plus 5ms']);
     });
 
+    // Deleting a page for 72 hours expires its facts, and restoring it brings them back unless their claim was forgotten or purged.
+    for (const how of ['purge', 'forget'] as const) test(`a ${how} stops before it takes the opposite fact of a deleted page that can still be restored`, async () => {
+      const talk = `conversations/drift-${how}`;
+      const fence = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Clock drift was -5ms | fact | 1.0 | world | medium | | | manual | |\n';
+      await importFromContent(engine, BOB, `---\ntype: person\ntitle: Bob Example\n---\n\nBob Example works on design.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n${fence}<!--- gbrain:facts:end -->\n`, { noEmbed: true, sourceId: SRC });
+      await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
+      await seedConversationPage(talk, 'Clock drift was 5ms');
+      await publishConv(SRC, talk, [{ entity_slug: BOB, fact: 'Clock drift was 5ms', kind: 'fact', visibility: 'world', source: CONV_SOURCE }], { scope: 'full' });
+      const [kept, spoken] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts ORDER BY fact = 'Clock drift was 5ms'");
+      expect((await call('delete_page', { slug: BOB, force: true })).isError).toBe(false);
+      await runExtractFacts(engine, { sourceId: SRC });
+      expect(await engine.executeRaw('SELECT id FROM facts WHERE id = $1 AND expired_at IS NOT NULL', [kept!.id])).toHaveLength(1);
+
+      const take = () => (how === 'purge' ? call('delete_page', { slug: talk, force: true, purge: true }) : call('forget', { id: String(spoken!.id) }));
+      const refused = await take();
+      expect([refused.isError, refused.text.includes(`${how === 'purge' ? 'purge' : 'claim'}_similar`), refused.text.includes(`#${kept!.id}`), refused.text.includes(BOB)]).toEqual([true, true, true, true]);
+      expect(await tombstoneCount()).toBe(0);
+      expect(await engine.executeRaw('SELECT 1 FROM fact_withdrawals')).toEqual([]);
+
+      expect((await call('restore_page', { slug: BOB, force: true })).text).toContain('restored');
+      await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
+      expect((await call('get_page', { slug: BOB })).text).toContain('| Clock drift was -5ms |');
+      expect((await recallActive(BOB)).facts.map(f => f.fact)).toContain('Clock drift was -5ms');
+
+      // In other words first, as the refusal says; then nothing stands in the way.
+      expect((await rememberFor('Clock drift was minus 5ms', BOB, { replaces: String(kept!.id) })).status).toBe('superseded');
+      expect((await take()).isError).toBe(false);
+      await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
+      expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was minus 5ms']);
+    });
+
+    test('a forgotten fact on a deleted page does not stop the purge of its opposite', async () => {
+      const row = (fact: string, slug: string) => ({ entity_slug: BOB, fact, kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: slug, row_num: 1 });
+      await seedConversationPage('conversations/one', 'Clock drift was -5ms');
+      await seedConversationPage('conversations/two', 'Clock drift was 5ms');
+      const { ids: [first] } = await engine.insertFacts([row('Clock drift was -5ms', 'conversations/one')], { source_id: SRC });
+      const { ids: [second] } = await engine.insertFacts([row('Clock drift was 5ms', 'conversations/two')], { source_id: SRC });
+      expect((await call('forget', { id: String(first), also: [String(second)] })).isError).toBe(false);
+      expect((await call('delete_page', { slug: 'conversations/one', force: true })).isError).toBe(false);
+      expect((await call('delete_page', { slug: 'conversations/two', force: true, purge: true })).text).not.toContain('purge_similar');
+    });
+
     test('AS-BEFORE-2: recall shows both facts since #13216; repair offers one of them and says that it differs, and since #13216 a forget ends both only when told to', async () => {
       const seed = async () => {
         await engine.executeRaw('DELETE FROM facts');

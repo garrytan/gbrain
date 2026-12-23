@@ -544,8 +544,13 @@ export function sameClaimText(a: string, b: string): boolean {
   return normalizeClaimWhitespace(a) === normalizeClaimWhitespace(b);
 }
 
-/** `<`, `>`, `!=`, `$`, `%`, a minus or `~` before a number, and `-`, `/`, `:`, `*`, `^` or `,` between two digits. */
-const CLAIM_MARKS = /[<>]=?|!=|[$%]|(?<=\d\s*)[-\u2013/:*^](?=\s*\d)|(?<=\d),(?=\d)|(?<![\p{L}\p{N}])[-\u2013~](?=\s*\$?\s*\.?\d)/gu;
+/**
+ * `<`, `>`, `!=`, `$`, `%`, a minus or `~` before a number or an amount, `-`, `/`, `:`, `*`, `^` or `,` between two digits,
+ * the plus or minus of a grade or blood group ("BBB-", "O-"), an amount in parentheses ("(12%)", a loss in accounting),
+ * and foot and inch marks. It reads text whose whitespace is single spaces, and no part of it can match a long run.
+ */
+const CLAIM_MARKS = /[<>]=?|!=|[$%]|(?<=\d ?)[-\u2013/:*^](?= ?\d)|(?<=\d),(?=\d)|(?<![\p{L}\p{N}])[-\u2013~](?= ?(?:\p{Sc}|[A-Z]{3}(?![\p{L}\p{N}]))? ?\.?\d)|(?<=(?<![\p{L}\p{N}])\p{Lu}{1,3})[-\u2013](?![\p{L}\p{N}])|\((?= ?(?:\p{Sc} ?[\d.,]{1,30} ?\p{L}{0,3}|[\d.,]{1,30} ?%) ?\))|(?<=\d)['"\u2019\u201d]/gu;
+const MARK_ALIAS: Readonly<Record<string, string>> = { '\u2013': '-', '\u2019': "'", '\u201d': '"' };
 
 /**
  * The marks in a claim that change a number or a comparison, each with its place among the letters, digits and symbols.
@@ -553,9 +558,12 @@ const CLAIM_MARKS = /[<>]=?|!=|[$%]|(?<=\d\s*)[-\u2013/:*^](?=\s*\d)|(?<=\d),(?=
  * are still two facts (#13216). Text that differs only in other punctuation, capitals or spacing has the same marks.
  */
 export function claimMarks(claim: string): string {
-  let marks = '';
-  for (const { 0: mark, index } of claim.matchAll(CLAIM_MARKS)) {
-    marks += `${claim.slice(0, index).replace(/[\s\p{P}\p{S}]/gu, '').length}${mark === '\u2013' ? '-' : mark} `;
+  const text = claim.replace(/\s+/g, ' ');
+  let marks = '', place = 0, read = 0;
+  for (const { 0: mark, index } of text.matchAll(CLAIM_MARKS)) {
+    place += text.slice(read, index).replace(/[\s\p{P}\p{S}]/gu, '').length;
+    read = index;
+    marks += `${place}${MARK_ALIAS[mark] ?? mark} `;
   }
   return marks;
 }

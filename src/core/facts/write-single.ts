@@ -78,6 +78,8 @@ export interface SingleFactInput {
   confidence?: number;
   /** #5575 I2: a deriver's taint (e.g. loops extraction from an email page); the new row gets its tier and input edges. */
   derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] };
+  /** A fact gbrain read by itself, such as a commitment in an email: it ends no close fact as its older version, and only the same text counts as a duplicate (#13216). */
+  extracted?: boolean;
   /** #5575 B3: the caller's write-gate decision (an `insert`); a flag records its receipt on the new row. */
   gate?: GatedRowDecision;
   /**
@@ -169,7 +171,7 @@ export async function writeSingleFact(
     const { publishManagedEntityFacts } = await import('./managed-fact-write.ts');
     const written = await publishManagedEntityFacts(engine, sourceId, resolvedSlug, [{ fact: factText, kind, notability: 'medium',
       source: input.provenance, visibility, confidence: input.confidence ?? 1.0, validFrom: null, validUntil,
-      embedding, embedding_model: embeddingModel, sessionId: input.sessionId ?? null }], { supersede: true, attributeFallback: true, requestedAt: new Date(), derivation: input.derivation });
+      embedding, embedding_model: embeddingModel, sessionId: input.sessionId ?? null }], { supersede: input.extracted !== true, attributeFallback: true, requestedAt: new Date(), derivation: input.derivation });
     const [stored] = await engine.executeRaw<{ entity_slug: string | null }>('SELECT entity_slug FROM facts WHERE id=$1', [written.ids[0]]);
     return { id: written.ids[0], status: written.superseded ? 'superseded' : written.inserted ? 'inserted' : 'duplicate', entity_slug: stored?.entity_slug ?? null,
       valid_until: validUntil, degraded_dedup: degradedDedup };
@@ -178,12 +180,13 @@ export async function writeSingleFact(
   // Dedup + supersession decision (#5152): the same SQL-first decision the
   // managed path and the backstop use. Exact fingerprint first (NULL-entity
   // aware), then cosine when an embedding exists; a cosine match of the same
-  // kind is an update (X1), a different kind a duplicate. A private-sourced
+  // kind is an update (X1), a different kind a duplicate; an extracted fact
+  // updates nothing. A private-sourced
   // candidate is visible only to a trusted local caller.
   let supersedeId: number | null = null;
   const excludePrivate = await resolveExcludePrivatePages(engine, input.remote);
   const decision = await decideSingleFact(engine, sourceId, { fact: factText, kind, visibility, entity_slug: resolvedSlug },
-    embedding, embeddingModel, input.provenance, { excludePrivate });
+    embedding, embeddingModel, input.provenance, { excludePrivate, ...(input.extracted ? { dropOnly: true } : {}) });
   if (decision.status === 'duplicate') {
     return {
       id: decision.candidate!.id,

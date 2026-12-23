@@ -7,6 +7,7 @@
  * `test/fixtures/facts/close-pairs.tsv` is made up.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
@@ -16,11 +17,15 @@ import { checkFactAgainstSaved, runFactsBackstop } from '../../src/core/facts/ba
 import { sameClaimText } from '../../src/core/facts-fence.ts';
 import { runFactsRelink } from '../../src/core/facts/relink.ts';
 import { decideSingleFact } from '../../src/core/facts/single-prepare.ts';
+import { runLoopsExtract } from '../../src/core/google/loops-extract.ts';
+import { importFromContent } from '../../src/core/import-file.ts';
 import { operationsByName, type OperationError } from '../../src/core/operations.ts';
+import { submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
 import { withCoordinatedWrite, withTrustPromotion } from '../../src/core/persistence/context.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { handleToolCall } from '../../src/mcp/server.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { managedSource, PERSON } from '../pathological/managed-fixture.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { TEST_WRITE_ATTRIBUTION } from '../helpers/write-attribution.ts';
 
@@ -296,6 +301,33 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
     expect(await runFactsRelink(engine, { sourceId: 'default', config: { engine: engine.kind } as never, llm: false })).toMatchObject({ linked: 0, deduped: 1 });
     expect(await measured()).toEqual(claims);
   }, 60_000);
+
+  // A promise gbrain reads in an email took the place of the closest saved one: the invoice for April ended the one for March.
+  const PROMISES = ['Pay Acme Example the invoice for March 2026.', 'Pay Acme Example the invoice for April 2026.', 'Pay Acme Example the invoice for April 2026.'];
+  const readEmails = async (brain: BrainEngine, sourceId: string, put: (slug: string, content: string) => Promise<unknown>) => {
+    configureGateway({ embedding_model: MODEL, embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'test-key', ANTHROPIC_API_KEY: 'test-key' } });
+    for (const [i, text] of PROMISES.entries()) {
+      const slug = `emails/invoice-${i}`;
+      await put(slug, `---\ntype: email\ntitle: Invoice ${i}\nthread_id: thread-${i}\ndate: 2026-08-20T10:00:00Z\n---\n\nFrom: billing@acme-example.com\n\n${text}\n`);
+      __setChatTransportForTests((async () => ({ text: JSON.stringify({ commitments: [{ direction: 'owed_by_me', text, counterparty_name: 'Acme Example', counterparty_email: null, due_iso: null, quote: text }], decisions_pending: [] }), blocks: [], stopReason: 'end', model: 'test:stub', providerId: 'test',
+        usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 } })) as never);
+      expect((await runLoopsExtract(brain, { sourceId, slug })).status).toBe('extracted');
+    }
+    return (await brain.executeRaw<{ fact: string }>("SELECT fact FROM facts WHERE kind = 'commitment' AND expired_at IS NULL ORDER BY id")).map(row => row.fact);
+  };
+  test('promises read in two emails both stay, and the same promise is saved once', async () => {
+    expect(await readEmails(engine, 'default', (slug, content) => importFromContent(engine, slug, content, { noEmbed: true, sourceId: 'default' }))).toEqual(PROMISES.slice(0, 2));
+  }, 60_000);
+
+  test('promises read in two emails both stay on a managed brain', async () => {
+    await managedSource(backend === 'postgres' ? process.env.DATABASE_URL : undefined, async s => { await s.put(ENTITY, PERSON('Acme Example', 'A synthetic company.')); }, async s => {
+      await s.engine.setConfig('facts.supersession_thresholds', JSON.stringify({ [`${MODEL}@${DIMS}`]: 0.95 }));
+      // The fixture's own `put` turns embeddings off for the brain's writer.
+      const ctx = { engine: s.engine, sourceId: s.sourceId, remote: false as const, config: { engine: s.engine.kind, embedding_model: MODEL, embedding_dimensions: DIMS }, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
+      const put = (slug: string, content: string) => submitPageMutation(ctx as never, { operation: 'put_page', params: { slug, content, request_id: randomUUID() } });
+      expect(await readEmails(s.engine, s.sourceId, put)).toEqual(PROMISES.slice(0, 2));
+    });
+  }, 180_000);
 
   test('a remote forget is refused without naming a fact its caller cannot read', async () => {
     for (const claim of PUNCTUATED[0]) await savePage(claim);

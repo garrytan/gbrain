@@ -56,7 +56,8 @@ const ANY_DELETED_PAGE_SQL = 'EXISTS (SELECT 1 FROM pages elig_dany WHERE elig_d
 const ANY_QUARANTINED_PAGE_SQL = `EXISTS (SELECT 1 FROM pages elig_qany WHERE elig_qany.deleted_at IS NULL AND (elig_qany.frontmatter ? '${QUARANTINE_KEY}') LIMIT 1)`;
 const ANY_REDERIVE_SQL = 'EXISTS (SELECT 1 FROM needs_rederive elig_nr_any LIMIT 1)';
 
-function factWithdrawnArmSql(alias: string): string {
+/** A row for each withdrawal that covers the fact, expired or not. */
+export function factWithdrawnArmSql(alias: string): string {
   const split = withdrawalCoversRowSplitSql('elig_fw', alias);
   return `SELECT 1 FROM (SELECT gbrain_fact_fingerprint(${alias}.fact) AS fp, gbrain_fact_fingerprint_v1(${alias}.fact) AS fp_v1 OFFSET 0) elig_fp WHERE EXISTS (SELECT 1 FROM fact_withdrawals elig_fw WHERE elig_fw.source_id = ${alias}.source_id AND elig_fw.visibility = ${alias}.visibility AND elig_fw.fact_hash IN (elig_fp.fp, elig_fp.fp_v1) AND (${split.keyed} OR (${split.rowUnbacked} AND ${split.subjectReachesUnbacked})))`;
 }

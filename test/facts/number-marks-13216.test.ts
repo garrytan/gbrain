@@ -12,6 +12,8 @@ import { replaceConversationFacts } from '../../src/core/facts/conversation-publ
 import { claimMarks } from '../../src/core/facts-fence.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { paramCallable } from '../../src/mcp/surface.ts';
 import { handleToolCall } from '../../src/mcp/server.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -25,6 +27,11 @@ const DIFFERENT = [
   ['The partner discount is 20', 'The partner discount is 20%'],
   ['The shift is 9-5', 'The shift is 9/5'],
   ['The loss was -$5 per seat', 'The loss was $5 per seat'],
+  ['The quarter closed at -\u20ac5M', 'The quarter closed at \u20ac5M'],
+  ['The quarter closed at -USD 5M', 'The quarter closed at USD 5M'],
+  ['Operating margin (12%)', 'Operating margin 12%'],
+  ['The bond is rated BBB-', 'The bond is rated BBB'],
+  ['The tube is 5\' long', 'The tube is 5" long'],
 ] as const;
 const SAME = [
   ['Alice Example calls it "Atlas".', 'alice example calls it \u201cAtlas\u201d'],
@@ -33,12 +40,20 @@ const SAME = [
   ['Open 9-5', 'Open 9 \u2013 5.'],
   ['Alice Example is a part-time cook', 'Alice Example is a part time cook'],
   ['The COVID-19 clinic closed', 'The COVID 19 clinic closed'],
+  ['The size is 5\u2019 6\u201d', 'The size is 5\' 6"'],
+  ['The BBB-rated bond matured', 'The BBB rated bond matured'],
 ] as const;
 
 describe('claimMarks', () => {
   for (const [a, b] of [...DIFFERENT, ['Up to 1,000 or 2 units', 'Up to 1 000 or 2 units'], ['a != b', 'a = b'], ['5 <= x', '5 < x'], ['-5 and 5', '5 and -5'], ['The meeting is at 10:30', 'The meeting is at 10-30']] as const) {
     test(`differ: ${a} | ${b}`, () => { expect(claimMarks(a)).not.toBe(claimMarks(b)); });
   }
+  test('a long run of marks or spaces takes no longer than its length', () => {
+    const started = performance.now();
+    for (const part of ['%', '- ', '(', '5-', '$5 ', '-        ', "5'", 'A-', '(5 ', '- 5']) claimMarks(part.repeat(100_000));
+    claimMarks(`is -${' '.repeat(200_000)}x`);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
   for (const [a, b] of SAME) test(`agree: ${a} | ${b}`, () => { expect(claimMarks(a)).toBe(claimMarks(b)); });
 });
 
@@ -55,7 +70,7 @@ for (const backend of testBackends()) describe(`#13216 facts that differ in a si
     await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
     await engine.putPage(ENTITY, { type: 'company', title: 'Acme Example', compiled_truth: 'A synthetic company.', timeline: '', frontmatter: {} });
   }, 180_000);
-  beforeEach(async () => { await engine.executeRaw('DELETE FROM facts'); });
+  beforeEach(async () => { await engine.executeRaw('DELETE FROM facts'); await engine.executeRaw('DELETE FROM fact_withdrawals'); });
   afterEach(() => { __setEmbedTransportForTests(null); resetGateway(); });
   afterAll(async () => { await close?.(); }, 60_000);
 
@@ -95,6 +110,22 @@ for (const backend of testBackends()) describe(`#13216 facts that differ in a si
     const { facts } = await operationsByName.recall!.handler(ctx, { entity: ENTITY, limit: 50 }) as { facts: Array<{ fact: string }> };
     expect(facts).toHaveLength(2);
     for (const fact of pair) expect(facts.filter(row => row.fact.includes(fact))).toHaveLength(1);
+  }, 60_000);
+
+  test('an agent on the small tool lists can end both once the user agreed', async () => {
+    const pair = DIFFERENT[0];
+    const [first, second] = [await remember(pair[0], { visibility: 'world' }), await remember(pair[1], { visibility: 'world' })];
+    for (const surface of ['starter', 'core'] as const) {
+      const call = (more: Record<string, unknown>) => dispatchToolCall(engine, 'forget', { fact_id: first.id, ...more }, { remote: true, transport: 'stdio', surface, sourceId: 'default' } as never);
+      const refused = await call({});
+      expect([surface, refused.isError, JSON.stringify(refused.content).includes('claim_similar')]).toEqual([surface, true, true]);
+      if (surface === 'starter') expect(await active()).toEqual([...pair]);
+      else {
+        expect((await call({ also: [second.id] })).isError ?? false).toBe(false);
+        expect(await active()).toEqual([]);
+      }
+    }
+    expect(paramCallable(operationsByName.forget!, 'also', 'starter')).toBe(true);
   }, 60_000);
 
   test('remember with replaces corrects a wrong sign', async () => {
