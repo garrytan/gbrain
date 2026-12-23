@@ -413,6 +413,27 @@ for (const kind of testBackends()) {
       await load(one(7, '', '0'));
       expect(await now()).toEqual(before);
     }), 120_000);
+
+    test('a withheld row goes back as it was written, and still names the row that replaced it', () => withEnv(env, async () => {
+      const wide = `| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim_metric | claim_value | claim_unit | claim_period |\n|${'---|'.repeat(14)}`;
+      const row = (n: number, claim: string, context: string, value: string, note = '') => `| ${n} | ${claim} | fact | 0.734 | world | medium | ${DATE} |  | invoice |  ${context} | total | ${value} |  |  |${note}`;
+      const written = (...lines: string[]) => file(`<!--- gbrain:facts:begin -->\n${wide}\n${lines.join('\n')}\n<!--- gbrain:facts:end -->`);
+      await load(written(row(1, FACT, '', '€1,200'), row(2, `~~${FACT}~~`, 'superseded by #1', '9007199254740993')));
+      await load(written(row(1, 'Owns a kite.', '', '€15')));
+      const body = (await now()).body, line = (value: string) => body.split('\n').find(l => l.includes(value)) ?? '';
+      expect(line('€15')).toBe(row(1, 'Owns a kite.', '', '€15'));
+      const kept = /^\| (\d+) \| ~~Keeps/.exec(line('€1,200'))?.[1];
+      expect(line('€1,200')).toContain('| 0.734 |');
+      expect(line('9007199254740993')).toContain(`superseded by #${kept}`);
+      expect(new Set((await rows()).map(r => r.n)).size).toBe((await rows()).length);
+      // The same row for another amount is another row.
+      await load(written(row(1, FACT, '', '$1,200')));
+      expect((await now()).body).toContain('€1,200');
+      expect((await now()).body).toContain('$1,200');
+      const before = await now();
+      await load(written(row(1, FACT, '', '$1,200')));
+      expect(await now()).toEqual(before);
+    }), 120_000);
   });
 
   describe(`what closes and opens a source (${kind})`, () => {

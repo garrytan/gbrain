@@ -1,11 +1,11 @@
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { factsFenceView, FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, replaceOrInsertFactsFence, type FactsFenceParseResult, type ParsedFact } from './facts-fence.ts';
-import { FenceRewriteRefusal, fenceRewriteWarnings } from './fence-shared.ts';
+import { FenceRewriteRefusal, fenceRewriteWarnings, stripStrikethrough } from './fence-shared.ts';
 import { loadFenceChunkOverlay } from './eligibility/fence-overlay.ts';
 import { bodyUnread, fenceBody, pageBodyOverCeilingError } from './page-body/page-shape.ts';
 import { segmentedFactsFenceView } from './page-body/segment-facts.ts';
-import { extractRawRows, primaryFence, type RawFence } from './fence-repair/raw-rows.ts';
+import { extractRawRows, primaryFence, rowNumOf, type RawFence } from './fence-repair/raw-rows.ts';
 import { fenceMessage } from './fence-repair/reasons.ts';
 import { fenceOperationError, scanCanonicalFences, targetFenceRefusal } from './fence-repair/refusal.ts';
 import { cellValid } from './fence-repair/schema.ts';
@@ -14,7 +14,7 @@ import { locateOutsideCode, protectedRegions } from './fence-scan.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 import { PROTECTED_PAIRS, renderFactsRegion } from './remote-body.ts';
 import { isInt4RowRef } from './facts/supersede-resolve.ts';
-import { addFactRow } from './facts/fence-in-place.ts';
+import { appendFactCells } from './facts/fence-in-place.ts';
 
 const factsDefect = (body: string, section: FenceSection, slug: string) =>
   scanCanonicalFences(section === 'body' ? { slug, compiled_truth: body } : { slug, compiled_truth: '', timeline: body }).defects.find(defect => defect.fence === 'facts');
@@ -272,38 +272,55 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
 
 /**
  * Puts back the facts a restore withheld that a file leaves out or changes: they stay on their page until the owner decides.
- * Every row of the file stays as it is. A withheld row whose number the file gives to another row, in either section, gets
- * the next free one. A table that cannot take a row refuses the file.
+ * Every row of the file stays as it is, and a withheld row goes in as it was written. One whose number the file gives to
+ * another row, in either section, gets the next free one. A table that cannot take a row refuses the file.
  */
 export async function keepWithheldRows(engine: BrainEngine, slug: string, parsed: { compiled_truth: string; timeline: string }, existing: Page | null): Promise<void> {
   if (!existing) return;
   const { readWithheldStatements } = await import('./belief/closed-sources.ts'), stored = fenceBody(existing), columns = ['compiled_truth', 'timeline'] as const;
   const withheld = new Set((await readWithheldStatements(engine, existing.source_id, Object.values(stored))).map(claim => claim.trim()));
   if (!withheld.size) return;
-  const rows = (text: string) => parseAllFactsFencesFor(text, { slug }).facts;
   const { preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
-  /** Everything a row says but its number. A table that is written again keeps two digits of a confidence. */
-  const says = (row: ParsedFact) => JSON.stringify(Object.entries({ ...row, rowNum: 0, confidence: row.confidence.toFixed(2) }).filter(([, value]) => value !== undefined).sort());
-  const missing: Record<typeof columns[number], ParsedFact[]> = { compiled_truth: [], timeline: [] };
+  const section = (column: typeof columns[number]) => column === 'timeline' ? 'timeline' as const : 'body' as const;
+  /** The rows of a section as they are written: their number, claim and what each says but its number. A table written again keeps two digits of a confidence. */
+  const rows = (text: string, column: typeof columns[number]) => extractRawRows(text, section(column)).fences.filter(f => f.kind === 'facts').flatMap(fence => fence.rows.map(row => {
+    const cells = new Map([...row.byColumn].map(([name, cell]) => [name, cell.text])), claim = stripStrikethrough(cells.get('claim') ?? ''), said = new Map(cells);
+    said.delete('#');
+    if (Number(said.get('confidence'))) said.set('confidence', Number(said.get('confidence')).toFixed(2));
+    const says = JSON.stringify([[...said].filter(([, value]) => value).sort(), row.extra.map(cell => cell.text)]);
+    return { number: rowNumOf(fence, row), cells, claim, says, whole: row.extra.every(cell => !cell.text) };
+  }));
+  const file = columns.flatMap(column => rows(parsed[column], column)), used = new Set(file.map(row => row.number)), moved = new Map<number, number>();
+  const missing: Array<ReturnType<typeof rows>[number] & { column: typeof columns[number] }> = [];
   for (const column of columns) {
     // What the file's rows say once this import has crossed out the withdrawn ones, as the stored rows are.
-    const here = rows(await preserveWithdrawnFenceRows(engine, existing.source_id, parsed[column], slug)).map(says);
-    missing[column] = rows(stored[column]).filter(f => {
-      if (f.active || !withheld.has(f.claim.trim())) return false;
-      const at = here.indexOf(says(f));
+    const here = rows(await preserveWithdrawnFenceRows(engine, existing.source_id, parsed[column], slug), column);
+    for (const row of rows(stored[column], column)) {
+      if (!row.claim.struck || !withheld.has(row.claim.text.trim())) continue;
+      const at = here.findIndex(same => same.says === row.says);
+      if (at === -1) missing.push({ ...row, column });
+      else if (row.number !== null) moved.set(row.number, here[at]!.number ?? row.number);
       if (at !== -1) here.splice(at, 1);
-      return at === -1;
-    });
+    }
   }
-  const used = new Set(columns.flatMap(column => rows(parsed[column])).map(f => f.rowNum));
-  let last = Math.max(0, ...used, ...columns.flatMap(column => missing[column]).map(f => f.rowNum));
-  for (const column of columns) for (const fact of missing[column]) {
-    const rowNum = used.has(fact.rowNum) ? ++last : fact.rowNum;
-    used.add(rowNum);
-    try { parsed[column] = addFactRow(parsed[column], { ...fact, rowNum }, { slug }); } catch (error) {
+  let last = Math.max(0, ...[...file, ...missing].map(row => row.number ?? 0));
+  for (const row of missing) {
+    const number = row.number === null || used.has(row.number) ? ++last : row.number;
+    used.add(number);
+    if (row.number !== null) moved.set(row.number, number);
+    row.cells.set('#', String(number));
+  }
+  for (const column of columns) {
+    const add = missing.filter(row => row.column === column);
+    if (!add.length) continue;
+    // What a withheld row says of another one follows that one to its new number.
+    for (const { cells } of add) cells.set('context', (cells.get('context') ?? '').replace(/(superseded by #)(\d+)/i, (_, words: string, number: string) => `${words}${moved.get(Number(number)) ?? number}`));
+    try {
+      if (!add.every(row => row.whole)) throw new FenceRewriteRefusal('facts', []);
+      parsed[column] = appendFactCells(parsed[column], add.map(row => row.cells), { slug });
+    } catch (error) {
       if (!(error instanceof FenceRewriteRefusal)) throw error;
-      const section = column === 'timeline' ? 'timeline' as const : 'body' as const;
-      throw fenceOperationError(factsDefect(parsed[column], section, slug) ?? { fence: 'facts', section, reason: 'unparseable', rows: [], columns: [], line: null }, slug, existing.source_id);
+      throw fenceOperationError(factsDefect(parsed[column], section(column), slug) ?? { fence: 'facts', section: section(column), reason: 'unparseable', rows: [], columns: [], line: null }, slug, existing.source_id);
     }
   }
 }
