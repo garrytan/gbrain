@@ -135,13 +135,15 @@ export function normalizeDirectUrl(primaryUrl: string, override?: string | null)
   return deriveDirectUrl(candidate) ?? deriveDirectUrl(primaryUrl);
 }
 
+const directUrlFromEnv = (): string | undefined => process.env.GBRAIN_DIRECT_DATABASE_URL;
+
 /**
  * Where the direct addresses of the brain at `url` lead right now (#13736). The direct pool opens later than the main
  * one, so read this when the main pool is created and keep it with that address.
  */
 export function directPlaces(url: string): Map<string, Place> {
   const places = new Map<string, Place>();
-  for (const direct of [normalizeDirectUrl(url, process.env.GBRAIN_DIRECT_DATABASE_URL), deriveSessionPoolerUrl(url)]) {
+  for (const direct of [normalizeDirectUrl(url, directUrlFromEnv()), deriveSessionPoolerUrl(url)]) {
     if (!direct) continue;
     try { places.set(addressKey(direct), addressOf(postgres(direct, withPgTls(direct, {})))); }
     catch { /* The driver can't read this address; the direct pool reports that when something needs it. */ }
@@ -227,7 +229,7 @@ export class ConnectionManager {
       this._isSupabase = isSupabasePoolerUrl(opts.url);
       // Direct URL: explicit override > env > derive > null. Pooler-shaped
       // overrides are normalized to a real direct host (or dropped).
-      const envOverride = opts.directUrlFromEnv === false ? undefined : process.env.GBRAIN_DIRECT_DATABASE_URL;
+      const envOverride = opts.directUrlFromEnv === false ? undefined : directUrlFromEnv();
       const override = opts.directUrl ?? envOverride;
       this._directUrl = normalizeDirectUrl(opts.url, override);
       // #1915: an operator override is respected as-is — never second-guessed

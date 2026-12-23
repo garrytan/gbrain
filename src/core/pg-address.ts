@@ -39,8 +39,9 @@ export function keepAddress(url: string, pool: Pool, beside: Map<string, Place> 
   const key = addressKey(url);
   const place = addressOf(pool);
   const first = kept.get(key);
-  if (!first) kept.set(key, { place, beside });
-  else if (JSON.stringify(first.place) !== JSON.stringify(place)) throw addressMismatchError();
+  if (!first) { kept.set(key, { place, beside }); return; }
+  if (JSON.stringify(first.place) !== JSON.stringify(place)) throw addressMismatchError();
+  for (const [direct, led] of beside) if (!first.beside.has(direct)) first.beside.set(direct, led);
 }
 
 /**
