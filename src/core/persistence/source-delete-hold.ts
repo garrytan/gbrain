@@ -23,7 +23,7 @@ import type { BrainEngine } from '../engine.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST } from '../facts/gone-page-facts.ts';
 import { tablesReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
-import { TRUSTED_IMPORTER_VIAS } from './content-author-schema.ts';
+import { TRUSTED_IMPORTER_VIAS } from './importer-vias.ts';
 import { OWED_PURGE_OP } from './derived-origin-hold.ts';
 
 export const SOURCE_DELETE_TOMBSTONE_OP = 'source-delete-tombstone';

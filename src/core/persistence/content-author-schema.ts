@@ -26,9 +26,10 @@
  * DDL's lock is released before the scan).
  */
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
+import { TRUSTED_IMPORTER_VIAS } from './importer-vias.ts';
 
-/** Provenance of the local importers whose pages carry speaker and transcript-layout trust. */
-export const TRUSTED_IMPORTER_VIAS: readonly string[] = ['cli:transcripts-ingest', 'cli:transcripts-archive'];
+export { TRUSTED_IMPORTER_VIAS };
+
 /** Connector source kinds whose sync is a trusted importer; a connector write declares `connector:<connector>`. */
 export const CONNECTOR_AUTHOR_KINDS: readonly string[] = ['google', 'imessage', 'meetings'];
 export const CONNECTOR_AUTHOR_PREFIX = 'connector:';
