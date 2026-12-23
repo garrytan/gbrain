@@ -169,12 +169,14 @@ for (const kind of testBackends()) {
 
     test('an answer whose graph evidence names a private page is private', async () => {
       const link = (from: string, to: string, type: string) => engine.addLink(from, to, '', type, 'test', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' });
-      const ask = async () => {
-        await engine.executeRaw("DELETE FROM pages WHERE slug LIKE 'synthesis/%'");
+      const ask = async (question: string) => {
+        const before = await saved('synthesis/%');
         prompts.length = 0;
-        await cli(() => runThinkCli(engine, ['Who founded the companies Alice Example invested in?', '--save']));
+        await cli(() => runThinkCli(engine, [question, '--save']));
         expect(prompts.join('\n')).toMatch(/Graph evidence[^\n]*companies\/quiet-example/);
-        return (await saved('synthesis/%'))[0]!;
+        const added = (await saved('synthesis/%')).filter(slug => !before.includes(slug));
+        expect(added).toHaveLength(1);
+        return added[0]!;
       };
       const company = (frontmatter: Record<string, unknown>) => engine.putPage('companies/quiet-example', { type: 'company', title: 'Quiet Example', compiled_truth: '', timeline: '', frontmatter }, { sourceId: 'default' });
       for (const [slug, title] of [['people/alice-example', 'Alice Example'], ['people/bob-example', 'Bob Example']] as const) {
@@ -184,9 +186,12 @@ for (const kind of testBackends()) {
       await company({});
       await link('people/alice-example', 'companies/quiet-example', 'invested_in');
       await link('people/bob-example', 'companies/quiet-example', 'founded');
-      expect(await othersSee(await ask())).toContain(SAID);
+      expect(await remote('get_page', { slug: await ask('Who founded the companies Alice Example invested in?') })).toContain(SAID);
       await company({ visibility: 'private' });
-      expect(await othersSee(await ask())).not.toContain(SAID);
+      const quiet = await ask('Who founded the companies that Alice Example invested in?');
+      expect(await ownerSees(quiet)).toContain(SAID);
+      expect(await remote('get_page', { slug: quiet })).not.toContain(SAID);
+      expect(await storedLabels(engine, quiet)).toEqual(['private']);
     }, 60_000);
 
     test('new text from a private page closes a page somebody had opened', async () => {
