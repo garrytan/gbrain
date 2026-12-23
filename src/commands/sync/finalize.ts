@@ -501,7 +501,7 @@ async function applyBookmarkGate(
     // "fresh". The checkpoint rows clear here — CONVERGENCE CONTRACT: sync
     // convergence == IMPORT convergence; downstream extract/facts/embed is
     // decoupled (its own resumable stale sweeps).
-    // Astra P7-OV-B2: persist forced --skip-failed origin_unknown holds BEFORE advancing last_commit so a crash never loses them.
+    // Persist forced --skip-failed origin_unknown holds BEFORE advancing last_commit so a crash never loses them.
     if (!company && opts.skipFailed === true && plan.skippedOriginUnknown?.length && plan.holds) {
       for (const pair of plan.skippedOriginUnknown) {
         await holdStorageInvalidRename(engine, plan.holds, { root: plan.syncImportRoot, ...pair, reason: 'origin_unknown', force: true });

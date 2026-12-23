@@ -30,6 +30,7 @@ import { isWindowsColonTarget } from '../../core/persistence/native-file-target.
 import { ERROR_CATALOGUE } from '../../core/error-catalogue.ts';
 import { enginePoolStats } from '../../core/postgres-engine/pool-stats.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
+import { tagClassicDbOnlyImportOpts } from '../../core/persistence/source-storage.ts';
 import { destinationSlugOf, hasClassicDbOnlyConfig, loadReplayCheckpoint } from './db-only.ts';
 import { clearLegacyHold, holdClassicFile, holdRefusedImport, holdStorageInvalidRename, inheritExcludedCopyLabels, noteScreenedImport, type LegacyHolds } from './holds.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
@@ -337,7 +338,7 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     progress.tick(1, `skip:${path}`);
     return;
   }
-  // Astra P9-OV-9: downgraded D+A retry after an interrupted full replay must not clobber post-replay DB edits.
+  // Downgraded D+A retry after an interrupted full replay must not clobber post-replay DB edits.
   const replayExpected = !company ? ctx.replayByDest?.get(path) : undefined;
   if (replayExpected) {
     const sid = opts.sourceId ?? DEFAULT_SOURCE_ID;
@@ -392,7 +393,7 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     const result = await observed(pacer, () =>
       isImageImportPath(path) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? importImageFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId })
-        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), dbOnlyScope }));
+        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, tagClassicDbOnlyImportOpts({ noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) }, { scope: dbOnlyScope })));
     noteTypeWarning(run, result.type_warning);
     noteScreenedImport(holds, path, result);
     if (await holdRefusedImport(eng, holds, path, filePath, result)) {

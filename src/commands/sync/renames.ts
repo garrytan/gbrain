@@ -41,6 +41,7 @@ import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { recordFallbackRename } from '../../core/belief/identity.ts';
 import { markBeliefCommits } from '../../core/belief/append.ts';
 import { isRestrictedFrontmatter } from '../../core/import-identity.ts';
+import { tagClassicDbOnlyImportOpts } from '../../core/persistence/source-storage.ts';
 import { chainVacatedOrigins, classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isOriginAbsentOnDisk, isWithinDbOnlyMove, loadReplayCheckpoint, orderChainedRenames } from './db-only.ts';
 import { normalizeSlug } from '../../core/utils.ts';
 
@@ -329,7 +330,7 @@ async function applyRename(
     }
   }
   const sidForRename = renameOpts?.sourceId ?? DEFAULT_SOURCE_ID;
-  // Opus #2 (P10-OV-4): check held origin liveness by pageId before renamePageOntoSlug so a deleted/purged hold never revives a tombstone or renames an unrelated replacement page.
+  // Check held origin liveness by pageId before renamePageOntoSlug so a deleted/purged hold never revives a tombstone or renames an unrelated replacement page.
   let heldOriginDeleted = false;
   let skipHeldRename = false;
   if (!plan.company && holds?.existing.has(to)) {
@@ -349,7 +350,7 @@ async function applyRename(
       }
     }
   }
-  // Opus #5 / Astra (P7-OV-B3 + P9-OV-9): consult priorReplays before renamePageOntoSlug so an already-replayed chain (b->c, a->b) never false-collides with live_destination and post-replay DB edits stay protected.
+  // Consult priorReplays before renamePageOntoSlug so an already-replayed chain (b->c, a->b) never false-collides with live_destination and post-replay DB edits stay protected.
   let alreadyReplayed = false;
   if (!originProtected && !skipHeldRename) {
     const replayExpected = ctx.priorReplays.get(`${from}\0${to}`);
@@ -404,7 +405,7 @@ async function applyRename(
   } else if ((oldSlug === undefined || heldOriginDeleted) && !plan.company && holds?.existing.has(to)) {
     await inheritDeletedHoldLabels(engine, holds, plan.dbOnlyScope, to, filePath);
   }
-  // Astra #7 (P9-OV-9): incremental retry after an interrupted full replay must honor the replay revision guard.
+  // Incremental retry after an interrupted full replay must honor the replay revision guard.
   if (!renameApplied && !originProtected && renameOutcome !== 'live_destination') {
     const replayExpected = ctx.priorReplays.get(`${from}\0${to}`);
     if (replayExpected) {
@@ -449,7 +450,7 @@ async function applyRename(
       // through importFile threw UTF-8 errors). Same gate as import.ts.
       const result = isImageImportPath(to) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId })
-        : await importFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), dbOnlyScope: !plan.company ? plan.dbOnlyScope : undefined });
+        : await importFile(engine, filePath, to, tagClassicDbOnlyImportOpts({ noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) }, !plan.company ? { scope: plan.dbOnlyScope } : undefined));
       importResult = result;
       noteTypeWarning(run, result.type_warning);
       noteScreenedImport(holds, to, result);

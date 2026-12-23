@@ -7,12 +7,11 @@ import { existsSync, realpathSync } from 'fs';
 import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
-import { maintenanceBeliefTransaction } from './belief/writers.ts';
 import { classifyPreservedSourcePath } from './classic-file-holds.ts';
-import { bindOrigin } from './persistence/origin-guard.ts';
 import {
   classicDbOnlyVerdict,
   hasClassicDbOnlyConfig,
+  readBoundedPageBody,
   resolveSourceDbOnlyScope,
   type ClassicDbOnlyScope,
 } from './persistence/source-storage.ts';
@@ -85,8 +84,9 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
   }
   if (evidence === 'move') return { kind: 'move', dupSlug: dup.slug, dupSourcePath: dupSourcePath! };
   if (sameContent) return { kind: 'duplicate', dupSlug: dup.slug };
+  const incomingBody = [input.body.compiled_truth, input.body.timeline].filter(Boolean).join('\n');
   const inheritLabelsFrom = input.sourceRoot !== undefined && input.sourcePath !== undefined && input.frontmatterId !== null
-    ? await collectProtectedAbsentIdLabels(engine, input.sourceId, input.frontmatterId, input.slug, input.sourceRoot, input.sourcePath, input.body, input.dbOnlyScope)
+    ? await collectProtectedAbsentIdLabels(engine, input.sourceId, input.frontmatterId, input.slug, input.sourceRoot, input.sourcePath, input.body.title, incomingBody, input.dbOnlyScope)
     : undefined;
   return {
     kind: 'shared_id',
@@ -207,18 +207,19 @@ async function collectProtectedAbsentIdLabels(
   excludeSlug: string,
   sourceRoot: string,
   sourcePath: string,
-  body: { title: string; compiled_truth: string; timeline: string },
+  incomingTitle: string,
+  incomingBody: string,
   dbOnlyScope?: ClassicDbOnlyScope,
 ): Promise<Record<string, unknown> | undefined> {
-  const rows = await engine.executeRaw<Pick<Page, 'slug' | 'source_path' | 'source_uri' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>>(
-    `SELECT slug, source_path, source_uri, title, compiled_truth, timeline, frontmatter FROM pages
+  const rows = await engine.executeRaw<Pick<Page, 'id' | 'body_storage' | 'slug' | 'source_path' | 'source_uri' | 'title' | 'frontmatter'>>(
+    `SELECT id, body_storage, slug, source_path, source_uri, title, frontmatter FROM pages
       WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->>'id' = $2 AND slug <> $3
       ORDER BY id DESC`,
     [sourceId, frontmatterId, excludeSlug],
   );
   const normBody = (s: string | null | undefined): string =>
     (s ?? '').replace(/^#+\s+.*$/gm, '').replace(/\s+/g, ' ').trim().toLowerCase();
-  const newText = normBody([body.compiled_truth, body.timeline].filter(Boolean).join('\n'));
+  const newText = normBody(incomingBody);
   const merged: Record<string, unknown> = {};
   let anyLabel = false;
   for (const row of rows) {
@@ -228,8 +229,8 @@ async function collectProtectedAbsentIdLabels(
     const scope = await resolveSourceDbOnlyScope(engine, sourceId, origin.root, dbOnlyScope);
     if (!scope || !hasClassicDbOnlyConfig(scope) || classicDbOnlyVerdict(scope, row.slug, { recordedPath: row.source_path }) === false) continue;
     const rowFm = row.frontmatter as Record<string, unknown>;
-    const oldText = normBody([row.compiled_truth ?? '', row.timeline ?? ''].filter(Boolean).join('\n'));
-    const sameTextMove = row.title === body.title && oldText.length > 0 && newText.length > 0
+    const oldText = normBody(await readBoundedPageBody(engine, row, 256 * 1024));
+    const sameTextMove = row.title === incomingTitle && oldText.length > 0 && newText.length > 0
       && (oldText === newText
         || (newText.includes(oldText) && oldText.length * 10 >= newText.length * 7)
         || (oldText.includes(newText) && newText.length * 10 >= oldText.length * 7));
@@ -387,24 +388,6 @@ export async function skipOnProtectedDbOnlySlugCollision(
     `in source ${sourceId}; keeping ${owner}. Rename one file to import both.\n`
   );
   return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
-}
-
-export async function applyImportIdentityMove(
-  engine: BrainEngine,
-  input: { sourceId: string; fromSlug: string; toSlug: string; sourcePath?: string },
-): Promise<boolean> {
-  const moved = await maintenanceBeliefTransaction(
-    engine,
-    { sourceId: input.sourceId, slugs: [input.fromSlug, input.toSlug], op: 'import_move' },
-    async (tx) => {
-      const n = await tx.updateSlug(input.fromSlug, input.toSlug, { sourceId: input.sourceId });
-      if (n > 0 && input.sourcePath) {
-        await bindOrigin(tx, { sourceId: input.sourceId, slug: input.toSlug, sourcePath: input.sourcePath });
-      }
-      return n;
-    },
-  );
-  return moved > 0;
 }
 
 /**

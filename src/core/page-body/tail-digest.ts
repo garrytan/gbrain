@@ -31,9 +31,21 @@ export function inlineRegionTail(text: string, region: 'truth' | 'timeline'): Re
 }
 
 /** An inline page's stored regions, read raw (no withdrawal overlay), as the append path compares them. */
-export async function inlineRegions(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number): Promise<{ truth: string; timeline: string }> {
-  const [row] = await engine.executeRaw<{ compiled_truth: string | null; timeline: string | null }>('SELECT compiled_truth, timeline FROM pages WHERE id=$1', [pageId]);
-  return { truth: row?.compiled_truth ?? '', timeline: row?.timeline ?? '' };
+export async function inlineRegions(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  pageId: number,
+  maxBytes?: number,
+): Promise<{ truth: string; timeline: string; combined: string }> {
+  const [row] = await engine.executeRaw<{ compiled_truth: string | null; timeline: string | null }>(
+    maxBytes !== undefined
+      ? 'SELECT left(compiled_truth, $2) AS compiled_truth, left(timeline, $2) AS timeline FROM pages WHERE id=$1'
+      : 'SELECT compiled_truth, timeline FROM pages WHERE id=$1',
+    maxBytes !== undefined ? [pageId, maxBytes] : [pageId],
+  );
+  const truth = row?.compiled_truth ?? '';
+  const timeline = row?.timeline ?? '';
+  const combined = truth && timeline ? `${truth}\n${timeline}` : (truth || timeline);
+  return { truth, timeline, combined };
 }
 
 /** get_page body:'none' for an inline page: the digest of its last non-empty region's tail, as tailDigest reports a segmented page's. */

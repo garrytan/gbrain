@@ -61,7 +61,7 @@ import { maintenanceAttribution, maintenanceTransaction, ownerSourceGateInput, t
 import { assertImportBase } from '../page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from '../persistence/reconcile-safety.ts';
 import { applyDbOnlyImportLabels, collidingSlugOwner, decideImportIdentity, fileOriginUri, skipOnProtectedDbOnlySlugCollision } from '../import-identity.ts';
-import { isImportDbOnlySlug, type ClassicDbOnlyScope } from '../persistence/source-storage.ts';
+import { getClassicDbOnlyImportOpts, isImportDbOnlySlug, type ClassicDbOnlyScope } from '../persistence/source-storage.ts';
 import { classifyStoredType } from '../schema-pack/type-usage.ts';
 import { addPageTags } from '../page-state/tags.ts';
 import { computeEffectiveDate, fallbackCreatedAt } from '../effective-date.ts';
@@ -399,7 +399,8 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   const existing = opts.coordinated ? opts.coordinated.snapshot?.page ?? null : await engine.getPage(slug, { sourceId, includeDeleted: true });
   if (existing?.deleted_at) return hold(slug, size, 'restoring a deleted page rewrites its body through the inline writer');
   if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
-  applyDbOnlyImportLabels(parsed.frontmatter, existing, false, !opts.content ? opts.dbOnlyScope?.inheritedLabelsByPath?.get(relativePath) : undefined);
+  const dbOnlyScope = opts.dbOnlyScope ?? getClassicDbOnlyImportOpts(opts)?.scope;
+  applyDbOnlyImportLabels(parsed.frontmatter, existing, false, !opts.content ? dbOnlyScope?.inheritedLabelsByPath?.get(relativePath) : undefined);
   const sourceRoot = resolve(input.filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
   const collisionOwner = opts.content ? null : collidingSlugOwner(existing, slug, sourceRoot, relativePath);
   if (collisionOwner) {
@@ -407,11 +408,11 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
   }
   if (!opts.content) {
-    const protectedSkip = await skipOnProtectedDbOnlySlugCollision(engine, sourceId, existing, slug, sourceRoot, relativePath, opts.dbOnlyScope);
+    const protectedSkip = await skipOnProtectedDbOnlySlugCollision(engine, sourceId, existing, slug, sourceRoot, relativePath, dbOnlyScope);
     if (protectedSkip) return protectedSkip;
     if (!opts.coordinated && existing && !existing.deleted_at && (
-      await isImportDbOnlySlug(engine, sourceId, slug, sourceRoot, relativePath, opts.dbOnlyScope)
-      || await isImportDbOnlySlug(engine, sourceId, existing.slug, sourceRoot, existing.source_path ?? undefined, opts.dbOnlyScope)
+      await isImportDbOnlySlug(engine, sourceId, slug, sourceRoot, relativePath, dbOnlyScope)
+      || await isImportDbOnlySlug(engine, sourceId, existing.slug, sourceRoot, existing.source_path ?? undefined, dbOnlyScope)
     )) {
       return hold(slug, size, 'db_only page edits require inline privacy and fence preservation');
     }
@@ -471,7 +472,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
       validate: async () => {}, apply: async () => {} }) : skipped;
   }
   const identity = opts.coordinated?.moved || opts.content ? { kind: 'none' as const }
-    : await decideImportIdentity(engine, { sourceId, slug, hash, frontmatterId: null, sourcePath: relativePath, sourceRoot, dbOnlyScope: opts.dbOnlyScope, body: { title: parsed.title, compiled_truth: '', timeline: '' } });
+    : await decideImportIdentity(engine, { sourceId, slug, hash, frontmatterId: null, sourcePath: relativePath, sourceRoot, dbOnlyScope, body: { title: parsed.title, compiled_truth: '', timeline: '' } });
   if (identity.kind === 'move') return hold(slug, size, 'moving a db_only page requires inline privacy and fence preservation');
   if (identity.kind === 'shared_hash') process.stderr.write(`[import] WARNING: ${relativePath} shares content_hash with ${identity.dupSlug} in source ${sourceId}. Indexing both.\n`);
   const nowDate = new Date();

@@ -38,7 +38,8 @@ import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isUnchangedSinceHead, type ClassicFileHold } from '../../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
 import { chainVacatedOrigins, classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isOriginAbsentOnDisk, isWithinDbOnlyMove, orderChainedRenames, type ClassicDbOnlyScope } from './db-only.ts';
-import { denyBagSimilarityScore, denyOriginContainmentScore, hasDistinctiveDenyOverlap, prepareChainText, truncateUtf8Bytes } from './db-only-chain.ts';
+import { readBoundedPageBody } from '../../core/persistence/source-storage.ts';
+import { CHAIN_HEAD_BYTES, denyBagSimilarityScore, denyOriginContainmentScore, hasDistinctiveDenyOverlap, prepareChainText, truncateUtf8Bytes } from './db-only-chain.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { normalizeSlug } from '../../core/utils.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
@@ -394,7 +395,7 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
  */
 export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds, root: string): Promise<void> {
   for (const [path, record] of holds.existing) {
-    // Astra P10-OV-3: never auto-undo an unresolved tie/collision (origin_unknown) hold just because originals reappear on disk.
+    // Never auto-undo an unresolved tie/collision (origin_unknown) hold just because originals reappear on disk.
     if (record.meta.reason === 'origin_unknown') continue;
     const origins = allHoldOrigins(record);
     if (origins.length === 0 || isCodeFilePath(path) || !isUnchangedSinceHead(root, path)) continue;
@@ -709,7 +710,7 @@ export async function inheritDeletedHoldLabels(
 }
 
 /**
- * Opus P12-RT-N1 / N2: label-only inheritance for `excluded_copy` holds.
+ * Label-only inheritance for `excluded_copy` holds.
  * Never renames or moves the origin page; attaches full labels only on exact body copy, else deny-only private.
  */
 export async function inheritExcludedCopyLabels(
@@ -737,7 +738,7 @@ export async function inheritExcludedCopyLabels(
   let exactBody = false;
   try {
     const filePrep = prepareChainText(truncateUtf8Bytes(readSourceFileSync(filePath, 'utf-8')));
-    const curBody = truncateUtf8Bytes([curPage.compiled_truth ?? '', curPage.timeline ?? ''].filter(Boolean).join('\n'));
+    const curBody = await readBoundedPageBody(engine, curPage, CHAIN_HEAD_BYTES);
     const curId = typeof curFm.id === 'string' && curFm.id.trim() ? curFm.id.trim() : null;
     const curPrep = prepareChainText(curBody, { title: curPage.title ?? null, fmId: curId });
     exactBody = curPrep.exactNorm.length > 0 && curPrep.exactNorm === filePrep.exactNorm;
@@ -760,13 +761,13 @@ async function collectDeletedHoldOriginLabels(
   const restricted: Array<{ fm: Record<string, unknown>; body: string; title: string | null; fmId: string | null }> = [];
   for (const o of origins) {
     const page = await engine.getPage(o.slug, { sourceId, includeDeleted: true });
-    // Astra + Opus #3 (P9-RT-2): a different page reusing a purged origin's slug is NOT the held origin.
+    // A different page reusing a purged origin's slug is NOT the held origin.
     if (!page || Number(page.id) !== o.pageId) { missingRow = true; continue; }
     const fm = page.frontmatter as Record<string, unknown> | undefined;
     if (fm && isRestrictedFrontmatter(fm)) {
       restricted.push({
         fm,
-        body: truncateUtf8Bytes([page.compiled_truth ?? '', page.timeline ?? ''].filter(Boolean).join('\n')),
+        body: await readBoundedPageBody(engine, page, CHAIN_HEAD_BYTES),
         title: page.title ?? null,
         fmId: typeof fm.id === 'string' && fm.id.trim() ? fm.id.trim() : null,
       });
@@ -795,7 +796,7 @@ async function collectDeletedHoldOriginLabels(
           continue;
         }
         const oPrep = prepareChainText(r.body, { title: r.title, fmId: r.fmId });
-        // Opus P11-OV-N1: the hold already proved provenance, so any shared distinctive body/heading/CJK token or empty body fails closed private.
+        // The hold already proved provenance, so any shared distinctive body/heading/CJK token or empty body fails closed private.
         const overlaps = oPrep.denyTotal === 0
           || !!(oPrep.fmId && oPrep.fmId === curPrep.fmId)
           || (oPrep.exactNorm.length > 0 && oPrep.exactNorm === curPrep.exactNorm)
@@ -873,7 +874,7 @@ export async function reconcileOriginUnknownHolds(
       }
       const merged = await collectDeletedHoldOriginLabels(engine, holds.sourceId, origins, filePath, fileUnchanged);
       if (merged) attachInheritedLabels(opts?.dbOnlyScope, path, merged);
-      // Astra #4: leave the durable hold in place until imports.ts commits the labelled write.
+      // Leave the durable hold in place until imports.ts commits the labelled write.
       holds.undone.add(path);
       removeFrom(holds.rescreen, path);
       if (!filtered.added.includes(path) && !filtered.modified.includes(path) && !filtered.renamed.some(r => r.to === path)) {
@@ -1086,7 +1087,7 @@ export async function moveHeldRenames(
         continue;
       }
     }
-    // Opus P12-RT-N2: outside db_only (verdict === false), never rename a page from an excluded_rename hold while its origin file still exists on disk.
+    // Outside db_only (verdict === false), never rename a page from an excluded_rename hold while its origin file still exists on disk.
     if (verdict === false && record.meta.key === 'excluded_rename' && !isOriginAbsentOnDisk(root, origin.sourcePath) && !chainVacated.has(origin.sourcePath)) {
       const curPage = await engine.getPage(current.slug, { sourceId: holds.sourceId });
       const curFm = curPage?.frontmatter as Record<string, unknown> | undefined;

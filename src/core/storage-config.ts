@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'fs';
 import { dirname, join, relative, resolve } from 'path';
-import yaml from 'js-yaml';
+import { loadBoundedYaml } from './data-frontmatter.ts';
 import { relativeEscapesRoot } from './path-confine.ts';
 
 /**
@@ -485,6 +485,7 @@ function realpathOrResolved(dir: string): string {
   try {
     return realpathSync(dir);
   } catch { // silent-read-ok: missing or unresolvable root falls back to normalized path
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is a trusted local repo root being normalized for ancestor .git lookup
     return resolve(dir);
   }
 }
@@ -590,7 +591,7 @@ function yamlStorageDisagrees(content: string, config: StorageConfig | null): bo
   if (content.trim() === '') return false;
   let doc: unknown;
   try {
-    doc = yaml.load(content);
+    doc = loadBoundedYaml(content);
   } catch {
     return true;
   }

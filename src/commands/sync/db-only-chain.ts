@@ -9,7 +9,7 @@ import { denyOnlyAccessLabels, hasInheritedDbOnlyAccess, isRestrictedFrontmatter
 import type { SyncRename } from '../../core/persistence/sync-discovery.ts';
 import { readSourceFileSync } from '../../core/minions/source-filesystem.ts';
 import { isPathContained, relativeEscapesRoot } from '../../core/path-confine.ts';
-import { classicDbOnlyVerdict, hasClassicDbOnlyConfig, type ClassicDbOnlyScope } from '../../core/persistence/source-storage.ts';
+import { classicDbOnlyVerdict, hasClassicDbOnlyConfig, readBoundedPageBody, type ClassicDbOnlyScope } from '../../core/persistence/source-storage.ts';
 import { gitAsync, gitRelativePath, resolveSlugsForRemovedPaths } from '../../core/sync-git.ts';
 import { catFileHeads, confirmRenameIdentities, frontmatterIdentity } from '../../core/sync-rename-identity.ts';
 import { isMarkdownFilePath, resolveSlugForPath, type DowngradedRename } from '../../core/sync.ts';
@@ -336,7 +336,7 @@ function detectExactOidSwapCycles(
 function scoredChainSimilarity(o: PreparedChainText, n: PreparedChainText, fromPath: string, toPath: string): { sim: number; exactMatch: boolean } {
   const bagSim = bagSimilarityScore(o, n);
   const exactMatch = o.text === n.text || (o.exactNorm.length > 0 && o.exactNorm === n.exactNorm);
-  // Opus P13-RT-2: shared template ID without text or filename continuity never pairs unrelated files as a rename.
+  // Shared template ID without text or filename continuity never pairs unrelated files as a rename.
   const sameIdContinuous = !!(o.fmId && o.fmId === n.fmId && (bagSim >= 50 || exactMatch || fromPath.split('/').pop() === toPath.split('/').pop()));
   return { sim: sameIdContinuous ? Math.max(85, bagSim) : bagSim, exactMatch };
 }
@@ -489,7 +489,7 @@ export async function matchUnbrokenChainPairs(
             if (o.fmId && n.fmId && o.fmId !== n.fmId) continue;
             const { sim, exactMatch } = scoredChainSimilarity(o, n, f, t);
             if (sim < 50) continue;
-            // Astra B2 (P12-OV-B2): reserve R100 exact-rename treatment for verified identical text, never a rounded fuzzy bag score.
+            // Reserve R100 exact-rename treatment for verified identical text, never a rounded fuzzy bag score.
             raw.push({ from: f, to: t, similarity: exactMatch ? 100 : Math.min(99, sim) });
             if (modSet.has(f) && !selfSim.has(f)) needSelf.add(f);
             if (modSet.has(t) && !selfSim.has(t)) needSelf.add(t);
@@ -797,7 +797,7 @@ export async function computeDbOnlyInheritedLabels(
     if (!page || !fm || !isRestrictedFrontmatter(fm)) continue;
     const inDbOnly = classicDbOnlyVerdict(input.scope, origin.oldSlug, { recordedPath: origin.recordedPath }) !== false;
     if (!inDbOnly && !hasInheritedDbOnlyAccess(fm)) continue;
-    const dbBody = truncateUtf8Bytes([page.compiled_truth ?? '', page.timeline ?? ''].filter(Boolean).join('\n'));
+    const dbBody = await readBoundedPageBody(engine, page, CHAIN_HEAD_BYTES);
     const fmId = typeof fm.id === 'string' && fm.id.trim() ? fm.id.trim() : null;
     restrictedByOrigin.set(p, {
       fm, dbBody, title: page.title ?? null, fmId,
@@ -811,7 +811,7 @@ export async function computeDbOnlyInheritedLabels(
     if (mergeStrictestAccessLabels(cur, fm)) inherited.set(dest, cur);
     input.onMatch?.(dest, ref);
   };
-  // Opus N3 (P12-RT-N3): a Git-detected rename downgraded by identity check (e.g. retitled outline, short note, CJK) gets deny-only privacy without widening readable_by.
+  // A Git-detected rename downgraded by identity check (e.g. retitled outline, short note, CJK) gets deny-only privacy without widening readable_by.
   for (const d of downgradedPairs) {
     const rec = restrictedByOrigin.get(resolveAlias(d.from));
     if (!rec) continue;
@@ -843,7 +843,7 @@ export async function computeDbOnlyInheritedLabels(
 
   const newPrep = new Map<string, PreparedChainText | null>();
   await ensurePreparedTexts(newPrep, input.scope.gitContextRoot, null, dbOnlyTargets.map(toGitPath));
-  // Opus P9-OV-1: confirmedPairs (which include rule-(c) template-ID promotions) only grant positive readable_by on verified exact body match; otherwise deny-only.
+  // confirmedPairs (which include rule-(c) template-ID promotions) only grant positive readable_by on verified exact body match; otherwise deny-only.
   for (const d of confirmedPairs) {
     const rec = restrictedByOrigin.get(resolveAlias(d.from));
     if (!rec) continue;
@@ -896,7 +896,7 @@ export async function computeDbOnlyInheritedLabels(
         }
         if (sim <= (modSelfSim.get(dest) ?? 0)) continue;
       }
-      // Opus P9-OV-1: positive readable_by grants apply ONLY on verified exact full-body copy; template IDs or fuzzy similarity are deny-only private.
+      // Positive readable_by grants apply ONLY on verified exact full-body copy; template IDs or fuzzy similarity are deny-only private.
       const labels = exactBody ? rec.fm : denyOnlyAccessLabels(rec.fm);
       if (labels) applyTo(dest, labels, rec.ref);
     }

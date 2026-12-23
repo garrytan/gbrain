@@ -2,6 +2,10 @@ import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { openSegmentedBody, readBodyRange, type SegmentedBody } from '../page-body/read-range.ts';
+import { inlineRegions } from '../page-body/tail-digest.ts';
+import type { Page } from '../types.ts';
 import { dbOnlyVerdict, hasUnresolvedDbOnlyDeclaration, isDeclaredDbOnlySlug, loadStorageConfig, type StorageConfig } from '../storage-config.ts';
 import { readSlugRootMode, type SlugRootMode } from '../sync-anchor.ts';
 import { gitRelativePath } from '../sync-git.ts';
@@ -347,6 +351,7 @@ function realpathOrResolved(dir: string): string {
   try {
     return realpathSync(dir);
   } catch { // silent-read-ok: missing or unresolvable root falls back to normalized path
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is a trusted local source root normalized for scope comparison
     return resolve(dir);
   }
 }
@@ -400,4 +405,88 @@ export async function isImportDbOnlySlug(
   const scope = await resolveSourceDbOnlyScope(engine, sourceId, sourceRoot, dbOnlyScope);
   if (!scope || !hasClassicDbOnlyConfig(scope)) return false;
   return classicDbOnlyVerdict(scope, slug, { recordedPath: sourcePath }) !== false;
+}
+
+export interface ClassicDbOnlyImportOpts {
+  readonly scope?: ClassicDbOnlyScope;
+  readonly sourceRoot?: string;
+}
+
+const CLASSIC_DB_ONLY_IMPORT_OPTS = Symbol('gbrain.classicDbOnlyImportOpts');
+
+/**
+ * Internal carrier threading classic sync's verified `ClassicDbOnlyScope` (and
+ * `sourceRoot` for code imports) across `importFile` / `importFromFile` /
+ * `importFromContent` / `importCodeFile` via a non-enumerable symbol without
+ * altering public package export signatures (same pattern as `tagImportOriginUri`).
+ */
+export function tagClassicDbOnlyImportOpts<T extends object>(
+  opts: T,
+  ctx: ClassicDbOnlyImportOpts | undefined,
+): T {
+  if (ctx?.scope || ctx?.sourceRoot) {
+    Object.defineProperty(opts, CLASSIC_DB_ONLY_IMPORT_OPTS, { value: ctx, enumerable: false, configurable: true });
+  }
+  return opts;
+}
+
+export function getClassicDbOnlyImportOpts(opts: object | undefined): ClassicDbOnlyImportOpts | undefined {
+  return opts ? (opts as Record<symbol, ClassicDbOnlyImportOpts | undefined>)[CLASSIC_DB_ONLY_IMPORT_OPTS] : undefined;
+}
+
+function decodeUtf8BytePrefix(buf: Buffer, maxBytes: number): string {
+  if (buf.length <= maxBytes) return buf.toString('utf8');
+  let end = maxBytes;
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
+  return buf.subarray(0, end).toString('utf8');
+}
+
+async function readSegmentedRegionPrefix(
+  engine: BrainEngine,
+  body: SegmentedBody,
+  region: 'truth' | 'timeline',
+  start: number,
+  maxBytes: number,
+): Promise<string> {
+  if (maxBytes <= 0) return '';
+  const parts: Buffer[] = [];
+  let got = 0;
+  for await (const piece of readBodyRange(engine, {
+    pageId: body.pageId,
+    space: 'stored',
+    start,
+    end: start + maxBytes + 4,
+    audience: 'trusted',
+    region,
+    body,
+  })) {
+    parts.push(piece.bytes);
+    got += piece.bytes.length;
+    if (got >= maxBytes + 4) break;
+  }
+  return decodeUtf8BytePrefix(Buffer.concat(parts), maxBytes);
+}
+
+/**
+ * Read up to `maxBytes` UTF-8 bytes of a stored page's body (compiled truth
+ * plus timeline) without touching throwing getters on segmented pages.
+ */
+export async function readBoundedPageBody(
+  engine: BrainEngine,
+  page: Pick<Page, 'id' | 'body_storage'>,
+  maxBytes: number,
+): Promise<string> {
+  if (isSegmentedPage(page)) {
+    const body = await openSegmentedBody(engine, { pageId: Number(page.id) });
+    const truth = await readSegmentedRegionPrefix(engine, body, 'truth', 0, maxBytes);
+    const truthBytes = Buffer.byteLength(truth, 'utf8');
+    const remaining = maxBytes - truthBytes - (truth ? 1 : 0);
+    const tl = remaining > 0
+      ? await readSegmentedRegionPrefix(engine, body, 'timeline', body.truthBytes, remaining)
+      : '';
+    const joined = truth && tl ? `${truth}\n${tl}` : (truth || tl);
+    return decodeUtf8BytePrefix(Buffer.from(joined, 'utf8'), maxBytes);
+  }
+  const { combined } = await inlineRegions(engine, Number(page.id), maxBytes);
+  return decodeUtf8BytePrefix(Buffer.from(combined, 'utf8'), maxBytes);
 }

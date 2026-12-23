@@ -22,6 +22,7 @@ import { isPathContained, relativeEscapesRoot, resolvedPrefixContained } from '.
 import {
   classicDbOnlyVerdict,
   hasClassicDbOnlyConfig,
+  readBoundedPageBody,
   type ClassicDbOnlyScope,
   type ClassicDbOnlyVerdictOpts,
   type DbOnlyVerdict,
@@ -48,6 +49,7 @@ import {
   ensurePreparedTexts,
   originContainmentScore,
   prepareChainText,
+  CHAIN_HEAD_BYTES,
   truncateUtf8Bytes,
   type PreparedChainText,
 } from './db-only-chain.ts';
@@ -715,7 +717,7 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
       }
     }
   }
-  // RT9-3 / Astra #7: durably hold excluded renames whose origin is db_only, unknown, or already held.
+  // Durably hold excluded renames whose origin is db_only, unknown, or already held.
   if (excludedRenames?.length && (hasClassicDbOnlyConfig(scope) || (holds && holds.existing.size > 0))) {
     const resolvedExc = await resolveSlugsForRemovedPaths(engine, [...new Set(excludedRenames.map(r => r.from))], sid);
     for (const r of excludedRenames) {
@@ -758,7 +760,7 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
     });
     mergeInheritedMap(scope, inherited);
   }
-  // Astra P9-OV-2: durably hold excluded A-only copies of restricted db_only pages so a later unexcluded sync inherits their labels.
+  // Durably hold excluded A-only copies of restricted db_only pages so a later unexcluded sync inherits their labels.
   if (excludedFn && hasClassicDbOnlyConfig(scope)) {
     const alreadyHeldTo = new Set(storageInvalidRenames.map(r => r.to));
     const excTargets = [...new Set([...batchAdded, ...(excludedAdded ?? []), ...confirmedCopies.map(d => d.to), ...mappedDowngraded.map(d => d.to)])]
@@ -847,7 +849,7 @@ async function listAllSourcePages(engine: BrainEngine, sourceId: string) {
 }
 
 /**
- * RT9-6 / P10-RT-1: when `last_commit` was amended/pruned so Git cannot diff
+ * When `last_commit` was amended/pruned so Git cannot diff
  * against it, walks every page in the source (keyset-paged, zero raw SQL) and
  * matches absent `db_only` pages against on-disk Markdown (`.md`/`.mdx`, including
  * excluded paths so they get durable holds). Confirms moves ONLY on strict
@@ -873,7 +875,7 @@ async function recoverUnreadableAnchorDbOnly(
   const confirmed: Array<{ from: string; to: string }> = [];
   const ambiguous: Array<{ from: string; to: string }> = [];
   const extraCopies: Array<{ from: string; to: string }> = [];
-  // Astra B1 (P10-RT-1): list skip-worktree paths relative to syncImportRoot so source-root subdirs match p.source_path.
+  // List skip-worktree paths relative to syncImportRoot so source-root subdirs match p.source_path.
   const skipWorktree = listSkipWorktreePaths(input.syncImportRoot);
   if (skipWorktree === null) return { confirmed, ambiguous, extraCopies };
   const pages = await listAllSourcePages(engine, input.sourceId);
@@ -890,7 +892,7 @@ async function recoverUnreadableAnchorDbOnly(
     if (classicDbOnlyVerdict(input.scope, p.slug, { recordedPath: p.source_path }) === false) continue;
     if (classifyPreservedSourcePath(input.syncImportRoot, p.source_path, { gitRoot: input.gitContextRoot, skipWorktree })) continue;
     if (!isOriginAbsentOnDisk(input.syncImportRoot, p.source_path)) continue;
-    const body = truncateUtf8Bytes([p.compiled_truth ?? '', p.timeline ?? ''].filter(Boolean).join('\n'));
+    const body = await readBoundedPageBody(engine, p, CHAIN_HEAD_BYTES);
     const prep = body || p.title ? prepareChainText(body, { title: p.title ?? null, fmId }) : null;
     const restricted = isRestrictedFrontmatter(fm);
     absentProtected.push({ sourcePath: p.source_path, slug: p.slug, restricted, prep });
@@ -924,12 +926,12 @@ async function recoverUnreadableAnchorDbOnly(
     if (n?.fmId) candIdCounts.set(n.fmId, (candIdCounts.get(n.fmId) ?? 0) + 1);
   }
   const liveSelfPrep = new Map<string, PreparedChainText | null>();
-  const getLivePrep = (modePath: string): PreparedChainText | null => {
+  const getLivePrep = async (modePath: string): Promise<PreparedChainText | null> => {
     if (!liveSelfPrep.has(modePath)) {
       const cur = liveByPath.get(modePath);
       const curFm = cur?.frontmatter as Record<string, unknown> | undefined;
       const curId = typeof curFm?.id === 'string' && curFm.id.trim() ? curFm.id.trim() : null;
-      const curBody = cur ? truncateUtf8Bytes([cur.compiled_truth ?? '', cur.timeline ?? ''].filter(Boolean).join('\n')) : '';
+      const curBody = cur ? await readBoundedPageBody(engine, cur, CHAIN_HEAD_BYTES) : '';
       liveSelfPrep.set(modePath, curBody || cur?.title ? prepareChainText(curBody, { title: cur?.title ?? null, fmId: curId }) : null);
     }
     return liveSelfPrep.get(modePath) ?? null;
@@ -947,11 +949,11 @@ async function recoverUnreadableAnchorDbOnly(
       const sameId = !!(a.prep.fmId && a.prep.fmId === n.fmId);
       const uniqueId = sameId && (dbIdCounts.get(a.prep.fmId!) ?? 0) === 1 && (candIdCounts.get(n.fmId!) ?? 0) === 1;
       const exactBody = a.prep.exactNorm.length > 0 && a.prep.exactNorm === n.exactNorm;
-      // Astra B1 + Opus (P10-RT-1): without git diff history, confirm moves ONLY on verified exact full-text match; hold fuzzy restricted overlaps.
+      // Without git diff history, confirm moves ONLY on verified exact full-text match; hold fuzzy restricted overlaps.
       const confirmScore = uniqueId && exactBody ? 100 : !a.prep.fmId && !n.fmId && exactBody ? 95 : 0;
       if (confirmScore > 0) {
         if (!c.isNew) {
-          const curP = getLivePrep(c.modePath);
+          const curP = await getLivePrep(c.modePath);
           const selfSim = curP ? bagSimilarityScore(curP, n) : 0;
           if (confirmScore <= selfSim) continue;
         }
@@ -961,7 +963,7 @@ async function recoverUnreadableAnchorDbOnly(
         const cont = Math.max(originContainmentScore(a.prep, n), denyOriginContainmentScore(a.prep, n));
         if (sameId || exactBody || sim >= 50 || cont >= 60) {
           if (!c.isNew) {
-            const curP = getLivePrep(c.modePath);
+            const curP = await getLivePrep(c.modePath);
             const selfSim = curP ? Math.max(bagSimilarityScore(curP, n), denyBagSimilarityScore(curP, n)) : 0;
             const overlapScore = sameId || exactBody ? 100 : Math.max(sim, cont >= 60 ? 60 : 0);
             if (overlapScore <= selfSim) continue;
@@ -1065,7 +1067,7 @@ async function executeFullSyncDbOnlyReplays(
   for (const r of resolved.refused) serr(refusedRemovedPathMessage(r));
   const eligible: Array<{ from: string; to: string; oldSlug: string; heldFrom: string | null; heldOrigin: SyncRename | null }> = [];
   for (const r of scoped) {
-    // Astra B3 (P12-OV-B3): check priorReplays BEFORE resolveRenameOrigin/verdict so already-replayed inherited out-of-folder moves honor the revision guard even when oldSlug is gone.
+    // Check priorReplays BEFORE resolveRenameOrigin/verdict so already-replayed inherited out-of-folder moves honor the revision guard even when oldSlug is gone.
     const prior = priorReplays.get(`${r.from}\0${r.to}`);
     if (prior) {
       const newSlug = destinationSlugOf(syncImportRoot, r.to);
@@ -1104,7 +1106,7 @@ async function executeFullSyncDbOnlyReplays(
     }
     if (copyHoldOf && !origin.heldOrigin && !(await engine.getPage(origin.oldSlug, { sourceId: sid }))) continue;
     if (verdict !== true) {
-      // Opus #4 (P10-RT-3): preserve inherited db_only access across subsequent renames outside db_only.
+      // Preserve inherited db_only access across subsequent renames outside db_only.
       const origPage = await engine.getPage(origin.oldSlug, { sourceId: sid });
       if (!hasInheritedDbOnlyAccess(origPage?.frontmatter as Record<string, unknown> | undefined)) continue;
       if (!(vacated || isOriginAbsentOnDisk(syncImportRoot, r.from))) {
@@ -1138,7 +1140,7 @@ async function executeFullSyncDbOnlyReplays(
     const newSlug = destinationSlugOf(syncImportRoot, r.to);
     if (!newSlug || newSlug === normalizeSlug(r.oldSlug)) continue;
     try {
-      // Opus #5 / Astra (P7-OV-B3): consult priorReplays before renamePageOntoSlug so an already-replayed chain (b->c, a->b) never false-collides.
+      // Consult priorReplays before renamePageOntoSlug so an already-replayed chain (b->c, a->b) never false-collides.
       const expected = r.heldOrigin ? { pageId: r.heldOrigin.pageId, revision: r.heldOrigin.revision } : priorReplays.get(`${r.from}\0${r.to}`);
       if (expected) {
         const atNew = await engine.getPage(newSlug, { sourceId: sid });
@@ -1395,7 +1397,7 @@ export async function replayFullSyncDbOnlyRenames(
     if (applied.hasStorageInvalidFailure) hasStorageInvalidFailure = true;
     if (applied.hasNoAutoSkipFailure) hasNoAutoSkipFailure = true;
   }
-  // Astra B3 (P12-OV-B3) + Opus P13-RT-3: sweep remaining priorReplays for full-sync D+A retries and refresh checkpoint when sync itself re-imports.
+  // Sweep remaining priorReplays for full-sync D+A retries and refresh checkpoint when sync itself re-imports.
   const checkedPriorPairs: Array<{ from: string; to: string }> = [];
   if (priorReplays.size > 0) {
     const handledNow = new Set(handledPaths);
@@ -1446,7 +1448,7 @@ export async function replayFullSyncDbOnlyRenames(
       holds,
     })
     : undefined;
-  // Astra P9-OV-2: durably hold excluded A-only copies so a later unexcluded --full inherits their access labels.
+  // Durably hold excluded A-only copies so a later unexcluded --full inherits their access labels.
   const excludedTargets = [...new Set([...batchAdded, ...batchConfirmedCopies.map(d => d.to), ...batchDowngraded.map(d => d.to)])]
     .filter(p => !confirmedTo.has(p) && isExcluded(p));
   if (excludedTargets.length > 0) {
