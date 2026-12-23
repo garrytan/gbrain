@@ -4,13 +4,14 @@
  * source that was removed leaves its requests behind, and another folder can be registered under its id.
  */
 import type { RawQuery } from './executor.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 /** The file's path inside the source folder; an older import intent has only `sourcePath`. */
-const PATH = `COALESCE(intent->>'path', intent->>'sourcePath')`;
+const PATH = trustedSql(`COALESCE(intent->>'path', intent->>'sourcePath')`);
 /** The hash of the bytes that were read: an import records it as `inputHash`, a sync of a Git checkout as `rawHash`. */
-const HASH = `CASE intent->>'kind' WHEN 'managed_file_import' THEN intent->>'inputHash' ELSE intent->>'rawHash' END`;
+const HASH = trustedSql(`CASE intent->>'kind' WHEN 'managed_file_import' THEN intent->>'inputHash' ELSE intent->>'rawHash' END`);
 /** Imports, and what a sync read from an uncommitted file. A committed file's earlier text is in its Git history. */
-const READ_A_NOTE = `(intent->>'kind'='managed_file_import' OR intent->>'kind'='managed_sync_import' AND intent->>'working'='true')`;
+const READ_A_NOTE = trustedSql(`(intent->>'kind'='managed_file_import' OR intent->>'kind'='managed_sync_import' AND intent->>'working'='true')`);
 
 /** One distinct text an import read from a note, by the hash of the file's bytes; `at` is when it was first read, in UTC. */
 export interface ImportedNoteText { id: string; path: string; hash: string; at: string }
@@ -26,11 +27,12 @@ export const listSourceRefs = (exec: RawQuery, hostId: string): Promise<SourceRe
 
 /** Every distinct text `source`'s Markdown imports read and the journal still holds, by path and then oldest first. */
 export async function listImportedNoteTexts(exec: RawQuery, source: SourceRef): Promise<ImportedNoteText[]> {
-  return exec.executeRaw<ImportedNoteText>(`SELECT id, path, hash, at FROM (SELECT DISTINCT ON (${PATH}, ${HASH})
+  const { text, params } = renderFragment(sqlFragment`SELECT id, path, hash, at FROM (SELECT DISTINCT ON (${PATH}, ${HASH})
       id::text AS id, sequence, ${PATH} AS path, ${HASH} AS hash, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
-      FROM persistence_requests WHERE source_id=$1 AND source_incarnation=$2::uuid AND ${READ_A_NOTE} AND jsonb_typeof(intent->'content')='string'
+      FROM persistence_requests WHERE source_id=${source.id} AND source_incarnation=${source.incarnation}::uuid AND ${READ_A_NOTE} AND jsonb_typeof(intent->'content')='string'
         AND ${PATH} ~* '\\.mdx?$' AND ${HASH} IS NOT NULL
-      ORDER BY ${PATH}, ${HASH}, sequence) texts ORDER BY path, sequence`, [source.id, source.incarnation]);
+      ORDER BY ${PATH}, ${HASH}, sequence) texts ORDER BY path, sequence`);
+  return exec.executeRaw<ImportedNoteText>(text, params);
 }
 
 /** The text request `id` read, or null once it was compacted. */
