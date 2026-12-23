@@ -297,6 +297,19 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
         expect(await s.page('notes/plan')).toBeUndefined();
       });
 
+      it('a page an earlier version deleted at the rename to other.MD does not stop the file coming back as other.md', async () => {
+        const s = await planned();
+        git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); commit(s.root);
+        await s.sync(); await s.same();
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.softDeletePage('notes/plan', { sourceId: s.id });
+        if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        git(s.root, 'mv', 'notes/other.MD', 'notes/other.md'); commit(s.root);
+        await s.sync();
+        const other = await s.page('notes/other');
+        expect(other).toMatchObject({ deleted: false, source_path: 'notes/other.md' });
+      });
+
       it('deleting plan.MD leaves a page saved without a file after the page of the note was removed', async () => {
         const s = await planned();
         git(s.root, 'mv', 'notes/plan.md', 'notes/plan.MD'); commit(s.root);

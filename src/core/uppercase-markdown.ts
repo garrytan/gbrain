@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { execFileSync } from './spawn.ts';
 import type { BrainEngine } from './engine.ts';
+import { DELETE_BATCH_SIZE } from './engine-constants.ts';
 import { gitChildEnv } from './git-env.ts';
 import { buildGitInvocation } from './sync-git.ts';
 import { hasUppercaseMarkdownExtension, isMarkdownFilePath, slugifyPath, type SyncManifest } from './sync.ts';
@@ -40,10 +41,10 @@ export function readUppercaseMarkdown(root: string): UppercaseMarkdown {
 
 /**
  * `manifest` with every deletion of such a file, and every rename of one to a synced name, also given the path its page
- * still records (`plan.md` for `plan.MD` or `other.MD`), so the page goes or moves with its file. Only a live page that
- * records that path counts, and only when no file is there. `blobs` says where in `base` each such note is read.
+ * still records (`plan.md` for `plan.MD` or `other.MD`), so the page goes or moves with its file. Only a page that records
+ * that path counts, and only when no file is there. `blobs` says where in `base` each such note is read.
  */
-export async function followUppercaseMarkdown(engine: Pick<BrainEngine, 'executeRaw'>, root: string, base: string, target: string | null, manifest: SyncManifest,
+export async function followUppercaseMarkdown(engine: Pick<BrainEngine, 'resolveSlugsByPaths'>, root: string, base: string, target: string | null, manifest: SyncManifest,
   opts: { sourceId: string; sourcePathOf?: (path: string) => string }): Promise<{ manifest: SyncManifest; blobs: Map<string, string> }> {
   const blobs = new Map<string, string>(), pathOf = opts.sourcePathOf ?? ((path: string) => path);
   const deleted = manifest.deleted.filter(hasUppercaseMarkdownExtension);
@@ -55,9 +56,10 @@ export async function followUppercaseMarkdown(engine: Pick<BrainEngine, 'execute
     return [file, [...new Set([...(origin === null ? [] : [origin]), `${stem}.md`, `${stem}.mdx`])]] as const;
   }));
   const paths = [...new Set([...candidates.values()].flat())];
-  const pages = await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND source_path = ANY($2::text[])',
-    [opts.sourceId, [...new Set(paths.flatMap(path => [path, pathOf(path)]))]]);
-  const recorded = new Set(pages.map(page => page.source_path));
+  const asked = [...new Set(paths.flatMap(path => [path, pathOf(path)]))], recorded = new Set<string>();
+  for (let i = 0; i < asked.length; i += DELETE_BATCH_SIZE) {
+    for (const path of (await engine.resolveSlugsByPaths(asked.slice(i, i + DELETE_BATCH_SIZE), { sourceId: opts.sourceId })).keys()) recorded.add(path);
+  }
   const free = (path: string) => (recorded.has(path) || recorded.has(pathOf(path))) && !existsSync(join(root, path))
     && (target === null || run(root, ['ls-tree', '--name-only', target, '--', path]) === '');
   const noteOf = (file: string) => {

@@ -321,7 +321,7 @@ export interface ConfirmRenameOpts {
  * `decideRenameIdentities`. `target` null reads the target side from the working tree (the dirty-tree manifest,
  * whose base is HEAD).
  */
-export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'executeRaw'>, repo: string, base: string, target: string | null,
+export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugsByPaths'>, repo: string, base: string, target: string | null,
   given: SyncManifest, opts: ConfirmRenameOpts): Promise<ConfirmedManifest> {
   const { manifest, blobs } = await followUppercaseMarkdown(engine, repo, base, target, given, opts);
   if (!needsRenameConfirmation(manifest)) return manifest;
@@ -426,7 +426,7 @@ export async function redecideHeldRename(engine: Pick<BrainEngine, 'executeRaw'>
 }
 
 /** `computeSyncDelta` of a commit range with its renames confirmed (the commit-range half of every incremental sync). */
-export async function confirmedSyncDelta(engine: Pick<BrainEngine, 'executeRaw'>, repo: string, from: string, to: string, opts: ConfirmRenameOpts): Promise<Exclude<SyncDeltaResult, { status: 'ok' }> | { status: 'ok'; manifest: ConfirmedManifest }> {
+export async function confirmedSyncDelta(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugsByPaths'>, repo: string, from: string, to: string, opts: ConfirmRenameOpts): Promise<Exclude<SyncDeltaResult, { status: 'ok' }> | { status: 'ok'; manifest: ConfirmedManifest }> {
   const delta = computeSyncDelta(repo, from, to);
   return delta.status === 'ok' ? { status: 'ok', manifest: await confirmRenameIdentities(engine, repo, from, to, delta.manifest, opts) } : delta;
 }
