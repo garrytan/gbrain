@@ -420,8 +420,8 @@ src/core/cycle/inline-drain.ts	execute_raw	3
 src/core/cycle/pattern-claim-sources.ts	execute_raw	1
 src/core/cycle/patterns-plan.ts	execute_raw	1
 src/core/cycle/patterns.ts	execute_raw	11
-src/core/cycle/phantom-redirect-managed.ts	execute_raw	7
-src/core/cycle/phantom-redirect.ts	execute_raw	9
+src/core/cycle/phantom-redirect-managed.ts	execute_raw	6
+src/core/cycle/phantom-redirect.ts	execute_raw	8
 src/core/cycle/phases/consolidate.ts	execute_raw	10
 src/core/cycle/propose-takes-failures.ts	execute_raw	5
 src/core/cycle/propose-takes.ts	execute_raw	5
@@ -511,7 +511,7 @@ src/core/facts/proposal-review.ts	execute_raw	3
 src/core/facts/proposal-supersede.ts	execute_raw	4
 src/core/facts/purge-overlay.ts	execute_raw	1
 src/core/facts/purge-reasons.ts	execute_raw	5
-src/core/facts/purge-verify.ts	execute_raw	2
+src/core/facts/purge-verify.ts	execute_raw	4	+2 #13031: filesLeftHolding reads which files a purge's mirror left alone and matches their lines against the purged claim's fingerprint; converts with the other two
 src/core/facts/purge.ts	execute_raw	39	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
 src/core/facts/reconcile-watermark.ts	execute_raw	2
 src/core/facts/relink-publish.ts	execute_raw	5
@@ -995,7 +995,7 @@ src/core/persistence/transient-retry.ts	execute_raw	1
 src/core/persistence/twin-merge.ts	execute_raw	16
 src/core/persistence/unbound-source.ts	execute_raw	3
 src/core/persistence/uncommitted-precheck.ts	execute_raw	1	GST-5715: consumer fallback probe marks uncommitted_probe_attempted inside release transaction (guarded by !lacksRawSql)
-src/core/persistence/unimported-file.ts	execute_raw	2	GST-5715: gbrainWroteHeldBytes checks committed receipt outcomes for prior gbrain-written file hashes (guarded by !lacksRawSql)
+src/core/persistence/unimported-file.ts	execute_raw	3	GST-5715: gbrainWroteHeldBytes checks committed receipt outcomes for prior gbrain-written file hashes (guarded by !lacksRawSql); +1 #13031: fileIsLastWrite reads the page's newest Git effect and whether only purges changed the page since, beside the receipt reads it extends
 src/core/persistence/unindexed-files.ts	execute_raw	8
 src/core/persistence/upload-streamed.ts	execute_raw	1
 src/core/persistence/valid-time-advisory.ts	execute_raw	1
@@ -1195,7 +1195,7 @@ src/core/storage-manifest/door.ts	execute_raw	1
 src/core/storage-manifest/find.ts	execute_raw	4
 src/core/storage-manifest/source.ts	execute_raw	4
 src/core/surface-audit.ts	execute_raw	1
-src/core/sweep.ts	execute_raw	3
+src/core/sweep.ts	execute_raw	4	#13277: the source a refused transcript waits in, by its recorded incarnation; moves with the other three
 src/core/sync-anchor.ts	execute_raw	11
 src/core/sync-applicability.ts	execute_raw	1
 src/core/sync-attempt.ts	execute_raw	1
