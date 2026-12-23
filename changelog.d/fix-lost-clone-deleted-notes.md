@@ -1,0 +1,15 @@
+---
+important: data-loss
+---
+**A note deleted or renamed upstream no longer comes back after gbrain's clone of the repository was lost and made again.**
+
+### Fixed
+- A clone that is made again held only the newest commit, so sync could not see what had changed upstream since its last run. A deleted note stayed in the brain, a renamed one got a second page, and in a clone gbrain writes to, both old files were written back with the advice to commit and push them. Whoever did that brought the deleted note back for everyone. gbrain now fetches the missing history first, and deletes and renames as usual. The same holds after `gbrain sources restore`, and for a clone you or a container made with `git clone --depth 1`. With nothing new upstream, no history is fetched. (#13778)
+- When the history can't be fetched, or upstream rewrote it, sync keeps the pages, names them, says that it can't know whether they were deleted, and writes no file for them. (#13778)
+- `gbrain sync --full` on such a clone also fetches the history before it decides that a file was never committed. (#13778)
+
+If this already happened to you, run `git status` in the clone: old notes that came back are listed there as untracked files. Remove the ones that were deleted upstream, then run `gbrain sync --source <id> --full`. If gbrain made the clone itself, `gbrain sync --source <id> --full` is enough. A page that was never committed is still kept.
+
+<!-- behavior-change: lost_clone_fetches_history_13778 -->
+
+Contributed by @DaCal90

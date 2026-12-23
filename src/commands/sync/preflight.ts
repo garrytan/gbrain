@@ -66,6 +66,7 @@ import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
 import { formatUpstreamNotice, readCheckoutUpstream, settleUpstreamAfterPull, type CheckoutUpstream } from '../../core/sync-upstream-rewrite.ts';
 import { readRecordedSyncerHost } from '../../core/notifier/store.ts';
 import { OperationError } from '../../core/ops/contract.ts';
+import { hasSyncedCommit, isShallow } from '../../core/synced-history.ts';
 import { existingHostIdFor } from '../../core/persistence/identity.ts';
 
 export type PreflightOutcome = { readonly done: SyncResult } | { readonly plan: SyncPlan };
@@ -129,14 +130,17 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     try {
       await gitAsync(gitContextRoot, ['cat-file', '-t', lastCommit]);
     } catch {
-      objectPresent = false;
+      // #13778: a clone made again after the old one was lost holds only the newest commit.
+      objectPresent = !company && !opts.dryRun && !opts.noPull &&
+        await hasSyncedCommit(gitContextRoot, lastCommit, opts.sourceId ?? DEFAULT_SOURCE_ID, opts.signal);
     }
     if (!objectPresent) {
       // Object gc'd after a history rewrite — nothing to diff against, so fall
       // back to the authoritative full reconcile (which now also purges stale
       // pages for deleted files; see performFullSync's delete-reconcile pass).
-      serr(`Sync anchor ${lastCommit.slice(0, 8)} object missing (gc'd after history rewrite). Running full reimport.`);
-      return { done: await performFullSync(engine, fullSyncRoots, headCommit, opts, holds) };
+      serr(`Sync anchor ${lastCommit.slice(0, 8)} object missing (${isShallow(gitContextRoot) ? 'this clone holds only part of the history' : "gc'd after history rewrite"}). Running full reimport.`);
+      // The history was asked for above; `noPull` keeps the full sync from waiting for it again.
+      return { done: await performFullSync(engine, fullSyncRoots, headCommit, { ...opts, noPull: true }, holds) };
     }
 
     // Observability only — NOT control flow. A non-ancestor bookmark is still

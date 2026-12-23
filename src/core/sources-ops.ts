@@ -76,6 +76,7 @@ import {
 } from './url-clone.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from './source-config-sql.ts';
 import { hookSessionCwd } from './session-cwd.ts';
+import { hasSyncedCommit } from './synced-history.ts';
 
 // ── Errors ──────────────────────────────────────────────────────────────────
 
@@ -1326,6 +1327,8 @@ export async function recloneIfMissing(
     }
     throw e;
   }
+  // #13778: the next sync diffs from the commit last synced, which a clone one commit deep may lack.
+  if (src.last_commit) await hasSyncedCommit(tempDir, src.last_commit, id);
 
   // TOCTOU re-check immediately before the destructive move: reject any
   // symlink leaf swapped in after the entry check and re-confirm canonicalized
