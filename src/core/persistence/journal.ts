@@ -28,12 +28,13 @@ import { publicFailureDetail } from './publication-failure.ts';
 import { ownerWidened } from '../search/private-visibility.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { ACTIVE_REFRESH_STATES_SQL, refreshFenceClear, RELEASED_DEFERRED } from './worktree-refresh-schema.ts';
+import { preservePhantomTombstoneForCompactedReceipt } from '../engine-sql/phantom-residue.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { attachRefreshRefusalContext, enrichWorktreeRefreshingError } from './refresh-refusal-diagnosis.ts';
 import { assertMutationProtocol, assertSharedSkillPersistence, canonicalSkillOperation, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, isSkillGitOperation, PERSISTENCE_PROTOCOL_PREDICATE, SKILL_BUNDLE_GIT_CAPABILITY } from './protocol.ts';
 import { assertGraduationAdmission } from './graduation-custody.ts';
 import { schemaAdmissionRefusal } from './schema-admission.ts';
-import { hasUncoveredDerivedAuthoritySql, queryWithDerivedAuthorityGuard } from '../engine-sql/derived-authority-guard.ts';
+import { hasUncoveredDerivedAuthoritySql, UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL } from '../engine-sql/derived-authority-guard.ts';
 import { CAPACITY_VERIFY } from './capacity-verify.ts';
 import { readManagedMode } from './managed-mode.ts';
 import { hostIdFor } from './identity.ts';
@@ -1350,15 +1351,15 @@ export async function compactWriteReceiptsDetailed(engine: BrainEngine, retentio
   if (!Number.isFinite(retentionDays) || retentionDays < 0) throw new TypeError('Invalid receipt retention.');
   // Receipts with unfinished effects stay retained; filtering them before the
   // LIMIT keeps a backlog of parked effects from starving later receipts.
-  const rows = await queryWithDerivedAuthorityGuard(engine, derivedGuard => engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests r
+  const rows = await engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests r
     WHERE state IN ('committed','conflict','failed','cancelled') AND recovery IS NULL AND NOT compacted
     AND completed_at < now()-($1::double precision*interval '1 day')
     AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
-    ${derivedGuard}
+    ${UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL('r')}
     AND NOT COALESCE(${UNRESOLVED_CALLER_REFUSAL_SQL('r')}, false)
     ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
     ${NEWEST_SYNC_RECEIPT_EXCLUSION('r')}
-    ORDER BY completed_at, sequence LIMIT 100`, [retentionDays]), 'r');
+    ORDER BY completed_at, sequence LIMIT 100`, [retentionDays]);
   const result: ReceiptCompactionResult = { compacted: 0, freed_bytes: 0, skipped_by_reason: {} };
   for (const row of rows) {
     const done = await compactReceipt(engine, row).catch(error => {
@@ -1401,10 +1402,10 @@ export async function compactReceipt(engine: BrainEngine, row: Pick<WriteRequest
     if (current.open_cursor) return { skipped: 'open_sync_cursor' };
     if (current.open_pass) return { skipped: 'open_sync_pass' };
     if (await newestSyncReceipt(tx, current)) return { skipped: 'newest_sync_receipt' };
-    const [effects] = await tx.executeRaw<{ bytes: string }>(`SELECT COALESCE(SUM(${EFFECT_BYTES_SQL}),0)::text AS bytes
-      FROM persistence_effects WHERE request_id=$1::uuid`, [row.id]);
+    const [effects] = await tx.executeRaw<{ bytes: string }>(`SELECT COALESCE(SUM(${EFFECT_BYTES_SQL}),0)::text AS bytes FROM persistence_effects WHERE request_id=$1::uuid`, [row.id]);
     const retained = Math.min(Number(current.terminal_reservation), retainedReceiptBytes(current, { stage: 'compacted', effects: Number(effects.bytes) }));
     const freed = Number(current.terminal_reservation) - retained;
+    await preservePhantomTombstoneForCompactedReceipt(tx, current);
     await tx.executeRaw('UPDATE persistence_requests SET intent=NULL,compacted=true,error_message=NULL,terminal_reservation=$2 WHERE id=$1::uuid', [row.id, retained]);
     await tx.executeRaw('UPDATE persistence_counters SET terminal_bytes=terminal_bytes-LEAST($2::bigint,terminal_bytes) WHERE key=ANY($1::text[])', [keys, freed]);
     return { freed_bytes: freed };
