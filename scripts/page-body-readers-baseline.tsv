@@ -134,6 +134,10 @@ src/core/core-memory.ts	listCorePages	field	INLINE
 src/core/core-memory.ts	listCorePages	sql	INLINE	
 src/core/core-memory.ts	renderCorePage	field	INLINE	
 src/core/cycle/chronicle.ts	discover	sql	STREAM	
+src/core/cycle/concept-edited.ts	conceptNarrativeState	field	INLINE	returns before the read for a segmented page
+src/core/cycle/concept-edited.ts	conceptNarrativeState	sql	INLINE	returns before the read for a segmented page
+src/core/cycle/concept-edited.ts	publishedNarrativeHash	call:serializeMarkdown	INLINE	the narrative about to be published, not a stored page
+src/core/cycle/concept-edited.ts	publishedNarrativeHash	field	INLINE	the narrative about to be published, not a stored page
 src/core/cycle/concept-publication.ts	composeConceptRepublication	call:serializeMarkdown	INLINE	
 src/core/cycle/concept-publication.ts	composeConceptRepublication	field	INLINE	
 src/core/cycle/concept-publication.ts	conceptPreservationHold	field	INLINE	

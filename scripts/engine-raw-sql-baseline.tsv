@@ -397,6 +397,7 @@ src/core/core-memory.ts	execute_raw	2
 src/core/cycle.ts	execute_raw	2
 src/core/cycle/calibration-profile.ts	execute_raw	4	GST-4658: cold-start diagnostics over takes/take_horizons distinguishing unresolved/undated bets from unmapped holder; converts with calibration-profile.ts
 src/core/cycle/chronicle.ts	execute_raw	4
+src/core/cycle/concept-edited.ts	execute_raw	1	#13355: the versions saved since a page's synthesis, matched on frontmatter synthesized_at; no typed engine read filters versions that way
 src/core/cycle/concept-publication.ts	execute_raw	3
 src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5

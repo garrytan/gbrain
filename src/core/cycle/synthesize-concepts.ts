@@ -470,7 +470,8 @@ export async function runPhaseSynthesizeConcepts(
     const hashFor = (model: string): string => computeConceptMemberHash(model, group, narrativeBodies);
     const hashModel = group.tier === 'T1' || group.tier === 'T2' ? synthModel : '';
     const memberHash = hashFor(hashModel);
-    const prefetchSkip = await checkPrefetchedConceptSkip(engine, src, conceptSlug, group, memberHash, prefetchedMeta.get(conceptSlug), !!opts.dryRun, args => writer.restoreProvenance(args));
+    const asked = opts.replaceEdited === conceptSlug;
+    const prefetchSkip = asked ? null : await checkPrefetchedConceptSkip(engine, src, conceptSlug, group, memberHash, prefetchedMeta.get(conceptSlug), !!opts.dryRun, args => writer.restoreProvenance(args));
     if (prefetchSkip === 'human_owned') { skippedHumanOwned.push(conceptSlug); continue; }
     if (prefetchSkip) { skippedUnchanged.push(conceptSlug); if (prefetchSkip === 'unchanged_restored') provenanceRestored.push(conceptSlug); continue; }
     // A concept page this phase did not write belongs to a human (or another
@@ -490,9 +491,11 @@ export async function runPhaseSynthesizeConcepts(
     // #7269: rewriting a deterministic page to the template it already holds, at a visibility it already has, would
     // publish nothing new (a page hashed with the model before the fix keeps its body and is not rewritten).
     const priorVisibility: Visibility = existing?.frontmatter?.visibility === 'private' ? 'private' : 'world';
-    if ((existing?.frontmatter?.member_hash === memberHash && realNarrative)
+    // #13355: a page somebody edited and asked to replace is written also when its members are the ones it was written from.
+    const replacing = asked && existing !== null && await conceptNarrativeState(engine, existing) !== 'own';
+    if (!replacing && ((existing?.frontmatter?.member_hash === memberHash && realNarrative)
       || (hashModel === '' && priorMode === 'deterministic_tier' && strictestVisibility([group.visibility, priorVisibility]) === priorVisibility
-        && stripFenceSections(existing!.compiled_truth).trim() === deterministicNarrative(group).trim())) {
+        && stripFenceSections(existing!.compiled_truth).trim() === deterministicNarrative(group).trim()))) {
       skippedUnchanged.push(conceptSlug);
       // #7548: the cache skips the model, not the member provenance an unchanged concept may have lost.
       if (!opts.dryRun && !await conceptProvenanceCovers(engine, src, conceptSlug, group.atomSlugs)) {
@@ -502,7 +505,7 @@ export async function runPhaseSynthesizeConcepts(
       continue;
     }
     // #13355: text somebody edited is theirs; checked once there is something to publish, and before any spend.
-    const narrativeState = existing && opts.replaceEdited !== conceptSlug ? await conceptNarrativeState(engine, existing) : 'own';
+    const narrativeState = existing && !asked ? await conceptNarrativeState(engine, existing) : 'own';
     if (narrativeState === 'edited') { edited.skip(conceptSlug, memberHash, existing!.compiled_truth); continue; }
     // #6643 (B1): a drifted concept would only add a conflict receipt per publication; checked live before any spend.
     if (!rebuild && !conceptPublishesDatabaseOnly(conceptSlug, existingSnapshot, opts.brainDir) && await driftSkips.skip(conceptSlug, existingSnapshot)) continue;
@@ -510,7 +513,7 @@ export async function runPhaseSynthesizeConcepts(
     if (held) { publicationHeld.push({ concept: group.conceptSlug, reason: held }); continue; }
     // A page hashed by the pre-D-N3 formula (full atom bodies) whose inputs are
     // provably unchanged keeps its narrative: only the hash is rewritten, no spend.
-    const grandfathered = realNarrative && existing?.frontmatter?.member_hash === computeConceptMemberHash(hashModel, group, group.atomBodies);
+    const grandfathered = !replacing && realNarrative && existing?.frontmatter?.member_hash === computeConceptMemberHash(hashModel, group, group.atomBodies);
     if (!grandfathered) tierCounts[group.tier]++;
     let narrative: string;
     let synthesisMode: ConceptSynthesisMode, unverifiedClaims: UnverifiedClaim[] = [];

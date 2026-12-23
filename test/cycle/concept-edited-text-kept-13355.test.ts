@@ -78,6 +78,22 @@ for (const backend of testBackends()) {
         expect(await versions()).toContain(edited);
         expect((await run(atoms + 3)).details).toMatchObject({ concepts_written: 1, skipped_edited: [] });
       }, 120_000);
+
+      test(`replaces the edit in ${kind} text when asked, also when no note was added since; asked again, it does nothing`, async () => {
+        await run(atoms);
+        const written = await body();
+        await save(text => `${text}\n\n${MINE}`);
+        const edited = await body();
+        expect((await run(atoms)).details).toMatchObject({ concepts_written: 0, skipped_edited: [] });
+        expect(await body()).toBe(edited);
+        expect((await run(atoms, SLUG)).details).toMatchObject({ concepts_written: 1 });
+        expect(await body()).not.toContain(MINE);
+        if (kind === 'template') expect(await body()).toBe(written);
+        expect(await versions()).toContain(edited);
+        const paid = calls;
+        expect((await run(atoms, SLUG)).details).toMatchObject({ concepts_written: 0 });
+        expect(calls).toBe(paid);
+      }, 120_000);
     }
 
     test('keeps an edit made before gbrain recorded what it wrote; an untouched page of that age is refreshed', async () => {
