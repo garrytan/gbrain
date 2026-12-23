@@ -20,7 +20,7 @@ import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { callerMember, factOriginAllowedOnTargetSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
-import { carriedDetails, matchCopies, sameWording, type StatedDetails } from './restatement.ts';
+import { carriedDetails, matchCopies, restatementOf, sameWording, type StatedDetails } from './restatement.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
 export interface FactDecision {
@@ -31,6 +31,8 @@ export interface FactDecision {
   restatedBy?: FactCandidate;
   /** `candidate` states the same claim, and the new fact takes its place: what the new fact says beside its text (restatement.ts). */
   carried?: StatedDetails;
+  /** The new fact says everything the `candidate` it ends says, in the same words, and maybe more (a date, a claim, a later end, an entity). Absent for a correction. */
+  extends?: true;
 }
 export interface SingleFactIntent {
   fact: string; kind: FactRow['kind']; visibility: FactRow['visibility']; entity_slug: string | null;
@@ -189,7 +191,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
   if (!input.stated && copies[0]) return { status: 'duplicate', candidate: copies[0] };
   const match = input.stated ? matchCopies(copies, input.fact, input.stated) : null;
   if (match) return match.restatement === 'repeat' ? { status: 'duplicate', candidate: match.copy }
-    : { status: 'superseded', candidate: match.copy, carried: carriedDetails(match.copy, input.stated!) };
+    : { status: 'superseded', candidate: match.copy, carried: carriedDetails(match.copy, input.stated!), extends: true };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
       input.page_slug ? { onlyPage: input.page_slug } : { excludeMemberPages: true });
@@ -319,11 +321,12 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
   // Replacing a fact by the same claim (a link, a corrected spelling, date or value) keeps what the caller did not state again.
   const [claim] = await engine.executeRaw<{ same: boolean }>('SELECT gbrain_fact_fingerprint($1) = gbrain_fact_fingerprint($2) AS same', [candidate.fact, input.fact]);
   const carried = claim?.same && input.stated ? carriedDetails(candidate, input.stated) : undefined;
+  const extending = carried && sameWording(candidate.fact, input.fact) && restatementOf(candidate, input.fact, input.stated!) !== 'differs' ? { extends: true as const } : {};
   const exact = await decideSingleFact(engine, sourceId, carried ? { ...input, stated: carried } : input, null, undefined, undefined, { excludePrivate: opts.excludePrivate });
   // The caller says the text it replaces was wrong, so any change to it counts: `user_events` for `user-events` (#13953).
   if (exact.status === 'duplicate' && sameWording(exact.candidate!.fact, input.fact)) {
     if (exact.candidate!.id === candidate.id) return { status: 'duplicate', candidate };
-    return { status: 'superseded', candidate, restatedBy: exact.candidate! };
+    return { status: 'superseded', candidate, restatedBy: exact.candidate!, ...extending };
   }
-  return { status: 'superseded', candidate, ...(carried ? { carried } : {}) };
+  return { status: 'superseded', candidate, ...extending, ...(carried ? { carried } : {}) };
 }

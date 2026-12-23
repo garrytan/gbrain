@@ -928,6 +928,7 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
       id: { type: 'string' },
       expired: { type: 'boolean', description: 'true = this call expired the fact; false = it was ALREADY expired (idempotent re-forget).' },
       reason: { type: ['string', 'null'] },
+      also_expired: { type: 'array', items: { type: 'string' }, description: 'Other facts this call expired (up to 100): they had exactly the same text, whatever their date or number. Absent when there were none.' },
       write_request: WRITE_RECEIPT_SCHEMA,
       similar_active: {
         type: 'object',

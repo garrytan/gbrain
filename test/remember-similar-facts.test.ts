@@ -146,7 +146,7 @@ for (const backend of testBackends()) {
       expect((await remember('The events table is called user_events.')).status_text).toBe(`already knew this — kept fact #${saved.id}`);
     });
 
-    test('a typed claim sent with replaces is saved, or named as ignored', async () => {
+    test('a typed claim sent with replaces is saved, also when another fact has the text with another value', async () => {
       const claim = { claim_metric: 'desks', claim_value: 45, claim_unit: 'desks' };
       const old = await remember('Similar Example rents 40 desks.');
       await remember('Similar Example rents 45 desks.');
@@ -159,7 +159,10 @@ for (const backend of testBackends()) {
       const older = await remember('Similar Example rents 30 parking spaces.');
       const kept = await remember('Similar Example rents 35 parking spaces.', { claim_metric: 'parking', claim_value: 35, claim_unit: 'spaces' });
       expect(await remember('Similar Example rents 35 parking spaces.', { replaces: older.id, claim_metric: 'parking', claim_value: 36, claim_unit: 'spaces' }))
-        .toMatchObject({ status: 'superseded', id: kept.id, superseded_fact_id: older.id, claim_ignored: 'existing_claim' });
+        .toMatchObject({ status: 'superseded', superseded_fact_id: older.id, claim_value: 36 });
+      const values = await engine.executeRaw<{ id: number; v: number }>('SELECT id::int AS id, claim_value::float8 AS v FROM facts WHERE fact = $1 AND expired_at IS NULL ORDER BY id', ['Similar Example rents 35 parking spaces.']);
+      expect(values.map(v => v.v)).toEqual([35, 36]);
+      expect(values[0]!.id).toBe(Number(kept.id));
     });
 
     test('the same request sent again names the same facts', async () => {

@@ -3,7 +3,7 @@
  * text (facts/restatement.ts). Protects: a month's figure is stored even when its sentence was saved for another month;
  * a stated date, end, value or unit is never dropped; a fact saved without an entity keeps its dates and claim when it is
  * linked; a corrected spelling, date or value named with `replaces` is saved and keeps the rest; a true repeat stays a
- * repeat; and the steps that fold copies of one text (fact reconcile, relink, duplicate repair, recall) keep them apart.
+ * repeat; `forget` names the other facts its sentence ends; and the steps that fold copies of one text (fact reconcile, relink, duplicate repair, recall) keep them apart.
  * PGLite always, Postgres when DATABASE_URL is set; the local caller and a remote one.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -14,6 +14,7 @@ import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { duplicateActiveFenceRows } from '../src/core/facts/extract-from-fence.ts';
 import { parseFactsFence } from '../src/core/facts-fence.ts';
+import { decideReplacement, decideSingleFact } from '../src/core/facts/single-prepare.ts';
 import { runFactsRelink } from '../src/core/facts/relink.ts';
 import { restatementOf, statedDetails, type SavedFact } from '../src/core/facts/restatement.ts';
 import { findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
@@ -243,6 +244,31 @@ for (const backend of testBackends()) {
       expect((await active(text)).map(r => [r.entity_slug, r.from!.slice(0, 10)])).toEqual([[entity, '2026-01-15'], [entity, '2026-02-15']]);
       expect((await active(text)).map(r => r.id)).toContain(feb);
       expect((await active(text)).map(r => r.id)).not.toContain(known);
+    });
+
+    test('forgetting one month ends the whole sentence, and the reply names the other months', async () => {
+      const text = `${name} MRR is $40k.`;
+      const [jan, feb, mar] = [await remember(text, { ...mrr, valid_from: '2026-01-15' }), await remember(text, { ...mrr, valid_from: '2026-02-15' }), await remember(text, { ...mrr, valid_from: '2026-03-15' })];
+      const alone = await remember(`${name} is hiring.`);
+      expect((await call('forget', { id: feb.id })).body).toMatchObject({ expired: true, also_expired: [jan.id, mar.id] });
+      expect((await call('forget', { id: alone.id })).body.also_expired).toBeUndefined();
+      expect(await active(text)).toEqual([]);
+    });
+
+    test('a decision says when the new fact only adds to the one it ends, and not when it corrects it', async () => {
+      const text = `${name} moves to Hawk Street.`;
+      const saved = await remember(text, { valid_from: '2026-03-01' });
+      const input = { fact: text, kind: 'fact' as const, visibility: 'world' as const, entity_slug: entity };
+      const single = async (stated: Record<string, unknown>, fact = text) => decideSingleFact(engine, 'default', { ...input, fact, stated: statedDetails(stated) }, null);
+      const replacing = async (stated: Record<string, unknown>, fact = text) => decideReplacement(engine, 'default', { ...input, fact, stated: statedDetails(stated) }, Number(saved.id), { pageSlug: entity, remote: false });
+      const adds = { claim_metric: 'rooms', claim_value: 4 };
+      expect(await single(adds)).toMatchObject({ status: 'superseded', extends: true });
+      expect(await replacing(adds)).toMatchObject({ status: 'superseded', extends: true });
+      for (const corrected of [await replacing({ valid_from: '2026-04-01' }), await replacing({}, `${name} moves to hawk street.`), await replacing({}, `${name} stays where it is.`)]) {
+        expect(corrected.status).toBe('superseded');
+        expect(corrected.extends).toBeUndefined();
+      }
+      expect(await single({})).toMatchObject({ status: 'duplicate' });
     });
 
     test('duplicate repair offers a true copy, never another month, value or end', async () => {
