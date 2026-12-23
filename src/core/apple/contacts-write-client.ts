@@ -16,7 +16,7 @@ import { isAbsolute } from 'node:path';
 import type { KeyObject } from 'node:crypto';
 import { socks5HttpGet } from '../net/socks5-http.ts';
 import { parseSocksProxy } from '../apple-contacts/source-config.ts';
-import { directFetch } from './direct-fetch.ts';
+import { directFetch, HelperNotOursError } from './direct-fetch.ts';
 import { readBounded } from './helper-client.ts';
 import { appleContactsError, APPLE_CONTACTS_RETRY_DELAYS_MS } from './contacts-client.ts';
 import { sendKeyPairFromSeed, signSendRequest } from './send-sign.ts';
@@ -139,6 +139,8 @@ export async function sendContactsBatch(opts: ContactsWriteOpts): Promise<Contac
       if (res.status !== 503 || !/"retryable":true/.test(res.text)) break;
       last = 'the helper answered 503';
     } catch (error) {
+      if (error instanceof HelperNotOursError) throw appleContactsError('apple_contacts_unreachable', 'Contacts batch ' + opts.batch + ': ' + error.message + '. '
+        + (attempt === 0 ? 'Nothing was changed.' : 'An earlier try may have applied some changes.'), 'Run gbrain as the macOS user who installed GBrain Helper, check that the helper is running, and send the same command again.');
       last = (error as { name?: string })?.name === 'TimeoutError' ? 'the request timed out' : 'no connection could be made';
       res = null;
     }
