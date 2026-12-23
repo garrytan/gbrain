@@ -17,6 +17,7 @@
  * operator contract (code, message, why, fix) through exitCliError.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import type { TerminalProbe } from '../core/policy/authority.ts';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { runAccessRules } from './access-rules.ts';
 import { runAccessServes } from './access-serves.ts';
@@ -191,6 +192,14 @@ export interface WhoCanReadEntry {
   note: string;
 }
 
+/** `access member rm --yes`: permanent, so the owner confirms it at their terminal while enforcement is on. */
+export async function removeMemberForGood(engine: BrainEngine, id: unknown, opts: { probe?: TerminalProbe } = {}) {
+  const { member } = await previewRemoveMember(engine, id);
+  await (await import('../core/policy/saved-rules.ts')).confirmWhileEnforced(engine, { argv: ['gbrain', 'access', 'member', 'rm', member.id, '--yes'],
+    subject: 'removal of a member', summary: `Remove member ${member.id} for good`, probe: opts.probe });
+  return removeMember(engine, member.id);
+}
+
 /** Who may read `slug` remotely: its normalized readers, privacy and the enabled members those readers admit. */
 export async function whoCanRead(engine: BrainEngine, slug: string, sourceId?: string): Promise<WhoCanReadEntry[]> {
   // The brain's schema version, as a remote read carries it: without it the owner-only test takes its closed form, and
@@ -288,7 +297,7 @@ export interface AccessCheckResult {
   audience?: Array<{ principal: string; covered_by_may_act_for: boolean }>;
   /** GST-2898: the read-shared switch is on (also read every shared source, now and later). */
   read_shared: boolean;
-  /** GST-2898: the sources it reads unqualified now, resolved through credentialReadSources (the switch included). */
+  /** GST-2898: the sources it reads unqualified now, for the --as audience when one is named, resolved through credentialReadSources (the switch included). */
   reads_now: string[];
 }
 
@@ -348,6 +357,7 @@ export async function accessCheck(engine: BrainEngine, target: { token?: string;
     for (const entry of target.as.split(',').map(s => s.trim()).filter(Boolean)) {
       const principal = entry === 'guest' ? 'guest' : normalizePrincipal(entry);
       if (!principal) throw opError('access_member_invalid', `"${entry}" is not a valid --as entry.`, 'Use comma-separated member ids, group:ID entries or guest, for example --as alice-example,group:team-a,guest.', { reason: 'ill_formed', why: 'Each audience entry must parse as a principal.' });
+      if (audience.some(a => a.principal === principal)) continue;
       if (principal.startsWith('member:')) {
         const m = await getMember(engine, assertAccessId(principal.slice(7)));
         if (m?.status !== 'enabled') throw opError('access_member_invalid', `--as names "${principal.slice(7)}", which is ${m ? m.status : 'not a member'}.`, 'Check the id with gbrain access member list --all.', { reason: m ? m.status : 'unknown', why: 'An audience names enabled members only; an unknown one is refused rather than ignored.' });
@@ -357,6 +367,7 @@ export async function accessCheck(engine: BrainEngine, target: { token?: string;
       audience.push({ principal, covered_by_may_act_for: mayActForCovers(mayActFor, principal as AudiencePrincipal) });
     }
     result.audience = audience;
+    result.reads_now = await credentialReadSources(engine, grant, boundId, audience.map(a => a.principal));
     const missing = audience.filter(a => !a.covered_by_may_act_for).map(a => a.principal);
     result.explanation += missing.length
       ? ` A request naming this audience is refused (on_behalf_of_not_permitted): may_act_for does not list ${missing.join(', ')}.`
@@ -415,7 +426,7 @@ async function memberCmd(engine: BrainEngine, sub: string | undefined, args: str
     }
     case 'rm': {
       const yes = args.includes('--yes');
-      const r = yes ? await removeMember(engine, id) : await previewRemoveMember(engine, id);
+      const r = yes ? await removeMemberForGood(engine, id) : await previewRemoveMember(engine, id);
       return print(json, { ...r, applied: yes }, () => [
         `${yes ? 'Removed' : 'Would remove'} member ${r.member.id}`,
         `  Bound credentials (${r.bound_credentials.length}): ${r.bound_credentials.map(c => `${c.kind} ${c.name}`).join(', ') || 'none'}`,

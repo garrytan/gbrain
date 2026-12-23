@@ -11,6 +11,7 @@ import { embedBackfillWorkerSurface } from '../../../core/minions/embed-backfill
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { adoptedSkillPackSourceIds } from '../../../core/shared-skills/adopted-packs.ts';
 import { ALLOWED_SCOPES_LIST, DCR_REGISTRABLE_SCOPES } from '../../../core/scope.ts';
+import { shellQuote } from '../../../core/shell-quote.ts';
 import type { Check } from '../../doctor.ts';
 
 /**
@@ -441,7 +442,7 @@ export function checkAutopilotLockScope(): Check {
       status: 'warn',
       message:
         `Stale lockfile outside GBRAIN_HOME: ${legacy} (owning PID: ${owningPid}). ` +
-        `Verify with \`ps -p ${owningPid}\` — if the process is dead, \`rm ${legacy}\`. ` +
+        `Verify with \`ps -p ${owningPid}\` — if the process is dead, \`rm ${shellQuote(legacy)}\`. ` +
         `If alive, identify it (\`ps -fp ${owningPid}\`) and stop before deleting.`,
     };
   } catch (e) {
