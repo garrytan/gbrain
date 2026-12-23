@@ -245,9 +245,11 @@ export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, targe
 /**
  * The check a write makes before admission: a dry run and an engine with no persistence journal have no admission to
  * hold it, so they refuse here (and a put dry run previews the routing-flip notice, which a real put prints once it landed).
+ * A remote dry run stays free of database reads: it writes nothing, and the real call is checked at admission.
  */
 export async function guardUnsourcedPutEarly(ctx: OperationContext, target: string, p: Record<string, unknown>, operation: UnsourcedWriteOp = 'put_page'): Promise<void> {
   if (!ctx.dryRun && hasCapability(ctx.engine, 'persistence_journal')) return;
+  if (ctx.dryRun && ctx.remote !== false) return;
   await assertUnsourcedPutKeepsSource(ctx, target, p, { operation });
   if (ctx.dryRun && (operation === 'put_page' || operation === 'capture')) await noteSuppressedSourceFlip(ctx, target, p);
 }
