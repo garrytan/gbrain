@@ -2316,7 +2316,7 @@
             "repair": "atom-fence-rows"
           },
           "elapsed_ms": "<volatile>",
-          "message": "No world atom carries a fence row its source page shows only to the owner.",
+          "message": "Nothing gbrain wrote for other readers carries a fence row they don't get.",
           "name": "atom_fence_rows",
           "priority": "p0",
           "status": "ok"

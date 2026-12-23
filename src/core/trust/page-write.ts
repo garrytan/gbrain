@@ -216,14 +216,14 @@ export function keptReaderLabels(page: { frontmatter?: Record<string, unknown> |
   return Object.fromEntries([...PRIVACY_FLAG_KEYS, READERS_KEY].filter(key => Object.hasOwn(stored, key)).map(key => [key, stored[key]]));
 }
 
-/** The label a page gets when the person or agent that has gbrain save it asks for a private page. */
+/** The label of a page gbrain saves when it was made from something other readers don't get, or when the person or agent that has it saved asks for it. */
 export const PRIVATE_LABEL = { visibility: 'private' } as const;
 
-/** Who asked for a private page: this save (`now`), or a setting or the run it resumes (`before`). */
+/** Why the page is private: this save asks for it or read something hidden (`now`), or a setting or the run it resumes asked (`before`). */
 export type PrivateRequest = 'now' | 'before';
 
 /**
- * The reader labels of a page gbrain writes: the ones it has, and the private one when it was asked for. An earlier request
+ * The reader labels of a page gbrain writes: the ones it has, and the private one when `asked` says so. An earlier request
  * leaves a live page alone that somebody has since set to `visibility: world`; a deleted page's label opens nothing.
  */
 export function savedPageLabels(page: { frontmatter?: Record<string, unknown> | null; deleted_at?: unknown } | null | undefined, asked?: PrivateRequest): Record<string, unknown> {

@@ -24,6 +24,7 @@ const PLAIN: Record<string, string> = {
   'src/core/rust-engine/store-members/list-reads.ts readChatCensusRows privatePagesFilterFragment': 'world census classification: native hidePrivate predicate renders withoutCallerAccess, matching SQL world counts',
   'src/core/rust-engine/store-members/page-visibility.ts readPageWorldVisible privatePagesFilterFragment': 'world-flag read: explicit restricted anonymous caller replaces ambient access; remote caller gates use readCallerPageAccess',
 
+  'src/core/trust/hidden-inputs.ts hiddenInputSql privatePagesFilterFragment': 'write-side and maintenance: whether an input of a written page is world-readable, under withoutCallerAccess; never a remote read',
   'src/core/cycle/extract-atoms-page-state.ts renamedPrivateReofferSql privatePagesFilterFragment': 'maintenance: extract_atoms discovery re-offers a page renamed into a private folder; never a remote read',
   'src/core/engine-sql/trust-tier-reads.ts listValidTimeIdentities privatePagesFilterFragment': 'the world flag of the page; the read itself is gated by privatePagesFilterForCaller',
   'src/core/engine-sql/link-temporal.ts readLinkRelationshipEvidence privatePagesFilterFragment': 'write-side: records whether a link origin is public',

@@ -35,6 +35,7 @@ import { OperationError } from '../ops/contract.ts';
 import { DRIFT_REPORT_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
 import { publishOrHold, type PublicationHold } from '../persistence/accepted-pending.ts';
 import { declareDerivation, deriveTrust } from '../trust/taint.ts';
+import { readsHiddenInput } from '../trust/hidden-inputs.ts';
 import { PRIVATE_LABEL, savedPageLabels } from '../trust/page-write.ts';
 
 export interface DriftPhaseOpts {
@@ -383,11 +384,11 @@ export async function runPhaseDrift(
     // Typed `note` (+ report_type) so the default pack declares it (#5881).
     // Lands in the default source (brain-global artifact, same-day re-runs
     // upsert the same slug).
-    const derivation = await deriveTrust(engine, judged.flatMap(j => [{ table: 'pages' as const, id: j.candidate.pageId },
-      { table: 'takes' as const, id: j.candidate.takeId }, ...j.evidenceIds.map(id => ({ table: 'timeline_entries' as const, id }))]),
-      { channel: 'derive:drift' });
+    const inputs = judged.flatMap(j => [{ table: 'pages' as const, id: j.candidate.pageId },
+      { table: 'takes' as const, id: j.candidate.takeId }, ...j.evidenceIds.map(id => ({ table: 'timeline_entries' as const, id }))]);
+    const derivation = await deriveTrust(engine, inputs, { channel: 'derive:drift' });
     const prior = await engine.readPageSnapshot(reportSlug, { sourceId: 'default', includeDeleted: true });
-    const frontmatter = { ...savedPageLabels(prior?.page, config.visibility === null ? undefined : 'before'), report_type: 'drift' };
+    const frontmatter = { ...savedPageLabels(prior?.page, await readsHiddenInput(engine, inputs, 'default') ? 'now' : config.visibility === null ? undefined : 'before'), report_type: 'drift' };
     if (maintenance) {
       const report = serializeMarkdown(frontmatter, buildReportBody(judged, config, modelId), '',
         { type: 'note', title: `Drift report ${cycleDate}`, tags: [] });

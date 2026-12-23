@@ -43,6 +43,7 @@ import { evidenceTitlesEnabled } from '../search/evidence-date.ts';
 import { startThinkDecide, thinkAbstainResult, type ThinkAbstention } from './decide.ts';
 import { classifyIntent } from './intent.ts';
 import { declareDerivation, deriveTrust, type TaintRef } from '../trust/taint.ts';
+import { quotesHiddenRows, readsHiddenInput } from '../trust/hidden-inputs.ts';
 import { savedPageLabels } from '../trust/page-write.ts';
 import { withGuestAnswer, type GuestStamp } from '../guests/marker.ts';
 import { publishSinglePage, THINK_SYNTHESIS_KIND } from '../generations/adapters/single-page.ts';
@@ -254,6 +255,8 @@ export interface ThinkResult {
    * names, and a calibration profile (no page or fact id, so the answer is unknown). Never feeds trust derivation.
    */
   room_extra?: Array<{ table: 'pages'; sourceId: string; slug: string } | { table: 'calibration'; id: number }>;
+  /** A passage in the prompt held a facts or takes row that other readers don't see on its page (only a trusted local run gathers such text). The op layer strips it. */
+  quotes_hidden?: boolean;
   /** Only set when --save was true and the caller persisted a synthesis page. */
   savedSlug?: string;
   /**
@@ -1091,6 +1094,7 @@ export async function runThink(
     feedback_evidence: gather.pages.map(pg => ({ source_id: pg.source_id ?? 'default', slug: pg.slug, content_hash: pg.content_hash ?? null })),
     taint_refs: [...gather.pages.map(pg => ({ table: 'pages' as const, sourceId: pg.source_id ?? 'default', slug: pg.slug })),
       ...gather.takes.map(t => ({ table: 'takes' as const, id: t.take_id })), ...trajectoryFactIds.map(id => ({ table: 'facts' as const, id }))],
+    quotes_hidden: opts.remote === false && await quotesHiddenRows(engine, gather.pages.flatMap(pg => pg.page_id ? [Number(pg.page_id)] : []), pagesBlock),
     room_extra: [...(graphBlock ? (gather.graphRefs ?? gather.graphSlugs.map(slug => ({ slug, sourceId: opts.sourceId ?? 'default' })))
       .filter(r => gather.graphSlugs.slice(0, 30).includes(r.slug)).map(r => ({ table: 'pages' as const, sourceId: r.sourceId, slug: r.slug })) : []),
       ...(calibrationBlockOpts ? [{ table: 'calibration' as const, id: 0 }] : [])],
@@ -1179,7 +1183,7 @@ function synthesisSlug(question: string, today: string): string {
  * GST-3612: a managed brain publishes the page through the maintenance coordinator (a receipted, revision-bound
  * `managed_maintenance_page` request at the synthesis's derived tier, database-only like the unmanaged page); a page that
  * changed meanwhile refuses `revision_conflict`, and a request still publishing throws `write_pending` with its receipt.
- * `scope.private` (the caller asked for it) writes the page with `visibility: private` in the same write as its text.
+ * An answer made from a hidden row, or `scope.private` (the caller asked for it), writes the page with `visibility: private` in the same write as its text.
  */
 export async function persistSynthesis(
   engine: BrainEngine,
@@ -1209,6 +1213,9 @@ export async function persistSynthesis(
 
   const derivation = await deriveTrust(engine, result.taint_refs ?? [], { channel: 'derive:think' });
   const sourceId = scope.sourceId ?? 'default';
+  const extra = result.room_extra ?? [];
+  const hidden = result.quotes_hidden === true || extra.some(ref => ref.table === 'calibration')
+    || await readsHiddenInput(engine, [...result.taint_refs ?? [], ...extra.flatMap(ref => ref.table === 'pages' ? [ref] : [])], sourceId);
   const base = result.persist_base;
   const prior = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   const expectedRevision = base && base.slug === slug && base.sourceId === sourceId ? base.revision : prior?.revision ?? null;
@@ -1220,7 +1227,7 @@ export async function persistSynthesis(
     date: today,
     pages_gathered: result.pagesGathered,
     takes_gathered: result.takesGathered,
-    ...savedPageLabels(prior?.page, scope.private ? 'now' : undefined),
+    ...savedPageLabels(prior?.page, hidden || scope.private ? 'now' : undefined),
     ...(result.persist?.unverified_claims.length ? { unverified_claims: result.persist.unverified_claims.map(c => ({ ...c, sources: ['think evidence'], detected_at: today })) } : {}),
   };
   const maintenance = await maintenancePreflight(engine, sourceId);

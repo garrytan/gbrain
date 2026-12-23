@@ -366,7 +366,7 @@ async function runBrainstormCli(
     const body = formatBrainstormMarkdown(result, { onlyPassed: false, includeMeta: true });
     const content = serializeMarkdown(fmObj, body, '', { type: 'note', title, tags: [] });
 
-    const outcome = await persistSavedIdea(engine, { slug, content, provenanceVia: profile.label, private: parsed.private ? 'now' : result.idea_private ? 'before' : undefined });
+    const outcome = await persistSavedIdea(engine, { slug, content, provenanceVia: profile.label, private: parsed.private || result.reads_hidden ? 'now' : result.idea_private ? 'before' : undefined });
     const msg = formatSaveOutcome(outcome, { profileLabel: profile.label, slug });
     if (msg.stdout) console.log(msg.stdout);
     for (const line of msg.stderr) console.error(line);
@@ -416,7 +416,7 @@ export interface SaveMessage {
  * hold nothing the database lacks (`replaceableFile`); otherwise nothing is
  * saved and `held` says why. The file write is bound to the bytes compared, so
  * an edit landing during the save is kept (`skipped: 'file_changed'`). The page keeps the labels that say who reads it,
- * and `private` (this save or the run it resumes asked for it) adds `visibility: private` in the same write.
+ * and `private` (it read a hidden row, or this save or the run it resumes asked for it) adds `visibility: private` in the same write.
  */
 export async function persistSavedIdea(
   engine: BrainEngine,

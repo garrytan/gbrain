@@ -1,10 +1,10 @@
 /**
- * Asking gbrain to save a page as private.
+ * Pages gbrain saves as private.
  *
- * Protects: `--visibility private` on think, brainstorm and lsd, and `dream.drift.visibility`, give the saved page the
- * owner's private mark in the write that stores its text, so nobody else reads it at any moment; without them a page is open.
- * Fails when: a page that was asked for as private is stored open even once, or a value gbrain can't use saves an open page
- * or pays for a model call.
+ * Protects: a page that think, brainstorm, lsd or drift made from a private page, or was asked to save as private
+ * (`--visibility private`, `dream.drift.visibility`), has the owner's private mark in the write that stores its text, so
+ * nobody else reads it at any moment; a page made from open pages without the option is open.
+ * Fails when: such a page is stored open even once, or a value gbrain can't use saves an open page or pays for a model call.
  * Seams: injected chat transport. PGLite in the unit lane; the e2e wrapper reruns the cases on Postgres.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
@@ -78,15 +78,19 @@ for (const kind of testBackends()) {
       resetGateway();
       rmSync(home, { recursive: true, force: true });
     });
+    const putNote = async (i: number, slug: string, frontmatter: Record<string, unknown> = {}, sourceId = 'default') => {
+      const text = i < 2 ? `launch review anchor ${slug}` : `Far content about tides ${slug}`;
+      const page = await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: text, timeline: '', frontmatter }, { sourceId });
+      await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_text: text, chunk_source: 'compiled_truth', embedding: Float32Array.from({ length: 1536 }, (_, d) => d === (i < 2 ? 10 + i : 200 + i) ? 1 : 0), token_count: 6 }] satisfies ChunkInput[], { sourceId });
+      return page;
+    };
     beforeEach(async () => {
       calls = 0;
       await engine.unsetConfig('dream.drift.visibility');
       await engine.executeRaw('DELETE FROM pages');
       await engine.executeRaw('DELETE FROM stored_labels');
       for (const [i, slug] of [NOTE, 'notes/launch-venue', 'concepts/tide-a', 'concepts/tide-b', 'people/alice-example', 'people/bob-example'].entries()) {
-        const text = i < 2 ? `launch review anchor ${slug}` : `Far content about tides ${slug}`;
-        const page = await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: text, timeline: '' }, { sourceId: 'default' });
-        await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_text: text, chunk_source: 'compiled_truth', embedding: Float32Array.from({ length: 1536 }, (_, d) => d === (i < 2 ? 10 + i : 200 + i) ? 1 : 0), token_count: 6 }] satisfies ChunkInput[]);
+        const page = await putNote(i, slug);
         if (i === 0) {
           await engine.addTakesBatch([{ page_id: page.id, row_num: 1, claim: 'The launch is ready', kind: 'take', holder: 'world', weight: 0.6 }]);
           await engine.addTimelineEntriesBatch(['a', 'b'].map(summary => ({ slug, date: DAY, source: 'meeting', summary: `Reviewed ${summary}` })));
@@ -127,6 +131,78 @@ for (const kind of testBackends()) {
       expect(await storedLabels(engine, ANSWER)).toEqual(['private']);
       expect(await othersSee(ANSWER)).not.toContain(SAID);
       expect(await ownerSees(ANSWER)).toContain(SAID);
+    }, 60_000);
+
+    let judged = 0;
+    const drift = () => runPhaseDrift(engine, { dryRun: false, auditPath: join(home, 'audit.jsonl'), judge: async () => { judged++; return { drifted: true, confidence: 0.9, reasoning: `${SAID} ${judged}` }; } });
+    /** Every command that saves a page, with the pattern of the page it saves. */
+    const writers = (): Array<[string, () => Promise<unknown>, string]> => [
+      ['think', () => cli(() => runThinkCli(engine, [QUESTION, '--save'])), 'synthesis/%'],
+      ['the think operation', () => dispatchToolCall(engine, 'think', { question: QUESTION, save: true }, { remote: false, sourceId: 'default' }), 'synthesis/%'],
+      ['brainstorm', () => cli(() => runBrainstormCommand(engine, [QUESTION])), 'wiki/ideas/%-brainstorm-%'],
+      ['lsd', () => cli(() => runLsdCommand(engine, [QUESTION, '--save'])), 'wiki/ideas/%-lsd-%'],
+      ['drift', drift, 'reports/drift%'],
+    ];
+
+    test.each([['visibility', 'private'], ['access', 'private']])('a page made from one with %s: %s is private from its first write, one made from open pages is not', async (key, value) => {
+      await engine.setConfig('dream.drift.enabled', 'true');
+      for (const [name, write, pattern] of writers()) {
+        await engine.executeRaw("DELETE FROM pages WHERE slug LIKE 'synthesis/%' OR slug LIKE 'wiki/%' OR slug LIKE 'reports/%'");
+        await engine.executeRaw('DELETE FROM stored_labels');
+        await putNote(0, NOTE);
+        await write();
+        const [open] = await saved(pattern);
+        expect([name, await storedLabels(engine, open!)]).toEqual([name, ['open']]);
+        expect(await othersSee(open!)).toContain(SAID);
+        await engine.executeRaw('DELETE FROM pages WHERE slug=$1', [open]);
+        await engine.executeRaw('DELETE FROM stored_labels');
+        await putNote(0, NOTE, { [key]: value });
+        await write();
+        const [slug] = await saved(pattern);
+        expect([name, await storedLabels(engine, slug!)]).toEqual([name, ['private']]);
+        expect([name, (await othersSee(slug!)).includes(SAID)]).toEqual([name, false]);
+        expect(await ownerSees(slug!)).toContain(SAID);
+      }
+    }, 120_000);
+
+    test('new text from a private page closes a page somebody had opened', async () => {
+      await engine.setConfig('dream.drift.enabled', 'true');
+      for (const [name, write, pattern] of writers().filter(([name]) => name === 'think' || name === 'drift')) {
+        await putNote(0, NOTE);
+        await write();
+        const [slug] = await saved(pattern);
+        await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter||'{"visibility":"world"}' WHERE slug=$1`, [slug]);
+        expect(await othersSee(slug!)).toContain(SAID);
+        await putNote(0, NOTE, { visibility: 'private' });
+        await write();
+        expect([name, (await othersSee(slug!)).includes(SAID)]).toEqual([name, false]);
+        expect(await ownerSees(slug!)).toContain(SAID);
+      }
+    }, 60_000);
+
+    test('an answer from a page in another source is private in the default one', async () => {
+      await engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES('vault','vault','{"federated":true}') ON CONFLICT DO NOTHING`);
+      try {
+        await engine.executeRaw('DELETE FROM pages');
+        await putNote(0, NOTE, { visibility: 'private' }, 'vault');
+        await cli(() => runThinkCli(engine, [QUESTION, '--save']));
+        expect(await engine.executeRaw('SELECT source_id FROM pages WHERE slug=$1', [ANSWER])).toEqual([{ source_id: 'default' }]);
+        expect(await storedLabels(engine, ANSWER)).toEqual(['private']);
+        expect(await othersSee(ANSWER)).not.toContain(SAID);
+      } finally {
+        await engine.executeRaw("DELETE FROM pages WHERE source_id='vault'");
+        await engine.executeRaw("DELETE FROM sources WHERE id='vault'");
+      }
+    }, 60_000);
+
+    test.each([['brainstorm', runBrainstormCommand, []], ['lsd', runLsdCommand, ['--save']]] as const)('a %s run about a private page is private when it is resumed', async (name, run, flags) => {
+      await putNote(0, NOTE, { visibility: 'private' });
+      const stopped = await cli(() => withFailingSave(() => run(engine, [QUESTION, ...flags])));
+      expect(await saved('wiki/ideas/%')).toEqual([]);
+      await cli(() => run(engine, [QUESTION, ...flags, '--resume', /--resume (\S+)/.exec(stopped.said)![1]!]));
+      const [slug] = await saved(`wiki/ideas/%-${name}-%`);
+      expect(await storedLabels(engine, slug!)).toEqual(['private']);
+      expect(await othersSee(slug!)).not.toContain(SAID);
     }, 60_000);
 
     test('without the option an answer is open, and asking for private closes that page and its older versions', async () => {
@@ -213,8 +289,6 @@ for (const kind of testBackends()) {
       expect(await saved('wiki/ideas/%')).toEqual([]);
     }, 60_000);
 
-    let judged = 0;
-    const drift = () => runPhaseDrift(engine, { dryRun: false, auditPath: join(home, 'audit.jsonl'), judge: async () => { judged++; return { drifted: true, confidence: 0.9, reasoning: `${SAID} ${judged}` }; } });
     const REPORT = `reports/drift-${DAY}`;
 
     test('dream.drift.visibility makes a new drift report the owner\'s, and only visibility: world on a report that is there wins', async () => {

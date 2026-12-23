@@ -85,9 +85,10 @@ removes its row, because the page is the system of record for timeline rows.
 <a id="save-as-private"></a>
 ## Save an answer or idea page as private
 
-GBrain doesn't decide who may read a page it writes. A page has no `visibility`
-label unless you or your agent ask for one, so everyone you added to that brain
-or source can read it. To keep one for its owner:
+GBrain saves an answer, idea page or drift report as private when something it was
+made from is private. A page made only from open ones has no `visibility` label, so
+everyone you added to that brain or source can read it. To keep that one for its
+owner too:
 
 | What writes the page | How to make it private |
 |---|---|
@@ -99,7 +100,8 @@ or source can read it. To keep one for its owner:
 The label is stored together with the text, so the page is never open in between.
 It stays when GBrain writes the same page again, and a `--resume` of such a
 brainstorm run saves its page as private too. To share the page later, set
-`visibility: world` on it. A connection you let read private pages still reads it.
+`visibility: world` on it; if GBrain writes it again from something private, it
+becomes private again. A connection you let read private pages still reads it.
 
 <a id="remote-writes-private-facts"></a>
 ## Remote writes and private fact rows

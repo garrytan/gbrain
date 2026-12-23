@@ -627,7 +627,7 @@ export async function runLoopsExtract(
   // fulfil an older promise or add a fresh one. Keeping the oldest 12k silently
   // hid the latest reply on long threads. Bound the same payload size, but keep
   // the tail so the newest evidence is always visible to the judge.
-  // Its facts and takes tables stay out, as in fact extraction: they are already saved as facts and takes.
+  // Its facts and takes fences stay out (trust/hidden-inputs.ts): others can list the loops of a page they can read.
   const fullBody = stripProtectedFencesForLlmExtraction(page.compiled_truth ?? '');
   const bodyTruncated = fullBody.length > 12_000 || protectedRegions(page.compiled_truth ?? '', PROTECTED_PAIRS).truncatedAt !== -1;
   const incompleteThread = bodyTruncated || isIncompleteGmailThreadPage(fm, fullBody);
