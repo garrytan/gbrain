@@ -221,6 +221,14 @@ async function runManagedSourceDryRun(
   return { dry_run: true, operation: input.operation, source_id: input.sourceId, source_incarnation: before?.incarnation ?? null, path: root?.source ?? before?.local_path ?? null, manifest_required: manifestRequired, ...removal, ...addPreview, ...epPreview, ...(duplicateImport ? { duplicate_import: duplicateImport.entries, ...(duplicateImport.truncated_sources ? { duplicate_import_truncated: duplicateImport.truncated_sources } : {}) } : {}) };
 }
 
+/** #13493: what an unconfirmed remove or purge asks the user about, counted before the locks so a slow or failed count can't replace the question with another error. */
+async function removalQuestion(engine: BrainEngine, input: SourceLifecycleInput, before: SourceState | undefined): Promise<{ deletes: string; note: string }> {
+  if (!before || input.confirmDestructive || !['remove', 'purge'].includes(input.operation)) return { deletes: 'no saved data', note: '' };
+  try { return await (await import('../sources-ops.ts')).previewManagedRemoval(engine, input.sourceId); }
+  // capability-refusal-ok: the question still says that everything goes, and nothing is removed without an answer.
+  catch { return { deletes: 'everything saved in it', note: '' }; }
+}
+
 /** One source transition; shared-root members are fenced and invalidated together. */
 export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceLifecycleInput, admission?: {
   before(tx: BrainEngine): Promise<void>;
@@ -300,9 +308,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
   }
   const rootOptions = { relocation: input.operation === 'rebind', operation: input.operation, requestedPath: root?.source, automaticClaim: input.automaticClaim };
   if(input.dryRun) return runManagedSourceDryRun(engine,input,root,before,manifestRequired,duplicateImport);
-  // #13493: counted before the locks, so a slow or failed count can't turn the question for the user into another error.
-  const {deletes,note}=before&&!input.confirmDestructive&&['remove','purge'].includes(input.operation)
-    ?await (await import('../sources-ops.ts')).previewManagedRemoval(engine,input.sourceId).catch(()=>({deletes:'everything saved in it',note:''})):{deletes:'no saved data',note:''};
+  const {deletes,note}=await removalQuestion(engine,input,before);
   const cleanupClaim = await acquireManagedEpisodeCleanupClaim(engine, input, requestId, before);
   try {
   if(input.confirmDestructive&&(input.operation==='remove'||input.operation==='purge'&&(input.expiredOnly||before?.archived))&&parseSourceConfig(before?.config).kind==='apple-contacts')
