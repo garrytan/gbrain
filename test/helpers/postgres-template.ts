@@ -58,7 +58,7 @@ async function ensureTemplate(databaseUrl: string, name: string, embedding: { mo
   } finally { await admin.end(); }
   const home = mkdtempSync(join(tmpdir(), 'gbrain-postgres-template-'));
   const child = Bun.spawn([process.execPath, import.meta.path, JSON.stringify({ name, embedding, collation })], {
-    env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, TMPDIR: process.env.TMPDIR, DATABASE_URL: databaseUrl }, stdout: 'ignore', stderr: 'pipe',
+    env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, TMPDIR: process.env.TMPDIR, DATABASE_URL: databaseUrl, PGPASSWORD: process.env.PGPASSWORD }, stdout: 'ignore', stderr: 'pipe',
   });
   const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
   rmSync(home, { recursive: true, force: true });
