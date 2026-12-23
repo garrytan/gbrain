@@ -12,7 +12,8 @@ export const SKILLS_RESOURCE_URI = 'gbrain://skills';
 
 export interface SkillResources {
   list(): Promise<Array<{ uri: string; name: string; description: string; mimeType: string }>>;
-  read(uri: string): Promise<{ contents: Array<{ uri: string; mimeType: string; text?: string; blob?: string }> }>;
+  /** `requestMeta` is the request's `_meta`, whose on_behalf_of audience scopes the read as it scopes a tool call. */
+  read(uri: string, requestMeta?: unknown): Promise<{ contents: Array<{ uri: string; mimeType: string; text?: string; blob?: string }> }>;
 }
 
 export function sharedSkillResourceUri(qualifiedId: string, revision: string, path = 'SKILL.md'): string {
@@ -42,14 +43,15 @@ export function createSkillResources(engine: BrainEngine, context: () => Promise
       return await permitted('list_skills', opts) ? [{ uri: SKILLS_RESOURCE_URI, name: 'Shared brain skills',
         description: 'Authorized, versioned skills and revision-bound resource links. Published content does not grant execution permissions.', mimeType: 'application/json' }] : [];
     },
-    async read(uri) {
+    async read(uri, requestMeta) {
       if (typeof uri !== 'string' || uri.length > 8192) throw new McpError(ErrorCode.InvalidParams, 'Invalid skill resource');
       let url: URL;
       try { url = new URL(uri); } catch { throw new McpError(ErrorCode.InvalidParams, 'Invalid skill resource'); }
       if (url.protocol !== 'gbrain:' || url.hostname !== 'skills' || url.username || url.password || url.port || url.hash) {
         throw new McpError(ErrorCode.InvalidParams, 'Unknown skill resource');
       }
-      const opts = await context();
+      const connection = await context();
+      const opts = { ...connection, onBehalfOf: { ...connection.onBehalfOf, requestMeta } };
       if (url.pathname === '' || url.pathname === '/') {
         if ([...url.searchParams.keys()].some(key => key !== 'cursor') || url.searchParams.getAll('cursor').length > 1) {
           throw new McpError(ErrorCode.InvalidParams, 'Invalid skill catalog query');

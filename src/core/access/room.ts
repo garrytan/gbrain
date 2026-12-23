@@ -20,7 +20,7 @@ import { ownerMemberId } from './owner.ts';
 export { keepRoomEvidence, type RoomEvidence } from './page-items.ts';
 import { arr, bodyPageSlot, factSlot, linkSlot, listOf, pageIdSlot, pageSlot, refKey, refOut, thinkSlot, timelineSlot, walk, type FactRef, type Ref, type Slot } from './page-items.ts';
 import { factVisibilitySql } from './member-facts.ts';
-import { hiddenPersonalSources } from './member-sources.ts';
+import { personalSourcesHiddenFromAny } from './member-sources.ts';
 import {
   callerIdentities, currentCallerAccess, folderRulesAllowedSql, labelledOnlyForSql, privacyForCaller, privacyPartSql,
   privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, readersAllowedSql, withCallerAccess, worldOnlyFacts,
@@ -155,10 +155,7 @@ async function decide(engine: BrainEngine, access: Partial<CallerAccess>, princi
   if (pages.length || ids.length) {
     const rows = await engine.executeRaw<PageRow>(pageSql, [pages.map(p => p.source_id), pages.map(p => p.slug), ids]);
     const sources = [...new Set(rows.filter(r => r.ok).map(r => r.source_id))];
-    const personal = new Set<string>();
-    for (const p of principals) {
-      for (const s of await hiddenPersonalSources(engine, sources, p.startsWith('member:') ? p.slice('member:'.length) : '', false)) personal.add(s);
-    }
+    const personal = await personalSourcesHiddenFromAny(engine, sources, principals);
     for (const row of rows) {
       const access: RoomAccess = row.ok && personal.has(row.source_id) ? { readable: false, reason: 'personal_source' } : pageReason(row);
       out.set(`p:${row.source_id}:${row.slug}`, access);
