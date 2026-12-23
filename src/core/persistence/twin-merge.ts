@@ -71,7 +71,7 @@ const mergedIntoSql = (page: string) => `SELECT kept.id, kept.slug FROM op_check
  * the page it was merged into is gone. It asks for no date and no alias: every such guess once missed a real merge.
  */
 export function mergedTwinSql(page: string): string {
-  return `(${page}.deleted_at IS NOT NULL AND (${page}.database_only_reason='${ORIGIN_TWIN_REASON}' OR EXISTS (SELECT 1 FROM op_checkpoints merged WHERE ${mergeRecordSql('merged', page)})))`;
+  return `(${page}.deleted_at IS NOT NULL AND (${page}.database_only_reason IS NOT DISTINCT FROM '${ORIGIN_TWIN_REASON}' OR EXISTS (SELECT 1 FROM op_checkpoints merged WHERE ${mergeRecordSql('merged', page)})))`;
 }
 
 /** Writes the record of each merged twin (of all, or of `pageIds`) that has none that fits. The automatic purge calls it for merges an older version made, so a later rename or alias change can't lose the kept page. */
