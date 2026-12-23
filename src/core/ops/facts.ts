@@ -1406,8 +1406,7 @@ const forget_fact: Operation = {
 /**
  * recall's per-arm limit clamp — applied ONCE, before the per-source fan-out.
  * The doc contract is "Default 50, cap 100": each engine clamps its own query,
- * but the cross-source merge slices with THIS value, so an unclamped limit
- * (e.g. 150 across two granted sources) would return up to 200 rows.
+ * but the cross-source merge slices with THIS value, so an unclamped 150 over two sources returns up to 200 rows.
  * Invalid input (undefined / NaN / non-positive / non-integer) → default 50;
  * valid positive integers clamp to [1, 100]. Exported for the unit suite.
  */
