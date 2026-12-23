@@ -38,14 +38,13 @@ export async function runPolicyHookDoctor(ctx: DoctorContext, now = Date.now(), 
     const h = outdated[0]!;
     const who = outdated.map(o => o.harness).join(' and ');
     const setup = ['gbrain', 'policy', 'setup', '--harness', h.harness];
-    const base = { name: 'policy_hook_missing', status: 'warn' as const, details };
-    if (mode === 'enforced') checks.push({ ...base, message: `policy_hook_outdated: enforcement is on, but the policy hook of ${who} does not say so, so if gbrain's folder is ever deleted its tool calls may go through unchecked.`,
+    if (mode === 'enforced') checks.push({ name: 'policy_hook_missing', status: 'warn', details, message: `policy_hook_outdated: enforcement is on, but the policy hook of ${who} does not say so, so if gbrain's folder is ever deleted its tool calls may go through unchecked.`,
       fix: agentFix(setup, `Writes the enforcement into gbrain's hooks for ${h.harness}; a rerun keeps what is already done.`, 'policy_hook_missing') });
-    else if (h.mark === null) checks.push({ ...base, message: `policy_hook_outdated: the policy hook of ${who} is from an older gbrain. Enforcement is ${mode}, but if gbrain's folder is ever deleted that hook may block every tool call there.`,
+    else if (h.mark === null) checks.push({ name: 'policy_hook_missing', status: 'warn', details, message: `policy_hook_outdated: the policy hook of ${who} is from an older gbrain. Enforcement is ${mode}, but if gbrain's folder is ever deleted that hook may block every tool call there.`,
       fix: agentFix(setup, `Refreshes gbrain's hooks for ${h.harness}. It also asks the owner for a code to turn enforcement on; leave that empty to keep enforcement ${mode}, and the hooks are refreshed all the same.`, 'policy_hook_missing') });
-    else if (nextMark({ mark: h.mark, brain: h.brain }, enforcement).mark === 'not_enforced') checks.push({ ...base, message: `policy_hook_outdated: enforcement is ${mode}, but the policy hook of ${who} still says it is on, so if gbrain's folder is ever deleted every tool call there is blocked.`,
+    else if (nextMark({ mark: h.mark, brain: h.brain }, enforcement).mark === 'not_enforced') checks.push({ name: 'policy_hook_missing', status: 'warn', details, message: `policy_hook_outdated: enforcement is ${mode}, but the policy hook of ${who} still says it is on, so if gbrain's folder is ever deleted every tool call there is blocked.`,
       fix: agentFix(['gbrain', 'policy', 'enforce', mode], 'Keeps the enforcement mode as it is and writes it into gbrain\'s hooks on this machine.', 'policy_hook_missing') });
-    else checks.push({ ...base, message: `policy_hook_outdated: this brain's enforcement is ${mode}, but the policy hook of ${who} says enforced, turned on for another brain. If gbrain's folder is ever deleted, every tool call there is blocked. If the owner wants it off, they delete the two entries that contain GBRAIN_HOOK_LANE=policy from ${h.path} by hand and run ${setup.join(' ')}.`,
+    else checks.push({ name: 'policy_hook_missing', status: 'warn', details, message: `policy_hook_outdated: this brain's enforcement is ${mode}, but the policy hook of ${who} says enforced, turned on for another brain. If gbrain's folder is ever deleted, every tool call there is blocked. If the owner wants it off, they delete the two entries that contain GBRAIN_HOOK_LANE=policy from ${h.path} by hand and run ${setup.join(' ')}.`,
       fix_unavailable_reason: 'operator_judgement' });
   } else if (mode === 'enforced' && silent.length) {
     checks.push({ name: 'policy_hook_missing', status: 'warn', details,

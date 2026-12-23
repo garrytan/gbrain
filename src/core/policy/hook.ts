@@ -17,6 +17,7 @@ import type { AgentVerb } from '../agent-verbs.ts';
 import type { PolicyHookSessionScope } from '../context/policy-hook-ipc.ts';
 import { evaluatePolicy } from './evaluate.ts';
 import { describeEffect } from './approvals.ts';
+import { UNKNOWN_BRAIN } from './enforcement.ts';
 import { DEFAULT_TOOL_MAP, matchToolCall, type MappedCall } from './tool-map.ts';
 import type { ServedRead } from './served.ts';
 import type { PolicyScope } from './store.ts';
@@ -159,6 +160,7 @@ export function toolCallOf(harness: HookHarness, raw: Record<string, unknown> | 
 }
 
 const PUBLISH_FIX = 'run gbrain policy show in your own terminal (or start gbrain serve), then retry';
+const DOCTOR_FIX = 'start gbrain serve for the brain that is enforced, or run gbrain doctor --only policy_hook_missing in your own terminal, which says what is out of date';
 
 function gate(m: MappedCall, code: HookCode, why: string, fixLine: string): HookAnswer {
   return { decision: 'ask', code, verb: m.effect.verb, via: 'file', reason: code + ': ' + why + ' (' + describeEffect(m.effect) + '). Fix: ' + fixLine + '.' };
@@ -168,15 +170,21 @@ function gate(m: MappedCall, code: HookCode, why: string, fixLine: string): Hook
 const LOCAL_SCOPES: readonly PolicyScope[] = ['owner', 'company'];
 
 /**
- * The file fallback (R2-E, R2-O): deny keeps; everything mapped asks; advisory and host stay silent. `markedEnforced`: the
- * hook's own command says the owner's policy is enforced (#13626), so a file that is missing, unreadable or says otherwise
- * is not proof that it is off. Without the file nobody knows the owner's own tool map, so every call that got here asks.
+ * The file fallback (R2-E, R2-O): deny keeps; everything mapped asks; advisory and host stay silent. `enforcedFor`: the
+ * brain_ref the hook's own command says the owner's policy is enforced for (#13626). Then only an enforced snapshot of that
+ * brain knows which calls the policy covers. With any other, or none, every call asks.
  */
-export function decideFromFile(read: ServedRead, call: ToolCall, markedEnforced = false): HookAnswer {
+export function decideFromFile(read: ServedRead, call: ToolCall, enforcedFor: string | null = null): HookAnswer {
+  if (enforcedFor !== null) {
+    const s = 'snapshot' in read ? read.snapshot : null;
+    const [code, why, fixLine] = !s ? ['policy_served_missing', 'gbrain has no usable served policy on this machine (' + (read as { detail: string }).detail + ')', PUBLISH_FIX] as const
+      : (s.brain ?? UNKNOWN_BRAIN) !== enforcedFor ? ['policy_served_stale', 'the served policy on this machine belongs to another brain', DOCTOR_FIX] as const
+      : s.enforcement.mode !== 'enforced' ? ['policy_served_stale', 'the served policy on this machine says ' + s.enforcement.mode, DOCTOR_FIX] as const
+      : [];
+    if (code) return { decision: 'ask', code, via: 'file', reason: code + ': this hook says your agent policy is enforced, but ' + why + ', so it cannot tell whether the policy covers this call. Fix: ' + fixLine + '.' };
+  }
   if (!('snapshot' in read)) {
     const m = matchToolCall(DEFAULT_TOOL_MAP, call.tool, call.input);
-    if (!m && markedEnforced) return { decision: 'ask', code: 'policy_served_missing', via: 'file',
-      reason: 'policy_served_missing: your agent policy is enforced, but gbrain has no usable served policy on this machine (' + read.detail + '), so it cannot tell whether the policy covers this call. Fix: ' + PUBLISH_FIX + '.' };
     return m ? gate(m, 'policy_served_missing', 'gbrain has no usable served policy on this machine (' + read.detail + ')', PUBLISH_FIX) : { decision: 'none', via: 'file' };
   }
   const s = read.snapshot;
@@ -184,9 +192,8 @@ export function decideFromFile(read: ServedRead, call: ToolCall, markedEnforced 
     const m = matchToolCall(s.tool_map, call.tool, call.input);
     return m ? gate(m, 'policy_served_stale', 'the served policy on this machine is stale (' + read.detail + ')', PUBLISH_FIX) : { decision: 'none', via: 'file' };
   }
-  if (s.enforcement.mode !== 'enforced' && !markedEnforced) return { decision: 'none', via: 'file' };
+  if (s.enforcement.mode !== 'enforced') return { decision: 'none', via: 'file' };
   const m = matchToolCall(s.tool_map, call.tool, call.input);
-  if (m && s.enforcement.mode !== 'enforced') return gate(m, 'policy_served_stale', 'this hook says your agent policy is enforced, but the served policy on this machine says ' + s.enforcement.mode, 'run gbrain doctor --only policy_hook_missing in your own terminal, which names the one that is out of date');
   if (!m) return { decision: 'none', via: 'file' };
   for (const scope of s.scopes.filter(x => x.authoritative)) {
     const v = evaluatePolicy(scope.rules, m.effect);

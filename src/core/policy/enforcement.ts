@@ -17,6 +17,10 @@ import { confirmOnTerminal, confirmRequiredError, OWNER_SESSION_ENFORCE_ROUTE, P
 
 /** What a harness policy hook's own command says about enforcement (setup/policy-hook.ts): enforced or not_enforced. */
 export const POLICY_ENFORCEMENT_ENV = 'GBRAIN_POLICY_ENFORCEMENT';
+/** The brain_ref that enforcement belongs to, beside it in the same command. */
+export const POLICY_BRAIN_ENV = 'GBRAIN_POLICY_BRAIN';
+/** A brain without a brain_ref, in the hook's command, the prefilter's map and a hook request. */
+export const UNKNOWN_BRAIN = 'unknown';
 
 export const ENFORCEMENT_MODES = ['advisory', 'enforced', 'host'] as const;
 export type EnforcementMode = (typeof ENFORCEMENT_MODES)[number];

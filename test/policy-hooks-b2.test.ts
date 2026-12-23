@@ -362,7 +362,7 @@ for (const kind of testBackends()) describe('policy hooks part 2 on serve (' + k
     expect(existsSync(paths.codexHooks)).toBe(false);
     expect(dry.next).toBeNull();
     const first = await policySetup(engine, { harness: 'claude-code', gbrainBin: '/usr/local/bin/gbrain', paths, home, probe: owner });
-    expect(first.steps.map(s => s.step + ':' + s.state)).toEqual(['policy:kept', 'hooks:done', 'enforcement:kept', 'served:done']);
+    expect(first.steps.map(s => s.step + ':' + s.state)).toEqual(['policy:kept', 'enforcement:kept', 'hooks:done', 'served:done']);
     expect(first).toMatchObject({ protection: 'restart', enforcement: 'enforced', next: null });
     expect(describeSetup(first)).toContain('start a new session');
     const again = await policySetup(engine, { harness: 'claude-code', gbrainBin: '/usr/local/bin/gbrain', paths, home, probe: owner });

@@ -24,6 +24,7 @@ import { appendCodexTomlTable, readCodexTomlTable, removeCodexTomlTable } from '
 import { inspectPolicyHook, markPolicyHooks, policyHookEnforcement, reconcilePolicyHooks, removePolicyHook, syncPolicyHook, type PolicyHookEnforcement, type PolicyHookEvent, type PolicyHookHarness, type PolicyHookPaths } from '../src/core/setup/policy-hook.ts';
 import { DEFAULT_TOOL_MAP } from '../src/core/policy/tool-map.ts';
 import { writeServedSnapshot } from '../src/core/policy/served.ts';
+import { policyHookOnServe } from '../src/core/policy/hook-serve.ts';
 import { runPolicyHook } from '../src/commands/hook-policy.ts';
 import { policySetup } from '../src/commands/policy-setup.ts';
 import { runPolicy } from '../src/commands/policy.ts';
@@ -41,8 +42,10 @@ const SHELLS = ['dash', 'bash'].flatMap(name => { const path = Bun.which(name); 
 const purge = { tool_name: 'Bash', tool_input: { command: 'gbrain delete people/alice-example --purge' } };
 const ls = { tool_name: 'Bash', tool_input: { command: 'ls' } };
 
+const A = 'a'.repeat(16);
+const B = 'b'.repeat(16);
 /** What brain A, the test's default, says with the owner's proof. */
-const says = (enforced: boolean, brain: string | null = 'a'.repeat(16)): PolicyHookEnforcement => ({ enforced, proven: true, brain });
+const says = (enforced: boolean, brain: string | null = A): PolicyHookEnforcement => ({ enforced, proven: true, brain });
 interface Install { paths: Required<PolicyHookPaths>; gbrain: string; home: string }
 /** A real install under `r`: gbrain's folder holds the policy and the launcher, and the stand-in gbrain denies on stdout. */
 function install(r: string, harness: PolicyHookHarness, enforced: boolean): Install {
@@ -53,7 +56,7 @@ function install(r: string, harness: PolicyHookHarness, enforced: boolean): Inst
   writeFileSync(gbrain, '#!/bin/sh\ncat >/dev/null\necho DECIDED\n');
   chmodSync(gbrain, 0o755);
   expect(syncPolicyHook({ harness, enforcement: says(enforced), gbrainBin: gbrain, paths, rerun: 'x' }).action).toBe('write');
-  writeFileSync(join(paths.policyDir, 'prefilter.tsv'), 'Bash\tgbrain\nmcp__*__buy_*\t\n');
+  writeFileSync(join(paths.policyDir, 'prefilter.tsv'), `${enforced ? `#enforced-for\t${A}\n` : ''}Bash\tgbrain\nmcp__*__buy_*\t\n`);
   return { paths, gbrain, home };
 }
 const settingsOf = (harness: PolicyHookHarness, p: Required<PolicyHookPaths>) => harness === 'codex' ? p.codexHooks : p.claudeSettings;
@@ -192,11 +195,25 @@ for (const [name, shell] of SHELLS) for (const harness of HARNESSES) describe(`$
     }
   });
 
+  test('enforced: a map gbrain did not publish for this brain\'s enforced policy never says a call is not covered', () => {
+    const buy = { tool_name: 'mcp__shop__buy_now', tool_input: {} };
+    const rows = 'Bash\tgbrain\n';
+    const silent = `#silent-until\t${Math.floor(Date.now() / 1000) + 3600}\n`;
+    const { paths } = install(root(), harness, true);
+    for (const [first, asks] of [[silent, true], ['', true], [`#enforced-for\t${B}\n`, true], [`#enforced-for\t${A}\n`, false]] as const) {
+      writeFileSync(join(paths.policyDir, 'prefilter.tsv'), first + rows);
+      expect([first, run(shell, commandOf(harness, paths), buy)]).toEqual([first, { code: 0, out: asks ? 'DECIDED\n' : '', err: '' }]);
+    }
+  });
+
   test('enforced: with the map gone, the post hook still hands gbrain only the calls the shipped map names', () => {
     const { paths } = install(root(), harness, true);
     rmSync(join(paths.policyDir, 'prefilter.tsv'));
     const post = commandOf(harness, paths, 'PostToolUse');
     expect(run(shell, post, { tool_name: 'Write', tool_input: { content: 'private text' } })).toEqual({ code: 0, out: '', err: '' });
+    expect(run(shell, post, purge).out).toBe('DECIDED\n');
+    writeFileSync(join(paths.policyDir, 'prefilter.tsv'), `#silent-until\t${Math.floor(Date.now() / 1000) + 3600}\nBash\tgbrain\n`);
+    expect(run(shell, post).out).toBe('');
     expect(run(shell, post, purge).out).toBe('DECIDED\n');
   });
 
@@ -256,11 +273,13 @@ describe('markPolicyHooks', () => {
 
   test('only the brain the hook names, with the owner\'s proof, or the owner\'s code takes an enforced mark back', () => {
     const { paths, gbrain } = install(root(), 'claude-code', true);
-    const other = says(false, 'b'.repeat(16));
+    const other = says(false, B);
     const lower = (enforcement: PolicyHookEnforcement, confirmed = false) => markPolicyHooks({ enforcement, confirmed, paths })[0]!;
     for (const enforcement of [other, says(false, null), { ...says(false), proven: false }, { ...says(true), proven: false }]) {
       expect(lower(enforcement).state).toBe(enforcement.enforced ? 'kept' : 'held');
-      expect(syncPolicyHook({ harness: 'claude-code', enforcement, gbrainBin: gbrain, paths, rerun: 'x' }).action).toBe('keep');
+      const before = readFileSync(paths.claudeSettings, 'utf8');
+      expect(syncPolicyHook({ harness: 'claude-code', enforcement, gbrainBin: gbrain, paths, rerun: 'x' }).action).toBe(enforcement.brain === A ? 'keep' : 'print');
+      expect(readFileSync(paths.claudeSettings, 'utf8')).toBe(before);
       expect(inspectPolicyHook('claude-code', paths).mark).toBe('enforced');
     }
     expect(lower(other).detail).toContain('by hand');
@@ -268,7 +287,25 @@ describe('markPolicyHooks', () => {
     expect(inspectPolicyHook('claude-code', paths).mark).toBe('not_enforced');
     lower(says(true));
     expect(lower(other, true).state).toBe('updated');
-    expect(inspectPolicyHook('claude-code', paths)).toMatchObject({ mark: 'not_enforced', brain: 'b'.repeat(16) });
+    expect(inspectPolicyHook('claude-code', paths)).toMatchObject({ mark: 'not_enforced', brain: B });
+  });
+
+  test('an enforced hook among several keeps its mark, whichever comes first, and another brain does not collapse them', () => {
+    for (const oldFirst of [true, false]) {
+      const { paths, gbrain } = install(root(), 'claude-code', true);
+      const doc = JSON.parse(readFileSync(paths.claudeSettings, 'utf8'));
+      const marked = doc.hooks.PreToolUse[0];
+      const old = { hooks: [{ ...marked.hooks[0], command: unmarkedCommand(marked.hooks[0].command) }] };
+      doc.hooks.PreToolUse = oldFirst ? [old, marked] : [marked, old];
+      const text = JSON.stringify(doc);
+      writeFileSync(paths.claudeSettings, text);
+      const sync = (enforcement: PolicyHookEnforcement) => syncPolicyHook({ harness: 'claude-code', enforcement, gbrainBin: gbrain, paths, rerun: 'x' });
+      expect(sync({ enforced: false, proven: false, brain: B })).toMatchObject({ action: 'print', detail: expect.stringContaining('another brain') });
+      expect(readFileSync(paths.claudeSettings, 'utf8')).toBe(text);
+      expect(sync({ ...says(false), proven: false }).action).toBe('write');
+      expect(JSON.parse(readFileSync(paths.claudeSettings, 'utf8')).hooks.PreToolUse).toHaveLength(1);
+      expect(inspectPolicyHook('claude-code', paths)).toMatchObject({ mark: 'enforced', brain: A });
+    }
   });
 
   test('an enforced record gbrain cannot verify does not mark a hook that was not enforced', () => {
@@ -378,6 +415,55 @@ describe('markPolicyHooks', () => {
     expect(inspectPolicyHook('codex', paths).state).toBe('missing');
   });
 
+  test('a hook in a group for some tools only is never called active, and its command is left alone', () => {
+    for (const harness of HARNESSES) {
+      const { paths } = install(root(), harness, false);
+      const doc = JSON.parse(readFileSync(settingsOf(harness, paths), 'utf8'));
+      doc.hooks.PreToolUse[0].matcher = 'Bash';
+      const text = JSON.stringify(doc);
+      writeFileSync(settingsOf(harness, paths), text);
+      expect(inspectPolicyHook(harness, paths)).toMatchObject({ state: 'partial', detail: expect.stringContaining('only some tools') });
+      expect(markPolicyHooks({ enforcement: says(true), paths })[0]).toMatchObject({ state: 'failed', detail: expect.stringContaining('only some tools') });
+      expect(readFileSync(settingsOf(harness, paths), 'utf8')).toBe(text);
+    }
+  });
+
+  test('a change to another brain that stopped before Codex\'s trust is reported, never called done', () => {
+    const { paths, gbrain } = install(root(), 'codex', false);
+    const config = readFileSync(paths.codexConfig, 'utf8');
+    expect(markPolicyHooks({ enforcement: says(true, B), paths })[0]!.state).toBe('updated');
+    writeFileSync(paths.codexConfig, config);
+    expect(markPolicyHooks({ enforcement: says(true, B), paths })[0]).toMatchObject({ state: 'needs_retrust', detail: expect.stringContaining('/hooks') });
+    expect(syncPolicyHook({ harness: 'codex', enforcement: says(true, B), gbrainBin: gbrain, paths, rerun: 'x' })).toMatchObject({ action: 'print', detail: expect.stringContaining('/hooks') });
+    expect(readFileSync(paths.codexConfig, 'utf8')).toBe(config);
+  });
+
+  test('a hook the user turned off in Codex stays off when it moved and the folder now holds another brain', () => {
+    const { paths, gbrain } = install(root(), 'codex', false);
+    writeFileSync(paths.codexConfig, readFileSync(paths.codexConfig, 'utf8').replace(/^trusted_hash/m, 'enabled = false\ntrusted_hash'));
+    const doc = JSON.parse(readFileSync(paths.codexHooks, 'utf8'));
+    doc.hooks.PreToolUse.unshift({ hooks: [{ type: 'command', command: '/usr/bin/true' }] });
+    writeFileSync(paths.codexHooks, JSON.stringify(doc));
+    const files = () => [paths.codexHooks, paths.codexConfig].map(f => readFileSync(f, 'utf8'));
+    const before = files();
+    expect(markPolicyHooks({ enforcement: says(true, B), paths })[0]).toMatchObject({ state: 'kept', detail: expect.stringContaining('turned off in Codex') });
+    expect(syncPolicyHook({ harness: 'codex', enforcement: says(true, B), gbrainBin: gbrain, paths, rerun: 'x' })).toMatchObject({ action: 'print', detail: expect.stringContaining('turned off in Codex') });
+    expect(files()).toEqual(before);
+    expect(inspectPolicyHook('codex', paths).state).toBe('needs_retrust');
+  });
+
+  test('when gbrain\'s hook has moved, its Codex trust entry moves with the user\'s keys and comments', () => {
+    const { paths, gbrain } = install(root(), 'codex', false);
+    writeFileSync(paths.codexConfig, readFileSync(paths.codexConfig, 'utf8').replace(/^trusted_hash/m, '# mine\nenabled = true\ntrusted_hash'));
+    const before = readFileSync(paths.codexConfig, 'utf8');
+    const doc = JSON.parse(readFileSync(paths.codexHooks, 'utf8'));
+    doc.hooks.PreToolUse.unshift({ hooks: [{ type: 'command', command: '/usr/bin/true' }] });
+    writeFileSync(paths.codexHooks, JSON.stringify(doc));
+    expect(syncPolicyHook({ harness: 'codex', enforcement: says(false), gbrainBin: gbrain, paths, rerun: 'x' }).action).toBe('write');
+    expect(inspectPolicyHook('codex', paths).state).toBe('active');
+    expect(readFileSync(paths.codexConfig, 'utf8')).toBe(before.replace(':pre_tool_use:0:0', ':pre_tool_use:1:0'));
+  });
+
   test('one old entry does not keep the marked one from changing', () => {
     const { paths } = install(root(), 'claude-code', true);
     const doc = JSON.parse(readFileSync(paths.claudeSettings, 'utf8'));
@@ -408,7 +494,7 @@ describe('markPolicyHooks', () => {
   test('gives Codex no trust the user has not given', () => {
     const { paths } = install(root(), 'codex', false);
     removeCodexTomlTable(paths.codexConfig, ['hooks', 'state', `${paths.codexHooks}:pre_tool_use:0:0`]);
-    expect(markPolicyHooks({ enforcement: says(true), paths })[0]!.state).toBe('updated');
+    expect(markPolicyHooks({ enforcement: says(true), paths })[0]!.state).toBe('needs_retrust');
     expect(trust(paths, 'pre_tool_use')).toBeUndefined();
     expect(inspectPolicyHook('codex', paths)).toMatchObject({ state: 'needs_retrust', mark: 'enforced' });
   });
@@ -434,25 +520,31 @@ describe('markPolicyHooks', () => {
 });
 
 describe('gbrain\'s own answer when the hook says enforced and serve is not running', () => {
-  const answer = async (home: string, input: unknown, markedEnforced: boolean) => {
+  const answer = async (home: string, input: unknown, enforcedFor: string | null) => {
     let out = '';
-    await runPolicyHook('pre-tool', ['--harness', 'codex'], { stdin: JSON.stringify(input), home, configOverride: null, markedEnforced, disableTelemetry: true, write: s => { out += s; } });
+    await runPolicyHook('pre-tool', ['--harness', 'codex'], { stdin: JSON.stringify(input), home, configOverride: null, enforcedFor, disableTelemetry: true, write: s => { out += s; } });
     return out ? JSON.parse(out).hookSpecificOutput as { permissionDecision: string; permissionDecisionReason: string } : null;
   };
   const buy = { tool_name: 'mcp__shop__buy_now', tool_input: {} };
 
   test('no served policy: a call only the owner\'s own map names is held, not let through', async () => {
     const home = root();
-    expect(await answer(home, buy, false)).toBeNull();
-    expect(await answer(home, buy, true)).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/^policy_served_missing: your agent policy is enforced/) });
+    expect(await answer(home, buy, null)).toBeNull();
+    expect(await answer(home, buy, A)).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/^policy_served_missing: this hook says your agent policy is enforced/) });
   });
 
-  test('a served policy that says advisory does not switch the hook off', async () => {
+  test('a served policy that is advisory, or another brain\'s, does not switch the hook off, whatever its map names', async () => {
     const home = root();
-    writeServedSnapshot({ schema_version: 1, brain: 'b', enforcement: { mode: 'advisory', unverified: false }, scopes: [], tool_map: DEFAULT_TOOL_MAP, tool_map_unverified: false, generation: 'g', written_at: new Date().toISOString(), stale_after_ms: 86_400_000 } as never, home);
-    expect(await answer(home, purge, false)).toBeNull();
-    expect(await answer(home, purge, true)).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/^policy_served_stale: .*says advisory/) });
-    expect(await answer(home, ls, true)).toBeNull();
+    const serve = (brain: string, mode: string) => writeServedSnapshot({ schema_version: 1, brain, enforcement: { mode, unverified: false }, scopes: [], tool_map: DEFAULT_TOOL_MAP, tool_map_unverified: false, generation: 'g', written_at: new Date().toISOString(), stale_after_ms: 86_400_000 } as never, home);
+    for (const [brain, mode, why] of [[A, 'advisory', /says advisory/], [B, 'enforced', /another brain/], [B, 'advisory', /another brain/]] as const) {
+      serve(brain, mode);
+      for (const call of [purge, buy]) expect(await answer(home, call, A)).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(why) });
+    }
+    serve(A, 'advisory');
+    expect(await answer(home, purge, null)).toBeNull();
+    serve(A, 'enforced');
+    expect(await answer(home, ls, A)).toBeNull();
+    expect(await answer(home, purge, A)).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/^policy_ask: /) });
   });
 });
 
@@ -521,6 +613,43 @@ describe('setup, enforce and doctor (PGLite)', () => {
     expect((await setup()).protection).toBe('not_active');
   });
 
+  test('setup leaves another brain\'s enforced hook, and the gbrain it runs, alone until the owner enforces this brain', async () => {
+    const { paths, gbrain, home } = install(root(), 'claude-code', true);
+    await setEnforcement(engine, 'advisory', { probe: owner });
+    const here = join(root(), 'other');
+    const mine = { ...paths, policyDir: join(here, 'policy'), hookLauncher: join(here, 'hook-launcher', 'gbrain-hook') };
+    const before = readFileSync(paths.claudeSettings, 'utf8');
+    const setup = (probe: TerminalProbe) => policySetup(engine, { harness: 'claude-code', gbrainBin: gbrain, gbrainHome: here, paths: mine, home: here, probe });
+    const declined = await setup(declines);
+    expect(declined).toMatchObject({ enforcement: 'advisory', protection: 'not_active' });
+    expect(declined.steps.find(s => s.step === 'hooks')).toMatchObject({ state: 'failed', detail: expect.stringContaining('another brain') });
+    expect(readFileSync(paths.claudeSettings, 'utf8')).toBe(before);
+    const done = await setup(owner);
+    expect(done).toMatchObject({ enforcement: 'enforced', protection: 'restart' });
+    expect(done.steps.find(s => s.step === 'hooks')!.detail).toContain('replace the ones enforced for another brain');
+    expect(commandOf('claude-code', paths)).toContain(here);
+    expect(commandOf('claude-code', paths)).not.toContain(home + '/');
+  });
+
+  test('setup and doctor never call a harness protected whose hook covers only some tools', async () => {
+    const { paths, gbrain, home } = install(root(), 'claude-code', false);
+    const doc = JSON.parse(readFileSync(paths.claudeSettings, 'utf8'));
+    doc.hooks.PreToolUse[0] = { matcher: 'Bash', hooks: [{ type: 'command', command: '/usr/bin/true' }, doc.hooks.PreToolUse[0].hooks[0]] };
+    writeFileSync(paths.claudeSettings, JSON.stringify(doc));
+    const setup = await policySetup(engine, { harness: 'claude-code', gbrainBin: gbrain, paths, home, probe: owner });
+    expect(setup).toMatchObject({ enforcement: 'enforced', protection: 'not_active' });
+    expect(JSON.parse(readFileSync(paths.claudeSettings, 'utf8'))).toEqual(doc);
+    expect(await doctor(paths)).toMatchObject({ status: 'warn', message: expect.stringContaining('only some tools') });
+  });
+
+  test('gbrain serve gives no answer to a hook that is enforced for another brain', async () => {
+    const { brain } = await policyHookEnforcement(engine);
+    const ask = (for_?: string) => policyHookOnServe(engine, null, { kind: 'policy_hook', protocol: 2, secret: 's', phase: 'pre', harness: 'claude-code', tool: 'mcp__shop__buy_now', input: {}, ...(for_ ? { brain: for_ } : {}) });
+    expect(await ask(B)).toMatchObject({ ok: false, error: 'wrong_brain' });
+    expect(await ask(brain!)).toMatchObject({ ok: true, decision: 'none' });
+    expect(await ask()).toMatchObject({ ok: true, decision: 'none' });
+  });
+
   for (const [what, hook] of [['deleted', 'gone'], ['there', 'here']] as const) test(`doctor names an enforced hook that is out of date with its script ${what}, and an old hook although nothing is enforced`, async () => {
     const { paths } = install(root(), 'claude-code', false);
     await setEnforcement(engine, 'advisory', { probe: owner });
@@ -528,7 +657,7 @@ describe('setup, enforce and doctor (PGLite)', () => {
     markPolicyHooks({ enforcement: says(true, brain), paths });
     if (hook === 'gone') rmSync(join(paths.policyDir, 'prefilter.sh'));
     expect(await doctor(paths)).toMatchObject({ status: 'warn', message: expect.stringContaining('still says it is on'), fix: { argv: ['gbrain', 'policy', 'enforce', 'advisory'] } });
-    markPolicyHooks({ enforcement: says(true, 'b'.repeat(16)), paths });
+    markPolicyHooks({ enforcement: says(true, B), paths });
     const foreign = await doctor(paths);
     expect(foreign).toMatchObject({ status: 'warn', message: expect.stringContaining('another brain'), fix_unavailable_reason: 'operator_judgement' });
     expect(foreign.fix).toBeUndefined();

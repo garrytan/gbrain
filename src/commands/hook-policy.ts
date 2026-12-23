@@ -16,7 +16,7 @@ import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, re
 import { boundHookInput } from '../core/context/policy-hook-ipc.ts';
 import { writeHeartbeat } from '../core/context/hook-heartbeat.ts';
 import { decideFromFile, HOOK_DEADLINE_MS, isHookHarness, renderHookOutput, timeoutAnswer, toolCallOf, type HookAnswer, type HookCode, type HookHarness, type ToolCall } from '../core/policy/hook.ts';
-import { POLICY_ENFORCEMENT_ENV } from '../core/policy/enforcement.ts';
+import { POLICY_BRAIN_ENV, POLICY_ENFORCEMENT_ENV, UNKNOWN_BRAIN } from '../core/policy/enforcement.ts';
 import { readServedFile } from '../core/policy/served.ts';
 import { spoolPost } from '../core/policy/post-spool.ts';
 import { fetchHostedPolicy, refreshHostedPolicySoon } from '../core/policy/hosted.ts';
@@ -31,8 +31,8 @@ export interface PolicyHookIo {
   /** Test seam for the thin-client fetch (gbrain hook policy-fetch). */
   spawnFn?: (argv: string[]) => void;
   deadlineMs?: number;
-  /** The hook's command says the policy is enforced (default: its GBRAIN_POLICY_ENFORCEMENT). */
-  markedEnforced?: boolean;
+  /** The brain_ref the hook's command says the policy is enforced for, or null (default: its GBRAIN_POLICY_ENFORCEMENT and GBRAIN_POLICY_BRAIN). */
+  enforcedFor?: string | null;
   disableTelemetry?: boolean;
 }
 
@@ -56,13 +56,13 @@ async function readStdin(io: PolicyHookIo, ms: number): Promise<Record<string, u
 const configOf = (io: PolicyHookIo): GBrainConfig | null => io.configOverride !== undefined ? io.configOverride : tryLoadConfig();
 
 /** Serve's answer, or null when serve cannot give one (not running, older, refused). The input goes bounded (boundHookInput). */
-async function askServe(cfg: GBrainConfig | null, phase: 'pre' | 'post', call: ToolCall): Promise<HookAnswer | null> {
+async function askServe(cfg: GBrainConfig | null, phase: 'pre' | 'post', call: ToolCall, brain: string | null): Promise<HookAnswer | null> {
   const socket = await hookResolveSocketForConfig(cfg, undefined, { delegation: true }).catch(() => null);
   const secret = socket ? readIpcSecretForConfig(cfg) : null;
   if (!socket || !secret) return null;
   const res = await requestPolicyHook(socket, { secret, phase, harness: call.harness, tool: call.tool, ...boundHookInput(call.input),
     ...(call.tool_use_id ? { tool_use_id: call.tool_use_id } : {}), ...(call.session ? { session: call.session } : {}),
-    ...(call.session_scope ? { session_scope: call.session_scope } : {}), ...(call.failed ? { failed: true } : {}) });
+    ...(call.session_scope ? { session_scope: call.session_scope } : {}), ...(call.failed ? { failed: true } : {}), ...(brain !== null ? { brain } : {}) });
   if (res === IPC_UNAVAILABLE || 'degraded' in res || !res.ok || !res.decision) return null;
   return {
     decision: res.decision,
@@ -77,7 +77,8 @@ async function askServe(cfg: GBrainConfig | null, phase: 'pre' | 'post', call: T
 
 export async function decidePolicyHook(io: PolicyHookIo, phase: 'pre' | 'post', call: ToolCall): Promise<HookAnswer> {
   const cfg = configOf(io);
-  const served = await askServe(cfg, phase, call).catch(() => null);
+  const enforcedFor = phase === 'post' ? null : io.enforcedFor !== undefined ? io.enforcedFor : process.env[POLICY_ENFORCEMENT_ENV] === 'enforced' ? process.env[POLICY_BRAIN_ENV] || UNKNOWN_BRAIN : null;
+  const served = await askServe(cfg, phase, call, enforcedFor).catch(() => null);
   if (served) return served;
   refreshHostedPolicySoon(cfg, { ...(io.home ? { home: io.home } : {}), ...(io.spawnFn ? { spawnFn: io.spawnFn } : {}) });
   if (phase === 'post') {
@@ -88,7 +89,7 @@ export async function decidePolicyHook(io: PolicyHookIo, phase: 'pre' | 'post', 
     return { decision: 'none', via: kept ? 'spool' : 'file' };
   }
   // A pre hook decides from the file, which only tightens.
-  return decideFromFile(readServedFile(io.home), call, io.markedEnforced ?? process.env[POLICY_ENFORCEMENT_ENV] === 'enforced');
+  return decideFromFile(readServedFile(io.home), call, enforcedFor);
 }
 
 /** gbrain hook policy-fetch: a thin client refreshes served.json from its brain host (hosted.ts); elsewhere a no-op. */

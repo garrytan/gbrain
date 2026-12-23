@@ -771,6 +771,8 @@ export interface CodexTrustEdit {
   hash: string;
   /** Hashes at `path` that the caller owns and may move to `hash`. */
   owned: ReadonlySet<string>;
+  /** Where the entry stands now, when the hook has moved: the table is renamed with everything in it. */
+  from?: string[];
 }
 
 /**
@@ -786,7 +788,17 @@ export function planCodexTrust(configPath: string, edits: { remove?: string[][];
     const next = removeTableText(text, path);
     if (next !== 'absent' && next !== 'unlocatable') text = next;
   }
-  for (const { path, hash, owned } of edits.set) {
+  for (const { path, hash, owned, from } of edits.set) {
+    if (from) {
+      const was = parseToml(text);
+      const parts = text.split(from.at(-1)!);
+      const next = parts.length === 2 ? parts.join(path.at(-1)!) : text;
+      const now = parseToml(next);
+      if (tableAt(was, path) !== undefined || tableAt(now, from) !== undefined || canonicalJson(tableAt(now, path)) !== canonicalJson(tableAt(was, from)) || canonicalJson(withoutPath(now, path)) !== canonicalJson(withoutPath(was, from))) {
+        throw new Error(`${codexTomlHeader(from)} in ${configPath} could not be moved on its own; the file is left as it was`);
+      }
+      text = next;
+    }
     const before = parseToml(text);
     const table = tableAt(before, path);
     if (table === undefined) { text = appendTableText(text, configPath, path, { trusted_hash: hash }, edits.comment); continue; }

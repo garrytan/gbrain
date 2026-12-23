@@ -48,6 +48,8 @@ export interface PolicyHookRequest {
   session_scope?: PolicyHookSessionScope;
   /** post only: whether the tool call failed, as the harness reported it. */
   failed?: boolean;
+  /** pre only: the brain_ref the hook's command is enforced for (or `unknown`); a serve of another brain refuses. */
+  brain?: string;
   /** The hook cut long strings out of an input too large to send whole (boundHookInput). */
   truncated?: boolean;
 }
@@ -96,6 +98,7 @@ export function policyHookRequestProblem(req: Partial<PolicyHookRequest>): strin
   if (typeof req.harness !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(req.harness)) return 'invalid_request:harness';
   if (typeof req.tool !== 'string' || !req.tool || req.tool.length > 256) return 'invalid_request:tool';
   if (req.tool_use_id !== undefined && (typeof req.tool_use_id !== 'string' || !req.tool_use_id || req.tool_use_id.length > 200)) return 'invalid_request:tool_use_id';
+  if (req.brain !== undefined && (typeof req.brain !== 'string' || !/^[0-9a-z]{1,32}$/.test(req.brain))) return 'invalid_request:brain';
   if (req.session_scope !== undefined) {
     const sc = req.session_scope;
     if (!sc || typeof sc !== 'object' || Array.isArray(sc)) return 'invalid_request:session_scope';
