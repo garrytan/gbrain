@@ -70,7 +70,7 @@ export async function runRules(engine: BrainEngine, args: string[]): Promise<voi
     if (sub === 'retire') {
       if (!words[0]) throw usageError('gbrain rules retire needs a rule id.', 'gbrain rules list shows each rule\'s id.');
       const r = await retireRule(engine, words[0], { sourceId });
-      print(r, `Retired ${r.rule_id}${r.unchanged ? ' (it already was)' : ''}.`);
+      print(r, `Retired ${r.rule_id}${r.unchanged ? ' (it already was)' : ''}.${r.still_held ? ' Its saved send rule still applies until you let it go with gbrain policy release.' : ''}`);
       return;
     }
     if (sub === 'check') {

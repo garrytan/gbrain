@@ -158,11 +158,11 @@ async function rulesReachedBy(engine: BrainEngine, factId: number): Promise<Save
  * submitPurgeFactMutation), and `correct` before its first step: while enforcement is on, one that reaches a saved rule
  * needs the owner's code. A remote call meets the operation's own refusal instead, which never says whether the fact exists.
  */
-export async function guardRuleRemoval(engine: BrainEngine, factId: number, probe?: TerminalProbe): Promise<void> {
+export async function guardRuleRemoval(engine: BrainEngine, factId: number): Promise<void> {
   if ((await readEnforcement(engine)).mode !== 'enforced') return;
   await holdSavedRules(engine);
   const reached = await rulesReachedBy(engine, factId);
-  if (reached.length) await confirmRelease(engine, reached, { probe });
+  if (reached.length) await confirmRelease(engine, reached);
 }
 
 /** The same question inside the write's own transaction, where nobody can be asked: a rule saved since the guard ran refuses it. */

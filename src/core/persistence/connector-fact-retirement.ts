@@ -8,16 +8,22 @@
  * connector writes it again (a restored contact, a regained match, a group rejoined). It reaches only rows whose source
  * is exactly the request's fact_source: a claim with the same text saved by anyone else is never touched. The page's
  * trust tier is kept (a fence edit, trust/page-write.ts). Local trusted callers only.
+ *
+ * `gbrain rules retire` ends the fact saved with the rule the same way (facts/managed-rule-fact.ts), also a fact on no
+ * page, which is admitted on memory/unattributed.
  */
+import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
+import { UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { digest } from './digest.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
+import { isTerminalWriteState } from './types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 
 export const CONNECTOR_FACT_RETIREMENT_OPERATION = 'retire_connector_facts';
@@ -34,8 +40,8 @@ export interface ConnectorFactRetirementIntent extends Record<string, unknown> {
 interface OwnedRow { id: number; fact: string; entity_slug: string | null; row_num: number | null; source_markdown_slug: string | null; source: string | null; expired_at: string | null }
 
 async function ownedRows(db: BrainEngine, row: WriteRequest, intent: ConnectorFactRetirementIntent, lock = false): Promise<OwnedRow[]> {
-  const rows = await db.executeRaw<OwnedRow>('SELECT id,fact,entity_slug,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND source_markdown_slug=$4 AND expired_at IS NULL ORDER BY id'
-    + (lock ? ' FOR UPDATE' : ''), [row.source_id, intent.fact_ids, intent.fact_source, row.slug]);
+  const rows = await db.executeRaw<OwnedRow>('SELECT id,fact,entity_slug,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND COALESCE(source_markdown_slug,$5)=$4 AND expired_at IS NULL ORDER BY id'
+    + (lock ? ' FOR UPDATE' : ''), [row.source_id, intent.fact_ids, intent.fact_source, row.slug, UNATTRIBUTED_MEMORY_SLUG]);
   return rows.map(r => ({ ...r, id: Number(r.id), row_num: r.row_num === null ? null : Number(r.row_num) }));
 }
 
@@ -94,16 +100,19 @@ export async function retireConnectorFacts(engine: BrainEngine, sourceId: string
   if (!source || source.archived) throw opError('source_changed', 'The person page\'s source is not active.', 'Source ' + sourceId + ' is archived or not registered, so nothing was retired on ' + slug + '.');
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   const target = await resolveFactWriteTarget(engine, sourceId, source, { fileBacked: Boolean(snapshot?.page.source_path), remote: false });
-  if (target.kind === 'unbound') throw opError('owner_unavailable', 'The page\'s checkout has no canonical owner yet.', 'Source ' + sourceId + ' writes through to a checkout with no canonical owner, so nothing was retired on ' + slug + '; the connector tries again on its next run.');
+  if (target.kind === 'unbound') throw opError('owner_unavailable', 'The page\'s checkout has no canonical owner yet.', 'Source ' + sourceId + ' writes through to a checkout with no canonical owner, so nothing was retired on ' + slug + '. Try again once it has one; a connector does so on its next run.');
   const authority = await submissionAuthority(ctx, CONNECTOR_FACT_RETIREMENT_OPERATION, sourceId, source.incarnation, slug);
   if (target.databaseOnlyReason) authority.databaseOnlyReason = target.databaseOnlyReason;
   const ids = [...retire.factIds].sort((a, b) => a - b);
   const intent: ConnectorFactRetirementIntent = { kind: CONNECTOR_FACT_RETIREMENT_OPERATION, fact_source: retire.factSource, fact_ids: ids, note: retire.note };
   const key = digest({ sourceId, slug, factSource: retire.factSource, ids, revision: snapshot?.revision ?? null });
   const requestId = key.slice(0, 8) + '-' + key.slice(8, 12) + '-4' + key.slice(13, 16) + '-a' + key.slice(17, 20) + '-' + key.slice(20, 32);
-  const row = await getWriteRequest(engine, principal, requestId) ?? await admitWrite(engine, {
+  // A request that ended without committing is not replayed: the caller asks again, so it gets a new one.
+  const prior = await getWriteRequest(engine, principal, requestId);
+  const ended = prior !== null && prior.state !== 'committed' && isTerminalWriteState(prior.state);
+  const row = prior && !ended ? prior : await admitWrite(engine, {
     principal, operation: CONNECTOR_FACT_RETIREMENT_OPERATION, sourceId, sourceIncarnation: source.incarnation, slug, pageId: snapshot?.page.id ?? null,
-    requestId, callerIntent: intent, intent, authority,
+    requestId: ended ? randomUUID() : requestId, callerIntent: intent, intent, authority,
     worktreeId: target.binding?.worktree_id ?? null, topologyGeneration: target.binding?.topology_generation ?? null,
   });
   const finished = await waitForWrite(engine, row, config, 60_000);

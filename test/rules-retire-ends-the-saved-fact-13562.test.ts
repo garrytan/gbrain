@@ -1,8 +1,7 @@
 /**
  * #13562: `gbrain rules retire` on a brain with managed writes retired the rule page, then ended with an error, and the
- * fact saved with the rule stayed active, so the retired rule went on deciding sends. It ends that fact through the
- * managed write path now: a claim only the rule makes is withdrawn, and one another fact makes too ends in its own row
- * only. A brain where this already failed is put right by running the command again. PGLite and Postgres, no model. Made-up names.
+ * fact saved with the rule stayed active, so the retired rule went on deciding sends. It ends exactly that fact through
+ * the managed write path now, in the page's file too; a fact with the same words elsewhere stays. A brain where this already failed is put right by running the command again. PGLite and Postgres, no model. Made-up names.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -10,18 +9,17 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { withTrustPromotion } from '../src/core/persistence/context.ts';
+import { withTrustPromotion, withWriteTrust } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { TerminalProbe } from '../src/core/policy/authority.ts';
 import { setEnforcement } from '../src/core/policy/enforcement.ts';
 import { previewPreTool } from '../src/core/policy/hook-serve.ts';
+import { heldSavedRules, releaseSavedRules } from '../src/core/policy/saved-rules.ts';
 import { applyPolicyChange } from '../src/core/policy/store.ts';
 import { localRulesCtx, retireRule, runCorrect } from '../src/core/rules/correct.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
 import { resolveOwnerDirectRules } from '../src/core/facts/scoped-correction-capture.ts';
-import { OperationError } from '../src/core/ops/contract.ts';
-import { verbOperations } from '../src/core/verbs.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -59,18 +57,18 @@ for (const kind of testBackends()) describe(`rules retire ends the fact saved wi
   const send = async () => (await previewPreTool(engine, SEND, new Date(), 'default')).answer.decision;
   /** Whether the saved rule still decides what an agent of the owner may send. */
   const applies = async (claim: string) => (await resolveOwnerDirectRules(engine, { source_id: 'default', session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' }, action_class: 'send' })).wire.items.some(item => item.claim === claim);
-  const facts = async (claim: string) => (await engine.executeRaw<{ slug: string; active: boolean }>(
-    'SELECT source_markdown_slug AS slug, expired_at IS NULL AS active FROM facts WHERE fact=$1 ORDER BY id', [claim])).map(f => [f.slug, f.active]);
+  const facts = async (claim: string) => (await engine.executeRaw<{ slug: string | null; active: boolean }>(
+    'SELECT source_markdown_slug AS slug, expired_at IS NULL AS active FROM facts WHERE fact=$1 ORDER BY id', [claim])).map((f): [string | null, boolean] => [f.slug, f.active]);
   const row = async (slug: string) => (await engine.getPage(slug))!.compiled_truth.split('\n').find(l => l.startsWith('| 1 |'))!;
   const quiet = <T>(fn: () => Promise<T>) => withEnv({ GBRAIN_HOME: home }, fn);
 
   const managed = async (on: boolean) => { await disposePersistenceConsumer(engine); await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [on]); };
 
   /** A confirmed rule, and a note whose facts table holds the fact saved with it. */
-  async function savedRule(opts: { managed?: boolean; copy?: boolean } = {}) {
-    const claim = `Never auto-send weekly partner updates; always prepare a Thursday draft (${++run}).`, slug = `notes/send-rules-${run}`;
+  async function savedRule(opts: { managed?: boolean; copy?: boolean; words?: string } = {}) {
+    const claim = opts.words ?? `Never auto-send weekly partner updates; always prepare a Thursday draft (${run + 1}).`, slug = `notes/send-rules-${++run}`;
     await managed(opts.managed !== false);
-    const made = await quiet(() => runCorrect(localRulesCtx(engine), { rule: claim }, { probe: OWNER })) as Record<string, unknown>;
+    const made = await quiet(() => runCorrect(localRulesCtx(engine), { rule: claim, ...(opts.words ? { scope: 'team' } : {}) }, { probe: OWNER })) as Record<string, unknown>;
     expect(made).toMatchObject({ state: 'committed' });
     const id = String(made.rule_id);
     await managed(false);
@@ -84,7 +82,7 @@ for (const kind of testBackends()) describe(`rules retire ends the fact saved wi
     return { claim, slug, id };
   }
 
-  test('the fact is withdrawn, its row is struck, and the rule no longer stops a send', async () => {
+  test('the fact ends, its row is struck, and the rule no longer stops a send', async () => {
     const { claim, slug, id } = await savedRule();
     expect(await quiet(() => retireRule(engine, id))).toMatchObject({ retired: true, withdrawn_fact_ids: [expect.any(Number)] });
     expect(await facts(claim)).toEqual([[slug, false]]);
@@ -122,33 +120,50 @@ for (const kind of testBackends()) describe(`rules retire ends the fact saved wi
     expect(await applies(claim)).toBe(false);
   });
 
-  for (const copy of [false, true]) test(`while enforcement is on the owner lets the saved rule go too, or nothing changes (${copy ? 'shared words' : 'own words'})`, async () => {
-    const { claim, slug, id } = await savedRule({ copy });
+  test('while enforcement is on the send rule stays held until the owner releases it, and one with the same words is not touched', async () => {
+    const one = await savedRule({ copy: true }), other = await savedRule({ words: one.claim });
     await setEnforcement(engine, 'enforced', { probe: OWNER });
     try {
       expect(await send()).toBe('deny');
+      await expect(quiet(() => retireRule(engine, one.id, { probe: { ...OWNER, readAnswer: async () => null } }))).rejects.toMatchObject({ code: 'policy_confirm_required' });
+      expect((await engine.getPage(`rules/${one.id}`))!.frontmatter.status).toBe('active');
       let asked = 0;
-      const firstOnly: TerminalProbe = { ...OWNER, readAnswer: async p => (++asked === 1 ? OWNER.readAnswer!(p) : null) };
-      await expect(quiet(() => retireRule(engine, id, { probe: firstOnly }))).rejects.toMatchObject({ code: 'policy_confirm_required' });
-      expect((await engine.getPage(`rules/${id}`))!.frontmatter.status).toBe('active');
-      expect((await facts(claim))[0]).toEqual([slug, true]);
+      const once: TerminalProbe = { ...OWNER, readAnswer: async p => { asked++; return OWNER.readAnswer!(p); } };
+      expect(await quiet(() => retireRule(engine, one.id, { probe: once }))).toMatchObject({ retired: true, withdrawn_fact_ids: [expect.any(Number)], still_held: true });
+      expect(asked).toBe(1);
+      expect(await facts(one.claim)).toEqual([[one.slug, false], [`${one.slug}-copy`, true], [other.slug, true]]);
       expect(await send()).toBe('deny');
-      expect(await quiet(() => retireRule(engine, id, { probe: OWNER }))).toMatchObject({ retired: true, withdrawn_fact_ids: [expect.any(Number)] });
-      expect((await facts(claim))[0]).toEqual([slug, false]);
+      expect((await heldSavedRules(engine)).length).toBe(2);
+      expect(await quiet(() => retireRule(engine, other.id, { probe: OWNER }))).toMatchObject({ still_held: true });
+      await releaseSavedRules(engine, await heldSavedRules(engine), { probe: OWNER });
       expect(await send()).not.toBe('deny');
     } finally { await setEnforcement(engine, 'advisory', { probe: OWNER }); }
   });
 
-  test('when the fact cannot be ended, the message says the rule is retired and what is left', async () => {
-    const { claim, slug, id } = await savedRule();
-    const forget = verbOperations.find(o => o.name === 'forget')!, handler = forget.handler;
-    forget.handler = async () => { throw new OperationError('unavailable', 'The page file could not be changed.', 'Try again.'); };
+  test('when the fact cannot be ended, the message says what is left, and running it again repairs it', async () => {
+    const { claim, slug, id } = await savedRule({ copy: true });
+    await engine.executeRaw(`CREATE FUNCTION refuse_13562() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no change today'; END $$`);
+    await engine.executeRaw('CREATE TRIGGER refuse_13562 BEFORE UPDATE OF expired_at ON facts FOR EACH ROW EXECUTE FUNCTION refuse_13562()');
     try {
-      await expect(quiet(() => retireRule(engine, id))).rejects.toMatchObject({ code: 'unavailable', message: expect.stringContaining(`Rule ${id} is retired, but a fact saved with it is still active: The page file could not be changed.`) });
-    } finally { forget.handler = handler; }
-    expect(await facts(claim)).toEqual([[slug, true]]);
+      await expect(quiet(() => retireRule(engine, id))).rejects.toMatchObject({ message: expect.stringContaining(`Rule ${id} is retired, but a fact saved with it is still active: `) });
+    } finally { await engine.executeRaw('DROP TRIGGER refuse_13562 ON facts'); await engine.executeRaw('DROP FUNCTION refuse_13562()'); }
+    expect((await facts(claim))[0]).toEqual([slug, true]);
     expect(await quiet(() => retireRule(engine, id))).toMatchObject({ unchanged: true, withdrawn_fact_ids: [expect.any(Number)] });
+    expect(await facts(claim)).toEqual([[slug, false], [`${slug}-copy`, true]]);
     expect(await applies(claim)).toBe(false);
+  });
+
+  test('facts of one rule on no page and on a name without a page end too', async () => {
+    await managed(false);
+    const claim = `Never auto-send weekly partner updates; always prepare a Thursday draft (${++run}).`;
+    const made = await quiet(() => runCorrect(localRulesCtx(engine), { rule: claim }, { probe: OWNER })) as Record<string, unknown>;
+    const id = String(made.rule_id);
+    for (const entity_slug of [null, 'alice-example']) await engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => withWriteTrust(tx, { tier: 'user_confirmed', origin: { channel: 'cli:correct' } } as never, () => tx.insertFact(
+      { fact: claim, kind: 'preference', entity_slug, visibility: 'private', source: 'owner', context: ruleMeta(id) }, { source_id: 'default' }))));
+    await managed(true);
+    expect(await applies(claim)).toBe(true);
+    expect((await quiet(() => retireRule(engine, id))).withdrawn_fact_ids).toHaveLength(2);
+    expect(await facts(claim)).toEqual([[null, false], [null, false]]);
   });
 });
 

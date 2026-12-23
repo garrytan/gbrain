@@ -146,8 +146,8 @@ confirmed), saying why. `gbrain doctor` runs the same check as `rules_regression
 While `policy.enforcement` is `enforced`, changing a saved rule needs the owner, in their own terminal. In `advisory` and
 `host` mode nothing changes.
 
-`gbrain rules retire` also ends the facts saved with the rule. While enforcement is on, it asks for your code twice: for
-the rule, and for the saved send rule that ends with it. If you decline either, nothing changes.
+`gbrain rules retire` also ends the facts saved with the rule. While enforcement is on, their send rule still applies until
+you let it go with `gbrain policy release`; the command says so when that is the case.
 
 ## Errors
 

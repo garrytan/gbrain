@@ -33,7 +33,7 @@ import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { ownerReachesFact, readForgetTarget } from '../persistence/forget-prepare.ts';
-import { scopedFactsByRuleRef, withdrawScopedFactsByRuleRef } from '../facts/scoped-correction-capture.ts';
+import { withdrawScopedFactsByRuleRef } from '../facts/scoped-correction-capture.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { writeResponse } from '../persistence/service.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
@@ -45,8 +45,7 @@ import { fallbackSlugify } from '../entities/resolve.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { detectInstructionLike } from '../write-gate.ts';
 import { confirmOnTerminal, confirmRequiredError, terminalAuthorityProblem, type OwnerProof, type TerminalProbe } from '../policy/authority.ts';
-import { readEnforcement } from '../policy/enforcement.ts';
-import { confirmWhileEnforced, guardRuleRemoval } from '../policy/saved-rules.ts';
+import { confirmWhileEnforced, heldSavedRules } from '../policy/saved-rules.ts';
 import { withRuleWriter } from './admission.ts';
 import { currentCliWriteWait } from '../persistence/write-wait.ts';
 import { approvalDigest, clearApproval, readApproval, readConfirmations, saveApproval, saveConfirmation, type ApprovedFact, type PendingApproval } from './confirm.ts';
@@ -976,23 +975,20 @@ export async function retireRule(engine: BrainEngine, id: string, opts: { source
   const sourceId = opts.sourceId ?? 'default';
   await confirmWhileEnforced(engine, { argv: ['gbrain', 'rules', 'retire', ruleIdOf(slug), ...(sourceId === 'default' ? [] : ['--source', sourceId])],
     subject: 'retirement of a standing rule', summary: `Retire standing rule ${ruleIdOf(slug)}`, probe: opts.probe });
-  await guardRuleFacts(engine, slug, sourceId, opts.probe);
   return withRuleLease(engine, sourceId, slug, () => retireHeld(engine, slug, sourceId));
 }
 
-/** While enforcement is on, the saved send rules that end with this one are released first, each with the owner's code, so a refusal changes nothing. */
-async function guardRuleFacts(engine: BrainEngine, slug: string, sourceId: string, probe?: TerminalProbe): Promise<void> {
-  if ((await readEnforcement(engine)).mode !== 'enforced' || !await engine.readPageSnapshot(slug, { sourceId })) return;
-  for (const fact of await scopedFactsByRuleRef(engine, [ruleIdOf(slug), slug], sourceId)) await guardRuleRemoval(engine, fact.id, probe);
-}
-
-/** Ends the facts saved with a retired rule. The rule page is retired by now, so a refusal says what is left. */
-async function endRuleFacts(engine: BrainEngine, id: string, refs: string[], sourceId: string): Promise<{ withdrawn_fact_ids?: number[] }> {
+/**
+ * Ends the facts saved with a retired rule. The rule page is retired by now, so a refusal says what is left. `still_held`:
+ * the owner's enforcement keeps such a fact's send rule until `gbrain policy release`.
+ */
+async function endRuleFacts(engine: BrainEngine, id: string, refs: string[], sourceId: string): Promise<{ withdrawn_fact_ids?: number[]; still_held?: true }> {
   const ids = await withdrawScopedFactsByRuleRef(engine, refs, sourceId, false).catch(e => {
     if (e instanceof OperationError) e.message = `Rule ${id} is retired, but a fact saved with it is still active: ${e.message}`;
     throw e;
   });
-  return ids.length > 0 ? { withdrawn_fact_ids: ids } : {};
+  const held = ids.length > 0 && (await heldSavedRules(engine)).some(r => r.source_id === sourceId && ids.includes(r.item.fact_id));
+  return { ...(ids.length > 0 ? { withdrawn_fact_ids: ids } : {}), ...(held ? { still_held: true as const } : {}) };
 }
 
 async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): Promise<Record<string, unknown>> {
