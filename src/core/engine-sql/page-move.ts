@@ -1,0 +1,430 @@
+/**
+ * Moving a page's records to another page row (page-state/rename-alias.ts movePageIdReferences): a rename that fell back
+ * to a new page, and `gbrain repair rename-identity`. The old row is soft-deleted afterwards and purged later, and the
+ * purge takes every record still on it.
+ *
+ * `PAGE_MOVE_TABLES` names every table that points to a page and says what a move does with it: its rows move, GBrain
+ * rebuilds them for the surviving page, or they stay, with the reason. test/page-move-keeps-records.test.ts compares the
+ * list with the database's own tables, so a new table cannot be forgotten.
+ *
+ * When both pages hold a row under the same unique key only one can keep it. The other one goes when it says the same
+ * thing or restates the page's text; one that differs is kept too, in its own table, so whoever may not read it there
+ * does not find it anywhere else. How is each table's `otherwise` below.
+ */
+import type { BrainEngine } from '../engine.ts';
+import { edgePairHash, refreshRelationships, relationshipKeysForPages } from '../link-relationships.ts';
+import { TRUST_TIERS } from '../trust/tier.ts';
+
+type Raw = Pick<BrainEngine, 'executeRaw'>;
+
+export type PageMoveRule = 'moves' | 'rebuilt' | 'stays';
+
+const TEXT = 'Rebuilt from the page\'s text by the import that wrote the surviving page.';
+const CURSOR = 'Progress of a background step over one version of the page\'s text; the step runs on the surviving page\'s own text.';
+const SPEND = 'What a background step already spent on the old row; the surviving page keeps its own count.';
+const LOG = 'A log of what happened to the old row; it has no foreign key, so the purge leaves it.';
+
+/** Every table that names a page (a foreign key to `pages`, a page id or a page slug the purge deletes by), and what a move does with it. */
+export const PAGE_MOVE_TABLES: Readonly<Record<string, { rule: PageMoveRule; why: string }>> = {
+  links: { rule: 'moves', why: 'Links from, to and stated by the page.' },
+  link_transitions: { rule: 'moves', why: 'Start and end dates of relationships; dates from add_link exist nowhere else.' },
+  link_relationships: { rule: 'moves', why: 'When a relationship was first and last seen; the state itself is computed again after the move.' },
+  link_edge_proposals: { rule: 'moves', why: 'Questions about relationships and the owner\'s answers.' },
+  wanted_links: { rule: 'moves', why: 'Links to pages that do not exist yet.' },
+  timeline_entries: { rule: 'moves', why: 'Dated entries of the page, and entries on other pages that this page is the event of.' },
+  takes: { rule: 'moves', why: 'Takes with their outcomes.' },
+  synthesis_evidence: { rule: 'moves', why: 'Which takes a synthesis cites.' },
+  drift_decisions: { rule: 'moves', why: 'Decisions about a take; page and row number follow the take.' },
+  tags: { rule: 'moves', why: 'Tags someone added; tags from the file\'s frontmatter stay with the old text.' },
+  raw_data: { rule: 'moves', why: 'Source payloads attached to the page.' },
+  files: { rule: 'moves', why: 'Attachments.' },
+  secret_store_occurrence: { rule: 'moves', why: 'Where a stored original belongs.' },
+  page_versions: { rule: 'moves', why: 'Version history.' },
+  page_body_manifest: { rule: 'moves', why: 'The parts of a large page that its moved versions refer to are copied; the old row keeps its own.' },
+  entity_identities: { rule: 'moves', why: 'Which person or company the page is.' },
+  page_label_guards: { rule: 'moves', why: 'That the owner set the page\'s labels.' },
+  guest_marks: { rule: 'moves', why: 'Who a guest note was saved for.' },
+  guest_promotions: { rule: 'moves', why: 'Guest notes the owner kept.' },
+  learning_items: { rule: 'moves', why: 'What the owner was shown and answered.' },
+  trust_proposals: { rule: 'moves', why: 'Trust questions and the owner\'s decisions.' },
+  derivation_inputs: { rule: 'moves', why: 'What was derived from the page; forgetting a fact follows it.' },
+  needs_rederive: { rule: 'moves', why: 'That the page has to be derived again.' },
+  write_gate_receipts: { rule: 'moves', why: 'What the write check said about the page, and what the owner acknowledged.' },
+  owner_only_marks: { rule: 'moves', why: 'That only the owner reads the page; the old row keeps its mark too.' },
+  slug_aliases: { rule: 'moves', why: 'Old names of the page (recordRenameAlias).' },
+  slug_rename_history: { rule: 'moves', why: 'Old names of the page (recordRenameAlias).' },
+  page_aliases: { rule: 'moves', why: 'Other names of the page (moveSlugBindings).' },
+  write_gate_holds: { rule: 'moves', why: 'Writes held for the owner (carryHoldsToPage).' },
+  core_edit_notices: { rule: 'moves', why: 'Edits the owner has not reviewed yet.' },
+  question_evidence: { rule: 'moves', why: 'What a pinned answer rests on.' },
+  open_loops: { rule: 'moves', why: 'Open loops found on the page; the purge deletes them by the page\'s slug.' },
+  take_proposals: { rule: 'moves', why: 'Proposed takes and the owner\'s decisions; the purge deletes them by the page\'s slug.' },
+  page_retrievals: { rule: 'moves', why: 'When the page was last read.' },
+
+  content_chunks: { rule: 'rebuilt', why: TEXT },
+  chunk_fts: { rule: 'rebuilt', why: TEXT },
+  page_view_digests: { rule: 'rebuilt', why: TEXT },
+  page_segment_derivations: { rule: 'rebuilt', why: CURSOR },
+  page_mention_state: { rule: 'rebuilt', why: CURSOR },
+  page_facts_reconcile: { rule: 'rebuilt', why: CURSOR },
+  page_extraction_state: { rule: 'rebuilt', why: CURSOR },
+  extract_atoms_page_state: { rule: 'rebuilt', why: CURSOR },
+  chronicle_page_state: { rule: 'rebuilt', why: CURSOR },
+  conversation_publication_clock: { rule: 'rebuilt', why: CURSOR },
+
+  page_derivation_spend: { rule: 'stays', why: SPEND },
+  page_embedding_budget: { rule: 'stays', why: SPEND },
+  chronicle_judge_reservations: { rule: 'stays', why: SPEND },
+  page_body_stagings: { rule: 'stays', why: 'An upload in progress for the old slug; none is open while both page locks are held, and it expires.' },
+  belief_page_lifetimes: { rule: 'stays', why: 'The belief ledger renames the page\'s lifetime itself, in the same transaction.' },
+  page_segment_derivation_purges: { rule: 'stays', why: 'A purge in progress on the old row.' },
+  page_segment_derivation_purge_pages: { rule: 'stays', why: 'A purge in progress on the old row.' },
+  persistence_requests: { rule: 'stays', why: LOG },
+  access_read_log: { rule: 'stays', why: LOG },
+};
+
+/** One column (or pair of columns) of a table whose rows follow the page. In every SQL text `$1` is the old id, `$2` the surviving id, `r` the row. */
+interface RowMove {
+  table: string;
+  /** The columns that name the page. */
+  refs: readonly string[];
+  /** The old and the new value of those columns (default: the ids). */
+  value?: { from: string; to: string };
+  where?: string;
+  /** The rest of the unique key; absent when the table allows any number of rows. */
+  key?: readonly string[];
+  /** Which row keeps a shared key: an ORDER BY list. The surviving page's row wins a tie. */
+  first?: string;
+  /** The row restates the page's text (or is bookkeeping), so losing it loses nothing. */
+  restated?: string;
+  /** Columns that do not make two rows different. */
+  ignore?: readonly string[];
+  /**
+   * What happens to a row that differs and cannot have the key: `set` changes its key (the row's id is added, as in
+   * `crm (12)`, or an open question is superseded) and it moves; it stays under the old id, which no purge deletes by; or
+   * it becomes raw data of the page.
+   */
+  otherwise?: { set: string } | 'stays' | 'raw_data';
+  /** The table refuses UPDATE: the row is written again and the old one removed. */
+  rewrite?: readonly string[];
+}
+
+const WRITER = ['write_request_id', 'write_principal_kind', 'write_principal_id', 'last_write_request_id', 'last_write_principal_kind',
+  'last_write_principal_id', 'last_written_at', 'trust_tier', 'write_origin', 'created_at', 'updated_at'];
+const AS_TEXT = { from: '$1::bigint::text', to: '$2::bigint::text' };
+const AS_SLUG = { from: '(SELECT slug FROM pages WHERE id = $1::bigint)', to: '(SELECT slug FROM pages WHERE id = $2::bigint)' };
+const SAME_SOURCE = 'r.source_id = (SELECT source_id FROM pages WHERE id = $1::bigint)';
+/** A row's own page column once the move is done. */
+const moved = (column: string) => `CASE WHEN r.${column} = $1::bigint THEN $2::bigint ELSE r.${column} END`;
+const IN_OLD_TEXT = `(r.page_id = $1::bigint AND EXISTS (SELECT 1 FROM pages p WHERE p.id = $1::bigint
+  AND position(r.detail in COALESCE(p.compiled_truth, '') || E'\\n' || COALESCE(p.timeline, '')) > 0))`;
+const KEY_WITH_ID = (column: string) => `${column} = ${column} || ' (' || id || ')'`;
+const PENDING_KEY = "CASE WHEN r.status = 'pending' THEN 0 ELSE r.id END";
+
+/** Rows that point at anything by table name and id, for the ids of one table (`pages` or `takes`). */
+const byName = (table: 'pages' | 'takes'): RowMove[] => [
+  { table: 'learning_items', refs: ['target_id'], where: `r.target_table = '${table}'`, key: ['r.kind'],
+    first: "(r.state IN ('pending', 'expired'))", restated: "r.state IN ('pending', 'expired')", otherwise: 'stays', ignore: ['run_id', 'created_at', 'shown_at', 'decided_at', 'subject_slug', 'subject_source_id', 'prior_revision'] },
+  { table: 'trust_proposals', refs: ['target_id'], where: `r.target_table = '${table}'`, key: ['r.action', 'r.related_table', 'r.related_id', PENDING_KEY], otherwise: { set: "status = 'superseded'" }, ignore: [...WRITER, 'decided_at'] },
+  { table: 'trust_proposals', refs: ['related_id'], where: `r.related_table = '${table}'`, key: ['r.action', 'r.target_table', 'r.target_id', PENDING_KEY], otherwise: { set: "status = 'superseded'" }, ignore: [...WRITER, 'decided_at'] },
+  { table: 'derivation_inputs', refs: ['derived_id'], value: AS_TEXT, where: `r.derived_table = '${table}'`, key: ['r.input_table', 'r.input_id'], restated: 'true' },
+  { table: 'derivation_inputs', refs: ['input_id'], value: AS_TEXT, where: `r.input_table = '${table}'`, key: ['r.derived_table', 'r.derived_id'], restated: 'true' },
+  { table: 'needs_rederive', refs: ['derived_id'], value: AS_TEXT, where: `r.derived_table = '${table}'`, key: [], first: 'r.marked_at', restated: 'true' },
+  { table: 'write_gate_receipts', refs: ['target_id'], value: AS_TEXT, where: `r.target_table = '${table}'`, key: ['r.content_hash', 'r.detector_version'],
+    first: '(r.acknowledged_at IS NULL)', restated: 'true' },
+];
+
+const LINKS: RowMove = { table: 'links', refs: ['from_page_id', 'to_page_id', 'origin_page_id'], key: ['r.link_type', 'r.link_source'] };
+const TRANSITIONS: RowMove = { table: 'link_transitions', refs: ['from_page_id', 'to_page_id', 'origin_page_id'], key: ['r.link_type', 'r.link_source', 'r.kind', 'r.occurred_on', 'r.producer'] };
+
+const PAGE_ROWS: readonly RowMove[] = [
+  // mergeStatedLinks has already put what the other row says on the one that stays.
+  { ...LINKS, restated: 'true' },
+  { ...TRANSITIONS, restated: 'true' },
+  { table: 'link_relationships', refs: ['from_page_id', 'to_page_id'], key: ['r.link_type', 'r.scope'], first: 'r.recorded_at', restated: 'true' },
+  { table: 'link_edge_proposals', refs: ['ending_to_page_id'] },
+  { table: 'link_edge_proposals', refs: ['from_page_id', 'a_to_page_id', 'b_to_page_id'], key: ['r.link_type', 'r.evidence_hash'],
+    first: "(r.status IN ('proposed', 'stale', 'error'))", otherwise: { set: KEY_WITH_ID('evidence_hash') }, ignore: ['created_at', 'updated_at', 'cost_usd'] },
+  { table: 'wanted_links', refs: ['origin_page_id'], key: ['r.producer', 'r.ref_kind', 'r.target_source_id', 'r.target_ref'], restated: 'true' },
+  { table: 'timeline_entries', refs: ['page_id'], key: ['r.date', 'md5(r.summary)', 'r.source'], first: `(r.event_page_id IS NULL), (r.detail = '' OR ${IN_OLD_TEXT})`,
+    restated: `(r.detail = '' OR ${IN_OLD_TEXT})`, otherwise: { set: KEY_WITH_ID('source') }, ignore: [...WRITER, 'event_page_id'] },
+  // An event page's one entry per day restates that page.
+  { table: 'timeline_entries', refs: ['event_page_id'], where: 'r.event_page_id IS NOT NULL', key: ['r.date'], restated: 'true' },
+  { table: 'tags', refs: ['page_id'], where: "NOT (r.page_id = $1::bigint AND r.tag_source IS NOT DISTINCT FROM 'frontmatter')", key: ['r.tag'],
+    first: "(r.tag_source IS NOT DISTINCT FROM 'frontmatter')", restated: 'true' },
+  { table: 'raw_data', refs: ['page_id'], key: ['r.source'], first: 'r.fetched_at DESC', otherwise: { set: KEY_WITH_ID('source') }, ignore: ['fetched_at'] },
+  { table: 'files', refs: ['page_id'] },
+  { table: 'secret_store_occurrence', refs: ['page_id'] },
+  { table: 'entity_identities', refs: ['page_id'], key: ['r.source_id'], first: "(r.established_by = 'dedupe:auto'), r.canonical DESC, r.established_at",
+    otherwise: 'raw_data', ignore: ['confidence', 'established_by', 'established_at'] },
+  { table: 'page_label_guards', refs: ['page_id'], key: [], first: `array_position(ARRAY[${TRUST_TIERS.map(tier => `'${tier}'`).join(',')}], r.tier)`, restated: 'true' },
+  // A source that holds guest notes has no files, so two of these never meet in a rename.
+  { table: 'guest_marks', refs: ['page_id'], key: [], restated: 'true',
+    rewrite: ['source_id', 'slug_at_write', 'audience_member', 'group_slug', 'sender_label', 'saved_at', 'writer_kind', 'writer_id', 'request_id', 'created_at'] },
+  { table: 'guest_promotions', refs: ['guest_page_id'], key: ['r.target_source_id', 'r.target_slug'], first: 'r.promoted_at', restated: 'true' },
+  { table: 'synthesis_evidence', refs: ['synthesis_page_id'], key: ['r.take_page_id', 'r.take_row_num'], restated: 'true' },
+  { table: 'core_edit_notices', refs: ['page_id'] },
+  { table: 'core_edit_notices', refs: ['slug'], value: AS_SLUG, where: SAME_SOURCE },
+  { table: 'question_evidence', refs: ['page_id'] },
+  { table: 'question_evidence', refs: ['page_slug'], value: AS_SLUG, where: SAME_SOURCE },
+  { table: 'open_loops', refs: ['page_slug'], value: AS_SLUG, where: SAME_SOURCE },
+  { table: 'take_proposals', refs: ['page_slug'], value: AS_SLUG, where: SAME_SOURCE, key: ['r.content_hash', 'r.prompt_version', 'md5(r.claim_text)'],
+    first: "(r.status = 'pending')", restated: "r.status = 'pending'", otherwise: { set: KEY_WITH_ID('content_hash') }, ignore: ['proposed_at', 'acted_at', 'proposal_run_id', 'wave_version'] },
+  { table: 'page_retrievals', refs: ['page_id'], key: [], first: 'r.last_retrieved_at DESC', restated: 'true' },
+  ...byName('pages'),
+];
+
+/** What hangs on one take, for a take that is folded into an equal one. */
+const TAKE_ROWS: readonly RowMove[] = [
+  { table: 'drift_decisions', refs: ['take_id'] },
+  { table: 'take_nudge_log', refs: ['take_id'] },
+  { table: 'take_horizons', refs: ['take_id'], key: [], first: "(r.basis <> 'owner'), r.set_at DESC", restated: 'true' },
+  { table: 'take_domain_assignments', refs: ['take_id'], key: ['r.domain'], first: 'r.assigned_at DESC', restated: 'true' },
+  { table: 'take_grade_cache', refs: ['take_id'], key: ['r.prompt_version', 'r.judge_model_id', 'r.evidence_signature'], first: '(NOT r.applied), r.graded_at DESC', restated: 'true' },
+  ...byName('takes'),
+];
+
+/** The tables among `tables` this brain has (a brain mid-upgrade can lack the newest ones). */
+async function presentTables(tx: Raw, tables: readonly string[]): Promise<Set<string>> {
+  const rows = await tx.executeRaw<{ name: string }>('SELECT t.name FROM unnest($1::text[]) AS t(name) WHERE to_regclass(t.name) IS NOT NULL', [[...new Set(tables)]]);
+  return new Set(rows.map(row => row.name));
+}
+
+const quoted = (names: readonly string[]) => `ARRAY[${names.map(name => `'${name}'`).join(',')}]::text[]`;
+
+const ids = (move: RowMove) => move.value ?? { from: '$1::bigint', to: '$2::bigint' };
+const only = (move: RowMove) => (move.where ? ` AND (${move.where})` : '');
+/** The rows either page holds, as they stand after the move: `place` 1 keeps the key, `kept` is that row as JSON. */
+function ranked(move: RowMove): string {
+  const { from, to } = ids(move);
+  const after = move.refs.map(ref => `CASE WHEN r.${ref} = ${from} THEN ${to} ELSE r.${ref} END`);
+  const moving = move.refs.map(ref => `COALESCE(r.${ref} = ${from}, false)`).join(' OR ');
+  return `SELECT r.ctid AS at, to_jsonb(r) AS whole, first_value(to_jsonb(r)) OVER w AS kept, COALESCE(${move.restated ?? 'false'}, false) AS restated, row_number() OVER w AS place
+      FROM ${move.table} r WHERE (${move.refs.map(ref => `r.${ref} IN (${from}, ${to})`).join(' OR ')})${only(move)}
+    WINDOW w AS (PARTITION BY ${[...after, ...move.key!].join(', ')} ORDER BY ${move.first ? `${move.first}, ` : ''}(${moving}), r.ctid)`;
+}
+
+/** Moves one table's rows from id `from` to id `to`; a row that cannot have its key is settled first (file header). */
+async function moveRows(tx: Raw, move: RowMove, from: number, to: number): Promise<void> {
+  const value = ids(move);
+  const names = `(${move.refs.map(ref => `r.${ref} = ${value.from}`).join(' OR ')})${only(move)}`;
+  let staying: number[] = [];
+  if (move.key) {
+    const ignored = quoted(['id', ...move.refs, ...(move.ignore ?? [])]);
+    const differs = `(rows.whole - ${ignored}) IS DISTINCT FROM (rows.kept - ${ignored}) AND NOT rows.restated`;
+    const lost = await tx.executeRaw<{ id: string | null; whole: Record<string, unknown>; differs: boolean }>(`WITH rows AS (${ranked(move)}), lost AS (
+        SELECT rows.at, rows.whole, ${differs} AS differs FROM rows WHERE rows.place > 1
+      ), gone AS (DELETE FROM ${move.table} d USING lost WHERE d.ctid = lost.at AND ${typeof move.otherwise === 'object' || move.otherwise === 'stays' ? 'NOT lost.differs' : 'true'})
+      SELECT whole->>'id' AS id, whole, differs FROM lost WHERE differs`, [from, to]);
+    const lostIds = lost.map(row => Number(row.id));
+    if (lost.length && typeof move.otherwise === 'object') {
+      await tx.executeRaw(`UPDATE ${move.table} SET ${move.otherwise.set} WHERE id = ANY($1::bigint[])`, [lostIds]);
+    } else if (move.otherwise === 'stays') staying = lostIds;
+    else if (move.otherwise === 'raw_data') {
+      for (const row of lost) await tx.executeRaw('INSERT INTO raw_data (page_id, source, data) VALUES ($1, $2, $3::text::jsonb) ON CONFLICT (page_id, source) DO NOTHING',
+        [to, `${move.table} (${row.id})`, JSON.stringify(row.whole)]);
+    }
+  }
+  if (move.rewrite) {
+    const columns = move.rewrite.join(', ');
+    await tx.executeRaw(`INSERT INTO ${move.table} (${move.refs[0]}, ${columns}) SELECT $2::bigint, ${columns} FROM ${move.table} r WHERE ${names}`, [from, to]);
+    await tx.executeRaw(`DELETE FROM ${move.table} r WHERE ${names}`, [from]);
+    return;
+  }
+  await tx.executeRaw(`UPDATE ${move.table} r SET ${move.refs.map(ref => `${ref} = CASE WHEN r.${ref} = ${value.from} THEN ${value.to} ELSE r.${ref} END`).join(', ')}
+    WHERE ${names}${staying.length ? ' AND NOT (r.id = ANY($3::bigint[]))' : ''}`, staying.length ? [from, to, staying] : [from, to]);
+}
+
+/**
+ * A link both pages hold is one statement and a day both pages give it is one date, so the row that stays takes over what
+ * only the other one says: a different context (added on its own line), a missing tense, and the more exact date. Links
+ * that GBrain reads from page text are left out: the surviving page's text states them.
+ */
+async function mergeStatedLinks(tx: Raw, from: number, to: number, transitions: boolean): Promise<void> {
+  const tense = "NULLIF(whole->>'assertion_tense', kept->>'assertion_tense')";
+  await tx.executeRaw(`WITH rows AS (${ranked(LINKS)}), said AS (
+      SELECT (kept->>'id')::bigint AS id, max(whole->>'assertion_tense') AS tense,
+             string_agg(NULLIF(concat_ws(' ', NULLIF(whole->>'context', kept->>'context'), CASE WHEN kept->>'assertion_tense' IS NOT NULL THEN '(stated as ' || ${tense} || ')' END), ''), E'\n') AS more
+        FROM rows WHERE place > 1 AND COALESCE(whole->>'link_source', '') <> ALL (ARRAY['markdown', 'frontmatter', 'mentions', 'wikilink-resolved'])
+       GROUP BY 1
+    )
+    UPDATE links k SET assertion_tense = COALESCE(k.assertion_tense, said.tense), context = concat_ws(E'\n', NULLIF(k.context, ''), NULLIF(said.more, ''))
+      FROM said WHERE k.id = said.id AND (said.more <> '' OR k.assertion_tense IS DISTINCT FROM COALESCE(k.assertion_tense, said.tense))`, [from, to]);
+  if (!transitions) return;
+  await tx.executeRaw(`WITH rows AS (${ranked(TRANSITIONS)}), said AS (
+      SELECT (kept->>'id')::bigint AS id, min(array_position(ARRAY['day', 'month', 'year'], whole->>'date_precision')) AS best FROM rows WHERE place > 1 GROUP BY 1
+    )
+    UPDATE link_transitions k SET date_precision = (ARRAY['day', 'month', 'year'])[said.best] FROM said
+     WHERE k.id = said.id AND said.best < array_position(ARRAY['day', 'month', 'year'], k.date_precision)`, [from, to]);
+}
+
+interface TakeRow {
+  id: number; page_id: number; row_num: number; claim: string; kind: string; holder: string; active: boolean; superseded_by: number | null;
+  /** What the take says besides its claim, kind and holder. */
+  says: string;
+  /** The takes table in the page's own text has this row and it has no outcome, so the text brings it back. */
+  restated: boolean;
+}
+
+const TAKES_SQL = `SELECT r.id, r.page_id, r.row_num, r.claim, r.kind, r.holder, r.active, r.superseded_by,
+    r.resolved_at IS NULL AND position('| ' || r.row_num || ' | ' || CASE WHEN r.active THEN r.claim ELSE '~~' || r.claim || '~~' END || ' |' in COALESCE(p.compiled_truth, '') || E'\\n' || COALESCE(p.timeline, '')) > 0 AS restated,
+    (to_jsonb(r) - ${quoted(['id', 'page_id', 'row_num', 'embedding', 'embedding_model', 'embedded_at', 'embedded_text_hash', 'resolved_at', ...WRITER])})::text AS says
+  FROM takes r JOIN pages p ON p.id = r.page_id WHERE r.page_id IN ($1::bigint, $2::bigint) ORDER BY r.row_num, r.id`;
+
+/**
+ * Moves the page's takes. A take the surviving page also holds (same claim, kind and holder, and either nothing else
+ * differs or one of the two only restates its page's text) stays one take, on the surviving page's row number and with
+ * what hung on the other. Any other take whose row number is taken gets the next free number, and citations, decisions
+ * and supersessions follow it.
+ */
+async function moveTakes(tx: Raw, from: number, to: number, present: ReadonlySet<string>): Promise<void> {
+  const rows = (await tx.executeRaw<TakeRow>(TAKES_SQL, [from, to])).map(row => ({ ...row, id: Number(row.id), page_id: Number(row.page_id), row_num: Number(row.row_num),
+    superseded_by: row.superseded_by == null ? null : Number(row.superseded_by) }));
+  const old = rows.filter(row => row.page_id === from), theirs = rows.filter(row => row.page_id === to);
+  if (!old.length) return;
+
+  const same = (a: TakeRow, b: TakeRow) => a.claim === b.claim && a.kind === b.kind && a.holder === b.holder && (a.says === b.says || a.restated || b.restated);
+  const pairs = new Map<number, TakeRow>(), paired = new Set<number>();
+  for (const sameRow of [true, false]) {
+    for (const row of old) {
+      if (pairs.has(row.id)) continue;
+      const twin = theirs.find(other => !paired.has(other.id) && same(row, other) && (sameRow ? other.row_num === row.row_num : other.active === row.active));
+      if (twin) { pairs.set(row.id, twin); paired.add(twin.id); }
+    }
+  }
+  const taken = new Set(theirs.map(row => row.row_num));
+  let next = Math.max(...rows.map(row => row.row_num)) + 1;
+  const numbers = new Map<number, number>();
+  for (const row of old) {
+    const twin = pairs.get(row.id);
+    const number = twin ? twin.row_num : taken.has(row.row_num) ? next++ : row.row_num;
+    taken.add(number);
+    numbers.set(row.row_num, number);
+  }
+
+  // synthesis_evidence names a take by page and row number, so its rows step aside while the takes move.
+  const cited = present.has('synthesis_evidence') ? await tx.executeRaw(`DELETE FROM synthesis_evidence e WHERE e.take_page_id = $1::bigint OR (e.take_page_id = $2::bigint AND e.take_row_num = ANY($3::int[]))
+    RETURNING e.synthesis_page_id, e.take_page_id, e.take_row_num, e.citation_index, e.created_at::text AS created_at`,
+  [from, to, [...pairs.values()].map(twin => twin.row_num)]) : [];
+
+  const folded = new Set<number>();
+  for (const row of old) {
+    const twin = pairs.get(row.id);
+    if (!twin) continue;
+    const keepOld = row.says === twin.says || row.restated === twin.restated ? row.id < twin.id : twin.restated;
+    const [kept, dropped] = keepOld ? [row, twin] : [twin, row];
+    for (const move of TAKE_ROWS) if (present.has(move.table)) await moveRows(tx, move, dropped.id, kept.id);
+    await tx.executeRaw('DELETE FROM takes WHERE id = $1::bigint', [dropped.id]);
+    if (!keepOld) folded.add(row.id);
+  }
+
+  const moving = old.filter(row => !folded.has(row.id)).map(row => ({ id: row.id, row_num: numbers.get(row.row_num)!,
+    superseded_by: row.superseded_by == null ? null : numbers.get(row.superseded_by) ?? row.superseded_by }));
+  await tx.executeRaw(`UPDATE takes k SET page_id = $1::bigint, row_num = m.row_num, superseded_by = m.superseded_by
+    FROM jsonb_to_recordset($2::text::jsonb) AS m(id bigint, row_num int, superseded_by int) WHERE k.id = m.id`, [to, JSON.stringify(moving)]);
+  if (cited.length) {
+    const citations = cited.map(row => Number(row.take_page_id) === from ? { ...row, take_row_num: numbers.get(Number(row.take_row_num)) } : row);
+    await tx.executeRaw(`INSERT INTO synthesis_evidence (synthesis_page_id, take_page_id, take_row_num, citation_index, created_at)
+      SELECT c.synthesis_page_id, $1::bigint, c.take_row_num, c.citation_index, c.created_at
+        FROM jsonb_to_recordset($2::text::jsonb) AS c(synthesis_page_id int, take_row_num int, citation_index int, created_at timestamptz)
+      ON CONFLICT DO NOTHING`, [to, JSON.stringify(citations)]);
+  }
+  const renumbered = JSON.stringify([...numbers].map(([was, is]) => ({ was, is_now: is })));
+  if (present.has('drift_decisions')) {
+    await tx.executeRaw(`UPDATE drift_decisions d SET page_id = k.page_id, row_num = k.row_num FROM takes k WHERE k.id = d.take_id
+      AND (d.page_id = $1::bigint OR k.page_id = $2::bigint) AND (d.page_id, d.row_num) IS DISTINCT FROM (k.page_id, k.row_num)`, [from, to]);
+  }
+  if (present.has('take_proposals')) {
+    await tx.executeRaw(`UPDATE take_proposals r SET promoted_row_num = n.is_now FROM jsonb_to_recordset($2::text::jsonb) AS n(was int, is_now int)
+      WHERE r.promoted_row_num = n.was AND r.page_slug = ${AS_SLUG.from} AND ${SAME_SOURCE}`, [from, renumbered]);
+  }
+}
+
+/**
+ * Moves the page's versions. A version of a large page only names a generation of the page's body parts, so those parts
+ * are copied to the surviving page as closed generations below every one it has or will have; the old row keeps its own
+ * parts, so it can still be restored until it is purged.
+ */
+async function moveVersions(tx: Raw, from: number, to: number): Promise<void> {
+  const [shift] = await tx.executeRaw<{ by: string | number | null; top: string | number }>(`WITH old AS (
+      SELECT GREATEST((SELECT body_generation FROM pages WHERE id = $1::bigint), (SELECT max(body_generation) FROM page_versions WHERE page_id = $1::bigint)) AS top
+       WHERE EXISTS (SELECT 1 FROM page_versions WHERE page_id = $1::bigint AND body_storage = 'segmented')
+    ), kept AS (
+      SELECT LEAST(0, (SELECT min(gen_from) FROM page_body_manifest WHERE page_id = $2::bigint), (SELECT min(body_generation) FROM page_versions WHERE page_id = $2::bigint)) AS low
+    ) SELECT (kept.low - old.top - 1)::text AS by, old.top::text AS top FROM old, kept`, [from, to]);
+  if (shift) {
+    await tx.executeRaw(`INSERT INTO page_body_manifest (page_id, occurrence_id, gen_from, gen_to, seq, region, source_id, sha256, byte_start, byte_len, line_start, line_count, cut_kind,
+        entry_state, protected_regions, facts_slots, static_proj_bytes, static_proj_lines, outline, date_min, date_max, hash_state)
+      SELECT $2::bigint, m.occurrence_id, m.gen_from + $3::bigint, LEAST(COALESCE(m.gen_to, $4::bigint + 1), $4::bigint + 1) + $3::bigint, m.seq, m.region, m.source_id, m.sha256, m.byte_start,
+             m.byte_len, m.line_start, m.line_count, m.cut_kind, m.entry_state, m.protected_regions, m.facts_slots, m.static_proj_bytes, m.static_proj_lines, m.outline, m.date_min, m.date_max, m.hash_state
+        FROM page_body_manifest m WHERE m.page_id = $1::bigint AND m.staging_id IS NULL
+         AND EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = $1::bigint AND v.body_storage = 'segmented' AND v.body_generation >= m.gen_from AND (m.gen_to IS NULL OR v.body_generation < m.gen_to))`,
+    [from, to, String(shift.by), String(shift.top)]);
+  }
+  await tx.executeRaw(`UPDATE page_versions SET page_id = $2::bigint, body_generation = CASE WHEN body_storage = 'segmented' THEN body_generation + $3::bigint ELSE body_generation END
+    WHERE page_id = $1::bigint`, [from, to, String(shift?.by ?? 0)]);
+}
+
+interface EdgeProposal { id: number; a: number; b: number; evidence_hash: string; hash_a: string | null; hash_b: string | null }
+
+const EDGE_PROPOSALS_SQL = (which: string) => `SELECT e.id, e.a_to_page_id AS a, e.b_to_page_id AS b, e.evidence_hash, la.evidence_hash AS hash_a, lb.evidence_hash AS hash_b
+  FROM link_edge_proposals e
+  LEFT JOIN link_relationships la ON la.from_page_id = e.from_page_id AND la.to_page_id = e.a_to_page_id AND la.link_type = e.link_type AND la.scope = 'all'
+  LEFT JOIN link_relationships lb ON lb.from_page_id = e.from_page_id AND lb.to_page_id = e.b_to_page_id AND lb.link_type = e.link_type AND lb.scope = 'all'
+  WHERE ${which}`;
+const STATED_BY_EITHER = (table: string) => `EXISTS (SELECT 1 FROM ${table} o WHERE o.origin_page_id IN ($1::bigint, $2::bigint) AND o.from_page_id = e.from_page_id
+  AND o.to_page_id IN (e.a_to_page_id, e.b_to_page_id) AND o.link_type = e.link_type)`;
+const pairStands = (row: EdgeProposal) => row.hash_a !== null && row.hash_b !== null && edgePairHash(row.hash_a, row.hash_b) === row.evidence_hash;
+
+/** The relationship questions the move touches whose evidence is still what was judged. */
+async function standingEdgeProposals(tx: Raw, from: number, to: number): Promise<number[]> {
+  const rows = await tx.executeRaw<EdgeProposal>(EDGE_PROPOSALS_SQL(`e.from_page_id IN ($1::bigint, $2::bigint) OR e.a_to_page_id IN ($1::bigint, $2::bigint)
+    OR e.b_to_page_id IN ($1::bigint, $2::bigint) OR ${STATED_BY_EITHER('links')} OR ${STATED_BY_EITHER('link_transitions')}`), [from, to]);
+  return rows.filter(pairStands).map(row => Number(row.id));
+}
+
+/**
+ * The evidence hash of a relationship names the pages that state it, so a move changes it although nothing was said anew.
+ * Questions that stood before the move get the new hash (and their two pages in id order, as the dream phase looks them
+ * up), so the owner's answer still counts and the pair is not judged and paid for again.
+ */
+async function restampEdgeProposals(tx: Raw, ids: readonly number[]): Promise<void> {
+  if (!ids.length) return;
+  for (const row of await tx.executeRaw<EdgeProposal>(EDGE_PROPOSALS_SQL('e.id = ANY($1::bigint[]) ORDER BY e.id'), [[...ids]])) {
+    // One that differs from the other page's question under the same key was set apart (its hash carries its id).
+    if (row.hash_a === null || row.hash_b === null || row.evidence_hash.includes(' (')) continue;
+    await tx.executeRaw(`UPDATE link_edge_proposals e SET a_to_page_id = $2::int, b_to_page_id = $3::int, evidence_hash = $4 WHERE e.id = $1::bigint AND NOT EXISTS (SELECT 1 FROM link_edge_proposals o
+      WHERE o.id <> e.id AND o.from_page_id = e.from_page_id AND o.a_to_page_id = $2::int AND o.b_to_page_id = $3::int AND o.link_type = e.link_type AND o.evidence_hash = $4)`,
+    [row.id, Math.min(Number(row.a), Number(row.b)), Math.max(Number(row.a), Number(row.b)), edgePairHash(row.hash_a, row.hash_b)]);
+  }
+}
+
+/**
+ * Moves every record of page `fromPageId` to `toPageId` (all tables `PAGE_MOVE_TABLES` marks `moves`, except the holds,
+ * which carryHoldsToPage moves), inside the caller's transaction. Runs again safely.
+ */
+export async function movePageRows(tx: Raw, fromPageId: number, toPageId: number): Promise<void> {
+  const present = await presentTables(tx, [...PAGE_ROWS, ...TAKE_ROWS].map(move => move.table).concat('takes', 'owner_only_marks'));
+  const relationships = present.has('link_relationships');
+  const standing = relationships ? await standingEdgeProposals(tx, fromPageId, toPageId) : [];
+  if (present.has('takes')) await moveTakes(tx, fromPageId, toPageId, present);
+  await moveVersions(tx, fromPageId, toPageId);
+  if (relationships) {
+    await tx.executeRaw(`UPDATE link_relationships k SET recorded_at = LEAST(k.recorded_at, r.recorded_at), retired_at = LEAST(k.retired_at, r.retired_at) FROM link_relationships r
+      WHERE (r.from_page_id = $1::bigint OR r.to_page_id = $1::bigint) AND k.from_page_id = ${moved('from_page_id')} AND k.to_page_id = ${moved('to_page_id')}
+        AND k.link_type = r.link_type AND k.scope = r.scope`, [fromPageId, toPageId]);
+  }
+  await mergeStatedLinks(tx, fromPageId, toPageId, present.has('link_transitions'));
+  for (const move of PAGE_ROWS) if (present.has(move.table)) await moveRows(tx, move, fromPageId, toPageId);
+  // Asked first: a login that may not read the marks gets an error from any statement that names their table.
+  if (present.has('owner_only_marks') && !(await tx.executeRaw<{ denied: boolean }>("SELECT gbrain_owner_only_marks_denied('r') OR gbrain_owner_only_marks_denied('a') AS denied"))[0]?.denied) {
+    await tx.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) SELECT 'pages', $2::bigint::text FROM owner_only_marks WHERE row_table = 'pages' AND row_id = $1::bigint::text
+      ON CONFLICT DO NOTHING`, [fromPageId, toPageId]);
+  }
+  // Attachments are listed under their page's slug.
+  await tx.executeRaw('UPDATE files SET page_slug = (SELECT slug FROM pages WHERE id = $1::bigint) WHERE page_id = $1::bigint AND page_slug IS DISTINCT FROM (SELECT slug FROM pages WHERE id = $1::bigint)', [toPageId]);
+  if (relationships) {
+    await refreshRelationships(tx, await relationshipKeysForPages(tx, [toPageId]));
+    await restampEdgeProposals(tx, standing);
+  }
+}
