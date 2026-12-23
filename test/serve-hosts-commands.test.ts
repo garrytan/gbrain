@@ -60,7 +60,7 @@ async function stopServe() {
 
 /** Clock readings, places in the write journal, which of the twins ran, and whether a serve is there to work the journal off. */
 const plain = (text: string, twin: 'a' | 'b') => text.replaceAll(`drift-${twin}`, 'drift-X').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z?/g, 'TIME').replace(/"(elapsed_ms|lag_seconds|oldest_age_seconds)": \d+/g, '"$1": 0')
-  .replace(/\b[0-9a-f]{64}\b/g, 'HASH').replace(/\b[0-9a-f]{8}-[0-9a-f-]{27}\b/g, 'UUID').replace(/\b[0-9a-f]{12}\b/g, 'HASH12').replace(/"(lifetime_ids|receipt_bytes|used|committed_through_request)": \d+/g, '"$1": 0').replace('"consumer": "local"', '"consumer": null').replace(/\b\d+s\b */g, 'AGE ');
+  .replace(/\b[0-9a-f]{64}\b/g, 'HASH').replace(/\b[0-9a-f]{8}-[0-9a-f-]{27}\b/g, 'UUID').replace(/\b[0-9a-f]{12}\b/g, 'HASH12').replace(/"(lifetime_ids|receipt_bytes|used|committed_through_request)": \d+/g, '"$1": 0').replace('"consumer": "local"', '"consumer": null').replace(/\b\d+[smh]\b */g, 'AGE ');
 const drift = (twin: 'a' | 'b', ...args: string[]) => ['repair', 'file-drift', '--source', 'notes', '--slug', `drift-${twin}`, '--prefer', 'file', ...args];
 /** Pages whose files were removed: more of them than a sync or a repair deletes without GBRAIN_ALLOW_MASS_RECONCILE. */
 const GONE = Array.from({ length: 21 }, (_, i) => `bulk/page-${i + 1}`);
