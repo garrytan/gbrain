@@ -32,7 +32,7 @@ import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
 import { repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
 import { declareWriteSource, deletePurgedMirroredTimelineEntries, holdsPurge, listPurgeMirroredTimelineEntries, listSameStatements, listSameTakes, readLivePageStorage, readPageIdBySlug, readPageName, readTakenFactIds, readWithheldLeft,
-  listPurgedBodies, listRecordedPurges, refreshPurgedTimelinePageSearchVectors, type SameStatement, type SameTake } from '../engine-sql/facts-purge.ts';
+  listPurgedBodies, listRecordedPurges, listSourceIncarnations, refreshPurgedTimelinePageSearchVectors, type SameStatement, type SameTake } from '../engine-sql/facts-purge.ts';
 import { readConfigWithPrefix } from '../engine-sql/config.ts';
 import { listFactsWithoutPage, listPagesById, listPagesOfFacts } from '../engine-sql/closed-sources.ts';
 import type { MarkedPurge } from './closed-sources.ts';
@@ -852,10 +852,10 @@ type RecordInput = { lines: PurgeMirrorLine[] | null; record?: PurgeRecord; live
 async function weighRecord(tx: Pick<BrainEngine, 'executeRaw'>, input: RecordInput) {
   const check = input.record && await checkRecord(tx, input.record), withdrawn = new Set(input.record?.withdrawn), given = typeof input.live === 'object' ? input.live : undefined;
   const original = given?.lines.filter(l => !withdrawn.has(l.request));
-  const missing = given ? (await tx.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources')).some(s => !given.sources.includes(s.incarnation)) : false;
+  const raw = tx.executeRaw.bind(tx), missing = given ? (await listSourceIncarnations(raw)).some(id => !given.sources.includes(id)) : false;
   let live: PurgeMirrorLine[] | undefined;
   if (original && !missing) {
-    const raw = tx.executeRaw.bind(tx), intents = original.filter((l): l is PurgeMirrorIntent => l.kind === 'intent'), requests = new Set(intents.map(l => l.request));
+    const intents = original.filter((l): l is PurgeMirrorIntent => l.kind === 'intent'), requests = new Set(intents.map(l => l.request));
     const bodies = (purges: readonly PurgeMirrorIntent[]) => purges.flatMap(l => (l.content_hashes ?? []).map(hash => ({ request: l.request, body: `${l.source_incarnation} ${hash}` })));
     const gone = new Set(bodies(intents).map(b => b.body)), named = [...bodies((input.lines ?? []).filter((l): l is PurgeMirrorIntent => l.kind === 'intent')), ...await listPurgedBodies(raw)];
     // A later purge of a page with the same text takes over the tombstone of the first, with its own request.
@@ -1104,7 +1104,7 @@ export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeR
 
 /** What the original brain's own database can say about its record of purges. */
 export const readOriginalPurges = async (db: Pick<BrainEngine, 'executeRaw'>): Promise<OriginalPurges> =>
-  ({ lines: await purgeLinesFromDatabase(db), sources: (await db.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources')).map(s => s.incarnation) });
+  ({ lines: await purgeLinesFromDatabase(db), sources: await listSourceIncarnations(db.executeRaw.bind(db)) });
 
 /**
  * The text-free intents of every purge a pre-restore database's tombstones (fact_purges, take_purges, page_purges) record,

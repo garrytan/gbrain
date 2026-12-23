@@ -1031,6 +1031,9 @@ export const listRecordedPurges = async (raw: EngineRawRead): Promise<Array<{ re
 /** The page tombstones with their source's incarnation: which text each page purge removed. */
 export const listPurgedBodies = async (raw: EngineRawRead): Promise<Array<{ request: string; body: string }>> =>
   raw(`SELECT p.request_id::text AS request, s.incarnation::text || ' ' || p.content_hash AS body FROM page_purges p JOIN sources s ON s.id = p.source_id WHERE p.request_id IS NOT NULL`);
+/** The incarnations of this brain's sources, which no other brain has. */
+export const listSourceIncarnations = async (raw: EngineRawRead): Promise<string[]> =>
+  (await raw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources')).map(s => s.incarnation);
 /** The recorded purges of this brain's sources that nothing in the database names, oldest first: no tombstone, no request and no replay. */
 export async function listUnknownPurges<T extends { request: string; request_id: string; source_id: string; source_incarnation: string }>(raw: EngineRawRead, purges: readonly T[]): Promise<T[]> {
   if (!purges.length) return [];

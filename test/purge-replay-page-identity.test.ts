@@ -17,7 +17,6 @@ import { checkPurgeMirror } from '../src/commands/doctor/checks/purge-mirror.ts'
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { beliefBrain, beliefEngineCase, beliefPage, openFileBeliefBrain, withFileBeliefBrain, type BeliefBrain } from './helpers/belief-ledger.ts';
@@ -31,6 +30,12 @@ const CLAIM = 'Acme has two offices', OTHER = 'Acme sells widgets';
 const NOTES = beliefPage({ prose: 'The original meeting notes.', facts: [CLAIM] });
 const RENEWED = beliefPage({ prose: 'A page written later under the old name.', facts: [OTHER] });
 const withFacts = (facts: string[], visibility = 'world') => beliefPage({ facts: facts.map(claim => ({ claim, visibility })) });
+
+/** An empty brain that has nothing to do with the original. */
+async function newBrainAt(database: string): Promise<void> {
+  const { brain, close } = await openFileBeliefBrain(database, SOURCE, dirname(database));
+  try { await brain.engine.initSchema(); } finally { await close(); }
+}
 
 async function purgePage(b: BeliefBrain, slug: string): Promise<void> {
   const page = await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId, includeDeleted: true });
@@ -256,9 +261,7 @@ describe('replayed purges (pglite restore)', () => {
       await restore('two-pages-one-text');
       forgetRecord();
       await withoutOriginal(fb.home, async () => {
-        const fresh = new PGLiteEngine();
-        await fresh.connect({ engine: 'pglite', database_path: database });
-        try { await fresh.initSchema(); } finally { await fresh.disconnect(); }
+        await newBrainAt(database);
         try { await restore('a-new-brain-in-its-place'); } finally { rmSync(database, { recursive: true, force: true }); }
       });
     }, { enable: true });
@@ -277,9 +280,7 @@ describe('replayed purges (pglite restore)', () => {
       await createPgliteBackup({ root: fb.home, output: archive });
       for (const name of [PURGE_MIRROR_FILE, PURGE_LAST_FILE, 'config.json']) rmSync(join(home, name), { force: true });
       rmSync(database, { recursive: true, force: true });
-      const fresh = new PGLiteEngine();
-      await fresh.connect({ engine: 'pglite', database_path: database });
-      try { await fresh.initSchema(); } finally { await fresh.disconnect(); }
+      await newBrainAt(database);
       const { purge_replay: replay } = await restorePgliteBackup({ archive, into: join(fb.home, 'restored') });
       state = { state: replay.state, record: replay.record?.state, original: replay.original };
     }, { enable: true });
