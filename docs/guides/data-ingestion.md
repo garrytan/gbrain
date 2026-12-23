@@ -18,8 +18,9 @@ Page writes return durable receipts. Replacements require the revision you read 
 
 **Ambient memory writeback (opt-in, personal brains).** Stop having to say "remember this": once enabled, your agents save durable facts you state in passing — preferences, decisions, commitments — with provenance, and transient facts (a cold, a trip) expire when saved with an explicit TTL. Off by default; on a personal brain gbrain asks you once at init/upgrade; company brains are never nudged. **Say to your agent:** *"Turn on ambient memory writeback"* — your agent runs `gbrain config set memory.auto_writeback salient` and `gbrain bootstrap harness --yes`. Full mechanics, privacy posture, and per-harness limitations: [`docs/guides/ambient-writeback.md`](ambient-writeback.md).
 
-**Credentials you save stay in the brain, but retrieval withholds them.** What
-you capture or `remember` is stored as written. When a search, query or memory
+**GBrain saves what you give it, so don't put passwords in it.** What
+you capture, import or `remember` is stored as written; `gbrain config set secrets.on_write redact`
+hides credentials while saving instead ([details](write-refusals.md#secret_in_write)). When a search, query or memory
 read returns text containing a credential-shaped value (an API key, a password
 assignment, a URL with a password, a private key), the value comes back as
 `<REDACTED:pattern>`. A credential you ask the brain to remember is withheld
@@ -69,18 +70,14 @@ How the open-loop engine decides who's waiting: [`docs/guides/open-loops.md`](op
 Your other agents' histories import in one command. `gbrain transcripts ingest`
 parses agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build, Gemini CLI) and extracted
 consumer chat exports (ChatGPT / Claude.ai `conversations.json`) into readable
-conversation pages with provenance back to the exact session file. Pattern-based redaction runs over message bodies, titles, speakers, and session
-metadata before anything is written — vendor key prefixes, JWTs, cloud/API key
-shapes, password-manager share links whose decryption key sits in the URL
-fragment (1Password, Bitwarden Send, Proton Pass, Keeper One-Time Share and
-Yopass; host-anchored so ordinary SPA routes stay untouched), `Bearer` and `Authorization: Basic` headers, database and `http(s)`
-URLs carrying a password, private keys (also when an excerpt cut off the
-`BEGIN` or `END` line), high-entropy `KEY=`/`TOKEN=`/`password=`
-assignments (quoted values may contain punctuation), and typed passwords
-after a credential label (see [Credential redaction](#credential-redaction)) become `<REDACTED:…>` placeholders (preview with
-`--dry-run`; no pattern set is complete, so if a secret still lands see
-["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain):
-rotate it, then `gbrain delete <slug> --purge`). Embedding is off by default
+conversation pages with provenance back to the exact session file. GBrain saves what you give it, so don't put passwords in it.
+Conversations are saved as they were, and only the patterns in your own
+`~/.gbrain/harvest-private-patterns.txt` hide anything. After
+`gbrain config set secrets.on_write redact`, message bodies, titles, speakers
+and session metadata are redacted before anything is written (preview with
+`--dry-run`): see [Credential redaction](#credential-redaction). If a secret
+is in a page, see
+["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain). Embedding is off by default
 for bulk backfills, and re-runs are free — unchanged sessions skip on content hash:
 
 ```bash
@@ -107,7 +104,7 @@ rename pages from earlier imports. Use 1–40 characters: lowercase letters
 or digits, with single hyphens between them. Reruns with the same provider skip
 unchanged pages; `--since last` has a separate checkpoint for each provider.
 
-For one redacted page per conversation per local day plus a daily index (off until `gbrain transcripts archive on`), see the [conversation archive](conversation-archive.md).
+For one page per conversation per local day plus a daily index (off until `gbrain transcripts archive on`), see the [conversation archive](conversation-archive.md).
 
 **Say to your agent:** *"Import my conversations from my chatgpt export at ~/Downloads/conversations.json"* — *"Archive my session transcripts"* — and later, *"When did I first discuss agent memory?"* (the archive answers origin questions with dated quotes).
 
@@ -125,7 +122,20 @@ watermark alone; for facts from a restored session, run
 
 ### Credential redaction
 
-Transcript pages also redact a password typed after a credential label,
+Off by default. With `secrets.on_write` set to `redact` or `block`, transcript,
+archive and call pages replace these with `<REDACTED:…>` placeholders: vendor
+key prefixes, JWTs, cloud/API key shapes, password-manager share links whose
+decryption key sits in the URL fragment (1Password, Bitwarden Send, Proton
+Pass, Keeper One-Time Share and Yopass; host-anchored so ordinary SPA routes
+stay untouched), `Bearer` and `Authorization: Basic` headers, database and
+`http(s)` URLs carrying a password, private keys (also when an excerpt cut off
+the `BEGIN` or `END` line), high-entropy `KEY=`/`TOKEN=`/`password=`
+assignments (quoted values may contain punctuation), and email addresses. No
+pattern set is complete. A page saved redacted keeps what it hid, whatever the
+setting is later; text saved while it was off is redacted when the archive's
+backfill or a re-import saves that page again.
+
+They also redact a password typed after a credential label,
 even when it is short and low-entropy (`labeled_credential`). Two label
 forms are recognized, with bare, quoted or backticked values:
 
@@ -177,12 +187,10 @@ password must also be 4+ characters with a letter and a digit or symbol, so
 `login: Google/GitHub SSO` and `credentials: docs/auth.md` stay. Known
 misses: an unquoted multi-word passphrase, a label with no delimiter
 (`the password is …`), a short flag joined to its value (`mysql -phunter2`),
-and a meeting link's `?pwd=` passcode. A redacted
-value of 8+ characters that is not a stoplisted word is also scrubbed where
-the session repeats it bare.
+and a meeting link's `?pwd=` passcode. Such a value is hidden beside its label
+only: it is often an ordinary word, so a repeat elsewhere in the session stays.
 
-Pages imported before this detector (or a later widening of it) shipped are
-not rewritten automatically, so run the audit again after upgrading. The audit
+The audit tells you which pages hold a credential, whatever the setting is. The audit
 finds every shape above except a value sent as its own message: a stored page
 no longer marks where one message ends. `gbrain transcripts audit-secrets --json` (read-only; all
 sources, or one with `--source-id`) lists the conversation pages that still
@@ -201,7 +209,7 @@ then re-run the audit.
 Or connect the account and skip the manual export entirely. `gbrain connectors`
 syncs your ChatGPT and Claude conversation history live, using your own browser
 session cookie — incrementally (a durable per-provider watermark, plus a
-trailing-window gap-heal), through the same redaction + idempotency pipeline, and
+trailing-window gap-heal), through the same import pipeline, and
 optionally on a schedule. Credentials stay on your machine (`~/.gbrain/connectors/*.json`,
 0600) and are sent only to the provider's own host:
 

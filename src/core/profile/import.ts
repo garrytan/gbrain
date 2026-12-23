@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { scanText, scanTextSpans, TRANSCRIPT_LANE_SCAN_OPTS } from '../secret-scan.ts';
 import { isStrictIsoDateTime } from '../utils.ts';
 import { opError } from '../ops/contract.ts';
+import { redactsWhileSaving } from '../persistence/on-write-mode.ts';
 import { canonicalFacet } from './facets.ts';
 import { museBlockLines, PROFILE_PRESETS, type ProfilePreset } from './export.ts';
 
@@ -168,9 +169,10 @@ function credentialLines(text: string): Map<number, string> {
 
 /**
  * `text` with every line a credential spans, and every line `plan` dropped as credential-shaped, blanked; in JSON, every
- * string holding a credential is emptied instead.
+ * string holding a credential is emptied instead. As given while secrets.on_write is off.
  */
 export function redactCredentials(text: string, plan: ImportPlan): string {
+  if (!redactsWhileSaving()) return text;
   if (plan.format === 'claude-memories') {
     const clean = (v: unknown): unknown => typeof v === 'string' ? (scanText(v, TRANSCRIPT_LANE_SCAN_OPTS).length ? '' : v)
       : Array.isArray(v) ? v.map(clean) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clean(x)])) : v;
@@ -183,16 +185,17 @@ export function redactCredentials(text: string, plan: ImportPlan): string {
 
 const credential = (pattern: string): Raw => ({ line: 0, skip: `credential-shaped (${pattern})` });
 
-/** Parses, drops credential-shaped and oversized rows, dedupes and assigns each item its facet. */
+/** Parses, drops oversized rows (and credential-shaped ones when secrets.on_write is on), dedupes and assigns each item its facet. */
 export function planImport(text: string, format: ImportFormat | 'auto'): ImportPlan {
+  const credentials = redactsWhileSaving();
   const fmt = format === 'auto' ? sniffFormat(text) : format;
   const own = fmt === 'claude-memories' ? new Set<number>() : museBlockLines(text);
   const body = own.size ? text.split(/\r?\n/).map((l, i) => own.has(i + 1) ? '' : l).join('\n') : text;
   const parsed = fmt === 'claude-memories' ? claudeMemories(text) : fmt === 'memory-text' ? memoryText(body)
     : fmt === 'custom-instructions' ? customInstructions(body) : bullets(body, fmt === 'chatgpt-memories');
-  const inFile = fmt === 'claude-memories' ? new Map<number, string>() : credentialLines(text);
+  const inFile = !credentials || fmt === 'claude-memories' ? new Map<number, string>() : credentialLines(text);
   const facts = parsed.filter(r => !('skip' in r)) as Array<Extract<Raw, { fact: string }>>;
-  const acrossFacts = credentialLines(facts.map(f => f.fact.replace(/\s+/g, ' ')).join('\n'));
+  const acrossFacts = credentials ? credentialLines(facts.map(f => f.fact.replace(/\s+/g, ' ')).join('\n')) : new Map<number, string>();
   const raw = parsed.map((r): Raw => {
     const pattern = inFile.get(r.line) ?? ('skip' in r ? undefined : acrossFacts.get(facts.indexOf(r) + 1));
     return pattern ? { ...credential(pattern), line: r.line } : r;
@@ -207,7 +210,7 @@ export function planImport(text: string, format: ImportFormat | 'auto'): ImportP
     const prefixed = spaced.toLowerCase().startsWith(INSTRUCTION_PREFIX.toLowerCase());
     const fact = prefixed ? spaced.slice(INSTRUCTION_PREFIX.length).trim() : spaced;
     if (!fact) continue;
-    const secret = scanText(fact, TRANSCRIPT_LANE_SCAN_OPTS)[0];
+    const secret = credentials ? scanText(fact, TRANSCRIPT_LANE_SCAN_OPTS)[0] : undefined;
     if (secret) { dropped.push({ line: r.line, reason: `credential-shaped (${secret.pattern})` }); continue; }
     if (fact.length > FACT_MAX) { dropped.push({ line: r.line, reason: `longer than ${FACT_MAX} characters` }); continue; }
     const facet = r.box === 'respond' || prefixed ? 'instruction' : facetHint(r.heading, fact);

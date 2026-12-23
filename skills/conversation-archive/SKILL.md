@@ -65,7 +65,7 @@ blob in a downloads folder.
 **A native importer now exists: `gbrain transcripts ingest`.** It parses
 agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) AND
 extracted consumer exports (ChatGPT `conversations.json`, Claude.ai export)
-directly: detection, secret redaction, imessage-slack rendering, one page
+directly: detection, imessage-slack rendering, one page
 per session, and idempotent re-runs are all native. Prefer it
 over the manual procedure whenever the source is one of those seven
 formats:
@@ -85,15 +85,16 @@ pages. Use 1–40 characters: lowercase letters or digits, with single
 hyphens between them. Changing or dropping the provider or byte cap starts a
 separate `--since last` checkpoint.
 
-Native-vs-manual delta to know: the native lane redacts SECRETS by FORMAT
-(vendor key prefixes, JWTs, cloud/API key shapes, `Bearer` headers,
-connection strings carrying inline passwords, PEM private keys, and
-high-entropy `KEY=`/`TOKEN=`/`PASSWORD=` assignments) plus your
-`~/.gbrain/harvest-private-patterns.txt` regexes and counts agent-directed
-imperatives into frontmatter, but broad PII detection (names, phones,
-addresses) remains YOUR review pass — the manual procedure's human scrub step
-still applies to sensitive corpora. Preview what will be scrubbed with
-`--dry-run` before a bulk `--all`. If a secret still reached a page, rotate
+Native-vs-manual delta to know: GBrain saves what you give it, so don't put passwords in it.
+By default the native lane keeps the text as it is and hides only what the
+user's `~/.gbrain/harvest-private-patterns.txt` regexes match. For a sensitive
+corpus, ask the user whether to hide credentials while saving, and on yes run
+`gbrain config set secrets.on_write redact` before the import (vendor keys,
+tokens, private keys, passwords after a label and email addresses). It also
+counts agent-directed imperatives into frontmatter. Broad PII detection
+(names, phones, addresses) remains YOUR review pass: the manual procedure's
+human scrub step still applies to sensitive corpora. Preview with `--dry-run`
+before a bulk `--all`. If a secret is in a page, rotate
 it first, then remove the page immediately with
 `gbrain delete <slug> --purge` (local CLI only — no 72h tombstone); the
 brain-repo git history or a synced file may still hold it. Two more deltas: the
@@ -124,7 +125,7 @@ import on the brain host). Limits and costs:
 ## Contract
 
 - **Inputs:** exported AI chat files (`conversations.json`, ZIP archives) or local agent session logs.
-- **Guarantees:** checks personal-vs-shared visibility, redacts credentials/PII across every persisted field before writing, discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
+- **Guarantees:** checks personal-vs-shared visibility, settles with the user whether credentials are hidden while saving (`secrets.on_write`) and scrubs PII on the manual lane before writing, discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
 
 ## Output Format
 

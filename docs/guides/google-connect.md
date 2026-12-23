@@ -794,7 +794,7 @@ upstream failure rather than triggering a re-list.
   directories gbrain creates. See [File permissions](#file-permissions).
 - Sign-in codes and links in mail: off by default, so Gmail bodies are stored
   as they arrive. `gbrain config set google.gmail.redact_credentials true`
-  makes every Gmail sync replace labelled one-time codes, sign-in, reset and
+  (or, while that is unset, `secrets.on_write redact`) makes every Gmail sync replace labelled one-time codes, sign-in, reset and
   verify links that carry a token, credential-shaped strings and labelled
   passwords with `[redacted:otp]`, `[redacted:login-link]`,
   `[redacted:credential]` or `[redacted:password]` before the text is stored,

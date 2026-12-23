@@ -91,7 +91,7 @@ function previewLine(p: Record<string, any>): string {
   const harnesses = (p.harnesses as Array<{ harness: string; sessions: number }>).filter(h => h.sessions).map(h => LABEL[h.harness] ?? h.harness).join(' and ');
   const newest = p.latest ? ' The newest is from ' + (LABEL[p.latest.harness] ?? p.latest.harness) + (p.latest.project ? ', project ' + p.latest.project : '') + ', ' + p.latest.day + '.' : '';
   return 'Setup found ' + p.found.sessions + ' session' + (p.found.sessions === 1 ? '' : 's') + ' from ' + harnesses + ' since ' + p.from + '.' + newest
-    + ' Importing copies a redacted transcript into ' + p.destination + '; no model sees it.';
+    + ' Importing copies the conversation as it is, passwords included, into ' + p.destination + '; no model sees it.';
 }
 
 /**
@@ -227,7 +227,7 @@ export function withHistoryDecision(notices: Notice[], o: HistoryOutcome | null)
   const decision: Decision = {
     id: 'setup_history',
     question: (d.stage === 'latest' ? 'Import the newest coding-agent session found on this machine' : 'Import the ' + d.sessions + ' coding-agent sessions from the last 30 days')
-      + ' into this brain, so a new session can recall it? Setup copies a redacted transcript into the private conversations source on this machine; no model sees it.',
+      + ' into this brain, so a new session can recall it? Setup copies the conversation as it is, passwords included, into the private conversations source on this machine; no model sees it.',
     options: [{ id: 'import', label: 'Import it', argv: d.accept_argv }, { id: 'decline', label: 'Do not import (setup will not ask again)', argv: d.decline_argv }, { id: 'later', label: 'Not now' }],
     default: 'later', default_reason: 'Nothing is imported until the user says yes.',
   };

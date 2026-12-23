@@ -17,13 +17,13 @@ Keep current task progress, temporary tool output, local paths, enabled plugins,
 MCP connection settings, credentials, and harness activation state in the
 appropriate local configuration or session state. A remembered preference does
 not install a skill, change an authorization grant, or override higher-priority
-instructions. Do not put secrets in memory pages. A durable decision about a
+instructions. GBrain saves what you give it, so don't put passwords in it. A durable decision about a
 setup can be recorded without copying its credentials or assuming that setup is
 active in another harness.
 
 Automatic capture is opt-in, except the [conversation archive](conversation-archive.md): on a
-personal brain it is on by default and keeps one redacted page per conversation
-per day from the harness sessions on this machine (nothing leaves a keyless
+personal brain it is on by default and keeps one page per conversation
+per day, as it was said, from the harness sessions on this machine (nothing leaves a keyless
 machine; `gbrain transcripts archive off` stops it, and a shared brain is only
 offered it). It extracts no facts. Installing the harness hooks opts into the
 compaction and SessionEnd capture lanes; `gbrain config set

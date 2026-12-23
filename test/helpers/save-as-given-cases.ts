@@ -1,0 +1,205 @@
+/**
+ * What saving does with a credential, shared by the PGLite arm (test/save-as-given.test.ts) and the Postgres arm
+ * (test/e2e/save-as-given-postgres.test.ts).
+ *
+ * Protects: by default a chat, an archived day and a call are saved as they were given, metadata included, and only the
+ * user's own patterns hide anything; `secrets.on_write redact` (or block, or a value nobody knows) hides credentials; a
+ * page an earlier run redacted keeps what it hid when it's saved again or grows, while the messages added since are
+ * saved as given; a value saved in the clear isn't hidden again; a finished archive day isn't rewritten because the
+ * default changed.
+ * Every credential is made up and built at run time.
+ */
+import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { runCallImport } from '../../src/commands/import-calls.ts';
+import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../../src/core/transcripts/archive.ts';
+import { runTranscriptsIngest } from '../../src/core/transcripts/ingest.ts';
+import { loadImportRedactionPatterns, redactSession } from '../../src/core/transcripts/render.ts';
+import type { ParsedSession } from '../../src/core/transcripts/types.ts';
+import { withOnWrite } from './on-write.ts';
+import { archivedPages, conversation, staticReader, type Turn } from './transcript-archive.ts';
+
+const KEY = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');
+const NEW_KEY = ['AKIA', 'QRSTUVWXYZABCDEF'].join('');
+const PASSWORD = ['tangerine', 'orchard'].join('');
+const EMAIL = 'alice@example.com';
+const OWN = 'BLUEFALCON-[0-9]+';
+
+/** A session as every version before secrets.on_write covered chats redacted it. */
+const earlier = (s: ParsedSession) => redactSession(s, { patterns: loadImportRedactionPatterns(), labeledEcho: true });
+
+export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () => Promise<void>): void {
+  const files: string[] = [];
+  const dir = () => { const d = mkdtempSync(join(tmpdir(), 'as-given-')); files.push(d); return d; };
+  const cleanup = () => { for (const d of files.splice(0)) rmSync(d, { recursive: true, force: true }); };
+  const run = (name: string, fn: (engine: BrainEngine) => Promise<void>) => test(name, async () => {
+    await reset();
+    try { await fn(getEngine()); } finally { cleanup(); }
+  }, 120_000);
+
+  // ── The conversation archive ──────────────────────────────────────────────
+  const day1: Turn[] = [
+    ['user', '2026-10-01T10:00:00.000Z', `deploy with ${KEY}`],
+    ['assistant', '2026-10-01T10:01:00.000Z', `I mailed ${EMAIL} about it`],
+    ['user', '2026-10-01T10:02:00.000Z', `the staging password: ${PASSWORD}`],
+    ['assistant', '2026-10-01T10:03:00.000Z', `saved ${PASSWORD} for you`],
+  ];
+  const added: Turn[] = [['user', '2026-10-01T10:04:00.000Z', `and the new one is ${NEW_KEY}`]];
+  const archive = async (engine: BrainEngine, turns: Turn[], opts: { redact?: typeof earlier; cronJob?: string; now?: string } = {}) => {
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    await setArchiveEnabled(engine, true);
+    const conv = conversation('claude-code', 'session-a', turns, opts.cronJob ? { verified: true, cronJob: opts.cronJob } : undefined, { session_id: 'session-a', cwd: `/srv/${KEY}` });
+    const result = await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-10-01', to: '2026-10-03', now: new Date(opts.now ?? '2026-10-10T00:00:00Z'),
+      readers: [staticReader('claude-code', [conv])], ...(opts.redact ? { redact: opts.redact } : {}) });
+    const page = (await archivedPages(engine)).find(p => p.slug.startsWith('conversations/claude-code/'))!;
+    const raw = JSON.stringify((await engine.getRawData(page.slug, 'transcript:claude-code', { sourceId: 'conversations' }))[0]?.data);
+    return { result, page, raw };
+  };
+
+  run('archive: a day is saved as it was given, metadata included', async engine => {
+    const { page, raw } = await withOnWrite(undefined, () => archive(engine, day1));
+    for (const [, , text] of day1) expect(page.body).toContain(text);
+    expect(page.body).not.toContain('<REDACTED');
+    expect(raw).toContain(KEY);
+    expect((await withOnWrite(undefined, () => archive(engine, day1))).result.written).toBe(0);
+  });
+
+  for (const mode of ['redact', 'block', 'sometimes']) {
+    run(`archive: secrets.on_write ${mode} hides credentials, and a labeled value only beside its label`, async engine => {
+      const { page, raw } = await withOnWrite(mode, () => archive(engine, day1));
+      expect(page.body).not.toContain(KEY);
+      expect(page.body).not.toContain(EMAIL);
+      expect(page.body).toContain('the staging password: <REDACTED:labeled_credential>');
+      expect(page.body).toContain(`saved ${PASSWORD} for you`);
+      expect(raw).not.toContain(KEY);
+    });
+  }
+
+  run('archive: the user\'s own patterns apply with the setting off', async engine => {
+    const { page } = await withOnWrite(undefined, () => archive(engine, [['user', '2026-10-01T10:00:00.000Z', `BLUEFALCON-42 uses ${KEY}`]]), [OWN]);
+    expect(page.body).toContain(`<REDACTED:user-pattern> uses ${KEY}`);
+  });
+
+  run('archive: a day an earlier version redacted is neither read again nor rewritten', async engine => {
+    const before = await withOnWrite('redact', () => archive(engine, day1, { redact: earlier }));
+    expect(before.page.body).toContain('saved <REDACTED:labeled_credential> for you');
+    const after = await withOnWrite(undefined, () => archive(engine, day1));
+    expect(after.result).toMatchObject({ written: 0, unchanged: 1 });
+    expect(after.page).toEqual(before.page);
+  });
+
+  run('archive: such a day keeps what it hid when it grows, and the added message is saved as given', async engine => {
+    const before = await withOnWrite('redact', () => archive(engine, day1, { redact: earlier }));
+    for (const turns of [[...day1, ...added], [...day1, ...added, ['assistant', '2026-10-01T10:05:00.000Z', `${NEW_KEY} works`] as Turn]]) {
+      const { page, raw, result } = await withOnWrite(undefined, () => archive(engine, turns));
+      expect(result.written).toBe(1);
+      expect(page.body.startsWith(before.page.body.trimEnd())).toBe(true);
+      expect(page.body).toContain(`and the new one is ${NEW_KEY}`);
+      expect(page.body).not.toContain(KEY);
+      expect(page.body).not.toContain(PASSWORD);
+      expect(raw).not.toContain(KEY);
+    }
+    expect((await withOnWrite(undefined, () => archive(engine, [...day1, ...added, ['assistant', '2026-10-01T10:05:00.000Z', `${NEW_KEY} works`]]))).result.written).toBe(0);
+  });
+
+  run('archive: new messages in a day an earlier version redacted follow the setting when it\'s on, and hidden repeats stay hidden', async engine => {
+    await withOnWrite('redact', () => archive(engine, day1, { redact: earlier }));
+    const { page } = await withOnWrite('redact', () => archive(engine, [...day1, ...added]));
+    expect(page.body).toContain('saved <REDACTED:labeled_credential> for you');
+    expect(page.body).not.toContain(NEW_KEY);
+  });
+
+  run('archive: a hidden job name keeps its page, and a new one is saved as given', async engine => {
+    const job = `report ${KEY}`;
+    const before = await withOnWrite('redact', () => archive(engine, day1, { redact: earlier, cronJob: job }));
+    const { page } = await withOnWrite(undefined, () => archive(engine, [...day1, ...added], { cronJob: job }));
+    expect(page.slug).toBe(before.page.slug);
+    expect(JSON.stringify(page.frontmatter)).not.toContain(KEY);
+    await reset();
+    const fresh = await withOnWrite(undefined, () => archive(engine, day1, { cronJob: job }));
+    expect(JSON.stringify(fresh.page.frontmatter)).toContain(KEY);
+  });
+
+  run('archive: turning the setting on redacts finished days, and turning it off again restores nothing', async engine => {
+    await withOnWrite(undefined, () => archive(engine, day1));
+    const on = await withOnWrite('redact', () => archive(engine, day1));
+    expect(on.page.body).not.toContain(KEY);
+    const off = await withOnWrite(undefined, () => archive(engine, day1));
+    expect(off.page).toEqual(on.page);
+    expect((await readArchiveLedger(engine, 'conversations')).length).toBe(1);
+  });
+
+  // ── Chat imports ──────────────────────────────────────────────────────────
+  type Message = [role: 'user' | 'assistant', at: string, text: string];
+  const session = (path: string, messages: Message[]) => {
+    writeFileSync(path, [JSON.stringify({ type: 'session', version: 3, id: 'chat-a', timestamp: messages[0]![1], cwd: `/srv/${KEY}` }),
+      ...messages.map(([role, timestamp, text], i) => JSON.stringify({ type: 'message', id: `m-${i}`, timestamp, message: { role, timestamp, content: [{ type: 'text', text }] } }))].join('\n') + '\n');
+    return path;
+  };
+  const ingest = async (engine: BrainEngine, path: string) => {
+    const result = await runTranscriptsIngest(engine, { paths: [path], sourceId: 'default' });
+    expect(result.sessionsErrored + result.erroredFiles).toBe(0);
+    const pages = await engine.executeRaw<{ slug: string; body: string }>('SELECT slug, compiled_truth AS body FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY id', ['default']);
+    const raw = JSON.stringify(await engine.getRawData(pages[0]!.slug, 'transcript:openclaw', { sourceId: 'default' }).then(rows => rows[0]?.data));
+    return { result, body: pages.map(p => p.body).join('\n'), raw };
+  };
+  const chat = day1 as Message[];
+
+  run('chat import: a session is saved as it was given', async engine => {
+    const path = session(join(dir(), 'chat.jsonl'), chat);
+    const { body, raw, result } = await withOnWrite(undefined, () => ingest(engine, path));
+    for (const [, , text] of chat) expect(body).toContain(text);
+    expect(result.redactions).toBe(0);
+    expect(raw).toContain(KEY);
+  });
+
+  run('chat import: a redacted session keeps what it hid when it grows, and the added message is saved as given', async engine => {
+    const path = join(dir(), 'chat.jsonl');
+    const before = await withOnWrite('redact', () => ingest(engine, session(path, chat)));
+    expect(before.body).not.toContain(KEY);
+    const same = await withOnWrite(undefined, () => ingest(engine, path));
+    expect(same.result.pages).toMatchObject({ imported: 0, skipped: 1 });
+    expect(same.raw).toBe(before.raw);
+    const grown = await withOnWrite(undefined, () => ingest(engine, session(path, [...chat, ...added as Message[]])));
+    expect(grown.body.startsWith(before.body.trimEnd())).toBe(true);
+    expect(grown.body).toContain(`and the new one is ${NEW_KEY}`);
+    expect(grown.body).not.toContain(KEY);
+    expect(grown.raw).not.toContain(KEY);
+    const again = await withOnWrite(undefined, () => ingest(engine, session(path, [...chat, ...added as Message[], ['assistant', '2026-10-01T10:06:00.000Z', 'done']])));
+    expect(again.body).toContain(`and the new one is ${NEW_KEY}`);
+    expect(again.body).not.toContain(KEY);
+  });
+
+  run('chat import: a redacted message that changed at its source isn\'t brought back', async engine => {
+    const path = join(dir(), 'chat.jsonl');
+    await withOnWrite('redact', () => ingest(engine, session(path, chat)));
+    const edited = chat.map(([role, at, text]): Message => [role, at, text.replace('deploy with', 'please deploy with')]);
+    const { body } = await withOnWrite(undefined, () => ingest(engine, session(path, edited)));
+    expect(body).toContain('please deploy with <REDACTED:');
+    expect(body).not.toContain(KEY);
+  });
+
+  // ── Call imports ──────────────────────────────────────────────────────────
+  run('call import: a call is saved as it was given, once, also when it was imported redacted before', async engine => {
+    const folder = dir();
+    writeFileSync(join(folder, `2026-03-04 ${KEY}.txt`), `Alice: the key is ${KEY}\n`);
+    const calls = (mode?: string) => withOnWrite(mode, async () => {
+      const { spyOn } = await import('bun:test');
+      const log = spyOn(console, 'log').mockImplementation(() => {});
+      try { return await runCallImport(engine, folder, [], { sourceId: 'default', json: false }); } finally { log.mockRestore(); }
+    });
+    const stored = () => engine.executeRaw<{ id: number; compiled_truth: string }>('SELECT id, compiled_truth FROM pages WHERE source_id = $1 AND deleted_at IS NULL', ['default']);
+    expect((await calls()).imported).toBe(1);
+    expect((await stored())[0]!.compiled_truth).toContain(`Alice: the key is ${KEY}`);
+    await reset();
+    expect((await calls('redact')).imported).toBe(1);
+    const hidden = await stored();
+    expect(hidden[0]!.compiled_truth).not.toContain(KEY);
+    await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter #- '{call_import,path}' WHERE source_id = $1`, ['default']);
+    expect((await calls()).imported).toBe(0);
+    expect(await stored()).toEqual(hidden);
+  });
+}

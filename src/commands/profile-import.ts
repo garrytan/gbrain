@@ -26,8 +26,8 @@ Claude data export (claude-memories), the "[YYYY-MM-DD] - memory" list any assis
 prompt (memory-text), ChatGPT's saved memories, one per line (chatgpt-memories), or the custom instructions ChatGPT and
 Grok keep (custom-instructions: the "about you" box becomes profile facts, the "how to respond" box instruction facts).
 --from picks the product's format; text piped on stdin (or "-") is read, and the preview keeps a private copy so the
-printed apply works without piping again. Every fact is saved private and inferred; credential-shaped lines are
-dropped and named by line. The preview prints a hash; the apply refuses unless the input, the parse, the product and
+printed apply works without piping again. Every fact is saved private and inferred. With secrets.on_write on,
+credential-shaped lines are dropped and named by line. The preview prints a hash; the apply refuses unless the input, the parse, the product and
 your profile still match it.
 
 Guide: docs/guides/profile.md#import`;
@@ -241,7 +241,7 @@ export async function runProfileImport(args: string[], call: ImportCall, target:
     console.log(`Preview ${hash}: ${plan.items.length} fact(s) from ${label} (${plan.format}${preset ? `, from ${preset}` : ''}) onto ${who.profile}, saved private and inferred.`);
     for (const i of plan.items) console.log(`  line ${i.line} [${i.facet}] ${i.fact.length > 100 ? i.fact.slice(0, 99) + '…' : i.fact}`);
     for (const d of dropped) console.log(`  dropped line ${d.line}: ${d.reason}`);
-    if (piped) console.log('The piped text is kept, readable only by you and with credential lines blanked, so the apply below needs nothing piped; it is deleted once the apply completes.');
+    if (piped) console.log('The piped text is kept, readable only by you, so the apply below needs nothing piped; it is deleted once the apply completes.');
     console.log(`Apply: ${shellQuote(apply)}`);
     return;
   }

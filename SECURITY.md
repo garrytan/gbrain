@@ -628,11 +628,12 @@ that stays on the host (never in the database, the repository or a backup bucket
 [docs/guides/secret-store.md](docs/guides/secret-store.md). Export that key with `gbrain secrets key export`;
 `gbrain doctor` warns until you do.
 
-Transcript ingest, captures and syncs redact credential-shaped strings before
-anything is written: vendor key prefixes, JWTs, cloud/API key shapes, `Bearer`
-headers, connection strings carrying inline passwords, PEM private keys, and
-high-entropy `KEY=`/`TOKEN=`/`PASSWORD=` assignments. No pattern set is
-complete. If you find a live credential in a page:
+GBrain saves what you give it, so don't put passwords in it. By default chats,
+imports, captures and syncs are stored as they are, and a credential in a page
+is readable by everyone who can read that page. `gbrain config set
+secrets.on_write redact` hides credential-shaped strings while saving
+([what it covers](docs/guides/write-refusals.md#secret_in_write)); no pattern
+set is complete. If you find a live credential in a page:
 
 1. **Rotate the credential first.** Anything readable by a connected agent
    should be treated as exposed.

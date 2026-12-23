@@ -13,7 +13,7 @@
  *   - a one-shot import of the notes folder (personal) and the docs folder (company), read only, never written.
  *     Over IMPORT_INLINE_MAX markdown files setup hands the agent the import command instead;
  *   - with --transcripts, a one-shot import of exported call transcripts (.txt, .md) as company/calls/<date>-<title>
- *     pages in the company source (gbrain import --calls: credentials redacted, keyword-only, each file once), and a
+ *     pages in the company source (gbrain import --calls: keyword-only, each file once), and a
  *     line naming who can read them, read from gbrain access who-can-read; the pages carry no readers of their own;
  *   - me/facts and company/facts carry type: facts and claims: allowed (check_claims reads them), and the block tells
  *     the agent to quote only their dated lines and to check a draft's numbers with check_claims;
@@ -473,8 +473,8 @@ function archiveState(exec: Run, launcher: string, calls: TranscriptsOutcome | n
   if (calls) calls.egress = callEgress(checks);
   const details = checks.find(c => c.name === 'transcript_archive_freshness')?.details as { enabled?: boolean; offered?: boolean; serves_several?: boolean; reason?: string } | undefined;
   if (!details) return { state: 'unknown', detail: 'could not be read; gbrain transcripts archive status shows it' };
-  if (details.enabled && details.serves_several && details.reason) return { state: 'on', detail: `${details.reason}. Your agent conversations are kept, redacted, under conversations/; call transcripts are separate (gbrain transcripts archive off turns it off)` };
-  if (details.enabled) return { state: 'on', detail: 'on: your agent conversations are kept, redacted, under conversations/; call transcripts are separate (gbrain transcripts archive off turns it off)' };
+  if (details.enabled && details.serves_several && details.reason) return { state: 'on', detail: `${details.reason}. Your agent conversations are kept under conversations/; call transcripts are separate (gbrain transcripts archive off turns it off)` };
+  if (details.enabled) return { state: 'on', detail: 'on: your agent conversations are kept under conversations/; call transcripts are separate (gbrain transcripts archive off turns it off)' };
   if (details.offered) return { state: 'offered', detail: 'offered, not on: this brain may serve more than one person (gbrain transcripts archive on turns it on)' };
   return { state: 'off', detail: 'off (gbrain transcripts archive on turns it on)' };
 }
@@ -659,7 +659,7 @@ export function describeLayout(o: LayoutOutcome, dryRun: boolean): string[] {
   const t = o.transcripts;
   if (t) {
     lines.push(t.action !== 'imported' ? `  calls    ${t.action}: ${t.detail ?? ''} (${t.argv.join(' ')})`
-      : `  calls    ${would}import ${t.files} call file(s) from ${t.dir} as ${CALLS_PREFIX}/<date>-<title> (read only, credentials redacted)`
+      : `  calls    ${would}import ${t.files} call file(s) from ${t.dir} as ${CALLS_PREFIX}/<date>-<title> (read only)`
         + (t.imported === undefined ? '' : `: ${t.imported} new, ${t.unchanged} unchanged, ${t.kept} kept, ${t.redactions} credential(s) redacted${t.detail ? `; ${t.detail}` : ''}`));
     if (t.calls) {
       lines.push('           each kept to the people on it (the owner reads every call):');

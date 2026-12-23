@@ -4,7 +4,7 @@ Chat connectors sync your own AI-assistant conversation history into the brain
 using your own session credential, incrementally and (opt-in) on a schedule.
 They are the LIVE front-end to the export-file lane the `conversation-archive`
 skill already documents: fetch replaces the manual download, and everything
-downstream (redaction, slugging, part-splitting, idempotency) is the exact
+downstream (your redaction patterns, slugging, part-splitting, idempotency) is the exact
 `gbrain transcripts ingest` pipeline.
 
 Agent sessions on this machine (Claude Code, Codex, OpenClaw, Hermes, Grok) need
@@ -84,7 +84,7 @@ lane (`gbrain transcripts ingest <export-file>`). Verify with
   fetch each new conversation ──▶ spool (native-export shape, 0600, batched)
         │                              │
         │                              ▼
-        │                    runTranscriptsIngest  (redact → slug → split → import)
+        │                    runTranscriptsIngest  (own patterns → slug → split → import)
         ▼                              │
   watermark (config scalar) ◀──────────┘  advance once nothing still holds it back
   connectors.<p>.watermark_iso           receipt → ingest_log; stamp last_sync_at
@@ -136,8 +136,8 @@ a sync or an expired cookie never counts against a conversation. When a
 the provider), the sync drops it and lists it under `gone`.
 
 Long messages are archived whole. A message too large for one page part
-continues in the next block under the same speaker and time; redaction runs
-over the whole message first.
+continues in the next block under the same speaker and time; your redaction
+patterns run over the whole message first.
 
 ### Recovering an archive synced before this fix
 
@@ -240,8 +240,10 @@ Env override for a credential (incident escape hatch):
   file-plane at `~/.gbrain/connectors/<provider>.json` (0600, dir 0700), never in
   the DB, `sources.config`, the config planes, or any op payload. The only
   network egress is to the provider's own host.
-- Transcripts are redacted (secret patterns) before any page is written, exactly
-  as the export-file lane does; the spool is 0600 and pruned after ingest.
+- GBrain saves what you give it, so don't put passwords in it. Conversations are
+  saved as they are, exactly as the export-file lane does; `gbrain config set
+  secrets.on_write redact` hides credentials while saving
+  ([details](data-ingestion.md#credential-redaction)). The spool is 0600 and pruned after ingest.
 - These are ops-facing, local-only operations (the `connectors_status` /
   `connector_sync` ops are `localOnly` and never expose a credential over MCP).
 - You are syncing your own conversation data with your own account — the same

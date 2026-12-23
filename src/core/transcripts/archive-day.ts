@@ -84,11 +84,12 @@ function redactCronJob(
   raw: string,
   patterns?: readonly ImportRedactionPattern[],
   echoValues?: EchoDictionary,
+  credentials = true,
 ): string {
-  let out = redactFindings(sanitizeForJsonb(raw), {
+  let out = credentials ? redactFindings(sanitizeForJsonb(raw), {
     ...TRANSCRIPT_LANE_SCAN_OPTS,
     ...(echoValues?.size ? { echoValues } : {}),
-  }).text;
+  }).text : sanitizeForJsonb(raw);
   if (patterns) {
     for (const { regex } of patterns) out = out.replace(regex, '<REDACTED:user-pattern>');
   }
@@ -101,9 +102,10 @@ export function conversationLabel(
   channel?: ArchiveChannel,
   redactionPatterns?: readonly ImportRedactionPattern[],
   echoValues?: EchoDictionary,
+  credentials = true,
 ): string {
   if (channel?.verified && channel?.cronJob) {
-    const safeJob = redactCronJob(channel.cronJob, redactionPatterns, echoValues);
+    const safeJob = redactCronJob(channel.cronJob, redactionPatterns, echoValues, credentials);
     const labelPart = safeJob.includes('<REDACTED:') ? '' : slugifySegment(safeJob).slice(0, 24).replace(/-+$/, '');
     return 'cron-' + (labelPart || conversationHash8(harness, conversationKey));
   }
@@ -142,7 +144,7 @@ export interface ArchiveDayInput {
   channel?: ArchiveChannel;
   day: string;
   timezone: string;
-  /** The whole session, redacted (redaction always runs over every day of it). */
+  /** The whole session, redacted as a whole by the rules the run saves under (saved-redaction.ts). */
   redacted: RedactedSession;
   slice: DaySlice;
   complete: boolean;
@@ -154,8 +156,9 @@ export interface ArchiveDayInput {
   owner?: SpeakerOwnerStamp;
   /** Hash-stability flag: omit cron_job frontmatter stamp when checking pre-upgrade ledger hashes. */
   omitCronJobStamp?: boolean;
-  /** Optional user redaction patterns applied alongside built-in secret rules to cron_job metadata. */
+  /** The redaction patterns applied to cron_job metadata, and whether credentials are hidden there too (default true). */
   redactionPatterns?: readonly ImportRedactionPattern[];
+  credentials?: boolean;
 }
 
 export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
@@ -170,8 +173,8 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     ...(flags ? { imperativeFlags: slice.indexes.map(i => flags[i] === true) } : {}),
   };
   const rendered = renderSessionParts(sub, { sourcePath: '', layout: 'single', partTargetBytes: input.partTargetBytes, ...(input.owner ? { owner: input.owner } : {}) });
-  const safeCronJob = input.channel?.cronJob ? redactCronJob(input.channel.cronJob, input.redactionPatterns, redacted.echoValues) : undefined;
-  const label = conversationLabel(harness, input.scopeKey ?? conversationKey, input.channel, input.redactionPatterns, redacted.echoValues);
+  const safeCronJob = input.channel?.cronJob ? redactCronJob(input.channel.cronJob, input.redactionPatterns, redacted.echoValues, input.credentials) : undefined;
+  const label = conversationLabel(harness, input.scopeKey ?? conversationKey, input.channel, input.redactionPatterns, redacted.echoValues, input.credentials);
   const baseSlug = archiveDayBaseSlug(harness, day, label, conversationKey);
   const timestamps = slice.messages.map(m => m.timestamp).filter(Boolean);
   const single = rendered.parts.length === 1;

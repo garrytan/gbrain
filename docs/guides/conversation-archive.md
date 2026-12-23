@@ -1,6 +1,6 @@
 # Conversation archive
 
-The conversation archive writes one redacted page per conversation per local day, read from your agent harnesses
+The conversation archive writes one page per conversation per local day, read from your agent harnesses
 (Claude Code, Codex, OpenClaw, Hermes, Grok, Gemini CLI), plus one index page per day. On a **personal** brain it is **on by
 default** and the maintenance pass runs it; a **shared** team brain is only offered it and stays off until its owner
 turns it on.
@@ -156,7 +156,7 @@ embedding is held until you approve its cost (`gbrain embed --held --dry-run` sh
 
 A brain that `gbrain setup claude-code` or `gbrain setup codex` creates starts empty, so setup offers to import the
 coding-agent sessions already on the machine. It asks first, imports the newest session on the first yes, and the rest
-of the last 30 days only on a second yes. It uses the archive's own run: one redacted page per conversation per day in
+of the last 30 days only on a second yes. It uses the archive's own run: one page per conversation per day in
 the private `conversations` source, with no model or provider call, and it never changes the archive switch.
 
 **When it is offered.** Only on the brain this setup run created. Right after its own `gbrain init`, setup writes an
@@ -171,7 +171,7 @@ A brain that turns shared later is refused at the next import.
 `~/.openclaw/agents` (OpenClaw), or `<dir>/claude-code`, `<dir>/codex` and `<dir>/openclaw` with
 `--history-dir <dir>`. The preview lists files by modification time, newest first, without opening them, and
 admits at most 500 files, 16 MiB per file, 64 MiB in all and 20,000 messages; larger files are counted as oversized
-and skipped. An import reads exactly the files its preview admitted. A session whose redaction fails is held and
+and skipped. An import reads exactly the files its preview admitted. A session whose redaction fails (your patterns, or the setting above) is held and
 reported by harness, day and code, never by its text. Each session's working-folder name becomes its project.
 
 **How it asks.** At a terminal: the preview line, then `Import that newest session now? [Y/n]` (Enter is yes; end of
@@ -220,9 +220,17 @@ scheduled job), so two archivers do not run side by side. Third, let the mainten
 
 ## Privacy
 
-Every page is redacted before anything is written (the same secret scan and your pattern file as
-`gbrain transcripts ingest`). If redaction fails for a conversation, its days are held with
-`archive_redaction_failed` and retried on the next run; a day is never written unredacted.
+GBrain saves what you give it, so don't put passwords in it. By default the archive keeps every
+conversation as it was: nothing is scanned or redacted, so a password or key typed in a chat is on its page, readable
+by everyone who can read that page.
+
+- To hide credentials while saving, run `gbrain config set secrets.on_write redact`
+  ([what it covers](write-refusals.md#secret_in_write)). Finished days are redacted by the next backfill, and if
+  redaction fails for a conversation, its days are held with `archive_redaction_failed` and retried on the next run.
+- To hide only what you choose, put one regular expression per line in `~/.gbrain/harvest-private-patterns.txt`. Your
+  patterns always apply.
+- What an earlier version or setting hid stays hidden: a day that grows keeps its `<REDACTED:…>` markers, and only
+  the messages added since are saved as they are.
 
 On a personal brain, archive pages carry no `readable_by`. On a shared brain (a non-personal audience, or two or
 more enabled members), every page names its readers:

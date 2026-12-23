@@ -83,7 +83,7 @@ two pages are the same person.
 
 ## The conversation archive and connectors
 
-**What it does.** The conversation archive writes one redacted page per conversation per day from your agent
+**What it does.** The conversation archive writes one page per conversation per day from your agent
 harnesses (Claude Code, Codex, OpenClaw, Hermes, Grok). Import downloaded ChatGPT and Claude exports with
 `gbrain transcripts ingest`, or use connectors to sync new conversations from those accounts. Guides:
 [conversation archive](conversation-archive.md), [chat connectors](chat-connectors.md).

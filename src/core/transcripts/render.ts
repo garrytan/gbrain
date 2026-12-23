@@ -161,6 +161,11 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
   );
 }
 
+/** The user's own patterns alone: what still applies when nothing is scanned while saving (secrets.on_write off). */
+export function loadUserRedactionPatterns(userPatternsPath?: string): ImportRedactionPattern[] {
+  return loadPatterns(userPatternsPath ?? defaultUserPatternsPath(), { defaults: false });
+}
+
 /**
  * Secret-scan + user-pattern redaction over every text surface that will be
  * persisted (message text, SPEAKER labels, title, raw-meta string fields).
@@ -180,8 +185,9 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
  * Also opted in for this lane only: the `labeled_credential` detector
  * (`secret-scan-labeled.ts`), which claims a low-entropy value typed after a
  * password / login / credentials label (`password: hunter2`, `login alice /
- * hunter2`); a claimed value of 8+ characters that is not a stoplisted word
- * joins the echo dictionary below.
+ * hunter2`), beside that label only: the value is often an ordinary word, so
+ * it never joins the echo dictionary below (#13618). `labeledEcho` puts it
+ * there, as versions before that did (saved-redaction.ts).
  * Also transcript-lane only (`TRANSCRIPT_LANE_SCAN_OPTS.transcriptRules`,
  * GST-2768): `cookie_header` claims cookie values after a `Cookie:` /
  * `Set-Cookie:` header or a curl `-b` argument (names kept), a `.netrc`
@@ -202,11 +208,15 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
  * independently left those cross-field echoes in the page. The per-field
  * `redactions` that feed `redactionCount` (the receipt) are unchanged by the
  * echo pass: an echo is not a claim and adds no finding.
+ *
+ * `credentials: false` (secrets.on_write off, saved-redaction.ts) scans for
+ * nothing: only `patterns` are applied, and the text is otherwise as given.
  */
 export function redactSession(
   session: ParsedSession,
-  opts: { userPatternsPath?: string; patterns?: ImportRedactionPattern[] } = {},
+  opts: { userPatternsPath?: string; patterns?: ImportRedactionPattern[]; credentials?: boolean; labeledEcho?: boolean } = {},
 ): RedactedSession {
+  const credentials = opts.credentials !== false;
   const patterns = opts.patterns ?? loadImportRedactionPatterns(opts.userPatternsPath);
   let redactionCount = 0;
   let imperativesFlagged = 0;
@@ -219,7 +229,8 @@ export function redactSession(
     // TRANSCRIPT_LANE_SCAN_OPTS: transcripts opt into the assignment
     // heuristic, the labeled-credential detector and the transcript-only
     // rules (see doc comment above); the shared scanner keeps all off by default.
-    planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues });
+    credentials ? planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues, labeledEcho: opts.labeledEcho })
+      : { redactions: [], echoValues, text: sanitizeForJsonb(text), claimed: [] };
 
   const apply = (p: RedactionPlan): string => {
     redactionCount += p.redactions.length;
@@ -239,7 +250,7 @@ export function redactSession(
   let leading: DanglingForm | null = null;
   const planMessage = (text: string) => {
     const planned = plan(text, leading);
-    leading = trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS);
+    leading = credentials ? trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS) : null;
     return planned;
   };
   const planned = session.messages.map(m => {
@@ -327,7 +338,7 @@ export interface RenderSessionResult {
  * `**` or `(date):` shapes could otherwise forge message boundaries on
  * round-trip; hostile BODY lines are handled by neutralizeOutsideText).
  */
-function speakerLabel(m: TranscriptMessage): string {
+export function speakerLabel(m: TranscriptMessage): string {
   const raw = m.speaker?.trim();
   if (!raw) return m.role === 'user' ? 'User' : 'Assistant';
   const cleaned = ensureWellFormed(raw).replace(/\*/g, '').replace(/[()\n:]/g, ' ').trim();

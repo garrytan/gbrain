@@ -13,6 +13,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { hardenedGitStream, hardenedGitSync, REASON_LOG_OPTIONS } from './hardened-git.ts';
 import { canonicalChangeReason, CHANGE_REASON_MAX } from './persistence/change-reason.ts';
+import { redactsWhileSaving } from './persistence/on-write-mode.ts';
 import { scanTextSpans } from './secret-scan.ts';
 import type { BrainEngine } from './engine.ts';
 import { engineKey } from './engine-key.ts';
@@ -138,7 +139,7 @@ export interface SyncReasonScan {
 /**
  * A6: one scan per sync pass. For each path, the newest first-parent commit in the range that touched it decides: its
  * trailer for that path, or NULL when it has none, so an older reason is never stamped on newer text. Each reason is
- * canonicalised and secret-scanned (a secret, an over-long value or a tombstoned (commit, path) gives NULL); a value
+ * canonicalised, and secret-scanned when secrets.on_write is on (a secret, an over-long value or a tombstoned (commit, path) gives NULL); a value
  * naming no path its commit touched is malformed and counted. A failed or capped scan maps nothing.
  */
 export async function scanSyncReasons(engine: BrainEngine, input: { sourceId: string; sourceRoot: string; gitRoot?: string; from: string | null; to: string }): Promise<SyncReasonScan | null> {
@@ -149,6 +150,7 @@ export async function scanSyncReasons(engine: BrainEngine, input: { sourceId: st
   const secrets: SyncReasonScan['secrets'] = [];
   let malformed = 0;
   const tombstones = new Set((await engine.readReasonPurgeTombstones(input.sourceId)).map(row => `${row.commit_sha}\0${row.path}`));
+  const hideSecrets = redactsWhileSaving();
   const forms = pathForms(repo.scopePrefix);
   const read = await readReasonTrailers(repo.gitRoot, range, caps.sync, commit => {
     const texts = trailerTexts(commit, forms);
@@ -159,7 +161,7 @@ export async function scanSyncReasons(engine: BrainEngine, input: { sourceId: st
       const raw = texts.byPath.get(path);
       let reason = raw === undefined ? null : canonicalChangeReason(raw);
       if (reason !== null && [...reason].length > CHANGE_REASON_MAX) { reason = null; malformed++; }
-      if (reason !== null && scanTextSpans(reason).some(span => span.finding !== null)) { reason = null; secrets.push({ commit: commit.sha, path }); }
+      if (reason !== null && hideSecrets && scanTextSpans(reason).some(span => span.finding !== null)) { reason = null; secrets.push({ commit: commit.sha, path }); }
       if (reason !== null && tombstones.has(`${commit.sha}\0${path}`)) reason = null;
       byPath.set(path, { commit: commit.sha, reason, commits: 1 });
     }

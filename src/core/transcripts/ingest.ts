@@ -8,7 +8,7 @@
  * complete the rest):
  *
  *   detect → adapter.parse (AsyncGenerator, per-session) → since/limit
- *   filters → redactSession (fail-closed) → renderSessionParts →
+ *   filters → redactSession (fail-closed; what it hides: saved-redaction.ts) → renderSessionParts →
  *   importFromContent per part (embed OFF unless opted in) →
  *   putRawData(baseSlug) → stale-part reconciliation (delete parts past the
  *   rendered count).
@@ -58,10 +58,8 @@ import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, type FileDiagnostics
 import { isCodexGuardianIncluded } from './codex.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
 import {
-  loadImportRedactionPatterns,
   PAGE_CEILING_FILL,
   PART_TARGET_BYTES,
-  redactSession,
   renderPartContent,
   renderSessionParts,
   transcriptPartId,
@@ -71,6 +69,7 @@ import {
   type RenderSessionResult,
   type TranscriptLayout,
 } from './render.ts';
+import { keepHidden, keepHiddenRaw, readSavedText, saveRedaction } from './saved-redaction.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { effectiveBytesBlock } from '../import-screen.ts';
@@ -259,7 +258,7 @@ export async function runTranscriptsIngest(
   // Redaction patterns compile ONCE per run — loadPatterns re-reads and
   // recompiles the pattern file on every call, which a bulk import would
   // otherwise repeat thousands of times.
-  const redactionPatterns = loadImportRedactionPatterns(opts.userPatternsPath);
+  const save = saveRedaction(opts.userPatternsPath);
   const coordinator = !opts.dryRun && opts.context && await managedPersistenceEnabled(engine) ? opts.context : null;
   const items = new ItemRun('transcripts.ingest_session');
   // Read with the first session that renders. A dry run reads nothing from the brain: it plans every session as a
@@ -356,16 +355,15 @@ export async function runTranscriptsIngest(
         }
 
         try {
-          const redacted = redactSession(session, {
-            userPatternsPath: opts.userPatternsPath,
-            patterns: redactionPatterns,
-          });
-          outcome.redactions = redacted.redactionCount;
-          outcome.imperatives = redacted.imperativesFlagged;
+          let redacted = save.redact(session);
           pageCeiling ??= opts.dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
           const stored = opts.dryRun
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
+          const saved = stored.existingSlug ? await readSavedText(engine, opts.sourceId ?? 'default', stored.existingSlug) : null;
+          if (saved) redacted = keepHidden(redacted, save.hidden(session), saved);
+          outcome.redactions = redacted.redactionCount;
+          outcome.imperatives = redacted.imperativesFlagged;
           if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');
           const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
             ...(stored.unmarked || !ownerStamp ? {} : { owner: ownerStamp }) });
@@ -382,7 +380,7 @@ export async function runTranscriptsIngest(
             // the first N eligible sessions — an upper bound on what the write
             // path would import.
             newWorkSessions++;
-          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, outcome, result })) {
+          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, hides: () => save.hidden(session).session.meta.raw, rendered, outcome, result })) {
             newWorkSessions++;
           }
           if (outcome.pending) {
@@ -435,10 +433,10 @@ export async function runTranscriptsIngest(
  * Returns whether the session was new work (a part that was not skipped).
  */
 async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, run: {
-  coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession;
+  coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession; hides: () => Record<string, unknown> | undefined;
   rendered: RenderSessionResult; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
 }): Promise<boolean> {
-  const { coordinator, items, path, session, redacted, rendered, outcome, result } = run;
+  const { coordinator, items, path, session, redacted, hides, rendered, outcome, result } = run;
   const sourceKind = `transcript:${outcome.harness}`;
   // The RESOLVED base slug: identity dedup can resolve part 1 to an
   // EXISTING page under a different slug (same session id, changed
@@ -490,9 +488,9 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   const allSkipped =
     outcome.statuses.length > 0 && outcome.statuses.every((s) => s === 'skipped');
 
-  // Session metadata rides the base page's raw_data — the REDACTED
-  // copy, never the original (secrets in titles/cwd would otherwise
-  // bypass the page-body redaction). On all-skipped re-runs the
+  // Session metadata rides the base page's raw_data, redacted by the same
+  // rules as the page body; a value the stored copy hides stays hidden
+  // (saved-redaction.ts). On all-skipped re-runs the
   // write is HEALED, not assumed: a prior run can have committed
   // the pages and then died before putRawData, and hash-skips
   // would otherwise make that hole permanent.
@@ -502,29 +500,23 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
     // import must refresh the stored copy, and a prior run can
     // have died before this write. Content-equal rows skip the
     // write so healthy re-runs stay write-free.
-    let needsRaw = true;
-    if (allSkipped) {
-      // Active rows only: `allSkipped` means the import hash check
-      // (which reads ACTIVE rows) just matched every page, so the
-      // base page is alive here by construction — a tombstoned
-      // page never reaches this branch (it reads as missing and is
-      // re-imported, see the "resurrects the page" e2e). No
-      // includeDeleted flag: the probe must never read through a
-      // soft-delete the hash check did not.
-      const existing = await engine.getRawData(resolvedBaseSlug, sourceKind, {
-        sourceId: opts.sourceId,
-      });
-      // Key-order-insensitive compare: JSONB hands keys back in
-      // its own canonical order, so a plain JSON.stringify never
-      // matched the freshly built object and every healthy re-run
-      // rewrote the row.
-      needsRaw =
-        existing.length === 0 ||
-        canonicalJson(existing[0].data) !==
-          canonicalJson(JSON.parse(JSON.stringify(redacted.session.meta.raw)));
-    }
+    // Active rows only: the pages were just written or matched, so the
+    // base page is alive here; the read must never see through a
+    // soft-delete (no includeDeleted).
+    const existing = await engine.getRawData(resolvedBaseSlug, sourceKind, {
+      sourceId: opts.sourceId,
+    });
+    const raw = keepHiddenRaw(redacted.session.meta.raw, hides, existing[0]?.data);
+    // Key-order-insensitive compare: JSONB hands keys back in
+    // its own canonical order, so a plain JSON.stringify never
+    // matched the freshly built object and every healthy re-run
+    // rewrote the row.
+    const needsRaw = !allSkipped ||
+      existing.length === 0 ||
+      canonicalJson(existing[0].data) !==
+        canonicalJson(JSON.parse(JSON.stringify(raw)));
     if (needsRaw) {
-      await engine.putRawData(resolvedBaseSlug, sourceKind, redacted.session.meta.raw, {
+      await engine.putRawData(resolvedBaseSlug, sourceKind, raw, {
         sourceId: opts.sourceId,
       });
     }

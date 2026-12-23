@@ -23,10 +23,12 @@ const HELP = `Usage:
   gbrain transcripts archive on | off [--json]
   gbrain transcripts archive setup-import receipt|preview|run|decline|card ...   (the history import gbrain setup offers; --help)
 
-Writes one redacted page per conversation per local day (conversations/<harness>/<day>/...) plus a day index
+Writes one page per conversation per local day (conversations/<harness>/<day>/...) plus a day index
 (conversations/days/<day>) into the archive source (default "conversations"). On by default on a personal brain,
 where the maintenance pass runs it; "gbrain transcripts archive off" stops it, and a shared brain turns it on with
 "gbrain transcripts archive on". Backfilled pages are keyword-only until "gbrain embed --held" approves their cost.
+GBrain saves what you give it, so don't put passwords in it. "gbrain config set secrets.on_write redact" hides
+credentials while saving; your own ~/.gbrain/harvest-private-patterns.txt always applies.
 Pass --max-bytes N (e.g. 1gb, 2gb, up to 16gb) or set transcripts.archive.max_bytes to raise the Hermes SQLite store cap (single-file JSONL transcripts stay capped at 50 MiB).
 Guide: docs/guides/conversation-archive.md`;
 

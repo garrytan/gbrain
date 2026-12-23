@@ -10,6 +10,7 @@ import {
   isWriteReceipt,
   isWriteRequestId,
 } from '../persistence/types.ts';
+import { redactsWhileSaving } from '../persistence/on-write-mode.ts';
 import { createScanWork, type ScanWork } from '../secret-scan.ts';
 import type { ParsedTranscript, ToolCallRecord, WriteToolResultMeta } from '../transcripts/claude-code-jsonl.ts';
 import {
@@ -1372,8 +1373,8 @@ function classifySingleExchange(
   if (exchange.signals.userOptOut.matched) {
     return emit('intentional_non_retention', 'user_explicit_opt_out');
   }
-  const secretScan = detectSecretsInExchange(exchange.rawUserText, exchange.rawAssistantText, scanWork);
-  if (secretScan.detected) {
+  // A credential is a reason not to save only where the brain hides them while saving (secrets.on_write).
+  if (redactsWhileSaving() && detectSecretsInExchange(exchange.rawUserText, exchange.rawAssistantText, scanWork).detected) {
     return emit('intentional_non_retention', 'secret_detected_no_attempt');
   }
   if (opts.sharedOrReadOnlyPolicy && signalClass === 'user_correction') {

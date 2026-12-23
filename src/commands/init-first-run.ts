@@ -62,10 +62,10 @@ export function upkeepLine(embedding: boolean): string {
 /** GST-2768: the conversation archive as a setting in effect: what it keeps, where, what leaves the machine, how to change it. */
 export function archiveLine(state: 'on' | 'offered', embedding: boolean): string {
   if (state === 'offered') {
-    return 'Conversation archive: off on this shared brain. Turn it on with gbrain transcripts archive on: one redacted page per conversation per day from '
+    return 'Conversation archive: off on this shared brain. Turn it on with gbrain transcripts archive on: one page per conversation per day from '
       + 'your agent sessions, kept to the owner member, in the conversations source.';
   }
-  return 'Conversation archive: on. gbrain keeps one redacted page per conversation per day from your agent sessions (Claude Code, Codex, OpenClaw, Hermes, Grok) '
+  return 'Conversation archive: on. gbrain keeps one page per conversation per day from your agent sessions (Claude Code, Codex, OpenClaw, Hermes, Grok) '
     + 'in the conversations source, written by the maintenance pass. '
     + (embedding
       ? 'New days are embedded like any new page (unattended upkeep caps that at maintenance.embed_daily_usd); older history is keyword-only until you approve its cost (gbrain embed --held --dry-run). '

@@ -887,7 +887,7 @@ compiled context, skips a relay, or is replaced in output with a
 `<REDACTED:pattern>` token (for example `<REDACTED:url_credentials>`). The
 stored page never changes: redaction applies to what a caller receives, not
 to your files or database, unless the brain host turns on
-[`secrets.on_write`](#secret_in_write) for remote writes.
+[`secrets.on_write`](#secret_in_write).
 
 | Where | What happens | What to do |
 | --- | --- | --- |
@@ -898,24 +898,45 @@ to your files or database, unless the brain host turns on
 | Retrieval output | The value is replaced with `<REDACTED:pattern>`; everything else in the result is unchanged. | Nothing. Read the page on the brain host if you need the value (see what stays raw below). |
 | Page reads | Not redacted. | See [what stays raw by design](#what-stays-raw-by-design). |
 | Configured providers | Not redacted yet. | See [what stays raw by design](#what-stays-raw-by-design). |
-| Remote page writes, when the brain host sets `secrets.on_write` | `block`: refused with `secret_in_write` before anything is saved. `redact`: saved with each value replaced by `<REDACTED:pattern>`, and the result's `secrets_redacted` gives the count and pattern names. Off by default. | See [secrets in remote writes](#secret_in_write). |
+| Remote page writes, when the brain host sets `secrets.on_write` | `block`: refused with `secret_in_write` before anything is saved. `redact`: saved with each value replaced by `<REDACTED:pattern>`, and the result's `secrets_redacted` gives the count and pattern names. Off by default. | See [secrets while saving](#secret_in_write). |
+| Chats, the conversation archive, call imports, captured sessions and profile imports, when the brain host sets `secrets.on_write` | Saved with each value replaced by `<REDACTED:pattern>`; a profile import drops the line. Off by default. | See [secrets while saving](#secret_in_write). |
 
 An allowlist entry stops pushes and compiled context from refusing a
 finding. It does not turn off retrieval redaction: search and recall still
 replace an allowlisted value.
 
 <a id="secret_in_write"></a>
-### Secrets in remote writes
+### Secrets while saving
 
-A brain that serves agents over MCP can screen the page text they write, so a
-credential an agent pastes is never stored where every reader and model
-provider sees it. On the brain host, `gbrain config set secrets.on_write block`
+GBrain saves what you give it, so don't put passwords in it. By default nothing is
+scanned or redacted while saving, and a password in a page is readable by
+everyone who can read that page and by the models that read it. The check
+before a Git push and the redaction of search and recall results do not depend
+on this setting.
+
+`gbrain config set secrets.on_write redact` (or `block`) turns the scan on for
+every way of saving:
+
+- **Chats, the conversation archive, call imports and captured sessions** are
+  saved with each value replaced, under `block` too, because nobody can be
+  asked to send a chat again. Email addresses are hidden there as well.
+- **Gmail** follows it unless `google.gmail.redact_credentials` is set.
+- **Profile imports** drop a line that looks like a credential.
+- **Reasons for a change** and **storage cards** that hold one are refused.
+- **Remote page writes** are refused or redacted, as below.
+
+Turning it off again restores nothing: what a page hides stays hidden, also
+when the chat grows. Your own patterns in
+`~/.gbrain/harvest-private-patterns.txt` apply to chats, the archive and call
+imports whatever the setting is.
+
+A brain that serves agents over MCP can screen the page text they write. On the brain host, `gbrain config set secrets.on_write block`
 refuses such a write with `secret_in_write` and saves nothing;
 `gbrain config set secrets.on_write redact` saves it with each value replaced
 by `<REDACTED:pattern>` and reports `secrets_redacted: { count, patterns }`.
 `off` is the default. The setting lives in the host's `~/.gbrain/config.json`,
-so no remote caller can change it, and a value other than these three screens
-as `block`.
+so no remote caller can change it, and a value other than these three, or a
+config file that can't be read, counts as `block`.
 
 It covers `put_page`, `put_pages` (per page), `edit_page` (the new text, not
 the `old_text` it replaces), `append_page`, `capture`, `add_timeline_entry`,
@@ -923,8 +944,8 @@ the `takes_*` writes and `remember`. A chunked upload is screened on its whole
 assembled body at `commit_page_upload`, so a value split across two
 `upload_page_part` calls is found; the upload is discarded with its parts and
 nothing is written, under `redact` too, because an uploaded body is bound to
-the SHA-256 declared at begin and is never rewritten. Local CLI writes, sync
-and imports are not screened. Refusals and receipts name pattern names and a
+the SHA-256 declared at begin and is never rewritten. Local CLI page writes,
+sync and file imports are not screened. Refusals and receipts name pattern names and a
 count, never the value. Documentation stand-ins pass: the AWS documentation's
 example key id, a database URL whose user and password are the words user and
 password, masks such as `***`, and

@@ -6,8 +6,8 @@
  *
  *   - the date is the file name's leading YYYY-MM-DD, else the first date on the first line, else the file's
  *     modified day; the title is the rest of a dated file name, else the first line, else the file name;
- *   - the words are kept: the text is stored as written, after the same credential redaction the conversation
- *     archive uses (redactSession over the file as one message, with the user's redaction patterns), and a line that
+ *   - the words are kept: the text is stored as written, after what the conversation archive hides too (saved-redaction.ts:
+ *     the user's own patterns, and credentials when secrets.on_write is on), over the file as one message, and a line that
  *     would read as page structure (a timeline split, a gbrain marker) gets a leading backslash (neutralizeOutsideText);
  *   - the page is written through put_page, the one writer door (a working tree gets the file and a queued commit,
  *     a repo-less brain gets the database row), with no readable_by of its own, so it has exactly the readers of
@@ -34,7 +34,8 @@ import { loadConfig } from '../core/config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { slugifySegment } from '../core/sync.ts';
 import { neutralizeOutsideText } from '../core/outside-content.ts';
-import { loadImportRedactionPatterns, redactSession, type ImportRedactionPattern } from '../core/transcripts/render.ts';
+import { redactSession, type ImportRedactionPattern } from '../core/transcripts/render.ts';
+import { saveRedaction } from '../core/transcripts/saved-redaction.ts';
 import { acceptPendingCovers, acceptPendingRequested, CLI_WRITE_WAIT_MS, pendingReceiptOf, pollCommand } from '../core/persistence/write-wait.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../core/exit-codes.ts';
 import { cliRenderContext } from '../core/agent-output.ts';
@@ -164,9 +165,9 @@ function firstLine(text: string): string {
   return (lines.find(l => l.trim()) ?? '').trim().replace(/^#+\s*/, '');
 }
 
-/** The page one call file becomes: slug, title, date, and the redacted, structure-neutral content. */
-export function callPageFor(rel: string, text: string, mtimeMs: number, prefix: string, patterns: ImportRedactionPattern[], root?: string, pathId?: string): CallPage {
-  const redact = (s: string): string => redactCallPath(s, patterns).file;
+/** The page one call file becomes: slug, title, date, and the structure-neutral content, redacted by `patterns` and, unless `credentials` is false, the credential scan. */
+export function callPageFor(rel: string, text: string, mtimeMs: number, prefix: string, patterns: ImportRedactionPattern[], root?: string, pathId?: string, credentials = true): CallPage {
+  const redact = (s: string): string => redactCallPath(s, patterns, credentials).file;
   const name = redact(basename(rel).replace(CALL_FILE_RE, ''));
   const lead = LEADING_DATE_RE.exec(name);
   const line = redact(firstLine(text));
@@ -176,8 +177,8 @@ export function callPageFor(rel: string, text: string, mtimeMs: number, prefix: 
   const nameTitle = (fromName ? lead![2]! : name).split(/(<REDACTED:[^>]*>)/).map((part, i) => i % 2 ? part : part.replace(/[_-]+/g, ' ')).join('').trim();
   const lineTitle = line.replace(ANY_DATE_RE, '').replace(/^[\s:|,.-]+|[\s:|,.-]+$/g, '').trim();
   const rawTitle = ((fromName ? nameTitle || lineTitle : lineTitle || nameTitle) || 'call').slice(0, 120);
-  const path = redactCallPath(rel, patterns);
-  const redacted = redactSession({ meta: { harness: 'claude-export', sessionId: path.file, title: rawTitle }, messages: [{ role: 'user', timestamp: '', text }] }, { patterns });
+  const path = redactCallPath(rel, patterns, credentials);
+  const redacted = redactSession({ meta: { harness: 'claude-export', sessionId: path.file, title: rawTitle }, messages: [{ role: 'user', timestamp: '', text }] }, { patterns, credentials });
   const title = redacted.session.meta.title ?? rawTitle;
   const body = neutralizeOutsideText(redacted.session.messages[0]!.text).replace(/\s+$/, '');
   const slugTitle = slugifySegment(title).slice(0, 80).replace(/-+$/, '') || 'call';
@@ -222,9 +223,9 @@ const callImportOf = (frontmatter: unknown): { file?: unknown; root?: unknown; p
   return ci && typeof ci === 'object' ? ci as { file?: unknown; root?: unknown; path?: unknown; hash?: unknown } : null;
 };
 
-/** A file path with the same credential redaction as the call's title, so a secret in a file name is never stored or printed. */
-export function redactCallPath(rel: string, patterns: ImportRedactionPattern[]): { file: string; redactions: number } {
-  const r = redactSession({ meta: { harness: 'claude-export', sessionId: '', title: rel }, messages: [] }, { patterns });
+/** A file path with the same redaction as the call's title. */
+export function redactCallPath(rel: string, patterns: ImportRedactionPattern[], credentials = true): { file: string; redactions: number } {
+  const r = redactSession({ meta: { harness: 'claude-export', sessionId: '', title: rel }, messages: [] }, { patterns, credentials });
   return { file: r.session.meta.title ?? rel, redactions: r.redactionCount };
 }
 
@@ -257,7 +258,8 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     throw opError('invalid_params', `--readers must be attendees or source, not "${readersFlag}"; nothing was imported.`,
       'Use --readers attendees (the default: on a brain that serves several people each call is kept to the owner and its attendees) or --readers source (each call is readable by everyone who reads its source).');
   }
-  const patterns = loadImportRedactionPatterns();
+  const save = saveRedaction();
+  const shownFile = (rel: string) => redactCallPath(rel, save.patterns, save.on).file;
   const { operations } = await import('../core/operations.ts');
   const putPage = operations.find(op => op.name === 'put_page')!;
   const getWriteRequest = operations.find(op => op.name === 'get_write_request')!;
@@ -307,9 +309,11 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     try { readers = readersLine ? JSON.parse(readersLine) as string[] : null; } catch { readers = null; }
     if (id && !pendingByPath.has(id)) pendingByPath.set(id, { slug: row.slug, request_id: row.request_id, readers });
   }
+  /** The name a page imported before the path digest has when its file name was redacted then. */
+  const hiddenFile = (rel: string) => redactCallPath(rel, save.hiddenPatterns).file;
   const sameImport = (frontmatter: unknown, page: CallPage, ids: Set<string>): boolean => {
     const ci = callImportOf(frontmatter);
-    return typeof ci?.path === 'string' ? ids.has(ci.path) : ci?.root === root && ci.file === page.file;
+    return typeof ci?.path === 'string' ? ids.has(ci.path) : ci?.root === root && (ci.file === page.file || ci.file === hiddenFile(page.rel));
   };
   const results: CallFileResult[] = [];
   const used = new Set<string>();
@@ -318,18 +322,18 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     const rel = relative(folder, path);
     let page: CallPage;
     if (!CALL_FILE_RE.test(path)) {
-      results.push({ file: redactCallPath(rel, patterns).file, slug: '', status: 'error', error: 'not a .txt or .md call transcript; pass one, or the folder that holds them' });
+      results.push({ file: shownFile(rel), slug: '', status: 'error', error: 'not a .txt or .md call transcript; pass one, or the folder that holds them' });
       continue;
     }
     try {
-      page = callPageFor(rel, readFileSync(path, 'utf8'), lstatSync(path).mtimeMs, prefix, patterns, root, callPathId(folder, rel));
+      page = callPageFor(rel, readFileSync(path, 'utf8'), lstatSync(path).mtimeMs, prefix, save.patterns, root, callPathId(folder, rel), save.on);
     } catch (e) {
-      results.push({ file: redactCallPath(rel, patterns).file, slug: '', status: 'error', error: e instanceof Error ? e.message : String(e) });
+      results.push({ file: shownFile(rel), slug: '', status: 'error', error: e instanceof Error ? e.message : String(e) });
       continue;
     }
     const suffixed = `${page.slug}-${createHash('sha256').update(`${root}/${rel}`).digest('hex').slice(0, 6)}`;
     const ids = callPathIds(path);
-    const legacy = byFile.get(page.file);
+    const legacy = byFile.get(page.file) ?? (byFile.size ? byFile.get(hiddenFile(rel)) : undefined);
     const priorSlug = [...ids].map(id => byPath.get(id)).find(Boolean) ?? (legacy && !used.has(legacy) ? legacy : undefined);
     const held = priorSlug ? undefined : [...ids].map(id => pendingByPath.get(id)).find(Boolean);
     if (held) {

@@ -66,7 +66,7 @@ import {
 } from '../core/transcripts/claude-code-jsonl.ts';
 import {
   bankCompactSegment,
-  bankWritebackTurn,
+  bankWritebackTurn, scansCapturedText,
   decideCorpusMode,
   gcCorpusArtifacts,
   gcCorpusTurnFiles,
@@ -1871,20 +1871,20 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
           // (skip_covered: everything already segment-banked; nothing new to
           // write — existing corpus file + sidecars stay untouched.)
           //
-          // [S3#2] Secret-scan AT WRITE TIME. Scanner absent → still write
-          // (the corpus is 0700-local), but say so in the heartbeat.
+          // [S3#2] Secret-scan AT WRITE TIME, when captured text is scanned
+          // (scansCapturedText). Scanner absent → still write (the corpus is
+          // 0700-local), but say so in the heartbeat.
           let text = toCorpusText(corpusTurns);
           let toolCallsJson = '[]';
           try {
-            const scan = await import('../core/secret-scan.ts');
+            const scan = memorableAllowed || (await scansCapturedText()) ? await import('../core/secret-scan.ts') : null;
             // The relay child derives its egress task line from this corpus, so
             // the moment the integration is on, the corpus scan runs with the
-            // same highEntropy posture as the tool-calls JSON below — the
-            // local-only default keeps the cheaper vendor-prefix-only scan.
-            const redacted = scan.redactFindings(text, memorableAllowed ? { highEntropy: true } : {});
-            text = redacted.text;
+            // same highEntropy posture as the tool-calls JSON below.
+            const redacted = scan?.redactFindings(text, memorableAllowed ? { highEntropy: true } : {});
+            text = redacted?.text ?? text;
             // COUNT only — the findings themselves never land in telemetry [S3#7].
-            redactionsN = redacted.redactions.length;
+            redactionsN = redacted?.redactions.length;
             if (memorableAllowed) {
               // Same span as the corpus, highEntropy always on — see the
               // shared helper's doc for why.

@@ -215,8 +215,10 @@ const HELP = `Usage:
   gbrain transcripts recent [options]
 
 ingest — import dead session logs and chat exports as conversation pages
-(readable text-turn archive: user/assistant text only, secrets redacted,
-long sessions split into searchable parts). Re-runs are free (content-hash
+(readable text-turn archive: user/assistant text only, long
+sessions split into searchable parts). GBrain saves what you give it, so don't
+put passwords in it; "gbrain config set secrets.on_write redact" hides
+credentials while saving. Re-runs are free (content-hash
 skip). Embedding is OFF by default; run the embed backfill later or opt in.
 
   --all             Import every session log discovered under the harness
@@ -231,7 +233,7 @@ skip). Embedding is OFF by default; run the embed backfill later or opt in.
   --provider SLUG   Label the origin of a converted transcript, without
                     changing its format (e.g. muse-example; up to 40
                     lowercase letters or digits with single hyphens)
-  --dry-run         Parse + redact + report; writes nothing
+  --dry-run         Parse + report; writes nothing
   --limit N         Max sessions this run
   --since T         Only sessions newer than ISO time T; the word "last"
                     resumes from the previous clean run
