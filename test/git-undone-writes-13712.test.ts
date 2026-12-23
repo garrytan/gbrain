@@ -2,18 +2,21 @@
  * #13712: on a git-canonical source Git wins also when the commit it wins with is an old one. Fails when a commit that takes an
  * agent's write back out (`git revert`, a reset) leaves the page with the undone text or locked for the next write, whether the
  * undo came before or after a sync saw the write, or when a page an older gbrain left that way needs more than one plain sync;
- * and when a write nobody undid is taken off a page. PGLite; Postgres too when DATABASE_URL is set. Synthetic content only.
+ * and when a write nobody undid is taken off a page, above all one that closed it (`visibility: private`, `access: private`,
+ * `readable_by`). PGLite; Postgres too when DATABASE_URL is set. Synthetic content only.
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { classifySyncPath, type SyncPathState } from '../src/core/persistence/sync-classify.ts';
+import { gitHoldFix, readGitHoldListing } from '../src/core/persistence/sync-holds.ts';
 import { readShadowLevel } from '../src/core/persistence/sync-pass.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { previewReindex } from '../src/commands/sources-reindex.ts';
@@ -24,7 +27,7 @@ import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 const note = (body: string) => `---\ntype: concept\ntitle: Shed\n---\n\n${body}\n`;
 const OLD = 'The shed is green.', AGENT = 'The shed is red.', NEXT = 'The shed is blue.';
 const PAGE = 'notes/shed', FILE = `${PAGE}.md`;
-const putPage = operations.find(op => op.name === 'put_page')!;
+const putPage = operations.find(op => op.name === 'put_page')!, getPage = operations.find(op => op.name === 'get_page')!;
 
 for (const backend of testBackends()) describe(`a write a commit undid (${backend})`, () => {
   const brain = (run: (at: ManagedBrain & ReturnType<typeof steps>) => Promise<void>, canonical = true) => managedBrain(async at => {
@@ -42,16 +45,17 @@ for (const backend of testBackends()) describe(`a write a commit undid (${backen
 
   function steps({ engine, ctx, root }: ManagedBrain) {
     const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const put = async (content: string, slug = PAGE) => {
+      const { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const done = await (putPage.handler(ctx, { slug, content, request_id: randomUUID(), wait_ms: 30_000, expected_revision: revision }) as Promise<{ state: string }>)
+        .then(({ state }) => state, (error: { code?: string }) => String(error.code));
+      await settleManagedGitEffects(engine);
+      return done;
+    };
     const text = async (slug = PAGE) => (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.compiled_truth.trim();
-    return { git, text,
+    return { git, text, put,
       sync: async (full = false) => (await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, full })).status as string,
-      write: async (body: string, slug = PAGE) => {
-        const { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
-        const done = await (putPage.handler(ctx, { slug, content: note(body), request_id: randomUUID(), wait_ms: 30_000, expected_revision: revision }) as Promise<{ state: string }>)
-          .then(({ state }) => state, (error: { code?: string }) => String(error.code));
-        await settleManagedGitEffects(engine);
-        return done;
-      },
+      write: (body: string, slug?: string) => put(note(body), slug),
       /** The page follows the file in HEAD, a later sync has nothing to do, and the page takes the next write. */
       followsGit: async (sync: () => Promise<string>) => {
         expect(readFileSync(join(root, FILE), 'utf8')).toContain(OLD);
@@ -113,20 +117,145 @@ for (const backend of testBackends()) describe(`a write a commit undid (${backen
     expect(await text()).toBe(AGENT);
   }), 180_000);
 
-  test('the record a sync adopts for a write names only the file that write left, on a source that is not strict too', () => brain(async ({ engine, root, git, sync, write }) => {
-    expect(await write(AGENT)).toBe('committed');
-    if (git('status', '--porcelain')) { git('add', '-A'); git('commit', '-qm', 'the write'); }
-    await sync();
-    const [row] = await engine.executeRaw<{ record: Record<string, unknown> }>(`SELECT completed_keys->0 AS record FROM op_checkpoints WHERE op='sync-import-provenance' AND completed_keys->0->>'origin'=$1`, [FILE]);
-    const hash = sha256(readFileSync(join(root, FILE))), blob = git('rev-parse', `HEAD:${FILE}`);
-    expect(row!.record).toMatchObject({ raw_sha256: hash, disk_sha256: hash, blob_oid: blob, disk_blob_oid: blob });
-  }, false), 180_000);
+  describe('an edit that closed the page', () => {
+    const LABELS = { 'visibility: private': 'visibility', 'access: private': 'access', 'readable_by: [member:alice-example]': 'readable_by' } as const;
+    type Label = keyof typeof LABELS;
+    const closed = (label: Label, body = AGENT) => note(body).replace('---\n\n', `${label}\n---\n\n`);
+    /** The brain with the page closed by an agent's edit, and `stays`: the page still has the label, and a remote caller gets nothing of it. */
+    const closing = (label: Label, run: (at: ManagedBrain & ReturnType<typeof steps> & { close: () => Promise<string>; stays: (body?: string) => Promise<void>; holds: () => Promise<unknown[]>; heldUntilRemoved: () => Promise<void> }) => Promise<void>, canonical = true) =>
+      brain(async at => {
+        const remote = () => (getPage.handler({ ...at.ctx, remote: true }, { slug: PAGE }) as Promise<unknown>).then(page => JSON.stringify(page), (error: { code?: string }) => String(error.code));
+        const stays = async (body = AGENT) => {
+          const page = (await at.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.page;
+          expect({ labelled: LABELS[label] in page.frontmatter, text: page.compiled_truth.trim() }).toEqual({ labelled: true, text: body });
+          expect(await remote()).not.toMatch(/The shed is/);
+        };
+        expect(await remote()).toContain(OLD);
+        const holds = async () => (await readGitHoldListing(at.engine, ['default'], 10)).flatMap(source => source.holds).map(hold => ({ path: hold.path, code: hold.code, asks: gitHoldFix(hold).user_message }));
+        /** The file is held beside the closed page, the hold asks for its removal, and after that the page takes writes again. */
+        const heldUntilRemoved = async () => {
+          expect(await holds()).toEqual([{ path: FILE, code: 'file_drift', asks: expect.stringContaining('Then remove the file and commit') }]);
+          rmSync(join(at.root, FILE), { force: true }); at.git('rm', '-q', '--cached', FILE); at.git('commit', '-qm', 'remove the file');
+          await at.sync();
+          expect(await holds()).toEqual([]);
+          expect(await at.put(closed(label, NEXT))).toBe('committed');
+          await stays(NEXT);
+        };
+        await run({ ...at, stays, holds, heldUntilRemoved, close: () => at.put(closed(label)) });
+      }, canonical);
+    const other = (root: string, git: (...args: string[]) => string, text: string) => { writeFileSync(join(root, 'notes/other.md'), note(text)); git('commit', '-qm', text, '--', 'notes/other.md'); };
+
+    for (const label of Object.keys(LABELS) as Label[]) test(`stays closed when nobody undid it, before and after a sync saw it (${label})`, () => closing(label, async ({ root, git, sync, put, close, stays }) => {
+      expect(await close()).toBe('committed');
+      await stays();
+      for (const full of [false, false, true]) { await sync(full); await stays(); }
+      other(root, git, NEXT);
+      await sync(); await stays();
+      expect(await put(closed(label, NEXT))).toBe('committed');
+      await stays(NEXT);
+      await sync(); await sync(true); await stays(NEXT);
+    }), 180_000);
+
+    for (const label of Object.keys(LABELS) as Label[]) test(`stays closed when a sync or a second write runs beside it (${label})`, () => closing(label, async ({ root, git, sync, put, close, stays, text }) => {
+      const at: string[] = [];
+      for (const [k, point] of (['sync:round_start', 'sync:level_read', 'sync:batch_entries', 'sync:after_freeze'] as const).entries()) {
+        other(root, git, `Other ${k}.`);
+        const body = `The shed is red ${k}.`;
+        let wrote: string | null = null;
+        installFaultHook(async reached => { if (reached === point && wrote === null) { wrote = ''; wrote = await put(closed(label, body)); at.push(point); } });
+        try { await sync(); } finally { installFaultHook(undefined); }
+        expect({ point, wrote: wrote as string | null }).toEqual({ point, wrote: 'committed' });
+        await stays(body);
+        await sync(); await stays(body);
+      }
+      expect(at).toHaveLength(4);
+      for (let k = 0; k < 4; k++) {
+        const [state] = await Promise.all([put(closed(label, `Round ${k}.`)), sync(), sync(k % 2 === 1).catch(() => 'busy')]);
+        expect(state).toBe('committed');
+        await stays(`Round ${k}.`);
+      }
+      const states = await Promise.all([close(), put(closed(label, NEXT)), sync()]);
+      expect(states.slice(0, 2)).toContain('committed');
+      const last = await text() === NEXT ? NEXT : AGENT;
+      await stays(last); await sync(); await sync(true); await stays(last);
+    }), 240_000);
+
+    for (const label of Object.keys(LABELS) as Label[]) test(`stays closed when a sync starts at the same moment (${label})`, () => closing(label, async ({ engine, root, git, sync, put, close, stays, holds }) => {
+      other(root, git, NEXT);
+      let armed = false, ask!: () => void;
+      // The edit runs outside the sync's own async context, as another caller's does.
+      const wrote = new Promise<void>(resolve => { ask = resolve; }).then(close);
+      const method = engine.kind === 'postgres' ? 'transaction' : 'executeRaw', read = engine[method] as (...args: unknown[]) => Promise<unknown>;
+      Object.assign(engine, { [method]: async function (this: unknown, ...args: unknown[]) {
+        if (armed && /RoundSnapshot/.test(new Error().stack ?? '')) { armed = false; ask(); await wrote; }
+        return read.apply(this, args);
+      } });
+      installFaultHook(point => { if (point === 'sync:round_start') armed ||= !git('log', '--format=%s', '-1').startsWith('gbrain'); });
+      try { expect(await sync()).toBe('synced'); } finally { installFaultHook(undefined); Object.assign(engine, { [method]: read }); }
+      ask();
+      expect({ armed, wrote: await wrote }).toEqual({ armed: false, wrote: 'committed' });
+      await stays(); await sync(); await sync(true); await stays();
+      expect(await holds()).toEqual([]);
+      expect(await put(closed(label, NEXT))).toBe('committed');
+      await stays(NEXT);
+    }), 180_000);
+
+    test('stays closed when a commit takes the older file from an index left behind, and nobody touched the file', () => closing('visibility: private', async ({ root, git, sync, close, stays, heldUntilRemoved }) => {
+      const old = git('rev-parse', `HEAD:${FILE}`);
+      expect(await close()).toBe('committed');
+      await sync();
+      git('update-index', '--add', '--cacheinfo', `100644,${old},${FILE}`);
+      writeFileSync(join(root, 'notes/other.md'), note(NEXT)); git('add', 'notes/other.md'); git('commit', '-qm', 'other');
+      expect(git('rev-parse', `HEAD:${FILE}`)).toBe(old);
+      await sync(); await stays();
+      await sync(true); await stays();
+      await heldUntilRemoved();
+    }), 180_000);
+
+    test('stays closed when it was edited after it was closed, and the closing commit is reverted later', () => closing('visibility: private', async ({ git, sync, put, close, stays, heldUntilRemoved }) => {
+      expect(await close()).toBe('committed');
+      const commit = git('rev-parse', 'HEAD');
+      expect(await put(closed('visibility: private', NEXT))).toBe('committed');
+      git('revert', '--no-edit', commit);
+      await sync(); await stays(NEXT);
+      await sync(true); await stays(NEXT);
+      await heldUntilRemoved();
+    }), 180_000);
+
+    test('stays closed when the checkout is replaced by one that never had the edit', () => closing('visibility: private', async ({ root, git, sync, close, stays, heldUntilRemoved }) => {
+      cpSync(join(root, '.git'), join(root, '../git-before'), { recursive: true });
+      expect(await close()).toBe('committed');
+      await sync();
+      rmSync(join(root, '.git'), { recursive: true }); renameSync(join(root, '../git-before'), join(root, '.git'));
+      git('checkout', '-q', '--', '.');
+      expect(readFileSync(join(root, FILE), 'utf8')).toBe(note(OLD));
+      await sync(); await stays();
+      await sync(true); await stays();
+      await heldUntilRemoved();
+    }), 180_000);
+
+    test('stays closed when it was never committed and the source becomes git-canonical', () => closing('visibility: private', async ({ engine, git, sync, close, stays }) => {
+      expect(await close()).toBe('committed');
+      expect(git('status', '--porcelain')).toContain(FILE);
+      git('checkout', '-q', '--', FILE);
+      await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+      await sync(); await stays();
+      await sync(true); await stays();
+    }, false), 180_000);
+
+    for (const label of Object.keys(LABELS) as Label[]) test(`is open again once someone reverts that edit in Git (${label})`, () => closing(label, async ({ git, sync, close, followsGit }) => {
+      expect(await close()).toBe('committed');
+      await sync();
+      git('revert', '--no-edit', 'HEAD');
+      await followsGit(sync);
+    }), 180_000);
+  });
 });
 
 describe('the strict verdict on a file that is not the page\'s last write', () => {
   const pending: SyncPathState = { mode: 'committed', tree: 'OLD', level: 'OLD', present: true, dirty: 'clean', diskOid: null, page: { live: true, revision: 'R2', originMatches: true },
     record: { blobOids: ['OLD'], revision: 'R1', parserSame: true }, attested: { hash: 'agent', arm1: false }, levelSha256: 'old', published: false, hold: null, marker: null, baseline: null,
-    spelling: false, episodeUnsatisfied: false, keepDb: false, openWork: false, headHeld: true };
+    spelling: false, episodeUnsatisfied: false, keepDb: false, openWork: false, writeTakenBack: true };
   const adopted = { ...pending, record: { blobOids: ['NEW', 'OLD'], revision: 'R2', parserSame: true } };
   const strict = (s: SyncPathState) => classifySyncPath(s, { strict: true });
 
@@ -135,8 +264,8 @@ describe('the strict verdict on a file that is not the page\'s last write', () =
     expect(strict(adopted)).toMatchObject({ cls: 'import', action: 'import', settled: false, gitWins: 'matched' });
   });
 
-  test('leaves the page while the write may still be on its way, in a database-only folder, and where the bytes are unknown', () => {
-    for (const state of [{ ...pending, headHeld: undefined }, { ...pending, openWork: true }, { ...pending, dbOnly: true }, { ...pending, dbOnly: 'unknown' as const }, { ...pending, levelSha256: null },
+  test('leaves the page where nobody took the write back, with work open, in a database-only folder, and where the bytes are unknown', () => {
+    for (const state of [{ ...pending, writeTakenBack: undefined }, { ...pending, openWork: true }, { ...pending, dbOnly: true }, { ...pending, dbOnly: 'unknown' as const }, { ...pending, levelSha256: null },
       { ...pending, attested: { hash: null, arm1: true } }]) expect(strict(state)).toMatchObject({ cls: 'db_ahead', settled: true, action: 'none' });
     expect(strict({ ...adopted, levelSha256: 'agent' })).toMatchObject({ cls: 'matched' });
   });

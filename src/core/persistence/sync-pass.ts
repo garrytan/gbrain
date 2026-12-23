@@ -28,6 +28,7 @@ import { dbOnlyVerdict, hasUnresolvedDbOnlyDeclaration, isDeclaredDbOnlySlug, is
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { currentCompanyBrainSync, getCompanyBrainProfile } from '../company-brain/profile.ts';
 import { sha256 } from './digest.ts';
+import { hashFile } from './large-file.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { colonFileRefusal, COLON_REFUSAL_MESSAGES, readSyncFile, resolveManagedSyncContext, syncExcludePatterns, syncGitAsync, type ManagedSyncContext, type SyncFileRefusal } from './sync-discovery.ts';
 import { isWindowsColonTarget } from './native-file-target.ts';
@@ -347,7 +348,7 @@ export class PageTable {
   readonly id: Array<number | string> = []; readonly slug: string[] = []; readonly sourcePath: string[] = []; readonly revision: string[] = [];
   readonly requestId: Array<string | null> = []; readonly bits: number[] = []; readonly blobOid: Array<string | undefined> = []; readonly fullEpisode: Array<string | null> = [];
   readonly origin = new Map<number, string>(); readonly diskBlobOid = new Map<number, string | null>(); readonly recordRevision = new Map<number, string>();
-  readonly parser = new Map<number, SyncImportProvenance['parser']>(); readonly attested = new Map<number, { arm1: boolean; hash: string | null }>();
+  readonly parser = new Map<number, SyncImportProvenance['parser']>(); readonly attested = new Map<number, { arm1: boolean; hash: string | null; commit?: string }>();
   constructor(private readonly expected: SyncImportParser) {}
   get length(): number { return this.id.length; }
   deleted(i: number): boolean { return (this.bits[i]! & PAGE_DELETED) !== 0; }
@@ -521,19 +522,20 @@ async function readAttestations(exec: Exec, kind: 'postgres' | 'pglite', sourceI
     statements++;
     const found = await readRevisionAttestations(exec, sourceId, incarnation, chunk.map(row => ({ pageId: Number(pages.id[row]), requestId: pages.requestId[row] ?? null,
       revision: pages.revision[row]!, sourcePath: pages.sourcePath[row] ?? null })));
-    for (const hit of found) pages.attested.set(byId.get(Number(hit.page_id))!, { arm1: hit.arm1, hash: hit.attested_hash });
+    for (const hit of found) pages.attested.set(byId.get(Number(hit.page_id))!, { arm1: hit.arm1, hash: hit.attested_hash, ...(hit.git_commit ? { commit: hit.git_commit } : {}) });
   }
   return statements;
 }
 
 /** `A` for one statement's pages, by the request that wrote each page's current revision (see `readAttestations`); a page with no committed request has no row. */
 export async function readRevisionAttestations(exec: Exec, sourceId: string, incarnation: string,
-  rows: ReadonlyArray<{ pageId: number; requestId: string | null; revision: string; sourcePath: string | null }>): Promise<Array<{ page_id: number; arm1: boolean; attested_hash: string | null }>> {
-  return exec.executeRaw<{ page_id: number; arm1: boolean; attested_hash: string | null }>(`SELECT x.page_id,
+  rows: ReadonlyArray<{ pageId: number; requestId: string | null; revision: string; sourcePath: string | null }>): Promise<Array<{ page_id: number; arm1: boolean; attested_hash: string | null; git_commit: string | null }>> {
+  return exec.executeRaw<{ page_id: number; arm1: boolean; attested_hash: string | null; git_commit: string | null }>(`SELECT x.page_id,
         (r.intent->>'kind' = ANY($3::text[]) AND r.source_incarnation::text=$2 AND (r.page_id IS NULL OR r.page_id=x.page_id)) AS arm1,
         COALESCE((SELECT e.data->>'expected_hash' FROM persistence_effects e WHERE e.request_id=r.id AND e.kind='git' AND e.revision=x.revision
           AND e.data->>'expected_hash' IS NOT NULL AND (e.data->>'relative_path'=x.source_path OR right(e.data->>'relative_path', length(x.source_path)+1)='/'||x.source_path) LIMIT 1),
-          CASE WHEN r.intent->>'kind'='managed_file_import' AND r.intent->>'sourcePath'=x.source_path AND r.intent->>'inputHash'=r.intent->>'targetHash' THEN r.intent->>'targetHash' END) AS attested_hash
+          CASE WHEN r.intent->>'kind'='managed_file_import' AND r.intent->>'sourcePath'=x.source_path AND r.intent->>'inputHash'=r.intent->>'targetHash' THEN r.intent->>'targetHash' END) AS attested_hash,
+        COALESCE(r.outcome->'persistence'->>'git_commit', (SELECT e.outcome->>'commit' FROM persistence_effects e WHERE e.request_id=r.id AND e.kind='git' AND e.revision=x.revision AND e.state='committed' LIMIT 1)) AS git_commit
       FROM unnest($4::int[], $5::uuid[], $6::uuid[], $7::text[]) AS x(page_id, request_id, revision, source_path)
       JOIN persistence_requests r ON r.id=x.request_id AND r.state='committed' AND r.source_id=$1`,
       [sourceId, incarnation, SYNC_WRITE_KINDS, rows.map(row => row.pageId), rows.map(row => row.requestId), rows.map(row => row.revision), rows.map(row => row.sourcePath)]);
@@ -649,6 +651,27 @@ async function revParse(gitRoot: string, rev: string): Promise<string | null> {
   const chunks: Buffer[] = [];
   const out = await hardenedGitStream(gitRoot, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], { timeoutMs: 10_000, maxBytes: 4096, onChunk: chunk => { chunks.push(chunk); } });
   return out.ok ? Buffer.concat(chunks).toString('utf8').trim() || null : null;
+}
+
+/**
+ * #13712, a strict source: the paths whose page's last write someone took back out of Git. `T` has another file there than the write
+ * left (`hash`, null when it removed the file); this says whether that is an undo. It is not where this repository does not hold the
+ * write's commit (a checkout cloned again before a push), nor where the disk still is as the write left it (a commit from an index an
+ * interrupted write left behind, a write `T` does not hold yet).
+ */
+export async function writesTakenBack(gitRoot: string, writes: ReadonlyArray<{ path: string; commit: string | null | undefined; hash: string | null }>): Promise<Set<string>> {
+  const named = writes.filter(({ commit }) => /^[0-9a-f]{40,64}$/.test(commit ?? ''));
+  if (!named.length) return new Set();
+  const chunks: Buffer[] = [];
+  const read = await hardenedGitStream(gitRoot, ['cat-file', '--batch-check'], { timeoutMs: 60_000, stdin: [...new Set(named.map(({ commit }) => commit))].join('\n') + '\n', onChunk: chunk => { chunks.push(chunk); } });
+  if (!read.ok) return new Set();
+  const held = new Set(Buffer.concat(chunks).toString('utf8').split('\n').filter(line => line.split(' ')[1] === 'commit').map(line => line.split(' ')[0]!));
+  const onDisk = (path: string): string | null => { try { return hashFile(join(gitRoot, path)); } catch { return null; } };
+  return new Set(named.filter(({ path, commit, hash }) => {
+    if (!held.has(commit!)) return false;
+    const disk = onDisk(path);
+    return disk !== null && disk !== hash;
+  }).map(({ path }) => path));
 }
 
 /**
@@ -790,7 +813,6 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     timed('H', () => readLevelHolds(engine, sourceId, incarnation, input.pass?.retryConsumed)),
   ]);
   timings.reads = t();
-  const headHeld = strict && await revParse(gitRoot, 'HEAD') === head; // read after the pages: `SyncPathState.headHeld`
   const [{ tree: eligibleT, colon: colonTree, indexDelta }, index, untrackedPaths] = gitLevel;
   const colon = await windowsColonRefusals(engine, { sourceId, gitRoot, from: context.source.last_commit, head, colonTree, pages: snapshot.pages, selected,
     gitPathOf: origin => slugMode === 'source-root' && scope ? `${scope}/${origin}` : origin, sourcePathOf: gitPath => (slugMode === 'source-root' ? sourceRelative(gitPath) : gitPath) });
@@ -880,7 +902,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     const presentNow = mode === 'working' ? level !== null : level === null ? !fromGit && readPresent(root, path, scope) : true;
     const recordBlobOids = row ? pages.oids(at, level) : [];
     const proof = row ? pages.attested.get(at) : undefined;
-    const attested = proof && (proof.arm1 || proof.hash) ? { hash: proof.hash ?? null, arm1: proof.arm1 === true } : null;
+    const attested = proof && (proof.arm1 || proof.hash) ? { hash: proof.hash ?? null, arm1: proof.arm1 === true, ...(proof.commit ? { commit: proof.commit } : {}) } : null;
     const hold = holdByGitPath.get(path), retried = retryGitPaths.has(path);
     const marker = markers.get(origin) ?? null;
     const deletion = !row && !marker && level !== null ? legacyDeletions.get(path) : undefined;
@@ -901,7 +923,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
         : input.full === true && live,
       derivedCurrent: live && pages.derivedCurrent(at!), fullObligation: input.pass ? !!input.pass.episodeFullId : input.full === true, ...(removedFile.has(path) ? { removedFile: true as const } : {}),
       keepDb: !mirror && keepDbPrefixes.length > 0 && row && isKeepDbSlug(pages.slug[at!]!, keepDbPrefixes), dbOnly: row && (dbOnlyUnknown ? isDeclaredDbOnlySlug(pages.slug[at!]!, storage) || 'unknown' : dbOnlyVerdict(pages.slug[at!]!, storage)),
-      openWork: row && open.pageIds.has(Number(pages.id[at!])) || open.origins.has(origin), ...(headHeld ? { headHeld: true as const } : {}),
+      openWork: row && open.pageIds.has(Number(pages.id[at!])) || open.origins.has(origin),
     };
     return { state, ...(row ? { at } : {}), ...(legacyPageless ? { legacyPageless } : {}) };
   };
@@ -993,6 +1015,13 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
       if (!bytes) continue;
       const state = { ...entry.state, levelSha256: sha256(bytes) };
       Object.assign(entry, { state, result: classifySyncPath(state, { strict }) });
+    }
+    if (strict) {
+      const undone = await writesTakenBack(gitRoot, needBytes.filter(({ state }) => state.levelSha256 !== null && state.levelSha256 !== state.attested!.hash).map(({ path, state }) => ({ path, commit: state.attested!.commit, hash: state.attested!.hash })));
+      for (const entry of needBytes) if (undone.has(entry.path)) {
+        const state = { ...entry.state, writeTakenBack: true as const };
+        Object.assign(entry, { state, result: classifySyncPath(state, { strict }) });
+      }
     }
     timings.level_bytes = t();
   }

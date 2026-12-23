@@ -33,7 +33,7 @@ import { OPEN_AT_STAMP_CAP, passFingerprint, readPassRow, SYNC_ORIGIN_DELETED_OP
   type PassKind, type PassOutcome, type SyncSelection } from './sync-pass-row.ts';
 import { readSyncAdmission, type SyncAdmission } from './sync-admission.ts';
 import { faultPoint } from './fault-points.ts';
-import { passFoldBase, passIdleProbe, readLevelHead, readShadowLevel, workingFileStat, workingIdleChange, type PassLevelCache, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
+import { passFoldBase, passIdleProbe, readLevelHead, readShadowLevel, workingFileStat, workingIdleChange, writesTakenBack, type PassLevelCache, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
 import { ownWritebackCommit, type PassFold } from './sync-pass-fold.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { openPassRequests, settleCarried } from './sync-pass-carried.ts';
@@ -61,6 +61,7 @@ import { isCodeFilePath, readMetafilePagesMode, resolveSlugForPath } from '../sy
 import { readPassSwitches } from './sync-held-deletions.ts';
 import { keepPassPages, takePassPages } from './sync-tree-reuse.ts';
 import { syncOriginPath } from './sync-origin.ts';
+import { isPrivacyClass } from './git-declared.ts';
 import { databaseOnlyPageSql } from './unbound-pages.ts';
 import { originMarkerFingerprint, readDeletesWithheld } from './sync-markers.ts';
 import { SYNC_SLICE_OP } from './sync-slices.ts';
@@ -241,9 +242,13 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   }
   const slugs = [...new Set([...slugOf.values()].filter(Boolean))];
   if (slugs.length) { await step.pause(); assertActive?.(); }
-  const holders = new Map((slugs.length ? await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null; revision: string; deleted: boolean; unbound: boolean; fm_id: string | null }>(
-    `SELECT id, slug, source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, ${databaseOnlyPageSql('pages')} AS unbound, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])`, [level.sourceId, slugs], rawOpts) : [])
+  const holders = new Map((slugs.length ? await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null; revision: string; deleted: boolean; unbound: boolean; reason: string | null; closed_by: string | null; fm_id: string | null }>(
+    `SELECT id, slug, source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, ${databaseOnlyPageSql('pages')} AS unbound, database_only_reason AS reason,
+      (SELECT r.outcome->'persistence'->>'git_commit' FROM persistence_requests r WHERE r.id=pages.revision_write_request_id AND r.state='committed') AS closed_by, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])`, [level.sourceId, slugs], rawOpts) : [])
     .map(page => [page.slug, page]));
+  // #13712: a strict source's private page keeps no file, so a file at its path imports only when it brings the page's last edit back out.
+  const withheld = (entry: ShadowPath) => { const page = level.strict ? holders.get(slugOf.get(entry.path) ?? '') : undefined; return page && isPrivacyClass(page.reason) && !page.deleted && page.source_path === null ? page : undefined; };
+  const reopened = await writesTakenBack(level.gitRoot, fresh.flatMap(entry => { const page = withheld(entry); return page ? [{ path: entry.path, commit: page.closed_by, hash: null }] : []; }));
   const gitPathOfOrigin = (origin: string) => level.slugMode === 'source-root' && level.scope ? `${level.scope}/${syncOriginPath(origin)}` : syncOriginPath(origin);
   // #6887: a both-moved import imports when the page still holds what its recorded disk blob imports (sync-screen.ts driftBaselineContent).
   const bothDrift = imports.filter(entry => entry.result.cls === 'drift' && entry.result.side === 'both' && entry.pageId !== null);
@@ -317,10 +322,12 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       // A live page at the slug with no recorded origin (written straight to the database, or by an older gbrain) attests
       // neither side: the import is guarded as drift of unknown side, so the freeze imports it only as a proven no-op and
       // otherwise holds file_drift (as discovery's tree walk guards it, sync-prescreen.ts). A page written while the source was
-      // unbound (#5254) is not guarded: its preparation refuses the file that now occupies its path (source_changed).
+      // unbound (#5254) is not guarded: its preparation refuses the file that now occupies its path (source_changed). A strict
+      // source's file wins over such a page, except a private one's nobody opened again (#13712).
       entries.push({ ...base, pageId: Number(holder.id), revision: holder.revision,
         ...(holder.source_path !== null ? { renameFrom: { sourcePath: holder.source_path, slug, pageId: Number(holder.id), revision: holder.revision } } : {}),
-        ...(holder.source_path === null && !holder.deleted && !holder.unbound && !level.strict ? { drift: 'unknown' as const } : {}) });
+        ...(holder.source_path === null && !holder.deleted && !holder.unbound && !level.strict ? { drift: 'unknown' as const } : {}),
+        ...(withheld(winner) && !reopened.has(winner.path) ? { drift: 'unknown' as const, privatePage: true as const } : {}) });
       if (holderPath !== null && deleteEntries.delete(holderPath)) renamed.add(holderPath);
       continue;
     }

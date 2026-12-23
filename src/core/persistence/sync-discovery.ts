@@ -65,6 +65,8 @@ export interface SyncEntry { path: string; sourcePath: string; action: 'import' 
   drift?: SyncDriftSide;
   /** #6712: for `both`, the blob the last recorded import left on disk; #7338: for `unknown`, the file at the baseline commit. The freeze imports when the page still holds what that blob imports. */
   driftBaseline?: string;
+  /** #13712: a strict source's private page holds this slug and nobody took the edit that made it private back, so the file is held. */
+  privatePage?: true;
   /** #7199: for an older side-`unknown` hold, the file's earlier committed blobs; the freeze imports when the page still holds what one imports. */
   driftHistory?: string[];
   /** GST-3328 follow-up: the pass's history budget left those versions unread or read in part; a hold the entry gets is marked `history_unread`. */

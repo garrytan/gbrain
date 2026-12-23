@@ -54,7 +54,7 @@ export interface SyncPathState {
   /** The page's import record (none, or one written before PR 0 without a revision). */
   record: { blobOids: readonly string[]; revision: string | null; parserSame: boolean } | null;
   /** `att(R)`: the page's current revision is file-backed; `hash` is the attested bytes' sha256 when an effect recorded one; `arm1` a committed sync request wrote it. */
-  attested: { hash: string | null; arm1: boolean } | null;
+  attested: { hash: string | null; arm1: boolean; commit?: string } | null;
   /** sha256 of `L`'s bytes, when the pass read them (adoption by hash). */
   levelSha256: string | null;
   /** `published`: the disk bytes hash to the attested publication's `expected_hash`, or the disk is absent after a deleting publication. */
@@ -107,10 +107,9 @@ export interface SyncPathState {
   /** Open work on the page or path (a queued/running/recovering request, a pending Git effect). */
   openWork: boolean;
   /**
-   * #13712: a strict source whose HEAD was still `T`'s commit after the pages were read. A write commits its file there before
-   * its row, so `T` then holds every write the pages show, and other bytes at `p` mean a later commit undid the write.
+   * #13712, a strict source: someone took the page's last write back out of `T` (sync-pass.ts `writesTakenBack`).
    */
-  headHeld?: true;
+  writeTakenBack?: true;
   /**
    * #7130 (sync-origin-evidence.ts): for a live page whose file is absent, whether Git ever committed the file. Read only
    * for those paths; undefined until read. Anything but `committed` is no deletion evidence, so the page is held.
@@ -307,7 +306,7 @@ function gitWins(s: SyncPathState): Matched {
  * back a file its import record names. The record proves the page only at the write's own bytes, so the commit is imported.
  */
 function undoneInGit(s: SyncPathState): boolean {
-  return s.headHeld === true && !s.openWork && !s.spelling && !s.dbOnly && s.page?.live === true && !!s.attested?.hash
+  return s.writeTakenBack === true && !s.openWork && !s.spelling && !s.dbOnly && s.page?.live === true && !!s.attested?.hash
     && s.level !== null && s.levelSha256 !== null && s.levelSha256 !== s.attested.hash && !!s.record?.blobOids.includes(s.level);
 }
 
