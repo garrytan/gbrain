@@ -80,6 +80,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/trust/supersede-handlers.ts': 'owner accept/undo re-tiers existing rows inside the checked supersede',
   'src/core/repair/conversation-labels.ts': 'owner repair of existing conversation labels',
   'src/core/facts/owner-relink.ts': 'owner-only local CLI repair behind a preview hash (--owner / --move-entity): sets entity_slug and context note on existing derived facts under withTrustKeep; no claim text is written, so there is nothing for the gate to judge',
+  'src/core/facts/relink-publish.ts': 'sets only the entity_slug and relink note of an existing fact; no claim text is written, so there is nothing for the gate to judge',
   'src/core/identity/speaker-backfill.ts': 'owner-only local CLI repair behind a preview hash (gbrain identity backfill): stamps speaker_owner frontmatter on existing connector pages and updates facts.source_session under withTrustKeep; no claim or body text is written',
   'src/core/generations/adapters/single-page.ts': 'the dream summary (an index of the run\'s output pages, stamped at their taint), the drift report (gbrain-generated) and the pending think --save page (quote-grounded synthesis, no page gate seam yet), each a single-item generation (GBRA-161 PR 5)',
   'src/core/persistence/change-reason.ts': 'stamps the canonical reason of a page write onto the snapshot that write archived, inside the page publication the door already gated; it admits no content of its own',
