@@ -43,7 +43,7 @@ const clock = (minute: number) => `(${TODAY} 9:0${minute} AM)`;
 const paste = (body: string, id = '2830') => `<pasted_content id="${id}">\n${body}\n</pasted_content id="${id}">`;
 const longPaste = (chars: number) => paste(`${PASTED}\n`.repeat(Math.ceil(chars / (PASTED.length + 1))).trimEnd());
 /** `own` after a paste that quotes a table's end marker, between a begin and end marker the user typed. */
-const quotedAround = (chars: number, own: string, { begin = `\`${FACTS_FENCE_BEGIN}\``, end = `\`${FACTS_FENCE_END}\``, after = ` It ends with ${end}.`, pasted = '' } = {}) =>
+const quotedAround = (chars: number, own: string, { begin = `\`${FACTS_FENCE_BEGIN}\``, end = `\`${FACTS_FENCE_END}\``, after = ` It ends with ${end}.`, pasted = '' }: { begin?: string; end?: string; after?: string; pasted?: string } = {}) =>
   `A table starts with ${begin}. ${paste(`Its end is ${end}.\n${pasted}${`${PASTED}\n`.repeat(Math.ceil(chars / PASTED.length))}`)} ${own}.${after}`;
 /** What makes the typed markers around a paste meet once it is gone, a table of its own shape in the paste included. */
 const meeting = (own: string) => ({
