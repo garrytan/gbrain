@@ -199,6 +199,25 @@ for (const backend of testBackends()) describe(`#13989 (${backend}): a paid synt
     expect({ paid: paid.calls, pages: await pages(f), unstamped: await unstamped(f) }).toEqual({ paid: 3 * calls, pages: 6, unstamped: [] });
   }), 90_000);
 
+  test('a run that stops right after a held answer is saved leaves its pages to the next run, although the transcript grew', () => fixture(async f => {
+    await configure('agentic', 'false');
+    const { dir, opts } = await corpus(f, ['2026-09-21-first.txt']);
+    _setRepairRefreshWaitForTests(300);
+    const paid = provider(async call => { if (call === 1) await refreshStarts(engine, f.sourceId); });
+    await runPhaseSynthesize(engine, opts);
+    appendFileSync(join(dir, '2026-09-21-first.txt'), 'User: One more line after the answer was paid for.\n');
+    await refreshEnds(engine, f.sourceId);
+    const stop = new AbortController();
+    const complete = MinionQueue.prototype.completeJob;
+    MinionQueue.prototype.completeJob = async function (this: MinionQueue, ...args: Parameters<typeof complete>) {
+      try { return await complete.apply(this, args); } finally { stop.abort(new Error('stopped')); }
+    };
+    try { await runPhaseSynthesize(engine, { ...opts, signal: stop.signal }).catch(() => {}); } finally { MinionQueue.prototype.completeJob = complete; }
+    expect({ jobs: (await jobs(f)).map(job => job.status), unstamped: (await unstamped(f)).length }).toEqual({ jobs: ['completed'], unstamped: 2 });
+    await runPhaseSynthesize(engine, opts);
+    expect({ paid: paid.calls, pages: await pages(f), unstamped: await unstamped(f) }).toEqual({ paid: 6, pages: 4, unstamped: [] });
+  }), 90_000);
+
   test('a refresh that begins between the last check and the save, with the barrier on, does not lose the page', () => fixture(async f => {
     await configure('agentic', 'true');
     _setRepairRefreshWaitForTests(400);

@@ -4,7 +4,7 @@
  * refresh is over, with no second model call.
  */
 import type { BrainEngine } from '../engine.ts';
-import { completedChildren, giveBackHeldSynthesis, HELD_MARK, HELD_SYNTHESIS_QUEUE, listHeldSynthesis, releaseHeldSynthesis, unfinishedJobIds, type HeldChild } from '../engine-sql/held-synthesis.ts';
+import { finishedHeldSynthesis, giveBackHeldSynthesis, HELD_MARK, HELD_SYNTHESIS_QUEUE, listHeldSynthesis, markHandedOn, releaseHeldSynthesis, unfinishedJobIds, type HeldChild } from '../engine-sql/held-synthesis.ts';
 import { DEFAULT_PRIVATE_QUEUE_LEASE_MS } from '../minions/queue-families.ts';
 import type { MinionJob } from '../minions/types.ts';
 import type { OperationError } from '../ops/contract.ts';
@@ -44,10 +44,20 @@ const ownHeld = async (held: HeldSynthesis): Promise<HeldChild[]> => (await list
  */
 export async function resumeHeldSynthesis(held: HeldSynthesis, files: readonly string[] | null): Promise<OperationError | null> {
   const ids = (await ownHeld(held)).filter(child => !files || (child.raw_source !== null && files.includes(child.raw_source))).map(child => child.id);
-  if (!ids.length) return null;
-  const refusal = await drainPastRefresh(held, 1, ids);
-  await carryFinishedChildren(held.engine, held.authority, await completedChildren(held.engine, ids));
-  return refusal;
+  if (ids.length) return drainPastRefresh(held, 1, ids);
+  await handOnFinished(held);
+  return null;
+}
+
+/**
+ * Hand the pages of finished held children to postprocessing. A child completes before this runs, so what a run that
+ * stopped or died in between left is found again by the source's next run.
+ */
+async function handOnFinished(held: HeldSynthesis): Promise<void> {
+  const finished = (await finishedHeldSynthesis(held.engine)).filter(child => child.key.startsWith(held.prefix));
+  if (!finished.length) return;
+  await carryFinishedChildren(held.engine, held.authority, finished);
+  await markHandedOn(held.engine, finished.map(child => child.id));
 }
 
 /**
@@ -72,6 +82,12 @@ const MAX_DRAINS = 5;
  * again. `start` are children an earlier run left held. Returns the refusal that is still in the way, or null.
  */
 export async function drainPastRefresh(held: HeldSynthesis, concurrency: number, start: number[] = []): Promise<OperationError | null> {
+  const refusal = await drainRounds(held, concurrency, start);
+  await handOnFinished(held);
+  return refusal;
+}
+
+async function drainRounds(held: HeldSynthesis, concurrency: number, start: number[]): Promise<OperationError | null> {
   const listed = async () => (await ownHeld(held)).map(child => child.id);
   const others = new Set((await listed()).filter(id => !start.includes(id)));
   let refusal = start.length ? await held.wait() : null;

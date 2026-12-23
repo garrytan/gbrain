@@ -1005,11 +1005,10 @@ async function runPhaseSynthesizeInner(
         // Self-heal (#4152 C1): an idempotency-coalesced row still `waiting`
         // in a FOREIGN dream-inline-* queue was stranded by a previously
         // killed/timed-out run — no worker will ever claim it, and waiting on
-        // it burns the full subagentWaitTimeoutMs. Cancel (releases the key
-        // slot per queue.add's dead/cancelled rule) and re-add into THIS
-        // run's live queue. CX1 guard: only queues older than the liveness
-        // grace are provably dead — a young foreign queue may belong to a
-        // concurrently running cycle whose drain will claim the row.
+        // it burns the full subagentWaitTimeoutMs. Adopt a held one (#13989);
+        // cancel others (frees the key) and re-add into THIS run's queue. CX1:
+        // only a queue older than the liveness grace is provably dead — a young
+        // one may belong to a running cycle whose drain will claim the row.
         const foreignQueueAge = child.coalesced === true
           && child.status === 'waiting'
           && typeof child.queue === 'string'

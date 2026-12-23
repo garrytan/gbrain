@@ -11,6 +11,8 @@ import type { AdmissionRead } from './persistence-admission.ts';
 export const HELD_SYNTHESIS_QUEUE = 'dream-held';
 /** The history entry (`stacktrace`, append-only) of a child that was held once. */
 export const HELD_MARK = 'refresh_held: a checkout refresh refused the pages of a synthesis that was already paid for; they are saved after it, without another model call';
+/** The history entry of a once-held child whose finished pages are recorded for postprocessing. */
+const HANDED_ON_MARK = 'refresh_held: its saved pages were handed to postprocessing';
 
 /**
  * Hold a claimed child, no attempt counted, when a model was already paid for it. False when nothing was paid (or the
@@ -50,12 +52,19 @@ export async function listHeldSynthesis(exec: AdmissionRead): Promise<HeldChild[
      WHERE queue = $1 AND status IN ('paused', 'waiting') AND name = 'subagent' ORDER BY id`, [HELD_SYNTHESIS_QUEUE]));
 }
 
-/** Which of these children have completed. */
-export async function completedChildren(exec: AdmissionRead, ids: number[]): Promise<HeldChild[]> {
+/** The once-held children that have completed and whose pages no run has handed to postprocessing yet (HANDED_ON_MARK). */
+export async function finishedHeldSynthesis(exec: AdmissionRead): Promise<HeldChild[]> {
   requireLegacyPart5Sql(exec, 'delayActiveJob');
   return childRows(await exec.executeRaw<HeldChild>(`SELECT id, idempotency_key AS key, data->'dream_output'->>'raw_source' AS raw_source,
        data->'dream_output'->>'transcript_hash' AS transcript_hash, data->'dream_output'->>'seat' AS seat, status FROM minion_jobs
-     WHERE id = ANY($1::bigint[]) AND status = 'completed' ORDER BY id`, [ids]));
+     WHERE status = 'completed' AND name = 'subagent' AND stacktrace @> jsonb_build_array($1::text) AND NOT stacktrace @> jsonb_build_array($2::text)
+     ORDER BY id`, [HELD_MARK, HANDED_ON_MARK]));
+}
+
+export async function markHandedOn(exec: AdmissionRead, ids: number[]): Promise<void> {
+  requireLegacyPart5Sql(exec, 'delayActiveJob');
+  await exec.executeRaw(`UPDATE minion_jobs SET stacktrace = stacktrace || jsonb_build_array($1::text)
+     WHERE id = ANY($2::bigint[]) AND status = 'completed' AND NOT stacktrace @> jsonb_build_array($1::text)`, [HANDED_ON_MARK, ids]);
 }
 
 const childRows = (rows: HeldChild[]): HeldChild[] => rows.map(row => ({ ...row, id: Number(row.id) }));
