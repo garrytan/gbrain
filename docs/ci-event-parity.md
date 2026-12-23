@@ -492,6 +492,13 @@ each id to the admin `bun audit` until that date, then reports
 `audit_ignore_expired`, which blocks like an advisory. No ignore entries are
 currently active (GHSA-fc5q-39xc-vjpf was withdrawn upstream on 2026-11-18).
 
+## Downloaded history
+
+`fetch-depth: 0` downloads every branch with every old file, which took about
+two minutes in December 2026. The Semgrep check starts from a one-commit checkout
+and fetches only its own branch's commits, without file contents
+(`--filter=blob:none`); git downloads the few files the scan compares.
+
 ## Crash robot ceilings
 
 Every crash-robot run executes one fixed schedule list (`scripts/persistence/robot-driver.ts`
