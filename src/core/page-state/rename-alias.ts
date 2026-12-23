@@ -141,7 +141,7 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     try {
       await tx.transaction(savepoint => statement(savepoint));
     } catch (error) {
-      if (!isMissingSchemaObject(error, 'table', ['facts', 'fact_purges', 'take_purges', 'page_purges', 'page_aliases', 'secret_store_occurrence', 'files']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
   }
 }
@@ -157,13 +157,20 @@ async function moveUnfiledFacts(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: s
   await tx.executeRaw(`UPDATE facts f SET context = $3::text || substr(f.context, length($2::text) + 1) WHERE ${own}`, [sourceId, oldSlug, newSlug]);
 }
 
-/** Copies the purge records of `oldSlug` to `newSlug`; refused when this login cannot see or copy every one. */
+const PURGE_LEDGERS = ['fact_purges', 'take_purges', 'page_purges'];
+
+/**
+ * Copies the purge records of `oldSlug` to `newSlug`; refused when this login cannot see or copy every one. A schema
+ * from before the ledgers has none of them and nothing to copy; one with only some of them is damaged, and is refused.
+ */
 export async function carryPurgeRecords(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
   try {
-    const [ledgers] = await tx.executeRaw<{ readable: boolean; held: boolean }>(`SELECT ${readsCompleteSql(['fact_purges', 'take_purges', 'page_purges'], '$1::text')} AS readable,
-      EXISTS (SELECT 1 FROM fact_purges WHERE source_id = $1 AND subject = $2) OR EXISTS (SELECT 1 FROM take_purges WHERE source_id = $1 AND subject = $2) AS held`, [sourceId, oldSlug]);
+    const [ledgers] = await tx.executeRaw<{ absent: boolean; readable: boolean }>(`SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['${PURGE_LEDGERS.join("','")}']::text[]) AS t(rel)
+      WHERE pg_catalog.to_regclass('public.' || t.rel) IS NOT NULL) AS absent, ${readsCompleteSql(PURGE_LEDGERS, '$1::text')} AS readable`, [sourceId]);
+    if (ledgers?.absent) return;
     if (ledgers?.readable === false) throw purgesStayBehind(sourceId, oldSlug, newSlug);
-    if (ledgers?.held) await carryGuards(tx, sourceId, oldSlug, newSlug);
+    const held = await tx.executeRaw(`SELECT 1 FROM fact_purges WHERE source_id = $1 AND subject = $2 UNION ALL SELECT 1 FROM take_purges WHERE source_id = $1 AND subject = $2 LIMIT 1`, [sourceId, oldSlug]);
+    if (held.length) await carryGuards(tx, sourceId, oldSlug, newSlug);
   } catch (error) {
     throw (error as { code?: unknown } | null)?.code === '42501' ? purgesStayBehind(sourceId, oldSlug, newSlug) : error;
   }
@@ -171,7 +178,7 @@ export async function carryPurgeRecords(tx: Pick<BrainEngine, 'executeRaw'>, sou
 
 /** A purge record this login cannot see would stay on the old slug, and the purged text could be saved again under the new one. */
 const purgesStayBehind = (sourceId: string, oldSlug: string, newSlug: string) => opError('facts_left_behind',
-  `The purge records of ${oldSlug} in source ${sourceId} may not follow it to ${newSlug}, because this database login cannot read and copy all of them. Nothing was renamed. Run the same command as the owner of the database tables.`,
+  `The purge records of ${oldSlug} in source ${sourceId} may not follow it to ${newSlug}, because a table that holds them is missing, or this database login cannot read and copy all of them. Nothing was renamed. Run the same command as the owner of the database tables.`,
   'Run the same command again with a database login that owns the brain\'s tables.');
 
 /** A row that names the page by slug has to follow it to its new slug. */

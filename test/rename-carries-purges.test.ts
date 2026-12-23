@@ -18,6 +18,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { carryPurgeRecords } from '../src/core/page-state/rename-alias.ts';
 import { deletePurgedPageFacts } from '../src/core/engine-sql/page-purge.ts';
 import { unpurgePage } from '../src/core/persistence/page-purge.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
@@ -237,6 +238,22 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     await engine.executeRaw('CREATE TRIGGER aaa_keep_row BEFORE UPDATE ON facts FOR EACH ROW EXECUTE FUNCTION keep_row()');
     await expect(engine.updateSlug('notes/plan', 'notes/plan-2026', { sourceId: 'default' })).rejects.toMatchObject({ code: 'facts_left_behind' });
     expect(await engine.getPage('notes/plan', { sourceId: 'default' })).not.toBeNull();
+  }), 120_000);
+
+  test('a missing purge table stops the rename, and a schema from before them does not', () => plain(async engine => {
+    await importPage(engine, 'notes/plan', 'The plan.');
+    await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', 'notes/plan', gbrain_fact_fingerprint($1))`, [CLAIM]);
+    const rename = () => engine.updateSlug('notes/plan', 'notes/plan-2026', { sourceId: 'default' });
+    const ledgers = ['take_purges', 'page_purges', 'fact_purges'];
+    for (const table of ledgers.slice(0, 2)) {
+      await engine.executeRaw(`ALTER TABLE ${table} RENAME TO ${table}_away`);
+      await expect(rename()).rejects.toMatchObject({ code: 'facts_left_behind' });
+      await engine.executeRaw(`ALTER TABLE ${table}_away RENAME TO ${table}`);
+    }
+    expect(await rename()).toBe(1);
+    expect(await engine.executeRaw("SELECT 1 AS n FROM fact_purges WHERE subject = 'notes/plan-2026'")).toEqual([{ n: 1 }]);
+    for (const table of ledgers) await engine.executeRaw(`ALTER TABLE ${table} RENAME TO ${table}_away`);
+    await engine.transaction(tx => carryPurgeRecords(tx, 'default', 'notes/plan', 'notes/plan-2027'));
   }), 120_000);
 
   if (backend === 'postgres') test('a login that cannot read every purge record, or read and change every fact, is refused, and nothing is renamed', () => plain(async engine => {
