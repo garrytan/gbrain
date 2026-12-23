@@ -1580,11 +1580,11 @@ async function hookStop(io: HookIo): Promise<number> {
         // wide parse only ever runs when the cheap one failed, so the common
         // path keeps the 128KB cost inside this lane's 2s budget.
         lastUser = findLastUser(
-          parseTranscript(conf.path, { maxBytes: WRITEBACK_TRANSCRIPT_TAIL_BYTES }),
+          parseTranscript(conf.path, { maxBytes: WRITEBACK_TRANSCRIPT_TAIL_BYTES, checkSkippedForLibraries: true }),
         );
         if (!lastUser) {
           lastUser = findLastUser(
-            parseTranscript(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES }),
+            parseTranscript(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES, checkSkippedForLibraries: true }),
           );
         }
       } catch {

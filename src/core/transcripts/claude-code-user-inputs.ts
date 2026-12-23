@@ -16,9 +16,21 @@ export interface ExtractedWindowTurn {
   text: string;
 }
 
+export interface AskUserQuestionCallSpec {
+  questions: string[];
+  optionLabelsByQuestion: Map<string, string[]>;
+  libraryMarked: boolean;
+}
+
 export type ExtractedToolItem =
   | { kind: 'turn'; turn: ExtractedWindowTurn; genuineUser: boolean }
-  | { kind: 'ask_pair'; question: string; answer: string };
+  | {
+      kind: 'ask_pair';
+      question: string;
+      answer: string;
+      answerWithheld?: boolean;
+      withheldAnswerTexts?: string[];
+    };
 
 /**
  * Claude Code writes slash-command bookkeeping (`/clear`, its stdout) as
@@ -183,30 +195,64 @@ export function renderQueuedPromptContent(prompt: unknown): { text: string; genu
   return { text, genuineUser: hasGenuineText };
 }
 
-function extractAskUserQuestionInputQuestions(input: unknown): string[] {
-  if (!isPlainRecord(input)) return [];
+function collectOptionLabels(rawOptions: unknown): string[] {
+  if (!Array.isArray(rawOptions)) return [];
+  const out: string[] = [];
+  for (const opt of rawOptions) {
+    if (isPlainRecord(opt) && typeof opt.label === 'string') {
+      const label = opt.label.trim();
+      if (label) out.push(label);
+    }
+  }
+  return out;
+}
+
+function addOptionLabels(map: Map<string, string[]>, question: string, labels: string[]): void {
+  if (labels.length === 0) return;
+  const existing = map.get(question);
+  if (!existing) {
+    map.set(question, [...new Set(labels)]);
+    return;
+  }
+  for (const label of labels) {
+    if (!existing.includes(label)) existing.push(label);
+  }
+}
+
+function extractAskUserQuestionInputSpec(input: unknown, libraryMarked: boolean): AskUserQuestionCallSpec {
+  const questions: string[] = [];
+  const optionLabelsByQuestion = new Map<string, string[]>();
+  if (!isPlainRecord(input)) return { questions, optionLabelsByQuestion, libraryMarked };
   if (Array.isArray(input.questions)) {
-    const out: string[] = [];
     for (const item of input.questions) {
-      if (isPlainRecord(item)) {
-        const q = item.question;
-        if (typeof q === 'string' && q.trim()) out.push(q);
+      if (!isPlainRecord(item)) continue;
+      const q = item.question;
+      if (typeof q === 'string' && q.trim()) {
+        questions.push(q);
+        addOptionLabels(optionLabelsByQuestion, q, collectOptionLabels(item.options));
       }
     }
-    return out;
+    return { questions, optionLabelsByQuestion, libraryMarked };
   }
   if (typeof input.question === 'string' && input.question.trim()) {
-    return [input.question];
+    questions.push(input.question);
+    addOptionLabels(optionLabelsByQuestion, input.question, collectOptionLabels(input.options));
   }
-  return [];
+  return { questions, optionLabelsByQuestion, libraryMarked };
 }
 
 /**
- * Record tool_use ids and input questions for non-skipped assistant AskUserQuestion
- * calls so matching subsequent tool_results anchor question boundaries directly to
- * the tool call's own input rather than guessing from answer text.
+ * Record tool_use ids, input questions, assistant-authored option labels, and
+ * whether the session was already library-marked for non-skipped assistant
+ * AskUserQuestion calls so matching subsequent tool_results anchor question
+ * boundaries directly to the tool call's own input and withhold assistant-written
+ * option labels in library-marked sessions.
  */
-export function recordAskUserQuestionToolUses(entry: unknown, askUserQuestionInputs: Map<string, string[]>): void {
+export function recordAskUserQuestionToolUses(
+  entry: unknown,
+  askUserQuestionInputs: Map<string, AskUserQuestionCallSpec>,
+  libraryMarked = false,
+): void {
   if (!isPlainRecord(entry)) return;
   if (isSkippedTurnEntry(entry) || entry.type !== 'assistant') return;
   const msg = entry.message;
@@ -216,7 +262,7 @@ export function recordAskUserQuestionToolUses(entry: unknown, askUserQuestionInp
   for (const block of msg.content) {
     if (!isPlainRecord(block)) continue;
     if (block.type === 'tool_use' && block.name === 'AskUserQuestion' && typeof block.id === 'string' && block.id.length > 0) {
-      askUserQuestionInputs.set(block.id, extractAskUserQuestionInputQuestions(block.input));
+      askUserQuestionInputs.set(block.id, extractAskUserQuestionInputSpec(block.input, libraryMarked));
     }
   }
 }
@@ -343,10 +389,167 @@ function resolveStructuredQuestionKey(
   return typeof mapped === 'string' ? mapped : null;
 }
 
-function extractStructuredAskUserQuestionItems(
+interface RawAskPair {
+  question: string;
+  answer?: string;
+  note?: string;
+}
+
+function collectStructuredOptionLabels(
+  entry: Record<string, unknown> | undefined,
+  expectedSet: Set<string>,
+  trimmedUnique: Map<string, string | null>,
+): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const tur = entry?.toolUseResult;
+  if (!isPlainRecord(tur) || !Array.isArray(tur.questions)) return out;
+  for (const item of tur.questions) {
+    if (!isPlainRecord(item) || typeof item.question !== 'string') continue;
+    const q = resolveStructuredQuestionKey(item.question, expectedSet, trimmedUnique);
+    if (q !== null) addOptionLabels(out, q, collectOptionLabels(item.options));
+  }
+  return out;
+}
+
+function isAllAssistantOptionLabels(answer: string, sortedLabels: readonly string[]): boolean {
+  const n = answer.length;
+  if (n === 0 || sortedLabels.length === 0) return false;
+  const starts: number[] = [0];
+  for (let i = 0; i < n; i++) {
+    if (answer[i] === ',') {
+      let next = i + 1;
+      while (next < n && answer[next] === ' ') next++;
+      if (next < n && next > starts[starts.length - 1]!) starts.push(next);
+    }
+  }
+  const reachable = new Set<number>([0]);
+  for (const pos of starts) {
+    if (!reachable.has(pos)) continue;
+    for (const label of sortedLabels) {
+      if (!answer.startsWith(label, pos)) continue;
+      let end = pos + label.length;
+      while (end < n && answer[end] === ' ') end++;
+      if (end === n) return true;
+      if (answer[end] === ',') {
+        let next = end + 1;
+        while (next < n && answer[next] === ' ') next++;
+        if (next < n) reachable.add(next);
+      }
+    }
+  }
+  return false;
+}
+
+function filterAssistantOptionLabels(
+  answer: string,
+  rawLabels: readonly string[],
+): { keptAnswer: string; strippedLabels: string[] } {
+  const trimmed = answer.trim();
+  if (!trimmed || rawLabels.length === 0) {
+    return { keptAnswer: trimmed, strippedLabels: [] };
+  }
+  const sortedLabels = [...new Set(rawLabels.map((l) => l.trim()).filter(Boolean))].sort(
+    (a, b) => b.length - a.length,
+  );
+  if (sortedLabels.length === 0) {
+    return { keptAnswer: trimmed, strippedLabels: [] };
+  }
+  if (isAllAssistantOptionLabels(trimmed, sortedLabels)) {
+    return { keptAnswer: '', strippedLabels: [trimmed] };
+  }
+  const kept: string[] = [];
+  const stripped: string[] = [];
+  let pos = 0;
+  const n = trimmed.length;
+  while (pos < n) {
+    while (pos < n && trimmed[pos] === ' ') pos++;
+    if (pos >= n) break;
+    let matchedLabel: string | undefined;
+    let matchedEnd = pos;
+    for (const label of sortedLabels) {
+      if (!trimmed.startsWith(label, pos)) continue;
+      let end = pos + label.length;
+      while (end < n && trimmed[end] === ' ') end++;
+      if (end === n || trimmed[end] === ',') {
+        matchedLabel = label;
+        matchedEnd = end;
+        break;
+      }
+    }
+    if (matchedLabel !== undefined) {
+      stripped.push(matchedLabel);
+      pos = matchedEnd < n && trimmed[matchedEnd] === ',' ? matchedEnd + 1 : matchedEnd;
+    } else {
+      const comma = trimmed.indexOf(',', pos);
+      const end = comma < 0 ? n : comma;
+      const part = trimmed.slice(pos, end).trim();
+      if (part) kept.push(part);
+      pos = comma < 0 ? n : comma + 1;
+    }
+  }
+  if (stripped.length === 0) return { keptAnswer: trimmed, strippedLabels: [] };
+  return { keptAnswer: kept.join(', '), strippedLabels: stripped };
+}
+
+function finalizeAskPairs(
+  pairs: readonly RawAskPair[],
+  spec: AskUserQuestionCallSpec,
+  structuredEntry?: Record<string, unknown>,
+): ExtractedToolItem[] {
+  const extraLabels = spec.libraryMarked
+    ? (() => {
+        const expectedSet = new Set(spec.questions);
+        const trimmedUnique = new Map<string, string | null>();
+        for (const q of expectedSet) {
+          const t = q.trim();
+          trimmedUnique.set(t, trimmedUnique.has(t) ? null : q);
+        }
+        return collectStructuredOptionLabels(structuredEntry, expectedSet, trimmedUnique);
+      })()
+    : undefined;
+
+  const out: ExtractedToolItem[] = [];
+  for (const pair of pairs) {
+    const ans = pair.answer ?? '';
+    const note = pair.note ?? '';
+    if (!ans && !note) continue;
+    if (!spec.libraryMarked) {
+      const text = ans && note ? `${ans} (notes: ${note})` : (ans || note);
+      out.push({ kind: 'ask_pair', question: pair.question, answer: text });
+      continue;
+    }
+    const labels = [
+      ...(spec.optionLabelsByQuestion.get(pair.question) ?? []),
+      ...(extraLabels?.get(pair.question) ?? []),
+    ];
+    const { keptAnswer, strippedLabels } = filterAssistantOptionLabels(ans, labels);
+    if (strippedLabels.length === 0) {
+      const text = ans && note ? `${ans} (notes: ${note})` : (ans || note);
+      out.push({ kind: 'ask_pair', question: pair.question, answer: text });
+    } else if (keptAnswer || note) {
+      const text = keptAnswer && note ? `${keptAnswer} (notes: ${note})` : (keptAnswer || note);
+      out.push({
+        kind: 'ask_pair',
+        question: pair.question,
+        answer: text,
+        withheldAnswerTexts: strippedLabels,
+      });
+    } else {
+      out.push({
+        kind: 'ask_pair',
+        question: pair.question,
+        answer: ans,
+        answerWithheld: true,
+      });
+    }
+  }
+  return out;
+}
+
+function extractStructuredAskUserQuestionPairs(
   entry: Record<string, unknown> | undefined,
   expectedQuestions: string[],
-): ExtractedToolItem[] | null {
+): RawAskPair[] | null {
   if (!entry || expectedQuestions.length === 0) return null;
   const tur = entry.toolUseResult;
   if (!isPlainRecord(tur) || !isPlainRecord(tur.answers)) return null;
@@ -381,7 +584,7 @@ function extractStructuredAskUserQuestionItems(
     }
   }
 
-  const items: ExtractedToolItem[] = [];
+  const pairs: RawAskPair[] = [];
   const seen = new Set<string>();
   for (const q of expectedQuestions) {
     if (seen.has(q)) continue;
@@ -389,24 +592,24 @@ function extractStructuredAskUserQuestionItems(
     const ans = answerByQ.get(q);
     const note = notesByQ.get(q);
     if (!ans && !note) continue;
-    const text = ans && note ? `${ans} (notes: ${note})` : (ans ?? note!);
-    items.push({ kind: 'ask_pair', question: q, answer: text });
+    pairs.push({ question: q, ...(ans ? { answer: ans } : {}), ...(note ? { note } : {}) });
   }
 
   // Valid structured toolUseResult is authoritative even when empty (e.g. unanswered or preview-only annotations).
-  return items;
+  return pairs;
 }
 
-function cleanExpectedAnswerSlice(rawSlice: string): string | null {
+function cleanExpectedAnswerSlice(rawSlice: string): { answer?: string; note?: string } | null {
   const s = rawSlice.trim();
   if (!s) return null;
   if (s.startsWith('(no option selected)')) {
     const tail = s.slice('(no option selected)'.length).trim();
-    if (!tail || tail === '.') return '';
+    if (!tail || tail === '.') return {};
     if (UNCONSUMED_ASK_PAIR_RE.test(tail)) return null;
     const noteMatch = ASK_NOTE_LABEL_RE.exec(tail);
     if (!noteMatch) return null;
-    return noteMatch[1]!.trim();
+    const note = noteMatch[1]!.trim();
+    return note ? { note } : {};
   }
   if (!s.startsWith('"')) return null;
   const rest = s.slice(1);
@@ -418,13 +621,12 @@ function cleanExpectedAnswerSlice(rawSlice: string): string | null {
     const noteMatch = ASK_NOTE_LABEL_RE.exec(tail);
     if (!noteMatch) return null;
     const notePart = noteMatch[1]!.trim();
-    if (!notePart) return mainPart;
-    return mainPart ? `${mainPart} (notes: ${notePart})` : notePart;
+    return { ...(mainPart ? { answer: mainPart } : {}), ...(notePart ? { note: notePart } : {}) };
   }
   const inner = rest.endsWith('"') ? rest.slice(0, -1).trim() : rest.endsWith('".') ? rest.slice(0, -2).trim() : null;
   if (inner === null) return null;
   if (UNCONSUMED_ASK_PAIR_RE.test(inner)) return null;
-  return inner;
+  return inner ? { answer: inner } : {};
 }
 
 /**
@@ -436,7 +638,7 @@ function cleanExpectedAnswerSlice(rawSlice: string): string | null {
 function matchAskUserQuestionBodyWithExpected(
   body: string,
   expectedQuestions: string[],
-): { matched: boolean; pairs: Array<{ question: string; answer: string }> } {
+): { matched: boolean; pairs: RawAskPair[] } {
   if (expectedQuestions.length === 0) return { matched: false, pairs: [] };
   const remaining = [...new Set(expectedQuestions)].map((q) => ({ question: q, anchor: `"${q}"=` }));
   let firstIdx = -1;
@@ -489,14 +691,14 @@ function matchAskUserQuestionBodyWithExpected(
     searchFrom = bestAnchorPos + next.anchor.length;
   }
 
-  const pairs: Array<{ question: string; answer: string }> = [];
+  const pairs: RawAskPair[] = [];
   for (let i = 0; i < matchedAnchors.length; i++) {
     const cur = matchedAnchors[i]!;
     const sliceEnd = i + 1 < matchedAnchors.length ? matchedAnchors[i + 1]!.anchorStart : body.length;
     const cleaned = cleanExpectedAnswerSlice(body.slice(cur.valStart, sliceEnd));
     if (cleaned === null) return { matched: false, pairs: [] };
-    if (cleaned.length > 0) {
-      pairs.push({ question: cur.question, answer: cleaned });
+    if (cleaned.answer || cleaned.note) {
+      pairs.push({ question: cur.question, ...cleaned });
     }
   }
   return { matched: true, pairs };
@@ -519,21 +721,23 @@ function extractRawBlockText(content: unknown): string | null {
  * available on a single-tool_result entry) and the joined `tool_use.input.questions`
  * prose matcher as fallback. Matched pairs become [assistant] question + [user]
  * answer items (numbered across the entry when >1 pair so identical answers keep
- * distinct archiveMessageIds). Unmatched or structurally ambiguous bodies are
+ * distinct archiveMessageIds). In library-marked sessions, assistant-authored
+ * option labels are withheld rather than saved as user speech while typed answers
+ * and user notes remain kept. Unmatched or structurally ambiguous bodies are
  * preserved verbatim under `role: 'assistant'` with `genuineUser: false` so no
  * assistant question or preview text is ever attributed as owner speech.
  */
 export function extractAskUserQuestionItems(
   block: Record<string, unknown>,
-  expectedQuestions: string[],
+  spec: AskUserQuestionCallSpec,
   structuredEntry?: Record<string, unknown>,
 ): ExtractedToolItem[] {
   if (block.is_error === true) return [];
   const raw = extractRawBlockText(block.content);
   const trimmed = raw !== null ? raw.trim() : '';
 
-  const structured = extractStructuredAskUserQuestionItems(structuredEntry, expectedQuestions);
-  if (structured !== null) return structured;
+  const structured = extractStructuredAskUserQuestionPairs(structuredEntry, spec.questions);
+  if (structured !== null) return finalizeAskPairs(structured, spec, structuredEntry);
 
   const prefixMatch = ASK_USER_QUESTION_PREFIX_RE.exec(trimmed);
   if (!prefixMatch) return [];
@@ -542,9 +746,9 @@ export function extractAskUserQuestionItems(
 
   // Without structured toolUseResult, assistant-written `selected preview:` spans cannot be safely delimited from user text.
   if (!body.includes('selected preview:')) {
-    const matched = matchAskUserQuestionBodyWithExpected(body, expectedQuestions);
+    const matched = matchAskUserQuestionBodyWithExpected(body, spec.questions);
     if (matched.matched) {
-      return matched.pairs.map(({ question, answer }) => ({ kind: 'ask_pair', question, answer }));
+      return finalizeAskPairs(matched.pairs, spec, structuredEntry);
     }
   }
 

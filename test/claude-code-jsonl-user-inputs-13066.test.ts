@@ -13,9 +13,9 @@
  * anti-prompt-injection guards so untrusted tool output or non-user attachments can never spoof `[user]` turns.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   parseClaudeSessionFile,
   parseTranscript,
@@ -23,7 +23,7 @@ import {
 } from '../src/core/transcripts/claude-code-jsonl.ts';
 import { claudeCodeAdapter } from '../src/core/transcripts/claude-code.ts';
 import { fenceLibraryExcerpt } from '../src/core/libraries/envelope.ts';
-import { LIBRARY_REPLY_WITHHELD } from '../src/core/libraries/session-mark.ts';
+import { LIBRARY_REPLY_WITHHELD, withheldText } from '../src/core/libraries/session-mark.ts';
 import { classifyTranscriptWritePromises } from '../src/core/facts/write-promise-classify.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -2206,5 +2206,250 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
       'Remember to cite only public dates',
       'Do not delete the folder',
     ]);
+  });
+
+  test('LIB-ASK-1: library-marked sessions withhold picked AskUserQuestion option labels (structured, prose, multi-select, archive, Stop tail) while keeping typed answers and user notes', async () => {
+    const excerpt = fenceLibraryExcerpt({
+      librarySlug: 'example-archive',
+      citationId: 'cit:v1:example-archive:0123456789abcdef:doc:p1#raw_bytes=0-60;slice=0123456789abcdef',
+      text: 'ZEBRAFACT: about 4000 people slept in tents',
+    });
+    const q1 = 'Which finding should I use?';
+    const label1 = 'ZEBRAFACT: about 4000 people slept in tents';
+    const q2 = 'Prose-only choice?';
+    const label2 = 'ZEBRAFACT prose paraphrase: 4000 tent residents';
+    const q3 = 'Pick all that apply?';
+    const label3a = 'San Francisco, 1906: ZEBRAFACT_COMMA_OPTION';
+    const label3b = 'ZEBRAFACT_MULTI_SECOND';
+    const q4 = 'Which one plus a note?';
+    const label4 = 'ZEBRAFACT_WITH_NOTE_OPTION';
+    const q5 = 'Mixed multi-select plus custom?';
+    const label5 = 'ZEBRAFACT_MIXED_OPTION';
+    const q6 = 'Or type your own instruction?';
+    const label6 = 'ZEBRAFACT_UNPICKED_OPTION';
+
+    const file = writeJsonl(
+      [
+        userLine('Check the archive and ask how to proceed'),
+        toolUseLine('lib-ask-q', 'mcp__gbrain__query', { query: '1906 tents' }),
+        toolResultLine('lib-ask-q', excerpt),
+        // 1. Structured single-select picking an assistant-authored label verbatim from the excerpt
+        toolUseLine('ask-opt-1', 'AskUserQuestion', {
+          questions: [{ question: q1, options: [{ label: label1 }, { label: 'Skip it' }] }],
+        }),
+        toolResultLine('ask-opt-1', `The user answered: "${q1}"="${label1}".`, {
+          extraEntry: {
+            toolUseResult: {
+              questions: [{ question: q1, options: [{ label: label1 }, { label: 'Skip it' }] }],
+              answers: { [q1]: label1 },
+              annotations: {},
+            },
+          },
+        }),
+        // 2. Prose-only single-select picking an assistant-authored label
+        toolUseLine('ask-opt-2', 'AskUserQuestion', {
+          questions: [{ question: q2, options: [{ label: label2 }] }],
+        }),
+        toolResultLine('ask-opt-2', `The user answered: "${q2}"="${label2}".`),
+        // 3. Multi-select picking two labels, one containing an internal comma
+        toolUseLine('ask-opt-3', 'AskUserQuestion', {
+          questions: [{ question: q3, multiSelect: true, options: [{ label: label3a }, { label: label3b }] }],
+        }),
+        toolResultLine('ask-opt-3', `The user answered: "${q3}"="${label3a}, ${label3b}".`, {
+          extraEntry: {
+            toolUseResult: {
+              questions: [{ question: q3, multiSelect: true, options: [{ label: label3a }, { label: label3b }] }],
+              answers: { [q3]: `${label3a}, ${label3b}` },
+              annotations: {},
+            },
+          },
+        }),
+        // 4. Picked option label + user-typed note: strip option label, keep user note
+        toolUseLine('ask-opt-4', 'AskUserQuestion', {
+          questions: [{ question: q4, options: [{ label: label4 }] }],
+        }),
+        toolResultLine('ask-opt-4', `The user answered: "${q4}"="${label4}" user notes: Keep only the year 1906.`, {
+          extraEntry: {
+            toolUseResult: {
+              questions: [{ question: q4, options: [{ label: label4 }] }],
+              answers: { [q4]: label4 },
+              annotations: { [q4]: { notes: 'Keep only the year 1906' } },
+            },
+          },
+        }),
+        // 5. Multi-select mixing an assistant option label with custom user-typed text
+        toolUseLine('ask-opt-5', 'AskUserQuestion', {
+          questions: [{ question: q5, multiSelect: true, options: [{ label: label5 }] }],
+        }),
+        toolResultLine('ask-opt-5', `The user answered: "${q5}"="${label5}, Add a separate timeline section".`, {
+          extraEntry: {
+            toolUseResult: {
+              questions: [{ question: q5, multiSelect: true, options: [{ label: label5 }] }],
+              answers: { [q5]: `${label5}, Add a separate timeline section` },
+              annotations: {},
+            },
+          },
+        }),
+        // 6. Custom typed "Other" answer (does not match any option label): MUST stay
+        toolUseLine('ask-opt-6', 'AskUserQuestion', {
+          questions: [{ question: q6, options: [{ label: label6 }] }],
+        }),
+        toolResultLine('ask-opt-6', `The user answered: "${q6}"="Use my own personal outline instead".`, {
+          extraEntry: {
+            toolUseResult: {
+              questions: [{ question: q6, options: [{ label: label6 }] }],
+              answers: { [q6]: 'Use my own personal outline instead' },
+              annotations: {},
+            },
+          },
+        }),
+      ],
+      'library-mark-ask-options.jsonl',
+    );
+
+    const hook = parseTranscript(file);
+    const session = parseClaudeSessionFile(file);
+    expect(hook.libraryMarked).toBe(true);
+    expect(session.turns.map(({ role, text }) => ({ role, text }))).toEqual(hook.turns);
+
+    const corpus = toCorpusText(hook.turns);
+    expect(corpus).not.toContain('ZEBRAFACT');
+    expect(corpus).not.toContain('4000');
+
+    // Secret-scan withheldText still preserves the hidden option labels across both parsers and claudeCodeAdapter
+    const hookHidden = hook.turns.flatMap((t) => withheldText(t));
+    const sessionHidden = session.turns.flatMap((t) => withheldText(t));
+    expect(hookHidden).toContain(label1);
+    expect(hookHidden).toContain(label2);
+    expect(hookHidden).toContain(`${label3a}, ${label3b}`);
+    expect(hookHidden).toContain(label4);
+    expect(hookHidden).toContain(label5);
+    expect(sessionHidden).toEqual(hookHidden);
+
+    const adapted = await drainDiagnostics(file);
+    expect(adapted.sessions).toHaveLength(1);
+    const adapterHidden = adapted.sessions[0]!.messages.flatMap((m) => withheldText(m));
+    expect(adapterHidden).toContain(label1);
+    expect(adapterHidden).toContain(label4);
+
+    // Genuine user turns contain ONLY the user's own typed text and notes, never picked option labels
+    const genuineTexts = hook.genuineUserTurnIndexes.map((idx) => hook.turns[idx]!.text);
+    expect(genuineTexts).toEqual([
+      'Check the archive and ask how to proceed',
+      'Keep only the year 1906',
+      'Add a separate timeline section',
+      'Use my own personal outline instead',
+    ]);
+
+    // PGLite conversation archive never persists any picked library option label
+    const archiveRun = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [fileReader({ format: 'claude-code', root: dirname(file), extension: '.jsonl' })],
+      now: new Date('2026-11-10T23:00:00Z'),
+    });
+    expect(archiveRun.errors).toEqual([]);
+    const pages = await archivedPages(engine);
+    expect(pages.length).toBeGreaterThan(0);
+    const body = pages.map((p) => p.body).join('\n');
+    expect(body).not.toContain('ZEBRAFACT');
+    expect(body).not.toContain('4000');
+    expect(body).toContain(LIBRARY_REPLY_WITHHELD);
+    expect(body).toContain('Keep only the year 1906');
+    expect(body).toContain('Add a separate timeline section');
+    expect(body).toContain('Use my own personal outline instead');
+
+    // Tail read with library excerpt >128 KB before EOF: Stop writeback must check skipped prefix and NOT bank picked label
+    const rootDir = mkdtempSync(join(tmpdir(), 'gb-stop-lib-ask-'));
+    try {
+      const projDir = join(rootDir, 'projects', 'app');
+      const gbrainHome = join(rootDir, 'gbrain-home');
+      mkdirSync(projDir, { recursive: true });
+      mkdirSync(join(gbrainHome, '.gbrain'), { recursive: true });
+      writeFileSync(
+        join(gbrainHome, '.gbrain', 'config.json'),
+        JSON.stringify({
+          engine: 'pglite',
+          database_path: join(rootDir, 'pglite-data'),
+          memory: { auto_writeback: 'all' },
+        }),
+      );
+      const tailFile = join(projDir, 'tail-lib-ask.jsonl');
+      const filler = 'x'.repeat(30_000);
+      const tailEntries: Array<Record<string, unknown>> = [
+        userLine('Initial user prompt before library lookup'),
+        toolUseLine('lib-tail-q', 'mcp__gbrain__query', { query: '1906 tents' }),
+        toolResultLine('lib-tail-q', excerpt),
+      ];
+      for (let i = 0; i < 6; i++) {
+        tailEntries.push(assistantLine([{ type: 'text', text: `Filler reply ${i}: ${filler}` }]));
+      }
+      tailEntries.push(
+        toolUseLine('ask-tail-1', 'AskUserQuestion', {
+          questions: [{ question: q1, options: [{ label: label1 }] }],
+        }),
+        toolResultLine('ask-tail-1', `The user answered: "${q1}"="${label1}".`, {
+          extraEntry: {
+            toolUseResult: {
+              questions: [{ question: q1, options: [{ label: label1 }] }],
+              answers: { [q1]: label1 },
+              annotations: {},
+            },
+          },
+        }),
+        assistantLine([{ type: 'text', text: 'Done.' }]),
+      );
+      writeFileSync(
+        tailFile,
+        tailEntries
+          .map((entry, idx) =>
+            JSON.stringify({
+              sessionId: 'sess-tail-lib-ask',
+              cwd: '/home/alice-example/acme-example',
+              timestamp: `2026-11-10T10:00:${String(idx).padStart(2, '0')}.000Z`,
+              ...entry,
+            }),
+          )
+          .join('\n') + '\n',
+      );
+
+      // Direct tail parse with checkSkippedForLibraries: true sees the skipped excerpt and withholds the picked label
+      const tailParsed = parseTranscript(tailFile, { maxBytes: 128 * 1024, checkSkippedForLibraries: true });
+      expect(tailParsed.libraryMarked).toBe(true);
+      expect(tailParsed.genuineUserTurnIndexes).toEqual([]);
+      expect(toCorpusText(tailParsed.turns)).not.toContain('ZEBRAFACT');
+
+      // End-to-end Stop hook writeback must NOT bank the picked library option label
+      await withEnv(
+        {
+          GBRAIN_HOME: gbrainHome,
+          GBRAIN_BRAIN_ID: undefined,
+          GBRAIN_SOURCE: undefined,
+          GBRAIN_HOOKS: undefined,
+          GBRAIN_STOP_PUSH: '0',
+          GBRAIN_SESSION_AGENT: undefined,
+          DATABASE_URL: undefined,
+          GBRAIN_DATABASE_URL: undefined,
+        },
+        async () => {
+          const rc = await runHook(['stop'], {
+            stdin: JSON.stringify({ session_id: 'sess-tail-lib-ask', transcript_path: tailFile }),
+            transcriptRoot: join(rootDir, 'projects'),
+            write: () => {},
+            env: {},
+            processAncestry: () => [],
+          });
+          expect(rc).toBe(0);
+        },
+      );
+      const corpusDir = join(gbrainHome, '.gbrain', 'transcripts', 'corpus', 'sourced');
+      const wbFiles = existsSync(corpusDir) ? readdirSync(corpusDir).filter((f) => f.includes('.wb-')) : [];
+      for (const f of wbFiles) {
+        expect(readFileSync(join(corpusDir, f), 'utf8')).not.toContain('ZEBRAFACT');
+      }
+      // The picked label is skipped; even on the 2MB retry, the initial prompt is unrelated and NEVER contains ZEBRAFACT
+      expect(wbFiles.every((f) => !readFileSync(join(corpusDir, f), 'utf8').includes('4000'))).toBe(true);
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true });
+    }
   });
 });

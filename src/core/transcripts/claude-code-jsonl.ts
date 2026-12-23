@@ -50,12 +50,13 @@ import {
   isSkippedTurnEntry,
   recordAskUserQuestionToolUses,
   renderQueuedPromptContent,
+  type AskUserQuestionCallSpec,
   type ExtractedToolItem,
 } from './claude-code-user-inputs.ts';
 import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
-import { carryWithheld, LibraryMarkTracker, withholdInput } from '../libraries/session-mark.ts';
+import { carryWithheld, LibraryMarkTracker, withholdInput, withholdReply } from '../libraries/session-mark.ts';
 import { observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
@@ -414,7 +415,7 @@ export function parseTranscript(
   const toolCalls: ToolCallWithId[] = [];
   const toolCallTurnIndexes: number[] = [];
   const toolResults = new Map<string, boolean>();
-  const askUserQuestionInputs = new Map<string, string[]>();
+  const askUserQuestionInputs = new Map<string, AskUserQuestionCallSpec>();
   let parsedLines = 0;
   let skippedLines = 0;
   let compactBoundaries = 0;
@@ -470,7 +471,7 @@ export function parseTranscript(
       injectedContextBlocks.push(injected);
       continue;
     }
-    recordAskUserQuestionToolUses(entry, askUserQuestionInputs);
+    recordAskUserQuestionToolUses(entry, askUserQuestionInputs, library.marked);
     // turns.length is this entry's own index in turn space (entryToTurns runs
     // just below), so a call is stamped with the turn it belongs to.
     if (collectToolCalls) {
@@ -493,7 +494,7 @@ export function parseTranscript(
     const parsedTurns = entryToTurns(entry, askUserQuestionInputs);
     for (const parsedTurn of parsedTurns) {
       if (parsedTurn.genuineUser) genuineUserTurnIndexes.push(turns.length);
-      turns.push(library.keep(parsedTurn.turn));
+      turns.push(keepParsedTurn(library, parsedTurn.turn, parsedTurn));
       if (collectWriteResultMeta) {
         const e = entry as Record<string, unknown>;
         turnLineNumbers.push(lineIdx + 1);
@@ -651,11 +652,32 @@ function hasNonHumanOrigin(e: Record<string, unknown>): boolean {
   return typeof kind === 'string' && kind.length > 0 && kind !== 'human';
 }
 
+interface ParsedEntryTurn {
+  turn: WindowTurn;
+  genuineUser: boolean;
+  withhold?: boolean;
+  withheldTexts?: string[];
+}
+
+function keepParsedTurn<T extends { role: string; text: string }>(
+  library: LibraryMarkTracker,
+  turn: T,
+  parsedTurn: { withhold?: boolean; withheldTexts?: string[] },
+): T {
+  const kept = parsedTurn.withhold ? withholdReply(turn) : library.keep(turn);
+  if (parsedTurn.withheldTexts?.length) {
+    for (const text of parsedTurn.withheldTexts) {
+      carryWithheld(withholdReply({ text }), kept);
+    }
+  }
+  return kept;
+}
+
 /** One transcript line → zero, one, or more turns plus structural human-prompt origin. */
 function entryToTurns(
   entry: unknown,
-  askUserQuestionInputs: Map<string, string[]>,
-): Array<{ turn: WindowTurn; genuineUser: boolean }> {
+  askUserQuestionInputs: Map<string, AskUserQuestionCallSpec>,
+): ParsedEntryTurn[] {
   if (typeof entry !== 'object' || entry === null) return [];
   const e = entry as Record<string, unknown>;
   if (isSkippedTurnEntry(e)) return [];
@@ -711,9 +733,9 @@ function entryToTurns(
           break;
         case 'tool_result': {
           parts.push('[tool result]');
-          let expectedQuestions: string[] | undefined;
+          let askSpec: AskUserQuestionCallSpec | undefined;
           if (type === 'user' && role === 'user' && typeof b.tool_use_id === 'string' && askUserQuestionInputs.has(b.tool_use_id)) {
-            expectedQuestions = askUserQuestionInputs.get(b.tool_use_id);
+            askSpec = askUserQuestionInputs.get(b.tool_use_id);
             askUserQuestionInputs.delete(b.tool_use_id);
           }
           if (canExtractToolUserInput) {
@@ -723,8 +745,8 @@ function entryToTurns(
                 const reason = extractToolRejectionReason(b);
                 if (reason) extracted = [{ kind: 'turn', turn: { role: 'user', text: reason.text }, genuineUser: reason.genuineUser }];
               }
-            } else if (expectedQuestions !== undefined && !hasMcpMeta) {
-              extracted = extractAskUserQuestionItems(b, expectedQuestions, toolResultBlockCount === 1 ? e : undefined);
+            } else if (askSpec !== undefined && !hasMcpMeta) {
+              extracted = extractAskUserQuestionItems(b, askSpec, toolResultBlockCount === 1 ? e : undefined);
             }
             if (extracted.length > 0) {
               if (!sawAcceptedText) beforeMainItems.push(...extracted);
@@ -753,8 +775,8 @@ function entryToTurns(
   for (const item of afterMainItems) if (item.kind === 'ask_pair') totalAskPairs++;
   const numberPairs = totalAskPairs > 1;
   let pairOrdinal = 0;
-  const materialize = (items: ExtractedToolItem[]): Array<{ turn: WindowTurn; genuineUser: boolean }> => {
-    const out: Array<{ turn: WindowTurn; genuineUser: boolean }> = [];
+  const materialize = (items: ExtractedToolItem[]): ParsedEntryTurn[] => {
+    const out: ParsedEntryTurn[] = [];
     for (const item of items) {
       if (item.kind === 'turn') {
         out.push({ turn: item.turn, genuineUser: item.genuineUser });
@@ -766,7 +788,9 @@ function entryToTurns(
         }
         out.push({
           turn: { role: 'user', text: `${prefix}${item.answer}` },
-          genuineUser: isGenuineUserText(item.answer),
+          genuineUser: item.answerWithheld ? false : isGenuineUserText(item.answer),
+          ...(item.answerWithheld ? { withhold: true } : {}),
+          ...(item.withheldAnswerTexts?.length ? { withheldTexts: item.withheldAnswerTexts } : {}),
         });
       }
     }
@@ -984,7 +1008,7 @@ export function parseClaudeSessionFile(
   let turnShapedLines = 0;
   let excludedUserLines = 0;
   const userEntrypoints = new Set<unknown>();
-  const askUserQuestionInputs = new Map<string, string[]>();
+  const askUserQuestionInputs = new Map<string, AskUserQuestionCallSpec>();
   for (const line of raw.split('\n')) {
     const t = line.trim();
     if (!t) continue;
@@ -1000,7 +1024,7 @@ export function parseClaudeSessionFile(
     const e = entry as Record<string, unknown>;
     if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
-    recordAskUserQuestionToolUses(entry, askUserQuestionInputs);
+    recordAskUserQuestionToolUses(entry, askUserQuestionInputs, library.marked);
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
     const parsedTurns = entryToTurns(entry, askUserQuestionInputs);
     const queuedKind = classifyQueuedCommandEntry(e);
@@ -1024,7 +1048,7 @@ export function parseClaudeSessionFile(
       if (parsedTurn.turn.role === 'user' && (e.type !== 'attachment' || e.entrypoint !== undefined)) {
         userEntrypoints.add(e.entrypoint);
       }
-      turns.push(library.keep({ role: parsedTurn.turn.role, text: parsedTurn.turn.text, timestamp }));
+      turns.push(keepParsedTurn(library, { role: parsedTurn.turn.role, text: parsedTurn.turn.text, timestamp }, parsedTurn));
     }
   }
   return {
