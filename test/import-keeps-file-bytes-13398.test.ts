@@ -255,8 +255,8 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     await databaseTag(v.engine, 'p/odd', 'database-only');
     const kept = header('tags: "team, advisor"\n').replace('Works', 'Worked');
     v.write('p/odd.md', kept);
-    if (git) inGit(v.dir, 'commit', '-qam', 'edit');
-    await v.sync();
+    if (git) { inGit(v.dir, 'commit', '-qam', 'edit'); await v.sync(); } else await importFile(v.engine, join(v.dir, 'p/odd.md'));
+    expect((await page(v.engine, 'p/odd'))?.compiled_truth).toContain('Worked at');
     expect([v.read('p/odd.md'), await v.engine.getTags('p/odd', { sourceId: S })]).toEqual([kept, ['advisor', 'database-only', 'team']]);
     const edits: Array<[string, string, string]> = [['a tag removed from a list', 'p/list', header('tags: [team]\n')], ['a tag added to a list', 'p/list', header('tags: [team, advisor, new]\n')],
       ['a list replaced by a map with a remark', 'p/list', header('tags: {team: "check with the owner on Friday"}\n')],
