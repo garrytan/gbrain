@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 360;
+export const PGLITE_FRESH_SCHEMA_VERSION = 361;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -2175,7 +2175,8 @@ CREATE TABLE public."access_members" (
   updated_at timestamp with time zone DEFAULT now() NOT NULL,
   email text,
   kind text DEFAULT 'person'::text NOT NULL,
-  labelled_only boolean DEFAULT false NOT NULL
+  labelled_only boolean DEFAULT false NOT NULL,
+  about text
 );
 
 ALTER TABLE public."access_members" ENABLE ROW LEVEL SECURITY;
@@ -2278,7 +2279,8 @@ CREATE TABLE public."access_tokens" (
   attest_read text,
   reads_unscoped timestamp with time zone,
   private_facts text DEFAULT 'none'::text NOT NULL,
-  read_shared_revision integer
+  read_shared_revision integer,
+  about text
 );
 
 CREATE TABLE public."action_intents" (
@@ -3804,7 +3806,8 @@ CREATE TABLE public."oauth_clients" (
   attest_read text,
   reads_unscoped timestamp with time zone,
   private_facts text DEFAULT 'none'::text NOT NULL,
-  read_shared_revision integer
+  read_shared_revision integer,
+  about text
 );
 
 ALTER TABLE public."oauth_clients" ENABLE ROW LEVEL SECURITY;
@@ -5568,7 +5571,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '360');
+INSERT INTO public.config (key, value) VALUES ('version', '361');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5589,6 +5592,8 @@ ALTER TABLE public.access_member_links ADD CONSTRAINT access_member_links_pkey P
 ALTER TABLE public.access_member_links ADD CONSTRAINT access_member_links_system_check CHECK ((system ~ '^[a-z][a-z0-9_-]{0,31}\$'::text));
 
 ALTER TABLE public.access_member_sources ADD CONSTRAINT access_member_sources_pkey PRIMARY KEY (member_id, source_id);
+
+ALTER TABLE public.access_members ADD CONSTRAINT access_members_about_check CHECK (((about IS NULL) OR ((char_length(about) >= 1) AND (char_length(about) <= 200))));
 
 ALTER TABLE public.access_members ADD CONSTRAINT access_members_email_check CHECK (((email IS NULL) OR ((length(email) <= 254) AND (email ~ '^[^@[:space:]]+@[^@[:space:]]+\$'::text))));
 
@@ -5625,6 +5630,8 @@ ALTER TABLE public.access_rules ADD CONSTRAINT access_rules_pkey PRIMARY KEY (so
 ALTER TABLE public.access_rules ADD CONSTRAINT access_rules_prefix_check CHECK (((length(prefix) <= 512) AND (prefix ~ '^(([a-z0-9][a-z0-9._-]*/)+|([a-z0-9][a-z0-9._-]*/)*[a-z0-9][a-z0-9._-]*)\$'::text) AND (POSITION(('..'::text) IN (prefix)) = 0)));
 
 ALTER TABLE public.access_rules ADD CONSTRAINT access_rules_rule_id_check CHECK ((rule_id ~ '^[a-z0-9][a-z0-9._-]{0,63}\$'::text));
+
+ALTER TABLE public.access_tokens ADD CONSTRAINT access_tokens_about_check CHECK (((about IS NULL) OR ((char_length(about) >= 1) AND (char_length(about) <= 200))));
 
 ALTER TABLE public.access_tokens ADD CONSTRAINT access_tokens_min_trust_check CHECK (((min_trust IS NULL) OR (min_trust = ANY (ARRAY['user_confirmed'::text, 'operator_curated'::text, 'tool_observed'::text, 'agent_written'::text, 'unknown'::text, 'external_untrusted'::text]))));
 
@@ -6013,6 +6020,8 @@ ALTER TABLE public.model_batch_source_grants ADD CONSTRAINT model_batch_source_g
 ALTER TABLE public.model_batches ADD CONSTRAINT model_batches_pkey PRIMARY KEY (id);
 
 ALTER TABLE public.needs_rederive ADD CONSTRAINT needs_rederive_pkey PRIMARY KEY (derived_table, derived_id);
+
+ALTER TABLE public.oauth_clients ADD CONSTRAINT oauth_clients_about_check CHECK (((about IS NULL) OR ((char_length(about) >= 1) AND (char_length(about) <= 200))));
 
 ALTER TABLE public.oauth_clients ADD CONSTRAINT oauth_clients_complete_agent_grant CHECK (((NOT (COALESCE(scope, ''::text) ~ '(^|[[:space:]])agent([[:space:]]|\$)'::text)) OR ((COALESCE(cardinality(bound_tools), 0) > 0) AND (source_id IS NOT NULL) AND (bound_source_id IS NOT NULL) AND (bound_source_id = source_id) AND COALESCE((source_id = ANY (federated_read)), false) AND (((delegated_namespace = 'job'::text) AND (delegated_slug_prefixes IS NULL)) OR ((delegated_namespace = 'prefixes'::text) AND (COALESCE(cardinality(delegated_slug_prefixes), 0) > 0))) AND (bound_max_concurrent > 0))));
 

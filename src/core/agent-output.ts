@@ -161,7 +161,7 @@ export function cliRenderContext(overrides: Partial<RenderContext> = {}): Render
 
 // ── text safety ────────────────────────────────────────────────────────────
 
-const MARKER_RE = /\[(\/?)(AGENT|SHOW USER|gbrain notice)/gi;
+const MARKER_RE = /\[(\/?)(AGENT|SHOW USER|gbrain notice|gbrain person)/gi;
 const MAX_INLINE = 2_000;
 export const MAX_USER_MESSAGE = 4_000;
 

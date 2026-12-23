@@ -1,7 +1,7 @@
 import express, { type Express, type Request, type Response, type RequestHandler } from 'express';
 import type { BrainEngine } from '../core/engine.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
-import { addMember, bindCredential, disableMember, enableMember, listMembers, setMemberEmail, type BindingPatch } from '../core/access/members.ts';
+import { addMember, bindCredential, disableMember, enableMember, listMembers, setMember, type BindingPatch } from '../core/access/members.ts';
 import { ATTEST_SYSTEMS, linkMember, linkMemberByEmail, listMemberLinks, parseAttestOps, unlinkMember } from '../core/access/actor.ts';
 import { operationsByName } from '../core/operations.ts';
 import { executeRawJsonb } from '../core/sql-query.ts';
@@ -26,18 +26,20 @@ export function mountAdminAccess(app: Express, requireAdmin: RequestHandler, eng
     const { action, id } = req.body ?? {};
     if (action !== 'add' && action !== 'set' && action !== 'disable' && action !== 'enable') return refuse(res, 'action must be add, set, disable or enable.');
     if (action === 'add' && req.body.email !== undefined && typeof req.body.email !== 'string') return refuse(res, 'email must be a string.');
-    if (action === 'set' && !(typeof req.body.email === 'string' || req.body.email === null)) return refuse(res, 'set needs email: an address, or null to clear it.');
+    if (action === 'add' && req.body.about !== undefined && typeof req.body.about !== 'string') return refuse(res, 'about must be a string.');
+    const settable = ['email', 'about'].filter(k => req.body?.[k] !== undefined);
+    if (action === 'set' && (!settable.length || settable.some(k => typeof req.body[k] !== 'string' && req.body[k] !== null))) return refuse(res, 'set needs email (an address), about (who the member is), or both; null clears one.');
     if (action === 'add' && req.body.name !== undefined && typeof req.body.name !== 'string') return refuse(res, 'name must be a string.');
     if (action === 'add' && req.body.groups !== undefined && !(Array.isArray(req.body.groups) && req.body.groups.every((g: unknown) => typeof g === 'string'))) return refuse(res, 'groups must be an array of group ids.');
     await answer(res, true, async () => {
       if (action === 'add') {
-        const result = await addMember(engine, id, { name: req.body.name, email: req.body.email, groups: req.body.groups, beforeWrite: () => rescopeArchiveBefore(engine, id, 'add') });
+        const result = await addMember(engine, id, { name: req.body.name, email: req.body.email, about: req.body.about, groups: req.body.groups, beforeWrite: () => rescopeArchiveBefore(engine, id, 'add') });
         await audit(engine, 'member_add', { member: result.member.id, groups_created: result.groups_created });
         return { applied: true, ...result, archive_rescope: await rescopeOnShared() };
       }
       if (action === 'set') {
-        const result = await setMemberEmail(engine, id, req.body.email);
-        if (result.changed) await audit(engine, 'member_set', { member: result.member.id, email: result.member.email === null ? 'cleared' : 'declared' });
+        const result = await setMember(engine, id, { email: req.body.email, about: req.body.about });
+        if (result.changed) await audit(engine, 'member_set', { member: result.member.id, ...Object.fromEntries(settable.map(k => [k, req.body[k] === null ? 'cleared' : k === 'email' ? 'declared' : 'written'])) });
         return { applied: result.changed, ...result };
       }
       if (action === 'enable') await rescopeArchiveBefore(engine, id, 'enable');

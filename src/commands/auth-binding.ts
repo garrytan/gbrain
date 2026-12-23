@@ -1,13 +1,14 @@
 /** GBRA-218: the member-binding flags shared by auth create, rescope and register-client. */
 import type { BrainEngine } from '../core/engine.ts';
 import { memberIdentity, parseMayActFor, parseMemberFlag, type BindingPatch, type BindingResult } from '../core/access/members.ts';
+import { assertAbout } from '../core/access/person-line-text.ts';
 import { ATTEST_SYSTEMS, DEFAULT_ATTEST_OPS, parseAttestOps } from '../core/access/actor.ts';
 import { operationsByName } from '../core/operations.ts';
 import { opError } from '../core/ops/contract.ts';
 import { assertValidSourceId } from '../core/source-id.ts';
 import { usageError } from '../cli/cli-error.ts';
 
-const FLAGS = ['--member', '--may-act-for', '--attest-actor', '--attest-ops', '--attest-read', '--attest-sources'] as const;
+const FLAGS = ['--member', '--may-act-for', '--attest-actor', '--attest-ops', '--attest-read', '--attest-sources', '--about'] as const;
 type Flag = typeof FLAGS[number];
 const NEEDS: Record<Flag, string> = {
   '--member': 'Pass a member id, or none to unbind (gbrain access member list).',
@@ -16,6 +17,7 @@ const NEEDS: Record<Flag, string> = {
   '--attest-ops': 'Pass a comma-separated list of operations an attested call may run (default get_write_request,memory_recall,memory_write).',
   '--attest-read': 'Pass person (a call that names sources reads them as the person), scope (as the scope, and every call must name a person) or none (the default: named sources read as the scope).',
   '--attest-sources': 'Pass a comma-separated list of scope sources an attested memory_write may name (source_id), or none.',
+  '--about': 'Pass one or two short sentences on who this connection answers (at most 200 characters), or none to clear it.',
 };
 
 function parseAttestRead(value: string): 'person' | 'scope' | null {
@@ -43,7 +45,8 @@ function parseAttestActor(value: string): string | null {
 /**
  * GBRA-218: `--member <id>|none` and `--may-act-for <list>|none` on auth create, rescope and register-client;
  * GST-359 C1: `--attest-actor qm|none` and `--attest-ops <list>` (the attest right); GST-1158 F3: `--attest-read
- * person|scope|none` (how an attested call that names sources reads them). Strips them from `args` (the
+ * person|scope|none` (how an attested call that names sources reads them); `--about <text>|none` (the owner's line for a
+ * connection that belongs to nobody or a group, access/person-line.ts). Strips them from `args` (the
  * grant parsers never see them) and returns the binding patch, or null when no such flag was passed. An ill-formed
  * value throws access_member_invalid or invalid_params.
  */
@@ -72,6 +75,7 @@ export function takeBindingFlags(args: string[]): { args: string[]; patch: Bindi
     else if (flag === '--attest-actor') patch.attestActor = parseAttestActor(value);
     else if (flag === '--attest-read') patch.attestRead = parseAttestRead(value);
     else if (flag === '--attest-ops') patch.attestOps = parseAttestOps(value, name => operationsByName[name]);
+    else if (flag === '--about') patch.about = value.trim() === 'none' ? null : assertAbout(value);
     else patch.attestSources = parseAttestSources(value);
     seen = true;
   }
@@ -91,5 +95,6 @@ export async function checkBindingTarget(engine: BrainEngine, patch: BindingPatc
 export function bindingLine(b: BindingResult, dryRun = false): string {
   const attest = b.attest_actor ? `; attests actor: ${b.attest_actor} for ${(b.attest_ops ?? DEFAULT_ATTEST_OPS).join(', ')}; named sources read as: ${b.attest_read ?? 'scope (default)'}${b.attest_sources?.length ? `; scope sources: ${b.attest_sources.join(', ')}` : ''}` : '';
   const unscoped = b.reads_unscoped === undefined ? '' : `; reads unscoped: ${b.reads_unscoped ? 'yes (every page no rule restricts, for any asker)' : 'no'}`;
-  return `  Member: ${b.member ?? 'none'}; may act for: ${b.may_act_for?.join(', ') ?? 'none'}${attest}${unscoped}${b.changed ? (dryRun ? ' (preview, not written)' : ' (updated)') : ''}`;
+  const about = b.about === undefined ? '' : `; about: ${b.about === null ? 'none' : JSON.stringify(b.about)}`;
+  return `  Member: ${b.member ?? 'none'}; may act for: ${b.may_act_for?.join(', ') ?? 'none'}${attest}${unscoped}${about}${b.changed ? (dryRun ? ' (preview, not written)' : ' (updated)') : ''}`;
 }

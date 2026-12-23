@@ -100,7 +100,7 @@ export function defaultRelayV2RenderContext(transport: RelayV2Transport = 'http'
   };
 }
 
-const MARKER_RE = /\[(\/?)(AGENT|SHOW USER|gbrain notice)/gi;
+const MARKER_RE = /\[(\/?)(AGENT|SHOW USER|gbrain notice|gbrain person)/gi;
 const MAX_INLINE = 2_000;
 const SAFE_SHELL = /^[A-Za-z0-9_@%+=:,./-]+$/;
 const REPO_BLOB = 'https://github.com/garrytan/gbrain/blob';

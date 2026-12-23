@@ -334,8 +334,8 @@ gbrain mcp admin memory-proposals approve <request_id> --dry-run --url … --adm
 The other commands are `--attest-actor none` (clear the right),
 `attest CLIENT_ID --attest-read person|scope|none` (how a call that names sources reads them,
 as `gbrain auth rescope --attest-read` sets it),
-`member-set ID --email ADDR|none`, `member-disable|member-enable ID`, `members [--all]`,
-`unlink --qm ID` and `links [--member ID]`. A member's email is optional,
+`member-set ID [--email ADDR|none] [--about TEXT|none]`, `member-disable|member-enable ID`, `members [--all]`,
+`unlink --qm ID` and `links [--member ID]`. `--about` is your [line on who the member is](../guides/person-line.md); every read made for them carries it. A member's email is optional,
 stored lower-case and unique per brain; `link --email` finds the one member that
 declares it and makes the same link `link ID` makes, and an unknown email is
 `not_found` and creates nothing. `memory-proposals list [--source ID] [--cursor C]`, `show ID`,

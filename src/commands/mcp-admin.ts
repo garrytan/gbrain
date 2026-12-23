@@ -19,8 +19,8 @@ gbrain mcp admin setup ID --harness ID [--flow authorization-code|client-credent
 gbrain mcp admin invalidate-tokens|revoke|delete ID [--yes --if-version N]
 gbrain mcp admin attest CLIENT_ID --attest-actor qm|none [--attest-ops LIST] [--attest-read person|scope|none] [--dry-run]
 gbrain mcp admin members [--all]
-gbrain mcp admin member-add ID [--name NAME] [--email ADDR] [--groups G1,G2]
-gbrain mcp admin member-set ID --email ADDR|none
+gbrain mcp admin member-add ID [--name NAME] [--email ADDR] [--about TEXT] [--groups G1,G2]
+gbrain mcp admin member-set ID [--email ADDR|none] [--about TEXT|none]
 gbrain mcp admin member-disable|member-enable ID
 gbrain mcp admin links [--member ID]
 gbrain mcp admin link MEMBER --qm CANONICAL_ID [--dry-run]
@@ -74,7 +74,7 @@ const commandValues: Record<string, string[]> = {
   register: ['--redirect-uri', '--token-endpoint-auth-method', '--source', '--federated-read', '--scopes', '--profile', '--credentials-out', '--harness'],
   setup: ['--harness', '--flow', '--credentials-out'],
   'invalidate-tokens': ['--if-version'], revoke: ['--if-version'], delete: ['--if-version'],
-  attest: ['--attest-actor', '--attest-ops', '--attest-read'], members: [], 'member-add': ['--name', '--groups', '--email'], 'member-set': ['--email'], 'member-disable': [], 'member-enable': [],
+  attest: ['--attest-actor', '--attest-ops', '--attest-read'], members: [], 'member-add': ['--name', '--groups', '--email', '--about'], 'member-set': ['--email', '--about'], 'member-disable': [], 'member-enable': [],
   links: ['--member'], link: ['--qm', '--email'], unlink: ['--qm'], 'memory-proposals': [],
 };
 /** GST-2407: memory-proposals takes a subcommand; show, approve and deny take exactly one request id. */
@@ -133,11 +133,13 @@ const ACCESS_COMMANDS: Record<string, (client: AdminClient, parsed: AdminArgs, v
   members: (client, parsed) => client.request(`/admin/api/access/members${parsed.flags.has('--all') ? '?all=1' : ''}`),
   'member-add': (client, parsed, value) => client.request('/admin/api/access/members', { method: 'POST', mutation: true, nextAction: `gbrain mcp admin members --url ${client.base}`,
     body: { action: 'add', id: parsed.target, ...(value('--name') === undefined ? {} : { name: value('--name') }), ...(value('--email') === undefined ? {} : { email: value('--email') }),
-      ...(value('--groups') === undefined ? {} : { groups: list(value('--groups')) }) } }),
+      ...(value('--about') === undefined ? {} : { about: value('--about') }), ...(value('--groups') === undefined ? {} : { groups: list(value('--groups')) }) } }),
   'member-set': (client, parsed, value) => {
     const email = value('--email');
-    if (email === undefined) throw new McpAdminError('invalid_arguments', 'member-set needs --email <addr>|none.');
-    return client.request('/admin/api/access/members', { method: 'POST', mutation: true, nextAction: `gbrain mcp admin members --url ${client.base}`, body: { action: 'set', id: parsed.target, email: email === 'none' ? null : email } });
+    const about = value('--about');
+    if (email === undefined && about === undefined) throw new McpAdminError('invalid_arguments', 'member-set needs --email <addr>|none or --about <text>|none.');
+    return client.request('/admin/api/access/members', { method: 'POST', mutation: true, nextAction: `gbrain mcp admin members --url ${client.base}`, body: { action: 'set', id: parsed.target,
+      ...(email === undefined ? {} : { email: email === 'none' ? null : email }), ...(about === undefined ? {} : { about: about === 'none' ? null : about }) } });
   },
   'member-disable': (client, parsed) => client.request('/admin/api/access/members', { method: 'POST', mutation: true, nextAction: `gbrain mcp admin members --url ${client.base}`, body: { action: 'disable', id: parsed.target } }),
   'member-enable': (client, parsed) => client.request('/admin/api/access/members', { method: 'POST', mutation: true, nextAction: `gbrain mcp admin members --url ${client.base}`, body: { action: 'enable', id: parsed.target } }),

@@ -19,6 +19,7 @@ import type { AuthInfo, Operation } from '../core/operations.ts';
 import { disabledOpsForPublishGates, EPISODE_QUERY_OP_NAME } from '../mcp/publish-gates.ts';
 import { episodeRemoteRefusalError } from '../core/ops/episodes.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from '../mcp/instructions.ts';
+import { readPersonInstruction } from '../mcp/person-instruction.ts';
 import { httpInstructionTools } from '../mcp/initialize-context.ts';
 import { installCapabilitiesResource, mcpAdministrationGuidance } from '../mcp/capabilities.ts';
 import { createSkillResources } from '../mcp/skill-resources.ts';
@@ -324,6 +325,7 @@ function createMcpRequestServer(
     writeback: writebackOpts,
     tools: await httpInstructionTools(engine, config, { ops: mcpOperations, surface, surfaceCeiling, auth: authInfo, allowedOps: surfaceAllowedOps, cache: ctx.readinessCache, advertise: ctx.advertise ?? null }),
     ...await readInstructionContent(engine),
+    ...await readPersonInstruction(engine, { transport: 'http', auth: authInfo, named: state.onBehalfOfHeader !== undefined || state.roomHeader !== undefined || state.actorHeader != null || state.audienceHeader !== undefined }),
   }));
   installCapabilitiesResource(server, async () => {
     const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;

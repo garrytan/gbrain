@@ -33,6 +33,7 @@ import { resolveAuthCapabilities } from '../core/harness/capabilities.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { buildVisibleToolDefs } from './tool-defs.ts';
 import { MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from './instructions.ts';
+import { readPersonInstruction } from './person-instruction.ts';
 import { httpInstructionTools } from './initialize-context.ts';
 import { ambientOptsFrom, writebackCaller } from '../core/facts/writeback-config.ts';
 import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
@@ -482,6 +483,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
                 writeback: ambientOptsFrom(writeback, { remember: canWriteOp('remember'), extractFacts: canWriteOp('extract_facts'), ...writebackCaller(auth.auth, writeback.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null) }),
                 tools: await httpInstructionTools(engine, fileConfig, { ops: surfacedOps, surface, surfaceCeiling: surface, auth: auth.auth!, allowedOps: surfaceAllowedOps }), // F1
                 ...await readInstructionContent(engine),
+                ...await readPersonInstruction(engine, { transport: 'http', auth: auth.auth!, named: [ON_BEHALF_OF_HEADER, ROOM_HEADER, ACTOR_HEADER, QM_AUDIENCE_HEADER].some(h => req.headers.has(h)) }),
               }),
             },
             jsonrpc: '2.0',

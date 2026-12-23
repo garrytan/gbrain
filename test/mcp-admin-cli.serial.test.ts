@@ -205,6 +205,18 @@ test('people administration commands send owner-session requests to the access r
   expect(serverRefusal.exitCode).toBe(1);
 });
 
+test('member-add and member-set send the line about a member, alone or with an email', async () => {
+  const cases: Array<[string[], Record<string, unknown>]> = [
+    [['member-add', 'bob-example', '--about', 'Our outside accountant.'], { action: 'add', id: 'bob-example', about: 'Our outside accountant.' }],
+    [['member-set', 'bob-example', '--about', 'Our outside accountant.'], { action: 'set', id: 'bob-example', about: 'Our outside accountant.' }],
+    [['member-set', 'bob-example', '--about', 'none', '--email', 'bob@example.com'], { action: 'set', id: 'bob-example', email: 'bob@example.com', about: null }],
+  ];
+  for (const [args, body] of cases) {
+    const run = await capture(args, () => Response.json({ applied: true }));
+    expect({ args, exit: run.exitCode, sent: JSON.parse(String(run.requests.at(-1)!.init.body)) }).toEqual({ args, exit: 0, sent: body });
+  }
+});
+
 test('GST-1158: member-add and member-set send a declared email, and link finds the member by --email', async () => {
   const cases: Array<[string[], string, unknown]> = [
     [['member-add', 'alice-example', '--email', 'Alice@Example.com'], '/admin/api/access/members', { action: 'add', id: 'alice-example', email: 'Alice@Example.com' }],
