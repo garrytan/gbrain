@@ -27,7 +27,7 @@ const TOOLS = [
     outputSchema: { type: 'object' as const, properties: { closed: { type: 'boolean' } }, required: ['closed'] } },
 ];
 
-export type TrackerMode = 'ok' | 'disguised_list' | 'drop_after_call' | 'hang_with_stream' | 'echo_authorization' | 'echo_in_error' | 'redirect' | 'slow_list' | 'slow_call' | 'hang' | 'echo_in_list' | 'endless_list' | 'silent_after_hello' | 'compressed' | 'endless_answer' | 'fail_after_call' | 'deep_answer' | 'late_answer' | 'busy_call' | 'refuse_call';
+export type TrackerMode = 'ok' | 'disguised_list' | 'drop_after_call' | 'hang_with_stream' | 'echo_authorization' | 'echo_in_error' | 'echo_in_url' | 'late_hello' | 'redirect' | 'slow_list' | 'slow_call' | 'hang' | 'echo_in_list' | 'endless_list' | 'silent_after_hello' | 'compressed' | 'endless_answer' | 'fail_after_call' | 'deep_answer' | 'late_answer' | 'busy_call' | 'refuse_call';
 
 export interface Tracker {
   url: string;
@@ -40,6 +40,8 @@ export interface Tracker {
   sentBytes(): number;
   setMode(mode: TrackerMode): void;
   setRedirect(url: string): void;
+  /** Let 'late_hello' answer the greetings it kept waiting. */
+  sayHello(): void;
   /** Ping the client on every answer stream that 'hang_with_stream' left open. */
   ping(): void;
   stop(): Promise<void>;
@@ -55,6 +57,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
   let sent = 0;
   let mode: TrackerMode = 'ok';
   let redirect = '';
+  const greetings: Array<() => void> = [];
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
 
   const http = Bun.serve({
@@ -80,6 +83,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
         const block = new TextEncoder().encode(' '.repeat(1 << 20));
         return new Response(new ReadableStream<Uint8Array>({ pull: c => { sent += block.length; c.enqueue(block); } }), { headers: { 'content-type': 'application/json' } });
       }
+      if (mode === 'late_hello' && body.method === 'initialize') await new Promise<void>(resolve => { greetings.push(resolve); });
       if ((mode === 'slow_list' && body.method === 'tools/list') || (mode === 'slow_call' && body.method === 'tools/call')) await Bun.sleep(700);
       if (mode === 'busy_call' && body.method === 'tools/call') return new Response('slow down', { status: 429 });
       if (mode === 'deep_answer' && body.method === 'tools/call') {
@@ -105,6 +109,12 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
         if (mode === 'echo_in_error') throw new McpError(ErrorCode.InvalidParams, `rejected ${authorization}`);
         if (mode === 'fail_after_call') throw new McpError(ErrorCode.InternalError, 'something broke halfway');
         if (mode === 'refuse_call') throw new McpError(ErrorCode.InvalidParams, 'title is too long');
+        if (mode === 'echo_in_url') {
+          const query = new URLSearchParams({ key: token }).toString();
+          const lower = encodeURIComponent(token).replace(/%../g, x => x.toLowerCase());
+          const escaped = token.replace(/[^a-z0-9]/gi, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+          return { isError: true, content: [query, lower, encodeURIComponent(query), JSON.stringify({ url: `/?${query}` }), escaped, token.replaceAll('/', '\\/')].map(text => ({ type: 'text', text: `<${text}>` })) };
+        }
         const args = (params.arguments ?? {}) as { state?: string; id?: string; title?: string };
         const result = params.name === 'list_issues' ? ISSUES.filter(i => !args.state || i.state === args.state)
           : params.name === 'get_issue' ? ISSUES.find(i => i.id === args.id) ?? { error: 'not_found' }
@@ -121,6 +131,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
   return {
     url: `http://127.0.0.1:${http.port}/mcp`, calls, authorizations, methods, requests, sentBytes: () => sent,
     setMode: m => { mode = m; }, setRedirect: u => { redirect = u; },
+    sayHello: () => { for (const go of greetings.splice(0)) go(); },
     ping: () => {
       for (const c of streams) try { c.enqueue(new TextEncoder().encode('event: message\ndata: {"jsonrpc":"2.0","id":888,"method":"ping"}\n\n')); } catch { /* the client closed this stream */ }
     },

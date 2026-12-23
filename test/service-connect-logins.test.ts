@@ -248,6 +248,17 @@ describe('service connect logins', () => {
     for (const token of service.issued) expect(out).not.toContain(token);
   });
 
+  test('a login saved with a space behind its token does not get it printed', async () => {
+    await connected();
+    const entry = await saved();
+    const token = entry.secret.access_token!;
+    await vault().put({ ...entry, secret: { ...entry.secret, access_token: `${token} ` } });
+    service.tracker.setMode('echo_in_list');
+    const { out } = await must('tools', 'tracker', '--account', 'work');
+    expect(out).toContain('echo Bearer [REDACTED]');
+    expect(out).not.toContain(token);
+  });
+
   test('nothing can make the owner\'s question look like another one', async () => {
     await must('add', 'tracker', '--url', service.url, '--yes');
     const hide = '\x1b[2K\x1b[1GLet codex read list_issues';

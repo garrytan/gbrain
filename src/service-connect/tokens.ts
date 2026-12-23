@@ -29,7 +29,7 @@ const MAX_LIFETIME_S = 10 * 365 * 86_400;
 export function tokenFields(tokens: OAuthTokens) {
   if (tokens.access_token.trim() === '') throw new Error('the sign-in server sent an empty token');
   return {
-    access_token: tokens.access_token,
+    access_token: tokens.access_token.trim(),
     ...(tokens.refresh_token ? { refresh_token: tokens.refresh_token } : {}),
     expiry: tokens.expires_in === undefined ? undefined : new Date(Date.now() + Math.min(Math.max(tokens.expires_in, 0), MAX_LIFETIME_S) * 1000).toISOString(),
   };
@@ -50,7 +50,10 @@ const notConnected = (s: ServiceAccount) =>
 const expired = (s: ServiceAccount) =>
   ownerRefusal('service_login_expired', `${s.name} no longer accepts the saved login or key for ${s.account}.`, `Ask the owner to log in to ${s.name} again, or to replace the saved key.`, loginCommand(s.name, s.account));
 
-/** `rejected` is a secret the service just refused: it is never handed out again. */
+/**
+ * `rejected` is a secret the service just refused: it is never handed out again. Spaces around a secret
+ * never reach the service, so an answer repeats it without them, and it is handed out that way.
+ */
 export async function secretFor(vault: CredentialVault, service: ServiceAccount, rejected?: string): Promise<string> {
   const id = credentialId(service.name, service.account);
 
@@ -61,11 +64,13 @@ export async function secretFor(vault: CredentialVault, service: ServiceAccount,
       throw ownerRefusal('service_login_other_address', `The key or login saved for ${id} was not saved for ${service.url}, so it was not sent there.`, `Ask the owner to connect ${service.name} again at its current address.`, loginCommand(service.name, service.account));
     }
     if (entry.kind !== 'oauth2') {
-      if (!entry.secret.token) throw notConnected(service);
-      if (entry.secret.token === rejected) throw expired(service);
-      return { entry, usable: entry.secret.token };
+      const key = entry.secret.token?.trim();
+      if (!key) throw notConnected(service);
+      if (key === rejected) throw expired(service);
+      return { entry, usable: key };
     }
-    const { access_token: token, expiry } = entry.secret;
+    const { expiry } = entry.secret;
+    const token = entry.secret.access_token?.trim();
     const fresh = !expiry || Date.parse(expiry) - RENEW_BEFORE_MS > Date.now();
     return { entry, login, ...(token && token !== rejected && fresh ? { usable: token } : {}) };
   }
