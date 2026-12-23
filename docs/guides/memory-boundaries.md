@@ -754,8 +754,10 @@ the closed one shows through them.
 
 Your own work goes on as before: you can read and change the source at the command
 line, and your jobs, such as embedding, extraction and the nightly cycle, still use
-the models you set up. What they make from a closed source is closed to others too, also when they save it
-in an open one, as `gbrain think --save` can. It reads again once you open the source.
+the models you set up. What they make from a closed source is
+closed to others too, also when they save it in an open one, as `gbrain think --save`
+can. A fact, take or timeline entry made from it closes the whole page it is written
+on. All of it reads again once you open the source.
 `gbrain export` leaves the source and what was made from it out and says so.
 
 Run `gbrain beliefs open` at a terminal, for one source (`gbrain beliefs open <id>`)
