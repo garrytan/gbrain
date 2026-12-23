@@ -159,6 +159,24 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       expectOthersUnchanged(before, await snapshotItems(s.engine, SOURCE), { changed: ['affected'], expectProgress: ['sibling'], progressFields: ['content_hash'] });
     }), 240_000);
 
+    test('C-1 race: an edit made while --keep withdrawn runs is not overwritten', () => stuckEffect(databaseUrl, async s => {
+      const preview = await repair(s.engine), second = beliefPage({ facts: [CLAIM], prose: 'A second edit nobody previewed.' });
+      const transaction = s.engine.transaction;
+      let started = false, edited = false;
+      installFaultHook(async point => { if (point === 'stuck_recovery:backed_up') started = true; });
+      s.engine.transaction = (async (...args: Parameters<BrainEngine['transaction']>) => {
+        const out = await (transaction as (...a: unknown[]) => Promise<unknown>).apply(s.engine, args);
+        if (started && !edited) { edited = true; writeFileSync(s.file, second); }
+        return out;
+      }) as BrainEngine['transaction'];
+      try { await repair(s.engine, { apply: true, expect: preview.preview_hash!, keep: 'withdrawn' }).catch(() => undefined); } finally { s.engine.transaction = transaction; }
+      expect(edited).toBe(true);
+      expect(readFileSync(s.file, 'utf8')).toBe(second);
+      const again = await repair(s.engine);
+      expect((await repair(s.engine, { apply: true, expect: again.preview_hash!, keep: 'withdrawn' })).outcomes).toEqual({ resolved: 1 });
+      expect(readFileSync(s.file, 'utf8')).toBe(Buffer.from(s.record.after, 'base64').toString('utf8'));
+    }), 240_000);
+
     test('C-1 refusal: an effect record without its withdrawn bytes stays refused recovery_effect_unsupported with an ask_user fix naming the exact preview', () => stuckEffect(databaseUrl, async s => {
       await s.engine.transaction(async tx => {
         await declarePersistenceProtocol(tx);

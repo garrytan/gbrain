@@ -6,7 +6,7 @@
 // Value: protects=the text of a save that an outside edit stopped; fails_when=the repair ends the save without keeping its text or without saying where it is; why_new=the existing cases check the prior and disk versions only; retires=n/a.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
@@ -42,10 +42,11 @@ async function stuckSave(engine: BrainEngine, root: string, requestId: string, s
   expect(await engine.executeRaw('SELECT state, blocked_reason FROM persistence_requests WHERE request_id=$1::uuid', [requestId])).toEqual([{ state: 'recovering', blocked_reason: 'unexpected_file_bytes' }]);
 }
 
-async function repair(engine: BrainEngine, keep: 'disk' | 'prior') {
+async function repair(engine: BrainEngine, keep: 'disk' | 'prior', beforeApply?: (preview: { write_text_path?: string }) => void) {
   const run = async (opts: Record<string, unknown>) => (await repairRunner(engine, { apply: opts.apply === true }))
     .run('stuck-recovery', await resolveRepairScope(engine, 'default'), { sourceFlag: 'default', explicit: true, ...opts } as never);
   const preview = await run({});
+  beforeApply?.((preview.details!.recoveries as Array<{ write_text_path?: string }>)[0]!);
   const result = await run({ apply: true, expect: preview.preview_hash, keep });
   expect(result.outcomes).toEqual({ resolved: 1 });
   return { preview: (preview.details!.recoveries as Array<{ write_text_path?: string }>)[0]!,
@@ -107,5 +108,79 @@ for (const backend of testBackends()) for (const strict of [true, false]) descri
     const { detail } = await repair(engine, 'disk');
     expect(dirname(detail.write_text_path!)).toBe(detail.backup_dir);
     expect(readFileSync(detail.write_text_path!, 'utf8')).toBe(content);
+  }), 180_000);
+
+  test('a merge typed into the kept text survives the apply', () => brain(async ({ engine, ctx, root }) => {
+    const first = await savePage(ctx, 'notes/a', 'First.');
+    const requestId = randomUUID(), content = page('A', 'What the agent was saving.');
+    await stuckSave(engine, root, requestId, () => op('put_page').handler(ctx, { slug: 'notes/a', content, request_id: requestId, expected_revision: first.revision, wait_ms: 3000 }));
+    const { detail } = await repair(engine, 'disk', preview => writeFileSync(preview.write_text_path!, 'My merge of both.'));
+    expect(readFileSync(detail.write_text_path!, 'utf8')).toContain('What the agent was saving.');
+    const aside = readdirSync(detail.backup_dir).filter(name => name.startsWith('write.md.changed-'));
+    expect(aside.map(name => readFileSync(join(detail.backup_dir, name), 'utf8'))).toEqual(['My merge of both.']);
+  }), 180_000);
+
+  test('an interrupted run of a version that kept no text still keeps it when it resumes', () => brain(async ({ engine, ctx, root }) => {
+    const first = await savePage(ctx, 'notes/a', 'First.');
+    const requestId = randomUUID(), content = page('A', 'What the agent was saving.');
+    await stuckSave(engine, root, requestId, () => op('put_page').handler(ctx, { slug: 'notes/a', content, request_id: requestId, expected_revision: first.revision, wait_ms: 3000 }));
+    installFaultHook(async point => { if (point === 'stuck_recovery:abandoned') throw new Error('killed here'); });
+    await repair(engine, 'disk').catch(() => undefined);
+    installFaultHook(undefined);
+    const [journal] = await engine.executeRaw<{ fingerprint: string; completed_keys: Array<Record<string, unknown>> }>("SELECT fingerprint, completed_keys FROM op_checkpoints WHERE op='stuck-recovery-resolution'");
+    const { write_text_path: kept, ...older } = journal!.completed_keys[0]!;
+    expect(older.phase).toBe('abandoned');
+    for (const name of ['write.md', 'write.json']) rmSync(join(String(older.backup_dir), name));
+    await engine.executeRaw("UPDATE op_checkpoints SET completed_keys=$1::text::jsonb WHERE op='stuck-recovery-resolution'", [JSON.stringify([older])]);
+    const result = await (await repairRunner(engine, { apply: true })).run('stuck-recovery', await resolveRepairScope(engine, 'default'), { sourceFlag: 'default', explicit: true, expect: String(older.preview_hash), keep: 'disk' } as never);
+    const detail = result.outcome_items![0]!.detail as { write_text_path?: string; next: string };
+    expect(detail.write_text_path).toBe(String(kept));
+    expect(readFileSync(String(kept), 'utf8')).toContain('What the agent was saving.');
+    expect(detail.next).toContain(String(kept));
+  }), 180_000);
+
+  test('--keep prior does not overwrite an edit made while it runs', () => brain(async ({ engine, ctx, root }) => {
+    const first = await savePage(ctx, 'notes/a', 'First.');
+    const requestId = randomUUID(), content = page('A', 'What the agent was saving.'), file = join(root, 'notes/a.md'), second = page('A', 'A second edit nobody previewed.');
+    await stuckSave(engine, root, requestId, () => op('put_page').handler(ctx, { slug: 'notes/a', content, request_id: requestId, expected_revision: first.revision, wait_ms: 3000 }));
+    const transaction = engine.transaction;
+    let started = false, edited = false;
+    installFaultHook(async point => { if (point === 'stuck_recovery:backed_up') started = true; });
+    engine.transaction = (async (...args: Parameters<BrainEngine['transaction']>) => {
+      const out = await (transaction as (...a: unknown[]) => Promise<unknown>).apply(engine, args);
+      if (started && !edited) { edited = true; writeFileSync(file, second); }
+      return out;
+    }) as BrainEngine['transaction'];
+    try { await repair(engine, 'prior').then(() => null, () => null); } finally { engine.transaction = transaction; installFaultHook(undefined); }
+    expect(edited).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe(second);
+    const { detail } = await repair(engine, 'disk');
+    expect(readFileSync(file, 'utf8')).toBe(second);
+    expect(readFileSync(detail.write_text_path!, 'utf8')).toContain('What the agent was saving.');
+  }), 180_000);
+
+  test('a restored version is named as a request, not as kept text', () => brain(async ({ engine, ctx, root }) => {
+    const first = await savePage(ctx, 'notes/a', 'First.');
+    const now = await op('put_page').handler(ctx, { slug: 'notes/a', content: page('A', 'Second.'), expected_revision: first.revision, request_id: randomUUID(), wait_ms: 30_000 }) as { revision: string };
+    const [version] = await op('get_versions').handler(ctx, { slug: 'notes/a' }) as Array<{ id: number }>;
+    const requestId = randomUUID();
+    await stuckSave(engine, root, requestId, () => op('revert_version').handler(ctx, { slug: 'notes/a', version_id: version!.id, expected_revision: now.revision, request_id: requestId, wait_ms: 3000 }));
+    const { detail } = await repair(engine, 'disk');
+    expect(detail.next).toContain(`what it was given is kept at ${join(detail.backup_dir, 'write.json')}`);
+    expect(detail.next).not.toContain('The text this write was saving');
+  }), 180_000);
+
+  test('an upload that can no longer be read whole keeps its readable parts and says so', () => brain(async ({ engine, ctx, root }) => {
+    const first = await savePage(ctx, 'notes/a', 'First.');
+    const requestId = randomUUID(), parts = [page('A', 'The first part. '.repeat(300)), 'The second part. '.repeat(300)], content = parts.join('');
+    const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+    const begun = await op('begin_page_upload').handler(ctx, { slug: 'notes/a', mode: 'replace', total_bytes: Buffer.byteLength(content), sha256: hash(content), expected_revision: first.revision, request_id: requestId }) as { upload_id: string };
+    for (const [part, text] of parts.entries()) await op('upload_page_part').handler(ctx, { upload_id: begun.upload_id, part, text, part_sha256: hash(text) });
+    await stuckSave(engine, root, requestId, () => op('commit_page_upload').handler(ctx, { upload_id: begun.upload_id, wait_ms: 3000 }));
+    await engine.executeRaw('DELETE FROM page_body_staging_parts WHERE part_no=(SELECT max(part_no) FROM page_body_staging_parts)');
+    const { preview, detail } = await repair(engine, 'disk');
+    expect([preview.write_text_path, detail.write_text_path]).toEqual([null, null] as never);
+    expect(readFileSync(join(detail.backup_dir, 'write.partial.md'), 'utf8')).toBe(parts[0]!);
+    expect(detail.next).toContain('could not be read back whole');
   }), 180_000);
 });
