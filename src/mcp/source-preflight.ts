@@ -73,14 +73,15 @@ export async function assertStdioSourceBindable(
  * #13509: what still answers while the source a setting names is gone: who the caller is, what the brain holds, how it is
  * doing, and what became of a save. An agent needs these to help its user choose a source. They read and save no notes.
  */
-export const SOURCE_FREE_TOOLS: ReadonlySet<string> = new Set([
+const SOURCE_FREE_TOOLS: ReadonlySet<string> = new Set([
   'whoami', 'capabilities', 'request_tools', 'sources_list', 'sources_status', 'sources_inspect', 'sources_resolve_path', 'sources_add', 'sources_remove',
   'run_doctor', 'get_health', 'get_brain_health', 'get_status_snapshot', 'get_write_request',
 ]);
 
-/** True when the call itself names the source it means. "Every source" doesn't: this server would search only `default`. */
-export function namesSource(params: Record<string, unknown> | undefined): boolean {
+/** False when the call itself names the source it means. "Every source" doesn't: this server would search only `default`. */
+export function needsBoundSource(tool: string, params: Record<string, unknown> | undefined): boolean {
+  if (SOURCE_FREE_TOOLS.has(tool)) return false;
   const scope = params?.scope as { source?: unknown } | null | undefined;
   const named = (value: unknown) => typeof value === 'string' && value.trim() !== '' && value !== ALL_SOURCES;
-  return named(params?.source_id) || Array.isArray(params?.source_ids) && params.source_ids.some(named) || typeof scope === 'object' && named(scope?.source);
+  return !(named(params?.source_id) || Array.isArray(params?.source_ids) && params.source_ids.some(named) || typeof scope === 'object' && named(scope?.source));
 }
