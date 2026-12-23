@@ -7490,11 +7490,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "since": {
         "type": "string",
-        "description": "Only pages UPDATED on/after this date (YYYY-MM-DD). Use --dated-since for the page's own date."
+        "description": "Only pages UPDATED on/after this date (YYYY-MM-DD, or an age like 7d). Use --dated-since for the page's own date."
       },
       "dated_since": {
         "type": "string",
-        "description": "Only pages whose own date (authored effective date, else frontmatter date/start) is on/after this date (YYYY-MM-DD)."
+        "description": "Only pages whose own date (authored effective date, else frontmatter date/start) is on/after this date (YYYY-MM-DD, or an age like 7d)."
       },
       "recent": {
         "type": "boolean",

@@ -877,6 +877,25 @@ describe('runDream — synthesize targeting flags', () => {
     }
   });
 
+  test('#13482: a blank, missing or impossible date is refused instead of selecting every transcript', async () => {
+    const corpus = mkdtempSync(join(tmpdir(), 'gbrain-dream-corpus-'));
+    try {
+      await engine.setConfig('dream.synthesize.session_corpus_dir', corpus);
+      for (const day of ['2026-01-05', '2026-02-05']) writeFileSync(join(corpus, `${day}-example.txt`), 'User: the launch plan.\nAssistant: noted.\n'.repeat(80));
+      const one = await dreamJson(['--phase', 'synthesize', '--date', '2026-01-05']);
+      expect(one.phases[0].details).toMatchObject({ transcripts_discovered: 1 });
+      for (const flag of ['--date', '--from', '--to']) {
+        for (const value of [[''], ['  '], [], ['2026-13-45'], ['2026-02-30']]) {
+          const r = await dreamExit(['--phase', 'synthesize', '--dry-run', flag, ...value]);
+          expect({ flag, value, code: r.code, stderr: r.stderr }).toEqual({ flag, value, code: 2,
+            stderr: expect.stringMatching(new RegExp(`${flag} (needs a date|".*" is not a date gbrain can read)\\. Nothing was started\\.[^]*${flag} 2026-03-01`)) });
+        }
+      }
+    } finally {
+      rmSync(corpus, { recursive: true, force: true });
+    }
+  });
+
   test('--input implies --phase synthesize and reaches the phase even with no corpus dir configured', async () => {
     const missing = join(repo, '..', 'gbrain-dream-missing-transcript.txt');
     const report = await dreamJson(['--input', missing]);
