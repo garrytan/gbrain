@@ -1,11 +1,9 @@
 /**
  * v0.41.16.0 — LLM fallback for the conversation parser.
  *
- * When every deterministic pattern misses a page and the user has
- * explicitly opted in via
- * `gbrain config set conversation_parser.llm_fallback_enabled true`
- * (D15: opt-IN by default for PRIVACY of chat logs), the extraction
- * orchestrator calls this utility-model parser. The full non-empty body is
+ * When every deterministic pattern misses a page, the extraction
+ * orchestrator calls this utility-model parser unless the owner set
+ * `conversation_parser.llm_fallback_enabled` to false. The full non-empty body is
  * processed in bounded, independently cached chunks.
  *
  * Per D17 (codex outside voice): NO regex inference, NO persistence

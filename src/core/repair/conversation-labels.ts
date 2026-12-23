@@ -65,6 +65,7 @@ import { LABEL_RETIRED_MARKER } from '../facts/conversation-publication.ts';
 import { LEGACY_TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE, stampExtractorVersion } from '../facts/audit-sources.ts';
 import { SEGMENTED_SAMPLE } from './timeline.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
+import { llmFallbackSetting } from '../facts/conversation-types.ts';
 
 export const CONVERSATION_LABELS_INTENT = 'managed_maintenance_conversation_label_retire';
 /** The request slug of every label-retire batch: a dot-led segment, which no page slug may have. */
@@ -164,8 +165,8 @@ async function currentOutcome(db: BrainEngine, page: Page): Promise<{ reason: st
   const { currentConversationVersionToken, splitIntoSegments } = await import('../../commands/extract-conversation-facts.ts');
   const body = await readConversationBodyForParsing(db, page);
   const parse = parseConversation(body, { page });
-  const llmFallback = (await db.getConfig('conversation_parser.llm_fallback_enabled')) === 'true';
-  const skip = conversationSkip(page, body, parse, parse.messages, { llmFallback });
+  const { forced } = await llmFallbackSetting(db);
+  const skip = conversationSkip(page, body, parse, parse.messages, { llmFallback: forced });
   return { reason: skip?.reason ?? null, versionToken: await currentConversationVersionToken(db, page),
     segments: skip ? 0 : splitIntoSegments(parse.messages, {}).length };
 }

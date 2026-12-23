@@ -102,7 +102,7 @@ import { withRefreshingLock, LockUnavailableError } from '../core/db-lock.ts';
 import { assertFactsEmbeddingDimMatchesConfig } from '../core/embedding-dim-check.ts';
 import { writeReceipt, shortRunId } from '../core/extract/receipt-writer.ts';
 import { upsertExtractRollup, classifyRunStop } from '../core/extract/rollup-writer.ts';
-import { ALLOWED_TYPES, ALLOWED_TYPE_ALIASES, isConversationFactsEligiblePage, pageTypesForAllowed, requireParseableConversationFlag, type AllowedType } from '../core/facts/conversation-types.ts';
+import { ALLOWED_TYPES, ALLOWED_TYPE_ALIASES, isConversationFactsEligiblePage, pageTypesForAllowed, requireParseableConversationFlag, llmFallbackSetting, type AllowedType } from '../core/facts/conversation-types.ts';
 import { TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE } from '../core/facts/audit-sources.ts';
 import { resolveDefaultVisibility, tightenToStoredPage, type FactVisibility } from '../core/facts/visibility.ts';
 import { formatSaveTimeResolutionCounts } from '../core/entities/resolve-on-save.ts';
@@ -697,11 +697,12 @@ interface ExtractCoreState {
    */
   cpMap: Map<string, string>;
   /**
-   * Opt-in LLM parser state, resolved once per source run. A null model means
-   * the fallback is disabled and no chat content leaves the deterministic
-   * parser path.
+   * LLM parser state, resolved once per source run. A null model means the
+   * owner turned the fallback off.
    */
   llmFallbackModel: string | null;
+  /** The owner set the fallback on: pages that read as prose are asked about too. */
+  llmFallbackForced: boolean;
   scrubberMode: ConversationNoisePolicy['scrubberMode'];
   noisePolicy: ConversationNoisePolicy;
 }
@@ -925,14 +926,14 @@ async function processPage(
       );
     }
   }
-  // The fallback runs only for a true built-in miss. It never replaces or
-  // polishes a deterministic parse, and it remains unreachable unless the
-  // operator explicitly enables conversation_parser.llm_fallback_enabled.
+  // The fallback runs only for a true built-in miss that does not read as
+  // prose. It never replaces or polishes a deterministic parse.
   if (
     !state.dryRun &&
     messages.length === 0 &&
     parseResult.phase === 'no_match' &&
-    state.llmFallbackModel
+    state.llmFallbackModel &&
+    !conversationSkip(page, body, parseResult, messages, { llmFallback: state.llmFallbackForced })
   ) {
     const fallbackMessages = await runLlmFallback({
       modelStr: state.llmFallbackModel,
@@ -955,7 +956,7 @@ async function processPage(
   // #5025 / N2: undated time-only turns, a single email or a prose
   // meeting/email page end in a not-extractable outcome instead of
   // epoch-dated facts or a rescan every run.
-  const skip = conversationSkip(page, body, parseResult, messages, { llmFallback: Boolean(state.llmFallbackModel) });
+  const skip = conversationSkip(page, body, parseResult, messages, { llmFallback: state.llmFallbackForced });
   if (skip) {
     process.stderr.write(`[extract-conversation-facts] SKIP ${page.slug}: ${skip.message}\n`);
     messages = [];
@@ -1187,12 +1188,9 @@ export async function runExtractConversationFactsCore(
   );
   const workers = workersResolved.workers;
 
-  // Privacy boundary: the parser never sends page content to an LLM unless
-  // this exact DB-plane key is explicitly true. Resolve the model once rather
-  // than probing configuration for every page.
-  const llmFallbackEnabled =
-    (await engine.getConfig('conversation_parser.llm_fallback_enabled')) === 'true';
-  const llmFallbackModel = llmFallbackEnabled
+  // Resolve the model once rather than probing configuration for every page.
+  const llmFallback = await llmFallbackSetting(engine);
+  const llmFallbackModel = llmFallback.on
     ? await resolveModel(engine, {
         tier: 'utility',
         // #3813: last-resort fallback stays key-aware, never hardcoded Anthropic.
@@ -1203,7 +1201,7 @@ export async function runExtractConversationFactsCore(
   const state: ExtractCoreState = {
     result, engine, sourceId, managed, dryRun, force: opts.force ?? false, sleepMs, segmentLimit, types, factVisibility, signal,
     extractor: opts.extractor, noEmbed: opts.noEmbed, disableSidecarRead: opts.disableSidecarRead,
-    cpMap: new Map(), llmFallbackModel, scrubberMode: noisePolicy.scrubberMode, noisePolicy,
+    cpMap: new Map(), llmFallbackModel, llmFallbackForced: llmFallback.forced, scrubberMode: noisePolicy.scrubberMode, noisePolicy,
   };
 
   // Run body. Either inside the externally-provided tracker scope (no
@@ -1919,7 +1917,7 @@ export async function runExtractConversationFacts(
     for (const p of aggregate.grammar_previews ?? []) console.log(`  Preview of ${p.source_id}:${p.slug} under --grammar ${p.grammar ?? 'none'}: ${p.messages} message(s) in ${p.windows} window(s), ${p.windows_to_extract} to extract; a settled run removes ${p.facts_to_collect} conversation fact(s).`);
     if (aggregate.pages_blocked) console.log(`  ${aggregate.pages_blocked} page(s) are blocked at their current version after a request failed; they are retried only once the page changes (each SKIP line names the receipt).`);
     if (aggregate.pages_llm_fallback > 0) {
-      console.log(`  Parsed ${aggregate.pages_llm_fallback} page(s) with the opt-in LLM fallback.`);
+      console.log(`  Parsed ${aggregate.pages_llm_fallback} page(s) with the LLM fallback.`);
     }
     if (aggregate.pages_lock_skipped > 0) {
       console.log(`  Skipped ${aggregate.pages_lock_skipped} page(s) held by another worker / process (will retry next run).`);

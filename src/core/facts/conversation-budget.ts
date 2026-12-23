@@ -10,10 +10,11 @@ import { resolveModel, resolveTierDefault } from '../model-config.ts';
 import { normalizeModelId } from '../model-id.ts';
 import { isModelPriceable, type PricingOverrides } from '../budget/budget-tracker.ts';
 import { pricingSetCommand } from '../budget/no-pricing.ts';
+import { llmFallbackSetting } from './conversation-types.ts';
 
 /** Default USD ceilings cannot account for unpriced chat routes. Explicit
  * ceilings stay fail-closed, including either of the cycle's two cost caps.
- * Check the opt-in parser too: it bills under the same extraction tracker.
+ * Check the fallback parser too: it bills under the same extraction tracker.
  * Runtime and page/segment bounds belong to the caller and are never lifted.
  */
 export async function conversationFactsCostCap(
@@ -24,7 +25,7 @@ export async function conversationFactsCostCap(
 ): Promise<number | undefined> {
   if (explicit) return cap;
   const models = [await getFactsExtractionModel(engine)];
-  if (await engine.getConfig('conversation_parser.llm_fallback_enabled') === 'true') {
+  if ((await llmFallbackSetting(engine)).on) {
     models.push(normalizeModelId(await resolveModel(engine, { tier: 'utility', fallback: resolveTierDefault('utility') })));
   }
   const unpriced = models.find(model => !isModelPriceable(model, 'chat', overrides));

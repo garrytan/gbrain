@@ -5,11 +5,8 @@
  * content-hash cache, fail-open semantics, audit). Extract once;
  * both wrappers are thin (~30 LOC each).
  *
- * Per D15: BOTH polish AND fallback are opt-IN by default (privacy
- * posture for private chat logs). The wrappers check the relevant
- * config flag (`conversation_parser.llm_polish_enabled` /
- * `conversation_parser.llm_fallback_enabled`) before calling here.
- * This base does NOT check enabled flags; the wrappers do.
+ * This base does NOT check enabled flags; the callers do
+ * (`conversation_parser.llm_fallback_enabled`, on unless set to false).
  *
  * Provider/key probing follows `makeJudgeClient` from
  * `src/core/cycle/synthesize.ts:734` — construction-time

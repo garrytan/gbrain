@@ -9,8 +9,8 @@
  *      the highest-scoring; tie-break on declared priority order.
  *   3. Apply the winning pattern (multi-line continuations honored
  *      per D5).
- *   4. If zero matched: optionally call LLM fallback (D15 opt-IN).
- *   5. Optionally polish regex-matched output via LLM (D15 opt-IN).
+ *   4. If zero matched: the caller may call the LLM fallback.
+ *   5. Optionally polish regex-matched output via LLM.
  *   6. Return ParseResult with phase + matched_pattern_id + diagnostics.
  *
  * Behavior contract: PR #1461's 33 tests (27 existing + 6 telegram-

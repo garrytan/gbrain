@@ -908,7 +908,17 @@ describe('runExtractConversationFactsCore', () => {
     expect(result.pages_processed).toBe(1);
   });
 
-  test('LLM fallback is privacy-gated off by default', async () => {
+  test('the LLM fallback runs without being turned on, and a saved false keeps it off', async () => {
+    await engine.unsetConfig('conversation_parser.llm_fallback_enabled');
+    const byDefault = await runExtractConversationFactsCore(engine, {
+      sourceId: 'default',
+      slug: 'conversations/novel-format-example',
+      sleepMs: 0,
+    });
+    expect(byDefault.pages_llm_fallback).toBe(1);
+    expect(fallbackCalls).toBeGreaterThan(0);
+    fallbackCalls = 0;
+    await engine.setConfig('conversation_parser.llm_fallback_enabled', 'false');
     const result = await runExtractConversationFactsCore(engine, {
       sourceId: 'default',
       slug: 'conversations/novel-format-example',

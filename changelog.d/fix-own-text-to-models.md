@@ -3,6 +3,7 @@
 ### Changed
 
 - iMessage days and diary pages now go to atom extraction, and diary pages also to fact and timeline-event extraction. They were left out because they are personal. Atoms, facts and events keep the page's visibility, so people who can't read the page can't read them either. Existing pages are caught up under the atom extraction caps you already have.
+- Chat pages in a format GBrain doesn't recognize now go to your utility model to be read during conversation fact extraction, instead of being skipped until you turned that on. Pages that read as prose still settle for free. `gbrain config set conversation_parser.llm_fallback_enabled false` turns it off.
 - `gbrain facts relink` sends private facts to the fact-extraction model like all others. `--include-private` still works and no longer changes anything; the $1 default cap and `--no-llm` stay.
 - The people model check (`cycle.synthesize_people.enabled`, off by default) follows the model and sources you configure. Changing the model or adding a source used to stop it until you turned it on again.
 - With the Anthropic batch route on, private pages, owner-only sources and chat transcripts batch at half price like every other page. Turning the route on prints once how long Anthropic keeps a batch. `gbrain batch allow` is no longer needed, and `gbrain batch revoke` fails because it no longer holds anything back.

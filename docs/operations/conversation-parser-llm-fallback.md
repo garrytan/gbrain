@@ -3,35 +3,35 @@
 The conversation parser has two stages:
 
 1. A deterministic registry recognizes known transcript formats.
-2. An optional LLM fallback parses pages that every built-in pattern rejects.
+2. An LLM fallback parses pages that every built-in pattern rejects, with the
+   configured utility-tier model.
 
-The second stage is disabled by default. Enabling it is a privacy decision
-because unmatched transcript text can be sent to the configured utility-tier
-model provider.
+The second stage is on by default. A page that reads as prose (meeting notes
+without speaker turns) settles as prose without a model call.
 
-## Enable or disable the fallback
+## Turn the fallback off or widen it
 
-Enable it for the current brain:
-
-```bash
-gbrain config set conversation_parser.llm_fallback_enabled true
-```
-
-Disable it:
+Turn it off for the current brain:
 
 ```bash
 gbrain config set conversation_parser.llm_fallback_enabled false
 ```
 
-The key is registered explicitly, so neither command needs `--force`.
-Values other than the exact string `true` leave the fallback disabled.
+Also ask the model about pages that read as prose:
+
+```bash
+gbrain config set conversation_parser.llm_fallback_enabled true
+```
+
+The key is registered explicitly, so neither command needs `--force`. `false`,
+`0`, `no` and `off` turn the fallback off.
 
 The setting affects conversation fact extraction. It does not make the
 synchronous `conversation-parser scan` command call a model.
 
 ## Select the utility model and run a canary
 
-Inspect the model routing before enabling a production run:
+Inspect the model routing:
 
 ```bash
 gbrain models
@@ -68,7 +68,8 @@ For each eligible conversation page, extraction:
 2. Calls `parseConversation(body, { page })`.
 3. Uses the deterministic messages when any built-in pattern succeeds.
 4. Calls the LLM fallback only when the parse phase is exactly `no_match`, the
-   message list is empty, the opt-in key is `true`, and this is not a dry run.
+   message list is empty, the key is not off, the page does not read as prose
+   (unless the key is `true`), and this is not a dry run.
 5. Splits accepted fallback messages into the normal extraction segments.
 
 The fallback never replaces, edits, or polishes a successful deterministic
@@ -181,14 +182,14 @@ fallback returned at least one valid message. The command also logs:
 ```
 
 The multi-source CLI summary reports the total number of fallback-parsed pages.
-A zero count means either the fallback was disabled, deterministic patterns
+A zero count means either the fallback was off, deterministic patterns
 handled every page, or fallback attempts returned no valid messages.
 
 ## Maintainer contracts
 
 Keep these boundaries intact when changing the fallback:
 
-- Default off. Page text must not reach the fallback without the exact opt-in.
+- On unless the owner turned it off.
 - Never call the provider during `--dry-run`.
 - Deterministic first. Invoke it only for phase `no_match`.
 - One model resolution per source run, not per page.
@@ -213,7 +214,7 @@ Keep these boundaries intact when changing the fallback:
 
 The focused tests cover:
 
-- default-off behavior with zero fallback calls;
+- default-on behavior, and zero fallback calls once the key is `false`;
 - enabled dry-run behavior with zero provider calls;
 - exact config-key registration;
 - a successful production-path fallback;
