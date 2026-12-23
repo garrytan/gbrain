@@ -43,13 +43,23 @@ visibility: private
 For a fact: `gbrain remember "<fact>" --visibility private --provenance "<where it comes from>"`. To open a page again,
 change the line to `visibility: world`.
 
-**Your agent reads as you only if its connection belongs to you.** A connection that belongs to nobody can save a
-private page and then not find it again. Name yourself as the owner and tie the connection to you:
+**Your agent reads as you only if its connection belongs to you.** On a brain only you use, `gbrain setup claude-code`
+and `gbrain setup codex` see to that. If the brain already has private pages, setup asks first, because you may have
+kept them from your agent on purpose:
+
+```bash
+gbrain setup claude-code --as-owner          # yes, my agent may read what is private
+gbrain setup claude-code --no-stdio-member   # no
+```
+
+A connection that belongs to nobody can save a private page and then not find it again. That is still the case for a
+gbrain plugin's connection, and for brains set up by an earlier version until you run setup again. On a brain with
+other members, name the owner and tie your own connection yourself:
 
 ```bash
 gbrain access member add <your-id>
 gbrain access owner set <your-id>
-gbrain setup claude-code --stdio-member <your-id>   # or: gbrain setup codex --stdio-member <your-id>
+gbrain setup claude-code --stdio-member <your-id>
 ```
 
 Don't tie an agent that other people talk to, such as one in a group chat. It would read your private pages for

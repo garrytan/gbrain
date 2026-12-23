@@ -23,6 +23,7 @@ import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { openclawStateDir } from '../core/setup/brain-first.ts';
 import { chosenBrainEnv, companySourceFirst, COMPANY_SOURCE, labelsInCompany, mintedKeysReadCalls, shapeArgv, type BrainShape, type LayoutOutcome } from './setup-brain-layout.ts';
+import type { Notice } from '../core/agent-output.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { ACCESS_ID_RE } from '../core/access/principals.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
@@ -72,6 +73,42 @@ function isScript(path: string | null): boolean {
     const fd = openSync(path, 'r');
     try { const head = Buffer.alloc(2); return readSync(fd, head, 0, 2, 0) === 2 && head.toString('latin1') === '#!'; } finally { closeSync(fd); }
   } catch { return false; }
+}
+
+/**
+ * A one-person brain's own agent: the owner this run ties the harness entry to, so the agent reads what is marked private.
+ * `name`: the brain has no owner yet, so setup names this one. `ask`: what the entry would read from now on and doesn't
+ * today; the user says yes first (--as-owner). Null leaves the entry as it is: several people, an owner nobody recorded,
+ * a harness here that several people talk to, a plugin's entry, --no-stdio-member, or a brain that couldn't be read.
+ */
+export interface SoloOwner { member: string; name: boolean; ask: { pages: number; facts: number } | null }
+export function soloOwner(flags: ServesFlags & { noStdioMember?: boolean; asOwner?: boolean }, status: ServesStatus | null, hasBrain: boolean, entry: EntryBinding, shared: boolean): SoloOwner | null {
+  if (flags.serves === 'several' || flags.noStdioMember || entry.member || shared || (hasBrain && !status)) return null;
+  const member = status?.owner ?? loginOwnerId();
+  if (!member || (status && (status.serves !== 'one' || status.stdio_member || (!status.owner && (status.owner_inactive || status.enabled_members.some(m => m !== member)))))) return null;
+  const only = status ? status.owner_only ?? null : { pages: 0, facts: 0 };
+  if (!only) return null;
+  return { member, name: !status?.owner, ask: !flags.asOwner && only.pages + only.facts > 0 ? only : null };
+}
+
+/** Adds the member and names it the brain's owner; the child's error when it can't. */
+export function nameSoloOwner(launcher: string, member: string): string | null {
+  for (const args of [['access', 'member', 'add', member], ['access', 'owner', 'set', member]]) {
+    const r = child(launcher, args);
+    if (!r.ok) return (r.stderr || r.stdout).trim().split('\n')[0] || `gbrain ${args.join(' ')} failed`;
+  }
+  return null;
+}
+
+/** What setup says when private pages exist and nobody has said yes yet. */
+export function soloOwnerAsk(harness: string, label: string, solo: SoloOwner): Notice {
+  const { pages, facts } = solo.ask!;
+  const what = [pages ? `${pages} page${pages === 1 ? '' : 's'}` : '', facts ? `${facts} fact${facts === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+  return { code: 'setup_private_unread', kind: 'ask',
+    why: `This brain keeps ${what} private, and this ${label} connection can't read them. It could once it belongs to the brain's owner, ${solo.member}. Setup changed nothing about that.`,
+    user_message: `Your brain has ${what} that only you can read. ${label} can't read them today. Should it, from now on? It would then also find again what it marks private itself. If you kept something private from your own agent, say no.`,
+    fix: { ask_user: true, argv: ['gbrain', 'setup', harness, '--as-owner'], consent: [], actor: 'user', requires_exclusive: false,
+      why: `Ties only this ${label} entry to ${solo.member}, so its sessions read what is private. gbrain setup ${harness} --no-stdio-member leaves it as it is, without this question.` } };
 }
 
 export interface ProofLine { member: string; own: number; leaked: string[] }
@@ -157,8 +194,8 @@ export function servesRoster(flags: ServesFlags, harness: string): string[] | Op
 }
 
 /** The brain's serves view through a child, or the child's error when it cannot read the brain. */
-export function readServesStatus(launcher: string, opts?: { timeoutMs?: number }): { status: ServesStatus } | { error: string } {
-  const r = child(launcher, ['access', 'serves', '--json', '--no-open-pages'], {}, opts?.timeoutMs);
+export function readServesStatus(launcher: string, opts?: { timeoutMs?: number; ownerOnly?: boolean }): { status: ServesStatus } | { error: string } {
+  const r = child(launcher, ['access', 'serves', '--json', '--no-open-pages', ...(opts?.ownerOnly ? ['--owner-only'] : [])], {}, opts?.timeoutMs);
   const status = r.ok ? parsed<ServesStatus>(r.stdout) : null;
   return status && 'serves' in status ? { status } : { error: (r.stderr || r.stdout).trim() || 'gbrain access serves --json printed nothing' };
 }
@@ -263,7 +300,7 @@ export function servesPreflight(flags: ServesFlags, launcher: string, harness: s
     return opError('setup_owner_conflict', `A live stdio serve started by this registration holds the PGLite brain, and ${flags.serves === 'several' ? 'labelling several people needs to write to it' : `checking that ${named} is an enabled member needs to read it`}; nothing was written.`,
       `Quit the ${harness} session that started it, then run setup again.`, { reason: 'live_serve', docs: 'docs/guides/repair.md#setup-owner-conflict' });
   }
-  const read = hasBrain && !liveOurs ? readServesStatus(launcher) : null;
+  const read = hasBrain && !liveOurs ? readServesStatus(launcher, { ownerOnly: true }) : null;
   if (read && 'error' in read) return servesUnreadable(read.error, harness);
   const status = read?.status ?? null;
   if (flags.serves === 'several') {

@@ -247,6 +247,13 @@ already names a member, one a plugin serves, or one on a host running OpenClaw o
 Hermes; `--no-stdio-member` leaves the entry unbound. With `--transcripts`, setup
 prints one line per imported call with its readers, and each name it could not
 match with the `gbrain repair visibility` command that adds a reader.
+**A brain only you use:** setup names you its owner (your login name as a member id) and
+ties this harness's entry to you, so your agent finds what is [marked private](privacy.md).
+If the brain already holds private pages or facts, setup says how many and changes nothing
+until you say yes: `gbrain setup claude-code --as-owner` (or `codex`). `--no-stdio-member`
+leaves the entry bound to nobody. Setup never does this where OpenClaw or Hermes is
+installed, where a gbrain plugin serves the harness, or on a brain with other members.
+
 For a Claude Code or Codex install only one person uses, bind that harness alone:
 `gbrain setup claude-code --stdio-member <member>` (or `codex`) writes
 `serve --stdio-member <member>` into that harness's MCP entry, so its sessions read
@@ -254,7 +261,7 @@ as that member, including pages only that member may read. Other harnesses on th
 machine, and other machines that open the same brain (PGLite or Postgres), are
 unchanged. The member must be enabled (or one of `--members` in the same run).
 Re-runs, `gbrain post-upgrade` and doctor fixes keep the entry's member and never
-add one outside that company case; `--no-stdio-member` removes it, also on a brain that serves several
+add one outside those two cases; `--no-stdio-member` removes it, also on a brain that serves several
 people. Setup refuses `--stdio-member` where OpenClaw or Hermes is installed,
 because those harnesses serve several people, and `gbrain serve` refuses to start
 with the flag there too: a bot that answers several people runs

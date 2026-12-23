@@ -1,7 +1,7 @@
 /**
  * GST-363 (PR 1): `gbrain access serves`, the labelling half of a brain that serves several people.
  *
- *   gbrain access serves [--json] [--no-open-pages]      Read-only: one or several, why, owner, stdio member, open pages
+ *   gbrain access serves [--json] [--no-open-pages] [--owner-only]  Read-only: one or several, why, owner, stdio member, open pages, what only the owner reads
  *   gbrain access serves several --members a,b [--members-file f] [--source id] [--labelled-only] [--owner id] [--yes] [--json]
  *
  * `several` previews, then with --yes: writes config access.serves = several, adds each member (existing ones are
@@ -42,6 +42,7 @@ import { normalizeRule, ruleIdForPrefix, type FolderRule } from '../core/access/
 import { addMember, assertAccessId, getMember, listMembers, parseIdList } from '../core/access/members.ts';
 import { hintReaders, ownerMemberId, ownerView, setOwner } from '../core/access/owner.ts';
 import { stdioMemberId } from '../core/access/caller.ts';
+import { privatePagesFilterFragment } from '../core/search/private-visibility.ts';
 import { brainServes, SERVES_KEY, unlabeledPeopleFolders, type PeopleFolder, type ServesView } from '../core/access/serves.ts';
 import { setMemberLabelledOnly } from '../core/access/labelled-only.ts';
 import { COMPANY_SOURCE_ID, memberKeyReadSources, openPagesLines, readOpenPages, type OpenPagesError, type OpenPagesRead } from '../core/access/open-pages.ts';
@@ -60,7 +61,7 @@ export const memberKeyDir = (): string => join(configDir(), MEMBER_KEY_DIR);
 
 type RuleWrite = { store: string; revision: number | null; state: string; git_commit?: string | null };
 
-export interface ServesStatus extends ServesView { owner: string | null; stdio_member: string | null; open_pages?: OpenPages | null; open_pages_error?: OpenPagesError }
+export interface ServesStatus extends ServesView { owner: string | null; stdio_member: string | null; owner_only?: { pages: number; facts: number }; owner_inactive?: true; open_pages?: OpenPages | null; open_pages_error?: OpenPagesError }
 
 type Step = 'members' | 'owner' | 'labelled_only' | 'rules' | 'keys' | 'config';
 export interface ServesReceipt {
@@ -122,10 +123,19 @@ export function gitRootAbove(dir: string): string | null {
   }
 }
 
-export async function servesStatus(engine: BrainEngine, opts: { openPages?: boolean } = {}): Promise<ServesStatus> {
+/** What an owner's connection reads and one bound to nobody doesn't: private pages and facts, and pages kept in an owner-only source. */
+async function ownerOnlyCounts(engine: BrainEngine): Promise<{ pages: number; facts: number }> {
+  const count = async (sql: string) => Number((await engine.executeRaw<{ n: number | string }>(sql))[0]?.n ?? 0);
+  return {
+    pages: await count(`SELECT count(*) AS n FROM pages p WHERE p.deleted_at IS NULL AND p.page_readers IS NULL AND p.folder_rule_ids IS NULL AND NOT ${privatePagesFilterFragment('p')}`),
+    facts: await count(`SELECT count(*) AS n FROM facts WHERE visibility = 'private' AND expired_at IS NULL`),
+  };
+}
+
+export async function servesStatus(engine: BrainEngine, opts: { openPages?: boolean; ownerOnly?: boolean } = {}): Promise<ServesStatus> {
   const view = await brainServes(engine);
   const live = (id: string | null) => (id && view.enabled_members.includes(id) ? id : null);
-  const status: ServesStatus = { ...view, owner: live(await ownerMemberId(engine)), stdio_member: live(await stdioMemberId(engine)) };
+  const status: ServesStatus = { ...view, owner: live(await ownerMemberId(engine)), stdio_member: live(await stdioMemberId(engine)), ...(opts.ownerOnly ? { owner_only: await ownerOnlyCounts(engine), ...((await ownerView(engine)).inactive ? { owner_inactive: true as const } : {}) } : {}) };
   return view.serves === 'several' && opts.openPages !== false ? { ...status, ...await readOpenPages(engine) } : status;
 }
 
@@ -448,11 +458,12 @@ export const receiptOk = (r: ServesReceipt): boolean => !r.error && !blocked(r) 
 
 export async function runAccessServes(engine: BrainEngine, mode: string | undefined, args: string[], json: boolean, flagValue: (args: string[], name: string) => string | undefined): Promise<void> {
   if (mode === undefined) {
-    const s = await servesStatus(engine, { openPages: !args.includes('--no-open-pages') });
+    const s = await servesStatus(engine, { openPages: !args.includes('--no-open-pages'), ownerOnly: args.includes('--owner-only') });
     console.log(json ? JSON.stringify(s, null, 2) : [
       `This brain serves ${s.serves === 'several' ? 'several people' : 'one person'} (${s.from === 'config' ? `config ${SERVES_KEY}` : `${s.enabled_members.length} enabled member(s)`}).`,
       `  Enabled members: ${s.enabled_members.join(', ') || 'none'}`,
       `  Owner: ${s.owner ?? 'none'}; stdio server reads as: ${s.stdio_member ?? 'nobody in particular (unbound)'}`,
+      ...(s.owner_only ? [`  Only the owner reads: ${s.owner_only.pages} page(s), ${s.owner_only.facts} fact(s)`] : []),
       ...(s.serves === 'several' && s.open_pages !== undefined ? openPagesLines({ open_pages: s.open_pages ?? null, ...(s.open_pages_error ? { open_pages_error: s.open_pages_error } : {}) }) : [])].join('\n'));
     return;
   }
