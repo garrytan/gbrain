@@ -13,6 +13,7 @@ import { parseMarkdown, parseMarkdownHead, serializeMarkdown } from '../markdown
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { OperationError } from '../ops/contract.ts';
+import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { withStoredFactsFence } from './fence-carry.ts';
 
 export interface PageFileSource { engine: BrainEngine; sourceId: string; dir: string; tag: string; log: (line: string) => void }
@@ -22,12 +23,19 @@ export interface PageFileSource { engine: BrainEngine; sourceId: string; dir: st
  * `# comment`, and it names no other page as its `slug`. The parser takes other openings too and drops the other two, so
  * no comparison with a stored page would show them. A `#` inside a quoted value is no comment, and neither is one in a
  * block that is exactly what gbrain's own serializer makes of its values.
+ *
+ * The comparison also drops a `tags` item that is no plain value, and it skips the fields gbrain stamps (`captured_at`,
+ * ...). Those may differ from the stored page only by another stamp, which has no spaces, never by words.
  */
-function plainFrontmatter(text: string, slug: string): boolean {
+function plainFrontmatter(text: string, slug: string, stored: Record<string, unknown>): boolean {
   const head = /^---\r?\n([^]*?)\r?\n---\s*(?:\r?\n|$)/.exec(text)?.[1];
   if (head === undefined) return false;
   const { type, title, tags, ...rest } = parseMarkdownHead(text).frontmatter;
   if (rest.slug !== undefined && rest.slug !== slug) return false;
+  const isObject = (value: unknown) => typeof value === 'object' && value !== null && !(value instanceof Date);
+  if (Array.isArray(tags) ? tags.some(isObject) : isObject(tags)) return false;
+  if (HASH_EPHEMERAL_FRONTMATTER_KEYS.some(key => (isObject(rest[key]) || typeof rest[key] === 'string' && /\s/.test(rest[key]))
+    && JSON.stringify(rest[key]) !== JSON.stringify(stored[key]))) return false;
   const value = /((?:^|:|-|\[|,)\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?=\s*(?:$|[\],:]|\s#))/g;
   if (!head.split(/\r?\n/).some(line => /(?:^|\s)#/.test(line.replace(value, '$1""')))) return true;
   return serializeMarkdown(rest, '', '', { type: String(type), title: String(title), tags: Array.isArray(tags) ? tags.map(String) : [] }).startsWith(`---\n${head}\n---\n`);
@@ -43,7 +51,7 @@ async function reasonToKeep(source: PageFileSource, slug: string, file: string, 
   if (!snapshot) return 'the brain has no page left to compare it with';
   try {
     parseMarkdown(text, `${slug}.md`);
-    if (!plainFrontmatter(text, slug)) return FOREIGN;
+    if (!plainFrontmatter(text, slug, snapshot.page.frontmatter ?? {})) return FOREIGN;
   } catch { return FOREIGN; }
   const before = await firstTextWrite(engine, sourceId, slug);
   const kept = before === null ? FOREIGN : 'someone changed the text of the page with gbrain, and the file may hold their words';

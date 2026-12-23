@@ -239,6 +239,18 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
       writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', `\n${key}: "ask Bob before Friday"\n`));
       await stays(b);
     });
+    for (const [what, lines] of [
+      ['a list item with a colon under `tags`', 'tags:\n  - todo: ask Bob before Friday'],
+      ['a mapping under `tags`', 'tags:\n  todo: ask Bob before Friday'],
+      ['text in `captured_at`', 'captured_at: "at the cafe, ask Bob before Friday"'],
+    ] as const) on(`${what} counts as a note`, kind, async b => {
+      writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', `\n${lines}\n`));
+      await stays(b);
+    });
+    on('a stamp of gbrain that is out of date in the file does not hold it back', kind, async b => {
+      writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', '\ncaptured_at: "2026-01-01T00:00:00Z"\natoms_scan_hash: "abc"\n'));
+      await goes(b);
+    });
     on('a file gbrain cannot parse stays', kind, async b => { writeFileSync(b.file, `---ruby\n${readFileSync(b.file, 'utf8')}`); await stays(b); });
     on('a link at the path stays, and so does what it leads to', kind, async b => {
       const real = `${b.file}.real`;
