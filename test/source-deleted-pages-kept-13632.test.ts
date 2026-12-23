@@ -12,6 +12,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { deleteConnectorPage, type ConnectorPublishCtx } from '../src/core/connectors/api-source.ts';
 import { checkKeptDeletedPages } from '../src/commands/doctor/checks/purge-parks.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../src/core/facts/retire.ts';
+import { applyHistoryPrune, planHistoryPrune } from '../src/core/page-state/history-prune.ts';
 import { compactWriteReceipts } from '../src/core/persistence/journal.ts';
 import { runPages } from '../src/commands/pages.ts';
 import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
@@ -337,6 +338,20 @@ describe('the owner\'s additions count however they were saved', () => {
       expect((await engine.executeRaw(`SELECT 1 FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.source_id=$1 AND p.slug=$2 AND v.compiled_truth LIKE '%My own note%'`, [f.id, slug])).length).toBeGreaterThan(0);
     }
   }), 360_000);
+
+  test('such an edit still counts once the older versions were pruned', () => each(async (engine, isManaged) => {
+    const f = await github(engine, isManaged);
+    await edit(engine, f.id);
+    await f.change();
+    await unrecorded(engine, f.id, isManaged, false);
+    const plan = await planHistoryPrune(engine, { slug, sourceId: f.id, keep: 1 });
+    expect((await applyHistoryPrune(engine, plan)).versions).toBeGreaterThan(0);
+    const left = await engine.getVersions(slug, { sourceId: f.id });
+    expect(left.map(version => version.compiled_truth.includes('My own note'))).toEqual([true]);
+    await f.sync({ full: true });
+    await f.deleteItem();
+    expect(await keptAfterPurge(engine, f.id, isManaged)).toEqual([{ ...NONE, edited_text: true }]);
+  }), 240_000);
 
   test('a page from before writers were recorded that nobody edited is erased', () => each(async (engine, isManaged) => {
     const f = await github(engine, isManaged);

@@ -46,15 +46,15 @@ const writerSql = (row: string, requestId: string) => `CASE WHEN ${channel(row)}
 
 /**
  * The page's text, now or in a saved version, was written by a person or agent and not by its importer. A text whose writer
- * was not recorded counts when it differs from the oldest text saved, which is what the importer first wrote, unless the
- * page names its connector as the author of exactly this text.
+ * was not recorded counts when it differs from the oldest text saved, which is what the importer first wrote, or when older
+ * versions were pruned and that text is gone; not when the page names its connector as the author of exactly this text.
  */
 export const OWNER_TEXT_SQL = (alias: string) => `EXISTS (SELECT 1 FROM (
       SELECT ${alias}.compiled_truth AS body, CASE WHEN ${channel(alias)} ~ '${UNKNOWN_CHANNEL}' AND starts_with(${alias}.content_author, 'connector:') AND ${alias}.content_author_hash = ${alias}.content_hash
         THEN 'system' ELSE ${writerSql(alias, 'revision_write_request_id')} END AS writer
       UNION ALL SELECT sdv.compiled_truth, ${writerSql('sdv', 'write_request_id')} FROM page_versions sdv WHERE sdv.page_id = ${alias}.id) sdx
       WHERE sdx.writer = 'owner' OR (sdx.writer = 'unknown'
-        AND ${proseSql('sdx.body')} <> ${proseSql(`(SELECT sdo.compiled_truth FROM page_versions sdo WHERE sdo.page_id = ${alias}.id ORDER BY sdo.id LIMIT 1)`)}))`;
+        AND (${alias}.version_history_gap_at IS NOT NULL OR ${proseSql('sdx.body')} <> ${proseSql(`(SELECT sdo.compiled_truth FROM page_versions sdo WHERE sdo.page_id = ${alias}.id ORDER BY sdo.id LIMIT 1)`)})))`;
 
 /** Kinds whose deletions are not recorded: pages named after a person (#13087), and works the owner removes himself. */
 export const UNRECORDED_KINDS: readonly string[] = ['google', 'apple-contacts', 'published-works'];
