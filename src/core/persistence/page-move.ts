@@ -125,6 +125,9 @@ function targetPath(slug: string, old: OldFile | null): string {
   return old && resolveSlugForPath(old.path) === slug ? old.path : `${slug}.md`;
 }
 
+/** Does an access rule of its source, also one still being applied, decide who reads page `p`? */
+const RULED_SQL = '(p.folder_rule_ids IS NOT NULL OR gbrain_access_folder_rules(p.source_id, p.slug) IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug))';
+
 async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, slug: string, madeFrom: string | null, open: boolean): Promise<MovePlanPage | MoveBlock | 'already_moved'> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: from.id });
   const there = await engine.readPageSnapshot(slug, { sourceId: to.id, includeDeleted: true });
@@ -136,7 +139,7 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
     there.page.deleted_at ? `Restore it (gbrain restore ${slug} --source ${to.id}) or wait until it is gone for good, 72 hours after it was deleted.` : 'Bring the two texts together in one page and delete the other, then try again.');
   const page = snapshot.page, pageId = Number(page.id), keys = keysOf(from, to, { slug, page_id: pageId });
   if (isSegmentedPage(page)) return block(slug, 'page_too_large', 'The page is stored in pieces because it is over 1 MiB; such a page can\'t move yet.', 'Leave it where it is, or split it.');
-  const [state] = await engine.executeRaw<{ rules: boolean; purged: boolean; git: boolean; content_hash: string | null }>(`SELECT p.folder_rule_ids IS NOT NULL AS rules,
+  const [state] = await engine.executeRaw<{ rules: boolean; purged: boolean; git: boolean; content_hash: string | null }>(`SELECT ${RULED_SQL} AS rules,
     EXISTS (SELECT 1 FROM page_purges x WHERE x.source_id=$2 AND x.content_hash=p.content_hash) AS purged,
     EXISTS (SELECT 1 FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE r.source_id=p.source_id AND r.slug=p.slug AND e.kind='git' AND e.state IN ('queued','running')) AS git
     FROM pages p WHERE p.id=$1`, [pageId, to.id]);
@@ -187,7 +190,8 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
     return typeof entry === 'object' && !('code' in entry);
   };
   for (const slug of slugs) {
-    if (!await add(slug, null)) continue;
+    // A run that stopped after the page left what was made from it behind, so those are looked for again.
+    if (!await add(slug, null) && !plan.already_moved.includes(slug)) continue;
     for (const child of await madeOnlyFrom(engine, from.id, slug)) if (!slugs.includes(child)) await add(child, slug);
   }
   return { ...plan, hash: digest(['page-move-v1', from.incarnation, to.incarnation, plan]) };
@@ -208,12 +212,12 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promis
   const batch = `page-move:${plan.hash.slice(0, 16)}`;
   const lost = new Set<string>();
   for (const page of plan.pages) {
-    // What was made from a page that stayed stays with it.
+    // What was made from a page that hasn't moved yet stays with it; the next run finds it.
     if (page.made_from && lost.has(page.made_from)) continue;
     const requestId = randomUUID();
     try {
       const held = (await carryPrivate(engine, [{ id: page.page_id, source_id: plan.from, slug: page.slug }], batch)).get(page.page_id);
-      if (held) throw opError('derived_page_would_open', `${held.slug ?? 'A page made from it'} is private only through this page and couldn't be marked private: ${held.reason}`, 'Mark that page private yourself, then try again.');
+      if (held) throw opError('visibility_not_applied', `${held.slug ?? 'A page made from it'} is private only through this page and couldn't be marked private: ${held.reason}`, 'Mark that page private yourself, then try again.');
       if (page.marks_private) await markPagePrivate(engine, { id: page.page_id, source_id: plan.from, slug: page.slug }, batch);
       const now = await currentPin(engine, plan.from, page);
       const target = await maintenancePreflight(engine, plan.to, undefined, { requireOwner: page.new_path !== null });
@@ -222,8 +226,8 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promis
       const intent: MoveIntent = { kind: PAGE_MOVE_INTENT, expected_revision: null, path: page.new_path,
         from: { source_id: plan.from, incarnation: from.incarnation, page_id: page.page_id, revision: now.revision, file: now.file },
         cleanup: now.file ? { request_id: randomUUID(), authority: source.writer, worktree_id: source.binding!.worktree_id, topology_generation: String(source.binding!.topology_generation) } : null };
-      const receipt = await (page.new_path ? submitMaintenanceIntent(engine, target, page.slug, intent, requestId) : submitDatabaseMaintenanceIntent(engine, target, page.slug, intent, requestId));
-      if (receipt.state !== 'committed') { outcomes.push({ slug: page.slug, status: 'pending', request_id: requestId, new_path: page.new_path, git_state: null }); continue; }
+      const receipt = await ifSettled(page.new_path ? submitMaintenanceIntent(engine, target, page.slug, intent, requestId) : submitDatabaseMaintenanceIntent(engine, target, page.slug, intent, requestId));
+      if (receipt?.state !== 'committed') { lost.add(page.slug); outcomes.push({ slug: page.slug, status: 'pending', request_id: requestId, new_path: page.new_path, git_state: null }); continue; }
       outcomes.push(await settleCleanup(engine, source, intent, { slug: page.slug, status: 'moved', request_id: requestId, new_path: page.new_path,
         git_state: ((receipt.persistence as { git_state?: string } | undefined)?.git_state) ?? null }));
     } catch (error) {
@@ -244,11 +248,19 @@ async function currentPin(engine: BrainEngine, sourceId: string, page: MovePlanP
   return { revision: snapshot.revision, file: drift.path && drift.file_hash ? { path: drift.path, hash: drift.file_hash } : null };
 }
 
+/** The receipt, or null while the accepted write is still waiting for its writer. */
+async function ifSettled<T>(write: Promise<T>): Promise<T | null> {
+  try { return await write; } catch (error) {
+    if ((error as { code?: unknown })?.code === 'write_pending') return null;
+    throw error;
+  }
+}
+
 async function settleCleanup(engine: BrainEngine, source: MaintenanceAuthority, intent: MoveIntent, moved: MoveOutcome): Promise<MoveOutcome> {
   if (!intent.cleanup) return moved;
   try {
     const row = await getWriteRequest(engine, source.writer.principal, intent.cleanup.request_id);
-    const receipt = row ? await awaitExistingMaintenanceRequest(engine, source, row) : null;
+    const receipt = row ? await ifSettled(awaitExistingMaintenanceRequest(engine, source, row)) : null;
     return receipt?.state === 'committed' ? moved : { ...moved, status: 'moved_old_file_pending' };
   } catch (error) {
     return { ...moved, status: 'moved_old_file_kept', code: (error as OperationError).code, why: (error as Error).message };
@@ -289,6 +301,7 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
       const [source] = await tx.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation::text AS incarnation, archived FROM sources WHERE id=$1 FOR SHARE', [from.source_id]);
       if (!source || source.archived || source.incarnation !== from.incarnation) throw changedSince(row, 'its source was archived or replaced');
       await readMoving(tx, row, intent);
+      if ((await tx.executeRaw(`SELECT 1 FROM pages p WHERE p.id=$1 AND ${RULED_SQL}`, [from.page_id])).length) throw changedSince(row, 'an access rule covers it now');
       const keys = moveKeys(row, intent);
       if ((await targetLeftovers(tx, keys)).length || await sharedSecret(tx, keys)) throw changedSince(row, 'the target source got rows with its name');
     },

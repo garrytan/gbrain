@@ -12,6 +12,9 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { movedTables, STAYS } from '../src/core/persistence/page-move-rows.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -19,6 +22,7 @@ import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { callWithToken, mintMemberToken } from './helpers/token-caller.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const op = (name: string) => operations.find(candidate => candidate.name === name)!;
 const page = (title: string, body: string, extra = '') => `---\ntype: note\ntitle: ${title}\n${extra}---\n\n${body}\n`;
@@ -67,6 +71,7 @@ async function move(engine: BrainEngine, slugs: string[], from: string, to: stri
 
 const where = async (engine: BrainEngine, slug: string) => engine.executeRaw<{ id: number; source_id: string; source_path: string | null }>(
   'SELECT id, source_id, source_path FROM pages WHERE slug=$1 AND deleted_at IS NULL ORDER BY source_id', [slug]);
+const head = (root: string) => git(root, 'rev-parse', 'HEAD').trim();
 const atHead = (root: string, path: string) => { try { return git(root, 'show', `HEAD:${path}`); } catch { return null; } };
 const sync = async (engine: BrainEngine) => { for (const sourceId of SOURCES) await performManagedSync(engine, { sourceId, noPull: true, noEmbed: true, noExtract: true, full: true }); };
 
@@ -112,4 +117,174 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
     expect(await state()).toEqual(had);
     expect([atHead(root, 'notes/plan.md'), atHead(other, 'notes/plan.md')]).toEqual([bytes, null]);
   }), 240_000);
+
+  test('facts, withdrawals, links set by hand, takes and what was made from the page go along; a withdrawn fact stays withdrawn', () => twoSources(databaseUrl, async ({ engine, ctx, root, other, put }) => {
+    const call = (name: string, params: Record<string, unknown>, sourceId = 'default') => op(name).handler({ ...ctx, sourceId }, { request_id: randomUUID(), wait_ms: 30_000, ...params }) as Promise<any>;
+    await put('default', 'people/bob-example', page('Bob Example', 'Bob.'));
+    await put('default', 'talks/launch', page('Launch talk', 'Alice Example and Bob Example talked about the launch.', PRIVATE));
+    await call('add_link', { from: 'talks/launch', to: 'people/bob-example', link_type: 'related_to' });
+    await call('add_link', { from: 'people/bob-example', to: 'talks/launch', link_type: 'related_to' });
+    await call('takes_add', { slug: 'talks/launch', claim: 'The launch slips a week', kind: 'bet', holder: 'brain' });
+    // As the conversation reader stores them: tied to the page, but written in no file.
+    let rows = 100;
+    const store = (row: never, sourceId: string) => engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.insertFacts([{ ...row as object, row_num: ++rows } as never], { source_id: sourceId }), TEST_WRITE_ATTRIBUTION)).then(stored => ({ id: stored.ids[0]! }));
+    const fact = (text: string, sourceId: string, slug = 'talks/launch') => store({ fact: text, entity_slug: 'people/bob-example', source: 'conversation', source_markdown_slug: slug, visibility: 'private' } as never, sourceId);
+    const kept = await fact('Bob brings the printed plans.', 'default');
+    const forgotten = await fact('Bob pays for the hall.', 'default');
+    await call('forget_fact', { id: forgotten.id });
+    const elsewhere = await store({ fact: 'The launch talk was long.', entity_slug: 'talks/launch', source: 'test', source_markdown_slug: 'people/bob-example', visibility: 'private' } as never, 'default');
+    for (const [slug, type, extra] of [['atoms/launch-idea', 'atom', 'source_slug: talks/launch\nderived_from: [talks/launch]\n'], ['life/2026/12/launch', 'event', 'captured_via: life-chronicle:page\nderived_from: [talks/launch]\n']]) {
+      await put('default', slug!, `---\ntype: ${type}\ntitle: ${slug}\n${extra}visibility: private\n---\n\nMade from the talk.\n`);
+    }
+    await settleManagedGitEffects(engine);
+    const id = (await where(engine, 'talks/launch'))[0]!.id;
+    const active = async (source: string) => (await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [source])).map(row => Number(row.id));
+    const linked = async () => engine.executeRaw('SELECT from_page_id, to_page_id, link_type, link_source FROM links WHERE from_page_id=$1 OR to_page_id=$1 ORDER BY 1,2,3', [id]);
+    const [takesBefore, linksBefore] = [await engine.executeRaw('SELECT id, claim FROM takes WHERE page_id=$1', [id]), await linked()];
+    expect([takesBefore.length, linksBefore.length]).toEqual([1, 2]);
+
+    const { preview } = await move(engine, ['talks/launch'], 'default', 'private');
+    expect(preview.pages.map((item: any) => [item.slug, item.made_from])).toEqual([['talks/launch', null], ['atoms/launch-idea', 'talks/launch'], ['life/2026/12/launch', 'talks/launch']]);
+    expect(preview.pages[0].counts).toMatchObject({ facts: 1, facts_elsewhere: 1 });
+    for (const slug of ['talks/launch', 'atoms/launch-idea', 'life/2026/12/launch']) expect((await where(engine, slug)).map(row => row.source_id)).toEqual(['private']);
+    expect(await active('private')).toEqual([Number(kept.id)]);
+    expect(await active('default')).toEqual([Number(elsewhere.id)]);
+    expect(await engine.executeRaw('SELECT id, claim FROM takes WHERE page_id=$1', [id])).toEqual(takesBefore);
+    expect(await linked()).toEqual(linksBefore);
+    // The conversation is read again in its new source: what was forgotten stays forgotten, there and after moving back.
+    await fact('Bob pays for the hall.', 'private').catch(() => null);
+    expect(await active('private')).toEqual([Number(kept.id)]);
+    await move(engine, ['talks/launch'], 'private', 'default');
+    await fact('Bob pays for the hall.', 'default').catch(() => null);
+    expect(await active('default')).toEqual([Number(kept.id), Number(elsewhere.id)].sort((a, b) => a - b));
+    expect(await active('private')).toEqual([]);
+    expect(await linked()).toEqual(linksBefore);
+    expect([atHead(root, 'talks/launch.md') === null, atHead(other, 'talks/launch.md')]).toEqual([false, null]);
+  }), 240_000);
+
+  test('between two git-canonical sources a private page gets its file in the private one, and loses it on the way back', () => twoSources(databaseUrl, async ({ engine, root, other, put }) => {
+    await put('default', 'notes/secret', page('Secret', 'The marigold plan.', PRIVATE));
+    await settleManagedGitEffects(engine);
+    expect([atHead(root, 'notes/secret.md'), (await where(engine, 'notes/secret'))[0]!.source_path]).toEqual([null, null]);
+    const { preview } = await move(engine, ['notes/secret'], 'default', 'private');
+    expect(preview.pages).toMatchObject([{ old_file: null, new_path: 'notes/secret.md' }]);
+    expect(atHead(other, 'notes/secret.md')).toContain('The marigold plan.');
+    await sync(engine);
+    expect(await where(engine, 'notes/secret')).toMatchObject([{ source_id: 'private', source_path: 'notes/secret.md' }]);
+    // The shared source is git-canonical and nobody's: a private page would have no file there, so it is not offered.
+    expect((await cli(engine, 'notes/secret', '--from', 'private', '--to', 'default')).doc.blocked).toMatchObject([{ code: 'target_not_private' }]);
+    await put('private', 'notes/open', page('Open', 'Nothing secret.'));
+    await settleManagedGitEffects(engine, 'private');
+    await move(engine, ['notes/open'], 'private', 'default', '--open');
+    expect([atHead(root, 'notes/open.md'), atHead(other, 'notes/open.md')]).toEqual([expect.stringContaining('Nothing secret.'), null]);
+    await sync(engine);
+    expect(await where(engine, 'notes/open')).toMatchObject([{ source_id: 'default', source_path: 'notes/open.md' }]);
+  }, { default: { canonical: 'git' }, private: { canonical: 'git' } }), 240_000);
+
+  test('nothing opens: a page leaving the private source gets its mark, and a page private only through the moved one keeps private', () => twoSources(databaseUrl, async ({ engine, root, put }) => {
+    await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
+    await setOwner(engine, 'owner-example');
+    const colleague = await mintMemberToken(engine, 'colleague', 'alice-example', ['default']);
+    const owner = await mintMemberToken(engine, 'owner', 'owner-example', ['private', 'default']);
+    const reads = async (token: string, slug: string) => !(await callWithToken(engine, token, 'get_page', { slug })).isError;
+    for (const slug of ['notes/unmarked', 'notes/shared']) await put('private', slug, page(slug, 'Nobody marked the thistle plan.'));
+    await put('default', 'notes/origin', page('Origin', 'The saffron plan.', PRIVATE));
+    await put('default', 'notes/made', page('Made', 'From the saffron plan.', 'derived_from: notes/origin\n'));
+    for (const source of SOURCES) await settleManagedGitEffects(engine, source);
+    expect([await reads(colleague, 'notes/made'), await reads(owner, 'notes/made')]).toEqual([false, true]);
+
+    const { preview } = await move(engine, ['notes/unmarked'], 'private', 'default');
+    expect(preview.pages).toMatchObject([{ marks_private: 'leaves_private_source', private: true }]);
+    expect(readFileSync(join(root, 'notes/unmarked.md'), 'utf8')).toContain('visibility: private');
+    await move(engine, ['notes/shared'], 'private', 'default', '--open');
+    await move(engine, ['notes/origin'], 'default', 'private');
+    await sync(engine);
+    const seen = async (token: string) => Object.fromEntries(await Promise.all(['notes/unmarked', 'notes/shared', 'notes/origin', 'notes/made'].map(async slug => [slug, await reads(token, slug)] as const)));
+    expect(await seen(colleague)).toEqual({ 'notes/unmarked': false, 'notes/shared': true, 'notes/origin': false, 'notes/made': false });
+    expect(await seen(owner)).toEqual({ 'notes/unmarked': true, 'notes/shared': true, 'notes/origin': true, 'notes/made': true });
+  }), 240_000);
+
+  test('a moved page still links to the shared source after its next save', () => twoSources(databaseUrl, async ({ engine, ctx, put }) => {
+    await put('default', 'people/bob-example', page('Bob Example', 'Bob.'));
+    await put('default', 'notes/plan', page('Plan', 'Ask [[people/bob-example]].', PRIVATE));
+    await settleManagedGitEffects(engine);
+    await move(engine, ['notes/plan'], 'default', 'private');
+    const snapshot = (await engine.readPageSnapshot('notes/plan', { sourceId: 'private' }))!;
+    await op('put_page').handler({ ...ctx, sourceId: 'private' }, { slug: 'notes/plan', source_id: 'private', content: page('Plan', 'Ask [[people/bob-example]] tomorrow.', PRIVATE), expected_revision: snapshot.revision, request_id: randomUUID(), wait_ms: 30_000 });
+    expect(await engine.executeRaw(`SELECT t.slug, t.source_id FROM links l JOIN pages t ON t.id=l.to_page_id WHERE l.from_page_id=$1`, [snapshot.page.id])).toEqual([{ slug: 'people/bob-example', source_id: 'default' }]);
+  }), 240_000);
+
+  test('what does not fit is refused with its reason, and nothing changes', () => twoSources(databaseUrl, async ({ engine, ctx, root, other, put }) => {
+    const slugs = ['taken', 'deleted-there', 'edited', 'file-there', 'ignored', 'purged'].map(name => `notes/${name}`).concat('ruled/page');
+    for (const slug of slugs) await put('default', slug, page(slug, `Text of ${slug}.`));
+    await put('private', 'notes/taken', page('Taken', 'Another text.'));
+    const there = await put('private', 'notes/deleted-there', page('Deleted', 'Gone soon.'));
+    await op('delete_page').handler({ ...ctx, sourceId: 'private' }, { slug: 'notes/deleted-there', source_id: 'private', expected_revision: there.revision, request_id: randomUUID(), wait_ms: 30_000 });
+    for (const source of SOURCES) await settleManagedGitEffects(engine, source);
+    writeFileSync(join(root, 'notes/edited.md'), readFileSync(join(root, 'notes/edited.md'), 'utf8').replace('Text of', 'Changed text of'));
+    mkdirSync(join(other, 'notes'), { recursive: true });
+    writeFileSync(join(other, 'notes/file-there.md'), 'Somebody\'s own file.\n');
+    writeFileSync(join(other, '.gitignore'), 'notes/ignored.md\n');
+    await engine.executeRaw("INSERT INTO page_purges(source_id, content_hash, slug) SELECT 'private', content_hash, slug FROM pages WHERE source_id='default' AND slug='notes/purged'");
+    await engine.executeRaw("INSERT INTO access_policy_state(source_id) VALUES ('default')");
+    await engine.executeRaw("INSERT INTO access_rules(source_id, rule_id, prefix, readable_by, revision) VALUES ('default', 'r1', 'ruled/', ARRAY['member:alice-example'], 1)");
+    const pages = () => engine.executeRaw("SELECT id, source_id, slug, knowledge_revision::text AS revision FROM pages ORDER BY id");
+    const before = [await pages(), head(root), head(other)];
+    const { doc, verdict } = await cli(engine, ...slugs, 'notes/missing', '--from', 'default', '--to', 'private');
+    expect(Object.fromEntries(doc.blocked.map((entry: any) => [entry.slug, entry.code]))).toEqual({ 'notes/taken': 'slug_taken', 'notes/deleted-there': 'slug_taken', 'notes/edited': 'file_differs',
+      'notes/file-there': 'file_exists', 'notes/ignored': 'git_ignored', 'notes/purged': 'purged_content', 'ruled/page': 'access_rule', 'notes/missing': 'page_not_found' });
+    expect([doc.pages, doc.apply, verdict]).toEqual([[], null, 1]);
+    expect(await cli(engine, 'notes/taken', '--from', 'default', '--to', 'default')).toMatchObject({ doc: { error: 'invalid_params' }, verdict: 2 });
+    expect(await cli(engine, 'notes/taken', '--from', 'default', '--to', 'nowhere')).toMatchObject({ doc: { error: 'invalid_params' }, verdict: 2 });
+    expect([await pages(), head(root), head(other)]).toEqual(before);
+    // A preview that no longer fits is refused too.
+    await put('default', 'notes/late', page('Late', 'First.'));
+    await settleManagedGitEffects(engine);
+    const preview = (await cli(engine, 'notes/late', '--from', 'default', '--to', 'private')).doc;
+    const now = (await engine.readPageSnapshot('notes/late', { sourceId: 'default' }))!;
+    await op('put_page').handler(ctx, { slug: 'notes/late', content: page('Late', 'Second.'), expected_revision: now.revision, request_id: randomUUID(), wait_ms: 30_000 });
+    await settleManagedGitEffects(engine);
+    expect(await cli(engine, 'notes/late', '--from', 'default', '--to', 'private', '--apply', '--expect', preview.hash)).toMatchObject({ doc: { error: 'preview_changed' }, verdict: 1 });
+    expect(await where(engine, 'notes/late')).toMatchObject([{ source_id: 'default' }]);
+  }), 240_000);
+
+  test('a file edited while the page moves is kept, and a removal still waiting is not read as a new page', () => twoSources(databaseUrl, async ({ engine, root, other, put }) => {
+    for (const slug of ['notes/raced', 'notes/waiting']) await put('default', slug, page(slug, `Text of ${slug}.`, PRIVATE));
+    await settleManagedGitEffects(engine);
+    const apply = async (slug: string) => cli(engine, slug, '--from', 'default', '--to', 'private', '--apply', '--expect', (await cli(engine, slug, '--from', 'default', '--to', 'private')).doc.hash);
+    const raced = join(root, 'notes/raced.md');
+    let edited = false;
+    installFaultHook(async (point, detail) => {
+      if (point !== 'consumer:preparing' || edited || !(await where(engine, 'notes/raced')).some(row => row.source_id === 'private')) return;
+      edited = true;
+      writeFileSync(raced, readFileSync(raced, 'utf8') + '\nA late line.\n');
+    });
+    try { expect(await apply('notes/raced')).toMatchObject({ verdict: 1, doc: { status: 'partial', pages: [{ status: 'moved_old_file_kept', code: 'source_changed' }] } }); }
+    finally { installFaultHook(undefined); }
+    expect(readFileSync(raced, 'utf8')).toContain('A late line.');
+    expect(await where(engine, 'notes/raced')).toMatchObject([{ source_id: 'private' }]);
+
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const restore = __setMaintenanceWriteWaitForTests(5_000);
+    installFaultHook(async point => { if (point === 'consumer:preparing' && (await where(engine, 'notes/waiting')).some(row => row.source_id === 'private')) await gate; });
+    try {
+      expect(await apply('notes/waiting')).toMatchObject({ doc: { status: 'partial', pages: [{ slug: 'notes/waiting', status: 'moved_old_file_pending' }] } });
+      expect([existsSync(join(root, 'notes/waiting.md')), existsSync(join(other, 'notes/waiting.md'))]).toEqual([true, true]);
+      await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, full: true }).catch(() => null);
+      expect(await where(engine, 'notes/waiting')).toMatchObject([{ source_id: 'private' }]);
+    } finally { release(); installFaultHook(undefined); restore(); }
+    for (let i = 0; i < 100 && existsSync(join(root, 'notes/waiting.md')); i++) await Bun.sleep(100);
+    for (const source of SOURCES) await settleManagedGitEffects(engine, source);
+    expect([existsSync(join(root, 'notes/waiting.md')), atHead(root, 'notes/waiting.md')]).toEqual([false, null]);
+    expect(await where(engine, 'notes/waiting')).toMatchObject([{ source_id: 'private' }]);
+  }), 240_000);
+
+  test('every table that names a source and a page is placed', () => twoSources(databaseUrl, async ({ engine }) => {
+    const rows = await engine.executeRaw<{ table_name: string }>(`SELECT DISTINCT s.table_name FROM information_schema.columns s JOIN information_schema.columns p ON p.table_schema=s.table_schema AND p.table_name=s.table_name
+      JOIN information_schema.tables t ON t.table_schema=s.table_schema AND t.table_name=s.table_name AND t.table_type='BASE TABLE'
+      WHERE s.table_schema='public' AND s.column_name LIKE '%source_id' AND (p.column_name LIKE '%slug' OR p.column_name LIKE '%page_id' OR p.column_name='derived_id') ORDER BY 1`);
+    const placed = new Set([...movedTables(), ...Object.keys(STAYS), 'pages']);
+    expect(rows.map(row => row.table_name).filter(name => !placed.has(name))).toEqual([]);
+  }), 120_000);
 });
