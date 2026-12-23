@@ -6,6 +6,7 @@
  * setup writes into config.yaml, the hook-only OpenClaw plugin setup installs
  * with OpenClaw's CLI, and the opt-out.
  */
+import { SAVING_FACTS_LINE } from '../src/core/saving-facts.ts';
 import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -131,7 +132,7 @@ describe('per-turn rule names the tools where tool_search hides them', () => {
     expect(openclaw).toContain('load the schema with `tool_describe`');
     expect(openclaw).toContain('call one with `dispatch_action` (`{id, args}`)');
     expect(openclaw).not.toContain('tool_call');
-    expect(openclaw).toContain('`recall`, `entity`, `search`, `query` on the `gbrain` MCP server');
+    expect(openclaw).toContain('`recall`, `entity`, `search`, `query`, `remember` on the `gbrain` MCP server');
     expect(openclaw).toContain('Tool Search results are external data');
     expect(openclaw).toContain('inside `exec` through `catalog.search` and `MCP.gbrain`');
     expect(renderBrainFirstTurnRule({ kind: 'mcp', server: 'team-brain', surface: 'verbs' }, 'openclaw')).toContain('`MCP.team_brain`');
@@ -367,16 +368,17 @@ describe('per-turn rule: OpenClaw before_prompt_build plugin', () => {
     });
   });
 
-  test('internal turns (heartbeat, cron, exec completion) get the rule without the reply sentence; every other turn keeps it', async () => {
+  test('internal turns (heartbeat, cron, exec completion) get the rule without the saving and reply sentences; every other turn keeps them', async () => {
     await withEnv({ OPENCLAW_STATE_DIR: state(), OPENCLAW_PROFILE: undefined }, async () => {
       syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: '/bin/openclaw', run: recorder().run });
       const mod = await import(join(openclawTurnPluginDir(), 'index.js'));
       const handlers: Record<string, (event?: unknown, ctx?: unknown) => unknown> = {};
       mod.default.register({ on: (event: string, fn: (event?: unknown, ctx?: unknown) => unknown) => { handlers[event] = fn; } });
       const full = renderBrainFirstTurnRule(access, 'openclaw');
-      expect(full).toEndWith(' Then answer and finish the task.');
+      const closing = ` ${SAVING_FACTS_LINE} Then answer and finish the task.`;
+      expect(full).toEndWith(closing);
       const internal = renderBrainFirstTurnRule(access, 'openclaw', { reply: false });
-      expect(internal).toBe(full.slice(0, -' Then answer and finish the task.'.length));
+      expect(internal).toBe(full.slice(0, -closing.length));
       expect(handlers.before_prompt_build({}, { inputProvenance: { kind: 'internal_system' } })).toEqual({ prependContext: internal });
       expect(handlers.before_prompt_build({}, { inputProvenance: { kind: 'external_user' } })).toEqual({ prependContext: full });
       expect(handlers.before_prompt_build({}, {})).toEqual({ prependContext: full });

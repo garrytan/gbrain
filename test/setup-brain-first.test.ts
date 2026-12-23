@@ -26,6 +26,7 @@ import {
   renderBrainFirstSnippet,
   renderBrainFirstTurnRule,
 } from '../src/core/setup/brain-first.ts';
+import { SAVING_FACTS_LINE, SAVING_FACTS_PROMPT, SAVING_OFF_LINE } from '../src/core/saving-facts.ts';
 import { harnessWiringCheck, instructionBlockViews, withInstructionBlocks, withSurfaceNote, type InstructionBlockView } from '../src/commands/doctor/checks/harness-wiring.ts';
 import { installHarnessConnection } from '../src/core/harness/install.ts';
 import { ensureHookLauncher, hookLauncherPath } from '../src/core/setup/hook-launcher.ts';
@@ -496,7 +497,22 @@ describe('brain-first block: text', () => {
   test('stays short: it loads into every turn', () => {
     const block = renderBrainFirstBlock('claude-code', { kind: 'mcp', server: 'gbrain', surface: 'full' });
     expect(block).not.toContain('- Outside actions:');
-    expect(block.split(/\s+/).length).toBeLessThan(160);
+    const [lookup, saving] = block.split('### Save what the user tells you');
+    expect(lookup.split(/\s+/).length).toBeLessThan(160);
+    expect(saving.split(/\s+/).length).toBeLessThan(340);
+  });
+
+  test('saving off: one line says so, and no rule to save stays in the block or beside the turn', () => {
+    for (const access of [{ kind: 'mcp', server: 'gbrain' }, { kind: 'cli', launcher: '/opt/gbrain' }] as const) {
+      const on = renderBrainFirstBlock('codex', access);
+      expect(on).toContain(SAVING_FACTS_PROMPT);
+      expect(renderBrainFirstTurnRule(access)).toContain(SAVING_FACTS_LINE);
+      const off = renderBrainFirstBlock('codex', { ...access, saving: 'off' });
+      expect(off).toContain(SAVING_OFF_LINE);
+      expect(off).not.toContain('Save what the user tells you');
+      expect(renderBrainFirstTurnRule({ ...access, saving: 'off' })).toContain(SAVING_OFF_LINE);
+      expect(renderBrainFirstTurnRule({ ...access, saving: 'off' })).not.toContain(SAVING_FACTS_LINE);
+    }
   });
 
   const REMOVED_POLICY_LINE_MODULE = '../src/core/setup/policy-line.ts';

@@ -1568,7 +1568,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'facts.candidate_fusion', // C2: 'rrf_free' (default, cosine arm) | 'interleave' (cosine + keyword; facts/single-prepare.ts)
   'facts.supersession_thresholds', // JSON {"provider:model@dims": number | "off"} (facts/supersession-threshold.ts)
   'facts.page_write_notability_filter', // #6231: tiers page-write extraction keeps (facts/notability-filter.ts)
-  // Ambient memory writeback (opt-in, default OFF): 'off' | 'salient' | 'all'.
+  // GBrain's capture lanes (opt-in, default OFF): 'off' | 'salient' | 'all'. Agents follow it too while memory.agent_writeback is unset.
   // DUAL-PLANE: `gbrain config set` writes the DB plane (authoritative — the
   // serve-side harvest gate re-checks it) AND mirrors into the file plane's
   // `memory` slot (read by the engine-free Stop-hook child and the stdio
@@ -1578,10 +1578,9 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // (health/location/travel/mood/near-term schedule). Duration shorthand
   // only ('3d', '12h'), positive, capped at 365d; default '3d'.
   'memory.auto_writeback_transient_ttl',
-  // Fire-once sentinel for the ambient-writeback consent nudge (WP8):
-  // stamped 'true' after the init/post-upgrade ask has been shown once.
+  // Stamped by releases that asked before saving; kept so those installs still read as valid.
   'memory.auto_writeback_notice_shown',
-  'memory.agent_writeback', // GBRA-219: DB-only override of what AGENTS are told (inherit|off|salient|all); never the capture lanes (facts/writeback-settings.ts)
+  'memory.agent_writeback', // what AGENTS are told to save (inherit|off|salient|all; unset: salient); never the capture lanes (facts/writeback-settings.ts)
   // Always-loaded core memory + context-pressure notice (docs/guides/core-memory.md#configuration).
   'memory.core.enabled', 'memory.core.max_chars', 'memory.core.remote_edit',
   'memory.pressure.enabled', 'memory.pressure.warn_ratio', 'memory.pressure.context_window',
@@ -1589,8 +1588,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // Declared brain audience: 'personal' | 'shared'. Set by the operator, by
   // company-brainify's Phase-5 handoff (shared), or from the bootstrap
   // interview. Declaration beats the conservative client-count heuristic in
-  // src/core/facts/writeback-audience.ts; the consent nudge fires only on
-  // personal brains and never auto-enables anything.
+  // src/core/facts/writeback-audience.ts.
   'brain.audience',
   // Conversation parser LLM fallback. Deliberately register the exact key,
   // not a conversation_parser.* prefix: fallback is the only opt-in consumer.

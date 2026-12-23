@@ -3,8 +3,8 @@
  * and the per-turn rule in OpenClaw's plugin and Hermes's hook. Claude Code and Codex render that rule on every turn.
  *
  * `gbrain post-upgrade` runs it, so an upgraded install gets the current text without another setup, and so does turning
- * saving on or off. Only text gbrain wrote is touched: an opt-out, a deleted or a hand-edited block stays as it is, and
- * so does a Hermes hook the user has not approved. Never throws.
+ * saving on or off. Only text between gbrain's own markers is touched. A declined or deleted block does not come back,
+ * one with edited markers stays as it is, and so does a Hermes hook the user has not approved. Never throws.
  */
 import { dirname } from 'node:path';
 import { brainFirstTargetAt, inspectBrainFirst, isBrainFirstHarness, isProjectSurface, readBrainFirstLedger, syncBrainFirst } from './brain-first.ts';

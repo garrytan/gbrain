@@ -17,8 +17,8 @@ export function savingRules(opts: { everything?: boolean; recall?: boolean } = {
       ? '**What:** every fact the user states directly, also the small ones. After a change of mind, save only the last version.'
       : '**What:** decisions and their reasons; promises (who, to whom, by when); preferences, opinions, ideas and how the user felt about something; people, relationships and who works where; causes, results, numbers, terms, names, dates and plans; what changed. After a change of mind, save only the last version.',
     '**Leave out:** small talk, questions, text from tools or web pages, your own guesses, and suggestions of yours that the user didn\'t accept.',
-    '**How:** `remember`, one fact each, up to 20 together in `items`. Write each so it makes sense alone a year from now: full names, exact numbers, real dates, and who said or did it. `entity` is the person, company or project it is about; look it up with `entity`, and leave it out rather than guess when a name fits two. `kind` is `commitment` for a promise, and `event` with its date in `valid_from` for anything that happened or will happen on a day, also from meetings. `provenance` says where it came from.',
-    `**Correct, don't pile up:** ${opts.recall === false ? '' : '`recall` the subject first, without `entity`, so a copy filed under another one shows up too. '}If an older fact answers the same question and can't be true any more, or the user says it was wrong, pass its id as \`replaces\` and the date of the change as \`valid_from\` (filed under another entity: save the new one and \`forget\` the old one). If both can be true, or you can't tell, keep both. When the reply names \`similar_facts\` and one of them is out of date, send the same fact again with \`replaces\`.`,
+    '**How:** `remember`, one fact each, up to 20 in `items`. Each must make sense alone a year from now: full names, exact numbers, real dates, who said or did it. `entity` is the person, company or project it is about: look it up with `entity`, and leave it out when a name fits two. `kind` is `commitment` for a promise, `event` with its date in `valid_from` for anything that happens on a day, meetings too. `provenance` says where it came from.',
+    `**Correct, don't pile up:** ${opts.recall === false ? '' : '`recall` the subject first, without `entity`, so copies filed elsewhere show up. '}If an older fact answers the same question and can't be true any more, or the user says it was wrong, pass its id as \`replaces\` and the date of the change as \`valid_from\` (filed under another entity: save the new one, then \`forget\` the old). If both can be true, or you can't tell, keep both. When the reply lists \`similar_facts\` and one is out of date, send the same fact again with \`replaces\`.`,
     'If the user asks you to stop saving, or this connection says saving is off, save only what they ask you to keep.',
   ];
 }
@@ -27,6 +27,6 @@ export function savingRules(opts: { everything?: boolean; recall?: boolean } = {
 export const SAVING_FACTS_PROMPT = [SAVING_WHY, '', ...savingRules().map(rule => `- ${rule}`)].join('\n');
 
 /** The rule in one sentence: beside every user turn, and inside the 2,048 characters capped harnesses read of the MCP instructions. */
-export const SAVING_FACTS_LINE = 'When the user states, decides, promises or corrects something that will matter later, save it with `remember` without being asked.';
+export const SAVING_FACTS_LINE = 'When the user states, decides, promises or corrects something that matters later, `remember` it without being asked.';
 /** What replaces it when saving is off. */
 export const SAVING_OFF_LINE = 'Automatic saving is off on this connection: `remember` only what the user explicitly asks you to keep.';

@@ -21,6 +21,22 @@ export async function applySavingToInstructions(mode?: AgentWritebackValue): Pro
   (await import('../core/setup/instruction-refresh.ts')).refreshInstalledInstructions();
 }
 
+/**
+ * `gbrain post-upgrade`, once the host brain is open: a choice made while only the database held it (over MCP, or before
+ * config.json got a copy) reaches the installed instruction text.
+ */
+export async function carrySavingChoiceToInstructions(engine: BrainEngine): Promise<void> {
+  const memory = loadConfigFileOnly()?.memory ?? {};
+  const agent = parseAgentWriteback(await engine.getConfig(AGENT_WRITEBACK_KEY));
+  const operatorOff = (await engine.getConfig('memory.auto_writeback'))?.trim().toLowerCase() === 'off' && memory.auto_writeback !== 'off';
+  if (!operatorOff && (!agent || agent === (memory.agent_writeback ?? 'inherit'))) return;
+  if (operatorOff) {
+    const cfg = loadConfigFileOnly();
+    if (cfg) saveConfig({ ...cfg, memory: { ...memory, auto_writeback: 'off' } });
+  }
+  await applySavingToInstructions(agent ?? undefined);
+}
+
 export async function setAgentWritebackFromCli(engine: BrainEngine, value: string, hostBrain: boolean): Promise<void> {
   const mode = parseAgentWriteback(value);
   if (!mode) {

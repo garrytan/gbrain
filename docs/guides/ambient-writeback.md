@@ -1,62 +1,73 @@
-# Ambient memory writeback
+# Saving facts: what your agent does, and how to change it
 
-Ambient recall ([ambient-recall.md](./ambient-recall.md)) is the READ side of
-memory: context arrives at session boundaries without a question being asked.
-This guide is the WRITE side: when the brain's operator opts in, agents save
-salient facts the user states directly — during ordinary conversation, without
-being told to — through the existing MEMORY_VERBS surface. No new protocol
-verb; `remember` and `extract_facts` do all the writing.
+GBrain never works out facts by itself. Your agent does: when you state,
+decide, promise or correct something that will matter later, it saves it with
+`remember`, without being asked. GBrain stores the fact, dates it, links it to
+where it came from, finds it again and can undo it.
 
-**Say to your agent:** *"Turn on ambient memory writeback for my brain"* —
-*"remember things I tell you without being asked"* — your agent runs
-`gbrain config set memory.auto_writeback salient` and
-`gbrain bootstrap harness --yes`.
+**On by default**, on new and upgraded installs, in Claude Code, Codex,
+OpenClaw, Hermes and every harness that reads a server's MCP instructions.
+**Without an agent running, no new facts get picked out:** GBrain keeps the
+conversations and everything already saved, and your agent can go through them
+later.
 
-Off by default. Nothing in this feature ever enables itself.
+**Say to your agent:** *"What do you save about me without asking?"*, *"Save
+everything I tell you"* or *"Stop saving things on your own"*. The agent reads
+`gbrain config get memory.agent_writeback` and changes it with
+`gbrain config set memory.agent_writeback salient`, `all` or `off`.
 
-The [conversation archive](./conversation-archive.md) is a separate lane: it
-keeps the sessions themselves (one redacted page per conversation per day), is
-on by default on a personal brain, extracts no facts, and is turned off with
-`gbrain transcripts archive off`; `memory.auto_writeback` does not change it.
+The text every agent gets is
+[`skills/conventions/saving-facts.md`](../../skills/conventions/saving-facts.md):
+when to save, what is worth saving, whose page it goes on, and how to correct an
+old fact instead of adding a second one.
 
-## Who gets asked (and who is never asked)
+The [conversation archive](./conversation-archive.md) is separate: it keeps the
+sessions themselves (one redacted page per conversation per day), extracts no
+facts, and is turned off with `gbrain transcripts archive off`.
 
-gbrain distinguishes PERSONAL brains from company/team brains and only ever
-*offers* ambient writeback on personal ones — capturing what people say to
-agents on a shared brain is a privacy decision the whole team owns, not a
-default.
+<a id="who-gets-asked-and-who-is-never-asked"></a>
+## Personal and shared brains
 
-- **Declaration wins.** `brain.audience` (`personal` | `shared`) is the
-  declared axis: set it yourself, let `company-brainify` stamp `shared` at its
-  Phase-5 handoff, or answer the bootstrap interview. A declaration always
-  beats the heuristic.
-- **The heuristic is conservative.** Without a declaration, only ≥3 distinct
-  non-automation MCP clients active in the last 30 days reads as shared
-  evidence (client count measures surface breadth, not people — Claude Code +
-  Codex + a phone client is one human). `gbrain doctor`'s `memory_writeback`
-  check shows the resolved audience and its reasons; correct a
-  misclassification with `gbrain config set brain.audience personal|shared`.
-- **The ask fires once.** On personal brains, `gbrain init` and the
-  post-upgrade banner print a one-time `[AGENT]`-relayed disclosure + ask
-  (sentinel `memory.auto_writeback_notice_shown`); declining is permanent.
-  `gbrain advisor` keeps a quiet reminder afterward — informational only,
-  never `--apply`-able: consent is never automated.
-- **Silence everywhere else:** shared/unknown brains, mounted team brains,
-  thin clients, remote MCP callers, and any classifier failure.
-- Explicitly enabling on a shared-classified brain works (operator
-  sovereignty) but prints a caution: members' words get persisted into a
-  store other authorized agents can read.
+Saving is on for both. On a shared brain, everyone the owner added can read what
+an agent saves there. To make agents save only on request, set
+`gbrain config set memory.agent_writeback off` on that brain.
+
+GBrain tells the two apart for other defaults, such as the conversation archive:
+
+- **Declaration wins.** `brain.audience` (`personal` | `shared`): set it
+  yourself, let `company-brainify` stamp `shared`, or answer the bootstrap
+  interview.
+- **Otherwise it counts people.** Two members, or three people with an active MCP
+  client in the last 30 days, read as shared. `gbrain doctor`'s
+  `memory_writeback` check shows the result and its reasons; correct it with
+  `gbrain config set brain.audience personal|shared`.
 
 ## Modes
 
-| `memory.auto_writeback` | What agents are told to save |
-|---|---|
-| unset (default) | Nothing — no instruction section, no Stop-hook backstop, no banking. The compaction harvest and SessionEnd transcripts still extract; see [Capture lanes and the off switch](#capture-lanes-and-the-off-switch). |
-| `off` | Nothing, and every ambient capture lane stops: the compaction harvest and SessionEnd transcripts too. |
-| `salient` (recommended) | Durable, notable claims only: preferences, corrections, decisions, commitments, relationships, project-state changes. The backstop keeps medium+ notability facts. |
-| `all` | Every direct factual user statement — still excluding operational chatter, assistant-generated content, secrets/credentials, and quoted third-party material. Precision rides the extractor's semantic skip rules (the second of the two filters); expect more low-value facts and more extraction spend. |
+Two settings. `memory.agent_writeback` decides what agents are told to save.
+`memory.auto_writeback` decides whether GBrain's own capture hooks also extract
+facts from session text; it is opt-in.
 
-Both planes carry the setting: `gbrain config set memory.auto_writeback …`
+| `memory.agent_writeback` | What agents are told to save |
+|---|---|
+| unset or `inherit` (default) | What `memory.auto_writeback` says when it is set, otherwise `salient`. |
+| `salient` | What will still matter later: decisions, promises, preferences, people, numbers, dates, changes. |
+| `all` | Every fact the user states directly, also the small ones. |
+| `off` | Only what the user explicitly asks to keep. |
+
+`gbrain config set` updates the instruction text gbrain installed on that
+machine. New sessions read it. Other machines get it on their next
+`gbrain upgrade` or `gbrain setup`, and agents connected over MCP on their next
+connection.
+
+| `memory.auto_writeback` | What the capture lanes do |
+|---|---|
+| unset (default) | No Stop-hook capture. The compaction harvest and SessionEnd transcripts still extract where their hooks are installed; see [Capture lanes and the off switch](#capture-lanes-and-the-off-switch). |
+| `off` | Every capture lane stops, and agents save only on request unless `memory.agent_writeback` says otherwise. |
+| `salient` | The Stop hook keeps medium and high notability facts. |
+| `all` | The Stop hook keeps every direct factual statement by the user, without operational chatter, assistant text, credentials and quoted text. |
+
+Both planes carry `memory.auto_writeback`: `gbrain config set memory.auto_writeback …`
 dual-writes the DB plane (authoritative — the serve re-checks it before any
 extraction) and the `~/.gbrain/config.json` mirror (what the engine-free
 Stop-hook child reads). The mirror never *enables* anything on its own: it is
@@ -134,42 +145,29 @@ the file's claim and before any provider call:
   each lane's effective action on the stderr `[config]` line; doctor's
   `memory_writeback` row carries the same in `details.capture_lanes`.
 
-## The three activation surfaces
+## Where the agent gets the rule
 
-1. **MCP `instructions` (all transports).** When enabled, the initialize
-   handshake appends a ~15-line ambient-writeback contract to the base
-   operating contract — one claim per `remember` call, `entity` whenever a
-   person/company/project is the subject, concise provenance (harness +
-   session id + date), durable facts without `ttl`, transient facts with the
-   configured TTL, the skip-list, and the visibility rule. stdio resolves it
-   at boot (restart to flip — same posture as `mcp.strict_params`); the HTTP
-   transports resolve per request (restart-free, with a last-known-good
-   bundle riding out config blips). The section only renders when the
-   caller can actually invoke `remember` — OAuth tokens without write scope,
-   slug-bound clients whose fence denies it, and clamped surfaces that drop
-   it all get the base instructions instead (never orders to make calls
-   dispatch will deny); `extract_facts` is only named when the transport's
-   actual tool set can call it.
-2. **Managed harness instruction blocks.** `gbrain bootstrap harness --yes`
-   installs the same contract (same builder — the surfaces cannot drift) as a
-   managed block between `<!-- gbrain:ambient-writeback:begin/end -->`
-   sentinels in user-scope `CLAUDE.md` (Claude Code) and `$CODEX_HOME/AGENTS.md`
-   (Codex). Idempotent re-runs; converge-on-off (re-running with writeback off
-   removes the block); `--remove` strips it. Codex caveat: when
-   `$CODEX_HOME/AGENTS.override.md` exists, Codex ignores `AGENTS.md` entirely
-   — bootstrap fails that target loudly and doctor warns, instead of reporting
-   a dead integration as healthy. The block header names the serve endpoint;
-   after changing mode/TTL/visibility config, re-run
-   `gbrain config set memory.auto_writeback <mode>` then `bootstrap harness`
-   (the config set refreshes the engine-free posture stamp the renderer
-   reads; doctor's drift warning names the same combo). Blocks install only
-   after the same run's MCP registration confirms, and a failed final smoke
-   test strips the blocks that run installed — no block outlives a
-   rolled-back registration. Registrar mode
-   (`--url` to a non-loopback serve) never installs instruction blocks: the
-   local setting speaks for the local brain, and the remote brain's own MCP
-   instructions carry the contract when *its* operator enables writeback.
-3. **The Claude Code Stop-hook backstop.** After each assistant turn, the
+1. **MCP `instructions` (all transports).** The initialize handshake carries the
+   rule in one line near the top and in full at the end, for every caller that
+   can call `remember`. A caller that can't (a token without write scope, a
+   surface without the tool) gets neither. With saving off, the line says to
+   save only on request. stdio resolves it when the server starts; HTTP resolves
+   it for each request.
+2. **The instruction block and the per-turn rule.** `gbrain setup` and
+   `gbrain init` write the full text into the harness's own instruction file
+   (`CLAUDE.md`, `AGENTS.md`, `SOUL.md`) and repeat one line beside each user
+   message through the hooks of Claude Code, Codex, Hermes and the OpenClaw
+   plugin. `gbrain upgrade` rewrites what stands between
+   gbrain's own markers and nothing else in the file. A block you deleted or
+   declined doesn't come back. `gbrain bootstrap harness --yes` also
+   writes its own `gbrain:ambient-writeback` block while
+   `memory.auto_writeback` is on: idempotent, removed on a run with writeback
+   off, and stripped by `--remove`. When `$CODEX_HOME/AGENTS.override.md`
+   exists, Codex ignores `AGENTS.md`: bootstrap fails that target and doctor
+   warns. With `--url` to another machine's server it installs no block, because
+   that brain's own MCP instructions carry the rule.
+3. **The Claude Code Stop-hook backstop (opt-in).** With
+   `memory.auto_writeback` on, after each assistant turn, the
    hook gates the user's message through a deterministic, zero-LLM filter
    (min length — CJK-aware, pasted blocks removed, ack/greeting lexicon,
    slash commands, question-only turns, quoted/tool output, bulk pastes
@@ -254,12 +252,10 @@ the file's claim and before any provider call:
 ### Harnesses with an instruction cap
 
 Claude Code reads only the first 4,096 characters of a server's initialize
-instructions (2,048 before Claude Code v2.1.296). So when writeback is on, the contract's memory clause carries a
-one-line version of it (`Ambient writeback is ON (<mode>): unprompted,
-`remember` the user's preferences, corrections, decisions and commitments`,
-plus `with visibility "private"` under a private posture), and the error
-protocol sits right after the data-not-instructions clause; both land inside
-the first 2,048 characters on every surface. The full rules stay in the
+instructions (2,048 before Claude Code v2.1.296). So the contract's memory clause carries the
+rule in one line, and the error protocol sits right after the
+data-not-instructions clause; both land inside the first 2,048 characters on
+every surface. The full rules stay in the
 section appended last, which a capped harness may not see. An operator can
 raise Claude Code's limit with `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` on the
 client; the server never relies on it. The operator's `mcp.instructions`
@@ -662,16 +658,16 @@ request log), so a brain with no git repository gets all of them.
 | `set_memory_writeback` | admin scope, after the operator's grant | changes `memory.agent_writeback` for the whole brain; `dry_run: true` previews |
 | `memory_conversation_mode` | any connection that can call `remember` | returns the rule to follow for the rest of this conversation; stores nothing |
 
-**Two keys, two jobs.** `memory.auto_writeback` is the operator's setting: it
-drives the instruction section and the host capture lanes (Stop hook,
-compaction harvest, SessionEnd transcripts). `memory.agent_writeback`
-(`inherit` | `off` | `salient` | `all`, unset means inherit) changes only
-what agents are told over MCP. The capture lanes never read it, so a remote
-`off` can't retire the host's banked session text, and a remote `all` can't
-start capture the operator never turned on. Harness instruction blocks
-installed by `gbrain bootstrap harness` also keep following the operator's
-`memory.auto_writeback`; converge them with another bootstrap run if you
-change that. An unreadable or unrecognized `memory.agent_writeback` makes
+**Two keys, two jobs.** `memory.agent_writeback` changes only what agents are
+told, over MCP and in the installed instruction text. `memory.auto_writeback` is
+the operator's setting for the host capture lanes (Stop hook, compaction
+harvest, SessionEnd transcripts); agents follow it too while
+`memory.agent_writeback` is unset. The capture lanes never read
+`memory.agent_writeback`, so a remote `off` can't retire the host's banked
+session text, and a remote `all` can't start capture the operator never turned
+on. A change made over MCP reaches the instruction files on the brain host with
+the next `gbrain config set`, `gbrain setup` or `gbrain upgrade`; the MCP
+instructions carry it from the next connection. An unreadable or unrecognized `memory.agent_writeback` makes
 agents act as if writeback is off (never as if it inherited a wider mode), and
 `get_memory_settings` reports `status: degraded` with the reason instead of a
 plain `off`.
@@ -686,7 +682,7 @@ gbrain auth create settings-app --scopes read,write,admin   # or: gbrain auth re
 #   set_memory_writeback {"mode": "salient"}                    -> applied, audited
 #   get_memory_settings {}                                      -> effective_mode: "salient", source: "agent_override"
 gbrain config get memory.agent_writeback   # the same value from the CLI
-gbrain config set memory.agent_writeback inherit   # back to the operator's mode
+gbrain config set memory.agent_writeback inherit   # back to the default
 ```
 
 Admin scope also carries `sources_admin` and `users_admin`, so grant it only
@@ -715,23 +711,28 @@ save still goes through `remember` with the connection's own scope and the
 brain's visibility posture. The switch doesn't stop background capture from
 host session hooks, and its response says so.
 
-## Enable / verify / disable
+## Check it, change it, turn it off
+
+```bash
+gbrain config get memory.agent_writeback     # empty: the default, salient
+gbrain doctor --only memory_writeback        # what agents are told, and why
+# In a NEW agent session, say: "I prefer dark mode in every editor." Then:
+gbrain recall --grep "dark mode"
+# Agents save only what you ask them to:
+gbrain config set memory.agent_writeback off
+# Also stop every capture lane, SessionEnd included:
+gbrain config set memory.auto_writeback off
+# Stop the hooks from banking session text at all:
+gbrain bootstrap harness --remove
+```
+
+The Stop-hook backstop for Claude Code is opt-in:
 
 ```bash
 gbrain config set memory.auto_writeback salient
 gbrain config set memory.auto_writeback_transient_ttl 3d   # optional; default
-gbrain bootstrap harness --harness codex --yes
-grep -n "gbrain:ambient-writeback" "${CODEX_HOME:-$HOME/.codex}/AGENTS.md"
-gbrain doctor --only memory_writeback
-# In a NEW agent session, say: "I prefer dark mode in every editor." Then:
-gbrain recall --grep "dark mode"
-gbrain sweep --once   # drives the sweep backstop extraction immediately
-# Off switch (anytime; stops every capture lane, SessionEnd included;
-# converge harness blocks with another bootstrap run):
-gbrain config set memory.auto_writeback off
 gbrain bootstrap harness --yes
-# Stop the hooks from banking session text at all:
-gbrain bootstrap harness --remove
+gbrain sweep --once   # drives the sweep backstop extraction immediately
 ```
 
 <a id="audit-unwritten"></a>
