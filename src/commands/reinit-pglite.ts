@@ -129,7 +129,7 @@ export async function runReinitPglite(args: string[]): Promise<void> {
     command: 'reinit-pglite', effects: ['destructive'], actor: 'agent',
     what: `Replace the PGLite brain at ${dbPath} with an empty one`,
     why: `The brain cannot be read: ${old.damage}.`,
-    risk: `The new brain is empty: pages, remembered facts, members, access rules and settings stay only in the old one, which is moved to ${bakPath} and not deleted. `
+    risk: `The new brain is empty: pages, remembered facts, members, access rules and settings are NOT carried over. They stay only in the old one, which is moved to ${bakPath} and not deleted. To put it back: ${rollback}. `
       + `${restoreFirst}If you have not tried it yet, run gbrain pglite-repair --dry-run first: it can repair some damage in place. `
       + `Your note folders are not touched; you add them again yourself.`,
     user_message: `Your brain at ${dbPath} can no longer be read (${old.damage}). `

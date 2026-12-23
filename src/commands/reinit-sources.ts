@@ -68,7 +68,8 @@ export async function readOldBrain(dbPath: string, held: HeldUnmanagedPglite): P
     }
     if (!existsSync(join(copy, 'PG_VERSION'))) return { damage: 'it holds no database', folders: [] };
     process.env.GBRAIN_PGLITE_WAL_REPAIR = 'off';
-    try { await engine.connectForRestore({ engine: 'pglite', database_path: copy }); } catch (error) { // capability-refusal-ok: a private PGLite copy; the message is the answer
+    // capability-refusal-ok: a private PGLite copy; the message is the answer
+    try { await engine.connectForRestore({ engine: 'pglite', database_path: copy }); } catch (error) {
       await opensHere(join(stage, 'empty.pglite'));
       return { damage: firstLine(error), folders: [] };
     }
@@ -82,6 +83,7 @@ export async function readOldBrain(dbPath: string, held: HeldUnmanagedPglite): P
         try { await readWhole(engine, t.name, t.key); } catch (error) { damage ??= `its ${t.name} table is damaged: ${firstLine(error)}`; }
       }
       if (!damage && !(await engine.executeRaw("SELECT 1 FROM sources WHERE id='default'")).length) damage = 'its source list is damaged';
+      // capability-refusal-ok: a private PGLite copy; the message is the answer
     } catch (error) { damage ??= firstLine(error); }
     if (damage) { try { folders = await foldersOf(engine); } catch { /* the list is damaged too: the user names the folders */ } }
     return { damage, folders };

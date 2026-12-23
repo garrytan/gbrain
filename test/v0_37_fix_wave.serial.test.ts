@@ -313,13 +313,4 @@ describe('v0.37 deferred TODO shipped — gbrain reinit-pglite', () => {
     expect(msg).not.toContain('reinit-pglite');
     expect(msg).not.toMatch(/\bmv /);
   });
-    // reinit-pglite stays available, labelled as the last resort AFTER the
-    // data-preserving migration (A7: no hand-run wipe recipe).
-    expect(msg).toContain('gbrain reinit-pglite --embedding-model voyage:voyage-4 --embedding-dimensions 1024');
-    expect(msg).not.toMatch(/\bmv /);
-    const migrateIdx = msg.indexOf('gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --dry-run');
-    const lastResortIdx = msg.indexOf('Last resort');
-    expect(migrateIdx).toBeGreaterThan(0);
-    expect(lastResortIdx).toBeGreaterThan(migrateIdx);
-  });
 });
