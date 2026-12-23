@@ -188,6 +188,13 @@ describe('CI runner routing', () => {
       expect(Object.entries(job.permissions ?? workflow.permissions).filter(([, access]) => access !== 'read').map(([scope]) => scope), file).toEqual(write);
       expect([...new Set([...JSON.stringify(job).matchAll(/secrets\.(\w+)/g)].map(match => match[1]!))], file).toEqual(secrets);
     }
+    // These two run only master's code, so their bun never comes from a cache a pull request's own runs can write.
+    for (const [file, name] of [['fix-wave-gate.yml', 'contributor-gate'], ['fix-wave-closeout.yml', 'close-superseded']] as const) {
+      const workflow = loadYaml(readFileSync(join(root, '.github/workflows', file), 'utf8')) as { jobs: Record<string, { steps: Array<{ uses?: string; with?: Record<string, unknown> }> }> };
+      const steps = workflow.jobs[name]!.steps;
+      expect(steps.filter(step => step.uses?.startsWith('oven-sh/setup-bun@')).map(step => step.with?.['no-cache']), file).toEqual([true]);
+      expect(steps.some(step => step.uses?.startsWith('actions/cache')), file).toBe(false);
+    }
     // Only an outside pull request gets the welcome comment, so it stays on GitHub.
     expect(load('fix-wave-gate.yml').jobs['welcome-comment']!['runs-on']).toBe('ubuntu-latest');
   });

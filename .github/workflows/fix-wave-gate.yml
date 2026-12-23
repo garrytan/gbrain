@@ -67,6 +67,7 @@ jobs:
         timeout-minutes: 2
         with:
           bun-version: 1.4.4
+          no-cache: true  # a pull request's own runs can write the cache this job would read
       # Each step has its own limit, so one that hangs fails by name and the next check still runs.
       - name: Decide
         id: decide

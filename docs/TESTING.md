@@ -45,7 +45,8 @@ and prints it. In CI, each red job's step summary lists the failing tests with a
 High-concurrency validation suites use ephemeral Ubicloud runners pinned to
 Ubuntu 24.04. Releases, forks and jobs with secrets or write access use
 GitHub-hosted `ubuntu-latest`, except own-branch `keyless` and Fix-wave
-closeout. `LINUX_JOBS_ON_GITHUB=true` returns the small jobs there. The Ubicloud
+closeout. `LINUX_JOBS_ON_GITHUB=true` returns the small jobs there (cancel and
+re-run one that already waits). The Ubicloud
 Managed Runners GitHub App needs access to this repository and active billing;
 runner labels alone do not grant access. No job gets an
 Ubicloud API token.
