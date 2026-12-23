@@ -351,6 +351,7 @@ src/core/facts/unfenced-facts.ts	planPageFence	call:serializePageToMarkdown	SEGW
 src/core/facts/unfenced-facts.ts	withHeldFactsFence	field	NONE	the body object its caller passes (file text or an inline snapshot); no stored page body is read here
 src/core/facts/withdrawal-discovery.ts	discoverWithdrawalTargets	field	STREAM	inline rows only
 src/core/facts/withdrawal-discovery.ts	discoverWithdrawalTargets	sql	STREAM	page scan reads inline bodies (NULL never matches); segmented pages are found by the chunk scan and their mirror writers refuse or skip (per-segment discovery, PR 2)
+src/core/facts/withdrawal-overlay.ts	renderFactsBodies	field	SEGW	#13031: moved out of fileSnapshotDifference, which passes it the inline or materialized body it already read; segmented page: getter throws page_body_segmented
 src/core/fence-repair/census.ts	judgePages	field	STREAM	
 src/core/fence-repair/content.ts	contentPass	field	STREAM	
 src/core/fence-repair/hold-fix.ts	fenceFileLine	field	STREAM	
@@ -634,6 +635,7 @@ src/core/persistence/segmented-apply.ts	materializedSnapshot	field	INLINE	the bo
 src/core/persistence/segmented-apply.ts	stageSegmentedImport	field	INLINE	input.page is the parsed incoming write (strings within PAGE_MAX_BYTES), never a stored segmented row
 src/core/persistence/semantic-pages.ts	prepareSemanticPageMutation	call:serializePageToMarkdown	SEGW	assertInlineBody first
 src/core/persistence/semantic-pages.ts	prepareSemanticPageMutation	field	SEGW	assertInlineBody after the identity check (tag and timeline writes refuse)
+src/core/persistence/sync-prepare.ts	importedFile	call:serializePageToMarkdown	SEGW	lane 1d file
 src/core/persistence/sync-prepare.ts	prepareManagedSyncCode	field	INLINE	code pages are never segmented
 src/core/persistence/sync-prepare.ts	prepareSyncMutation	call:serializePageToMarkdown	SEGW	lane 1d file
 src/core/persistence/sync-prepare.ts	prepareSyncMutation	field	SEGW	lane 1d file: preserveProtectedTakes over fenceBody (an unread body is fence-free)
