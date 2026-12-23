@@ -6,8 +6,8 @@ database records it. When Git and the database disagree, Git wins.
 
 **The database still needs its own backup.** gbrain can rebuild the pages that
 have a file from the commits, but not everything in the database has one:
-facts taken from conversations, life events, private pages, sign-ins and
-settings are only there. Don't delete the database because the files are in
+facts taken from conversations, life events, private pages and access tokens
+are only there. Don't delete the database because the files are in
 Git. The full list is in
 [what lives only in the database](where-your-memory-lives.md#only-in-the-database).
 
@@ -311,7 +311,7 @@ gbrain sources reindex <source-id> --from-git --apply --expect <hash>
 Facts that were held on `memory/unattributed` or on a folder's holding page
 (`<folder>/memory/unattributed`) come back from its file with the entity they
 were saved for. Facts that never had a line in a file, the database-only
-classes, sign-ins, keys, settings, write receipts and job history don't come
+classes, members and access tokens, write receipts and job history don't come
 back this way.
 
 ## What doctor and status show

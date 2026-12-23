@@ -5,8 +5,8 @@ frontmatter, in a folder you own and normally version in Git. Those files are
 the record. gbrain indexes them into Postgres (embedded PGLite by default, or
 Postgres with pgvector) with embeddings and keyword search for recall, and that
 index can be rebuilt from the files. The database also holds things no file
-has, such as facts taken from conversations, private pages, revision history,
-sign-ins and settings, so it always needs its own backup.
+has, such as facts taken from conversations, private pages, revision history
+and who may sign in, so it always needs its own backup.
 
 That is the paragraph to quote. The rest of this page says where each part is
 and what follows from it.
@@ -27,7 +27,8 @@ pages whose text is in the files.
 <a id="only-in-the-database"></a>
 ## What lives only in the database
 
-Deleting the database loses these for good, also when every file is in Git:
+Without a database backup, deleting the database loses these for good, also
+when every file is in Git:
 
 - **Facts taken from conversations** that have no line in a page's Facts
   table, and the record of facts you withdrew.
@@ -36,12 +37,21 @@ Deleting the database loses these for good, also when every file is in Git:
 - **Private pages** on a strict source, pages in `storage.db_only` folders,
   and pages of a source with write-through off.
 - **Answers saved with `gbrain think --save`.**
-- **Sign-ins, keys and settings:** members, tokens, connected apps and
-  configuration.
+- **Who may sign in:** members, access tokens and connected apps, plus the
+  settings saved with `gbrain config set` that live in the database.
 - **History:** page revisions, write receipts and the job history.
 
-The nightly summary and the drift report are database-only too. Losing them
-does no harm, because gbrain writes new ones.
+The drift report has no file either, and the nightly summary has none when its
+source has no checkout or `dream.synthesize.summary_file_write` is off. Losing
+them does no harm, because gbrain writes new ones.
+
+**A third place needs a copy of its own: `~/.gbrain` on the machine that runs
+gbrain.** It holds `config.json` with provider keys and local settings, the
+logins of connected accounts (`connectors/`) and the keys of the
+[secret store](secret-store.md) (`secret-store/keys/`). Git has none of these,
+a `pg_dump` has none, and `gbrain backup create` leaves credentials and key
+files out on purpose. Keep the keys somewhere safe, for example with
+`gbrain secrets key export`; accounts can be connected again.
 
 ## Where the folder is
 
@@ -78,6 +88,7 @@ whether the database can ever be briefly ahead of it.
 
 - **The folder, through Git.** Push it somewhere you control. That covers every
   file-backed page and its history.
+- **Your keys,** from `~/.gbrain`, as described above.
 - **The database, always.** It holds what
   [lives only there](#only-in-the-database), and Git replaces none of it. On PGLite that
   is `gbrain backup create --output <absolute path>`; on Postgres, your

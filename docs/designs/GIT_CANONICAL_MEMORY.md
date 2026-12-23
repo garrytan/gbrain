@@ -48,7 +48,7 @@ Some content deliberately has no file. In strict mode each such class is declare
 | Database-only sources (no checkout, `sync.write_through=false`, unbound) | Outside strict mode; the whole source is the class. |
 | Derived data (chunks, embeddings, mention links, rows parsed from fences and timelines, receipts) | Rebuilt from git or kept as metadata; never content of record. |
 
-The database backup stays necessary: it covers the declared classes, facts with no line in a file, and the sign-ins, keys, settings and job history ([list](../guides/where-your-memory-lives.md#only-in-the-database)). Git covers the pages that have a file.
+The database backup stays necessary: it covers the declared classes, facts with no line in a file, and the members, access tokens and job history ([list](../guides/where-your-memory-lives.md#only-in-the-database)). Git covers the pages that have a file.
 
 ## What has to gain a file form
 
