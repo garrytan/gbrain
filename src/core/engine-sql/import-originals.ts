@@ -5,24 +5,32 @@
  */
 import type { RawQuery } from './executor.ts';
 
-/** The file's path inside the source folder; an older intent has only `sourcePath`. */
+/** The file's path inside the source folder; an older import intent has only `sourcePath`. */
 const PATH = `COALESCE(intent->>'path', intent->>'sourcePath')`;
+/** The hash of the bytes that were read: an import records it as `inputHash`, a sync of a Git checkout as `rawHash`. */
+const HASH = `CASE intent->>'kind' WHEN 'managed_file_import' THEN intent->>'inputHash' ELSE intent->>'rawHash' END`;
+/** Imports, and what a sync read from an uncommitted file. A committed file's earlier text is in its Git history. */
+const READ_A_NOTE = `(intent->>'kind'='managed_file_import' OR intent->>'kind'='managed_sync_import' AND intent->>'working'='true')`;
 
 /** One distinct text an import read from a note, by the hash of the file's bytes; `at` is when it was first read, in UTC. */
 export interface ImportedNoteText { id: string; path: string; hash: string; at: string }
 
-/** The source and which registration of its id is meant, read together with the folder it names. */
-export interface SourceRef { id: string; incarnation: string; local_path: string | null }
+/** A source, which registration of its id is meant, and its folders on this host: the one its writer is bound to, and the configured one. */
+export interface SourceRef { id: string; incarnation: string; bound_root: string | null; relative_path: string | null; local_path: string | null }
 
-export const listSourceRefs = (exec: RawQuery): Promise<SourceRef[]> => exec.executeRaw<SourceRef>('SELECT id, incarnation::text AS incarnation, local_path FROM sources ORDER BY id');
+/** Every source, archived ones too, as host `hostId` sees it. */
+export const listSourceRefs = (exec: RawQuery, hostId: string): Promise<SourceRef[]> => exec.executeRaw<SourceRef>(
+  `SELECT s.id, s.incarnation::text AS incarnation, h.local_path AS bound_root, b.relative_path, s.local_path FROM sources s
+    LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
+    LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid ORDER BY s.id`, [hostId]);
 
 /** Every distinct text `source`'s Markdown imports read and the journal still holds, by path and then oldest first. */
 export async function listImportedNoteTexts(exec: RawQuery, source: SourceRef): Promise<ImportedNoteText[]> {
-  return exec.executeRaw<ImportedNoteText>(`SELECT id, path, hash, at FROM (SELECT DISTINCT ON (${PATH}, intent->>'inputHash')
-      id::text AS id, sequence, ${PATH} AS path, intent->>'inputHash' AS hash, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
-      FROM persistence_requests WHERE source_id=$1 AND source_incarnation=$2::uuid AND intent->>'kind'='managed_file_import' AND jsonb_typeof(intent->'content')='string'
-        AND ${PATH} ~* '\\.mdx?$' AND intent->>'inputHash' IS NOT NULL
-      ORDER BY ${PATH}, intent->>'inputHash', sequence) texts ORDER BY path, sequence`, [source.id, source.incarnation]);
+  return exec.executeRaw<ImportedNoteText>(`SELECT id, path, hash, at FROM (SELECT DISTINCT ON (${PATH}, ${HASH})
+      id::text AS id, sequence, ${PATH} AS path, ${HASH} AS hash, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
+      FROM persistence_requests WHERE source_id=$1 AND source_incarnation=$2::uuid AND ${READ_A_NOTE} AND jsonb_typeof(intent->'content')='string'
+        AND ${PATH} ~* '\\.mdx?$' AND ${HASH} IS NOT NULL
+      ORDER BY ${PATH}, ${HASH}, sequence) texts ORDER BY path, sequence`, [source.id, source.incarnation]);
 }
 
 /** The text request `id` read, or null once it was compacted. */

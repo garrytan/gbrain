@@ -719,11 +719,15 @@ over 8 GiB. After that it is gone. To get it back:
    gbrain repair import-originals --source <source-id> --out <new-folder>
    ```
 
+   Each note gets a folder of its own name, with one file per text.
    `exact bytes` means the file is byte for byte what the note was before that
    import. The command never changes a note and never overwrites a file. It
    can't tell gbrain's rewrite from your own later edit. It also lists a note
-   you imported from another folder, where your own file never changed.
-4. Compare each text with its note, and copy back what you want.
+   you imported from another folder, where your own file never changed. It
+   doesn't list text you had committed to Git, because that is in your Git
+   history.
+4. Compare each text with its note, and copy back what you want. In a Git
+   checkout, commit the notes you copied back: a sync reads committed files.
 5. Run `gbrain sync --source <source-id>`. The restored notes stay as they are.
 6. Run `gbrain config unset persistence.receipt_retention_days`, or keep the
    longer time. Keeping it makes the database grow more.

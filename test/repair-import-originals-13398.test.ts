@@ -1,10 +1,12 @@
 /**
  * #13398: `gbrain repair import-originals` gives back the text of notes that an older gbrain rewrote when it imported them.
  * Fails when: it misses an earlier text, alters its bytes, looks for a note in the wrong folder, writes anywhere but the new
- * folder, accepts a folder a sync would import, shows the notes of a removed source under a reused id, or answers a member.
+ * folder, accepts a folder a sync would import or a commit would share, shows the notes of a removed source under a reused
+ * id, stops at one note, says there is nothing to recover when there was, or answers a member.
  * PGLite always; Postgres too when DATABASE_URL is set.
  */
 import { describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseRepairArgs } from '../src/commands/repair.ts';
@@ -93,6 +95,72 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     expect(await v.engine.executeRaw(`SELECT 1 FROM persistence_requests WHERE source_id=$1 AND intent->>'path'='notes/plain.md'`, [S])).not.toEqual([]);
     expect(await runRepairImportOriginals(v.engine, { source: S, out: v.out })).toMatchObject({ originals: [], out: null });
     expect(existsSync(v.out)).toBe(false);
+  }), 180_000);
+
+  test('gives back an uncommitted note of a Git checkout, and leaves committed text to the Git history', () => managedBrain(async brain => {
+    const git = (...args: string[]) => execFileSync('git', ['-C', brain.root, '-c', 'user.name=Example', '-c', 'user.email=example@example.com', ...args], { stdio: 'pipe' });
+    const file = (path: string) => join(brain.root, path);
+    const working = () => performSync(brain.engine, { sourceId: 'default', noPull: true, noEmbed: true, workingTree: true });
+    git('init', '-q', '-b', 'main');
+    writeFileSync(file('committed.md'), NOTES['notes/plain.md']!);
+    git('add', 'committed.md');
+    git('commit', '-qm', 'notes');
+    const drafts = { 'draft.md': NOTES['people/alice-example.md']!, 'windows.md': NOTES['notes/windows.md']! };
+    for (const [path, text] of Object.entries(drafts)) writeFileSync(file(path), text);
+    await working();
+    for (const path of ['committed.md', ...Object.keys(drafts)]) writeFileSync(file(path), rewritten(path));
+    const out = join(brain.root, '..', 'recovered');
+    const { originals } = await runRepairImportOriginals(brain.engine, { source: 'default', out });
+    expect(originals.map(({ path, exact }) => ({ path, exact }))).toEqual(Object.keys(drafts).map(path => ({ path, exact: true })));
+    for (const { path, written } of originals) expect(readFileSync(written!, 'utf8')).toBe(drafts[path as keyof typeof drafts]);
+    expect(importOriginalsLines({ kind: 'import-originals', source_id: 'default', originals: [], out: null }).join('\n')).toContain('Git history');
+    for (const name of ['new', 'notes']) await expect(runRepairImportOriginals(brain.engine, { source: 'default', out: file(name) })).rejects.toThrow('nothing was written');
+  }, { databaseUrl: url }), 180_000);
+
+  test('knows the folder of a default source that records none itself, and refuses to write into it', () => managedBrain(async brain => {
+    const file = join(brain.root, 'same.md');
+    writeFileSync(file, 'Unchanged.\n');
+    await importManagedFile(brain.engine, file, 'same.md', { sourceId: 'default', noEmbed: true });
+    expect((await runRepairImportOriginals(brain.engine, { source: 'default' })).originals).toEqual([]);
+    const configured = join(brain.root, '..', 'configured');
+    mkdirSync(configured);
+    await brain.engine.setConfig('sync.repo_path', configured);
+    for (const folder of [brain.root, configured]) {
+      await expect(runRepairImportOriginals(brain.engine, { source: 'default', out: join(folder, 'recovered') })).rejects.toThrow('inside the source folder');
+      expect(existsSync(join(folder, 'recovered'))).toBe(false);
+    }
+  }, { databaseUrl: url, setup: async ({ engine, root }) => {
+    await engine.executeRaw("UPDATE sources SET local_path=NULL WHERE id='default'");
+    await engine.setConfig('sync.repo_path', root);
+  } }), 180_000);
+
+  test('refuses the folder of a source that is missing right now, and the rest of its Git checkout', () => vault(url, async v => {
+    await sync(v);
+    rmSync(v.dir, { recursive: true });
+    await expect(runRepairImportOriginals(v.engine, { source: S, out: v.dir })).rejects.toThrow('inside the source folder');
+    expect(existsSync(v.dir)).toBe(false);
+    const checkout = join(v.root, '..', 'checkout');
+    mkdirSync(join(checkout, 'docs'), { recursive: true });
+    writeFileSync(join(checkout, 'docs/page.md'), 'A page.\n');
+    const git = (...args: string[]) => execFileSync('git', ['-C', checkout, '-c', 'user.name=Example', '-c', 'user.email=example@example.com', ...args], { stdio: 'pipe' });
+    for (const args of [['init', '-q', '-b', 'main'], ['add', 'docs/page.md'], ['commit', '-qm', 'docs']]) git(...args);
+    expect(await runManagedSourceLifecycle(v.engine, { operation: 'add', sourceId: 'docs-example', path: join(checkout, 'docs') })).toMatchObject({ state: 'committed' });
+    await expect(runRepairImportOriginals(v.engine, { source: S, out: join(checkout, 'recovered') })).rejects.toThrow('Git checkout');
+  }), 180_000);
+
+  test('writes a note with a long name, and says when a text was deleted while it ran', () => vault(url, async v => {
+    const long = `notes/${'n'.repeat(240)}.md`;
+    v.write(long, 'A long name.\n');
+    await sync(v);
+    for (const path of [long, 'notes/plain.md']) v.write(path, rewritten(path));
+    const { originals } = await runRepairImportOriginals(v.engine, { source: S, out: v.out });
+    expect(originals.map(({ path, exact }) => ({ path, exact }))).toEqual([long, 'notes/plain.md'].map(path => ({ path, exact: true })));
+    let kept = 1;
+    const deletes = new Proxy(v.engine, { get: (engine, key) => key !== 'executeRaw' ? Reflect.get(engine, key, engine)
+      : (query: string, params?: unknown[]) => query.includes('AS content FROM persistence_requests') && kept-- <= 0 ? Promise.resolve([]) : engine.executeRaw(query, params) });
+    const partly = await runRepairImportOriginals(deletes, { source: S, out: `${v.out}-2` });
+    expect(partly.originals.map(({ path, written }) => ({ path, written: !!written }))).toEqual([{ path: long, written: true }, { path: 'notes/plain.md', written: false }]);
+    expect(importOriginalsLines(partly).join('\n')).toContain('1 text(s) were not written');
   }), 180_000);
 
   test('is refused for a member, listing or writing', () => vault(url, async v => {
