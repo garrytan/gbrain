@@ -4439,6 +4439,13 @@
       },
       {
         "kind": "function",
+        "name": "freshGatewayConfig",
+        "signature": [
+          "(engine: BrainEngine, config: AIGatewayConfig) => Promise<AIGatewayConfig>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "generateOcrText",
         "signature": [
           "(imageBytes: Buffer, mime: string) => Promise<string>"
@@ -4694,6 +4701,13 @@
         "name": "withBudgetTracker",
         "signature": [
           "<T>(tracker: BudgetTracker, fn: () => Promise<T>) => Promise<T>"
+        ]
+      },
+      {
+        "kind": "variable",
+        "name": "withPinnedGateway",
+        "signature": [
+          "<T>(fn: (release: () => void) => Promise<T>) => Promise<T>"
         ]
       },
       {
@@ -5241,6 +5255,13 @@
         "name": "loadGuardrailProvidersFromEnv",
         "signature": [
           "(env?: Record<string, string | undefined>, opts?: { cwd?: string; skipCwdCheck?: boolean; }) => Promise<GuardrailEnvLoadResult>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "loadedGuardrailSource",
+        "signature": [
+          "(spec: string) => string | undefined"
         ]
       },
       {
