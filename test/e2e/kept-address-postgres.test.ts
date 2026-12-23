@@ -170,7 +170,7 @@ describeDb('the first connection to an address decides where it leads', () => {
 
   /** Runs `during` while opening the main connection to `a` waits for its `config` table. */
   const whileOpening = async (start: () => Promise<unknown>[], during: () => Promise<void>) => {
-    const blocker = postgres(named(a), { max: 1 });
+    const blocker = postgres(named(a), { max: 1, onnotice: () => {} });
     try {
       await blocker.unsafe('CREATE TABLE IF NOT EXISTS config (key text PRIMARY KEY, value text)');
       await blocker.unsafe('BEGIN; LOCK TABLE config IN ACCESS EXCLUSIVE MODE');
@@ -200,8 +200,8 @@ describeDb('the first connection to an address decides where it leads', () => {
     expect(second?.code).toBe('CONNECTION_ENDED');
     expect(await databaseOf(joining)).toBe(b);
     const ddl = await joining.connectionManager!.openDedicatedDdlClient();
-    expect((await ddl.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);
-    await ddl.close();
+    expect((await ddl!.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);
+    await ddl!.close();
     await joining.reconnect();
     expect(await databaseOf(joining)).toBe(b);
     await joining.disconnect();
@@ -218,9 +218,56 @@ describeDb('the first connection to an address decides where it leads', () => {
     expect(error?.code).toBe('CONNECTION_ENDED');
     expect(() => db.getConnection()).toThrow();
     const ddl = await opening.connectionManager!.openDedicatedDdlClient();
-    expect((await ddl.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);
-    await ddl.close();
+    expect((await ddl!.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);
+    await ddl!.close();
     await opening.disconnect();
+  }, 60_000);
+
+  const reconnects: Record<string, (engine: PostgresEngine) => { stale: () => Promise<unknown>; next: () => Promise<void> }> = {
+    'a connect after the reconnect': engine => ({ stale: () => engine.reconnect(), next: () => engine.connect({ database_url: named(b), poolSize: 1 }) }),
+    'a connect just before the reconnect': engine => {
+      let opened: Promise<void>;
+      return { stale: () => { opened = engine.connect({ database_url: named(b), poolSize: 1 }); return engine.reconnect(); }, next: () => opened };
+    },
+    'a connect after another connect': engine => {
+      const url = named(a);
+      return { stale: () => engine.connect({ database_url: url }), next: () => engine.connect({ database_url: named(b), poolSize: 1 }) };
+    },
+  };
+  for (const [name, order] of Object.entries(reconnects)) {
+    test(`${name}: only the last brain an engine opens counts`, async () => {
+      const engine = new PostgresEngine();
+      await engine.connect({ database_url: named(a) });
+      await engine.disconnect();
+      const { stale, next } = order(engine);
+      const [error] = await whileOpening(() => [stale()], next);
+      expect(error?.code).toBe('CONNECTION_ENDED');
+      expect(() => db.getConnection()).toThrow();
+      expect(await databaseOf(engine)).toBe(b);
+      const ddl = await engine.connectionManager!.openDedicatedDdlClient();
+      expect((await ddl!.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);
+      await ddl!.close();
+      await engine.disconnect();
+    }, 60_000);
+  }
+
+  test('a named brain that reconnects while another one is opened leaves that one alone', async () => {
+    const engine = new PostgresEngine();
+    await engine.connect({ database_url: named(a), poolSize: 1 });
+    await engine.disconnect();
+    const [error] = await whileOpening(() => [engine.reconnect()], () => engine.connect({ database_url: named(b), poolSize: 1 }));
+    expect(error?.code).toBe('CONNECTION_ENDED');
+    expect(await databaseOf(engine)).toBe(b);
+    await engine.disconnect();
+  }, 60_000);
+
+  test('disconnect closes only the main connection it was given', async () => {
+    await db.connect({ database_url: named(a) });
+    const first = db.getConnection();
+    await db.disconnect();
+    await db.connect({ database_url: named(b) });
+    await db.disconnect(first);
+    expect((await db.getConnection()`SELECT current_database() AS name`)[0]?.name).toBe(b);
   }, 60_000);
 
   test('a direct address that never connected decides nothing for a brain at that address', async () => {

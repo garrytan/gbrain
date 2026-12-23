@@ -423,7 +423,8 @@ function markCallerCancelled(err: unknown): void {
   if (!err || typeof err !== 'object') return;
   try { Object.defineProperty(err, Symbol.for('gbrain.callerCancelled'), { value: true, configurable: true }); } catch { /* frozen error */ }
 }
-const DISCONNECT_EPOCH = Symbol('disconnectEpoch'); const disconnectEpochOf = (e: PostgresEngine) => (e as unknown as Record<symbol, number | undefined>)[DISCONNECT_EPOCH] ?? 0; const bumpDisconnectEpoch = (e: PostgresEngine) => { (e as unknown as Record<symbol, number>)[DISCONNECT_EPOCH] = disconnectEpochOf(e) + 1; };
+const CONNECTION_EPOCH = Symbol('connectionEpoch'); const connectionEpochOf = (e: PostgresEngine) => (e as unknown as Record<symbol, number | undefined>)[CONNECTION_EPOCH] ?? 0; const bumpConnectionEpoch = (e: PostgresEngine) => { (e as unknown as Record<symbol, number>)[CONNECTION_EPOCH] = connectionEpochOf(e) + 1; };
+const supersededConnect = () => Object.assign(new Error('Database engine disconnected during connect'), { code: 'CONNECTION_ENDED' });
 export class PostgresEngine implements BrainEngine {
   readonly [ENGINE_ROOT]: object = this;
   private vectorIterativeScan?: Promise<boolean>;
@@ -759,10 +760,8 @@ export class PostgresEngine implements BrainEngine {
   }
   // Lifecycle
   async connect(config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; workerOf?: BrainEngine }): Promise<void> {
-    this.vectorIterativeScan = undefined;
-    this.keywordStatementTimeout = undefined;
-    invalidateVectorBoundedFallback(this);
-    const url = config.database_url;
+    this.vectorIterativeScan = undefined; this.keywordStatementTimeout = undefined;
+    invalidateVectorBoundedFallback(this); bumpConnectionEpoch(this); const url = config.database_url; // an earlier connect or reconnect still under way installs nothing
     if (config.poolSize) {
       // Instance-level connection for worker isolation. resolvePoolSize lets
       // GBRAIN_POOL_SIZE cap below the caller's requested size when set — the
@@ -799,10 +798,10 @@ export class PostgresEngine implements BrainEngine {
       if (typeof prepare === 'boolean') opts.prepare = prepare;
       const parent = (config.workerOf as PostgresEngine | undefined)?._savedConfig; Object.assign(opts, rememberedAddress(parent?.database_url === url ? parent : config));
       const instanceOpts = embedded ? { ...opts, ...settingsConnectionOptions(url) } : opts;
-      const connectEpoch = disconnectEpochOf(this); const direct = embedded ? undefined : directPlaces(url); const pool = postgres(url, traceSqlOptions(withPgTls(url, instanceOpts), 'instance')); this._sql = pool;
-      try { await db.checkPoolAndLoadSharedTypes(pool, url, { persisted: !embedded }); adoptChunkFtsPoolSeed(this, pool); await db.setSessionDefaults(pool); if (config.workerOf) await assertWorkerReachesDatabaseOf(config.workerOf, pool); if (!embedded && this._sql === pool && disconnectEpochOf(this) === connectEpoch) keepAddress(url, pool, direct); }
+      const connectEpoch = connectionEpochOf(this); const direct = embedded ? undefined : directPlaces(url); const pool = postgres(url, traceSqlOptions(withPgTls(url, instanceOpts), 'instance')); this._sql = pool;
+      try { await db.checkPoolAndLoadSharedTypes(pool, url, { persisted: !embedded }); adoptChunkFtsPoolSeed(this, pool); await db.setSessionDefaults(pool); if (config.workerOf) await assertWorkerReachesDatabaseOf(config.workerOf, pool); if (!embedded && this._sql === pool && connectionEpochOf(this) === connectEpoch) keepAddress(url, pool, direct); }
       catch (e: unknown) { if (this._sql === pool) { this._sql = null; await db.endFailedPool(pool); } throw (await postgresSecurityConnectError(url, e, instanceOpts)) ?? e; }
-      if (this._sql !== pool || disconnectEpochOf(this) !== connectEpoch) { if (this._sql === pool) { this._sql = null; await db.endFailedPool(pool); } throw Object.assign(new Error('Database engine disconnected during connect'), { code: 'CONNECTION_ENDED' }); } this._connectionStyle = 'instance';
+      if (this._sql !== pool || connectionEpochOf(this) !== connectEpoch) { if (this._sql === pool) { this._sql = null; await db.endFailedPool(pool); } throw supersededConnect(); } this._connectionStyle = 'instance';
       // v0.30.1: instance-owned ConnectionManager wraps the read pool we just
       // built. Parent inheritance (T5/X1): worker engines pass their parent's
       // manager so kill-switch state and direct pool are shared.
@@ -821,8 +820,8 @@ export class PostgresEngine implements BrainEngine {
       // decided atomically inside connect() (no await between its null-check and
       // pool assignment), so two concurrent module connects can't both claim
       // ownership. Store the token; only the owner tears the singleton down.
-      const connectEpoch = disconnectEpochOf(this); const current = () => disconnectEpochOf(this) === connectEpoch;
-      const owned = await db.connect(config, { ...this.poolHealth('read'), onpoisoned: status => this.onPoisoned('read', status) }, url ? directPlaces(url) : undefined, current); if (!current()) { if (owned) await db.disconnect(); throw Object.assign(new Error('Database engine disconnected during connect'), { code: 'CONNECTION_ENDED' }); }
+      const connectEpoch = connectionEpochOf(this); let opened: ReturnType<typeof postgres> | undefined; const current = () => connectionEpochOf(this) === connectEpoch;
+      const owned = await db.connect(config, { ...this.poolHealth('read'), onpoisoned: status => this.onPoisoned('read', status) }, url ? directPlaces(url) : undefined, pool => { opened = pool; return current(); }); if (!current()) { if (owned) await db.disconnect(opened); throw supersededConnect(); }
       this._ownsModuleSingleton = owned; adoptChunkFtsPoolSeed(this, db.getConnection());
       this._connectionStyle = 'module';
 
@@ -845,7 +844,7 @@ export class PostgresEngine implements BrainEngine {
     this.vectorIterativeScan = undefined;
     this.keywordStatementTimeout = undefined;
     if (this._disconnectPromise) return this._disconnectPromise;
-    bumpDisconnectEpoch(this); const work = this.disconnectInternal();
+    bumpConnectionEpoch(this); const work = this.disconnectInternal();
     this._disconnectPromise = work;
     try { await work; }
     finally { if (this._disconnectPromise === work) this._disconnectPromise = null; }
@@ -871,7 +870,7 @@ export class PostgresEngine implements BrainEngine {
     // semantics; the CLI-exit drain is where residuals flush). Guarded so a
     // no-op disconnect (never connected / already torn down) skips the drain.
     if (open) await drainBackgroundWorkBeforeDisconnect();
-    bumpDisconnectEpoch(this); // v0.30.1: tear down the direct pool first if the manager owns one.
+    bumpConnectionEpoch(this); // v0.30.1: tear down the direct pool first if the manager owns one.
     if (this.connectionManager) {
       await this.connectionManager.disconnect();
       this.connectionManager = null;
@@ -3494,9 +3493,10 @@ export class PostgresEngine implements BrainEngine {
       // supervisor reset its health-failure counter / emit db_reconnected when
       // the DB is actually down. A throw propagates as the real cause (matches
       // the withRetry+reconnect contract and the instance path's posture).
-      const epoch = disconnectEpochOf(this); await db.connect(this._savedConfig, {}, undefined, () => disconnectEpochOf(this) === epoch);
-      // A re-created singleton (another path nulled it) leaves the manager on the ended pool: refresh it, unless this engine was disconnected meanwhile.
-      if (disconnectEpochOf(this) === epoch) this.connectionManager?.setReadPool(db.getConnection());
+      const manager = this.connectionManager; const epoch = connectionEpochOf(this); const current = () => connectionEpochOf(this) === epoch && this.connectionManager === manager;
+      let opened: ReturnType<typeof postgres> | undefined; const owned = await db.connect(this._savedConfig, {}, undefined, pool => { opened = pool; return current(); });
+      if (!current()) { if (owned) await db.disconnect(opened); throw supersededConnect(); }
+      manager?.setReadPool(db.getConnection()); // a re-created singleton (another path nulled it) left the manager on the ended pool
       return;
     }
     this._reconnecting = true;
@@ -3522,12 +3522,12 @@ export class PostgresEngine implements BrainEngine {
     // worker into a respawn loop (#1593 root-cause). Holding the old pool until
     // the new one validates keeps the engine usable; postgres.js pools self-heal
     // on the next query once Postgres is back, and batchRetry's backoff retries.
-    const oldSql = this._sql; const disconnectEpoch = disconnectEpochOf(this);
+    const oldSql = this._sql; let epoch = connectionEpochOf(this);
     const oldManager = this.connectionManager;
     try {
       this._sql = null; // force connect() to build a fresh pool, not reuse
       // connect() validates the new pool via `SELECT 1` before returning.
-      await this.connect(this._savedConfig);
+      const connecting = this.connect(this._savedConfig); epoch = connectionEpochOf(this); await connecting;
       // New pool is live — discard the old one best-effort, and the superseded manager's direct pool with it.
       if (oldSql) { try { await oldSql.end({ timeout: 5 }); } catch { /* swallow */ } }
       if (oldManager && oldManager !== this.connectionManager) oldManager.retire();
@@ -3536,7 +3536,7 @@ export class PostgresEngine implements BrainEngine {
       } catch { /* best-effort */ }
     } catch (err) {
       // Rebuild failed: only clean up half-built pool and restore prior pool if no disconnect() superseded this reconnect.
-      if (disconnectEpochOf(this) !== disconnectEpoch || this._disconnectPromise !== null) {
+      if (connectionEpochOf(this) !== epoch || this._disconnectPromise !== null) {
         if (oldSql) await db.endFailedPool(oldSql);
         if (oldManager && oldManager !== this.connectionManager) oldManager.retire();
       } else { if (this._sql && this._sql !== oldSql) { try { await this._sql.end({ timeout: 5 }); } catch { /* swallow */ } }
