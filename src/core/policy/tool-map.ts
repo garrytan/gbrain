@@ -207,7 +207,8 @@ export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, in
   return null;
 }
 
-/** The shell prefilter's lines: a tool glob, a tab, and the fixed string the input must contain (empty for none). */
+/** The shell prefilter's lines: a tool glob, a tab, and the fixed string the input must contain (empty for none, and for one that would not stay on its line). */
 export function prefilterLines(entries: readonly ToolMapEntry[]): string {
-  return entries.flatMap(e => e.tools.map(t => `${t}\t${e.contains ?? ''}`)).join('\n') + '\n';
+  const hint = (contains: unknown): string => typeof contains === 'string' && !/[\t\r\n]/.test(contains) ? contains : '';
+  return entries.flatMap(e => e.tools.map(t => `${t}\t${hint(e.contains)}`)).join('\n') + '\n';
 }
