@@ -102,7 +102,7 @@ describe('config plane: state and reason per capability', () => {
       expect(coreSurface).toMatchObject({ state: 'ok', reason: 'surface_core' });
       expect(coreSurface.why).toContain('core surface');
       expect(coreSurface.why).not.toContain('seven memory verbs');
-      expect(entry(configReadiness(pglite(), { transport: 'stdio' }).entries, 'writeback')).toMatchObject({ state: 'missing', reason: 'not_configured' });
+      expect(entry(configReadiness(pglite(), { transport: 'stdio' }).entries, 'writeback')).toMatchObject({ state: 'ok', reason: 'enabled' });
       const thin = configReadiness({ engine: 'postgres', remote_mcp: { mcp_url: 'https://h/mcp' } } as unknown as GBrainConfig, { transport: 'cli' });
       for (const cap of ['embeddings', 'chat_llm', 'writeback', 'sync']) expect(entry(thin.entries, cap).state).toBe('not_applicable');
       expect(thin.lock_owner).toBeNull();

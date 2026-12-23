@@ -295,12 +295,11 @@ describe('v0.37 T12 — D9 --no-embedding deferred-setup mode', () => {
       const r = await runCli(['init', '--pglite', '--no-embedding'], { gbrainHome: home, env: {} });
       expect(r.exitCode).toBe(0);
       const out = r.stdout;
-      // Exactly one [AGENT] block carries the bundle, with the writeback decision and one relay.
+      // Exactly one [AGENT] block carries the bundle, with the saving setting and one relay.
       const bundle = out.slice(out.indexOf('[first_run_decisions]'));
       expect(out.match(/\[first_run_decisions\]/g)).toHaveLength(1);
-      expect(bundle).toContain('(id: writeback)');
-      expect(bundle).toContain('(run: gbrain config set memory.auto_writeback salient)');
-      expect(bundle).toContain('default: off');
+      expect(bundle).toContain('(id: saving)');
+      expect(bundle).toContain('(run: gbrain config set memory.agent_writeback off)');
       expect(out.match(/Nothing needs an answer now/g)).toHaveLength(1);
       // The old separate writeback banner/[AGENT] ask and the skills pointer are gone.
       expect(out).not.toContain('Ambient memory writeback is available');

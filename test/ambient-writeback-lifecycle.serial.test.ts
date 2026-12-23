@@ -22,6 +22,7 @@
  * proof of the wiring; the auth-gated real-Codex door test (non-gating
  * evidence) covers live behavior outside CI.
  */
+import { SAVING_FACTS_LINE } from '../src/core/saving-facts.ts';
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -135,20 +136,23 @@ afterAll(() => {
 
 describe('ambient writeback — hermetic 5-step lifecycle', () => {
   test('the whole story', async () => {
-    // ── 1. Fresh personal brain: init fires the one-time consent ask. ──────
+    // ── 1. Fresh brain: init says agents save, and how to turn it off. ──────
     const initOut = execFileSync('bun', ['run', join(REPO, 'src/cli.ts'), 'init', '--pglite', '--no-embedding', '--non-interactive'], {
       env: childEnv() as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 180_000,
     });
-    // G5: the ask is the `writeback` decision in init's one first-run bundle ([AGENT] block).
-    expect(initOut).toContain('(id: writeback)');
-    expect(initOut).toContain('(run: gbrain config set memory.auto_writeback salient)');
-    expect(initOut).toContain('default: off');
+    expect(initOut).toContain('(id: saving)');
+    expect(initOut).toContain('(run: gbrain config set memory.agent_writeback off)');
 
-    // The ask fires ONCE: a second init pass over the same brain stays quiet
-    // (sentinel stamped) — checked implicitly by step 2's config set instead
-    // of re-running init (re-init prompts on an existing brain).
+    const s0 = new StdioSession();
+    try {
+      await s0.start();
+      expect(String(s0.initialize?.instructions ?? '')).toContain(SAVING_FACTS_LINE);
+      expect(String(s0.initialize?.instructions ?? '')).toContain('mode: salient');
+    } finally {
+      await s0.stop();
+    }
 
-    // Operator said yes → the agent runs the enable (dual-plane write).
+    // The Stop-hook backstop is opt-in (dual-plane write).
     const setOut = execFileSync('bun', ['run', join(REPO, 'src/cli.ts'), 'config', 'set', 'memory.auto_writeback', 'salient'], {
       env: childEnv() as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 120_000,
     });
@@ -175,7 +179,7 @@ describe('ambient writeback — hermetic 5-step lifecycle', () => {
     try {
       await s1.start();
       const instructions = String(s1.initialize?.instructions ?? '');
-      expect(instructions).toContain('Ambient memory writeback');
+      expect(instructions).toContain(SAVING_FACTS_LINE);
       expect(instructions).toContain('mode: salient');
       expect(instructions).toContain('ttl: "3d"');
       expect(instructions).toContain('not the public internet');
@@ -307,11 +311,11 @@ describe('ambient writeback — hermetic 5-step lifecycle', () => {
       };
 
       const rwInstructions = await initWith(rwToken);
-      expect(rwInstructions).toContain('Ambient memory writeback');
+      expect(rwInstructions).toContain(SAVING_FACTS_LINE);
       expect(rwInstructions).toContain('mode: salient');
 
       const roInstructions = await initWith(roToken);
-      expect(roInstructions).not.toContain('Ambient memory writeback');
+      expect(roInstructions).not.toContain(SAVING_FACTS_LINE);
       expect(roInstructions).toContain('GBrain agent operating contract');
     } finally {
       httpServe.kill('SIGTERM');

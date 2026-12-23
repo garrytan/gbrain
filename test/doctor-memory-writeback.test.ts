@@ -65,14 +65,14 @@ function writeReceipt(home: string, targetPath: string, url = 'http://127.0.0.1:
 }
 
 describe('memory_writeback doctor check', () => {
-  test('off (default) → quiet ok naming the enable command; audience and postures still reported', async () => {
+  test('capture off (default) → quiet ok saying what agents are told; audience and postures still reported', async () => {
     await withEnv({ GBRAIN_HOME: tmp }, async () => {
       const c = await buildMemoryWritebackCheck(engine);
       expect(c.status).toBe('ok');
       expect(c.message).toContain('off (default)');
-      expect(c.message).toContain('gbrain config set memory.auto_writeback salient');
+      expect(c.message).toContain('agents are told to save facts (salient); change it with gbrain config set memory.agent_writeback off|salient');
       expect(c.details).toMatchObject({
-        mode: 'off', mode_valid: true, instruction_visibility: 'world', backstop_visibility: 'private',
+        agents_told: 'salient', agents_told_source: 'default', mode: 'off', mode_valid: true, instruction_visibility: 'world', backstop_visibility: 'private',
       });
     });
   });
