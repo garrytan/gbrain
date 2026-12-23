@@ -1403,13 +1403,11 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const parsed = parseMarkdown(p.content, row.slug, { activePack });
   if (parsed.slug !== row.slug) throw connectorPublicationRefusal('invalid_params', 'The connector content changes its page identity.', row,
     `The provider content's frontmatter names a slug other than ${row.slug}.`);
-  // No connector renders a timeline, so the stored one was added on the brain: it stays word for word (as in fence-carry.ts).
+  // No connector renders a timeline: the stored one, added on the brain, stays word for word, with its database rows (#5567, fence-carry.ts).
   const storedTimeline = parsed.timeline?.trim() ? '' : snapshot?.page.timeline?.trim() ?? '';
-  // #5567: carry materialized and database-only timeline rows forward into the connector render.
   const carried = await materializeTimeline(engine, storedTimeline ? { ...parsed, timeline: storedTimeline } : parsed, row.slug, snapshot, 'preserving');
-  // Facts and takes fences added on the brain (remember, loop extraction) are not part of the provider's render;
-  // carry them over verbatim so a re-render does not expire those facts. A render that brings its own fence
-  // (a provider body that contains one) owns it, and ambiguous stored fences are left to the existing path.
+  // Facts and takes fences added on the brain (remember, loop extraction) are carried over verbatim, so a re-render does
+  // not expire them. A render that brings its own fence owns it; ambiguous stored fences are left to the existing path.
   const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(begin => (text ?? '').includes(begin));
   // Fix wave 4: a stored fence the render cannot carry verbatim (below the timeline sentinel, duplicated,
   // unbalanced or unparseable) is refused instead of silently expiring its rows on re-render.
