@@ -27,6 +27,7 @@ beforeAll(async () => {
   await engine.initSchema();
 });
 afterAll(async () => {
+  resetGateway();
   _uninstallHostedProcessForTests();
   await engine.disconnect();
   rmSync(home, { recursive: true, force: true });
@@ -116,7 +117,7 @@ for (const [name, ask] of [
       });
       await Bun.sleep(2_000);
       expect({ requests, closed }).toEqual({ requests: 1, closed: 1 });
-    } finally { provider.stop(true); resetGateway(); }
+    } finally { provider.stop(true); }
   }, 30_000);
 }
 

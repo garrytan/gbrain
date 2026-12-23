@@ -8,7 +8,8 @@
 
 import { statSync, readFileSync, rmSync } from 'fs';
 import { basename, extname, join } from 'path';
-import { invokeAI, withCallerStop } from './ai/invocation-guard.ts';
+import { invokeAI } from './ai/invocation-guard.ts';
+import { withCallerStop } from './hosted-command.ts';
 import { mergedProviderEnv } from './ai/provider-env.ts';
 import { redactProviderKeys } from './ai/key-redact.ts';
 import { savedKeyNote } from './ai/saved-provider-keys.ts';

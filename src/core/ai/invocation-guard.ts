@@ -1,8 +1,6 @@
 import { normalizeChatSdkUsage } from '../budget/chat-pricing.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { hostedCommand, withCallerStop } from '../hosted-command.ts';
-
-export { withCallerStop };
+import { hostedCommand } from '../hosted-command.ts';
 
 export interface AIInvocation {
   operation: string;
