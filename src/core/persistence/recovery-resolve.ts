@@ -81,7 +81,7 @@ import { trueUpRequests } from './receipt-true-up.ts';
 import { bundleFileHash } from './bundle-files.ts';
 import { mayReprepare } from './semantic.ts';
 import { cleanupRecoveryStaging, restoreBeforeStage, upgradeRecoveryStaging } from './staging.ts';
-import { isStagingBodyRef, stagedUploadParts } from './page-upload.ts';
+import { isStagingBodyRef, remainingUploadParts } from './page-upload.ts';
 import { FileBytes, hashDescriptor, hashFile, LARGE_FILE_MIN_BYTES, largeFileWork, validateBeforeStagePath } from './large-file.ts';
 import { SEGMENT_MAX_BYTES } from '../page-body/limits.ts';
 import { withFilesystemPublication } from './filesystem-guard.ts';
@@ -251,7 +251,11 @@ async function privateBackupDir(engine: BrainEngine, ...segments: string[]): Pro
 
 /** A backup file someone changed since it was written (a merge typed into it) keeps its bytes under a name of its own. */
 function setAside(path: string): void {
-  if (existsSync(path)) renameSync(path, `${path}.changed-${hashFile(path)!.slice(0, 8)}`);
+  if (!existsSync(path)) return;
+  const name = `${path}.changed-${hashFile(path)!.slice(0, 8)}`;
+  let free = name;
+  for (let n = 2; existsSync(free); n++) free = `${name}-${n}`;
+  renameSync(path, free);
 }
 
 /** Writes `bytes` to `path` 0600 and durable, then reads it back; an existing identical file is kept, a changed one set aside. */
@@ -299,14 +303,14 @@ const REQUEST_FILE = 'write.json';
  * Keeps what the write was asked to save beside the file versions: `write.json`, the accepted request, and for a page
  * text `write.md`, that text. Recovery records hold only its hash. Returns the text's file, `write.json` for a request
  * without one (an edit's replacement is in it, a restored version is only named), or null when the text can't be read
- * back whole: an upload's parts no longer add up to it (the readable ones are kept in `write.partial.md`), or the receipt was compacted before an interrupted run resumed.
+ * back whole: an upload's parts no longer add up to it (the readable ones are kept in `write.partial.md`,
+ * each gap marked), or the receipt was compacted and no preview had kept it.
  */
 async function keepWriteText(engine: BrainEngine, dir: string, row: WriteRequest): Promise<string | null> {
   const intent = (row.intent ?? {}) as Record<string, unknown>;
-  if (!Object.keys(intent).length) return null;
-  const request = join(dir, REQUEST_FILE);
+  const request = join(dir, REQUEST_FILE), text = join(dir, 'write.md');
+  if (!Object.keys(intent).length) return [text, request].find(path => existsSync(path)) ?? null;
   writePrivateFile(request, Buffer.from(JSON.stringify({ request_id: row.request_id, operation: row.operation, source_id: row.source_id, slug: row.slug, intent }, null, 2) + '\n'));
-  const text = join(dir, 'write.md');
   if (typeof intent.content === 'string') { writePrivateFile(text, Buffer.from(intent.content)); return text; }
   const ref = intent.body_ref;
   if (!isStagingBodyRef(ref)) return request;
@@ -315,11 +319,17 @@ async function keepWriteText(engine: BrainEngine, dir: string, row: WriteRequest
   const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   let whole = false;
   try {
-    for await (const part of stagedUploadParts(engine, ref)) { if (!part) break; writeFileSync(fd, part); }
+    let at = 0;
+    const missing = (to: number) => { if (to > at) writeFileSync(fd, `\n[gbrain could not read bytes ${at} to ${to} of this upload]\n`); };
+    for await (const part of remainingUploadParts(engine, ref)) { missing(part.at); writeFileSync(fd, part.body); at = part.at + part.body.byteLength; }
+    missing(ref.bytes);
     fsyncSync(fd);
     whole = hashFile(temporary) === ref.sha256;
-    if (whole) { setAside(text); renameSync(temporary, text); }
-  } finally { closeSync(fd); if (!whole) { const partial = join(dir, 'write.partial.md'); setAside(partial); renameSync(temporary, partial); } }
+    const kept = whole ? text : join(dir, 'write.partial.md');
+    if (!whole && existsSync(kept) && hashFile(kept) === hashFile(temporary)) return null;
+    setAside(kept);
+    renameSync(temporary, kept);
+  } finally { closeSync(fd); try { unlinkSync(temporary); } catch { /* renamed, or never written */ } }
   flushDirectory(dir);
   return whole ? text : null;
 }
@@ -792,6 +802,7 @@ Promise<ResolutionResult & { replayed: boolean }> {
     }
     // Also for a run another version started: its journal names no kept text, whatever step it reached.
     if (journal.write_text_path === undefined && row) {
+      mkdirPrivate(journal.backup_dir, backupRoot());
       journal = { ...journal, write_text_path: await keepWriteText(engine, journal.backup_dir, row) };
       await writeJournal(engine, key, journal);
     }
@@ -816,8 +827,7 @@ Promise<ResolutionResult & { replayed: boolean }> {
             if (record.staging?.before) {
               // A prior over the single-string ceiling: recovery's own restoration renames the verified staged copy back.
               cleanupRecoveryStaging(record, { keepBefore: true });
-              unchanged();
-              if (hashFile(record.path) !== record.beforeHash) restoreBeforeStage(record);
+              if (hashFile(record.path) !== record.beforeHash) restoreBeforeStage(record, undefined, unchanged);
               continue;
             }
             cleanupRecoveryStaging(record);

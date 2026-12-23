@@ -280,13 +280,25 @@ export const stagedUploadWork = { wholeTexts: 0, streamed: 0, largestPart: 0 };
 
 /** The staged parts of a body reference in order, one part at a time; null at a gap. */
 export async function* stagedUploadParts(engine: SqlEngine, ref: StagingBodyRef): AsyncIterable<Uint8Array | null> {
-  for (let part = 0, at = 0; at < ref.bytes; part++) {
-    const [stored] = await engine.executeRaw<{ byte_start: unknown; body: Uint8Array }>(
-      'SELECT byte_start, body FROM page_body_staging_parts WHERE staging_id = $1::uuid AND part_no = $2', [ref.staging_id, part]);
-    if (!stored || Number(stored.byte_start) !== at) { yield null; return; }
-    stagedUploadWork.largestPart = Math.max(stagedUploadWork.largestPart, stored.body.byteLength);
-    at += stored.body.byteLength;
-    yield stored.body;
+  let at = 0;
+  if (ref.bytes > 0) for await (const part of remainingUploadParts(engine, ref)) {
+    if (part.at !== at) break;
+    stagedUploadWork.largestPart = Math.max(stagedUploadWork.largestPart, part.body.byteLength);
+    at += part.body.byteLength;
+    yield part.body;
+    if (at >= ref.bytes) return;
+  }
+  if (at < ref.bytes) yield null;
+}
+
+/** Every staged part of a body reference that is still there, with its place in the text; a missing part is passed over. */
+export async function* remainingUploadParts(engine: SqlEngine, ref: StagingBodyRef): AsyncIterable<{ at: number; body: Uint8Array }> {
+  for (let next = 0; ;) {
+    const [stored] = await engine.executeRaw<{ part_no: unknown; byte_start: unknown; body: Uint8Array }>(
+      'SELECT part_no, byte_start, body FROM page_body_staging_parts WHERE staging_id = $1::uuid AND part_no >= $2 ORDER BY part_no LIMIT 1', [ref.staging_id, next]);
+    if (!stored) return;
+    next = Number(stored.part_no) + 1;
+    yield { at: Number(stored.byte_start), body: stored.body };
   }
 }
 

@@ -1183,7 +1183,8 @@ The same directory keeps what the write was given: `write.json` is the whole
 request (for an `edit_page`, the text to replace and its replacement; for a
 restored version, only which one), and `write.md` the page text, when the
 request had one. The preview prints the path, or says that an upload's text
-could not be read back whole; `write.partial.md` then holds what was readable.
+could not be read back whole; `write.partial.md` then holds what was readable, with
+each gap marked.
 A withdrawal mirror has no such text. A backup file you change is kept as
 `<name>.changed-<hash>` when the repair writes that name again.
 
