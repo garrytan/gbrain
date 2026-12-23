@@ -660,7 +660,8 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   }, 180_000);
 
   test('a secret that is the start of another one, and stands next to a third, stays redacted', async () => {
-    const [short, long] = ['TokPrefix1234567890', ['TokPrefix1234567890_password', 'ab12345_TAIL'].join('=')];
+    const short = 'TokPrefix1234567890';
+    const long = `${short}_password=${['ab', 12345, '_TAIL'].join('')}`;
     const use = `Use ${long} and ${SECRET} ?`;
     writeGrok([`API_KEY="${short}" ?`, `API_SECRET="${long}" ?`, `Authorization: Bearer ${SECRET} ?`, use, 'Noted.'], 10);
     await ingest(grokFile);
