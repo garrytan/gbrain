@@ -257,7 +257,8 @@ export function setCliExitVerdict(code: number): void {
 
 export function currentExitCode(): number {
   const hosted = hostedCommand();
-  return (hosted ? hosted.exitCode : cliVerdict) ?? 0;
+  if (hosted) return hosted.exitCode ?? 0;
+  return cliVerdict ?? 0;
 }
 
 /** Test seam — clears the verdict so each test starts clean. */
