@@ -201,6 +201,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   }
   // Under --working-tree the files are the ones on disk, uncommitted ones included.
   const pageFiles = async () => (await gitAsync(gitContextRoot, importWorkingTree ? ['ls-files', '-z', '--cached', '--others', '--exclude-standard'] : ['ls-tree', '-r', '-z', '--name-only', pin], { raw: true })).split('\0')
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a path Git listed, joined to its own checkout only to see whether it exists
     .filter(path => path && inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts) && (!importWorkingTree || existsSync(join(gitContextRoot, path))))
     .map(path => sourceRootMode ? scopeRel(path) : path);
   if (holds) holds.pageFiles = pageFiles;

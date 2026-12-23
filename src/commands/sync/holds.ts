@@ -353,6 +353,7 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
     const page = slug === undefined ? undefined : await currentPage(engine, holds.sourceId, { slug });
     const origin = page && { sourcePath: from, slug: page.slug, pageId: page.id, revision: page.revision };
     const taken = origin && await nameTakenBy(engine, holds.sourceId, root, to, origin.pageId);
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the page's recorded file and Git's own path, joined to the source root only to see whether they exist and to read their hash
     if (taken && existsSync(join(root, taken.file))) refused.push({ path: to, page: origin, screen: { upstreamVersion: currentVersion(join(root, to)) ?? null, refusal: takenNameRefusal(to, origin, taken) } });
   }
   const pages = refused.length ? await engine.executeRaw<{ id: number | string; slug: string; source_path: string }>(
@@ -382,6 +383,7 @@ export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds,
     const origin = record.meta.rename_from;
     // #12522: a page belongs to the file it records while that file exists, unless the notes' ids say it moved.
     if (origin && nameTaken(record)) {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the page's recorded file, joined to the source root only to see whether it exists
       if (!existsSync(join(root, origin.sourcePath)) || !committedAt(root, origin.sourcePath)) continue;
       const own = (await engine.getPage(origin.slug, { sourceId: holds.sourceId }))?.frontmatter?.id ?? null;
       const [before, now] = isCodeFilePath(path) ? [] : [origin.sourcePath, path].map(at => pageFacts(root, at)?.id ?? null);
