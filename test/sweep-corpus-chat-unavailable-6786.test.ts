@@ -295,7 +295,7 @@ describe('#6786: retention GC keeps a chat_unavailable file until it is extracte
     expect(existsSync(file)).toBe(false);
   });
 
-  test('sweep then GC: an unservable sweep and a partial sweep both leave the aged file at the un-ingested ceiling', async () => {
+  test('sweep then GC: an unservable sweep and a partial sweep both leave the aged file', async () => {
     const file = join(dir, 'aged-sweep-first.txt');
     writeFileSync(file, corpus(3));
     age(file, 40);
@@ -322,14 +322,14 @@ describe('#6786: retention GC keeps a chat_unavailable file until it is extracte
     expect(existsSync(file)).toBe(false);
   });
 
-  test('past the un-ingested ceiling a chat_unavailable file nothing has read is still deleted (the bound stands), and one with progress stays (#13438)', async () => {
+  test('a chat_unavailable file stays however old it is, with progress (#13438) and without (#13603)', async () => {
     for (const progress of [false, true]) {
       const file = join(dir, 'aged-past-ceiling.txt');
       writeFileSync(file, corpus(1));
       age(file, 91);
       await legacyUnavailable(file, { progress });
       gcCorpusTurnFiles(dir, RETENTION);
-      expect(existsSync(file)).toBe(progress);
+      expect(existsSync(file)).toBe(true);
     }
     expect(existsSync(corpusSpoolDir(dir))).toBe(false);
   });

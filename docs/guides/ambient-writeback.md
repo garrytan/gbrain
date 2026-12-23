@@ -204,15 +204,14 @@ the file's claim and before any provider call:
    extract (failed, over the per-session cap, or banked while the serve was
    down) are picked up by the next drain or sweep. To clear a backlog
    sooner, run `gbrain sweep --once --budget-ms 600000` on the brain host.
-   A corpus file nothing has extracted is kept for three times
-   `dream.synthesize.corpus_retention_days` (90 days by default), and
-   `gbrain doctor` warns in `memory_writeback` once one is past plain
-   retention. A file gbrain has started to read (a part was read, or an
-   attempt failed) is kept past that limit until all of it is read, and
-   `gbrain doctor` names it, says what it waits for, and gives the command
-   that reads it and the one that deletes it. If you turn fact extraction
-   off (`gbrain config set facts.extraction_enabled false`), started files
-   go at the same limit as the others. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
+   A corpus file with a part nothing has read is never deleted on its own,
+   also while fact extraction is off (`gbrain config set
+   facts.extraction_enabled false`). `gbrain doctor` warns in
+   `memory_writeback` once one is older than
+   `dream.synthesize.corpus_retention_days` (30 by default), names the folder,
+   and gives the command that reads them. For a file gbrain has started to
+   read it also says what that one waits for, and how to delete it. Delete
+   files you don't need yourself. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
    The drain writes its skip reasons and failures to serve's stderr.
 
    **Extraction that keeps failing stops costing money.** When a window's
@@ -582,11 +581,9 @@ the same ranked path until persistent cross-day reinforcement ships in Step 2;
 The instruction path costs nothing extra — the conversing model does the
 salience filtering in-line. The backstop runs one extraction call per banked
 turn, capped at 30 prompt-harvests per session (overflow degrades to the
-sweep's batch pass — freshness lost, nothing dropped within the corpus
-retention window; un-ingested files older than the corpus GC's 30-day
-retention are deleted, so a keyless brain — or one whose serve AND sweep
-stayed away for a month — does eventually shed unbanked turns; serve restarts
-reset the counter). Keyless brains skip extraction entirely (typed `keyless` skip)
+sweep's batch pass — freshness lost, nothing dropped; un-ingested files stay
+until they are read, so on a keyless brain with capture on they add up until
+you delete them; serve restarts reset the counter). Keyless brains skip extraction entirely (typed `keyless` skip)
 and still get agent-authored `remember` writes; note that keyless dedup is
 degraded (`degraded_dedup`) — near-duplicate phrasings may insert. The
 maintenance sweep's corpus pass costs one call per transcript window (see

@@ -25843,12 +25843,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
         continue;
       const p = join20(dir, name);
       try {
-        const age = now - statSync7(p).mtimeMs;
-        if (age <= retentionMs)
-          continue;
-        const finished = corpusFileFinished(corpusFileCompletion(p, name));
-        const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p)))
+        if (now - statSync7(p).mtimeMs > retentionMs && corpusFileFinished(corpusFileCompletion(p, name)))
           rmSync4(p, { force: true });
       } catch {}
     }
