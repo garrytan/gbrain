@@ -66,9 +66,11 @@ another writer has half-written.
    that merge. A copy makes the same change in the same place; the same edit
    elsewhere in the file is merged like any other, and one remote commit stands
    for one local commit. The local commits are replayed in memory onto the
-   remote tip without them, so a copy the remote edited since never conflicts
-   and a copy the remote reverted is never put back. The merge commit's message
-   lists the commits it left out. It makes up to
+   remote tip without them, so a copy the remote edited since doesn't conflict
+   and a copy the remote reverted isn't put back. When gbrain can't tell
+   whether a commit is a copy and the result depends on it, it stops with
+   `integrate_conflict`. The merge commit's message lists the commits it left
+   out. It makes up to
    eight attempts, backing off, while the remote keeps moving. One push at a
    time runs per checkout and it publishes the newest local commit, so writers
    that queue behind it share its push. The post-commit hook never waits: when
@@ -539,8 +541,9 @@ a merge), gbrain keeps this machine's version: the remote's copy is history
 this checkout already moved past. It looks at the last 200 commits that
 changed the file. The push lists those files in `superseded_remote_paths`
 (`--json`) and a `[gbrain notice]` line, and the merge commit message names
-them. A version this checkout never had, a file the remote deleted, and a file
-you name with `--resolve` stay ordinary conflicts. When both kinds meet in one
+them. A version this checkout never had, a file the remote deleted, a file
+changed by a local commit the remote took over (its older version can be a
+revert), and a file you name with `--resolve` stay ordinary conflicts. When both kinds meet in one
 push, the error lists only the real conflicts (its `detail.superseded` names
 the others), and the `--resolve` run keeps this machine's version of the
 superseded files. `--pull` still reports them as conflicts; a
