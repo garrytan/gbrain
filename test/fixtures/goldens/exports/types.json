@@ -8581,6 +8581,7 @@
           "refusal?: ContentRefusal | undefined",
           "request_id?: string | undefined",
           "resealed?: { pendingChunks: number; pendingChars: number; } | undefined",
+          "revision?: string | undefined",
           "searchable?: boolean | \"pending\" | undefined",
           "searchable_fix?: Record<string, unknown> | undefined",
           "searchable_retry_after_ms?: number | undefined",
@@ -8721,7 +8722,7 @@
         "kind": "function",
         "name": "verifyPageReadable",
         "signature": [
-          "(engine: BrainEngine, slug: string, expectedHash: string, sourceId: string | undefined, caller: string, read?: Pick<Page, \"content_hash\"> | null) => Promise<void>"
+          "(engine: BrainEngine, slug: string, expectedHash: string, sourceId: string | undefined, caller: string, read?: Pick<Page, \"content_hash\" | \"knowledge_revision\"> | null) => Promise<Pick<Page, \"content_hash\" | \"knowledge_revision\">>"
         ]
       },
       {
