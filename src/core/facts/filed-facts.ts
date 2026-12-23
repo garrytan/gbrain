@@ -21,7 +21,7 @@ export interface FiledFact { id: number; row_num: number; fact: string; visibili
  * `gbrain repair ontology-facts` restores those, retired ones included.
  */
 export async function filedFacts(engine: BrainEngine, sourceId: string, slug: string): Promise<FiledFact[]> {
-  return (await engine.executeRaw<Omit<FiledFact, 'tier'> & { confirmed: boolean; now_tier: string; lowered_from: string | null }>(`SELECT * FROM (SELECT f.id, f.row_num, f.fact, f.visibility, COALESCE(f.source, '') AS source,
+  return (await engine.executeRaw<Omit<FiledFact, 'tier'> & { confirmed: boolean; now_tier: string; highest_tier: string | null }>(`SELECT * FROM (SELECT f.id, f.row_num, f.fact, f.visibility, COALESCE(f.source, '') AS source,
       f.source = ANY($3::text[]) AND COALESCE(f.source_session, '') ~ '^(put_page|sync|connector):'
         AND NOT COALESCE(f.write_origin ? 'owner_decision', false)
         AND NOT EXISTS (SELECT 1 FROM persistence_requests w WHERE w.id = f.last_write_request_id AND w.operation <> 'extract_facts'
@@ -32,13 +32,13 @@ export async function filedFacts(engine: BrainEngine, sourceId: string, slug: st
         AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND (a.operation NOT IN ('put_page', 'capture')
           OR starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_') OR a.outcome->>'imported_file' = 'true')) AS by_save,
       COALESCE(f.write_origin ? 'owner_decision', false) AS confirmed, f.trust_tier IS NOT DISTINCT FROM 'user_confirmed' AS trusted,
-      f.trust_tier AS now_tier, f.write_origin->'input_lowered'->>'from' AS lowered_from,
+      f.trust_tier AS now_tier, COALESCE(f.write_origin->'input_lowered'->>'highest', f.write_origin->'input_lowered'->>'from') AS highest_tier,
       COALESCE(f.source, '') LIKE 'cli:extract-conversation-facts%' AND COALESCE(f.write_origin->>'channel', '') !~ ':remember$'
         AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND a.operation = 'remember') AS extractor
     FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND f.dimension IS NULL) filed
     WHERE NOT extractor ORDER BY row_num`,
   [sourceId, slug, [...PAGE_EXTRACTION_SOURCE_LIST], [`put_page:${slug}`, `sync:${slug}`]]))
-    .map(({ confirmed, now_tier, lowered_from, ...row }) => ({ ...row, tier: maxTrust(storedTrustTier(now_tier), storedTrustTier(lowered_from ?? now_tier)), id: Number(row.id), row_num: Number(row.row_num), added: !row.by_save || confirmed }));
+    .map(({ confirmed, now_tier, highest_tier, ...row }) => ({ ...row, tier: maxTrust(storedTrustTier(now_tier), storedTrustTier(highest_tier ?? now_tier)), id: Number(row.id), row_num: Number(row.row_num), added: !row.by_save || confirmed }));
 }
 
 /**
