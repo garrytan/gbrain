@@ -320,13 +320,18 @@ export async function reembedPageWithContextualRetrieval(
 ): Promise<ReembedPageResult> {
   try {
     await assertEmbeddingSendAllowed(args.engine);
-    const sending: SendCheck = {};
+    const sending: SendCheck = {
+      check: async () => {
+        await assertEmbeddingSendAllowed(args.engine);
+        const refused = await sending.refused?.();
+        if (refused) throw new EmbeddingSendBlocked(refused);
+      },
+    };
     if (!hasAIInvocationGuard()) return await reembedPage(args, sending);
     // A job's spend guard can hold a call back while the owner turns embedding off or takes the text away: check once more when it lets go.
-    return await withAIInvocationGuard(async () => {
-      await assertEmbeddingSendAllowed(args.engine);
-      const refused = await sending.refused?.();
-      if (refused) throw new EmbeddingSendBlocked(refused);
+    // A synopsis call still waits for its provider slot after that, so buildWrappedChunkText checks it.
+    return await withAIInvocationGuard(async call => {
+      if (call.kind !== 'chat') await sending.check();
       return { settle: async () => {} };
     }, () => reembedPage(args, sending), { inherit: true });
   } catch (err) {
@@ -350,8 +355,12 @@ async function assertEmbeddingSendAllowed(engine: BrainEngine): Promise<void> {
     : { kind: 'transient_error', cause: 'db', detail: 'The embedding_disabled setting could not be read, so nothing was sent; the job retries.' });
 }
 
-/** Why the text a pass has read from its page must not be sent any more, or null; set once the pass has read it. */
-interface SendCheck { refused?: () => Promise<ReembedPageResult | null> }
+interface SendCheck {
+  /** Why the text a pass has read from its page must not be sent any more, or null; set once the pass has read it. */
+  refused?: () => Promise<ReembedPageResult | null>;
+  /** Throws when embedding is off or `refused` names a reason. The last thing before a guarded call is sent. */
+  check: () => Promise<void>;
+}
 
 /**
  * The check of a call built from `page`, resolved to `mode`: the page is live, in a live source, unmarked, not on hold,
@@ -494,6 +503,7 @@ async function reembedPage(args: ReembedPageArgs, sending: SendCheck): Promise<R
       page,
       chunks: chunks as ChunkInput[],
       args,
+      sending,
       synopsisModel,
       synopsisMaxTokens,
     });
@@ -660,7 +670,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
       sending.refused = pageSendCheck(args, page, resolution.mode, async () =>
         segmentSynopsisWindows(await listSegmentChunkRows(engine, page.id, segment.occurrenceId), await segmentSynopsisLead(engine, page)).some(w => w.document === window.document));
       const metered = await meterPaidCall(engine, page, `synopsis:${synopsisModel}`, estimateUsd, async () => {
-        const synopsized = await synopsisWrappedTexts({ chunks: todo, sourceText: window.document, title: page.title, args, synopsisModel, synopsisMaxTokens });
+        const synopsized = await synopsisWrappedTexts({ chunks: todo, sourceText: window.document, title: page.title, args, sending, synopsisModel, synopsisMaxTokens });
         if (!Array.isArray(synopsized) && synopsized.kind !== 'page_level_fallback_requested') return synopsized;
         const tier: EmbeddingTier = Array.isArray(synopsized) ? 'per_chunk_synopsis' : 'title';
         const inputTexts = Array.isArray(synopsized) ? synopsized : todo.map(c => wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source));
@@ -751,6 +761,7 @@ async function tryBuildPhase1(opts: {
   page: Page;
   chunks: ChunkInput[];
   args: ReembedPageArgs;
+  sending: SendCheck;
   synopsisModel: string;
   /** #3883: resolved output-token cap (undefined → page-summary default). */
   synopsisMaxTokens?: number;
@@ -797,7 +808,7 @@ async function tryBuildPhase1(opts: {
   // generate synopsis per chunk through a bounded sliding pool, then
   // batch embed at the end (D27 P2-2).
   const sourceText = readSourceTextWithFallback(page, chunks);
-  const wrappedTexts = await synopsisWrappedTexts({ chunks, sourceText, title, args, synopsisModel, synopsisMaxTokens });
+  const wrappedTexts = await synopsisWrappedTexts({ chunks, sourceText, title, args, sending: opts.sending, synopsisModel, synopsisMaxTokens });
   if (!Array.isArray(wrappedTexts)) return wrappedTexts;
 
   // All chunks synthesized successfully. Single batch embed (D27 P2-2).
@@ -829,6 +840,7 @@ async function synopsisWrappedTexts(opts: {
   sourceText: string;
   title: string;
   args: ReembedPageArgs;
+  sending: SendCheck;
   synopsisModel: string;
   synopsisMaxTokens?: number;
 }): Promise<string[] | Exclude<Phase1Result, Phase1Success>> {
@@ -842,10 +854,7 @@ async function synopsisWrappedTexts(opts: {
     stopped ??= { error };
     if (error instanceof ChunkSynopsisPhase1Error) failed ??= error;
   };
-  const unlessStopped = <T>(run: () => Promise<T>) => !hasAIInvocationGuard() ? run() : withAIInvocationGuard(async () => {
-    if (stopped) throw stopped.error;
-    return { settle: async () => {} };
-  }, run, { inherit: true });
+  const assertRunning = () => { if (stopped) throw stopped.error; };
   const poolResult = await runSlidingPool({
     items: [...chunks],
     workers: clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()),
@@ -853,7 +862,7 @@ async function synopsisWrappedTexts(opts: {
     onError: 'abort',
     failureLabel: (c) => String(c.chunk_index),
     onItem: async (c, i) => {
-      wrappedTexts[i] = await unlessStopped(() => buildWrappedChunkText({ ...opts, chunk: c, onFailure }));
+      wrappedTexts[i] = await buildWrappedChunkText({ ...opts, chunk: c, onFailure, assertRunning });
     },
   }).catch(err => { if (failed && isAIInvocationPolicyError(err)) return failed.result; throw err; });
   if ('kind' in poolResult) return poolResult;
@@ -883,11 +892,14 @@ async function buildWrappedChunkText(opts: {
   sourceText: string;
   title: string;
   args: ReembedPageArgs;
+  sending: SendCheck;
   synopsisModel: string;
   /** #3883: resolved output-token cap (undefined → page-summary default). */
   synopsisMaxTokens?: number;
   /** Called with the error this throws, before the lease is released. */
   onFailure: (error: unknown) => void;
+  /** Throws once another chunk's failure has decided the page. */
+  assertRunning: () => void;
 }): Promise<string> {
   const { chunk: c, sourceText, title, args, synopsisModel, synopsisMaxTokens } = opts;
 
@@ -901,24 +913,47 @@ async function buildWrappedChunkText(opts: {
   let lease: unknown;
   let leaseAcquired = false;
   let synopsisResult: GeneratePerChunkSynopsisResult;
-  try {
-    if (args.acquireSynopsisLease) {
-      try {
-        lease = await args.acquireSynopsisLease();
-      } catch (err) {
-        if (args.abortSignal?.aborted || isAbortError(err)) {
-          throw new ChunkSynopsisPhase1Error({
-            kind: 'transient',
-            cause: 'timeout',
-            detail: 'aborted',
-          });
-        }
-        throw err;
-      }
-      leaseAcquired = true;
+  const releaseLease = async () => {
+    if (!leaseAcquired || !args.releaseSynopsisLease) return;
+    leaseAcquired = false;
+    try {
+      await args.releaseSynopsisLease(lease);
+    } catch {
+      // Lease release failure shouldn't abort the page; surfacing it
+      // would race with the synopsis result. Audit-only.
     }
+  };
+  const acquireLease = async () => {
+    if (!args.acquireSynopsisLease) return;
+    try {
+      lease = await args.acquireSynopsisLease();
+    } catch (err) {
+      if (args.abortSignal?.aborted || isAbortError(err)) {
+        throw new ChunkSynopsisPhase1Error({
+          kind: 'transient',
+          cause: 'timeout',
+          detail: 'aborted',
+        });
+      }
+      throw err;
+    }
+    leaseAcquired = true;
+  };
+  // Under a spend guard a call can wait longer than a lease lives, so each call takes its own once the guard lets it go.
+  const guarded = hasAIInvocationGuard();
+  const generate = args.generateSynopsis ?? generatePerChunkSynopsis;
+  const synopsize: typeof generate = input => !guarded ? generate(input) : withAIInvocationGuard(async () => {
+    opts.assertRunning();
+    await releaseLease();
+    await acquireLease();
+    await opts.sending.check();
+    opts.assertRunning();
+    return { settle: async () => {} };
+  }, () => generate(input), { inherit: true });
+  try {
+    if (!guarded) await acquireLease();
     await assertEmbeddingSendAllowed(args.engine);
-    synopsisResult = await (args.generateSynopsis ?? generatePerChunkSynopsis)({
+    synopsisResult = await synopsize({
       documentText: sourceText,
       chunkText: c.chunk_text,
       pageTitle: title,
@@ -934,14 +969,7 @@ async function buildWrappedChunkText(opts: {
     opts.onFailure(err);
     throw err;
   } finally {
-    if (leaseAcquired && args.releaseSynopsisLease) {
-      try {
-        await args.releaseSynopsisLease(lease);
-      } catch {
-        // Lease release failure shouldn't abort the page; surfacing it
-        // would race with the synopsis result. Audit-only.
-      }
-    }
+    await releaseLease();
   }
 
   const prefix = buildContextualPrefix(title, synopsisResult.synopsis);

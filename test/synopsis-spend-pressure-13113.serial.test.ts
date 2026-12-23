@@ -26,6 +26,7 @@ import { makeContextualReindexHandler } from '../src/core/minions/handlers/conte
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { UnrecoverableError } from '../src/core/minions/errors.ts';
 import { reserveGroup, settle } from '../src/core/minions/budget-meter.ts';
+import { acquireLease, releaseLease } from '../src/core/minions/rate-leases.ts';
 import { __setGroupPressureRetryMsForTests, __setGroupPressureWaitMsForTests, jobSpendAuthorization, runWithJobSpend, SpendGroupPressureError } from '../src/core/minions/spend-authorization.ts';
 import { planSynopsisSweep, releaseUnsettledSweepKeys, SYNOPSIS_SWEEP_JOB, synopsisSweepKey } from '../src/core/synopsis-sweep.ts';
 import { readRecentSynopsisFailures } from '../src/core/audit-synopsis.ts';
@@ -37,7 +38,7 @@ const DIMS = 1536;
 const MODEL = 'anthropic:claude-haiku-4-5-20251001';
 const GATEWAY = { embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'sk-test-fake', ANTHROPIC_API_KEY: 'sk-ant-test-fake' } };
 const FALLBACK = 'anthropic:claude-sonnet-4-6';
-const ENV = ['GBRAIN_HOME', 'GBRAIN_AUDIT_DIR', 'GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL', 'GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY'] as const;
+const ENV = ['GBRAIN_HOME', 'GBRAIN_AUDIT_DIR', 'GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL', 'GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY', 'GBRAIN_CONTEXTUAL_SYNOPSIS_RPM'] as const;
 const saved = Object.fromEntries(ENV.map(name => [name, process.env[name]]));
 let home: string;
 let calls = 0;
@@ -53,6 +54,7 @@ beforeAll(() => {
   process.env.GBRAIN_AUDIT_DIR = join(home, 'audit');
   process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL = MODEL;
   delete process.env.GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY;
+  delete process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_RPM;
   configureGateway(GATEWAY);
   __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
     embedSizes.push(values.length);
@@ -117,7 +119,7 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
       return new Promise(resolve => setTimeout(resolve, ms)).then(() => settle(engine, id, 0));
     };
     const drop = () => engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [job.id]);
-    return { spend, attempt, holdCap, drop };
+    return { spend, attempt, holdCap, drop, jobId: job.id };
   };
   const modeOf = async (slug: string) => (await engine.executeRaw<{ mode: string | null }>('SELECT contextual_retrieval_mode AS mode FROM pages WHERE slug = $1', [slug]))[0]!.mode;
   const sweep = (...args: string[]) => quiet(() => runReindexSynopsis(engine, ['--synopsis', '--yes', ...args], { pollMs: 50 }));
@@ -238,6 +240,36 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     expect(calls).toBe(0);
     await drop();
     await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/victor-example'`);
+  }, 60_000);
+
+  test('a call that waited longer than a provider slot lasts is sent only once it has a live slot again', async () => {
+    await seed('notes/whiskey-example');
+    const total = await chunkCount('notes/whiskey-example');
+    const { attempt, drop, jobId } = await claimed('notes/whiskey-example', 0.3);
+    const other = await new MinionQueue(engine).add('sync', {}, { delay: 3_600_000 });
+    const key = `contextual-synopsis:${MODEL}`;
+    const sent: Array<{ own: number; live: number }> = [];
+    let freed: Promise<void> | null = null;
+    process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_RPM = process.env.GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY = '2';
+    afterCall = async () => {
+      const [row] = await engine.executeRaw<{ own: number; live: number }>(
+        'SELECT count(*) FILTER (WHERE owner_job_id = $2)::int AS own, count(*)::int AS live FROM subagent_rate_leases WHERE key = $1 AND expires_at > now()', [key, jobId]);
+      sent.push({ own: Number(row!.own), live: Number(row!.live) });
+      if (sent.length > 1) return;
+      // The slots this page took are a minute old and another worker has taken both. It gives one back later.
+      await engine.executeRaw(`UPDATE subagent_rate_leases SET expires_at = now() - interval '1 second' WHERE key = $1`, [key]);
+      const taken = [await acquireLease(engine, key, other.id, 2), await acquireLease(engine, key, other.id, 2)];
+      expect(taken.map(t => t.acquired)).toEqual([true, true]);
+      freed = new Promise(resolve => setTimeout(resolve, 1500)).then(() => releaseLease(engine, taken[0]!.leaseId!));
+    };
+    try {
+      expect(await attempt(20_000)).toMatchObject({ ok: true, mode_applied: 'per_chunk_synopsis' });
+    } finally { afterCall = null; delete process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_RPM; delete process.env.GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY; await freed; }
+    expect(calls).toBe(total);
+    expect(sent.slice(1)).toEqual(Array.from({ length: total - 1 }, () => ({ own: 1, live: 2 })));
+    await engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [other.id]);
+    await drop();
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/whiskey-example'`);
   }, 60_000);
 
   test('a page never gives up on its own calls, even when one takes longer than the wait', async () => {
