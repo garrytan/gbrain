@@ -46,6 +46,13 @@ let temporary: string;
 beforeAll(() => { temporary = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-restored-skills-'))); });
 afterAll(() => { rmSync(temporary, { recursive: true, force: true }); });
 
+/** A PGLite brain that no process holds, opened for one step. */
+async function withBrain<T>(home: string, fn: (engine: BrainEngine) => Promise<T>): Promise<T> {
+  const engine = new PGLiteEngine();
+  await engine.connect({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
+  try { return await withEnv({ HOME: home, GBRAIN_HOME: home }, () => fn(engine)); } finally { await engine.disconnect(); }
+}
+
 async function routing(engine: BrainEngine) {
   const source = (await engine.listAllSources()).find(s => s.id === SKILLS)!;
   expect(source.local_path).toBeTruthy();
@@ -210,11 +217,6 @@ describe('through the CLI', () => {
     if (code !== 0) throw new Error(`gbrain ${args.join(' ')} exited ${code}: ${out}${err}`);
     return out;
   }
-  async function withBrain<T>(home: string, fn: (engine: BrainEngine) => Promise<T>): Promise<T> {
-    const engine = new PGLiteEngine();
-    await engine.connect({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
-    try { return await withEnv({ HOME: home, GBRAIN_HOME: home }, () => fn(engine)); } finally { await engine.disconnect(); }
-  }
   const note = `---\ntype: note\ntitle: Alice Example\n---\n\nPlanning notes ${CANARY}.\n`;
   const pages = (home: string) => withBrain(home, e => e.executeRaw<{ source_id: string; slug: string }>("SELECT source_id, slug FROM pages WHERE slug LIKE 'notes/%' AND deleted_at IS NULL ORDER BY source_id, slug"));
 
@@ -250,6 +252,12 @@ describe('through the CLI', () => {
     await cli(into, ['put', 'notes/carol-example'], note);
     expect(await pages(into)).toContainEqual({ source_id: 'default', slug: 'notes/carol-example' });
     await cli(into, ['config', 'unset', 'sources.default']);
+    // A repair of another check, a preview and another priority leave these settings alone (Capy's review of #13710).
+    const kindOf = async () => (await withBrain(into, routing)).kind;
+    for (const args of [['--only', 'backup_coverage'], ['--only', 'shared_skills_sources', '--dry-run'], ['--priority', 'p0']]) {
+      await cli(into, ['doctor', '--fix', ...args, '--json']).catch(() => {});
+      expect({ args, kind: await kindOf() }).toEqual({ args, kind: null });
+    }
     await cli(into, ['doctor', '--fix', '--only', 'shared_skills_sources', '--json']);
     expect(await withBrain(into, routing)).toEqual(RIGHT);
     await withBrain(into, asRestoredBy882);
