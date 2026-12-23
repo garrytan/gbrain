@@ -561,6 +561,13 @@ exit 0
       const stale = spawnSync("bash", [join(root, "scripts", "run-verify-parallel.sh")], { encoding: "utf8", env: { ...env, STUB_HOOK: hook } });
       expect(stale.status).toBe(1);
       expect(stale.stderr).toContain("Failed: check:privacy\n");
+
+      // Something no rm -f can clear: the run stops before any check starts.
+      rmSync(join(root, "logs", "check_privacy.exit"), { force: true });
+      mkdirSync(join(root, "logs", "check_privacy.exit"));
+      const kept = spawnSync("bash", [join(root, "scripts", "run-verify-parallel.sh")], { encoding: "utf8", env });
+      expect(kept.status).toBe(2);
+      expect(kept.stderr).toContain("check_privacy.exit left by an earlier run");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -574,19 +581,20 @@ exit 0
       "  check:newlines) echo \"$M\"; printf '%90000s\\n\\000fatal: out of memory\\n' ' '; exit 1 ;;",
       "  check:doc-history) printf 'GBRAIN_CHECK_SHOWN: \\302\\240\\n'; exit 1 ;;",
       "  check:resolver) printf 'GBRAIN_CHECK_SHOWN: a\\rb\\n'; exit 1 ;;",
+      "  check:windows-hide) printf 'GBRAIN_CHECK_SHOWN: a\\000b\\n'; exit 1 ;;",
       "esac",
     ].join("\n"), {}, "4");
     expect(r.status).toBe(1);
     expect(withOutcome(outcomes, "shown")).toEqual([]);
     expect(withOutcome(outcomes, "timeout")).toEqual(["check:progress"]);
-    expect(withOutcome(outcomes, "fail")).toEqual(["check:doc-history", "check:newlines", "check:resolver"]);
+    expect(withOutcome(outcomes, "fail")).toEqual(["check:doc-history", "check:newlines", "check:resolver", "check:windows-hide"]);
   }, 60_000);
 
   it("a shown log cannot issue a GitHub workflow command", () => {
-    const { r } = runHooked('[ "$name" != "check:newlines" ] || { echo "::add-mask::x"; echo "  ::error::y"; echo "GBRAIN_CHECK_SHOWN: fix it"; exit 1; }', { GITHUB_ACTIONS: "true" });
-    expect(r.status).toBe(0);
+    const { r } = runHooked('[ "$name" != "check:newlines" ] || { echo "::add-mask::x"; echo "  ::error::y"; printf "progress\\r::warning::z\\n"; echo "text ##[error]w"; echo "GBRAIN_CHECK_SHOWN: fix it"; exit 1; }', { GITHUB_ACTIONS: "true" });
+    expect(r.status, r.stderr).toBe(0);
     expect(r.stderr).toContain(": :add-mask::x");
-    expect(r.stderr).not.toMatch(/^\s*::/m);
+    expect(r.stderr).not.toMatch(/(^|\r)\s*::|##\[/m);
   }, 60_000);
 
   it("a blocking failure beside a shown finding still exits 1 and names both", () => {

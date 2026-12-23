@@ -20,6 +20,10 @@ trap 'rm -f "$TMP"' EXIT
 cd "$REPO_ROOT"
 bun -e "import { renderToolCatalogMarkdown } from './src/mcp/tool-catalog.ts'; process.stdout.write(renderToolCatalogMarkdown() + '\n');" > "$TMP"
 
+if [ ! -d "$(dirname "$COMMITTED")" ]; then
+  echo "ERROR: $(dirname "$COMMITTED") is not a directory, so there is nothing to compare." >&2
+  exit 2
+fi
 if [ ! -e "$COMMITTED" ]; then
   echo "ERROR: $COMMITTED not found." >&2
   echo "Run: bun run scripts/generate-tool-catalog.ts" >&2

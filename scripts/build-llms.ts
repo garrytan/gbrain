@@ -187,8 +187,8 @@ export function buildLlmsFiles(): {
 /** Internal pages linked from or inlined in the two public files, one line each. */
 export function internalContent(llmsTxt: string, llmsFullTxt: string): string[] {
   return INTERNAL_ARTIFACT_PREFIXES.flatMap((prefix) => [
-    ...(llmsTxt.includes(`/${prefix}`) ? [`llms.txt links an internal page (${prefix})`] : []),
-    ...(llmsFullTxt.includes(`\n## ${prefix}`) ? [`llms-full.txt inlines an internal page (${prefix})`] : []),
+    ...(new RegExp(`(?:^|[^\\w.-])${prefix}`, "m").test(llmsTxt) ? [`llms.txt links an internal page (${prefix})`] : []),
+    ...(new RegExp(`^ {0,3}#{1,6}[ \\t]+${prefix}`, "m").test(llmsFullTxt) ? [`llms-full.txt inlines an internal page (${prefix})`] : []),
   ]);
 }
 
