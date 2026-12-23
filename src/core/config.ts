@@ -37,6 +37,7 @@ function getConfigPath() { return configPath(); }
 
 export interface GBrainConfig {
   engine: 'postgres' | 'pglite' | 'rust';
+  /** In memory only, set by the mount registry, never a config.json key: EngineConfig.mounted. */ mounted?: boolean;
   /** File-plane hook-lane keys (read by engine-free hook/push children).
    * `gbrain config set` routes these two dotted keys here, not to the DB. */
   push?: { allow_unverified_remote?: boolean };
@@ -630,6 +631,7 @@ export function isThinClient(config: GBrainConfig | null): boolean {
 // and embed silently fell through to the hardcoded OpenAI default, blocking
 // Voyage / Cohere / Mistral users from using their configured provider.
 function migrateLegacyEmbeddingConfig(raw: Record<string, unknown>): Record<string, unknown> {
+  delete raw.mounted; // set in memory by the mount registry: a config.json that carries it is still the host brain's (#13330)
   if (raw.embedding_model !== undefined) return raw;
   const provider = typeof raw.provider === 'string' ? raw.provider : undefined;
   const model = typeof raw.model === 'string' ? raw.model : undefined;
@@ -1375,6 +1377,12 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.unified_multimodal_only',
   'search.cross_modal.llm_intent',
   'search.graph_signals',
+  'libraries.allowed_prefixes',
+  'libraries.cache_max_bytes',
+  'libraries.default_search',
+  'libraries.search_timeout_ms',
+  'libraries.reopen_max_bytes',
+  'libraries.reopen_stream_max_bytes',
   'search.contextual_retrieval',
   'search.contextual_retrieval_disabled',
   'search.relational_retrieval',
@@ -2001,7 +2009,7 @@ export function ensureGitignore(): void {
 export function toEngineConfig(config: GBrainConfig): EngineConfig {
   const isPglite = (config.engine ?? (config.database_path ? 'pglite' : 'postgres')) === 'pglite';
   if (isPglite && !config.database_path && config.database_url) throw new GBrainError('PGLite configuration requires database_path (not database_url).', 'Missing PGLite database_path', 'Set database_path to a local filesystem directory or switch engine to postgres.', undefined, 'config_unreadable');
-  return { engine: config.engine, database_url: config.database_url, database_path: isPglite && config.database_path !== undefined ? assertValidPgliteDatabasePathForConfig(config.database_path as string) : config.database_path, keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms };
+  return { engine: config.engine, database_url: config.database_url, database_path: isPglite && config.database_path !== undefined ? assertValidPgliteDatabasePathForConfig(config.database_path as string) : config.database_path, keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms, ...(config.mounted ? { mounted: true } : {}) };
 }
 
 export function configDir(): string {

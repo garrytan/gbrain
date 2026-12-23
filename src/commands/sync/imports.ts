@@ -8,7 +8,6 @@ import { importWithReceipt } from './working-tree-paths.ts';
 import { join } from 'path';
 import { AbortError } from '../../core/abort-check.ts';
 import { importCompanyBrainFile } from '../../core/company-brain/profile.ts';
-import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { serr } from '../../core/console-prefix.ts';
 import { createNoopPacer, createDbPacer, observed } from '../../core/db-pacer.ts';
 import type { DbPacer } from '../../core/db-pacer.ts';
@@ -22,6 +21,7 @@ import {
   resolveMaxConnections,
   clampWorkersForConnectionBudget,
   shouldRunParallel,
+  workerDatabaseUrl,
 } from '../../core/sync-concurrency.ts';
 import { isPathSafe } from '../../core/sync-git.ts';
 import { resolveStallAbortSeconds, composeAbortSignals } from '../../core/sync-reconcile.ts';
@@ -449,12 +449,8 @@ async function drainImports(
   const importOne = (eng: BrainEngine, path: string) => importOnePath(run, ctx, eng, path);
     try {
     if (runParallel) {
-      // A1 (v0.22.13): use engine.kind discriminator instead of config?.engine
-      // string compare or constructor.name sniff. Q3: belt-and-suspenders fall
-      // back to serial when database_url is unset, so we never crash on a null
-      // assertion if config is missing.
-      const config = tryLoadConfig();
-      if (engine.kind === 'pglite' || !config?.database_url) {
+      const databaseUrl = workerDatabaseUrl(engine);
+      if (!databaseUrl) {
         for (const path of importsToDo) {
           // v0.41.13.0 (T2 / D-V3-2): per-iteration abort check. PGLite
           // serial fallback inside the parallel branch (database_url unset).
@@ -466,10 +462,10 @@ async function drainImports(
         }
       } else {
         const { PostgresEngine } = await import('../../core/postgres-engine.ts');
-        const { connectWithRetry, resolvePoolSize } = await import('../../core/db.ts');
+        const { connectWithRetry: connect, resolvePoolSize } = await import('../../core/db.ts');
+        const connectWithRetry = (await import('../../core/postgres-engine/worker-database.ts')).connectWorkersOf(engine, connect);
         const workerPoolSize = Math.min(2, resolvePoolSize(2));
         const workerCount = Math.min(effectiveConcurrency, importsToDo.length);
-        const databaseUrl = config.database_url;
 
         // Q4 (v0.22.13): banner on stderr so stdout stays clean for --json.
         serr(`  Parallel sync: ${workerCount} workers for ${importsToDo.length} files`);

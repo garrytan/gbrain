@@ -91,11 +91,12 @@ public final class Reader {
 
     /// With `activeSince`, keyset-pages through threads with a non-reaction message at or after it by stable key, without previews.
     public func listThreads(limit: Int, includeLastMessage: Bool, activeSince: Date? = nil, afterKey: String? = nil) throws -> Envelope<[ThreadSummary], ListMeta> {
+        let uniformDates = try activeSince == nil && hasUniformJoinDates()
         var rows: [(String, Int64, Int64?, String?)] = []
         let raw = activeSince.map(AppleTime.raw(from:))
         let binds: [SQLValue] = raw.map { dateRangeBinds($0) + [.int($0)] + (afterKey.map { [.text($0)] } ?? []) + [.int(Int64(limit + 1))] } ?? [.int(Int64(limit))]
-        try db.query(raw == nil ? listSQL() : activeSQL(afterKey: afterKey != nil), binds) { row in
-            if let identifier = row.text(0) { rows.append((identifier, row.int(1), raw == nil ? nil : row.int(2), raw == nil ? nil : row.text(3))) }
+        try db.query(raw == nil ? listSQL(uniformDates: uniformDates) : activeSQL(afterKey: afterKey != nil), binds) { row in
+            if let identifier = row.text(0) { rows.append((identifier, row.int(1), raw == nil ? nil : row.int(2), row.text(3))) }
         }
         let hasMore: Bool?
         let nextCursor: String?
@@ -110,13 +111,15 @@ public final class Reader {
         }
         var threads: [ThreadSummary] = []
         var undecodable = 0
-        for (identifier, lastRaw, firstActiveRowid, _) in rows {
-            let chats = try chats(for: .identifier(identifier))
+        let chatsByKey = rows.isEmpty ? [:] : try allChatsByKey()
+        let handlesByChat = try participantsByChat(rows.flatMap { chatsByKey[$0.3 ?? ""] ?? [] }.map(\.rowid))
+        for (identifier, lastRaw, firstActiveRowid, key) in rows {
+            let chats = chatsByKey[key ?? ""] ?? []
             guard !chats.isEmpty else { continue }
-            let participants = try participants(of: chats)
+            let participants = Set(chats.flatMap { handlesByChat[$0.rowid] ?? [] }).sorted()
             var last: Message?
             if includeLastMessage && activeSince == nil {
-                last = try messages(in: chats, sinceRowid: nil, since: nil, limit: 1, includeReactions: false).messages.last
+                last = try messages(in: chats, sinceRowid: nil, since: nil, limit: 1, includeReactions: false, uniformDates: uniformDates).messages.last
                 if last?.textStatus == "undecodable" { undecodable += 1 }
             }
             let lastMessageAt = raw != nil ? AppleTime.iso(AppleTime.date(fromNanoseconds: lastRaw))
@@ -131,7 +134,8 @@ public final class Reader {
         let chats = try chats(for: selector)
         guard let first = chats.first else { return nil }
         let participants = try participants(of: chats)
-        let page = try messages(in: chats, sinceRowid: sinceRowid, since: since, limit: limit, includeReactions: includeReactions)
+        let uniformDates = try sinceRowid == nil && since == nil && hasUniformJoinDates()
+        let page = try messages(in: chats, sinceRowid: sinceRowid, since: since, limit: limit, includeReactions: includeReactions, uniformDates: uniformDates)
         let named = chats.compactMap { $0.displayName }.first { !$0.isEmpty }
         let data = ThreadPage(contact: named ?? first.identifier, threadId: first.identifier, isGroup: isGroup(chats, participants), messages: page.messages)
         let meta = PageMeta(
@@ -170,7 +174,14 @@ public final class Reader {
 
     public func healthCheck() throws {
         try db.validateSchema()
-        try db.check(listSQL())
+        try db.check(listSQL(uniformDates: false))
+        if db.has("chat_message_join", "message_date") {
+            try db.check(listSQL(uniformDates: true))
+            try db.check(newestSQL(includeReactions: false))
+            try db.check(newestSQL(includeReactions: true))
+        }
+        try db.check(allChatsSQL())
+        try db.check(participantsByChatSQL(count: 1))
         try db.check(activeSQL(afterKey: false))
         try db.check(activeSQL(afterKey: true))
         try db.check(chatSQL(.identifier("")))
@@ -247,6 +258,35 @@ public final class Reader {
         chats.contains { $0.style == 43 } || participants.count > 1
     }
 
+    /// True when every join row carries a nanosecond date, so the join table's own index can order chats and messages.
+    func hasUniformJoinDates() throws -> Bool {
+        guard db.has("chat_message_join", "message_date") else { return false }
+        var uniform = true
+        try db.query("SELECT 1 FROM chat_message_join WHERE message_date IS NULL OR message_date < ? LIMIT 1", [.int(AppleTime.secondsThreshold)]) { _ in uniform = false }
+        return uniform
+    }
+
+    func allChatsByKey() throws -> [String: [ChatInfo]] {
+        var result: [String: [ChatInfo]] = [:]
+        try db.query(allChatsSQL(), []) { row in result[row.text(6) ?? "", default: []].append(Self.chatInfo(from: row)) }
+        return result
+    }
+
+    func participantsByChat(_ rowids: [Int64]) throws -> [Int64: [String]] {
+        var result: [Int64: [String]] = [:]
+        for start in stride(from: 0, to: rowids.count, by: 500) {
+            let chunk = rowids[start..<min(start + 500, rowids.count)]
+            try db.query(participantsByChatSQL(count: chunk.count), chunk.map { .int($0) }) { row in
+                if let id = row.text(1) { result[row.int(0), default: []].append(id) }
+            }
+        }
+        return result
+    }
+
+    static func chatInfo(from row: Row) -> ChatInfo {
+        ChatInfo(rowid: row.int(0), guid: row.text(1) ?? "", identifier: row.text(2) ?? "", displayName: row.text(3), service: row.text(4), style: row.int(5))
+    }
+
     func chats(for selector: ThreadSelector) throws -> [ChatInfo] {
         var result: [ChatInfo] = []
         let bind: SQLValue
@@ -256,7 +296,7 @@ public final class Reader {
         case .chatGuid(let value): bind = .text(value)
         }
         try db.query(chatSQL(selector), [bind]) { row in
-            result.append(ChatInfo(rowid: row.int(0), guid: row.text(1) ?? "", identifier: row.text(2) ?? "", displayName: row.text(3), service: row.text(4), style: row.int(5)))
+            result.append(Self.chatInfo(from: row))
         }
         return result
     }
@@ -269,8 +309,9 @@ public final class Reader {
         return handles
     }
 
-    func messages(in chats: [ChatInfo], sinceRowid: Int64?, since: Date?, limit: Int, includeReactions: Bool) throws -> (messages: [Message], hasMore: Bool) {
+    func messages(in chats: [ChatInfo], sinceRowid: Int64?, since: Date?, limit: Int, includeReactions: Bool, uniformDates: Bool) throws -> (messages: [Message], hasMore: Bool) {
         let cursor = sinceRowid != nil || since != nil
+        if !cursor && uniformDates { return try newestMessages(in: chats, limit: limit, includeReactions: includeReactions) }
         var binds: [SQLValue] = chats.map { .int($0.rowid) }
         if let sinceRowid { binds.append(.int(sinceRowid)) }
         if let since { binds.append(.int(AppleTime.raw(from: since))) }
@@ -284,6 +325,17 @@ public final class Reader {
         if hasMore { messages.removeLast(messages.count - limit) }
         if !cursor { messages.reverse() }
         return (messages, hasMore)
+    }
+
+    func newestMessages(in chats: [ChatInfo], limit: Int, includeReactions: Bool) throws -> (messages: [Message], hasMore: Bool) {
+        var byRowid: [Int64: (date: Int64, message: Message)] = [:]
+        for chat in chats {
+            try db.query(newestSQL(includeReactions: includeReactions), [.int(chat.rowid), .int(Int64(limit + 1))]) { row in
+                byRowid[row.int(0)] = (max(row.int(10), byRowid[row.int(0)]?.date ?? .min), Self.message(from: row))
+            }
+        }
+        let newest = byRowid.values.sorted { ($0.date, $0.message.rowid) > ($1.date, $1.message.rowid) }
+        return (newest.prefix(limit).reversed().map(\.message), newest.count > limit)
     }
 
     static func message(from row: Row) -> Message {
@@ -309,12 +361,23 @@ public final class Reader {
         db.has(table, name) ? "\(alias).\(name)" : fallback
     }
 
-    func listSQL() -> String {
+    func listSQL(uniformDates: Bool) -> String {
+        if uniformDates {
+            return """
+            SELECT MIN(COALESCE(c.chat_identifier, c.guid)) AS ident,
+                   MAX((SELECT MAX(cmj.message_date) FROM chat_message_join cmj WHERE cmj.chat_id = c.ROWID)) AS last,
+                   NULL, lower(COALESCE(c.chat_identifier, c.guid)) AS key
+            FROM chat c GROUP BY key HAVING last IS NOT NULL
+            ORDER BY last DESC
+            LIMIT ?
+            """
+        }
         let joinHasDate = db.has("chat_message_join", "message_date")
         let date = AppleTime.normalizedSQL(joinHasDate ? "cmj.message_date" : "m.date")
         let join = joinHasDate ? "" : " JOIN message m ON m.ROWID = cmj.message_id"
         return """
-        SELECT MIN(COALESCE(c.chat_identifier, c.guid)) AS ident, MAX(\(date)) AS last
+        SELECT MIN(COALESCE(c.chat_identifier, c.guid)) AS ident, MAX(\(date)) AS last,
+               NULL, lower(COALESCE(c.chat_identifier, c.guid))
         FROM chat c JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID\(join)
         GROUP BY lower(COALESCE(c.chat_identifier, c.guid))
         ORDER BY last DESC
@@ -350,6 +413,34 @@ public final class Reader {
 
     private func dateRangeBinds(_ raw: Int64) -> [SQLValue] {
         [.int(max(raw, AppleTime.secondsThreshold)), .int(raw / 1_000_000_000), .int(raw)]
+    }
+
+    func allChatsSQL() -> String {
+        """
+        SELECT c.ROWID, c.guid, COALESCE(c.chat_identifier, c.guid), \(column("chat", "display_name", "c", fallback: "NULL")),
+               \(column("chat", "service_name", "c", fallback: "NULL")), \(column("chat", "style", "c", fallback: "0")),
+               lower(COALESCE(c.chat_identifier, c.guid))
+        FROM chat c ORDER BY c.ROWID
+        """
+    }
+
+    func participantsByChatSQL(count: Int) -> String {
+        """
+        SELECT chj.chat_id, h.id FROM chat_handle_join chj JOIN handle h ON h.ROWID = chj.handle_id
+        WHERE chj.chat_id IN (\(placeholders(count)))
+        """
+    }
+
+    /// One chat's newest messages in join-table date order, so a long chat is not read in full to find its last few.
+    func newestSQL(includeReactions: Bool) -> String {
+        """
+        SELECT m.ROWID, m.guid, m.text, \(column("message", "attributedBody", "m", fallback: "NULL")), m.date, m.is_from_me, h.id,
+               \(column("message", "cache_has_attachments", "m", fallback: "0")), \(column("message", "date_edited", "m", fallback: "0")),
+               \(column("message", "date_retracted", "m", fallback: "0")), cmj.message_date
+        FROM chat_message_join cmj JOIN message m ON m.ROWID = cmj.message_id LEFT JOIN handle h ON h.ROWID = m.handle_id
+        WHERE cmj.chat_id = ?\(includeReactions ? "" : reactionFilter())
+        ORDER BY cmj.message_date DESC, cmj.message_id DESC LIMIT ?
+        """
     }
 
     func chatSQL(_ selector: ThreadSelector) -> String {

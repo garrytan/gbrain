@@ -99,12 +99,12 @@ gbrain setup claude-code   # Claude Code
 gbrain setup codex         # Codex
 ```
 
-The agent spawns `gbrain serve` behind gbrain's launcher (`<gbrain config dir>/hook-launcher/gbrain-hook`) so the session directory's `bunfig.toml` and `.env` never load (`--no-hooks` skips hooks). `gbrain setup claude-code` registers `--surface starter --advertise verbs` (35-tool starter surface plus opt-in `household`, `action-policy`, and `skills` packs via `request_tools`, advertising the 7 memory verbs plus `correct` and `request_tools`); `gbrain setup codex` registers `--surface core` (25 pure memory tools, <5K tokens) because Codex does not reload its tool list. Pass `--surface full` ([tool catalog](TOOL_CATALOG.md)) or `--surface verbs` (7 memory verbs; [MEMORY_VERBS v1](protocol/MEMORY_VERBS_v1.md)). See [MCP tool reference](mcp/TOOL_REFERENCE.md), [CLI reference](CLI_REFERENCE.md), and **[Give your coding agent a memory](tutorials/connect-coding-agent.md)**.
+The agent spawns `gbrain serve` behind gbrain's launcher (`<gbrain config dir>/hook-launcher/gbrain-hook`) so the session directory's `bunfig.toml` and `.env` never load (`--no-hooks` skips hooks). `gbrain setup claude-code` registers `--surface starter --advertise verbs` (37-tool starter surface plus opt-in `household`, `action-policy`, and `skills` packs via `request_tools`, advertising the 7 memory verbs plus `correct` and `request_tools`); `gbrain setup codex` registers `--surface core` (25 pure memory tools, <5K tokens) because Codex does not reload its tool list. Pass `--surface full` ([tool catalog](TOOL_CATALOG.md)) or `--surface verbs` (7 memory verbs; [MEMORY_VERBS v1](protocol/MEMORY_VERBS_v1.md)). See [MCP tool reference](mcp/TOOL_REFERENCE.md), [CLI reference](CLI_REFERENCE.md), and **[Give your coding agent a memory](tutorials/connect-coding-agent.md)**.
 
 ## 3. MCP server (any MCP client)
 
 ```bash
-gbrain serve --surface starter    # stdio MCP (35-tool starter; core = 25 tools, full = every op)
+gbrain serve --surface starter    # stdio MCP (37-tool starter; core = 25 tools, full = every op)
 gbrain serve --http               # HTTP MCP with OAuth 2.1 + admin dashboard
 gbrain mcp expose                 # publish serve --http on your Tailscale tailnet (HTTPS + user service)
 ```
@@ -160,5 +160,5 @@ This crash (often after a macOS upgrade) is **not** a macOS/WASM incompatibility
 
 1. **Auto-repair (default):** run any gbrain command — gbrain resets the WAL in place (preserving data and backup), then run `gbrain doctor`.
 2. **Manual repair:** `gbrain pglite-repair --dry-run`, then `gbrain pglite-repair --yes`.
-3. **Rebuild:** `gbrain reinit-pglite`.
+3. **Restore or start over:** restore an archive from `gbrain backup create` if you have one. Otherwise `gbrain reinit-pglite` moves the damaged brain aside, starts an empty one and prints how to add your note folders again.
 4. **Switch engines:** Supabase or native Homebrew Postgres + pgvector.
