@@ -764,8 +764,18 @@ concurrent updaters from clobbering a newer binary (`concurrent_newer`).
 
 The `ci-gate` job (`scripts/release-gate.ts`) holds build, publication and the
 `latest-stable` move until the push-to-master runs of Test and E2E Tests both
-succeed on the release commit.
+succeed on the release commit, and both jobs of `macos-validation.yml` have
+passed on its code. The macOS jobs run nightly, not on a merge
+([ci-event-parity.md](ci-event-parity.md#macos-runners)), so start them on the
+release branch before it lands:
+`gh workflow run macos-validation.yml --ref release/<version>`. That run counts
+when only `CHANGELOG.md`, `changelog.d/` and Markdown files under `docs/` differ
+between the commit it tested and the release commit.
 
+- **No macOS run, or a red one:** nothing is published, and the job says which.
+  Without a run, start one on `master` while its HEAD is the release commit. A
+  frozen machine gets `gh run rerun <id> --failed`. When it is green, re-run the
+  Release run. While the run waits for a free Mac, the job waits and says so.
 - **Failed run:** nothing is published and the job fails with the run and the
   master-red issue. When the failure is outside the release commit (a flake),
   re-run the failed run, then re-run the Release run (`gh run rerun <release

@@ -577,7 +577,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
         r.status = 'completed';
         r.conclusion = 'success';
         const jobs = makeRustEngineJobs('2026-12-17T22:15:51Z');
-        jobs.find(j => j.name === 'Addon and Bun smoke / darwin-arm64')!.conclusion = 'skipped';
+        jobs.find(j => j.name === 'Addon and Bun smoke / linux-x64-glibc')!.conclusion = 'skipped';
         stateBadPost.jobsByRun[`${RUN_JOIN_BAD_POST}:1`] = jobs;
         stateBadPost.artifactsByRun[`${RUN_JOIN_BAD_POST}:rust-engine-tree`] = {
           value: makeRustTreeArtifact(RUN_JOIN_BAD_POST, SHADOW_SHA_E358, TREE_E358),
@@ -902,10 +902,10 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(rStale.decision).toBe('rerun');
       expect(rStale.invalidation_reason).toBe('stale_over_24h');
 
-      // 7e. Missing OS coverage (macOS dropped)
+      // 7e. Missing OS coverage (Linux dropped)
       const stateOs = makePositiveRustState();
       stateOs.artifactsByRun[`${RUN_RUST_SHADOW}:rust-engine-tree`] = {
-        value: makeRustTreeArtifact(RUN_RUST_SHADOW, SHADOW_SHA_E358, TREE_E358, { os: ['Linux'] }),
+        value: makeRustTreeArtifact(RUN_RUST_SHADOW, SHADOW_SHA_E358, TREE_E358, { os: ['macOS'] }),
       };
       const rOs = await decideAndDispatch(makeDeps(stateOs), {
         repo: REPO,
