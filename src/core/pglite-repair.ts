@@ -303,13 +303,14 @@ function writeRepairSidecar(dataDir: string, { sibling: _, ...sidecar }: RepairS
 /** In every repair backup until the repaired folder has opened, so that cleaning up for another folder at its path keeps it. */
 const UNRESOLVED_BACKUP = '.unresolved';
 
-const realPath = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } }; // silent-read-ok: a path that is gone matches nothing on disk
+/** The backups are all beside the brain folder, so a recorded one is known by its name: the path may be relative or go through a link. */
+const backupNames = (paths: Array<string | null | undefined>): Set<string> => new Set(paths.flatMap(p => typeof p === 'string' ? [basename(p)] : []));
 
 /** The folder has opened: its backups count as ordinary old ones again. */
 function resolveBackups(dataDir: string, sidecar: RepairSidecar): void {
-  const resolved = new Set([sidecar.episodeBackupPath, ...sidecar.attempts.map(a => a.backupPath)].flatMap(p => typeof p === 'string' ? [realPath(p)] : []));
+  const resolved = backupNames([sidecar.episodeBackupPath, ...sidecar.attempts.map(a => a.backupPath)]);
   for (const dir of listRepairBackups(dataDir)) {
-    try { if (resolved.has(realPath(dir))) rmSync(join(dir, UNRESOLVED_BACKUP), { force: true }); } catch { /* best-effort: it stays longer */ }
+    try { if (resolved.has(basename(dir))) rmSync(join(dir, UNRESOLVED_BACKUP), { force: true }); } catch { /* best-effort: it stays longer */ }
   }
 }
 
@@ -452,10 +453,10 @@ export function pruneRepairBackups(dataDir: string, alsoKeep: string | null = nu
   const own = readSidecarFile(sidecarPath(dataDir)), sibling = readSidecarFile(siblingSidecarPath(dataDir));
   if (own === 'unreadable' || sibling === 'unreadable') return; // unknown which backups are still needed
   const backups = listRepairBackups(dataDir); // newest first
-  const needed = [alsoKeep, own?.episodeBackupPath, ...(sibling?.episodeStartedAt != null ? [sibling.episodeBackupPath, ...sibling.attempts.map(a => a.backupPath)] : [])];
-  const keep = new Set([...backups.slice(0, KEEP_EPISODES), ...needed.flatMap(p => typeof p === 'string' ? [p] : [])].map(realPath));
+  const keep = backupNames([...backups.slice(0, KEEP_EPISODES), alsoKeep, own?.episodeBackupPath,
+    ...(sibling?.episodeStartedAt != null ? [sibling.episodeBackupPath, ...sibling.attempts.map(a => a.backupPath)] : [])]);
   for (const dir of backups) {
-    if (!keep.has(realPath(dir)) && !existsSync(join(dir, UNRESOLVED_BACKUP))) {
+    if (!keep.has(basename(dir)) && !existsSync(join(dir, UNRESOLVED_BACKUP))) {
       try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
     }
   }

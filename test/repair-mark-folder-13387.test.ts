@@ -197,6 +197,12 @@ describe('the mark of a failed repair is about one folder (#13387)', () => {
       try { return { backup_path: join(home, (await repair('./brain.pglite')).backup_path.split('/').at(-1)!) }; } finally { process.chdir(cwd); }
     }],
     ['repaired by an older version', async () => { const done = await repair(); asOlderVersion(done.backup_path); return done; }],
+    ['repaired by an older version with a relative path', async () => {
+      const done = await repair();
+      asOlderVersion(done.backup_path);
+      writeFileSync(olderAttemptsFile(), readFileSync(olderAttemptsFile(), 'utf8').replaceAll(home, '.'));
+      return done;
+    }],
     ['repaired by an older version through a linked parent folder', async () => {
       const done = await repair();
       asOlderVersion(done.backup_path);
