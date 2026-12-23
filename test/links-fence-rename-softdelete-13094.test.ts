@@ -29,6 +29,7 @@ import { reconcileSourceLinks } from '../src/core/link-reconciliation.ts';
 import { sweepStaleRelationships } from '../src/core/link-relationships.ts';
 import { previewSingleValue } from '../src/core/link-single-value.ts';
 import { edgeValidityStats } from '../src/commands/doctor/checks/edge-validity.ts';
+import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { loadActivePackForLocalEngine } from '../src/core/schema-pack/best-effort.ts';
 import { __setPackLocatorForTests, _resetPackLocatorForTests, _resetPackCacheForTests } from '../src/core/schema-pack/index.ts';
 import { bundledPackPath } from '../src/core/schema-pack/bundled-assets.ts';
@@ -41,6 +42,7 @@ import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { loadEffectiveScopedSlugAliases, loadScopedLiveSlugAliases, resolveLinksFenceTargets, resolveLinkTargetWithAliases, retireStaleSlugAlias } from '../src/core/engine-sql/links-fence-targets.ts';
 import { prepareManualLinkMutation } from '../src/core/persistence/manual-links.ts';
 import { remoteWriteTargetHidden } from '../src/core/persistence/page-visibility.ts';
+import { readPhantomResidueTombstones } from '../src/core/engine-sql/phantom-residue.ts';
 import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { projectLinksFence } from '../src/core/links-fence-projection.ts';
@@ -1687,6 +1689,28 @@ for (const backend of testBackends()) {
       });
     }, 120_000);
 
+    test('a page deleted again after a restore is not taken for a merged one because its name has a redirect with a note', async () => {
+      await withManagedGitBrain(backend, async ({ engine }) => {
+        const NAME = 'zebra-example', ctx = ctxFor(engine), attribution = await maintenanceAttribution(engine);
+        await putManagedPage(engine, 'default', NAME, note('Zebra Example', 'Zebra builds engines.', ['type: company', 'tags: [engines]']));
+        await settleManagedGitEffects(engine);
+        const remove = async () => {
+          const live = (await engine.readPageSnapshot(NAME, { sourceId: 'default' }))!;
+          await deletePage.handler(ctx, { slug: NAME, expected_revision: live.revision });
+          await settleManagedGitEffects(engine);
+        };
+        await remove();
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw(
+          "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'text of the page this name replaced')", [NAME, BETA]), attribution));
+        const deleted = (await engine.readPageSnapshot(NAME, { sourceId: 'default', includeDeleted: true }))!;
+        await restorePage.handler(ctx, { slug: NAME, expected_revision: deleted.revision });
+        await settleManagedGitEffects(engine);
+        await remove();
+        expect(await engine.executeRaw("SELECT 1 AS kept FROM slug_rename_history WHERE source_id='default' AND old_slug=$1 AND new_slug=$2", [NAME, BETA])).toEqual([{ kept: 1 }]);
+        expect(await readPhantomResidueTombstones(engine, 72)).toEqual([]);
+      });
+    }, 120_000);
+
     test("an enforced member's link is checked against every page the saved section names", async () => {
       await withManagedGitBrain(backend, async ({ engine, git, sync, file, writeAndCommit }) => {
         const member = 'alice-example', trusted = ctxFor(engine), asMember = { ...trusted, enforcedWriteMember: member };
@@ -1876,6 +1900,23 @@ for (const backend of testBackends()) {
         await engine.transaction(tx => mergeTwinInto(tx, { sourceId: 'default', incarnation: source!.incarnation,
           survivor: { page_id: Number(survivor.id), slug: SURVIVOR }, twin: { page_id: Number(twin.id), slug: REUSED } }));
         expect((await resolveLinksFenceTargets(engine, 'default', [REUSED])).get(REUSED)).toMatchObject({ slug: SURVIVOR, rank: 1 });
+      } finally {
+        await close();
+      }
+    }, 60_000);
+
+    test('a page that reused an old name and was then moved by sync sends its links to the page it became', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined);
+      try {
+        const REUSED = 'companies/reused-moved-example', FIRST_PAGE = 'companies/first-page-example', MOVED = 'companies/moved-example';
+        const put = (slug: string) => engine.putPage(slug, { type: 'company', title: slug, compiled_truth: 'Text.', frontmatter: {} }, { sourceId: 'default' });
+        await put(REUSED);
+        expect(await engine.updateSlug(REUSED, FIRST_PAGE, { sourceId: 'default' })).toBe(1);
+        await put(REUSED);
+        await put(MOVED);
+        await carryRenameIdentity(engine, 'default', REUSED, MOVED);
+        await engine.softDeletePage(REUSED, { sourceId: 'default' });
+        expect((await resolveLinksFenceTargets(engine, 'default', [REUSED])).get(REUSED)).toMatchObject({ slug: MOVED, rank: 1 });
       } finally {
         await close();
       }

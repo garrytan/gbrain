@@ -68,6 +68,7 @@ import { OperationError } from '../ops/contract.ts';
 import { absentCanonicalPath, findLiveFileClaimants } from '../persistence/file-claims.ts';
 import { nativeFileTarget } from '../persistence/native-file-target.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
+import { renewSlugAlias } from '../engine-sql/links-fence-targets.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
@@ -458,6 +459,7 @@ async function commitPhantomRedirectTx(
       await mergePhantomLinks(tx, page.id, canonicalPage.id);
       await tx.softDeletePage(page.slug, { sourceId });
       await recordPhantomRedirectTombstone(tx, page.id, sourceId, page.slug);
+      await renewSlugAlias(tx, sourceId, page.slug);
       await recordRenameAlias(tx, sourceId, page.slug, canonical);
 
       if (plan.mode === 'file') {

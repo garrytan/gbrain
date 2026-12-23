@@ -65,9 +65,10 @@ async function deleteSlugAlias(tx: LinksTargetExecutor, sourceId: string, slug: 
   );
 }
 
+/** Keeps the redirect's own date: a row dated now would read as a page deleted right after it was merged (`PHANTOM_RESIDUE_TOMBSTONES_SQL`). */
 const archiveSlugAlias = (tx: LinksTargetExecutor, params: [string, string]) => tx.executeRaw(
-  `INSERT INTO slug_rename_history (source_id, old_slug, new_slug)
-   SELECT source_id, alias_slug, canonical_slug FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2
+  `INSERT INTO slug_rename_history (source_id, old_slug, new_slug, created_at)
+   SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2
    ON CONFLICT DO NOTHING`,
   params,
 );
