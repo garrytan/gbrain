@@ -265,7 +265,11 @@ export async function keepHiddenText(engine: BrainEngine, row: WriterRow, snapsh
   const deleted = snapshot?.page.deleted_at != null;
   const unchanged = compared && !deleted && (row.operation === 'put_page' || row.operation === 'capture')
     ? await readUnchanged(engine, row, snapshot!, texts) : [false, false];
-  const kept = texts.map((text, i) => (unchanged[i] ? before[i]! : preserveProtectedTakes(text, before[i]!))) as Sections;
+  // Once one section changes, preserveProtectedTakes checks both: a code fence in one can change how the takes fence of the other is read.
+  const kept = (unchanged.every(Boolean) ? before : texts.map((text, i) => {
+    const next = preserveProtectedTakes(text, before[i]!);
+    return unchanged[i] ? before[i]! : next;
+  })) as Sections;
   const result = { compiled_truth: kept[0], timeline: kept[1] };
   if (!compared || unchanged.every(Boolean)) return result;
   const edits = row.operation === 'edit_page';

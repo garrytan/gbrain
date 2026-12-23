@@ -536,6 +536,34 @@ for (const backend of testBackends()) {
         }
       }, 120_000);
 
+      test('a page with a takes example in its timeline is saved back unchanged, and refused with a changed body', async () => {
+        const { extractTakesFromDb } = await import('../src/core/cycle/extract-takes.ts');
+        const example = ['---', '## Timeline', '- **2026-01-01** | note — First.', code(takes('Example take')), '- **2025-01-01** | note — Older.'];
+        for (const [slug, content, change] of [
+          ['notes/timeline-take-example', ['Intro.', '## Log', 'Entry.'], (text: string) => text.replace('Intro.', 'Intro.\n\n```')],
+          ['notes/large-timeline-take-example', ['Intro.', '```', '## Log', filler], (text: string) => text.replace(/Paragraph 0:[^]*milestone 299\./, 'Entry.')],
+        ] as const) {
+          const large = slug.includes('large');
+          if (large) {
+            await engine.setConfig('pages.segmented_storage', 'true');
+            await engine.setConfig('pages.segment_threshold_bytes', String(512 * 1024));
+            expect((await upload(slug, doc(paragraphs(...content, ...example)), 'create', false)).ok).toBe(true);
+          } else await seed(slug, doc(paragraphs(...content, ...example)));
+          const before = await stored(slug);
+          expect(before.storage).toBe(large ? 'segmented' : 'inline');
+          const page = (await readWindows(slug, 'markdown')).content;
+          const changed = change(page);
+          expect(changed).not.toBe(page);
+          const put = async (text: string) => call('put_page', { slug, content: text, expected_revision: await revision(slug), allow_shrink: true, wait_ms: 25_000 });
+          expect(large ? await upload(slug, page) : await put(page)).toMatchObject({ ok: true });
+          expect(await stored(slug)).toEqual(before);
+          await refused(slug, () => put(changed), 'invalid_params');
+          if (!large) await refused(slug, () => upload(slug, changed), 'invalid_params');
+          await extractTakesFromDb(engine, { slugs: [slug], sourceId: 'default' });
+          expect((await stored(slug)).takes).toEqual([]);
+        }
+      }, 120_000);
+
       test('edit_page changes text above the quoted marker and nothing below it', async () => {
         const slug = 'people/edit-above-example';
         const tail = paragraphs(`Facts open with ${BEGIN}.`, 'Hidden terms.', takes('Acme Example launches in May'), '## Facts',

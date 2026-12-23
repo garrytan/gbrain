@@ -11,3 +11,4 @@ important: data-loss
 - A local `edit_page` can no longer change a private fact row that sits below an end marker quoted inside the same facts table.
 - On a page stored in segments, `edit_page` now refuses an edit that would turn a quoted facts example with private rows into live facts, or a live takes fence into an example. Smaller pages already refused most of these.
 - Write checks also run in the same order on every route for queued writes. Together with the fix for #13054 this closes a privacy gap of medium severity for brains shared with remote connections that have limited access. No page text was exposed through it. Upgrade to this release to get both fixes.
+- Known limit: a facts or takes table that a page quotes as an example can still become a real one when a write adds a code fence without its partner. No text is lost, and the row can be removed.
