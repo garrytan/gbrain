@@ -1,0 +1,12 @@
+---
+important: data-loss
+---
+**Text you typed into the brain's own copy of a note is no longer lost when you import a folder over it.**
+
+<!-- behavior-change: folder_import_keeps_unread_file_13720 -->
+
+### Fixed
+- `gbrain import` no longer replaces a file in the brain's folder that holds text gbrain has not read yet. That text was on no page and in no history, so it was gone for good. Such a file is now refused by name, also with `--fresh` and when you import one file, and the rest of the folder imports. Reported by @DaCal90 (#13720).
+- The message names the command that reads the file first: `gbrain import <the brain's file> --source <id>`. After that, import your folder again. `gbrain sync` does not read such an edit while it is uncommitted, or in a folder without Git.
+
+Text an earlier import overwrote this way is not restored by this fix. Look for it in your own backups or in Git.

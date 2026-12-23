@@ -29,6 +29,9 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import { writeThroughConfigured } from './switches.ts';
 import { recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
+import { fileMatchesSnapshot } from './page-prepare.ts';
+import { shellQuote } from '../shell-quote.ts';
+import { replaceableFile } from '../facts/file-body-guard.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
 import { realpathOrResolve } from '../path-confine.ts';
 import { editedSince, folderImportRefusal, otherOriginFile, readImportBases } from './folder-import-merge.ts';
@@ -213,9 +216,12 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
           inputPath: member.inputPath, inputHash: member.inputHash, targetHash, ...(opts.plainDirectorySync ? { plainDirectorySync: true as const } : {}),
           ownerEpoch: String(binding.owner_epoch), ...(snapshot ? { expected_revision: snapshot.revision } : {}),
           noEmbed: !!opts.noEmbed, ...(opts.activePack ? { activePack: opts.activePack } : {}) };
+        const external = realpathOrResolve(member.target) !== realpathOrResolve(member.inputPath);
+        // The file of the brain that this import would replace may hold text that exists nowhere else.
+        const assertRead = async () => { if (external && targetHash && targetHash !== member.inputHash && /\.mdx?$/i.test(member.path)) await assertCanonicalFileRead(engine, sourceId, root, member, snapshot, opts.activePack); };
         let recorded = true;
         // A file inside the source root is the page's own file and holds what the brain wrote.
-        if (opts.folder && snapshot && realpathOrResolve(member.target) !== realpathOrResolve(member.inputPath) && !isImageFilePath(member.sourcePath) && !isCodeFilePath(member.sourcePath)) {
+        if (opts.folder && snapshot && external && !isImageFilePath(member.sourcePath) && !isCodeFilePath(member.sourcePath)) {
           const base = (screened ? bases : await readImportBases(engine, sourceId, root, [snapshot])).get(pageSnapshotKey(sourceId, member.slug)) ?? null;
           if (snapshot.page.deleted_at) {
             // Deleting a page is a change made in the brain: an unchanged file leaves it so, and for any other only a person can answer, by restoring the page.
@@ -224,7 +230,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
           }
           const edited = !base || editedSince(base, (await materializedSnapshot(engine, snapshot))!.page);
           if (base && edited) {
-            if (base.input === member.inputHash && targetHash) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+            if (base.input === member.inputHash && targetHash) { await assertRead(); settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
             const other = opts.folder === 'keep_edits' && base.input !== member.inputHash ? otherOriginFile(snapshot, member.inputPath) : null;
             if (other) throw folderImportRefusal(member.slug, sourceId, member.inputPath, { other });
           }
@@ -234,6 +240,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
         }
         // #5470: an import whose publication would change nothing takes no admission.
         if (await unchangedManagedImport(screening, binding, intent, snapshot) && recorded) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+        await assertRead();
         member.params = { ...intent, ...(members.length > 1 ? { import_batch: batch } : {}), request_id: randomUUID(), source_id: sourceId };
         fresh.push(member);
       } catch (error) { refuse(member, error); }
@@ -324,6 +331,23 @@ async function submitManagedImports(ctx: OperationContext, batch: string, params
     } catch (reason) { settled[entry.index] = { status: 'rejected', reason }; }
   }));
   return settled;
+}
+
+/**
+ * #13720: refuses an import that would replace a file of the brain holding text gbrain has not read, whether someone typed
+ * it into a page's file or wrote a new file there. A file that says what its page says, or said in a saved version, is safe
+ * to replace. No other write replaces such a file either (page-prepare.ts, compareFileTarget).
+ */
+async function assertCanonicalFileRead(engine: BrainEngine, sourceId: string, root: string, member: { slug: string; path: string; target: string; inputPath: string },
+  snapshot: PageSnapshot | null, activePack?: ImportPack): Promise<void> {
+  if (snapshot && await fileMatchesSnapshot(engine, member.slug, readImportBytes(member.target).toString('utf8'), snapshot, member.path, activePack)) return;
+  if (snapshot && (await replaceableFile(engine, sourceId, member.slug, member.target)).ok) return;
+  // A page kept in the database only: its file still says what the last import wrote there.
+  if (snapshot && (await readImportBases(engine, sourceId, root, [snapshot])).get(pageSnapshotKey(sourceId, member.slug))?.input === sha256(readImportBytes(member.target))) return;
+  throw opError('source_changed', `${member.target} holds text gbrain has not read, so ${member.inputPath} was not imported over it.`,
+    `Nothing was changed for this file; the other files of the import continue. First read the brain's own file with gbrain import ${shellQuote(member.target)} --source ${sourceId}, then run this import again.`,
+    { detail: 'file_database_drift', fix: { argv: ['gbrain', 'import', member.target, '--source', sourceId], consent: [], actor: 'agent', requires_exclusive: false,
+      why: `Reads the brain's file of page ${member.slug} as it is now, so its text is on the page and in its history.` } });
 }
 
 /**

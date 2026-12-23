@@ -13,9 +13,9 @@ important: data-loss
 - When a second folder has a file with the same path as a page the brain added to, the message says to rename one of them or to import that folder into its own source (`--source`).
 - Folders imported by an earlier version are covered too. If that version's records no longer say which file a page came from, a changed file is refused once and you choose. Importing one file by name still replaces its page.
 
-Text typed into the brain's own copy of a note is kept once gbrain has read that file (`gbrain import <that file>`). Until then a folder import still overwrites it, and it cannot be brought back; a fix follows. Documents imported with `--convert-documents` have their own fix (#13341).
+Documents imported with `--convert-documents` have their own fix (#13341).
 
-Two more cases still lose text, as before this release:
+Two cases still lose text, as before this release:
 - **Managed writes turned off:** a second folder import still replaces every page that differs from its file, so what was added in the brain goes.
 - **A second folder with a file at the same path:** when nobody changed the page in the brain, that file still replaces it. The first folder's file still has its text.
 
