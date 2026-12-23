@@ -47,7 +47,7 @@ import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 export { googleStateFile, loadPrivateSenders, myAddressSet, readGoogleState } from './sweep-shared.ts';
 import { sweepCalendar, sweepContacts } from './people-calendar-sweep.ts';
-import { applyLoopDetection, enqueueLoopsExtraction, resolveSweepExclusion } from './loops-enqueue.ts';
+import { addUnreadThreads, applyLoopDetection, enqueueLoopsExtraction, resolveSweepExclusion } from './loops-enqueue.ts';
 import { NO_EXCLUSION } from './loops-exclusion.ts';
 import {
   CalendarClient,
@@ -74,7 +74,7 @@ import {
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
 import { dropExcludedThreadLoops, repointThreadLoopPageSlugs } from '../loops/loops-store.ts';
 import { clearMuteRecheckCacheEntry, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
-import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
+import { LOOPS_UNREAD, recordGraceVerdict, recordSweepVerdicts, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
 
 export type { GoogleSourceConfig } from './types.ts';
 export { runGoogleAttachmentBackfill } from './attachment-backfill.ts';
@@ -112,6 +112,9 @@ async function deriveThreadLoops(
     const elig = loopExtractionEligibility(thread, myAddressSet(deps.entry), deps.exclusion);
     summary.extractEligibility[elig.reason] = (summary.extractEligibility[elig.reason] ?? 0) + 1;
     if (elig.eligible) deps.extractCandidates.push({ slug, threadId: thread.threadId, newestMs });
+    (deps.loopVerdicts ??= new Map()).set(slug, { rev: newestMs, outcome: elig.eligible ? LOOPS_UNREAD : `skipped:ineligible_${elig.reason}` });
+    // Whether this thread may be read is open until the label resolves: the catch-up looks at it again.
+    if (elig.reason === 'excluded_label_unresolved' && deps.loopState?.loops_catchup) deps.loopState.loops_catchup.done = false;
   }
 }
 
@@ -171,6 +174,7 @@ function bindPendingLoopFlush(deps: GoogleSyncDeps): () => void {
     const target = stageState as GoogleSourceState;
     const propagate: GoogleSourceState[] = [...(deps.loopState && deps.loopState !== target ? [deps.loopState] : []), ...(laterStates as GoogleSourceState[])];
     await flushPendingLoopDerivations(deps, target, propagate);
+    await saveLoopVerdicts(deps);
     if (tailDone && deps.extractCandidates.length > 0 && !deps.opts.signal?.aborted) {
       await enqueueLoopsExtraction(deps);
       deps.extractCandidates.length = 0;
@@ -179,10 +183,17 @@ function bindPendingLoopFlush(deps: GoogleSyncDeps): () => void {
   return () => { deps.extractCandidates.length = 0; tailDone = true; };
 }
 
+/** #13281: Gmail names a thread again only when it changes, so what the sweep saw is recorded before its cursor moves past it. */
+async function saveLoopVerdicts(deps: GoogleSyncDeps): Promise<void> {
+  if (deps.loopVerdicts?.size) await recordSweepVerdicts(deps.engine, deps.sourceId, deps.loopVerdicts);
+}
+
 async function saveGoogleState(deps: GoogleSyncDeps, state: GoogleSourceState, fresh = false, newestContentAt?: string): Promise<void> {
+  await saveLoopVerdicts(deps);
   if (deps.managed) {
     await deps.managed.saveState(state, fresh, newestContentAt);
     await flushPendingLoopDerivations(deps, state);
+    await saveLoopVerdicts(deps);
   } else {
     writeGoogleState(deps.cfg.dir, state);
   }
@@ -1360,21 +1371,19 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     if (summary.limitStopped) markPartial(summary, 'usage limit reached');
     if (opts.full && summary.status === 'synced') state.last_full_at = new Date().toISOString();
 
-    // #5867 managed-only 30-day catch-up and the #5868 one-shot backfill marker; never on an aborted sweep.
+    // #5867 30-day catch-up and the #5868 one-shot backfill marker; never on an aborted sweep.
     let catchup: LoopsEnqueueReport | null = null;
     if (activeServices.includes('gmail') && !opts.signal?.aborted) {
       if (deps.graceBackfillSeeded) state.loop_grace_backfill_done = true;
-      if (managed) {
-        try {
-          catchup = await runLoopsCatchup({ engine, sourceId, state, log, signal: opts.signal, myAddresses: myAddressSet(entry),
-            exclusion: deps.exclusion, inFlight: new Set([...deps.extractCandidates.map(c => c.slug), ...(deps.pendingLoopDerivations ?? []).map(p => p.slug)]),
-            fetchThread: async (tid) => {
-              try { return redactThreadBodies(await gmail.getThread(tid, cfg.account, opts.signal ? { signal: opts.signal } : {}), deps.redactCredentials); }
-              catch (e) { if (e instanceof GoogleCursorExpiredError && e.status === 404) return null; throw e; }
-            } });
-        } catch (e) {
-          log(`[google] loops catch-up failed (retried next sweep): ${e instanceof Error ? e.message : String(e)}`);
-        }
+      try {
+        catchup = await runLoopsCatchup({ engine, sourceId, state, log, signal: opts.signal, myAddresses: myAddressSet(entry),
+          exclusion: deps.exclusion, inFlight: new Set([...deps.extractCandidates.map(c => c.slug), ...(deps.pendingLoopDerivations ?? []).map(p => p.slug)]),
+          fetchThread: async (tid) => {
+            try { return redactThreadBodies(await gmail.getThread(tid, cfg.account, opts.signal ? { signal: opts.signal } : {}), deps.redactCredentials); }
+            catch (e) { if (e instanceof GoogleCursorExpiredError && e.status === 404) return null; throw e; }
+          } });
+      } catch (e) {
+        log(`[google] loops catch-up failed (retried next sweep): ${e instanceof Error ? e.message : String(e)}`);
       }
     }
 
@@ -1386,7 +1395,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       if (summary.status !== 'partial' && gmailSweepOk) await saveGoogleState(deps, state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
       // A partial run keeps the cursor its mid-run checkpoints committed and publishes changed holds plus the loop recovery state (#5867/#5868).
       else if (!opts.signal?.aborted) await managed.publishHolds(emptyState() as unknown as Record<string, unknown>, state.item_holds, async () => { await flushPendingLoopDerivations(deps, state); return loopRecoveryState(state); });
-    } else writeGoogleState(cfg.dir, state);
+    } else await saveGoogleState(deps, state);
     await holds.complete();
     // An aborted run (wall-clock budget, serve-delegation timeout) skips the
     // extract/embed/extraction tails — the deferred backfill machinery picks
@@ -1394,6 +1403,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     let loopsEnqueue: LoopsEnqueueReport | undefined;
     if (!opts.signal?.aborted) {
       await runExtractAndEmbed(deps, summary);
+      await saveLoopVerdicts(deps);
+      if (activeServices.includes('gmail')) await addUnreadThreads(deps);
       const enqueued = await enqueueLoopsExtraction(deps);
       markExtractionTailDone();
       loopsEnqueue = catchup ? { enqueued: enqueued.enqueued + catchup.enqueued, deferred: enqueued.deferred + catchup.deferred,

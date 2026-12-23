@@ -112,10 +112,10 @@ days of mail (the deep backfill is never extracted), kill switch
 `gbrain config set loops.extraction_enabled false`. With no chat provider
 configured (a keyless install, or an outage) the sweep enqueues no
 extraction jobs and logs one line saying so — the email pages still import,
-and the threads are extracted on their next touch or by
-`gbrain sync --source <id> --full` once a provider exists; a job that hits
-the outage mid-flight retries and, if it dies, frees its slot rather than
-completing empty. Sender/thread
+and the first sync after a provider exists queues the threads; a job that hits
+the outage mid-flight retries and, if it dies, is
+[queued again](#mail-that-was-not-read) later rather than completing empty.
+Sender/thread
 suppressions are shared by both detectors: `loops mute` also stops the LLM
 lane from recreating a commitment or decision for a muted sender/thread,
 while leaving the underlying email page searchable. A sender mute gates on
@@ -167,7 +167,7 @@ change the exclusion of a source that already exists, and it takes effect on
 the next sweep. Every sweep resolves the names
 against the account's labels exactly once, stores the resolution, and
 applies it at **all three** points a thread can reach the extractor: the
-sweep's own enqueue, the managed catch-up, and the job itself when it
+sweep's own enqueue, the catch-up, and the job itself when it
 runs (so a label you add after a job was queued still stops it before the
 model call, `skipped: excluded_label`). The deterministic detector withholds
 new opens on an excluded thread and a grace hold that comes due under a now
@@ -192,8 +192,8 @@ source of the brain). Every `loops_extract` job a sweep or the managed
 catch-up queues carries the day's spend group, so the worker meters each
 model attempt against it: an attempt the cap cannot admit is refused before
 the provider is called (`cost_cap_exceeded` on the job, nothing spent), the
-job dies, and the thread is queued again on a later day when the sweep next
-touches it (the managed catch-up re-queues it once by itself). A sweep that
+job dies, and a later sweep [queues the thread again](#mail-that-was-not-read).
+A sweep that
 finds the day already at its cap queues nothing and reports
 `loops_enqueue.skipped_reason: daily_spend_cap` with the amounts and the key
 to raise. `gbrain config set loops.extraction_max_usd_per_day 5` raises it;
@@ -205,23 +205,52 @@ and unaffected.
 
 **Every eligible thread is queued** (newest first — ordering only, nothing is
 dropped for being older). The MinionQueue is the backlog and the worker's
-concurrency is the rate limit (a thread only re-candidates when it changes,
-so a tight per-sweep cap would silently lose threads). Jobs are keyed by page
+concurrency is the rate limit. Jobs are keyed by page
 revision (`loops:<source>:<slug>:<newestMs>`), so a re-sweep of an unchanged
-thread is a no-op and that key is the only dedupe in play. A generous safety
+thread that was read is a no-op. A generous safety
 ceiling (500/sweep) remains purely as a spend backstop for pathological
-sweeps; when it binds, the log names the drop honestly.
+sweeps; when it binds, the log says how many threads wait for a later sync.
 
 The sweep queues extraction on managed and unmanaged brains alike. Its sync
 result carries `loops_enqueue` (`enqueued`, `deferred`, `skipped_reason`:
 `extraction_disabled`, `chat_unavailable`, `no_candidates` or
-`enqueue_failed`), and every skip is logged. On a managed brain a one-time
+`enqueue_failed`), and every skip is logged. A one-time
 catch-up also re-candidates email threads whose newest message is from the
-last 30 days. A thread counts as done only when the extractor recorded an
+last 30 days and that no earlier version recorded as read. A thread counts as
+done only when the extractor recorded an
 outcome for its current revision (`extracted` or `skipped:<reason>`), so a
 thread whose job ran while extraction was off is analyzed later; a
-dead-lettered job is retried once. The catch-up honors the kill switch and
-the enqueue ceiling and marks itself done once every candidate is settled.
+dead-lettered job is retried once. The catch-up honors the kill switch, the
+daily amount and
+the enqueue ceiling, reads at most 100 threads per sweep and marks itself done
+once every candidate is settled.
+
+### Mail that was not read
+
+Gmail names a thread again only when it changes. So every sweep records each
+thread it should hand to the model as `unread` before it saves its place in the
+mailbox, and the job records what it did with it. Whatever comes in between
+(a sync that was stopped, a used-up daily amount, a missing key, an excluded
+label that could not be looked up, a dead job, a label that changed while the
+model was reading), the thread stays unread and later syncs queue it again: an
+hour after its job ended, then once a day, five jobs in all, within the same
+daily amount. A job refused before its first call because that amount was used
+up doesn't count; the thread waits for the next day. A thread that was read is not paid for again,
+whatever happens to its labels later, and a job you cancel
+or pause is not queued again by itself.
+
+Until then `gbrain waiting` answers `completeness: "partial"` and says how many
+threads of the last 30 days are missing, per source, including those the
+catch-up has not come to yet. After the fifth job it
+keeps saying so, and this queues all of them again at once:
+
+```bash
+gbrain sync --source <id> --full
+```
+
+With `loops.extraction_enabled false` or a daily amount of 0 nothing is missing,
+so nothing is reported. Without a chat model key the threads are reported, and
+the first sync after you add one queues them.
 
 ### Who runs the extractor
 
@@ -236,10 +265,8 @@ Without a key, GBrain says so once per process instead of on every call.
 A queued thread counts toward the daily amount of the day it is read. Once that
 amount is used up, the queued threads wait for the next UTC day; none of them is
 given up. One call that failed or was stopped can use up the whole amount, since
-it may have been charged. A sweep that runs after that queues nothing, as above:
-those threads are read once they change (`gbrain sync --full` doesn't queue an
-unchanged thread again). A star added in Gmail on a later UTC day counts as a
-change; for Gmail read through gbrain.io, only a new message does.
+it may have been charged. A sweep that runs after that queues nothing, and the
+first one on the next day queues those threads.
 
 **Older mail on PGLite.** Before this ran, a PGLite brain queued a job per
 thread and never read it. GBrain now reads the mail that arrives after the
@@ -294,7 +321,12 @@ gbrain waiting [--top N] [--json] [--stale-ok]
     after repeated import failures, the answer carries
     completeness: "partial" and names each held thread with its retry
     command (gbrain sources retry-held <id>); an empty partial answer says
-    coverage is partial instead of "You are clean".
+    coverage is partial instead of "You are clean". It is partial too while
+    imported mail was not read for promises yet: `unread_mail` has a count per
+    source (`threads`, of these `queued`, `older` waiting for `gbrain loops read-older`
+    and `given_up` after five jobs or a cancel) and the command that tries again, and
+    `no_chat_model: true` when a key is missing. A remote caller gets the same
+    counts, never the threads.
 
 gbrain loops list|show <id>          inspect
 gbrain loops done <id> | drop <id>   close (a closed commitment retires its

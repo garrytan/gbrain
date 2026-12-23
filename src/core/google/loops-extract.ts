@@ -176,13 +176,15 @@ export function loopExtractionEligibility(
   return { eligible: true, reason: 'human_correspondence' };
 }
 
+export async function readLoopsExtractionSwitch(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
+  const v = await engine.getConfig('loops.extraction_enabled');
+  return v !== 'false' && v !== '0' && v !== 'off';
+}
+
+/** For a sweep: off when the setting cannot be read, because the user may have turned it off. The next sweep looks again. */
 export async function isLoopsExtractionEnabled(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
-  try {
-    const v = await engine.getConfig('loops.extraction_enabled');
-    return v !== 'false' && v !== '0' && v !== 'off';
-  } catch {
-    return true;
-  }
+  // silent-read-ok: off is the safe answer, and nothing is lost by it
+  return await readLoopsExtractionSwitch(engine).catch(() => false);
 }
 
 // ── Judge ────────────────────────────────────────────────────────────────────
@@ -309,12 +311,10 @@ export interface LoopsExtractResult {
 /**
  * A TRANSIENT outcome (provider unavailable, truncated or malformed model
  * output) — thrown, never returned. A returned `skipped` would complete the
- * minion job "successfully" and permanently consume the revision-keyed
- * idempotency slot (`loops:<src>:<slug>:<newestMs>` only regenerates when the
- * thread is touched again), silently never extracting that revision. Throwing
- * hands the outcome to the queue's attempt/backoff machinery; once attempts are
- * exhausted the DEAD row frees the slot, so the next sweep that sees the thread
- * (`sync --full` re-candidates every in-window thread) can enqueue it afresh.
+ * minion job "successfully", and most skipped reasons settle the revision.
+ * Throwing hands the outcome to the queue's attempt/backoff machinery; once
+ * attempts are exhausted the thread stays recorded as unread, and a later sweep
+ * queues it again (`unreadThreads`, loop-catchup.ts).
  */
 export class LoopsExtractRetryableError extends Error {
   constructor(
@@ -555,7 +555,8 @@ export async function runLoopsExtract(
   const signal = opts?.signal;
   rethrowIfAborted(signal, 'loops_extract aborted');
   const empty: LoopsExtractResult = { status: 'skipped', commitments: 0, decisions: 0, loop_ids: [] };
-  if (!(await isLoopsExtractionEnabled(engine))) {
+  // Unreadable: the error goes to the queue, which tries the job again.
+  if (!(await readLoopsExtractionSwitch(engine))) {
     return { ...empty, reason: 'extraction_disabled' };
   }
   const page = await engine.getPage(payload.slug, { sourceId: payload.sourceId });

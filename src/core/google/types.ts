@@ -287,9 +287,9 @@ export interface CalendarUnreadable {
   at: string;
 }
 
-/** #5867: the managed catch-up's window floor, its one-retry set and its done marker. */
+/** #5867: the 30-day catch-up's window floor, its one-retry set and its done marker. */
 export interface LoopsCatchupState {
-  version: 1;
+  version: number;
   floor_ms: number;
   retried: string[];
   done: boolean;

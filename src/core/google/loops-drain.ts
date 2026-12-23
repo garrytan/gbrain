@@ -10,7 +10,7 @@
  * drain's budget is not charged.
  */
 import type { Action, Notice } from '../agent-output.ts';
-import { mayNotReadYet, olderMailRows, setAsideOlderMail, supersededMailJobs, waitingMailJobs } from '../engine-sql/older-mail.ts';
+import { mayNotReadYet, olderMailRows, setAsideOlderMail, SUPERSEDED_REASON, supersededMailJobs, waitingMailJobs } from '../engine-sql/older-mail.ts';
 import type { BrainEngine } from '../engine.ts';
 import { formatUsdAmount } from '../budget/format-usd.ts';
 import { LOOPS_EXTRACT_JOB } from './loops-extract.ts';
@@ -48,7 +48,7 @@ export async function runLoopsDrain(engine: BrainEngine, opts: LoopsDrainOpts): 
     const lookAgain = async (): Promise<boolean> => {
       await queue.promoteDelayed();
       await setAsideOlderMail(engine, since);
-      await queue.cancelJobs(await supersededMailJobs(engine), { reason: 'another job reads this mail thread' });
+      await queue.cancelJobs(await supersededMailJobs(engine), { reason: SUPERSEDED_REASON });
       result.waiting = await waitingMailJobs(engine);
       return await mailReadingAllowance(engine) !== null;
     };

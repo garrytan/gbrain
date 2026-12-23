@@ -16,22 +16,29 @@
  * seeds holds for email pages active in the last GRACE_BACKFILL_DAYS that
  * have no open deterministic loop, from stored pages only.
  *
- * Catch-up (#5867). Managed connector syncs never enqueued `loops_extract`
- * before this wave, so a managed source's recent threads were never analyzed.
- * A one-shot, managed-only pass re-candidates the source's email pages whose
- * newest message falls in the last LOOPS_EXTRACT_WINDOW_DAYS. Evidence that a
- * thread is done is a revision-bound outcome, not a completed job: the
- * `loops_extract` handler records `extracted` or `skipped:<reason>` per page
- * revision (`recordLoopsExtractOutcome`). A candidate is settled when its
- * current revision was `extracted`, when the catch-up itself produced an
- * outcome for it, or when it is not eligible. Dead-lettered catch-up jobs get
- * one retry, then are logged and settled. The done marker is written only
- * when every candidate is settled; the enqueue ceiling defers the rest to the
- * next sweep.
+ * Unread mail (#13281). A thread reaches the model through one job, and Gmail
+ * names it again only when it changes, so a job that was never queued, died or
+ * threw its answer away left the thread unread for good. A sweep now records
+ * each eligible revision as `unread` before it saves its cursor, the job
+ * records what it did with it, and `unreadThreads` is the difference: later
+ * sweeps queue it again, and `waiting` counts it.
+ *
+ * Catch-up (#5867). Threads from before those records exist: a one-shot pass
+ * re-candidates the source's email pages whose newest message falls in the
+ * last LOOPS_EXTRACT_WINDOW_DAYS. Evidence that a thread is done is a
+ * revision-bound outcome, not a completed job: the `loops_extract` handler
+ * records `extracted` or `skipped:<reason>` per page revision
+ * (`recordLoopsExtractOutcome`). A candidate is settled when its current
+ * revision was `extracted`, when the catch-up itself produced an outcome for
+ * it, or when it is not eligible. Dead-lettered catch-up jobs get one retry,
+ * then are logged and settled here; `unreadThreads` goes on with them. The
+ * done marker is written only when every candidate is settled; the enqueue
+ * ceiling and the reads per sweep defer the rest to the next sweep.
  */
 
 import type { BrainEngine } from '../engine.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
+import { extractionJobs, type ExtractionJob } from '../engine-sql/older-mail.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
 import { LOOPS_EXTRACT_ENQUEUE_CEILING, LOOPS_EXTRACT_JOB, LOOPS_EXTRACT_WINDOW_DAYS, isLoopsExtractionEnabled, loopExtractionEligibility } from './loops-extract.ts';
 import { invalidateSuppressionCache, openDueGraceHold, type ThreadLoopVerdict } from './loop-detect.ts';
@@ -39,11 +46,14 @@ import { NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-e
 import { muteRecheckThreads } from '../loops/loops-store.ts';
 import { loopsSpendGate } from './loops-spend.ts';
 import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData, type GoogleSourceState, type LoopGraceHold } from './types.ts';
+import { hasBulkCategory } from './gmail-categories.ts';
 import { isUsageLimit } from './sweep-shared.ts';
 
 export const GRACE_HOLDS_CAP = 2_000;
 export const GRACE_BACKFILL_DAYS = 14;
 export const GRACE_REFETCH_PER_SWEEP = 100;
+/** 2: every brain, not only managed ones, and once more for threads whose job was lost before `unread` was recorded (#13281). */
+export const LOOPS_CATCHUP_VERSION = 2;
 export const LOOPS_OUTCOMES_OP = 'loops-extract-outcomes';
 const DAY_MS = 86_400_000;
 
@@ -211,6 +221,8 @@ async function pageRevision(engine: BrainEngine, sourceId: string, slug: string)
 export interface LoopsExtractOutcome {
   rev: number;
   outcome: string;
+  /** The newest message a paid call has covered, whatever the page did since: a thread is never paid for twice up to here. */
+  answered_ms?: number;
   catchup: boolean;
   at: string;
 }
@@ -220,23 +232,48 @@ async function outcomesKey(engine: BrainEngine, sourceId: string): Promise<strin
   return row ? connectorStateKey(sourceId, row.incarnation) : null;
 }
 
+/** The outcome of an eligible revision no model has read yet. A sweep records it before it saves its cursor. */
+export const LOOPS_UNREAD = 'unread';
+/** Whether the thread has to be read is open: an excluded label could not be looked up, or the catch-up has not come to it. */
+const LOOPS_UNCHECKED = 'unchecked';
+const UNCHECKED = new Set([LOOPS_UNCHECKED, 'skipped:ineligible_excluded_label_unresolved']);
+const NOT_READ = new Set([LOOPS_UNREAD, ...UNCHECKED, 'skipped:extraction_disabled', 'skipped:stale_revision', 'skipped:dead_letter']);
+/** What a paid call answered. */
+const ANSWERED = new Set(['extracted', 'skipped:refused']);
+
 /**
- * Records one page revision's extraction outcome in one statement (no race
- * with the sync lease holder), pruning entries older than the extraction
- * window so the row stays bounded.
+ * Records extraction outcomes per page in one statement (no race with the sync
+ * lease holder), pruning entries older than the extraction window so the row
+ * stays bounded. A sweep sees the thread as it is now, so its verdict replaces
+ * any other revision, but not what a job recorded for the same one; a job never
+ * replaces a newer revision. `answered_ms` only grows.
  */
-export async function recordLoopsExtractOutcome(engine: BrainEngine, sourceId: string, slug: string,
-  entry: { rev: number; outcome: string; catchup: boolean }): Promise<void> {
+async function recordOutcomes(engine: BrainEngine, sourceId: string, entries: Record<string, Omit<LoopsExtractOutcome, 'at'>>, fromSweep: boolean): Promise<void> {
   const key = await outcomesKey(engine, sourceId);
-  if (!key) return;
-  const value = JSON.stringify({ ...entry, at: new Date().toISOString() });
+  if (!key || Object.keys(entries).length === 0) return;
+  const at = new Date().toISOString();
+  const value = JSON.stringify(Object.fromEntries(Object.entries(entries).map(([slug, entry]) => [slug, { ...entry, ...(ANSWERED.has(entry.outcome) ? { answered_ms: entry.rev } : {}), at }])));
   await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
-      VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'outcomes',jsonb_build_object($3::text,$4::text::jsonb))))
+      VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'outcomes',$3::text::jsonb)))
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array(jsonb_build_object('version',1,'outcomes',
       COALESCE((SELECT jsonb_object_agg(e.key,e.value) FROM jsonb_each(op_checkpoints.completed_keys->0->'outcomes') e
-        WHERE e.key<>$3::text AND (e.value->>'at')::timestamptz > now() - ($5::text || ' days')::interval),'{}'::jsonb)
-      || jsonb_build_object($3::text,$4::text::jsonb))), updated_at=now()`,
-  [LOOPS_OUTCOMES_OP, key, slug, value, String(LOOPS_EXTRACT_WINDOW_DAYS + 1)]);
+        WHERE (e.value->>'at')::timestamptz > now() - ($4::text || ' days')::interval),'{}'::jsonb)
+      || COALESCE((SELECT jsonb_object_agg(n.key,(CASE WHEN e.key IS NULL OR CASE WHEN $5::boolean
+            THEN (e.value->>'rev')::numeric <> (n.value->>'rev')::numeric OR e.value->>'outcome' IN ('${LOOPS_UNREAD}','${LOOPS_UNCHECKED}','skipped:page_missing') OR e.value->>'outcome' LIKE 'skipped:ineligible%'
+            ELSE (e.value->>'rev')::numeric <= (n.value->>'rev')::numeric END THEN n.value ELSE e.value END)
+          || jsonb_strip_nulls(jsonb_build_object('answered_ms',GREATEST((n.value->>'answered_ms')::numeric,(e.value->>'answered_ms')::numeric,
+            CASE WHEN e.value->>'outcome' IN ('extracted','skipped:refused') THEN (e.value->>'rev')::numeric END))))
+        FROM jsonb_each($3::text::jsonb) n LEFT JOIN jsonb_each(op_checkpoints.completed_keys->0->'outcomes') e ON e.key=n.key),'{}'::jsonb))), updated_at=now()`,
+  [LOOPS_OUTCOMES_OP, key, value, String(LOOPS_EXTRACT_WINDOW_DAYS + 1), fromSweep]);
+}
+
+export const recordLoopsExtractOutcome = (engine: BrainEngine, sourceId: string, slug: string, entry: { rev: number; outcome: string; catchup: boolean }): Promise<void> =>
+  recordOutcomes(engine, sourceId, { [slug]: entry }, false);
+
+/** What a sweep decided about each thread it landed: `unread`, or `skipped:ineligible_<reason>`. */
+export async function recordSweepVerdicts(engine: BrainEngine, sourceId: string, verdicts: Map<string, { rev: number; outcome: string }>): Promise<void> {
+  await recordOutcomes(engine, sourceId, Object.fromEntries([...verdicts].map(([slug, v]) => [slug, { ...v, catchup: false }])), true);
+  verdicts.clear();
 }
 
 export async function readLoopsExtractOutcomes(engine: BrainEngine, sourceId: string): Promise<Record<string, LoopsExtractOutcome>> {
@@ -256,7 +293,84 @@ export async function loopsExtractRevision(engine: BrainEngine, sourceId: string
   return Number.isFinite(ms) ? ms : null;
 }
 
-// ── Managed 30-day catch-up (#5867) ──────────────────────────────────────────
+// ── Mail no model has read yet (#13281) ──────────────────────────────────────
+
+/** Jobs one revision gets by itself: one, a second after an hour, then one a day. `gbrain sync --full` starts another at any time. */
+export const LOOPS_JOBS_PER_REVISION = 5;
+/** A paused job is the user's: it runs once they resume it, so no other one takes its place. */
+const PENDING = new Set(['waiting', 'delayed', 'active', 'waiting-children', 'paused']);
+
+export interface ThreadRead {
+  /**
+   * `read`: nothing is left to do. `set_aside`: older mail on PGLite that waits for `gbrain loops read-older`.
+   * `unchecked`: the catch-up decides whether it has to be read.
+   */
+  state: 'read' | 'queued' | 'set_aside' | 'unchecked' | 'idle';
+  /** When a sweep queues it again; null once its jobs are used up or the user cancelled one. */
+  dueMs: number | null;
+  /** The key of its next job: the plain one names the first job, which a finished one still holds. */
+  key: string;
+}
+export interface UnreadThread extends ThreadRead { slug: string; threadId: string; newestMs: number }
+
+/** Where one revision stands, from its record and from the jobs of its page. Everything that queues a paid read asks this first. */
+function threadRead(sourceId: string, slug: string, rev: number, record: LoopsExtractOutcome | undefined, jobs: ExtractionJob[], now: number): ThreadRead {
+  const own = jobs.filter(j => j.slug === slug && j.rev === rev);
+  const plain = `loops:${sourceId}:${slug}:${rev}`;
+  const taken = new Set(jobs.map(j => j.idempotency_key));
+  let n = own.length + 1;
+  while (taken.has(`${plain}:${n}`)) n++;
+  const key = own.length === 0 ? plain : `${plain}:${n}`;
+  const answered = Math.max(record?.answered_ms ?? 0, record && ANSWERED.has(record.outcome) ? record.rev : 0, ...jobs.filter(j => j.slug === slug).map(j => j.answered_ms ?? 0));
+  const settled = record?.rev === rev && !NOT_READ.has(record.outcome);
+  if (answered >= rev || settled) return { state: 'read', dueMs: null, key };
+  if (own.some(j => j.note === 'held')) return { state: 'set_aside', dueMs: null, key };
+  if (own.some(j => PENDING.has(j.status))) return { state: 'queued', dueMs: null, key };
+  const wasOff = record?.rev === rev && record.outcome === 'skipped:extraction_disabled';
+  const ended = own.filter(j => j.note !== 'void' && !(wasOff && j.status === 'completed')).sort((a, b) => a.ended_ms - b.ended_ms);
+  const tries = ended.filter(j => j.note !== 'not_run' && j.status !== 'cancelled').length;
+  const last = ended.at(-1);
+  const dueMs = !last ? 0
+    : tries >= LOOPS_JOBS_PER_REVISION || ended.some(j => j.status === 'cancelled' && j.note !== 'not_run') ? null
+      : last.note === 'not_run' ? (Math.floor(last.ended_ms / DAY_MS) + 1) * DAY_MS
+        : last.ended_ms + (tries === 1 ? DAY_MS / 24 : DAY_MS);
+  return { state: record?.rev === rev && UNCHECKED.has(record.outcome) ? 'unchecked' : 'idle', dueMs: dueMs !== null && dueMs <= now ? 0 : dueMs, key };
+}
+
+/**
+ * Threads of the extraction window whose current revision no model has read:
+ * what the sweeps recorded as `unread` and no job has settled since. It covers
+ * every way a read gets lost: a sweep that stopped before it queued the thread,
+ * a used-up daily amount, a missing key, a dead job, and a label that changed
+ * during the call. The page says which revision is current: its newest message
+ * can have been deleted since.
+ */
+export async function unreadThreads(engine: BrainEngine, sourceId: string, now = Date.now()): Promise<UnreadThread[]> {
+  const records = await readLoopsExtractOutcomes(engine, sourceId);
+  const slugs = Object.keys(records).filter(slug => NOT_READ.has(records[slug]!.outcome));
+  if (slugs.length === 0) return [];
+  const pages = await engine.executeRaw<{ slug: string; thread_id: string; date: string | null }>(
+    `SELECT slug, frontmatter->>'thread_id' AS thread_id, frontmatter->>'date' AS date FROM pages
+      WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL AND frontmatter->>'thread_id' IS NOT NULL`, [sourceId, slugs]);
+  const jobs = await extractionJobs(engine, sourceId, pages.map(p => p.slug));
+  return pages.map(({ slug, thread_id: threadId, date }) => {
+    const current = Date.parse(date ?? '');
+    const newestMs = Number.isFinite(current) ? current : records[slug]!.rev;
+    return { slug, threadId, newestMs, ...threadRead(sourceId, slug, newestMs, records[slug], jobs, now) };
+  }).filter(t => t.state !== 'read' && t.newestMs >= now - LOOPS_EXTRACT_WINDOW_DAYS * DAY_MS);
+}
+
+/** Of a sweep's candidates, the ones to queue now, each with its job key. A thread that was read, is queued or waits for its next try is left out; `full` does not wait. */
+export async function threadsToQueue<T extends { slug: string; newestMs: number }>(engine: BrainEngine, sourceId: string, candidates: T[], full: boolean, now = Date.now()): Promise<Array<T & { key: string }>> {
+  const records = await readLoopsExtractOutcomes(engine, sourceId);
+  const jobs = await extractionJobs(engine, sourceId, [...new Set(candidates.map(c => c.slug))]);
+  return candidates.flatMap(c => {
+    const { state, dueMs, key } = threadRead(sourceId, c.slug, c.newestMs, records[c.slug], jobs, now);
+    return state === 'idle' && (full || dueMs === 0) ? [{ ...c, key }] : [];
+  });
+}
+
+// ── 30-day catch-up (#5867) ──────────────────────────────────────────────────
 
 export interface LoopsEnqueueReport {
   enqueued: number;
@@ -276,8 +390,11 @@ export async function pendingLoopsExtractDepth(engine: BrainEngine, sourceId: st
   }
 }
 
+/** From a stored page's labels alone: mail the user wrote in, or not bulk mail. */
+const mayNeedReading = (labels: string[]) => !hasExcludedGmailPageLabel(labels) && (labels.includes('SENT') || !hasBulkCategory(labels));
+
 /**
- * One catch-up pass for a managed source. Returns null when the catch-up is
+ * One catch-up pass for a source. Returns null when the catch-up is
  * already done. Never throws for an individual candidate: a failed Gmail read
  * leaves the candidate for the next sweep.
  */
@@ -289,13 +406,29 @@ export async function runLoopsCatchup(ctx: {
   /** #5445: the sweep's resolved label exclusion; unresolved fails closed for every candidate. */
   exclusion?: LoopsExclusionPolicy;
 }): Promise<LoopsEnqueueReport | null> {
-  if (ctx.state.loops_catchup?.done) return null;
+  if (ctx.state.loops_catchup?.done && ctx.state.loops_catchup.version === LOOPS_CATCHUP_VERSION) return null;
   const now = ctx.now ?? Date.now();
   const skip = (reason: string, message: string): LoopsEnqueueReport => {
     ctx.log(`[google] loops catch-up skipped (${reason}): ${message}; nothing queued, it runs on a later sweep`);
     return { enqueued: 0, deferred: 0, skipped_reason: reason };
   };
   if (!(await isLoopsExtractionEnabled(ctx.engine))) return skip('extraction_disabled', 'loops.extraction_enabled is off');
+  const started = ctx.state.loops_catchup?.version === LOOPS_CATCHUP_VERSION ? ctx.state.loops_catchup : undefined;
+  const since = now - LOOPS_EXTRACT_WINDOW_DAYS * DAY_MS;
+  const pages = await ctx.engine.executeRaw<{ slug: string; thread_id: string; date: string; labels: unknown; message_ids: unknown }>(
+    `SELECT slug, frontmatter->>'thread_id' AS thread_id, frontmatter->>'date' AS date,
+            frontmatter->'labels' AS labels, frontmatter->'message_ids' AS message_ids
+      FROM pages
+      WHERE source_id=$1 AND type='email' AND deleted_at IS NULL AND frontmatter->>'thread_id' IS NOT NULL AND frontmatter->>'date' >= $2
+        AND COALESCE(frontmatter->>'extract_atoms', '') <> 'false'
+      ORDER BY frontmatter->>'date' DESC`, [ctx.sourceId, new Date(Math.max(started?.floor_ms ?? since, since)).toISOString()]);
+  const candidates = pages.map(p => ({ ...p, rev: Date.parse(p.date) })).filter(p => Number.isFinite(p.rev));
+  const outcomes = await readLoopsExtractOutcomes(ctx.engine, ctx.sourceId);
+  const jobs = await extractionJobs(ctx.engine, ctx.sourceId, candidates.map(c => c.slug));
+  const readOf = (c: { slug: string; rev: number }) => threadRead(ctx.sourceId, c.slug, c.rev, outcomes[c.slug], jobs, now);
+  // Counted as missing until this pass has come to them, also when it stops below: without a key, for example.
+  await recordSweepVerdicts(ctx.engine, ctx.sourceId, new Map(candidates.filter(c => outcomes[c.slug]?.rev !== c.rev && readOf(c).state !== 'read' && mayNeedReading(pageLabelIds({ labels: c.labels })))
+    .map(c => [c.slug, { rev: c.rev, outcome: LOOPS_UNCHECKED }])));
   const exclusion = ctx.exclusion ?? NO_EXCLUSION;
   if (exclusion.unresolved.length > 0) {
     return skip('excluded_label_unresolved', `loop exclusion labels ${exclusion.unresolved.map((t) => JSON.stringify(t)).join(', ')} did not resolve`);
@@ -305,26 +438,14 @@ export async function runLoopsCatchup(ctx: {
   const spend = await loopsSpendGate(ctx.engine, now);
   if (!spend.ok) return skip(spend.reason, spend.message);
 
-  const cu = ctx.state.loops_catchup ??= { version: 1, floor_ms: now - LOOPS_EXTRACT_WINDOW_DAYS * DAY_MS, retried: [], done: false };
-  const pages = await ctx.engine.executeRaw<{ slug: string; thread_id: string; date: string; labels: unknown; message_ids: unknown }>(
-    `SELECT slug, frontmatter->>'thread_id' AS thread_id, frontmatter->>'date' AS date,
-            frontmatter->'labels' AS labels, frontmatter->'message_ids' AS message_ids
-      FROM pages
-      WHERE source_id=$1 AND type='email' AND deleted_at IS NULL AND frontmatter->>'thread_id' IS NOT NULL AND frontmatter->>'date' >= $2
-        AND COALESCE(frontmatter->>'extract_atoms', '') <> 'false'
-      ORDER BY frontmatter->>'date' DESC`, [ctx.sourceId, new Date(cu.floor_ms).toISOString()]);
-  const outcomes = await readLoopsExtractOutcomes(ctx.engine, ctx.sourceId);
-  const keyOf = (slug: string, rev: number) => `loops-catchup:${ctx.sourceId}:${slug}:${rev}`;
-  const candidates = pages.map(p => ({ ...p, rev: Date.parse(p.date) })).filter(p => Number.isFinite(p.rev));
-  const jobRows = candidates.length === 0 ? [] : await ctx.engine.executeRaw<{ idempotency_key: string; status: string }>(
-    'SELECT idempotency_key, status FROM minion_jobs WHERE idempotency_key = ANY($1::text[])',
-    [candidates.flatMap(c => [keyOf(c.slug, c.rev), `${keyOf(c.slug, c.rev)}:retry`, `loops:${ctx.sourceId}:${c.slug}:${c.rev}`])]);
-  const jobs = new Map(jobRows.map(r => [r.idempotency_key, r.status]));
+  const cu = ctx.state.loops_catchup = started ?? { version: LOOPS_CATCHUP_VERSION, floor_ms: since, retried: [], done: false };
   const { MinionQueue } = await import('../minions/queue.ts');
   const queue = new MinionQueue(ctx.engine);
+  const statusOf = new Map(jobs.map(j => [j.idempotency_key, j.status]));
   let budget = Math.max(0, LOOPS_EXTRACT_ENQUEUE_CEILING - await pendingLoopsExtractDepth(ctx.engine, ctx.sourceId));
   const report: LoopsEnqueueReport = { enqueued: 0, deferred: 0, skipped_reason: null };
   let unsettled = 0;
+  let reads = 0;
   const settle = (slug: string, rev: number, outcome: string) => recordLoopsExtractOutcome(ctx.engine, ctx.sourceId, slug, { rev, outcome, catchup: true });
   const enqueue = async (c: { slug: string; thread_id: string; rev: number }, key: string) => {
     await queue.add(LOOPS_EXTRACT_JOB, { slug: c.slug, sourceId: ctx.sourceId, threadId: c.thread_id, newestMs: c.rev, catchup: true },
@@ -334,15 +455,15 @@ export async function runLoopsCatchup(ctx: {
   };
   for (const c of candidates) {
     if (ctx.signal?.aborted) { unsettled++; break; }
-    const prior = outcomes[c.slug];
-    if (prior && prior.rev === c.rev && (prior.outcome === 'extracted' || (prior.catchup && prior.outcome !== 'skipped:extraction_disabled'))) continue;
-    const sweepStatus = jobs.get(`loops:${ctx.sourceId}:${c.slug}:${c.rev}`);
-    if (ctx.inFlight.has(c.slug) || sweepStatus === 'waiting' || sweepStatus === 'delayed' || sweepStatus === 'active') { unsettled++; continue; }
-    const key = keyOf(c.slug, c.rev);
-    const status = jobs.get(`${key}:retry`) ?? jobs.get(key);
-    if (status === 'completed') continue;
-    if (status === 'dead' || status === 'failed' || status === 'cancelled') {
-      if (cu.retried.includes(c.slug) || jobs.has(`${key}:retry`)) {
+    const read = readOf(c);
+    if (read.state === 'read' || read.state === 'set_aside') continue;
+    if (ctx.inFlight.has(c.slug) || read.state === 'queued') { unsettled++; continue; }
+    const key = `loops-catchup:${ctx.sourceId}:${c.slug}:${c.rev}`;
+    const status = statusOf.get(`${key}:retry`) ?? statusOf.get(key);
+    // It has had a job, so it has to be read: `unreadThreads` takes it from here. A dead job of this pass is tried again at once, one time.
+    if (read.dueMs !== 0 && status !== 'dead' && status !== 'failed' || status === 'completed' || status === 'cancelled') { await settle(c.slug, c.rev, LOOPS_UNREAD); continue; }
+    if (status === 'dead' || status === 'failed') {
+      if (cu.retried.includes(c.slug) || statusOf.has(`${key}:retry`)) {
         ctx.log(`[google] loops catch-up: ${c.slug} dead-lettered after its retry; giving up on this revision`);
         await settle(c.slug, c.rev, 'skipped:dead_letter');
         continue;
@@ -353,8 +474,8 @@ export async function runLoopsCatchup(ctx: {
       unsettled++;
       continue;
     }
-    if (status !== undefined) { unsettled++; continue; }
-    if (budget <= 0) { report.deferred++; unsettled++; continue; }
+    if (budget <= 0 || reads >= GRACE_REFETCH_PER_SWEEP) { report.deferred++; unsettled++; continue; }
+    reads++;
     let thread: GmailThreadData | null;
     try {
       thread = await ctx.fetchThread(c.thread_id);
@@ -393,12 +514,13 @@ export async function runLoopsCatchup(ctx: {
     }
     const verdict = loopExtractionEligibility(thread, ctx.myAddresses, exclusion);
     if (!verdict.eligible) { await settle(c.slug, c.rev, `skipped:ineligible_${verdict.reason}`); continue; }
+    await settle(c.slug, c.rev, LOOPS_UNREAD);
     await enqueue(c, key);
     unsettled++;
   }
   if (unsettled === 0) cu.done = true;
   ctx.log(`[google] loops catch-up (last ${LOOPS_EXTRACT_WINDOW_DAYS} days): enqueued ${report.enqueued} thread(s)`
-    + (report.deferred > 0 ? `, deferred ${report.deferred} to a later sweep (enqueue ceiling ${LOOPS_EXTRACT_ENQUEUE_CEILING})` : '')
+    + (report.deferred > 0 ? `, deferred ${report.deferred} to a later sweep (at most ${GRACE_REFETCH_PER_SWEEP} thread reads a sweep and ${LOOPS_EXTRACT_ENQUEUE_CEILING} queued jobs)` : '')
     + (cu.done ? '; catch-up complete' : `; ${unsettled} thread(s) not settled yet`));
   return report;
 }

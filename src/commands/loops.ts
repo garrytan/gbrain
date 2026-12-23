@@ -26,6 +26,7 @@
 
 import type { BrainEngine } from '../core/engine.ts';
 import { handleToolCall } from '../mcp/server.ts';
+import { unreadMailLines, type UnreadMail } from '../core/google/unread-mail.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { ALL_SOURCES } from '../core/source-id.ts';
 import { exitCliError, usageError, writeCliError } from '../cli/cli-error.ts';
@@ -174,9 +175,12 @@ export interface WaitingResult {
   stale: boolean;
   sources: Array<{ id: string; last_sync_at: string | null; stale: boolean }>;
   stale_sources?: string[];
-  /** Fix wave 4: `partial` when a held Gmail thread falls inside the window (listed in `held`). */
+  /** `partial` when a held Gmail thread falls inside the window (listed in `held`) or imported mail was not read yet (`unread_mail`). */
   completeness?: 'complete' | 'partial';
   held?: WaitingHeldItem[];
+  /** #13281: imported mail no model has read for promises, per source; absent when none. */
+  unread_mail?: UnreadMail[];
+  no_chat_model?: boolean;
   no_google_sources?: boolean | null;
   redacted?: boolean;
   as_of?: string;
@@ -228,6 +232,8 @@ export function renderWaitingSummary(result: WaitingResult, opts: { thinClient?:
   const groups = Array.isArray(result.groups) ? result.groups : [];
   const none = result.no_counterparty ?? null;
   const held = Array.isArray(result.held) ? result.held : [];
+  const unread = Array.isArray(result.unread_mail) ? result.unread_mail : [];
+  const missing = [...renderClientPartialLines(held, thinClient), ...unreadMailLines(unread, result.no_chat_model === true, thinClient)];
   const partialStaleSources = Array.isArray(result.stale_sources) ? result.stale_sources : [];
   const noGoogleSources = result.no_google_sources;
 
@@ -244,14 +250,15 @@ export function renderWaitingSummary(result: WaitingResult, opts: { thinClient?:
     ? 'the sources could not be read, so held mail is unknown.'
     : held.length > 0
       ? `${held.length} held item(s) could not be imported:`
+      : unread.length > 0 ? 'some mail was not read for promises yet:'
       : 'the held-item state could not be read.';
 
   if (partial && groups.length === 0 && !none && !(result.count > 0)) {
-    lines.push(`No open loops found, but coverage is partial: ${what}`, ...renderClientPartialLines(held, thinClient));
+    lines.push(`No open loops found, but coverage is partial: ${what}`, ...missing);
     return lines.join('\n');
   }
   if (partial) {
-    lines.push(`⚠ Coverage is partial: ${what}`, ...renderClientPartialLines(held, thinClient), '');
+    lines.push(`⚠ Coverage is partial: ${what}`, ...missing, '');
   }
 
   if (groups.length === 0 && none) {

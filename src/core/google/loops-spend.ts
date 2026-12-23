@@ -4,7 +4,7 @@
  * `loops.extraction_max_usd_per_day` (default $2.00; 0 means no paid loop
  * extraction) bounds what `loops_extract` jobs may spend per UTC day, brain
  * wide. Both enqueue sites (the sweep's `enqueueLoopsExtraction` and the
- * managed catch-up) stamp every job with the day's spend authorization, a
+ * catch-up) stamp every job with the day's spend authorization, a
  * group record keyed on the day (`loops_extract:<YYYY-MM-DD>`), so the worker
  * runs each job under `runWithJobSpend`: every provider attempt reserves its
  * maximum against `group:<day group>` in the durable meter and settles its
@@ -112,7 +112,7 @@ export async function loopsSpendGate(engine: BrainEngine, nowMs = Date.now()): P
   }
   if (spentUsd >= cap.capUsd) {
     return { ok: false, reason: 'daily_spend_cap', day, spentUsd, capUsd: cap.capUsd,
-      message: `loop extraction spent $${spentUsd.toFixed(2)} of its $${cap.capUsd.toFixed(2)} ${cap.source} cap for ${day} (UTC); nothing more is queued today, the threads are queued on their next touch tomorrow; ${raise}` };
+      message: `loop extraction spent $${spentUsd.toFixed(2)} of its $${cap.capUsd.toFixed(2)} ${cap.source} cap for ${day} (UTC); nothing more is queued today, a later sync queues the threads; ${raise}` };
   }
   return { ok: true, record: loopsExtractSpendAuthorization(cap, nowMs)!, day, spentUsd, capUsd: cap.capUsd };
 }

@@ -4,6 +4,7 @@
  * (status `paused`), `approved` when the user agreed to pay for it. A marked row is never set aside again.
  */
 import type { BrainEngine } from '../engine.ts';
+import { TTL_REASON_PREFIX } from '../minions/admission.ts';
 import type { SpendAuthorization } from '../minions/spend-record.ts';
 import { renderFragment, sqlFragment, type SqlFragment } from './fragment.ts';
 
@@ -96,4 +97,31 @@ export async function approveOlderMail(engine: Executor, sinceMs: number, source
 export async function waitingMailJobs(engine: Executor): Promise<number> {
   const [row] = await run<{ n: number }>(engine, sqlFragment`SELECT count(*)::int AS n FROM minion_jobs j WHERE ${JOB} AND j.status IN ('waiting', 'delayed')`);
   return Number(row?.n ?? 0);
+}
+
+/** The cancel reason of a job whose thread another job covers. */
+export const SUPERSEDED_REASON = 'another job reads this mail thread';
+
+export interface ExtractionJob {
+  slug: string; rev: number; status: string; idempotency_key: string | null; ended_ms: number;
+  /** The newest message a finished job's paid call covered; null when no call answered. */
+  answered_ms: number | null;
+  /** `held`: older mail set aside. `not_run`: refused for the daily amount before any call, or dropped after waiting too long. `void`: covered by another job, or ran while reading mail was off. */
+  note: 'held' | 'not_run' | 'void' | null;
+}
+
+/** Every job of these pages, on either engine and whatever queued it: a sweep, a later one again, or the 30-day catch-up (src/core/google/loop-catchup.ts). */
+export async function extractionJobs(engine: Executor, sourceId: string, slugs: string[]): Promise<ExtractionJob[]> {
+  if (slugs.length === 0) return [];
+  const rows = await run<ExtractionJob>(engine, sqlFragment`
+    SELECT data->>'slug' AS slug, (data->>'newestMs')::float8 AS rev, status, idempotency_key,
+           (EXTRACT(EPOCH FROM COALESCE(finished_at, updated_at)) * 1000)::float8 AS ended_ms,
+           CASE WHEN status = 'completed' AND (result->>'status' = 'extracted' OR result->>'reason' = 'refused')
+             THEN GREATEST((data->>'newestMs')::float8, (result->>'read_through_ms')::float8) END AS answered_ms,
+           CASE WHEN status = 'paused' AND data->>'older_mail' = 'held' THEN 'held'
+                WHEN (status = 'dead' AND error_text LIKE 'cost_cap_exceeded:%' AND NOT EXISTS (SELECT 1 FROM mcp_spend_reservations r WHERE r.job_id = minion_jobs.id)) OR (status = 'cancelled' AND error_text LIKE ${`${TTL_REASON_PREFIX}%`}) THEN 'not_run'
+                WHEN (status = 'cancelled' AND error_text = ${SUPERSEDED_REASON}) OR (status = 'completed' AND result->>'reason' = 'extraction_disabled') THEN 'void' END AS note
+      FROM minion_jobs
+     WHERE name = 'loops_extract' AND data->>'sourceId' = ${sourceId} AND data->>'slug' = ANY(${slugs}::text[]) AND jsonb_typeof(data->'newestMs') = 'number'`);
+  return rows.map(j => ({ ...j, rev: Number(j.rev), ended_ms: Number(j.ended_ms), answered_ms: j.answered_ms === null ? null : Number(j.answered_ms) }));
 }

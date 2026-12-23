@@ -9,6 +9,5 @@
 
 ### Things to watch
 - **`gbrain serve` on PGLite now makes paid calls for new mail,** one per changed thread and at most $2.00 a day with your chat model. `gbrain config set loops.extraction_enabled false` turns that off, and `loops.extraction_max_usd_per_day` changes the amount.
-- **Mail synced after the day's amount is used up is saved but not read for promises.** One call that failed or was stopped can use up the whole amount. If you run `gbrain jobs work` on PGLite, it read such mail before and no longer does. Until #13281 fixes this, starring the mail in Gmail on a later UTC day lets the next sync pick it up; `gbrain sync --full` doesn't. For Gmail read through gbrain.io, only a new message in the thread helps.
 
 <!-- behavior-change: pglite_mail_and_captures_run_13296 -->

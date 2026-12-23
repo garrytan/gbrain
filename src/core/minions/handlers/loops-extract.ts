@@ -32,7 +32,7 @@ export function makeLoopsExtractHandler(engine: BrainEngine): MinionHandler {
       const rev = await loopsExtractRevision(engine, sourceId, slug, job.data.newestMs);
       if (rev !== null) {
         await recordLoopsExtractOutcome(engine, sourceId, slug, {
-          rev, outcome: result.status === 'extracted' ? 'extracted' : `${result.status}:${result.reason ?? 'unknown'}`, catchup: job.data.catchup === true,
+          rev: Math.max(rev, result.read_through_ms ?? 0), outcome: result.status === 'extracted' ? 'extracted' : `${result.status}:${result.reason ?? 'unknown'}`, catchup: job.data.catchup === true,
         });
       }
     } catch (e) {

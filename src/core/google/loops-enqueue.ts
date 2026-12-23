@@ -5,7 +5,7 @@
  */
 import type { GmailThreadData } from './types.ts';
 import type { ThreadLoopVerdict } from './loop-detect.ts';
-import { pendingLoopsExtractDepth, type LoopsEnqueueReport } from './loop-catchup.ts';
+import { pendingLoopsExtractDepth, threadsToQueue, unreadThreads, type LoopsEnqueueReport } from './loop-catchup.ts';
 import type { GoogleSyncDeps } from './sweep-shared.ts';
 import type { GmailClient } from './google-clients.ts';
 import { excludedLabelTokens, NO_EXCLUSION, resolveExcludedLabels, storeLoopsExclusion, type LoopsExclusionPolicy } from './loops-exclusion.ts';
@@ -42,6 +42,19 @@ export async function resolveSweepExclusion(deps: Pick<GoogleSyncDeps, 'engine' 
   return policy;
 }
 
+/** #13281: threads of earlier sweeps that no model has read are candidates again. */
+export async function addUnreadThreads(deps: GoogleSyncDeps): Promise<void> {
+  try {
+    const seen = new Set(deps.extractCandidates.map((c) => c.slug));
+    const due = (await unreadThreads(deps.engine, deps.sourceId)).filter((t) => t.state === 'idle' && !seen.has(t.slug) && (deps.opts.full || t.dueMs === 0));
+    if (due.length === 0) return;
+    deps.log(`[google] loops_extract: ${due.length} thread(s) of earlier syncs were not read for promises yet and are candidates again`);
+    deps.extractCandidates.push(...due.map(({ slug, threadId, newestMs }) => ({ slug, threadId, newestMs })));
+  } catch (e) {
+    deps.log(`[google] loops_extract: could not look for unread threads (${e instanceof Error ? e.message : String(e)}); the next sync looks again`);
+  }
+}
+
 /**
  * Enqueue loops_extract jobs for every eligible candidate in this sweep, in
  * both persistence modes (#5867: `--no-extract` gates only the inline
@@ -67,15 +80,14 @@ export async function enqueueLoopsExtraction(deps: GoogleSyncDeps): Promise<Loop
     }
     // No chat provider (keyless install, outage) → enqueue NOTHING. A job the
     // handler cannot run would fail-and-die and burn its revision-keyed
-    // idempotency slot for nothing; the eligible threads stay unconsumed and
-    // re-candidate on their next touch or on `sync --full` once a provider is
-    // configured. One line per sweep names the reason — never silent.
+    // idempotency slot for nothing; the eligible threads stay recorded as
+    // unread, and the next sweep with a provider queues them (#13281). One line per sweep names the reason — never silent.
     const { isAvailable } = await import('../ai/gateway.ts');
     if (!isAvailable('chat')) {
       deps.log(
         `[google] loops_extract: chat provider unavailable (no configured chat model / API key) — ` +
-          `skipped enqueue of ${deps.extractCandidates.length} eligible thread(s); they are queued on ` +
-          `their next touch (or \`gbrain sync --source ${deps.sourceId} --full\`) once a provider is configured`,
+          `skipped enqueue of ${deps.extractCandidates.length} eligible thread(s); the next sync ` +
+          `queues them once a provider is configured`,
       );
       return { ...report, skipped_reason: 'chat_unavailable' };
     }
@@ -105,14 +117,16 @@ export async function enqueueLoopsExtraction(deps: GoogleSyncDeps): Promise<Loop
     // per-sweep count: with a stalled worker, repeated pathological sweeps
     // would otherwise stack another ceiling's worth of waiting jobs each.
     // Jobs already waiting shrink this sweep's budget; overflow is a
-    // DEFERRAL (the backlog still covers older revisions, and a deferred
-    // thread re-candidates on its next touch), logged loudly either way.
+    // DEFERRAL (a deferred thread stays recorded as unread, and a later sweep
+    // queues it), logged loudly either way.
     //
     // The depth is PER SOURCE (payload `sourceId`, the key this enqueue
     // writes): a brain-wide count let one Google account's stalled backlog
     // pin every other source's budget at 0 forever.
     // One candidate per page revision: a thread re-landed in one sweep is queued once.
-    const ordered = [...new Map(deps.extractCandidates.map((c) => [`${c.slug}:${c.newestMs}`, c])).values()].sort((a, b) => b.newestMs - a.newestMs);
+    const candidates = [...new Map(deps.extractCandidates.map((c) => [`${c.slug}:${c.newestMs}`, c])).values()];
+    const ordered = (await threadsToQueue(deps.engine, deps.sourceId, candidates, deps.opts.full === true)).sort((a, b) => b.newestMs - a.newestMs);
+    if (ordered.length < candidates.length) deps.log(`[google] loops_extract: ${candidates.length - ordered.length} thread(s) were read before, are queued already or wait for their next try`);
     // Depth = every PENDING row, not just 'waiting': during a provider outage
     // each claimed job fails and parks as 'delayed' (retry backoff), and rows
     // in flight are 'active'. Counting 'waiting' alone read ~0 mid-outage and
@@ -126,8 +140,8 @@ export async function enqueueLoopsExtraction(deps: GoogleSyncDeps): Promise<Loop
       deps.log(
         `[google] loops_extract enqueue budget (ceiling ${LOOPS_EXTRACT_ENQUEUE_CEILING}, ` +
           `${waitingDepth} already pending): enqueuing ${picked.length}, ` +
-          `deferring ${dropped} oldest eligible thread(s) — a deferred thread is next ` +
-          `enqueued when it changes, so a persistent backlog needs worker attention`,
+          `deferring ${dropped} oldest eligible thread(s) to a later sync; ` +
+          `a persistent backlog needs worker attention`,
       );
     }
     for (const c of picked) {
@@ -136,10 +150,9 @@ export async function enqueueLoopsExtraction(deps: GoogleSyncDeps): Promise<Loop
         { slug: c.slug, sourceId: deps.sourceId, threadId: c.threadId, newestMs: c.newestMs },
         {
           priority: 5,
-          // Page-revision keyed: a re-sweep of an unchanged thread is a no-op,
-          // and this is now the ONLY dedupe mechanism in play (no maxWaiting —
-          // its cap-hit coalesce loses brand-new keys, see above).
-          idempotency_key: `loops:${deps.sourceId}:${c.slug}:${c.newestMs}`,
+          // Page-revision keyed: two sweeps that decide at once queue one job (no
+          // maxWaiting — its cap-hit coalesce loses brand-new keys, see above).
+          idempotency_key: c.key,
         },
         { spendAuthorization: spend.record },
       );

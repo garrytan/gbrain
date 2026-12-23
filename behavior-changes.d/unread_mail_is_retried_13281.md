@@ -1,0 +1,4 @@
+---
+kind: default
+---
+Gmail threads that were imported but never read for promises (a sync was stopped, the day's amount was used up, a key was missing, or the model call failed) are now queued again by later syncs: after an hour, then once a day, five tries in all. The first syncs after this update also look once for such threads from the last 30 days, on every brain. Each try makes one or a few paid chat calls, within loops.extraction_max_usd_per_day ($2 a day by default); a thread already read is not paid for again, and a job you cancel is not queued again. Turn it off with gbrain config set loops.extraction_enabled false. Until a thread is read, gbrain waiting and open_loops answer completeness "partial" with a count per source (unread_mail) instead of "complete", also on a brain without a chat model key. On PGLite, mail from before loops.mail_read_since still waits for gbrain loops read-older.

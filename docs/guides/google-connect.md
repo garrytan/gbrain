@@ -538,10 +538,11 @@ calendar pages."*
   threads it touched, on managed and unmanaged brains. The sync result carries
   `loops_enqueue` (`enqueued`, `deferred`, `skipped_reason`), and every skip is
   logged with its reason (extraction off, no chat model, the enqueue ceiling).
-  On a managed brain the first sweep also runs a one-time catch-up over email
-  threads whose newest message is from the last 30 days, so threads synced
-  before extraction was queued are analyzed once; it finishes over later
-  sweeps when the enqueue ceiling binds. Threads under a label you listed in
+  The first sweep also runs a one-time catch-up over email
+  threads whose newest message is from the last 30 days, so threads that were
+  never read are analyzed once; it finishes over later
+  sweeps. A thread whose job was lost or died is
+  [queued again](open-loops.md#mail-that-was-not-read). Threads under a label you listed in
   `g_loops_exclude_labels` (or the brain-wide `loops.extraction_exclude_labels`)
   are never queued and open no deterministic loop; an unknown label name
   fails closed with `excluded_label_unresolved` until you fix it. See
@@ -594,7 +595,8 @@ skipped silently:
   check;
 - the sync summary prints the held count and the retry command;
 - for Gmail, `gbrain waiting` returns `completeness: "partial"` and names each
-  held thread from the last 14 days (or with an unknown date).
+  held thread from the last 14 days (or with an unknown date). It is partial too
+  while imported mail was [not read for promises](open-loops.md#mail-that-was-not-read).
 
 Contacts and Calendar items are held the same way, keyed
 `contact:<resource name>` and `event:<calendar id>:<event id>`. One failing
