@@ -39,4 +39,5 @@ important: data-loss
 - The search doesn't cover other sources, Git history, backups, files that aren't Markdown, files outside the page folder, logs or other machines.
 - The same statement saved about someone else is a separate fact and stays. The message gives its fact ID.
 - A backup from before a purge brings the text back. GBrain applies the purge again if the purge record is there, and says so when it isn't.
+- On PostgreSQL, `gbrain beliefs replay-purges` with an older copy of the purge record doesn't know purges made after that copy, even while the original database is still running. It ends with exit 0 and says up to which date it is complete. Text purged after that date is readable again. Use the newest `purge-events.jsonl` and `purge-events.last.json`. A fix is planned for December 24.
 - Restoring an archive into the Rust engine doesn't search for leftover text.
