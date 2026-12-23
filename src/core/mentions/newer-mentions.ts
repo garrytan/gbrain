@@ -64,7 +64,7 @@ export async function isNewerMentionsEnabled(engine: BrainEngine): Promise<boole
 const day = (iso: string) => iso.slice(0, 10);
 
 export const renderNewerMentionRow = (r: NewerMention): string =>
-  `  - ${day(r.date)} \`${r.slug}\` "${r.title}": ${renderTrustedInline(r.preview,
+  `  - ${day(r.date)} \`${r.slug}\` "${r.title.replace(/\r\n|\r|\n/g, ' ')}": ${renderTrustedInline(r.preview,
     r.quarantined ? { trust_tier: 'external_untrusted', origin: 'quarantined' } : r)}`;
 
 /**

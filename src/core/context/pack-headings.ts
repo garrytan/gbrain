@@ -40,3 +40,7 @@ export const PACK_GAPS_PREFIX = '## Not loaded: ';
 
 /** The same line when no pack arrived at all: the serve was found but gave no usable answer in time. */
 export const PACK_UNANSWERED_LINE = `${PACK_GAPS_PREFIX}saved facts (call \`recall\`); entity cards (call \`entity\` with a name). GBrain did not answer and may still hold them.`;
+
+const GAP_PART = '(?:saved facts [(]call `recall`[)]|(?:[0-9]+ entity cards?|cards of the people and companies in this session|newer mentions) [(]call `entity` with a name[)])';
+/** Exactly the lines `packGapLine` writes: page text that only starts like one must not rank above core memory. */
+export const PACK_GAPS_LINE_RE = new RegExp(`^${PACK_GAPS_PREFIX}${GAP_PART}(?:; ${GAP_PART})*[.] GBrain may still hold them[.]$`);

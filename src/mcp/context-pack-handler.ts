@@ -23,7 +23,6 @@ import { assembleContextPack } from '../core/context/turn-context.ts';
 import { extractCandidatesFromWindow } from '../core/context/entity-salience.ts';
 import {
   getCheckpointManifest,
-  getSessionContextState,
   getSessionContextStateWithManifest,
   upsertSessionContextState,
 } from '../core/context/session-state.ts';
@@ -177,12 +176,13 @@ export function makeContextPackIpcHandler(
     }
     if (req.bankOnly === true) {
       const bankState = sessionId
-        ? await getSessionContextState(engine, sessionSource, null, sessionId)
+        ? await getSessionContextStateWithManifest(engine, sessionSource, null, sessionId)
         : null;
-      const bankEntities = Array.from(new Set([...fromReq, ...fromWindow, ...(bankState?.standing_entities ?? [])]));
+      const bankEntities = Array.from(new Set([...fromReq, ...fromWindow, ...(bankState?.state?.standing_entities ?? [])]));
       // PreCompact banking: persist the standing set for the post-compaction
       // SessionStart; no assembly, empty block.
-      if (sessionId && bankEntities.length) {
+      // A failed read must not replace what is banked with the little this request named.
+      if (sessionId && bankEntities.length && !bankState?.failed) {
         await upsertSessionContextState(engine, sessionSource, null, sessionId, {
           standingEntities: bankEntities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
         });
@@ -253,8 +253,7 @@ export function makeContextPackIpcHandler(
     ]);
     const state = sessionRead?.state ?? null;
     const banked = state?.standing_entities ?? [];
-    // Both null is a failed read, not a session with nothing banked.
-    const entitiesUnread = sessionRead !== null && sessionRead.state === null && sessionRead.checkpointLinks === null;
+    const entitiesUnread = sessionRead?.failed === true;
     const entities = Array.from(new Set([...fromReq, ...fromWindow, ...banked]));
     const firstSections = first?.section ? fitSessionStartSections([first.section]).kept : [];
     const deadlineAt = startedAt + (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS);

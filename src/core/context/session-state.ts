@@ -311,6 +311,8 @@ export interface SessionContextStateWithManifest {
   state: SessionContextState | null;
   /** Confirmed manifest (`[]` when absent/empty), or `null` on read error / pre-v132 schema lacking `checkpoint_manifest`. */
   checkpointLinks: CheckpointLink[] | null;
+  /** The read failed, so a null `state` is not proof that nothing is banked (#13257). */
+  failed?: true;
 }
 
 /**
@@ -344,7 +346,7 @@ export async function getSessionContextStateWithManifest(
       const state = await getSessionContextState(engine, sourceId, clientId, sessionId);
       return { state, checkpointLinks: null };
     }
-    return { state: null, checkpointLinks: null };
+    return { state: null, checkpointLinks: null, failed: true };
   }
 }
 

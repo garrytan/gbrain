@@ -264,6 +264,8 @@ export interface EntityCardOpts {
   variants?: boolean;
   /** Strictly exclude private pages even if search.remote_private_pages=visible is configured (push surfaces). */
   forceExcludePrivate?: boolean;
+  /** Filled while the name is looked up, also when the build throws. */
+  trace?: LookupTrace;
 }
 
 export interface CardPageRow {
@@ -325,13 +327,20 @@ export type EntityCandidates =
   | { kind: 'miss'; suggestions: EntitySuggestion[]; ambiguous?: true }
   | { kind: 'withheld' };
 
+/**
+ * What a caller may say about a lookup that failed without telling a page it must not name from one that does not exist
+ * (#13257): `failed` when a read that every name gets failed; `matched` once a page was picked, so what fails after that
+ * fails only because there is one.
+ */
+export interface LookupTrace { failed?: true; matched?: true }
+
 /** Resolve a trimmed, non-empty name to its candidates. A failed read is reported through `opts.degraded`, never as a miss. */
 export async function selectEntityCandidates(
   engine: BrainEngine,
   sourceId: string,
   trimmed: string,
   scope: EntityLookupScope,
-  opts: { omitQuarantined?: boolean; suggest?: boolean; variants?: boolean; degraded?: DegradedStageEntry[] } = {},
+  opts: { omitQuarantined?: boolean; suggest?: boolean; variants?: boolean; degraded?: DegradedStageEntry[]; trace?: LookupTrace } = {},
 ): Promise<EntityCandidates> {
   const { privatePagesFilterForCaller, remoteReadFloorSql } = await import('../search/private-visibility.ts');
   // Predicate text lives ONCE (private-visibility.ts) — both card queries
@@ -366,7 +375,10 @@ export async function selectEntityCandidates(
       rethrowCapabilityRefusal(err);
       // Only the pre-migration brain (no page_aliases table yet) has an empty alias arm by design [E3]; any other
       // failure leaves the alias arm unread and says so.
-      if (!isMissingSchemaObject(err, 'table', 'page_aliases')) lookupReadFailed(err, opts.degraded);
+      if (!isMissingSchemaObject(err, 'table', 'page_aliases')) {
+        if (opts.trace) opts.trace.failed = true;
+        lookupReadFailed(err, opts.degraded);
+      }
     }
   }
 
@@ -386,6 +398,7 @@ export async function selectEntityCandidates(
     );
   } catch (err) {
     rethrowCapabilityRefusal(err);
+    if (opts.trace) opts.trace.failed = true;
     lookupReadFailed(err, opts.degraded);
     rows = [];
   }
@@ -459,6 +472,7 @@ export async function selectEntityCandidates(
   }
 
   // Large pages: the hit carries a bounded, withdrawal-overlaid body prefix (its summary and lead read only that).
+  if (opts.trace) opts.trace.matched = true;
   const [row] = await overlaidBoundedRows(engine, [candidates[0].row]);
   return {
     kind: 'hit',
@@ -485,7 +499,7 @@ export async function selectAcrossSources(
   sources: readonly string[],
   trimmed: string,
   remote: boolean,
-  opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean; degraded?: DegradedStageEntry[]; forceExcludePrivate?: boolean } = {},
+  opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean; degraded?: DegradedStageEntry[]; forceExcludePrivate?: boolean; trace?: LookupTrace } = {},
 ): Promise<{ sourceId: string; scope: EntityLookupScope; selected: EntityCandidates; anyWithheld?: true }> {
   let first: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
   let firstWithheld: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
@@ -493,8 +507,11 @@ export async function selectAcrossSources(
   let variantAmbiguous = false;
   for (const sourceId of sources) {
     if (opts.scopes && !opts.scopes.has(sourceId)) opts.scopes.set(sourceId, entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate));
-    const scope = await (opts.scopes?.get(sourceId) ?? entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate));
-    const selected = await selectEntityCandidates(engine, sourceId, trimmed, scope, { omitQuarantined: opts.omitQuarantined, suggest: first === undefined, variants: opts.variants, degraded: opts.degraded });
+    const scope = await (opts.scopes?.get(sourceId) ?? entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate)).catch((err) => {
+      if (opts.trace) opts.trace.failed = true;
+      throw err;
+    });
+    const selected = await selectEntityCandidates(engine, sourceId, trimmed, scope, { omitQuarantined: opts.omitQuarantined, suggest: first === undefined, variants: opts.variants, degraded: opts.degraded, trace: opts.trace });
     // #7160: an exact hit in any source beats a name-variant guess, and a guess must be unique across every source read.
     if (selected.kind === 'hit' && !selected.match) return { sourceId, scope, selected };
     if (selected.kind === 'hit') variantHits.push({ sourceId, scope, selected });
@@ -524,7 +541,7 @@ export async function buildEntityCard(
   // #6723: the source with the hit owns the card; every read below uses it.
   const sources = opts.sources?.length ? opts.sources : [sourceId];
   const lookupDegraded: DegradedStageEntry[] = [];
-  const { sourceId: hitSource, scope, selected, anyWithheld } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded, forceExcludePrivate: opts.forceExcludePrivate });
+  const { sourceId: hitSource, scope, selected, anyWithheld } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded, forceExcludePrivate: opts.forceExcludePrivate, trace: opts.trace });
   // A failed lookup read rides every outcome below: the caller must not read a miss (or the best of what was read) as final.
   const degraded = lookupDegraded.length ? { degraded: lookupDegraded } : {};
   const withheldFlag = anyWithheld ? { withheld: true as const } : {};

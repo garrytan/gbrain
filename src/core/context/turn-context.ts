@@ -47,7 +47,7 @@ import { filterRuleMetaCardFacts, isRuleMetaFact, shouldSuppressRuleMetaInHotMem
 import { mergeDraftOnlyCorrectionsIntoTurnText, reserveDraftOnlyCorrectionBytes, resolveDraftOnlyCorrectionLines, type OwnerTurnSessionContext } from '../memory-moment/draft-only-citation.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import { toMicroIso, type ArmStatus, type RawFactRef } from './delta-cursor.ts';
-import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
+import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread, type LookupTrace } from '../verbs/entity-card.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identity.ts';
 import { isQuarantined } from '../quarantine.ts';
@@ -872,18 +872,20 @@ async function assemblePack(
     const missed: typeof entities = [];
     for (const entity of entities) {
       const { name, sources: nameSources, isRef } = entity;
+      const trace: LookupTrace = {};
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
-        const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
+        const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, trace, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
         const res = isStrictPushPack ? await withStrictWorldAccess(readCard) : await readCard();
         if (res.degraded?.length) packDegradedStages.push(...res.degraded);
         const admitted = res.found && res.card ? await admitCard(res) : false;
         if (!res.found && !isRef && !res.withheld && !res.degraded?.length && opts.fallbackToKeyword === true) missed.push(entity);
-        // A name with no card reads the same whether its page is missing or withheld from this caller.
-        if (!res.degraded?.length && !(admitted && res.incomplete)) unreadCards.delete(entity);
+        // A name with no card reads the same whether its page is missing or withheld from this caller, so a failure that needs a page to exist is not told.
+        if (!trace.failed && !(admitted && res.incomplete) && (remote || !res.degraded?.length)) unreadCards.delete(entity);
       } catch (err) { // silent-read-ok: skip a single failing entity lookup unless an engine capability refusal fires
         rethrowCapabilityRefusal(err);
         packArmFailures.push(mapErrorToCoverageFailure(err, 'entity_card_lookup'));
+        if (remote && trace.matched && !trace.failed) unreadCards.delete(entity);
       }
     }
     // GST-6367: explicit context_pack calls naming repos/projects/topics on a code/PR/conversation brain
@@ -1039,7 +1041,7 @@ async function assemblePack(
   const mentions = new Map(acc.mentions);
   const cards = acc.cards.map((c) => (mentions.has(keyOf(c)) ? copyRecordVisibility(c, { ...c, newer_mentions: mentions.get(keyOf(c)) }) : c));
   const facts = [...acc.facts];
-  const unread: PackGaps = { facts: factsRead !== 'ok', cards: new Set([...unreadCards].map((e) => e.name.trim().toLowerCase())).size + partialCards, mentions: cards.length > 0 && !mentionsDone, ...(opts.entitiesUnread ? { someEntities: true } : {}) };
+  const unread: PackGaps = { facts: factsRead !== 'ok', cards: new Set([...unreadCards].map((e) => JSON.stringify([e.name.trim().toLowerCase(), e.sources]))).size + partialCards, mentions: cards.length > 0 && !mentionsDone, ...(opts.entitiesUnread ? { someEntities: true } : {}) };
   // GST-687: an entity fact reaches an untrusted reader as hot memory does (quoteFacts); a failed lookup withholds them,
   // counted in `suppressed` as recall counts its own (#8377).
   let unquotable = 0;
@@ -1410,7 +1412,7 @@ export const renderNewerMentionLines = (c: EntityCard, home?: string, untrusted 
   const m = c.newer_mentions;
   if (!m?.rows.length) return [];
   return [
-    `- **${cardTitle(c, untrusted)}** (\`${c.entity.slug}\`${sourceNote(c, home)}, page dated ${m.since.slice(0, 10)}):`,
+    `- **${oneLine(cardTitle(c, untrusted))}** (\`${c.entity.slug}\`${sourceNote(c, home)}, page dated ${m.since.slice(0, 10)}):`,
     ...m.rows.map(renderNewerMentionRow),
     ...(m.more ? [`  - more pages dated after ${m.since.slice(0, 10)} mention it: entity("${c.entity.slug}"${sourceNote(c, home) ? `, source_id "${c.entity.source_id}"` : ''}) lists them all`] : []),
   ];

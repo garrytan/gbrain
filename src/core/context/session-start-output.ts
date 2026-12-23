@@ -14,7 +14,7 @@
 import { CLAUDE_HOOK_OUTPUT_CAP_CHARS, CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES } from '../bootstrap/host-specs.ts';
 import { SESSION_START_SECTION_ORDER, type SessionStartSection } from './session-start-sections.ts';
 import { TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
-import { BRIEF_HEADER, BRIEF_PULL_HEADER, CHECKPOINTS_FOOTER, CHECKPOINTS_HEADER, CORE_BLOCK_FOOTER, CORE_BLOCK_HEADER_PREFIX, ENTITY_FACTS_HEADER, NEWER_MENTIONS_HEADER, PACK_GAPS_PREFIX, PACK_HEADERS, TRANSCRIPT_QUOTE_MARKER_SUFFIX } from './pack-headings.ts';
+import { BRIEF_HEADER, BRIEF_PULL_HEADER, CHECKPOINTS_FOOTER, CHECKPOINTS_HEADER, CORE_BLOCK_FOOTER, CORE_BLOCK_HEADER_PREFIX, ENTITY_FACTS_HEADER, NEWER_MENTIONS_HEADER, PACK_GAPS_LINE_RE, PACK_HEADERS, TRANSCRIPT_QUOTE_MARKER_SUFFIX } from './pack-headings.ts';
 
 export type SessionStartHarness = 'claude-code' | 'codex';
 
@@ -640,7 +640,7 @@ export interface DecomposedPack { leadingTrivia: string; trailingTrivia: string;
 
 function classifyPackHeading(line: string): { key: string; priority: number; isBrief?: boolean; isCheckpoints?: boolean } | null {
   if (line === BRIEF_HEADER || line === BRIEF_PULL_HEADER) return { key: 'pack:brief', priority: 25, isBrief: true };
-  if (line.startsWith(PACK_GAPS_PREFIX)) return { key: 'pack:gaps', priority: 10 };
+  if (PACK_GAPS_LINE_RE.test(line)) return { key: 'pack:gaps', priority: 10 };
   if (line === CHECKPOINTS_HEADER) return { key: 'pack:checkpoints', priority: 41, isCheckpoints: true };
   if (line === PACK_HEADERS[0]) return { key: 'pack:entities', priority: 42 };
   if (line === PACK_HEADERS[1]) return { key: 'pack:threads', priority: 43 };
@@ -753,7 +753,9 @@ function scanPackSegments(
       continue;
     }
     const rawKnown = canSplit ? classifyPackHeading(line.content) : null;
-    const known = rawKnown?.isBrief && seenNonBriefSection ? null : rawKnown;
+    // The not-loaded line opens its pack; the same words further down are page text.
+    const misplaced = rawKnown?.isBrief ? seenNonBriefSection : rawKnown?.key === 'pack:gaps' && !(pendingEnvLine && !current);
+    const known = misplaced ? null : rawKnown;
     const isUnknownH2 = canSplit && !known && /^## /.test(line.content) && !(current && current.isBrief);
 
     if (known?.isBrief) {
