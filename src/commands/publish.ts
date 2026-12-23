@@ -86,6 +86,10 @@ function before(text: string, pattern: RegExp): string {
   return match ? text.slice(0, match.index) : text;
 }
 
+/** The label alone: no text says a code was hidden, because another part of it may still be there. */
+const withoutCode = (match: string, label: string, code: string): string =>
+  /^(?:[A-Z]?[a-z]+|NUMBERS?)$/.test(code) ? match : label.trimEnd();
+
 /**
  * Strip private/internal data from brain markdown before publishing. Fails closed (#10020): the page is cut at the
  * first line that could start its timeline (any timeline sentinel, or a Timeline or History heading at any level,
@@ -133,10 +137,10 @@ export function makeShareable(content: string): string {
   // Remove [Source: ...] citations (all formats)
   clean = clean.split(/\[Source:[^\]]*\]/).map((part, i, parts) => i < parts.length - 1 ? part.trimEnd() : part).join('');
 
-  // Remove confirmation numbers
-  clean = clean.replace(/\*\*Confirmation:\*\*\s*[A-Z0-9]{6,}/gi, '**Confirmation:** on file');
-  clean = clean.replace(/Confirmation[:#]?\s*[A-Z0-9]{6,}/gi, 'Confirmation: on file');
-  clean = clean.replace(/\bconf\s*#?\s*[A-Z0-9]{6,}/gi, 'Confirmation: on file');
+  // Remove some booking codes; a word after the label is not one, so it stays (#13389)
+  clean = clean.replace(/(\*\*Confirmation:\*\*\s*)(?!Confirmation)([A-Z0-9]{6,})/gi, withoutCode);
+  clean = clean.replace(/(Confirmation[:#]?\s*)(?!Confirmation)([A-Z0-9]{6,})/gi, withoutCode);
+  clean = clean.replace(/(\bconf\s*#?\s*)([A-Z0-9]{6,})/gi, (match, label, code) => /^CONF[A-Z]+$/.test(match) ? match : withoutCode(match, label, code));
 
   // Remove brain cross-links but keep display text
   clean = clean.replace(/\[([^\]]+)\]\(\.[^)]*\/[^)]+\)/g, '$1');
@@ -647,6 +651,8 @@ export function refuseOutOverPage(
   if (same) throw opError('invalid_params', `--out ${outPath} is the page itself, so the published copy would replace it; nothing was written.`, 'Pass a different --out path.');
 }
 
+const READ_BEFORE_SHARING = 'GBrain masks some codes, but not all. Read the page before you share it.';
+
 export async function runPublish(args: string[]) {
   const inputPath = args.find(a => !a.startsWith('--'));
   const outIdx = args.indexOf('--out');
@@ -659,6 +665,7 @@ export async function runPublish(args: string[]) {
     console.error('');
     console.error('  Generates a shareable HTML page from brain markdown.');
     console.error('  Strips private data (frontmatter, citations, timeline, brain links).');
+    console.error(`  ${READ_BEFORE_SHARING}`);
     console.error('  Optionally encrypts with AES-256-GCM (client-side, no server needed).');
     console.error('');
     console.error('  --password          Auto-generate a password');
@@ -686,6 +693,7 @@ export async function runPublish(args: string[]) {
       throw e;
     }
     console.log(`Stripped markdown: ${outPath}`);
+    console.log(`  ${READ_BEFORE_SHARING}`);
     return;
   }
   const title = (titleIdx >= 0 ? args[titleIdx + 1] : null) || extractTitle(cleaned);
@@ -715,4 +723,5 @@ export async function runPublish(args: string[]) {
   } else {
     console.log('  (no password, content in cleartext)');
   }
+  console.log(`  ${READ_BEFORE_SHARING}`);
 }

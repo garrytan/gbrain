@@ -1,7 +1,11 @@
 import { describe, test, expect } from 'bun:test';
 import { createCipheriv, pbkdf2Sync, randomBytes } from 'crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import {
   makeShareable,
+  runPublish,
   extractTitle,
   encryptContent,
   decryptContent,
@@ -38,8 +42,35 @@ describe('makeShareable', () => {
 
   test('redacts confirmation numbers', () => {
     const input = '**Confirmation:** ABC123DEF456';
-    expect(makeShareable(input)).toContain('on file');
+    expect(makeShareable(input)).toBe('**Confirmation:**');
     expect(makeShareable(input)).not.toContain('ABC123DEF456');
+  });
+
+  test('never says a code is hidden, and leaves ordinary words alone (#13389)', () => {
+    for (const text of [
+      'Confirmation number: ABC123', 'Confirmation code: XKQPLM', '**Confirmation number:** ABC123DEF', 'CONFIRMATION NUMBER: ABC123',
+      'We met Alice Example at the conference in Lisbon.', 'Confidence: high. Keep the draft confidential.', 'CONFIDENTIAL', 'Confirmation: pending',
+      'Confirmation:\n\nTravel details',
+    ]) expect(makeShareable(text)).toBe(text);
+    for (const [text, shared] of [
+      ['Confirmation: ABC123, seat 4', 'Confirmation:, seat 4'], ['Confirmation ABC123DEF', 'Confirmation'], ['# Confirmation\n\nConfirmation: ABC123', '# Confirmation\n\nConfirmation:'], ['Confirmation#482913', 'Confirmation#'],
+      ['conf #ABC123', 'conf #'], ['conf QXKRTN', 'conf'], ['confQXKRTN', 'conf'], ['CONF ABCDEF', 'CONF'], ['Confirmation: QXKRTN', 'Confirmation:'],
+      ['Confirmation: 482913 77', 'Confirmation: 77'], ['CONFIRMATION DETAILS: ABC123', 'CONFIRMATION: ABC123'],
+    ]) expect(makeShareable(text!)).toBe(shared!);
+  });
+
+  test('the command tells the reader to check the page, for every kind of output (#13389)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'publish-13389-'));
+    const lines: string[] = [];
+    const log = console.log;
+    try {
+      writeFileSync(join(dir, 'trip.md'), '# Trip\n\nConfirmation number: ABC123\n');
+      console.log = (line: string) => { lines.push(line); };
+      for (const [out, ...flags] of [['a.html'], ['b.html', '--password', 'pw'], ['c.md', '--markdown']]) {
+        await runPublish([join(dir, 'trip.md'), '--out', join(dir, out!), ...flags]);
+      }
+    } finally { console.log = log; rmSync(dir, { recursive: true, force: true }); }
+    expect(lines.filter(line => line.trim() === 'GBrain masks some codes, but not all. Read the page before you share it.')).toHaveLength(3);
   });
 
   test('strips brain cross-links, keeps display text', () => {
