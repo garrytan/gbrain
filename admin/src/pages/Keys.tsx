@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { Dialog } from '../components/Dialog';
-import { keyLinkName, savedKeyId, savedKeyName } from '../lib/saved-keys';
+import { keyLinkName, savedKeyId, savedKeyName, sharesSignInName } from '../lib/saved-keys';
 
 interface SavedKey {
   credential_id: string; provider: string; account: string; kind: string; store: string; label: string | null;
@@ -45,9 +45,11 @@ export function KeysPage() {
   };
   const act = async (id: string, run: () => Promise<{ notice?: string | null }>, done: string) => {
     setBusy(id); setError('');
+    let failed = '';
     try { const result = await run(); setNotice(`${done}${result.notice ? ` ${result.notice}` : ''}`); }
-    catch (cause) { setNotice(''); setError(message(cause, 'That did not work.')); }
+    catch (cause) { setNotice(''); failed = message(cause, 'That did not work.'); }
     await load(); setBusy('');
+    if (failed) setError(failed);
   };
 
   const keys = (list?.connections ?? []).filter(key => key.store === 'vault' && (key.kind === 'api_key' || key.kind === 'bearer'));
@@ -79,11 +81,11 @@ export function KeysPage() {
               onClick={() => void act(key.credential_id, () => api.useSavedKey(key.credential_id, !on, key.grant_generation, list!.csrf_token), on ? `GBrain stopped using ${name}. The key is still saved.` : `GBrain may use ${name}.`)}>{on ? 'On' : 'Off'}</button>
               {provider?.saved_key_note && <div className="grant-help" style={{ margin: '4px 0 0', maxWidth: 320 }}>{provider.saved_key_note}</div>}</>
             : <span style={{ color: 'var(--text-secondary)' }}>Only kept for you</span>}</td>
-          <td><ShownKey key={`${key.credential_id}:${key.grant_generation}`} id={key.credential_id} name={name} allowed={list!.can_show_keys} csrf={list!.csrf_token} /></td>
+          {sharesSignInName(key.credential_id) ? <td colSpan={2} style={{ color: 'var(--text-secondary)' }}>This name belongs to a sign-in of its own, so this key can only be changed with <code>gbrain creds</code> on the computer that runs GBrain.</td> : <><td><ShownKey key={`${key.credential_id}:${key.grant_generation}`} id={key.credential_id} name={name} allowed={list!.can_show_keys} csrf={list!.csrf_token} /></td>
           <td style={{ whiteSpace: 'nowrap' }}>
             <button type="button" className="btn btn-secondary" disabled={busy !== ''} aria-label={`Replace ${name}`} onClick={() => { setNotice(''); setReplacing(key); }}>Replace</button>{' '}
             <button type="button" className="btn btn-danger" disabled={busy !== ''} aria-label={`Remove ${name}`} onClick={() => { setNotice(''); setRemoving(key); }}>Remove</button>
-          </td>
+          </td></>}
         </tr>;
       })}</tbody>
     </table></div>}
@@ -156,7 +158,7 @@ function SaveKey({ suggested, replacing, existing, csrf, onClose, onSaved }: { s
     if (!replacing && existing.some(key => key.credential_id === id)) { setError('A key with this name is already saved. Close this and choose Replace beside it, or use another name.'); return; }
     setSaving(true); setError('');
     try {
-      const result = await api.saveKey(id, { secret, save_mode: 'save_unverified', expected_generation: replacing ? replacing.grant_generation : null, ...(label.trim() ? { label: label.trim() } : {}) }, csrf) as { notice: string | null };
+      const result = await api.saveKey(id, { secret, save_mode: 'save_unverified', expected_generation: replacing ? replacing.grant_generation : null, ...(replacing ? { kind: replacing.kind } : {}), ...(label.trim() ? { label: label.trim() } : {}) }, csrf) as { notice: string | null };
       setSecret('');
       onSaved(`Saved as ${id}.${result.notice ? ` ${result.notice}` : ''}`);
     } catch (cause) {

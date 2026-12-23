@@ -79,3 +79,28 @@ test('a link to a key form opens it after signing in', async ({ page, brain }) =
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page).toHaveURL(/#keys$/);
 });
+
+test('a key saved under the name of a chat sign-in has no buttons, because they would change the sign-in', async ({ page, brain }) => {
+  await page.route('**/admin/api/v1/connections?store=vault', async route => {
+    const body = await (await route.fetch()).json();
+    const row = { credential_id: 'slack:default', provider: 'slack', account: 'default', kind: 'api_key', store: 'vault', label: null, connected_at: null, grant_generation: 1, status: 'connected' };
+    await route.fulfill({ json: { ...body, connections: [row] } });
+  });
+  await page.goto(await brain.loginLink());
+  await page.goto(`${brain.url}/admin/#keys`);
+  const row = page.getByRole('row', { name: /slack:default/ });
+  await expect(row).toContainText('This name belongs to a sign-in of its own');
+  await expect(row.getByRole('button')).toHaveCount(0);
+});
+
+test('a refused change stays on the page after the list is loaded again', async ({ page, brain }) => {
+  await page.goto(await brain.loginLink());
+  await page.goto(`${brain.url}/admin/#keys`);
+  await save(page, 'Something else', 'stale', FIRST);
+  const row = page.getByRole('row', { name: /stale/ });
+  await page.route('**/revoke', route => route.fulfill({ status: 409, json: { code: 'GENERATION_CONFLICT', detail: 'The key was changed somewhere else.' } }));
+  await row.getByRole('button', { name: 'Remove stale', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove for good', exact: true }).click();
+  await expect(row.getByRole('button', { name: 'Remove stale', exact: true })).toBeEnabled();
+  await expect(page.getByRole('alert')).toContainText('The key was changed somewhere else.');
+});

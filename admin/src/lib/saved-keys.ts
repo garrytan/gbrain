@@ -1,6 +1,12 @@
 /** Names the server keeps for sign-ins of their own, so a key typed on the Keys page can't take one. */
 const TAKEN = new Set(['google', 'chatgpt', 'claude', 'fireflies', 'slack', 'imessage']);
 
+/**
+ * True for a key saved with `gbrain creds set` under one of those names. The server reads its id as the sign-in's, so
+ * replacing or removing it from this page would hit the sign-in instead.
+ */
+export const sharesSignInName = (id: string): boolean => TAKEN.has(id.split(':')[0]!);
+
 /** The id a typed name is saved under, or null when the name can't be used. */
 export function savedKeyId(typed: string): string | null {
   const slug = typed.trim().toLowerCase().replace(/\s+/g, '-');
