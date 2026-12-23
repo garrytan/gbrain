@@ -1,7 +1,7 @@
 /**
  * #13121: the reads behind facts saved under a slug a page no longer has, or under a name whose page came later.
  * `slug_aliases` and `slug_rename_history` are the only evidence of who an old slug named; nothing here infers a page
- * from resemblance, and nothing here writes.
+ * from resemblance. The one write marks a slug that a page which is gone for good had after another page left it.
  */
 import type { BrainEngine } from '../engine.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
@@ -56,6 +56,16 @@ const ONLY_ONE_PAGE_HAD_SLUG = sqlFragment`NOT EXISTS (SELECT 1 FROM slug_rename
   AND NOT EXISTS (SELECT 1 FROM page_purges g WHERE g.source_id = a.source_id AND g.slug = a.alias_slug)
   AND NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id = a.source_id AND o.slug = a.alias_slug AND (o.deleted_at IS NULL OR o.deleted_at > a.created_at))
   AND NOT EXISTS (SELECT 1 FROM pages t JOIN page_versions v ON v.page_id = t.id WHERE t.source_id = a.source_id AND t.slug = a.canonical_slug AND v.is_deleted AND v.snapshot_at >= a.created_at)`;
+
+/**
+ * A page deleted for good leaves nothing that says it had its slug. If a renamed page had that slug before, a rename row
+ * from the slug to itself records that another page held it too, so ONLY_ONE_PAGE_HAD_SLUG is false from then on.
+ */
+export async function markSlugsHeldAgain(raw: Raw, sourceId: string, slugs: readonly string[]): Promise<void> {
+  const mark = renderFragment(sqlFragment`INSERT INTO slug_rename_history (source_id, old_slug, new_slug)
+    SELECT a.source_id, a.alias_slug, a.alias_slug FROM slug_aliases a WHERE a.source_id = ${sourceId} AND a.alias_slug = ANY(${[...slugs]}::text[]) ON CONFLICT DO NOTHING`);
+  await raw.executeRaw(mark.text, mark.params);
+}
 
 /** The one page that ever had `slug`, under the slug it has now; null when no page left it, or when it may name another page too. */
 export async function readRenamedPage(raw: Raw, sourceId: string, slug: string): Promise<string | null> {
@@ -120,4 +130,11 @@ export async function listPagelessKeys(raw: Raw, sourceId: string, limit: number
      SELECT DISTINCT h.key FROM hits h JOIN pages p ON p.source_id = $1 AND p.slug = h.slug AND p.deleted_at IS NULL ORDER BY h.key LIMIT $3`,
     [sourceId, [...NAME_KEY_PAGE_DIRS], limit]));
   return rows.map(r => r.key);
+}
+
+/** How many active database-only facts these keys hold. */
+export async function countKeyedFacts(raw: Raw, sourceId: string, keys: readonly string[]): Promise<number> {
+  const [row] = await raw.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM facts f WHERE f.source_id = $1 AND f.entity_slug = ANY($2::text[])
+    AND f.row_num IS NULL AND f.dimension IS NULL AND f.expired_at IS NULL`, [sourceId, [...keys]]);
+  return Number(row?.n ?? 0);
 }

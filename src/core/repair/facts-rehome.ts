@@ -36,7 +36,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
-import { listPagelessKeys, listReusedSlugPages, readReusedSlugFacts, readSlugRedirect } from '../engine-sql/old-slug-facts.ts';
+import { countKeyedFacts, listPagelessKeys, listReusedSlugPages, readReusedSlugFacts, readSlugRedirect } from '../engine-sql/old-slug-facts.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -93,14 +93,16 @@ export async function classifyPagelessEntities(engine: BrainEngine, sourceIds: s
 /** How many keys doctor resolves per source; past it the count is a lower bound. */
 const UNFILED_KEYS = 200;
 
-export interface UnfiledFacts { total: number; sources: string[] }
+export interface UnfiledFacts { total: number; complete: boolean; sources: string[] }
 
 /** #13121: the database-only facts kept under a name or old slug although a live page answers to it now, for doctor. Read-only. */
 export async function countUnfiledFacts(engine: BrainEngine, sourceIds: string[]): Promise<UnfiledFacts> {
-  const found: UnfiledFacts = { total: 0, sources: [] };
+  const found: UnfiledFacts = { total: 0, complete: true, sources: [] };
   for (const sourceId of sourceIds) {
     const keys = await listPagelessKeys(engine, sourceId, UNFILED_KEYS);
-    const facts = keys.length ? (await classifyPagelessEntities(engine, [sourceId], keys)).filter(e => e.class === 'rehome' || e.class === 'old_slug_reused').reduce((n, e) => n + e.ids.length, 0) : 0;
+    if (keys.length === UNFILED_KEYS) found.complete = false;
+    const named = keys.length ? (await classifyPagelessEntities(engine, [sourceId], keys)).filter(e => e.class === 'rehome' || e.class === 'old_slug_reused') : [];
+    const facts = named.length ? await countKeyedFacts(engine, sourceId, named.map(e => e.slug)) : 0;
     if (facts) { found.total += facts; found.sources.push(sourceId); }
   }
   return found;

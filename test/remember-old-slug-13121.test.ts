@@ -24,6 +24,7 @@ import { fenceIntegrityResult } from '../src/commands/doctor/checks/fence-integr
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
 import { resolveRepairScope, type RepairKind } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
@@ -295,7 +296,13 @@ for (const backend of testBackends()) describe(`[${backend}] a remembered fact i
     await remember(ctx, claim, OLD).catch(() => null);
     expect((await rehomePreview(engine)).find(e => e.item === `default:${OLD}`)?.class).toBe('old_slug_reused');
     await upkeep(engine);
-    for (const text of [claim, own]) {
+    // Three days later the deleted page is gone for good, and the slug still does not name the page that had it before.
+    await seed(engine, `UPDATE pages SET deleted_at = deleted_at - interval '100 hours' WHERE slug = $1 RETURNING id`, [OLD]);
+    expect((await purgeDeletedPagesForCycle(engine, 72)).count).toBe(1);
+    const later = 'Robert Example moved to Faro.';
+    expect((await remember(ctx, later, OLD)).entity_slug).toBe(OLD);
+    await upkeep(engine);
+    for (const text of [claim, own, later]) {
       expect(head(root, NEW)).not.toContain(text);
       expect(await recalls(ctx, NEW)).not.toContain(text);
     }
@@ -413,6 +420,12 @@ for (const backend of testBackends()) describe(`[${backend}] a remembered fact i
           await runExtractFacts(engine, { sourceId: 'default' });
           expect(readFileSync(join(root, `${NEW}.md`), 'utf8')).toContain('plays the cello');
           expect(readFileSync(join(root, 'people/kofi-example.md'), 'utf8')).toContain('T6-3420');
+          // Another person had the old slug for a while and is gone for good: it no longer names the renamed page.
+          expect((await resolveEntityForCaller(engine, 'default', OLD, { excludePrivate: false }))?.slug).toBe(NEW);
+          await importFromContent(engine, OLD, ROBERT, { noEmbed: true });
+          await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE slug = $1`, [OLD]);
+          expect((await purgeDeletedPagesForCycle(engine, 72)).count).toBe(1);
+          expect((await resolveEntityForCaller(engine, 'default', OLD, { excludePrivate: false }))?.slug).toBe(OLD);
         } finally { await close(); }
       });
     } finally { rmSync(dir, { recursive: true, force: true }); }

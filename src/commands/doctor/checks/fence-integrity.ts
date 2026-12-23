@@ -193,7 +193,7 @@ export async function fenceIntegrityResult(engine: BrainEngine, opts: { timeoutM
   // The audit's deadline is on the wall clock (it bounds real work; the census's `now` is for dates).
   const { unbound, ...unrenderable } = await unrenderableLegacyFacts(engine, opts.sourceIds, Math.min(Date.now() + timeoutMs, opts.deadlineAt ?? Infinity))
     .catch((): UnrenderableLegacyFacts => ({ total: 0, complete: false, pages: [], unbound: [] }));
-  const unfiled = await countUnfiledFacts(engine, opts.sourceIds ?? census.map(c => c.source_id)).catch((): UnfiledFacts => ({ total: 0, sources: [] }));
+  const unfiled = await countUnfiledFacts(engine, opts.sourceIds ?? census.map(c => c.source_id)).catch((): UnfiledFacts => ({ total: 0, complete: false, sources: [] }));
   const details = {
     total, partial: partial.length > 0, partial_sources: partial.map(c => c.source_id), sources: census, trend, warn_at_normalized_7d: FENCE_NORMALIZATION_WARN_7D,
     model_repair: { max_usd_per_page: caps.perPageUsd, max_usd_per_day: caps.perDayUsd, spent_today_usd: today?.committedUsd ?? null, reserved_today_usd: today?.reservedUsd ?? null },
@@ -242,7 +242,7 @@ export async function fenceIntegrityResult(engine: BrainEngine, opts: { timeoutM
   if (unrenderable.total || !unrenderable.complete) sentences.push(unrenderable.total ? unrenderableSentence(unrenderable)
     : 'The scan for legacy fact rows the fence cannot render did not finish within its time budget; run gbrain doctor --only fence_integrity again.');
   if (unbound.length) sentences.push(unboundRefusedSentence(unbound));
-  if (unfiled.total) sentences.push(`${unfiled.total} saved fact(s) are in the database only, under a name or an old slug that a page answers to now: they are on no page and in no file. `
+  if (unfiled.total) sentences.push(`${unfiled.complete ? '' : 'At least '}${unfiled.total} saved fact(s) are in the database only, under a name or an old slug that a page answers to now: they are on no page and in no file. `
     + `They stay active and recall finds them. ${unfiled.sources.map(id => `gbrain repair facts-rehome --source ${id}`).join('; ')} lists them with the page each may be about (read-only); show the user the list, and move them only if they agree.`);
   const first = waiting[0];
   const fix = first ? sourceFix(first, auto)
