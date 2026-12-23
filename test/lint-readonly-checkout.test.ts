@@ -140,6 +140,16 @@ describe('lint in a checkout gbrain never writes', () => {
     expect(readFileSync(own, 'utf8')).not.toContain('Of course');
   }, 120_000);
 
+  test('gbrain\'s own clones folder is left alone when the brain is missing', () => {
+    const home = mkdtempSync(join(dir, 'missing-'));
+    const clone = join(home, '.gbrain', 'clones', 'team', 'widget.md');
+    mkdirSync(join(home, '.gbrain', 'clones', 'team'), { recursive: true });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(home, 'gone', 'db') }));
+    writeFileSync(clone, PAGE);
+    Bun.spawnSync([process.execPath, '--no-env-file', join(import.meta.dir, '../src/cli.ts'), 'lint', clone, '--fix'], { cwd: home, env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, GBRAIN_DISABLE_UPDATE_CHECK: '1' } });
+    expect(readFileSync(clone, 'utf8')).toBe(PAGE);
+  }, 60_000);
+
   test('an ordinary checkout is still repaired by the phase and the job', async () => {
     for (const engine of engines) {
       const a = await checkout(engine, {});

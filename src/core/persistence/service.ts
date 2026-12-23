@@ -11,7 +11,7 @@ import { LANE_BUSY, PersistenceConsumer, type PersistenceConsumerLike, type Prep
 import { WaiterOnlyConsumer, type ElectedOwner } from './consumer-election.ts';
 import { RESIDENT_CONSUMER_KINDS, startConsumerHeartbeat, type ConsumerHeartbeat } from './consumer-heartbeat.ts';
 import { enginePoolStats } from '../postgres-engine/pool-stats.ts';
-import { claimOwnerKind, doesCommitAtExit, isOneShotCommand } from './claim-phase.ts';
+import { claimOwnerKind, isOneShotCommand } from './claim-phase.ts';
 import { noteDirectPoolLease } from '../direct-pool-profile.ts';
 import { autopilotPauseReason } from '../autopilot-paths.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -178,14 +178,17 @@ export function startPersistenceConsumer(engine: BrainEngine, config: GBrainConf
   withEngineScope(engine, () => consumer.start());
   return consumer;
 }
+/** #13794: `finishCliTeardown` calls this before it disconnects: with no process that keeps running, nobody else would commit what the command wrote. */
+export async function commitBeforeCliExit(engine: object): Promise<void> {
+  const service = services.get(engine as BrainEngine);
+  if (service && !service.stopping && service.consumer instanceof PersistenceConsumer) await service.consumer.commitBeforeExit();
+}
 export async function stopPersistenceConsumer(engine: BrainEngine): Promise<void> {
   const service = services.get(engine);
   if (!service) return;
   service.stopping = true;
   const pending = [...(receiptReads.get(engine)?.values() ?? [])];
   for (const entry of pending) entry.abort.abort();
-  // #13794: on a brain with no process that keeps running, nobody else would commit what this command wrote.
-  if (service.consumer instanceof PersistenceConsumer && doesCommitAtExit()) await service.consumer.commitBeforeExit();
   // GBRA-156: a one-shot command's housekeeping runs here, after its reply and before its consumer stops.
   if (service.consumer instanceof PersistenceConsumer) await service.consumer.runOneShotHousekeeping();
   await service.consumer.stop();

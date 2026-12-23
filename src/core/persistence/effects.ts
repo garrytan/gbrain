@@ -342,6 +342,15 @@ async function gitCommitNote(engine: BrainEngine, effect: PersistenceEffect): Pr
   return visibleCommitNote(engine, effect.source_id, effect.data.slug, note);
 }
 
+/**
+ * #13794: what a Git effect of this source ends with when the owner turned its commits off since it was claimed (or was
+ * queued): a read-only mirror, or `git-durability --disable`. Read under the worktree lock, before a commit and a push.
+ */
+async function gitTurnedOff(engine: BrainEngine, sourceId: string, binding: Pick<WorktreeBinding, 'git_durability'> | null) {
+  if (binding?.git_durability === 'disabled') return DURABILITY_NOT_ENABLED;
+  return await sourceMirrorReadOnly(engine, sourceId) ? { git: 'skipped', reason: 'mirror_read_only', push: 'skipped' } : null;
+}
+
 async function gitPage(engine: BrainEngine, effect: PersistenceEffect, binding: WorktreeBinding | null, opts: EffectWorkerOptions,
   attempt: EffectAttempt, hardened: boolean | undefined, writerLock: NativeLockHandle | null): Promise<void> {
   if (!binding?.local_path) { await completeEffect(engine, effect, { git: 'skipped', reason: 'no_repo_configured' }); return; }
@@ -1116,6 +1125,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
         lock = await takeLock(binding);
         if (!lock) throw writerBusy(effect);
         if (recordOnly) { await lock.release(); lock = null; }
+        else if (hardened && (await getWorktreeBinding(engine, effect.source_id, opts.hostId))?.git_durability === 'disabled') hardened = false;
       }
       await engine.transaction(async tx => {
         await guardEffectSource(tx, effect, opts.hostId);
@@ -1164,7 +1174,8 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
     // as one group, and a write admitted behind a backlog of full groups takes
     // the worktree lock between groups instead of after the whole backlog.
     // Each yield is a claim, so attempts bound the delay under a steady stream of writes.
-    if (effects.every(effect => effect.attempts <= GIT_YIELD_ATTEMPTS)) {
+    // The pass before a command exits doesn't yield: this process claims none of them any more.
+    if (!opts.checkoutOnly && effects.every(effect => effect.attempts <= GIT_YIELD_ATTEMPTS)) {
       const [pending] = await engine.executeRaw<{ pending: boolean }>(`SELECT EXISTS(SELECT 1 FROM persistence_requests
         WHERE worktree_id=$1::uuid AND state IN ('queued','running')) AS pending`, [effects[0]!.worktree_id]);
       if (pending?.pending) {
@@ -1189,6 +1200,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
     const targets: { effect: PersistenceEffect; path: string; attempt: EffectAttempt }[] = [];
     // G2 (git-door.ts): a strict source's file was committed with its publication; its effect only joins the push.
     const committedAtPublication: PersistenceEffect[] = [];
+    const turnedOff = new Map<string, Awaited<ReturnType<typeof gitTurnedOff>>>();
     let reclaimed = false;
     try {
       for (const effect of effects) {
@@ -1204,6 +1216,9 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
           if (!own?.local_path || own.local_path !== binding.local_path) throw opError('source_changed', 'The effect canonical binding changed.',
             `Source ${effect.source_id}'s canonical checkout no longer matches the worktree this Git group is committing, so its file was left out. Check the owner; the effect resumes under the current binding.`,
             { fix: effectStatusFix(effect) });
+          if (!turnedOff.has(effect.source_id)) turnedOff.set(effect.source_id, await gitTurnedOff(engine, effect.source_id, own));
+          const off = turnedOff.get(effect.source_id);
+          if (off) { await completeEffect(engine, effect, off); continue; }
           if (effect.data.push_only === true) { committedAtPublication.push(effect); continue; }
           const path = await singleFileGitTarget(engine, effect, { ...own, local_path: own.local_path }, attempt);
           if (path !== null) targets.push({ effect, path, attempt });
@@ -1357,6 +1372,14 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
     try {
       lock = await takeLock(binding);
       if (!lock) throw writerBusy(items[0]!.effect);
+      const turnedOff = new Map<string, Awaited<ReturnType<typeof gitTurnedOff>>>();
+      for (const id of new Set(items.map(item => item.effect.source_id))) turnedOff.set(id, await gitTurnedOff(engine, id, await getWorktreeBinding(engine, id, opts.hostId)));
+      for (const item of items.splice(0)) {
+        const off = turnedOff.get(item.effect.source_id);
+        if (off) await completeEffect(engine, item.effect, { ...item.outcome, push: off.push, reason: off.reason });
+        else items.push(item);
+      }
+      if (!items.length) continue;
       pushed = await pushGitRoot(root, opts.signal);
     } catch (error) { failure = error; } finally { await lock?.release(); }
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);

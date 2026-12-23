@@ -69,7 +69,9 @@ export interface GitEffectOwner {
 
 export interface GitSession { root: string; hooks: string; signal?: AbortSignal; timeoutMs: number; owner?: GitEffectOwner; indexFile?: string;
   /** GST-2128: puts back the index entries a step staged; withSession runs it when the work throws. */
-  undoStaging?: () => Promise<void> }
+  undoStaging?: () => Promise<void>;
+  /** #13794: the index entries (`mode oid stage`, undefined for a removal) this step staged, by path below `root`; an entry that no longer matches is another writer's. */
+  staged?: ReadonlyMap<string, string | undefined> }
 
 /** #7759: no global --literal-pathspecs (Git would export it to every hook and child); pathspecs pass through literalPathspecs. */
 const gitArgs = (session: GitSession, args: string[]) =>
@@ -662,7 +664,8 @@ async function indexSnapshot(session: GitSession, paths: string[]): Promise<Inde
  * GST-2128: puts the index entries under `paths` back to `before` after an effect group's add or commit failed. `git add`
  * already staged them in the checkout's shared index, and a parked effect that leaves them there makes every later
  * commit-push naming that folder refuse `commit_prestaged_paths`. Only entries that changed and still differ from HEAD
- * are rewritten, so a commit that landed before its step failed is never reversed in the index; a rewritten entry gets
+ * are rewritten, so a commit that landed before its step failed is never reversed in the index, and an entry another
+ * writer staged in the meantime (`session.staged`) stays; a rewritten entry gets
  * its assume-unchanged or skip-worktree flag back. It runs without the session's abort signal, since an aborted step is
  * one it has to clean up after. Best effort: a failure here never hides the step's own.
  */
@@ -677,7 +680,8 @@ async function restoreIndex(session: GitSession, prefix: string, paths: string[]
       const [mode, , oid] = record.slice(0, record.indexOf('\t')).split(' ');
       return [record.slice(record.indexOf('\t') + 1), `${mode} ${oid} 0`] as const;
     }));
-    const staged = (path: string) => now.entries.get(path) !== head.get(path);
+    const staged = (path: string) => now.entries.get(path) !== head.get(path)
+      && (!session.staged?.has(local(path)) || now.entries.get(path) === session.staged.get(local(path)));
     const wanted = new Set(paths);
     const added = [...now.entries.keys()].filter(path => !before.entries.has(path) && staged(path));
     // An entry gone from the index comes back only for a file gone from disk, as the group's own removals are: a file
@@ -745,6 +749,7 @@ async function effectCommit(session: GitSession, root: string, prefix: string, s
   const format = await git(session, ['rev-parse', '--show-object-format']);
   const staged = await indexed();
   if (format.code !== 0 || !staged) return failed;
+  session.staged = new Map(paths.map(path => { const record = staged.get(path); return [path, record && `${record.mode} ${record.oid} ${record.stage}`]; }));
   if ([...staged.values()].some(entry => entry.stage !== '0') || paths.some(path => staged.has(path) !== existsSync(join(root, path)))) return failed;
   const base = await committed(baseline);
   if (!base) return failed;

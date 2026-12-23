@@ -532,6 +532,7 @@ async function resolveLintContentSanity(
   // schema_pack, tier 4) when one is reachable, else from file/env config.
   let typePack: LintTypePack | null | undefined;
   let readOnly: ReadOnlyCheckout | 'unread' = null;
+  let unread = false;
   const packFromEngine = async (engine: BrainEngine) => {
     typePack = (await loadActivePackForLocalEngine(engine))?.manifest ?? null;
   };
@@ -575,19 +576,22 @@ async function resolveLintContentSanity(
           const lifted = await loadConfigWithEngine(engine, base);
           cs = lifted?.content_sanity ?? cs;
           await packFromEngine(engine);
-          const source = await findRegisteredSourceRoot(engine, dir, undefined, false);
+          const source = await findRegisteredSourceRoot(engine, dir, undefined, await isManagedBrain(engine));
           readOnly = source ? await readOnlyCheckout(engine, source.id) : null;
         } finally {
           releaseGuard();
           await engine.disconnect().catch(() => { /* best-effort cleanup */ });
         }
       }
+      else unread = true;
     } catch {
       // Engine unreachable, missing, or failed mid-probe — fall through to
       // file/env values. Lint should never block on engine state.
-      readOnly = isInsideManagedClonesDir(resolve(dir)) ? 'url_clone' : 'unread';
+      unread = true;
     }
   }
+
+  if (unread) readOnly = isInsideManagedClonesDir(resolve(dir)) ? 'url_clone' : 'unread';
 
   // Operator literals: always attempt to load (cheap FS read; missing
   // file is the common case and returns []). Skip when kill-switch
@@ -1167,12 +1171,11 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   // multi-path commit would need a new helper.
   const repoProbe = isSingleFile ? dirname(opts.target) : opts.target;
   // #13794: gbrain pulls a read-only checkout with `git pull --ff-only`, which refuses over a changed file, so lint only
-  // reports there. On a managed brain the coordinator already writes no file into one. The command itself has no engine
-  // and learns it with its config.
-  const known = !opts.fix ? null : !managed && owner ? await readOnlyCheckout(opts.engine!, owner.id) : runtime?.readOnly ?? null;
+  // reports there. The command itself has no engine and learns it with its config.
+  const known = !opts.fix ? null : owner ? await readOnlyCheckout(opts.engine!, owner.id) : runtime?.readOnly ?? null;
   const readOnly = known === 'unread' ? null : known;
   const applyFixes = !!opts.fix && !opts.dryRun && !readOnly;
-  if (applyFixes && known === 'unread') process.stderr.write('[gbrain] The brain could not be read (another gbrain may hold it), so lint could not check whether gbrain only pulls into this checkout. If it does, undo these fixes before the next pull.\n');
+  if (applyFixes && known === 'unread') process.stderr.write('[gbrain] The brain could not be read (another gbrain may hold it, or it is missing), so lint could not check whether gbrain only pulls into this checkout. If it does, undo these fixes before the next pull.\n');
   // #5180: on a managed brain the coordinator commits what it publishes, so
   // the durability commit stays on the legacy path only.
   const commitFixes = applyFixes && !managed && isDurabilityHardened(repoProbe);
@@ -1314,7 +1317,7 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     total_fixable: totalFixable,
     total_fixed: totalFixed,
     dryRun: !!opts.dryRun,
-    applied_fix: !!opts.fix,
+    applied_fix: !!opts.fix && !readOnly,
     write_path: !applyFixes ? 'none' : maintenance ? 'coordinator' : 'filesystem',
     ...(readOnly ? { read_only: readOnly } : {}),
     fix_pending: fixPending,

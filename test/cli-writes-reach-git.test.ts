@@ -13,7 +13,7 @@
  * so on stderr and keeps its own exit code, and the next command catches up.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { testBackends } from './helpers/test-backends.ts';
@@ -35,19 +35,19 @@ for (const backend of testBackends()) {
     let home: string, brain: string, remote: string;
     let close: (() => Promise<void>) | undefined;
     let pg: BrainEngine | undefined;
+    let pglite: PGLiteEngine;
 
-    async function cli(args: string[], stdin?: string) {
+    async function cli(args: string[], stdin?: string, env: Record<string, string> = {}) {
       const child = Bun.spawn([process.execPath, '--no-env-file', CLI, ...args], {
         cwd: brain, stdout: 'pipe', stderr: 'pipe', stdin: stdin === undefined ? 'ignore' : new Blob([stdin]),
         env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, GBRAIN_DISABLE_UPDATE_CHECK: '1', GBRAIN_NO_BANNER: '1', GBRAIN_BACKUP_CHECK: '0', GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1',
-          GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Alice Example', GIT_AUTHOR_EMAIL: 'alice@example.com', GIT_COMMITTER_NAME: 'Alice Example', GIT_COMMITTER_EMAIL: 'alice@example.com' },
+          GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Alice Example', GIT_AUTHOR_EMAIL: 'alice@example.com', GIT_COMMITTER_NAME: 'Alice Example', GIT_COMMITTER_EMAIL: 'alice@example.com', ...env },
       });
       const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
       return { stdout, stderr, code };
     }
     async function sql<T>(text: string, params: unknown[] = []): Promise<T[]> {
       if (pg) return pg.executeRaw<T>(text, params);
-      const pglite = new PGLiteEngine();
       await pglite.connect({ database_path: JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')).database_path });
       try { return await pglite.executeRaw<T>(text, params); } finally { await pglite.disconnect(); }
     }
@@ -70,7 +70,7 @@ for (const backend of testBackends()) {
         const [database] = await pg.executeRaw<{ name: string }>('SELECT current_database() AS name');
         const url = new URL(process.env.DATABASE_URL!); url.pathname = `/${database!.name}`;
         init.push('--url', url.toString());
-      } else init.push('--pglite');
+      } else { init.push('--pglite'); pglite = new PGLiteEngine(); }
       const admin = (intent: string) => ['--admin-intent', intent, '--expected-state', 'STATE'];
       const setup = [['init', ...init], ['sources', 'add', 'brain', '--path', brain, '--no-federated'],
         ...(backend === 'postgres' ? [['sources', 'writer', 'claim', 'brain', '--path', brain, ...admin('writer_claim')], ['sources', 'writer', 'activate', '--confirm-quiesced', ...admin('writer_activate')]] : []),
@@ -106,13 +106,26 @@ for (const backend of testBackends()) {
       expect(next.code, next.stderr).toBe(0);
       expect(pushed()).toBe(true);
     }, 120_000);
+
+    test('a push slower than the brain\'s own close bound still ends before the command does', async () => {
+      const hook = join(remote, 'hooks', 'pre-receive'), landed = join(home, 'landed');
+      writeFileSync(hook, `#!/bin/sh\nsleep 3\ntouch '${landed}'\n`, { mode: 0o755 });
+      try {
+        const r = await cli(['put', 'notes/slow', '--source', 'brain', '--content-origin', 'user_said'], '# Slow\n\nbody\n', { GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: '1000' });
+        expect(r.code, r.stderr).toBe(0);
+        expect(existsSync(landed)).toBe(true);
+        expect(pushed()).toBe(true);
+        expect(r.stderr).not.toContain('close exceeded');
+        expect(await sql("SELECT DISTINCT state FROM persistence_effects WHERE kind='git' AND data->>'slug'='notes/slow'")).toEqual([{ state: 'committed' }]);
+      } finally { rmSync(hook, { force: true }); }
+    }, 120_000);
   });
 }
 
 describe('the pass before exit', () => {
   test('claims Git work only: an effect that would call a provider stays queued', async () => {
     const seen: string[] = [];
-    const exec = { executeRaw: async (sql: string) => { seen.push(sql); return []; } } as unknown as Parameters<typeof selectClaimableCheckoutEffect>[0];
+    const exec = { executeRaw: async (sql: string) => { seen.push(sql); return []; } } as never;
     expect(await selectClaimableCheckoutEffect(exec, '00000000-0000-4000-8000-000000000000', [])).toBeNull();
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain("AND e.kind IN ('git','withdrawal-mirror') ORDER BY e.next_attempt_at");
