@@ -1014,6 +1014,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     if (val !== null && val !== undefined) {
       const out = typeof val === 'string' ? val : JSON.stringify(rawFlag ? val : redactNestedConfig(val));
       console.log(rawFlag ? out : redactConfigValue(key, out));
+      (await import('../core/budget/spend-cap-values.ts')).warnUnappliedSpendCap(key, val);
       if (dbAuthoritative) {
         console.error(`[config] source: ${audienceDecl?.source === 'file' ? 'file mirror (overrides auto-stamped DB default)' : dbVal !== null && dbVal !== undefined ? 'db plane (authoritative for this key)' : 'file mirror (no DB row)'}${await writebackLanesNote(engine, key)}`);
         if (dbVal !== null && dbVal !== undefined && fileVal !== undefined && fileVal !== null && String(fileVal) !== String(dbVal)) {
@@ -1315,6 +1316,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       try { if (PHASE_CONFIG_KEYS.includes(key)) parsePhaseConfigValue(key, value); else assertCycleConfigValue(key, value); }
       catch (error) { (await import('../cli/cli-error.ts')).exitCliError(error, 'config'); }
     }
+    await import('../core/budget/spend-cap-values.ts').then(m => m.assertSpendCapApplies(key, value)).catch(async (error: unknown) => (await import('../cli/cli-error.ts')).exitCliError(error, 'config')); // #13511
 
     // #5254: an unknown value would silently keep refusing unbound writes.
     const { UNBOUND_WRITE_KEY, parseUnboundWriteValue } = await import('../core/persistence/unbound-source.ts');

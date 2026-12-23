@@ -4303,6 +4303,14 @@
           "status": "ok"
         },
         {
+          "category": "meta",
+          "elapsed_ms": "<volatile>",
+          "message": "Every spending cap set on this brain is applied as written.",
+          "name": "spend_caps",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
           "category": "brain",
           "details": {
             "capped": false,

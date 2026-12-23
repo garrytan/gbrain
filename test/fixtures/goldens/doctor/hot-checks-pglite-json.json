@@ -4950,6 +4950,14 @@
             "status": "ok"
           },
           {
+            "category": "meta",
+            "elapsed_ms": "<volatile>",
+            "message": "Every spending cap set on this brain is applied as written.",
+            "name": "spend_caps",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
             "category": "brain",
             "details": {
               "capped": false,
@@ -11091,6 +11099,14 @@
             "elapsed_ms": "<volatile>",
             "message": "No retired sync config key is stored on this brain.",
             "name": "sync_config_keys",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "meta",
+            "elapsed_ms": "<volatile>",
+            "message": "Every spending cap set on this brain is applied as written.",
+            "name": "spend_caps",
             "priority": "hygiene",
             "status": "ok"
           },

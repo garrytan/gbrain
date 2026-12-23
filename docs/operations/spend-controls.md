@@ -137,6 +137,17 @@ line naming the cap, its source and how to remove it, e.g.
   cap" inside the budget tracker — never a raw `Infinity` (which would serialize to
   `null` in ledger rows).
 
+### How to write a cap
+
+Write a cap as a plain number with a dot: `gbrain config set dream.synthesize.budget_usd 0.50`. A value gbrain would not
+apply as written is refused (exit 2) and the cap set before stays in force: `0,50`, `$0.50`, `0.50 USD`, a negative
+number, `off` on a cap that knows only `unlimited`, and `0` on a cap that reads `0` as its default. The refusal names
+the accepted form.
+
+A value saved by an earlier version isn't changed. `gbrain doctor --only spend_caps` lists each stored cap that gbrain
+can't apply with the amount it reads instead (under `spend.posture=tokenmax` the embedding caps don't stop a run), and `gbrain config get <key>` prints the same warning on stderr.
+`0,50` can mean the default or $0, depending on the cap.
+
 ## The gates
 
 | Gate | Config key | Default | Blocks? | Off switch | tokenmax |
