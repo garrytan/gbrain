@@ -478,7 +478,8 @@ test('a claim that starts with a sign, in a source below its Git root, is found 
   await engine.executeRaw("UPDATE sources SET config=COALESCE(config,'{}'::jsonb)||'{\"slug_root_mode\":\"git-root\"}'::jsonb WHERE id='default'");
   await put(ctx, factOnly(page('First text.')).replaceAll(CLAIM, claim));
   await settled(engine);
-  const edited = readFileSync(path, 'utf8').replace(FACT_ROW.replace(CLAIM, claim), `- ${claim}`);
+  const edited = readFileSync(path, 'utf8').replace(`${FACT_ROW.replace(CLAIM, claim)}\n`, '').replace('First text.', `First text.\n\n- ${claim}`);
+  expect([edited.split(claim).length, overlay.hasAmbiguousWithdrawalFence(edited)]).toEqual([2, false]);
   writeFileSync(path, edited);
   const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [claim]);
   const run = (params: object) => operationsByName.purge_fact!.handler(ctx, { id: Number(fact!.id), ...params }) as Promise<Record<string, any>>;
