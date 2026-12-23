@@ -175,6 +175,19 @@ describe('/admin/api/v1/message-connections', () => {
     await until('more tries', () => t.logs.length > tries + 1);
   });
 
+  test('a new link that hangs after the old one was ended is given up, and never called connected', async () => {
+    t = await setUp({}, { save: 30, silent: 300 });
+    const queue = openQueue('whatsapp', t.root);
+    turnOn(queue, '…0100');
+    finishRun(queue, startRun(queue), { ok: false, code: 'logged_out', message: 'WhatsApp ended the link to this server.' }, 10 * 365 * 86_400_000);
+    t.collectors.start();
+    await t.call('/whatsapp/pairing', { body: { method: 'qr' } });
+    await until('the end', async () => (await t.call('/whatsapp/pairing')).body.status === 'failed');
+    expect((await t.call('/whatsapp/pairing')).body.problem).toEqual({ code: 'not_started', message: 'It had stopped reporting.' });
+    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'needs_you', problem: { code: 'logged_out' } });
+    queue.close();
+  });
+
   test('without its key a saved login is left as it is and no new key is made', async () => {
     t = await setUp();
     const queue = openQueue('whatsapp', t.root);

@@ -272,7 +272,9 @@ export class MessageCollectors {
   private endSilent(app: Collected, queue: MessageQueue): void {
     const run = this.running.get(app);
     if (!run || (!run.leftover && !isOn(queue))) return;
-    const goodUntil = run.leftover ? 0 : Number(queue.get('good_until') ?? queue.get('on_since') ?? 0);
+    // The report from before a new link says nothing about the one that makes it.
+    const linking = run.pairing !== null && run.pairing.status !== 'connected';
+    const goodUntil = run.leftover || linking ? 0 : Number(queue.get('good_until') ?? queue.get('on_since') ?? 0);
     if (Date.now() - Math.max(goodUntil, run.startedAt) < this.times.silent) return;
     run.lastError = 'It had stopped reporting.';
     run.kill();
@@ -449,7 +451,7 @@ export class MessageCollectors {
       return;
     }
     if (pairing && !['connected', 'failed', 'expired'].includes(pairing.status)) {
-      const linked = isOn(queue);
+      const linked = isOn(queue) && WhatsAppLogin.exists(queue);
       Object.assign(pairing, { status: linked ? 'connected' : 'failed', code: null, code_expires_at: null,
         problem: linked ? null : { code: 'not_started', message: run.lastError ?? 'The link could not be started.' } });
     }
