@@ -126,15 +126,11 @@ describe('the same edit elsewhere in the file is not a copy', () => {
   });
 
   test('a page closed there and changed elsewhere since, and closed, opened and closed again here, is closed', () => {
-    start(`status: open
-
-${PLAN}`);
+    start(`status: open\n\n${PLAN}`);
     editThere(done(2, 'write the diary')); editThere(say('open', 'closed')); editThere(done(0));
     for (const [from, to] of [['open', 'closed'], ['closed', 'open'], ['open', 'closed']] as const) { write(here, say(from, to)); commit(here, to); }
     expect(commitAndPush({ repo: here, pushOnly: true, cwd: here }).outcome).toBe('pushed');
-    expect(onRemote()).toBe(done(2, 'write the diary')(done(0)(`status: closed
-
-${PLAN}`)));
+    expect(onRemote()).toBe(done(2, 'write the diary')(done(0)(`status: closed\n\n${PLAN}`)));
   });
 
   test('one line indented differently on the two computers stops as a conflict and changes nothing', () => {
@@ -245,22 +241,15 @@ for (const older of [false, true]) {
     });
 
     const takenOver = { 'as is': [], 'with -x': ['-x'], reworded: ['reword'] };
-    const between = { 'only its return': (_: string) => {}, 'its return and another file': (dir: string) => writeFileSync(join(dir, 'other.md'), 'mine\n'), 'its return and another line': (dir: string) => write(dir, text => `${text}
-More.
-`) };
+    const between = { 'only its return': (_: string) => {}, 'its return and another file': (dir: string) => writeFileSync(join(dir, 'other.md'), 'mine\n'), 'its return and another line': (dir: string) => write(dir, text => `${text}\nMore.\n`) };
     for (const [how, args] of Object.entries(takenOver)) for (const [what, also] of Object.entries(between)) {
       test(`a line removed, brought back and removed again, with ${what} in between, the last removal taken over ${how} and reverted: the line stays on the remote`, () => {
-        const text = `# Project
-Keep this note.
-
-${CHORES.join('
-')}
-`, drop = (from: string) => from.replace('Keep this note.\n', '');
+        const text = `# Project\nKeep this note.\n\n${CHORES.join('\n')}\n`, drop = (from: string) => from.replace('Keep this note.\n', '');
         start(text);
         write(here, drop); commit(here, 'remove');
         write(here, () => text); also(here); commit(here, 'return');
         write(here, drop); commit(here, 'remove again');
-        git(there, 'config', 'revert.reference', 'true');
+        if (what === 'only its return') git(there, 'config', 'revert.reference', 'true');
         git(there, 'fetch', '-q', here, 'main'); git(there, 'cherry-pick', ...args.filter(arg => arg === '-x'), 'FETCH_HEAD');
         if (how === 'reworded') git(there, 'commit', '-q', '--amend', '-m', 'drop note');
         git(there, 'revert', '--no-edit', 'HEAD'); push(there);
@@ -272,6 +261,7 @@ ${CHORES.join('
 
     test('an edit made twice here, the first taken over and reverted there: stops', () => {
       start(PLAN);
+      writeFileSync(join(there, 'other.md'), 'theirs\n'); commit(there, 'other');
       write(here, done(1)); const sha = commit(here, 'tick');
       write(here, () => PLAN); commit(here, 'untick');
       write(here, done(1)); commit(here, 'tick again');
