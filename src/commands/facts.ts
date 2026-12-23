@@ -10,7 +10,7 @@ import { NON_NAME_TOKENS_ENV_VAR, parseNonNameTokens } from '../core/facts/subje
 import { RELINK_REASONS, type RelinkReason } from '../core/facts/relink-reasons.ts';
 import { CONVERSATION_RELINK_PAGES, runConversationRelink, type ConversationRelinkReport } from '../core/facts/conversation-relink.ts';
 import { pricingSetCommand } from '../core/budget/no-pricing.ts';
-import { CATCH_UP_DEFAULT_LIMIT, CATCH_UP_DEFAULT_MAX_USD, runFactsCatchUp, type CatchUpOptions, type CatchUpReport } from '../core/facts/catch-up.ts';
+import { CATCH_UP_DEFAULT_LIMIT, runFactsCatchUp, type CatchUpOptions, type CatchUpReport } from '../core/facts/catch-up.ts';
 import { runOwnerFactRelink, runOwnerMoveEntity } from '../core/facts/owner-relink.ts';
 import { shellQuote } from '../core/agent-output.ts';
 import { DEFAULT_MAX_RESUBMITS, FACTS_ABSORB_RETRY_MAX_KEY, factsRetryDeadCommand, readDeadFactsAbsorbRetry, updateDeadFactsAbsorbKeys } from '../core/facts/dead-absorb-retry.ts';
@@ -31,9 +31,9 @@ gbrain facts catch-up --apply [--max-usd <n>] [same flags]
   and what they would cost. It takes pages recorded as skipped because
   extraction was off, a conversation was excluded or a write had no authority,
   and with --since also pages changed on or after that date that have no
-  record. Up to --limit pages a run (default ${CATCH_UP_DEFAULT_LIMIT}). A paid run
-  stops at --max-usd (default $${CATCH_UP_DEFAULT_MAX_USD}). The estimate names the model that will run and
-  uses its price. Excluded conversations are
+  record. Up to --limit pages a run (default ${CATCH_UP_DEFAULT_LIMIT}). --apply
+  makes them, so ask the user first; --max-usd stops the run at an amount. The
+  estimate names the model that will run and uses its price. Excluded conversations are
   never sent. Saved sessions are not listed here: the maintenance sweep reads
   the waiting ones once extraction is on, under the same exclusions.
 
@@ -453,7 +453,7 @@ const CATCH_UP_WHY: Record<string, string> = {
 };
 
 export function formatCatchUpReport(r: CatchUpReport, args: string[]): string {
-  const cost = r.estimated_usd === null ? `but no price is known for ${r.model}; register it before a paid run: ${pricingSetCommand(r.model, 'chat')}` : `at most about $${r.estimated_usd.toFixed(2)} on ${r.model}`;
+  const cost = r.estimated_usd === null ? `but no price is known for ${r.model}, so there is no estimate; to get one: ${pricingSetCommand(r.model, 'chat')}` : `at most about $${r.estimated_usd.toFixed(2)} on ${r.model}`;
   const total = r.pages + r.conversations;
   const lines = [r.applied
     ? `Made facts from ${r.done} of ${total} page(s) in source ${r.source_id}: ${r.facts_inserted} new fact(s), $${r.spent_usd.toFixed(4)} spent.`
@@ -463,7 +463,7 @@ export function formatCatchUpReport(r: CatchUpReport, args: string[]): string {
   if (r.origin_not_recorded) lines.push(`${r.origin_not_recorded} note(s) don't say what they were made from. If one was made from an excluded conversation, gbrain can't tell.`);
   for (const f of r.failed) lines.push(`  failed ${f.slug}: ${f.error}`);
   if (r.stopped) lines.push(`Stopped at the limit of $${r.limit_usd}; run the same command again for the rest, or raise --max-usd.`);
-  if (!r.applied && total) lines.push(`Run it with the amount the user approves:\n  gbrain facts catch-up ${[...args.filter(a => a !== '--json'), '--apply', '--max-usd', '<N>'].join(' ')}`);
+  if (!r.applied && total) lines.push(`Run it once the user agrees:\n  gbrain facts catch-up ${[...args.filter(a => a !== '--json'), '--apply'].join(' ')}`);
   if (r.has_more) lines.push('More pages remain after this run; repeat the command, or raise --limit.');
   return lines.join('\n');
 }

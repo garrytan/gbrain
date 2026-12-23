@@ -66,7 +66,7 @@ The same list also decides for [atoms and synthesis](chat-connectors.md#keep-con
 
 ```bash
 gbrain facts catch-up --since 2026-12-01                        # counts and cost, nothing is sent
-gbrain facts catch-up --since 2026-12-01 --apply --max-usd 2    # makes the facts, stops at $2
+gbrain facts catch-up --since 2026-12-01 --apply                # makes the facts, once the user agrees
 ```
 
 The command takes pages recorded as skipped because extraction was off, a
@@ -75,9 +75,10 @@ is taken only once the exclusions allow it. With `--since` it also takes pages
 changed since that date that have no record, such as those of a sync of more
 than 50 pages, which makes no facts. Conversations on your list are never sent.
 
-- Without `--apply` nothing is sent. Show the user the pages and the cost, and
-  use the amount they approve for `--max-usd`. A paid run without it stops at $1.
-  A call starts only if its highest possible cost still fits.
+- Without `--apply` nothing is sent. Show the user the pages, the model and the
+  estimated cost, and add `--apply` only once they agree. `--max-usd <n>` stops
+  the run at an amount, if they want one: a call starts only if its highest
+  possible cost still fits.
 - One run takes up to 100 pages; `--limit` changes that. Run it again for the rest.
 - With the default model, `anthropic:claude-haiku-5-5`, 100 notes cost at most about $0.13, and usually less. A larger
   model costs many times that. The preview names the model that will run (`facts.extraction_model`) and uses its price.

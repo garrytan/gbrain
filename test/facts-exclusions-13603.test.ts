@@ -564,15 +564,15 @@ for (const backend of testBackends()) {
         expect(await runFactsCatchUp(w.engine, { sourceId: 'default', apply: true, maxUsd: 0.000001 })).toMatchObject({ done: 0, stopped: 'budget', failed: [] });
         expect(w.sent).toEqual([]);
         expect(await runFactsCatchUp(w.engine, { sourceId: 'default' })).toMatchObject({ pages: 3, by_reason: { extraction_disabled: 3 } });
-        // Without an amount the limit is $1; at the last price below one call costs more. The estimate follows the model that is set.
+        // The estimate follows the model that is set.
         const cheap = (await runFactsCatchUp(w.engine, { sourceId: 'default' })).estimated_usd!;
         await w.engine.setConfig('facts.extraction_model', 'anthropic:claude-opus-5-5');
         const dear = await runFactsCatchUp(w.engine, { sourceId: 'default' });
-        expect(dear).toMatchObject({ model: 'anthropic:claude-opus-5-5', limit_usd: 1 });
+        expect(dear).toMatchObject({ model: 'anthropic:claude-opus-5-5', limit_usd: null });
         expect(dear.estimated_usd!).toBeGreaterThan(cheap * 3);
         const price = (rate: number, model = 'anthropic:claude-opus-5-5') => w.engine.setConfig('pricing.overrides', JSON.stringify({ [model]: { input: rate, output: rate } }));
         await price(100_000);
-        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', apply: true })).toMatchObject({ done: 0, stopped: 'budget', limit_usd: 1 });
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', apply: true, maxUsd: 1 })).toMatchObject({ done: 0, stopped: 'budget', limit_usd: 1 });
         // A page of dense text can bill several times the estimate, so a call starts only if its worst case fits.
         await w.engine.setConfig('pricing.overrides', JSON.stringify({ 'anthropic:claude-opus-5-5': { input: 100, output: 0 } }));
         const each = (await runFactsCatchUp(w.engine, { sourceId: 'default' })).estimated_usd! / 3;
@@ -580,8 +580,10 @@ for (const backend of testBackends()) {
         expect(w.sent).toEqual([]);
         await w.engine.setConfig('facts.extraction_model', 'anthropic:claude-unknown-9');
         expect(await runFactsCatchUp(w.engine, { sourceId: 'default' })).toMatchObject({ model: 'anthropic:claude-unknown-9', estimated_usd: null });
-        await expect(runFactsCatchUp(w.engine, { sourceId: 'default', apply: true })).rejects.toThrow('No price is known');
+        await expect(runFactsCatchUp(w.engine, { sourceId: 'default', apply: true, maxUsd: 5 })).rejects.toThrow('No price is known');
         expect(w.sent).toEqual([]);
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', apply: true })).toMatchObject({ done: 3, stopped: null, limit_usd: null }); // no amount named: no limit, and no price needed
+        expect(w.sent).toHaveLength(3);
       });
     }, 180_000);
 

@@ -35,8 +35,6 @@ import { resolveDefaultVisibility } from './visibility.ts';
 const STOPPED = 'catch_up_stopped';
 export const CATCH_UP_REASONS = ['extraction_disabled', 'excluded_conversation', 'missing_write_authority', 'stale_write_authority', STOPPED] as const;
 export const CATCH_UP_DEFAULT_LIMIT = 100;
-/** Dollars a paid run may spend when the caller names no amount. */
-export const CATCH_UP_DEFAULT_MAX_USD = 1;
 const NO_RECORD = 'changed_since';
 const LEAD_CHARS = 8_000;
 const BATCH = 200;
@@ -61,8 +59,8 @@ export interface CatchUpReport {
   done: number;
   facts_inserted: number;
   spent_usd: number;
-  /** What a paid run may spend at most: --max-usd, or the default. */
-  limit_usd: number;
+  /** What the caller said a paid run may spend at most; null when they named no amount. */
+  limit_usd: number | null;
   failed: Array<{ slug: string; error: string }>;
   stopped: 'budget' | null;
 }
@@ -151,8 +149,8 @@ async function extractPage(engine: BrainEngine, sourceId: string, { row, page }:
 
 export async function runFactsCatchUp(engine: BrainEngine, opts: CatchUpOptions): Promise<CatchUpReport> {
   if (await guestSourceSkip(engine, 'facts_backstop', opts.sourceId)) throw opError('invalid_params', `${opts.sourceId} is a guest source; facts are never made from it.`, 'Pass another source with --source.');
-  const maxUsd = opts.maxUsd ?? CATCH_UP_DEFAULT_MAX_USD;
-  if (!(Number.isFinite(maxUsd) && maxUsd > 0)) throw opError('invalid_params', 'The spending limit must be an amount in dollars above 0.', 'Pass --max-usd <amount>; the preview shows the estimated cost.');
+  const maxUsd = opts.maxUsd;
+  if (maxUsd !== undefined && !(Number.isFinite(maxUsd) && maxUsd > 0)) throw opError('invalid_params', 'The spending limit must be an amount in dollars above 0.', 'Pass --max-usd <amount>; the preview shows the estimated cost.');
   if (opts.apply && !await isFactsExtractionEnabled(engine)) {
     throw opError('config_error', 'Fact extraction is switched off, so nothing was sent.', 'Switch it on first: gbrain config set facts.extraction_enabled true. New pages and saved sessions then give facts again, too.');
   }
@@ -168,9 +166,9 @@ export async function runFactsCatchUp(engine: BrainEngine, opts: CatchUpOptions)
   const report: CatchUpReport = { source_id: opts.sourceId, applied: opts.apply === true, pages: notes.picked.length, conversations: slugs.length, by_reason: byReason,
     excluded: notes.excluded.length + talks.excluded.length, has_more: notes.more || talks.more, model,
     origin_not_recorded: notes.picked.filter(({ page }) => !isConversationPage(page) && recordedOrigins(page.frontmatter).length === 0).length,
-    estimated_usd: notesUsd === null || talksUsd === null ? null : notesUsd + talksUsd, done: 0, facts_inserted: 0, spent_usd: 0, limit_usd: maxUsd, failed: [], stopped: null };
+    estimated_usd: notesUsd === null || talksUsd === null ? null : notesUsd + talksUsd, done: 0, facts_inserted: 0, spent_usd: 0, limit_usd: maxUsd ?? null, failed: [], stopped: null };
   if (!opts.apply) return report;
-  if (report.estimated_usd === null) throw opError('no_pricing', `No price is known for ${model}, so the limit of $${maxUsd} can't be kept and nothing was sent.`, `Register its price first: ${pricingSetCommand(model, 'chat')}`);
+  if (maxUsd !== undefined && report.estimated_usd === null) throw opError('no_pricing', `No price is known for ${model}, so the limit of $${maxUsd} can't be kept and nothing was sent.`, `Register its price first: ${pricingSetCommand(model, 'chat')}. Without --max-usd the run needs no price.`);
 
   for (const [lane, list] of [[NOTES, notes.excluded], [CONVERSATIONS, talks.excluded]] as const) for (const slug of list) await recordFactsSkip(engine, opts.sourceId, slug, 'excluded_conversation', lane.pipeline);
   const tracker = new BudgetTracker({ maxCostUsd: maxUsd, worstCaseInput: true, label: 'facts-catch-up', pricingOverrides: await loadPricingOverrides(engine) });
