@@ -2162,6 +2162,19 @@
           "category": "ops",
           "details": {
             "count": 0,
+            "docs": "docs/guides/apple-contacts.md#a-slow-mac",
+            "sources": []
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No Apple Contacts source has read its contacts yet.",
+          "name": "apple_contacts_full_read",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
+          "category": "ops",
+          "details": {
+            "count": 0,
             "docs": "docs/guides/google-connect.md#api-access",
             "sources": []
           },

@@ -378,6 +378,7 @@ export const timelineHistoryEntry: DoctorEntry = {
     'stale_embedding_effects',
     'google_file_modes',
     'google_calendar_readable',
+    'apple_contacts_full_read',
     'google_api_access',
     'atom_retirements_restorable',
     'atom_fence_rows',

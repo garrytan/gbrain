@@ -735,6 +735,10 @@
       },
       {
         "category": "ops",
+        "name": "apple_contacts_full_read"
+      },
+      {
+        "category": "ops",
         "name": "google_api_access"
       },
       {

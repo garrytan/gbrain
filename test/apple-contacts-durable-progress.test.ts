@@ -465,7 +465,7 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     const { id, run } = await syncedSource(6);
     stub.upsert('c-tara', worker('tara'));
     await run();
-    stub.upsert('c-tara', { ...worker('timo'), organization: 'Quarry Example', job_title: 'Buyer' });
+    stub.upsert('c-tara', { ...worker('timo'), given_name: 'tara', organization: 'Quarry Example', job_title: 'Buyer' });
     let failed = false;
     const moved = async () => (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND frontmatter->>'apple_contact_id'='c-tara' AND frontmatter->>'role'='Buyer'`, [id])).length === 1;
     await run({}, new Proxy(engine, { get(target, key) {
