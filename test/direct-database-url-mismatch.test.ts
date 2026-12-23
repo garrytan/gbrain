@@ -595,4 +595,25 @@ describePg('GBRAIN_DIRECT_DATABASE_URL live Postgres route cross-check', () => {
     });
     await engine.disconnect();
   }, 60_000);
+
+  test('a direct login that may not run current_database() is accepted on the same database and refused on another one', async () => {
+    const role = `gbrain_test_noname_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const pools: ReturnType<typeof postgres>[] = [];
+    const open = (url: string) => { const p = postgres(url, { max: 1, prepare: false, onnotice: () => undefined }); pools.push(p); return p; };
+    const as = (url: string) => { const u = new URL(url); u.username = role; u.password = 'gbtest'; return u.toString(); };
+    await admin.unsafe(`CREATE ROLE ${role} LOGIN PASSWORD 'gbtest'`);
+    try {
+      const main = open(newUrl);
+      for (const owner of [main, open(oldUrl)]) await owner.unsafe('REVOKE EXECUTE ON FUNCTION pg_catalog.current_database() FROM PUBLIC');
+      const [same, other] = [open(as(newUrl)), open(as(oldUrl))];
+      const labels = { mainTarget: 'a/new', directTarget: 'b/direct', requireServerProof: true };
+      for (const p of [same, other]) await expect(p`SELECT current_database()`.then(() => 'allowed')).rejects.toMatchObject({ code: '42501' });
+      await expect(verifyPoolsReachSameDatabase(main, same, labels)).resolves.toBeUndefined();
+      await expect(verifyPoolsReachSameDatabase(main, other, labels)).rejects.toMatchObject({ code: 'direct_database_mismatch' });
+    } finally {
+      for (const url of [newUrl, oldUrl]) await open(url).unsafe('GRANT EXECUTE ON FUNCTION pg_catalog.current_database() TO PUBLIC').catch(() => undefined);
+      await Promise.all(pools.map((p) => p.end({ timeout: 5 })));
+      await admin.unsafe(`DROP ROLE IF EXISTS ${role}`);
+    }
+  }, 60_000);
 });

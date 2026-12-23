@@ -148,10 +148,11 @@ export async function verifyPoolsReachSameDatabase(
       };
       const [r] = await run(pool`SELECT current_database()::text AS db`); // engine-sql-ok: postgres-only dual-pool fallback
       const [sys] = await run(pool`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid`); // engine-sql-ok: postgres-only dual-pool fallback
-      return {
-        db: ((r as { db?: string | null } | undefined)?.db) ?? null,
-        sysid: ((sys as { sysid?: string | null } | undefined)?.sysid) ?? null,
-      };
+      const sysid = ((sys as { sysid?: string | null } | undefined)?.sysid) ?? null;
+      let db = ((r as { db?: string | null } | undefined)?.db) ?? null;
+      // current_catalog is the same name, and no role can be denied it; with a known server it completes the proof.
+      if (!db && sysid) db = ((await run(pool`SELECT current_catalog::text AS db`))[0] as { db?: string | null } | undefined)?.db ?? null; // engine-sql-ok: postgres-only dual-pool fallback
+      return { db, sysid };
     };
     const [m, d] = await Promise.all([readId(readPool, true), readId(directPool, false)]);
     if (m.db && d.db && m.db !== d.db) {
