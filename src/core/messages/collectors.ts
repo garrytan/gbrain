@@ -88,12 +88,18 @@ interface Running {
 
 export class PairingRefused extends Error {}
 
-function collectorCommand(): { cmd: string[]; env: Record<string, string> } {
+/** All that a process with an outside chat client gets of the server's settings: no database address, no model keys. */
+export function clientEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const name of ['PATH', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'HTTPS_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS']) {
     const value = process.env[name];
     if (value) env[name] = value;
   }
+  return env;
+}
+
+function collectorCommand(): { cmd: string[]; env: Record<string, string> } {
+  const env = clientEnv();
   const script = join(import.meta.dir, 'child.ts');
   return import.meta.dir.startsWith('/$bunfs') || !existsSync(script)
     ? { cmd: [process.execPath], env: { ...env, GBRAIN_INTERNAL_MESSAGE_COLLECTOR: '1' } }
@@ -151,7 +157,7 @@ export class MessageCollectors {
   connection(app: MessageApp): MessageConnection {
     const queue = this.queue(app);
     return queue ? messageConnection(queue)
-      : { app, state: 'off', account_label: null, last_message_at: null, last_ok_at: null, report_good_until: null, off_since: null, unsaved_messages: 0, held_messages: 0, problem: null };
+      : { app, state: 'off', account_label: null, last_message_at: null, last_ok_at: null, report_good_until: null, off_since: null, unsaved_messages: 0, held_groups: 0, problem: null };
   }
 
   pairing(app: Collected): Pairing | null { return this.pairings.get(app) ?? null; }

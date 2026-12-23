@@ -10,7 +10,7 @@ import { Outbox, TAKE_WITHIN_MS } from '../src/core/messages/outbox.ts';
 import { ensurePackages, type PackageSet } from '../src/core/messages/packages.ts';
 import { MessageQueue } from '../src/core/messages/queue.ts';
 import { refuseFrame, type Frame } from '../src/core/messages/whatsapp/gate.ts';
-import { openWith, sealWith, WhatsAppLogin, type BaileysLogin } from '../src/core/messages/whatsapp/login.ts';
+import { linkedTo, openWith, sealWith, WhatsAppLogin, type BaileysLogin } from '../src/core/messages/whatsapp/login.ts';
 import { importRaw } from '../src/core/messages/whatsapp/move.ts';
 import { WHATSAPP_PACKAGES } from '../src/core/messages/whatsapp/package-list.ts';
 import { contentOf, type BaileysRead } from '../src/core/messages/whatsapp/read.ts';
@@ -34,8 +34,13 @@ describe('what may be sent to WhatsApp', () => {
     for (const [tag, attrs, content] of refused) expect([tag, attrs, sent(tag, attrs, content)]).toEqual([tag, attrs, false]);
   });
 
-  test('a message of the owner’s, by its ID, and no other', () => {
-    const mine = (frame: Frame) => refuseFrame(frame, own, id => id === '3EB0MINE') === null;
+  test('a message of the owner’s, by its ID and only to whom he sends it, and no other', () => {
+    const dana = '15550001111@s.whatsapp.net';
+    const mine = (frame: Frame) => refuseFrame(frame, own, (id, to) => id === '3EB0MINE' && to === dana) === null;
+    const to = (attrs: Frame['attrs']) => mine({ tag: 'message', attrs: { id: '3EB0MINE', type: 'text', ...attrs } });
+    // The second is a copy for the owner's own phone.
+    expect([to({ to: dana }), to({ to: '15550009999:0@s.whatsapp.net', recipient: dana })]).toEqual([true, true]);
+    expect([to({ to: '15550002222@s.whatsapp.net' }), to({ to: '15550002222@s.whatsapp.net', recipient: dana }), to({ to: '15550009999:0@s.whatsapp.net', recipient: '15550002222@s.whatsapp.net' }), to({ to: '15550009999:0@s.whatsapp.net' }), to({})]).toEqual([false, false, false, false, false]);
     expect(mine({ tag: 'message', attrs: { id: '3EB0MINE', to: '15550001111@s.whatsapp.net', type: 'text' } })).toBe(true);
     for (const attrs of [{ id: '3EB0OTHER', to: '15550001111@s.whatsapp.net' }, { to: '15550001111@s.whatsapp.net' }]) expect(mine({ tag: 'message', attrs })).toBe(false);
     expect(mine({ tag: 'chatstate', attrs: { id: '3EB0MINE' } })).toBe(false);
@@ -89,10 +94,37 @@ describe('the saved login', () => {
     void login.decrypting(async () => { await login.keys.set({ session: { b: 2 }, 'pre-key': { '5': null as unknown } }); await login.keys.set({ session: { b: 3, d: 1 } }); return new Promise<Uint8Array>(() => {}); }, () => {});
     await login.keys.set({ session: { c: 2 } });
     await Bun.sleep(1);
-    expect(await login.keys.get('session', ['b', 'd'])).toEqual({ b: 3, d: 1 });
+    expect([login.read('session', 'b'), login.read('session', 'd')]).toEqual([3, 1]);
     const after = open(queue);
     expect(await after.keys.get('session', ['a', 'b', 'c', 'd'])).toEqual({ a: 2, b: 1, c: 2 });
     expect(await after.keys.get('pre-key', ['5'])).toEqual({ '5': 'used once' });
+  });
+
+  test('nobody builds on the keys of a decryption that could still be undone', async () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    const login = open(queue);
+    await login.keys.set({ session: { dana: 'S0' } });
+    const changed = Promise.withResolvers<void>();
+    const goOn = Promise.withResolvers<void>();
+    const first = login.decrypting(async () => { await login.keys.set({ session: { dana: 'S1' }, 'lid-mapping': { x: 'y' } }); changed.resolve(); await goOn.promise; return new Uint8Array(); }, () => {});
+    await changed.promise;
+    // The process dies here: a send and the next message of the same person have changed nothing yet.
+    const order: string[] = [];
+    const send = (async () => { const { dana } = await login.keys.get('session', ['dana']); order.push(`send reads ${dana}`); await login.keys.set({ session: { dana: 'S2' } }); })();
+    const next = login.decrypting(async () => { await login.keys.set({ session: { dana: 'S3' } }); return new Uint8Array(); }, () => {});
+    expect(await login.keys.get('lid-mapping', ['x'])).toEqual({ x: 'y' });
+    await Bun.sleep(5);
+    const died = new MessageQueue('whatsapp', ':memory:');
+    const copy = (table: string) => { for (const row of queue.db.query<Record<string, any>, []>(`SELECT * FROM ${table}`).all()) died.db.query(`INSERT INTO ${table}(${Object.keys(row).join(',')}) VALUES(${Object.keys(row).map(() => '?').join(',')})`).run(...Object.values(row)); };
+    open(died);
+    copy('login'); copy('undo');
+    expect(order).toEqual([]);
+    expect(await open(died).keys.get('session', ['dana'])).toEqual({ dana: 'S0' });
+    goOn.resolve();
+    await Promise.all([first, send, next]);
+    expect(order).toHaveLength(1);
+    expect(['S2', 'S3']).toContain(login.read('session', 'dana') as string);
+    expect(open(queue).read('session', 'dana')).toBe(login.read('session', 'dana'));
   });
 
   test('a message that can’t be put on disk ends the process before its text goes on', async () => {
@@ -186,14 +218,14 @@ describe('the download of the client', () => {
       expect(sum).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
     }
     expect(bundle).toBe('node_modules/baileys/lib/index.js');
-    expect(patches.map(p => p.file)).toEqual(['node_modules/baileys/lib/Socket/socket.js']);
+    expect(patches.map(p => p.file.replace('node_modules/baileys/lib/Socket/', ''))).toEqual(['socket.js', 'messages-recv.js', 'messages-recv.js']);
   });
 });
 
 describe('what a message says', () => {
-  const lib = { extractMessageContent: (m: any) => m, getContentType: (m: any) => Object.keys(m)[0] } as unknown as BaileysRead;
+  const lib = { normalizeMessageContent: (m: any) => m } as unknown as BaileysRead;
+  const says = (message: Record<string, any>) => contentOf(message, lib);
   test('each kind has words, an unknown one is named, and only housekeeping has none', () => {
-    const says = (message: Record<string, any>) => contentOf(message, lib);
     expect(says({ conversation: 'hi' })).toEqual({ text: 'hi', attachments: [] });
     expect(says({ imageMessage: { caption: 'us' } })).toEqual({ text: 'us', attachments: ['photo'] });
     expect(says({ audioMessage: { ptt: true } })).toEqual({ text: null, attachments: ['voice note'] });
@@ -202,6 +234,26 @@ describe('what a message says', () => {
     expect(says({ pollCreationMessageV3: { name: 'When?', options: [{ optionName: '3' }] } })).toEqual({ text: 'Poll: When?\n- 3', attachments: [] });
     expect(says({ brandNewMessage: {} })!.attachments[0]).toContain('brandNew');
     expect(says({ protocolMessage: {} })).toBeNull();
+    expect(says({ messageContextInfo: {}, senderKeyDistributionMessage: {} })).toBeNull();
+    expect(says({ messageContextInfo: {}, conversation: 'hi' })).toEqual({ text: 'hi', attachments: [] });
+  });
+
+  test('spaces and blank lines stay as they were written', () => {
+    expect(says({ extendedTextMessage: { text: '    return 1\n' } })!.text).toBe('    return 1\n');
+    expect(says({ imageMessage: { caption: '  examples\n' } })!.text).toBe('  examples\n');
+    expect(says({ extendedTextMessage: { text: '' } })!.text).toBeNull();
+  });
+
+  test('every word of a message with buttons, a list or an unknown kind is kept, and nothing of the one it answers', () => {
+    const contextInfo = { quotedMessage: { conversation: 'somebody else’s words' } };
+    const image = { caption: 'Picture', url: 'https://example.com/x', mimetype: 'image/jpeg' };
+    expect(says({ interactiveMessage: { header: { imageMessage: image, hasMediaAttachment: true }, body: { text: '  Please bring the bike' }, footer: { text: '3pm' }, contextInfo,
+      nativeFlowMessage: { buttons: [{ name: 'quick_reply', buttonParamsJson: '{"display_text":"Yes","id":"1"}' }] } } })).toEqual({ text: 'Picture\n  Please bring the bike\n3pm\nYes', attachments: ['photo'] });
+    expect(says({ buttonsMessage: { contentText: 'Coming?', footerText: 'Lunch', buttons: [{ buttonId: 'b1', buttonText: { displayText: 'Yes' }, type: 1 }], imageMessage: image } })).toEqual({ text: 'Coming?\nLunch\nYes\nPicture', attachments: ['photo'] });
+    expect(says({ templateMessage: { hydratedTemplate: { documentMessage: { fileName: 'plan.pdf' }, hydratedContentText: 'Your plan', hydratedFooterText: 'Bye' } } })).toEqual({ text: 'plan.pdf\nYour plan\nBye', attachments: ['document'] });
+    expect(says({ listMessage: { title: 'Menu', description: 'Pick', buttonText: 'Open', sections: [{ title: 'Pizza', rows: [{ title: 'Large', description: 'for two', rowId: 'r1' }] }] } })!.text).toBe('Menu\nPick\nOpen\nPizza\nLarge\nfor two');
+    expect(says({ productMessage: { product: { title: 'Bike', description: 'Red' }, body: 'Still there?' } })).toEqual({ text: 'Bike\nRed\nStill there?', attachments: ['something GBrain can\'t show yet (product)'] });
+    expect(says({ contactMessage: { displayName: 'Eve', vcard: 'BEGIN:VCARD\nFN:Eve\nTEL;type=CELL;waid=15550002222:+1 555 000 2222\nitem1.EMAIL:eve@example.com\nEND:VCARD' } })!.attachments).toEqual(['contact: Eve (+1 555 000 2222, eve@example.com)']);
   });
 });
 
@@ -234,6 +286,16 @@ describe('taking over the messages another program wrote down', () => {
     } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test('a hidden ID whose number only a later message names adds nothing twice', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'raw-messages-'));
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    try {
+      const file = write(dir, '2026-12-22.jsonl', [row('A1', { jid: '900000000001111@lid' }), row('A2', { jid: '900000000001111@lid', alt: '15550001111@s.whatsapp.net' })]);
+      expect((await importRaw([file], queue)).added).toBe(2);
+      expect((await importRaw([file], queue)).added).toBe(0);
+    } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('a damaged or unfinished line is named and keeps nothing else out', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'raw-messages-'));
     const queue = new MessageQueue('whatsapp', ':memory:');
@@ -254,7 +316,7 @@ describe('the outbox', () => {
       expect(outbox.add('a', 'chat', 'one', 5000).at).toBe(1000);
       expect(() => outbox.add('a', 'chat', 'two')).toThrow('another message');
       expect(() => outbox.add('a', 'other', 'one')).toThrow('another message');
-      expect(outbox.textOf(outbox.get('a')!.wireId)).toBeNull();
+      expect(outbox.leftAs(outbox.get('a')!.wireId)).toBeNull();
       expect(outbox.take(1001)!.id).toBe('a');
       expect(outbox.take(1002)).toBeNull();
       expect(outbox.withdraw('a', 'late')).toBe(false);
@@ -266,6 +328,32 @@ describe('the outbox', () => {
       outbox.add('c', 'chat', 'taken back', 9e9);
       expect(outbox.withdraw('c', 'no connection')).toBe(true);
       expect(outbox.take(9e9 + 1)).toBeNull();
+    } finally { queue.close(); }
+  });
+
+  test('once the other phone has the message, nothing makes it unknown again', () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    try {
+      const outbox = new Outbox(queue);
+      const { wireId } = outbox.add('a', 'chat', 'one');
+      outbox.take();
+      outbox.receipt('a', false, 5000);
+      outbox.settle('a', 'unknown', 'no answer');
+      expect(outbox.get('a')).toMatchObject({ state: 'sent', deliveredAt: 5000, message: null });
+      expect(outbox.leftAs(wireId)!.to).toBe('chat');
+      outbox.goesTo('a', 'real chat');
+      expect(outbox.leftAs(wireId)!.to).toBe('real chat');
+    } finally { queue.close(); }
+  });
+
+  test('nothing asked for under one link goes out under the next', () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    try {
+      const outbox = new Outbox(queue);
+      outbox.add('a', 'chat', 'one');
+      linkedTo(queue, '15550009999@s.whatsapp.net');
+      expect(outbox.take()).toBeNull();
+      expect(outbox.get('a')).toMatchObject({ state: 'failed' });
     } finally { queue.close(); }
   });
 

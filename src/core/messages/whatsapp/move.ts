@@ -8,8 +8,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { JsonLines } from '../json-lines.ts';
 import { holdLock, messagesDir, openQueue, type MessageQueue } from '../queue.ts';
 import { makeDirectory } from './directory.ts';
-import { linkedTo, WhatsAppLogin, type BaileysLogin, type Creds } from './login.ts';
-import { toMessages, type BaileysRead } from './read.ts';
+import { accountOf, linkedTo, WhatsAppLogin, type BaileysLogin, type Creds } from './login.ts';
+import { samePeople, toMessages, type BaileysRead } from './read.ts';
 
 export interface BaileysFolder extends BaileysLogin {
   useMultiFileAuthState(folder: string): Promise<{ state: { creds: Creds; keys: { list(type: string): AsyncIterable<[string, unknown]> } } }>;
@@ -27,21 +27,23 @@ export async function moveLogin(folder: string, root: string | undefined, key: U
     if (WhatsAppLogin.exists(queue)) throw new Error('GBrain has a WhatsApp login already, so nothing was moved.');
     const { state } = await baileys.useMultiFileAuthState(folder);
     if (!state.creds.me?.id) throw new Error('The login in this folder was never linked.');
+    const before = queue.get('account');
+    if (before && before !== accountOf(state.creds.me.id)) throw new Error('This login belongs to another WhatsApp account than the messages here, so nothing was moved.');
     const records: Array<{ type: string; id: string; value: unknown }> = [];
     for (const type of TYPES) for await (const [id, value] of state.keys.list(type)) records.push({ type, id, value });
     const read = new Set(records.map(({ type, id }) => `${type}-${id}.json`.replace(/\//g, '__').replace(/:/g, '-')));
     const left = files.filter(name => name !== 'creds.json' && !read.has(name));
     if (left.length) throw new Error(`${left.length} of the ${files.length} files in the folder could not be read, so nothing was moved.`);
     const login = new WhatsAppLogin(queue, key, baileys, error => { throw error; });
-    login.replace(state.creds, records);
     const text = (value: unknown) => JSON.stringify(value, baileys.BufferJSON.replacer);
-    const moved = new Map([...login.records()].map(r => [`${r.type}/${r.id}`, text(r.value)]));
     const wanted = new Map([...records, { type: 'creds', id: '', value: state.creds }].map(r => [`${r.type}/${r.id}`, text(r.value)]));
-    if (!isDeepStrictEqual(moved, wanted)) {
-      WhatsAppLogin.forget(queue);
-      throw new Error('The copy of the login is not the same as the original, so it was deleted again.');
-    }
-    linkedTo(queue, state.creds.me.id);
+    // In one step: a login that is here but not turned on counts as an unfinished link, which the server ends at WhatsApp.
+    queue.tx(() => {
+      login.replace(state.creds, records);
+      const moved = new Map([...login.records()].map(r => [`${r.type}/${r.id}`, text(r.value)]));
+      if (!isDeepStrictEqual(moved, wanted)) throw new Error('The copy of the login is not the same as the original, so nothing was moved.');
+      linkedTo(queue, state.creds.me!.id);
+    });
     return { records: records.length };
   } finally { queue.close(); lock.close(); }
 }
@@ -50,12 +52,12 @@ type Line = { kind: 'name'; jid: string; name: string } | { kind: 'lid'; lid: st
   | { kind?: undefined; id: string; jid: string; alt?: string | null; fromMe: boolean; who?: string | null; whoAlt?: string | null; push?: string | null; ts: number; text: string };
 
 const plain = (id: string | null | undefined): string => (id ?? '').replace(/[:_]\d+(?=@)/, '');
-const wire = { jidNormalizedUser: plain, toNumber: Number, extractMessageContent: (m: unknown) => m, getContentType: () => 'conversation' } as unknown as BaileysRead;
+const wire = { jidNormalizedUser: plain, toNumber: Number, normalizeMessageContent: (m: unknown) => m } as unknown as BaileysRead;
 
 /** Puts the messages of the files into the queue; running it again adds nothing twice. `damaged` names the lines nobody can read. */
 export async function importRaw(paths: readonly string[], queue: MessageQueue): Promise<{ lines: number; added: number; damaged: string[] }> {
   const damaged = new Set<string>();
-  const directory = makeDirectory(queue, () => ({ id: '' }));
+  const directory = makeDirectory(queue);
   const read = async function* (): AsyncGenerator<Line> {
     for (const path of paths) {
       const lines = new JsonLines();
@@ -75,6 +77,7 @@ export async function importRaw(paths: readonly string[], queue: MessageQueue): 
   for await (const line of read()) {
     if (line.kind === 'name' && line.name) directory.rename(plain(line.jid), line.name, true);
     if (line.kind === 'lid') directory.same(plain(line.lid), plain(line.pn));
+    if (!line.kind) for (const pair of [[line.jid, line.alt], [line.who, line.whoAlt]]) samePeople(plain(pair[0]), plain(pair[1]), directory);
     if (line.kind !== 'group') continue;
     if (line.name) directory.rename(line.jid, line.name, true);
     for (const { lid, pn } of line.members ?? []) if (lid && pn) directory.same(plain(lid), plain(pn));

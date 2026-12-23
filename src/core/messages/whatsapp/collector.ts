@@ -10,7 +10,7 @@ import type { PairingProblem } from '../pairing.ts';
 import { makeDirectory } from './directory.ts';
 import { refuseFrame, type Frame } from './gate.ts';
 import { accountOf, linkedTo, WhatsAppLogin, type BaileysLogin, type Creds } from './login.ts';
-import { isIgnoredChat, readArrival, toMessages, type BaileysRead, type Stanza, type WireMessage } from './read.ts';
+import { isGroup, isIgnoredChat, readArrival, toMessages, type Arrival, type BaileysRead, type MessageKey, type Stanza, type WireMessage } from './read.ts';
 
 interface SignalRepository {
   decryptMessage(args: { ciphertext: Uint8Array } & Record<string, unknown>): Promise<Uint8Array>;
@@ -67,7 +67,9 @@ const WAITS = { report: 45_000, first: 1000, most: 60_000, unlink: 15_000,
   /** Between two looks into the outbox. */
   outbox: 500,
   /** How long nothing that arrives may be decryptable before the owner sees it, and before he is asked for a new link. */
-  unreadable: 10 * 60_000, outdated: 24 * 60 * 60_000 };
+  unreadable: 10 * 60_000, outdated: 24 * 60 * 60_000,
+  /** How long WhatsApp and the sender's phone get to send a message again that could not be decrypted. */
+  unread: 24 * 60 * 60_000 };
 /** Longer than two reports, so that one late report isn't shown as a dead collector. */
 const GOOD_FOR = 2 * 60_000 + 15_000;
 const LOGIN_OVER: Readonly<Record<number, { code: string; message: string }>> = {
@@ -80,10 +82,12 @@ const RESTART = 515;
 /** WhatsApp no longer accepts the version of its web client that the library names. */
 const TOO_OLD = 405;
 
-const silent = { level: 'silent', child: () => silent, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} };
+/** The kind of a message WhatsApp's library could not decrypt. */
+const UNREADABLE = 2;
+/** The library's answer to a message whose key was used before: it is here already. */
+const ALREADY_READ = '487';
 
-/** How long WhatsApp and the sender's phone get to send a message again that could not be decrypted. */
-const UNREAD_WAIT_MS = 24 * 60 * 60_000;
+const silent = { level: 'silent', child: () => silent, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} };
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
   if (signal.aborted) return resolve();
@@ -101,11 +105,26 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
   let socket: Socket | null = null;
   let open = false;
   queue.db.exec('CREATE TABLE IF NOT EXISTS unread (id TEXT PRIMARY KEY, wire TEXT NOT NULL, since INTEGER NOT NULL)');
-  const directory = makeDirectory(queue, () => ({ id: login.creds.me?.id ?? '', lid: login.creds.me?.lid }),
-    async lid => await socket?.signalRepository.lidMapping.getPNForLID(lid).catch(() => null) ?? null);
+  const directory = makeDirectory(queue, async lid => await socket?.signalRepository.lidMapping.getPNForLID(lid).catch(() => null) ?? null);
+  /** Puts what arrived on disk, with who the owner was then: only that says which messages are his own. */
+  const keepArrival = (id: string, from: { stanza: Stanza } | { wire: WireMessage }, plain: Uint8Array) => {
+    const { id: pn, lid } = login.creds.me!;
+    queue.arrive(JSON.stringify({ ...from, me: { id: pn, lid } } satisfies Arrival), plain);
+    queue.db.query('DELETE FROM unread WHERE id=?').run(id);
+    seen.add(id);
+  };
+  /**
+   * Baileys calls this before it tells WhatsApp that a message has arrived. Most are on disk by then; what comes without
+   * the decryption below, such as a bot's answer, is put there now.
+   */
+  const beforeReceipt = ({ key, message, messageTimestamp, pushName, participant }: WireMessage) => {
+    if (!key.id || !message || seen.has(key.id) || foreign() || isIgnoredChat(key.remoteJid)) return;
+    try { keepArrival(key.id, { wire: { key, messageTimestamp: baileys.toNumber(messageTimestamp), pushName, participant } }, baileys.proto.Message.encode(message).finish()); } catch (error) { abort(error); }
+    void read();
+  };
   /** The stanza each encrypted part came in, by its bytes, until it has been decrypted. */
   const stanzas = new WeakMap<Uint8Array, Stanza>();
-  /** Messages the decryption below has put on disk and Baileys has not reported yet. */
+  /** Messages that are on disk and that Baileys has not reported yet. */
   const seen = new Set<string>();
   let received = 0;
   let run = 0;
@@ -144,10 +163,7 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
       if (foreign()) return;
       const stanza = stanzas.get(sealed);
       if (!stanza) throw new Error('A message was decrypted that came in no stanza.');
-      queue.arrive(JSON.stringify({ stanza }), plain);
-      seen.add(stanza.attrs.id!);
-      queue.set('unreadable', null);
-      queue.db.query('DELETE FROM unread WHERE id=?').run(stanza.attrs.id!);
+      keepArrival(stanza.attrs.id!, { stanza }, plain);
     };
     const { decryptMessage, decryptGroupMessage } = repository;
     repository.decryptMessage = args => login.decrypting(() => decryptMessage.call(repository, args), keep(args.ciphertext)).finally(() => void read());
@@ -158,21 +174,35 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
   /** The messages in a row that could not be decrypted: each is asked for again, and one that can be read ends the row. */
   const unreadable = (): { since: number; n: number } | null => JSON.parse(queue.get('unreadable') ?? 'null');
 
-  /** What reached us without the decryption above, such as a bot's answer, and what could not be decrypted at all. */
+  /** A message that isn't readable yet: it may be sent again, and if it isn't, its chat says that one is missing. */
+  const waitFor = ({ key, messageTimestamp, pushName }: WireMessage) => queue.db.query('INSERT OR IGNORE INTO unread(id,wire,since) VALUES(?,?,?)')
+    .run(key.id!, JSON.stringify({ key, messageTimestamp: baileys.toNumber(messageTimestamp), pushName }), Date.now());
+  /** Baileys gives a message up without another word, such as an answer of Meta AI to a question it never saw. */
+  const givenUp = ({ id, to, participant, recipient, error }: Frame['attrs']) => {
+    if (!id || error === ALREADY_READ || seen.has(id) || foreign() || isIgnoredChat(to)) return;
+    waitFor({ key: { id, remoteJid: recipient ?? to, participant, fromMe: isOwn(participant ?? to!) }, messageTimestamp: Math.floor(Date.now() / 1000) });
+  };
+
+  /** What reached us without the ways above, and what could not be decrypted at all. */
   const upserted = async (messages: WireMessage[]) => {
     for (const wire of messages) {
       const id = wire.key.id;
-      if (!id || seen.delete(id) || foreign() || isIgnoredChat(wire.key.remoteJid)) continue;
-      if (wire.message) received += queue.receive(await toMessages(wire, directory, baileys, Date.now()));
-      else if (wire.messageStubType === 2) {
-        queue.db.query('INSERT OR IGNORE INTO unread(id,wire,since) VALUES(?,?,?)').run(id, JSON.stringify({ key: wire.key, messageTimestamp: baileys.toNumber(wire.messageTimestamp), pushName: wire.pushName }), Date.now());
+      if (!id) continue;
+      const kept = seen.delete(id);
+      if (foreign() || isIgnoredChat(wire.key.remoteJid)) continue;
+      // Also when a part of it could be read: a group's new key comes along with a message, and only the message counts.
+      if (wire.messageStubType === UNREADABLE) {
+        waitFor(wire);
         const before = unreadable();
         queue.set('unreadable', JSON.stringify({ since: before?.since ?? Date.now(), n: (before?.n ?? 0) + 1 }));
+        continue;
       }
+      queue.set('unreadable', null);
+      if (!kept && wire.message) received += queue.receive(await toMessages(wire, directory, baileys, Date.now()));
     }
   };
   const giveUpUnread = async () => {
-    for (const row of queue.db.query<{ id: string; wire: string }, [number]>('SELECT id,wire FROM unread WHERE since<?').all(Date.now() - UNREAD_WAIT_MS)) {
+    for (const row of queue.db.query<{ id: string; wire: string }, [number]>('SELECT id,wire FROM unread WHERE since<?').all(Date.now() - waits.unread)) {
       const [message] = await toMessages({ ...JSON.parse(row.wire) as WireMessage, message: { conversation: '' } }, directory, baileys, Date.now());
       queue.tx(() => {
         // A key of its own: should the message still arrive one day, it is added too.
@@ -187,6 +217,11 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
   /** Messages that left this process, and WhatsApp's answer to each: null when it took it, else its error. */
   const left = new Set<string>();
   const answers = new Map<string, string | null>();
+  const own = () => [login.creds.me?.id, login.creds.me?.lid];
+  const isOwn = (id: string) => own().some(mine => !!mine && accountOf(mine) === accountOf(id));
+  /** Whether `id`, a phone number or a hidden ID, is the chat this message went to. */
+  const isTo = async (row: Outgoing, id: string | null | undefined): Promise<boolean> =>
+    !!id && await directory.known(baileys.jidNormalizedUser(id)) === await directory.known(baileys.jidNormalizedUser(row.to));
   const ownMessage = ({ wireId, text, at }: Outgoing, chat: string) =>
     toMessages({ key: { id: wireId, remoteJid: chat, fromMe: true }, message: { conversation: text }, messageTimestamp: Math.floor(at / 1000) }, directory, baileys, at);
   /** Sends one message of the owner's. Only WhatsApp's answer counts as sent; without one nobody knows, so it isn't tried again. */
@@ -200,10 +235,11 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
         if (!account) { outbox.settle(id, 'failed', 'This phone number has no WhatsApp account, so nothing was sent.'); return; }
         to = account.jid;
       }
+      outbox.goesTo(id, to);
       await current.relayMessage(to, { extendedTextMessage: { text } }, { messageId: wireId, awaitServerAck: true });
     } catch (error) { failure = error instanceof Error ? error.message : String(error); }
     const answer = answers.get(wireId);
-    if (answer === null) {
+    if (answer === null || outbox.get(id)?.state === 'sent') {
       const messages = await ownMessage(message, to);
       queue.tx(() => { outbox.settle(id, 'sent', null); queue.receive(messages); });
     } else if (answer !== undefined) outbox.settle(id, 'failed', `WhatsApp refused the message (${answer}).`);
@@ -219,14 +255,19 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
 
   /** One connection, from connecting until it closes; gives WhatsApp's reason. */
   async function connect(): Promise<{ code: number; wasOpen: boolean }> {
-    const own = () => [login.creds.me?.id, login.creds.me?.lid];
     const current = baileys.makeWASocket({
       auth: { creds: login.creds, keys: login.keys }, logger: silent, markOnlineOnConnect: false, syncFullHistory: false,
       shouldIgnoreJid: isIgnoredChat, shouldSyncHistoryMessage: () => false, enableRecentMessageCache: false,
-      getMessage: async (key: { id?: string }) => { const text = outbox.textOf(key.id ?? ''); return text === null ? undefined : { extendedTextMessage: { text } }; },
-      ...(version ? { version } : {}), ...options.connection, makeSignalRepository: keepingRepository, refuseFrame: (frame: Frame) => {
-        const refused = refuseFrame(frame, own(), id => outbox.textOf(id) !== null);
+      // For a phone that could not decrypt it: only one the message went to gets it again.
+      getMessage: async (key: MessageKey) => {
+        const row = outbox.leftAs(key.id ?? '');
+        if (!row || !await isTo(row, key.remoteJid) || (!isGroup(row.to) && key.participant && !isOwn(key.participant) && !await isTo(row, key.participant))) return undefined;
+        return { extendedTextMessage: { text: row.text } };
+      },
+      ...(version ? { version } : {}), ...options.connection, makeSignalRepository: keepingRepository, beforeReceipt, refuseFrame: (frame: Frame) => {
+        const refused = refuseFrame(frame, own(), (id, to) => { const row = outbox.leftAs(id); return !!row && queue.resolve(baileys.jidNormalizedUser(to)) === queue.resolve(baileys.jidNormalizedUser(row.to)); });
         if (!refused && frame.tag === 'message' && frame.attrs.id) left.add(frame.attrs.id);
+        if (frame.tag === 'ack' && frame.attrs.class === 'message' && frame.attrs.error) try { givenUp(frame.attrs); } catch (error) { abort(error); }
         return refused;
       },
     });
@@ -237,11 +278,19 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
       current.ws.on('frame', frame => {
         if (frame instanceof Uint8Array) return;
         if (frame.tag === 'ack' && frame.attrs.class === 'message') answers.set(frame.attrs.id!, frame.attrs.error ?? null);
-        if (frame.tag === 'receipt' && [undefined, 'inactive', 'read', 'played'].includes(frame.attrs.type) && !own().some(id => !!id && accountOf(id) === accountOf(frame.attrs.participant ?? frame.attrs.from!))) {
+        if (frame.tag === 'receipt' && [undefined, 'inactive', 'read', 'played'].includes(frame.attrs.type) && !isOwn(frame.attrs.participant ?? frame.attrs.from!)) {
           const list = Array.isArray(frame.content) ? (frame.content as Stanza[])[0]?.content : null;
           const more = Array.isArray(list) ? (list as Stanza[]).map(item => item.attrs.id!) : [];
-          const late = outbox.receipt([frame.attrs.id!, ...more], ['read', 'played'].includes(frame.attrs.type ?? ''), Number(frame.attrs.t) * 1000 || Date.now());
-          void (async () => { for (const row of late) queue.receive(await ownMessage(row, frame.attrs.from!)); })().catch(abort);
+          const ids = [frame.attrs.id!, ...more];
+          void (async () => {
+            for (const id of ids) {
+              const row = outbox.leftAs(id);
+              if (!row || !await isTo(row, frame.attrs.from)) continue;
+              // It has arrived, whatever WhatsApp's own answer was or will be, so it belongs in the chat now.
+              const messages = row.state === 'sent' ? [] : await ownMessage(row, row.to);
+              queue.tx(() => { outbox.receipt(row.id, ['read', 'played'].includes(frame.attrs.type ?? ''), Number(frame.attrs.t) * 1000 || Date.now()); queue.receive(messages); });
+            }
+          })().catch(abort);
         }
         const parts = Array.isArray(frame.content) ? frame.content as Stanza[] : [];
         if (options.pair && !linked && [frame, ...parts].some(part => /passkey/i.test([part.tag, ...Object.values(part.attrs)].join(' ')))) {

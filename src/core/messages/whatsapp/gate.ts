@@ -28,7 +28,10 @@ const SETS: Readonly<Record<string, (frame: Frame) => boolean>> = {
 /** Receipts that say "this device has it" or "please send it again". `read`, `read-self` and `played` are not among them. */
 const RECEIPTS: ReadonlySet<string | undefined> = new Set([undefined, 'inactive', 'sender', 'peer_msg', 'hist_sync', 'retry']);
 
-function allowed(frame: Frame, own: readonly (string | null | undefined)[], sends: (id: string) => boolean): boolean {
+/** Whether the owner's message with this ID goes to this chat. */
+type Sends = (id: string, to: string) => boolean;
+
+function allowed(frame: Frame, own: readonly (string | null | undefined)[], sends: Sends): boolean {
   const { tag, attrs } = frame;
   switch (tag) {
     case 'ack':
@@ -36,8 +39,11 @@ function allowed(frame: Frame, own: readonly (string | null | undefined)[], send
     case 'receipt': return RECEIPTS.has(attrs.type);
     // Without a type WhatsApp takes a presence as "available".
     case 'presence': return attrs.type === 'unavailable';
-    // One the owner sends, or a question to his own phone for a missing key or message.
-    case 'message': return !!attrs.id && sends(attrs.id) || attrs.category === 'peer' && own.some(id => !!id && userOf(id) === userOf(attrs.to));
+    // One the owner sends, to whom he sends it or to his own other devices, or a question to his own phone for a missing key or message.
+    case 'message': {
+      const toOwn = own.some(id => !!id && userOf(id) === userOf(attrs.to));
+      return !!attrs.id && !!attrs.to && sends(attrs.id, toOwn && attrs.recipient || attrs.to) || attrs.category === 'peer' && toOwn;
+    }
     case 'iq':
       if (attrs.type === 'result') return true;
       if (attrs.type === 'get') return READS.has(attrs.xmlns ?? '');
@@ -46,8 +52,8 @@ function allowed(frame: Frame, own: readonly (string | null | undefined)[], send
   }
 }
 
-/** An error when `frame` may not be sent, else null. `own` are the owner's own IDs; `sends` knows the IDs of his messages. */
-export function refuseFrame(frame: Frame, own: readonly (string | null | undefined)[], sends: (id: string) => boolean = () => false): Error | null {
+/** An error when `frame` may not be sent, else null. `own` are the owner's own IDs; `sends` knows his messages. */
+export function refuseFrame(frame: Frame, own: readonly (string | null | undefined)[], sends: Sends = () => false): Error | null {
   if (allowed(frame, own, sends)) return null;
   const what = [frame.tag, frame.attrs.type, frame.attrs.xmlns].filter(Boolean).join(' ');
   return new Error(`GBrain sends nothing to WhatsApp by itself, so it did not send "${what}".`);

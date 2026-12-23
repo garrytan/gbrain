@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openVault } from '../src/core/creds/vault.ts';
 import { gbrainPath } from '../src/core/config.ts';
-import { loginKey } from '../src/core/messages/collectors.ts';
+import { clientEnv, loginKey } from '../src/core/messages/collectors.ts';
 import { ensurePackages } from '../src/core/messages/packages.ts';
 import { openQueue } from '../src/core/messages/queue.ts';
 import { importRaw, moveLogin, type BaileysFolder } from '../src/core/messages/whatsapp/move.ts';
@@ -37,8 +37,11 @@ if (values.raw) {
 if (values.login) {
   const root = gbrainPath('messages');
   const packages = await ensurePackages(WHATSAPP_PACKAGES, join(root, 'packages'));
-  const baileys = await import(pathToFileURL(join(packages, WHATSAPP_PACKAGES.entry)).href) as BaileysFolder;
   const key = await loginKey(openVault(), 'whatsapp', true);
+  // From here on outside code runs in this process, so it gets what the collector gets.
+  const env = clientEnv();
+  for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
+  const baileys = await import(pathToFileURL(join(packages, WHATSAPP_PACKAGES.entry)).href) as BaileysFolder;
   const { records } = await moveLogin(resolve(values.login), root, Buffer.from(key, 'base64'), baileys);
   console.log(`Moved the login: ${records} records, each compared with the original. gbrain collects WhatsApp from now on.`);
 }

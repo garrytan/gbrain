@@ -2,10 +2,9 @@
 import type { MessageQueue } from '../queue.ts';
 import type { Directory } from './read.ts';
 
-export function makeDirectory(queue: MessageQueue, me: () => Directory['me'], numberOf: (lid: string) => Promise<string | null> = async () => null): Directory {
+export function makeDirectory(queue: MessageQueue, numberOf: (lid: string) => Promise<string | null> = async () => null): Directory {
   queue.db.exec('CREATE TABLE IF NOT EXISTS names (id TEXT PRIMARY KEY, name TEXT NOT NULL, saved INTEGER NOT NULL)');
   const directory: Directory = {
-    get me() { return me(); },
     same(lid, pn) { if (queue.resolve(lid) !== pn) queue.link(lid, pn); },
     async known(id) {
       const known = queue.resolve(id);

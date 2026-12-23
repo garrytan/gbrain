@@ -10,11 +10,12 @@ import { randomBytes } from 'node:crypto';
 import type { MessageQueue } from './queue.ts';
 
 export type SendState = 'waiting' | 'sending' | 'sent' | 'failed' | 'unknown';
-export interface Outgoing { id: string; chat: string; text: string; state: SendState; message: string | null; wireId: string; at: number; deliveredAt: number | null; readAt: number | null }
+/** `to` is the chat as the app itself names it, once the message is on its way. */
+export interface Outgoing { id: string; chat: string; to: string; text: string; state: SendState; message: string | null; wireId: string; at: number; deliveredAt: number | null; readAt: number | null }
 
-const SCHEMA = `CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, chat TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, message TEXT, wire_id TEXT NOT NULL UNIQUE, at INTEGER NOT NULL,
+const SCHEMA = `CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, chat TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, message TEXT, wire_id TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, sent_to TEXT,
   delivered_at INTEGER, read_at INTEGER)`;
-const FIELDS = 'id,chat,text,state,message,wire_id AS wireId,at,delivered_at AS deliveredAt,read_at AS readAt';
+const FIELDS = 'id,chat,coalesce(sent_to,chat) AS "to",text,state,message,wire_id AS wireId,at,delivered_at AS deliveredAt,read_at AS readAt';
 /** How long a message may wait for the collector. */
 export const TAKE_WITHIN_MS = 60_000;
 
@@ -43,13 +44,22 @@ export class Outbox {
     });
   }
 
+  /** The end of a send. It changes nothing when the other side's phone has already said that it has the message. */
   settle(id: string, state: SendState, message: string | null): void {
-    this.queue.db.query('UPDATE outbox SET state=?, message=? WHERE id=?').run(state, message, id);
+    this.queue.db.query("UPDATE outbox SET state=?, message=? WHERE id=? AND state IN ('waiting','sending')").run(state, message, id);
   }
+
+  /** Who the message goes to, written down before it leaves. */
+  goesTo(id: string, to: string): void { this.queue.db.query('UPDATE outbox SET sent_to=? WHERE id=?').run(to, id); }
 
   /** Takes a message back that the collector has not taken; false when it has. */
   withdraw(id: string, message: string): boolean {
     return this.queue.db.query("UPDATE outbox SET state='failed', message=? WHERE id=? AND state='waiting'").run(message, id).changes > 0;
+  }
+
+  /** Takes back whatever still waits, for a login that has just been linked: it was asked for under the one before. */
+  withdrawAll(message: string): void {
+    this.queue.db.query("UPDATE outbox SET state='failed', message=? WHERE state='waiting'").run(message);
   }
 
   /** After a start: whatever was being sent then may or may not have gone out. */
@@ -57,21 +67,13 @@ export class Outbox {
     this.queue.db.query("UPDATE outbox SET state='unknown', message='GBrain stopped while it was sending this. Look at the chat before you send it again.' WHERE state='sending'").run();
   }
 
-  /**
-   * The other side's phone says it has the message, or that it was read; in a group the first one to say so counts.
-   * Returns the messages nobody knew the fate of until now.
-   */
-  receipt(wireIds: readonly string[], read: boolean, at: number): Outgoing[] {
-    return this.queue.tx(() => wireIds.flatMap(wireId => {
-      const row = this.queue.db.query<Outgoing, [string]>(`SELECT ${FIELDS} FROM outbox WHERE wire_id=? AND state IN ('sending','sent','unknown')`).get(wireId);
-      if (!row) return [];
-      this.queue.db.query(`UPDATE outbox SET delivered_at=coalesce(delivered_at,?1)${read ? ', read_at=coalesce(read_at,?1)' : ''}, state='sent', message=NULL WHERE wire_id=?2`).run(at, wireId);
-      return row.state === 'unknown' ? [row] : [];
-    }));
+  /** The other side's phone says it has the message, or that it was read; in a group the first one to say so counts. */
+  receipt(id: string, read: boolean, at: number): void {
+    this.queue.db.query(`UPDATE outbox SET delivered_at=coalesce(delivered_at,?1)${read ? ', read_at=coalesce(read_at,?1)' : ''}, state='sent', message=NULL WHERE id=?2`).run(at, id);
   }
 
-  /** The text of a message that went out under this ID of the app, for a phone that could not decrypt it. */
-  textOf(wireId: string): string | null {
-    return this.queue.db.query<{ text: string }, [string]>("SELECT text FROM outbox WHERE wire_id=? AND state IN ('sending','sent','unknown')").get(wireId)?.text ?? null;
+  /** The message that went out, or may have, under this ID of the app. */
+  leftAs(wireId: string): Outgoing | null {
+    return this.queue.db.query<Outgoing, [string]>(`SELECT ${FIELDS} FROM outbox WHERE wire_id=? AND state IN ('sending','sent','unknown')`).get(wireId);
   }
 }

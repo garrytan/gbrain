@@ -17,8 +17,8 @@ export interface MessageConnection {
   report_good_until: string | null;
   off_since: string | null;
   unsaved_messages: number;
-  /** Messages of groups the owner has written nothing in; they stay in the queue until he does (`messages.<app>.groups`). */
-  held_messages: number;
+  /** Groups the owner has written nothing in; their messages stay in the queue until he does (`messages.<app>.groups`). */
+  held_groups: number;
   problem: { code: string; message: string; since: string } | null;
 }
 
@@ -87,7 +87,7 @@ export function messageConnection(queue: MessageQueue): MessageConnection {
     report_good_until: on ? iso(queue.get('good_until') ?? queue.get('on_since')) : null,
     off_since: iso(queue.get('off_since')),
     unsaved_messages: queue.unsavedCount(),
-    held_messages: queue.heldCount(),
+    held_groups: queue.heldGroups(),
     problem: problem && { code: problem.code, message: problem.message, since: iso(problem.since)! },
   };
 }

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { splitJsonLines } from './json-lines.ts';
 import { ensurePackages } from './packages.ts';
-import { holdLock, messagesDir, openQueue } from './queue.ts';
+import { holdLock, messagesDir, openQueue, type MessageQueue } from './queue.ts';
 import type { Baileys, CollectorEvent, WhatsAppOptions } from './whatsapp/collector.ts';
 
 export interface CollectorStart {
@@ -46,8 +46,13 @@ export async function runCollector(test: Pick<WhatsAppOptions, 'connection' | 'w
   const start = JSON.parse(first.value) as CollectorStart;
   const queue = openQueue(start.app, start.root);
   // Waits a little: the collector of a server that has just been restarted may still be stopping.
-  if (!holdLock(messagesDir(start.app, start.root), 'collector', 10_000)) return ALREADY_RUNNING;
+  const lock = holdLock(messagesDir(start.app, start.root), 'collector', 10_000);
+  if (!lock) return ALREADY_RUNNING;
+  // Closing it here also keeps it in use: a lock nothing refers to any more is garbage, and then nobody holds it.
+  try { return await collect(start, queue, lines, abort, test); } finally { lock.close(); }
+}
 
+async function collect(start: CollectorStart, queue: MessageQueue, lines: AsyncIterable<string>, abort: (error: unknown) => never, test: Pick<WhatsAppOptions, 'connection' | 'waits' | 'newestVersion'>): Promise<number> {
   const { WHATSAPP_PACKAGES } = await import('./whatsapp/package-list.ts');
   const { collectWhatsApp } = await import('./whatsapp/collector.ts');
   const folder = await ensurePackages(WHATSAPP_PACKAGES, join(start.root, 'packages'));

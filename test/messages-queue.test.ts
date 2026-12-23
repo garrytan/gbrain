@@ -163,7 +163,7 @@ describe('saving', () => {
     queue.receive([msg({ ...group, text: 'two months ago', sentAt: '2026-10-20T18:00:00Z' }), msg({ ...group, text: 'yesterday' }), msg({ chat: 'other@example', chatName: 'Quiet', group: true, text: 'quiet' })], T0);
     await saveWaiting(queue, brain.writer, { timezone: 'UTC', now: () => T0 });
     expect(brain.pages.size).toBe(0);
-    expect(messageConnection(queue)).toMatchObject({ unsaved_messages: 0, held_messages: 3 });
+    expect(messageConnection(queue)).toMatchObject({ unsaved_messages: 0, held_groups: 2 });
     expect(queue.forgetSaved(T0 + 400 * 86_400_000)).toBe(0);
     queue.receive([msg({ ...group, direction: 'out', sender: null, senderName: null, text: 'I am in' }), msg({ ...group, text: 'great' })]);
     await saveWaiting(queue, brain.writer, { timezone: 'UTC' });

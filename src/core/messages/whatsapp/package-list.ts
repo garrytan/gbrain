@@ -61,9 +61,9 @@ export const WHATSAPP_PACKAGES: PackageSet = {
     ['node_modules/tslib', 'https://registry.npmjs.org/tslib/-/tslib-2.9.1.tgz', 'sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA=='],
     ['node_modules/ws', 'https://registry.npmjs.org/ws/-/ws-8.23.4.tgz', 'sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw=='],
   ],
-  // Every stanza the library sends passes through this one function. The gate (gate.ts) is asked first, so what it
-  // refuses never reaches the connection, whatever part of the library wanted to send it.
   patches: [{
+    // Every stanza the library sends passes through this one function. The gate (gate.ts) is asked first, so what it
+    // refuses never reaches the connection, whatever part of the library wanted to send it.
     file: 'node_modules/baileys/lib/Socket/socket.js',
     find: `        const buff = encodeBinaryNode(frame);
         return sendRawMessage(buff);`,
@@ -73,5 +73,16 @@ export const WHATSAPP_PACKAGES: PackageSet = {
         }
         const buff = encodeBinaryNode(frame);
         return sendRawMessage(buff);`,
+  }, {
+    // The two places that tell WhatsApp a message has arrived. The collector puts it on disk first; if that fails, it ends the process.
+    file: 'node_modules/baileys/lib/Socket/messages-recv.js',
+    find: `                await answerDecrypted(node, () => sendReceipt(msg.key.remoteJid, msg.key.participant, `,
+    replace: `                config.beforeReceipt(msg);
+                await answerDecrypted(node, () => sendReceipt(msg.key.remoteJid, msg.key.participant, `,
+  }, {
+    file: 'node_modules/baileys/lib/Socket/messages-recv.js',
+    find: `                        await answerDecrypted(node, () => sendReceipt(msg.key.remoteJid, participant, `,
+    replace: `                        config.beforeReceipt(msg);
+                        await answerDecrypted(node, () => sendReceipt(msg.key.remoteJid, participant, `,
   }],
 };

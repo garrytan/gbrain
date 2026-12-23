@@ -165,6 +165,9 @@ export class MessageQueue {
   /** Every held message goes to its page too, for an owner who wants all his groups. */
   releaseHeld(): void { this.db.query('UPDATE messages SET held=0 WHERE held=1').run(); }
 
+  /** Groups the owner has written nothing in, with messages that are held for them. */
+  heldGroups(): number { return this.db.query<{ n: number }, []>('SELECT count(DISTINCT chat) AS n FROM messages WHERE held=1').get()!.n; }
+
   heldCount(): number { return this.db.query<{ n: number }, []>('SELECT count(*) AS n FROM messages WHERE held=1').get()!.n; }
 
   waiting(limit: number, afterId = 0): QueuedMessage[] {

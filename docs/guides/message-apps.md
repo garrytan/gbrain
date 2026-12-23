@@ -32,6 +32,7 @@ gbrain messages show whatsapp --id approval-17 --json
 
 - The text goes out exactly as it is in the file.
 - The same `--id` never sends twice; it returns what became of the first message.
+- Only the person or group you name gets it, also when a phone asks for a message again.
 - Exit code 0: sent. 1: not sent. 3: it may have been sent, so look at the chat before you send it again.
 - `show` also says when the message was delivered and read.
 - The command works only on the server itself. No MCP tool and no web address can send.
@@ -42,8 +43,13 @@ gbrain messages show whatsapp --id approval-17 --json
 gbrain retries everything it can by itself. `needs_you` means the link has to be made again: turn the app off, then link it.
 
 No message is confirmed to WhatsApp before it is on this machine's disk, and it stays there for 30 days after its page
-was saved. Queue and login are in `~/.gbrain/messages/whatsapp/`. The login is encrypted; its key is in the
-[credential vault](credential-vault.md).
+was saved. Queue and login are in one file, `~/.gbrain/messages/whatsapp/queue.sqlite`. The login in it is encrypted; its
+key is in the [credential vault](credential-vault.md). A message that WhatsApp never makes readable for this device leaves a
+line in its chat after 24 hours.
+
+**Backups:** keep `queue.sqlite` in them, because messages of groups you haven't written in are nowhere else. Copy it with
+`sqlite3 queue.sqlite ".backup <target>"`, and leave out `credentials.json`, which holds the key. After a restore, what
+arrived in those groups since the copy is missing.
 
 **Turning it off** ends the link at WhatsApp and deletes the login. Your saved pages stay.
 
