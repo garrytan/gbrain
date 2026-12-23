@@ -671,6 +671,7 @@ src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() 
 src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
 src/core/persistence/claimed-sync.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/pre-activation-release.ts	fs_import	1	W5: repo-less persistence for hosts
+src/core/persistence/replace-file.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/sync-delete-tombstones.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (#13375: whether the running classic sync keeps its deletions for review)
 src/core/policy/served.ts	fs_import	1	stays: served.json and prefilter.tsv are the files the engine-free policy hooks read, beside the brain home (GST-4183 3c-B)
 src/core/repair/slug-spelling.ts	fs_import	1	W7: filesystem boundary moves to the local app
