@@ -371,7 +371,7 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
     }
   });
 
-  test('single-row embed UPDATE keeps leading (source_id, visibility) and fact_hash in fact_withdrawals_pkey Index Cond', async () => {
+  test('single-row embed UPDATE keeps leading (source_id, visibility) and fact_hash in fact_withdrawals_claim_idx Index Cond', async () => {
     await engine.executeRaw('ANALYZE fact_withdrawals');
     const [{ id }] = await engine.executeRaw<{ id: string }>('SELECT id::text FROM facts WHERE source_id = $1 ORDER BY id LIMIT 1', [SOURCE_A]);
     const plan = await engine.transaction(async tx => {
@@ -472,7 +472,7 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
     }
   });
 
-  test('entity-views OR (endedFactSql) keeps (source_id, visibility, fact_hash) in fact_withdrawals_pkey Index Cond', async () => {
+  test('entity-views OR (endedFactSql) keeps (source_id, visibility, fact_hash) in fact_withdrawals_claim_idx Index Cond', async () => {
     await engine.executeRaw('ANALYZE fact_withdrawals');
     const plan = await engine.transaction(async tx => {
       await tx.executeRaw('SET LOCAL enable_seqscan = off');

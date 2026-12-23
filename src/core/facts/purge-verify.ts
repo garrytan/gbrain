@@ -490,9 +490,9 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     else if (result.count) stores.push({ store, removed: removedCount ?? 0, remaining: result.count, ...onRemaining });
     else stores.push({ store, status: removedCount ? 'deleted' : 'not_present', removed: removedCount ?? 0 });
   };
-  await swept('facts', `SELECT 1 FROM facts WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND gbrain_fact_marks(fact)=$5 AND ($4='*' OR entity_slug=$4) AND NOT ${outcomeMarkerSql('facts')}`,
+  await swept('facts', `SELECT 1 FROM facts WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND gbrain_fact_marks_cover($5, gbrain_fact_marks(fact)) AND ($4='*' OR entity_slug=$4) AND NOT ${outcomeMarkerSql('facts')}`,
     [src, target.visibility, target.fact_hash, plan.subject, target.marks], plan.factIds.length, removed.facts);
-  await swept('takes', `SELECT 1 FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND gbrain_fact_fingerprint(k.claim)=$2 AND gbrain_fact_marks(k.claim)=$4 AND ($3='*' OR p.slug=$3)`,
+  await swept('takes', `SELECT 1 FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND gbrain_fact_fingerprint(k.claim)=$2 AND gbrain_fact_marks_cover($4, gbrain_fact_marks(k.claim)) AND ($3='*' OR p.slug=$3)`,
     [src, target.fact_hash, plan.subject, target.marks], plan.takes.length, removed.takes);
   const prose = { status: 'out_of_scope' as const, reason: 'source_prose', detail: 'The claim text survives outside a facts fence (page prose, title or frontmatter); purge the page or edit it to remove it.' };
   await swept('pages', `SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND ${carriesClaimSql('p', 2)}`,
@@ -540,7 +540,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   }
   await swept('decide_proposals', 'SELECT 1 FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($2::bigint[]) OR old_fact_id=ANY($2::bigint[]))',
     [src, plan.factIds], plan.review.decide_proposals, plan.review.decide_proposals);
-  await swept('take_proposals', 'SELECT 1 FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 AND gbrain_fact_marks(claim_text)=$3', [src, target.fact_hash, target.marks], 0, removed.take_proposals);
+  await swept('take_proposals', 'SELECT 1 FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 AND gbrain_fact_marks_cover($3, gbrain_fact_marks(claim_text))', [src, target.fact_hash, target.marks], 0, removed.take_proposals);
   await swept('core_edit_notices', 'SELECT 1 FROM core_edit_notices WHERE source_id=$1 AND strpos(lower(base_text),$2)>0', [src, needle], 0, removed.core_edit_notices);
   stores.push({ store: 'derived_artifacts', status: plan.derived.truncated ? 'unverified' : plan.derived.rows.length ? (dryRun ? 'would_remove' : 'retained_inactive') : 'not_present',
     removed: plan.derived.rows.length, ...(plan.derived.truncated ? { reason: 'derivation_walk_bound' } : {}),
@@ -790,7 +790,7 @@ async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id
       .map(cell => stripStrikethrough(cell.trim()).text);
     const claims = [...withdrawalFenceBlocks(text).flatMap(block => block.parsed.facts), ...takes.takes].map(entry => entry.claim);
     for (const batch of withdrawalMatchBatches([...new Set([...cells, ...claims])].filter(Boolean))) {
-      if (!(await engine.executeRaw('SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=$2 AND ($3=\'*\' OR gbrain_fact_marks(claim)=$3) LIMIT 1', [batch, purged.fact_hash, purged.marks ?? '*'])).length) continue;
+      if (!(await engine.executeRaw('SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=$2 AND ($3=\'*\' OR gbrain_fact_marks_cover($3, gbrain_fact_marks(claim))) LIMIT 1', [batch, purged.fact_hash, purged.marks ?? '*'])).length) continue;
       holding.push(name(page));
       break;
     }

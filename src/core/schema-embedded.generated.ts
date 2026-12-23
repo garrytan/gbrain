@@ -866,14 +866,19 @@ CREATE INDEX IF NOT EXISTS idx_oauth_grant_audit_client ON oauth_grant_audit(cli
 
 -- The facts index and withdrawal trigger are installed by migrations 60/148.
 -- BEGIN GENERATED from src/core/facts/withdrawal-schema.ts (FACT_WITHDRAWAL_SCHEMA_STATEMENTS[0]). Edit that file, then run: bun run build:schema
-CREATE TABLE IF NOT EXISTS fact_withdrawals (
+CREATE OR REPLACE FUNCTION gbrain_ledger_claim_id(source_id TEXT, visibility TEXT, subject TEXT, claim_hash TEXT, marks TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS \$fn\$
+      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(visibility || ' ' || claim_hash || ' ' || marks || pg_catalog.chr(10) || source_id || pg_catalog.chr(10) || subject, 'UTF8')), 'hex')
+    \$fn\$;
+  CREATE TABLE IF NOT EXISTS fact_withdrawals (
     source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
     visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
     subject TEXT NOT NULL DEFAULT '*',
     fact_hash TEXT NOT NULL,
     marks TEXT NOT NULL DEFAULT '*',
     withdrawn_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)
+    claim_id TEXT NOT NULL GENERATED ALWAYS AS (gbrain_ledger_claim_id(source_id, visibility, subject, fact_hash, marks)) STORED,
+    PRIMARY KEY (claim_id)
   );
 -- END GENERATED from src/core/facts/withdrawal-schema.ts (FACT_WITHDRAWAL_SCHEMA_STATEMENTS[0])
 
@@ -3575,7 +3580,8 @@ CREATE TABLE IF NOT EXISTS fact_purges (
   actor       TEXT,
   reason      TEXT,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)
+  claim_id TEXT NOT NULL GENERATED ALWAYS AS (gbrain_ledger_claim_id(source_id, visibility, subject, fact_hash, marks)) STORED,
+  PRIMARY KEY (claim_id)
 );
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
@@ -3590,7 +3596,8 @@ CREATE TABLE IF NOT EXISTS take_purges (
   marks       TEXT NOT NULL DEFAULT '*',
   request_id  UUID,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, subject, claim_hash, marks)
+  claim_id TEXT NOT NULL GENERATED ALWAYS AS (gbrain_ledger_claim_id(source_id, '', subject, claim_hash, marks)) STORED,
+  PRIMARY KEY (claim_id)
 );
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))

@@ -67,7 +67,7 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
     const linked = await runScoped(() => tx.executeRaw<{ id: number; entity_slug: string }>(`SELECT l.id,l.entity_slug FROM facts u
       JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
         AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
-        AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact) AND gbrain_fact_marks(l.fact)=gbrain_fact_marks(u.fact)
+        AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact) AND gbrain_fact_marks_cover(gbrain_fact_marks(u.fact), gbrain_fact_marks(l.fact))
       WHERE u.id=$1 AND u.source_id=$2 AND ${projectionEligibleSql('facts', 'l', undefined)} AND ($3::boolean=false OR l.visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('l')} AND ${remoteEntityFloorSql('l', true)}` : ''}
       ORDER BY l.id LIMIT 5`, [id, sourceId, remote]));
     if (linked.length) {
@@ -87,7 +87,7 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
     JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.id<>u.id AND l.expired_at IS NULL
       AND (((u.entity_slug IS NULL OR ${unbackedEntitySql('u')} OR l.entity_slug=u.entity_slug) AND (l.valid_until IS NULL OR l.valid_until > now()))
         OR ${withdrawalReachedFactSql('q', 'l')})
-      AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact) AND gbrain_fact_marks(l.fact)=q.marks
+      AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact) AND gbrain_fact_marks_cover(q.marks, gbrain_fact_marks(l.fact))
     WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR (${withdrawnFactHiddenSql('l')} AND NOT ${visibleCopy})) LIMIT 1`, [id, sourceId]);
   });
   if (hidden.length) throw claimActiveElsewhere(id);

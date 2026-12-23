@@ -207,7 +207,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/managed-sync-store.ts", "e4942a583becb4e22ae89a9b605c1c3324df733b7c0ae8fcde8a69ff83baeaa3"],
 
-  ["store-members/memory-mutation-reads.ts", "5a38b9297f3ff9ae0a8bced2b93ae007822c7a710ceef6af7b737e4cca486a7b"],
+  ["store-members/memory-mutation-reads.ts", "5a48ab087bdf1d574530c316b699208196b5b65f52dc9cb6283d54254e67daf1"],
 
   ["store-members/mention-pass.ts", "e637c3526fd8548b86d3e5f13e962a84ca7df56d5cd1d89b9ccb52b9bdace14c"],
 
@@ -245,7 +245,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-purge-sweep.ts", "a105165258f458cd708e8263f40ba573e347f4128d5ea4d006a6be6ca2e7d321"],
 
-  ["store-members/page-purge.ts", "fca320c9d9816636dc6b74d87897eb377591f28fac4413e864d768094eb81daf"],
+  ["store-members/page-purge.ts", "9ebdc07e6693583bf4806bd45fc1f99286b035584fe11a523ae3faf9d554a8ab"],
 
   ["store-members/page-spend.ts", "d16b1b1230b688875ded3ba586ab0d29d14d78ea3ed9bebe1a509bf66f7f1476"],
 

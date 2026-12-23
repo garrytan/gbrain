@@ -50,6 +50,7 @@ import { lockedPhantomTombstoneHasResidue, PHANTOM_RESIDUE_HELD_CODE, preservePh
 import { carryingNeedles, findRequestsCarrying, findRequestsForSlugs, JOURNAL_SWEEP_MATCH_CAP, recheckRequestsCarrying, redactRequestIntents, sweepRequestsCarrying, sweepRequestsForGroups,
   type IntentRedactionTarget, type JournalRecheck, type JournalSweep } from './intent-redaction.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
+import { claimMarks } from '../facts-fence.ts';
 import { claimKey, readClaimKey } from '../facts/claim-marks.ts';
 import { deletedPageFactSql, keepableFactSql } from '../facts/withdrawal.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
@@ -312,6 +313,28 @@ async function journalLookup<T>(row: WriteRequest, point: PurgeLookupPoint, slug
   }
 }
 
+/**
+ * #13216: a tombstone tells a claim's clear signs apart and nothing else (facts/claim-marks.ts), so purging a page that
+ * says "Q3 - 5% churn" would also drop "Q3 -5% churn" from another page about the same entity, or from a soft-deleted page
+ * once it is restored. The purge stops instead and names that fact.
+ */
+async function refusePurgeReachingOppositeFacts(tx: BrainEngine, sourceId: string, slug: string): Promise<void> {
+  const rows = await tx.executeRaw<{ id: number | string; fact: string; purged: string; deleted_page: string | null }>(`SELECT o.id, o.fact, p.fact AS purged,
+      CASE WHEN ${deletedPageFactSql('o')} THEN o.source_markdown_slug END AS deleted_page
+    FROM (SELECT fact, visibility, entity_slug FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')}) p
+    JOIN facts o ON o.source_id=$1 AND o.visibility=p.visibility AND gbrain_fact_fingerprint(o.fact)=gbrain_fact_fingerprint(p.fact)
+      AND gbrain_fact_marks_cover(gbrain_fact_marks(o.fact), gbrain_fact_marks(p.fact))
+      AND (p.entity_slug IS NULL OR o.entity_slug=p.entity_slug OR ${unbackedEntitySql('o')})
+    WHERE ${keepableFactSql('o')} AND ${pageFactsSql('o')} IS NOT TRUE
+    ORDER BY o.id`, [sourceId, slug]);
+  const opposite = rows.filter(row => claimMarks(row.fact) !== claimMarks(row.purged));
+  if (!opposite.length) return;
+  const ids = [...new Set(opposite.map(row => `#${row.id}`))].join(', ');
+  const deleted = [...new Set(opposite.flatMap(row => row.deleted_page ?? []))];
+  throw opError('invalid_params', `purge_similar: purging ${slug} would also remove fact ${ids} from ${deleted.length ? `the deleted page ${deleted.join(', ')}, which can still be restored` : 'another page'}, because a purge cannot tell the two apart by their punctuation. Nothing was purged.`,
+    `Show the user ${ids}. ${deleted.length ? `Restore ${deleted.join(', ')} first (gbrain restore). ` : ''}To keep it, first remember it in clearly different words with replaces, such as "plus 5" for "5". If it should go too, forget it. Then purge ${slug} again.`);
+}
+
 /** The text-free tombstones of an owner-requested page purge: its facts, takes, and the content hash of the page and every retained version. */
 async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pageId: number, snapshot: PageSnapshot, requestId: string, actor: string,
   stored: { hash: string | null; generation: number }, hashes: Set<string>): Promise<void> {
@@ -557,6 +580,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     visibility, COALESCE(entity_slug,'*') AS subject FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')}`, [sourceId, slug]);
   const mirrorTakes = retention ? [] : (await tx.executeRaw<{ claim_key: string }>(`SELECT DISTINCT gbrain_fact_fingerprint(claim) || '|' || gbrain_fact_marks(claim) AS claim_key FROM takes WHERE page_id=$1`, [page.id])).map(t => t.claim_key);
   const hashes = new Set<string>();
+  if (!retention) await refusePurgeReachingOppositeFacts(tx, sourceId, slug);
   if (!retention) await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes);
   const { factRows, takeRows, needles } = await readPurgeClaims(tx, sourceId, slug, page.id);
   const reasons = await pageChangeReasons(tx, sourceId, slug, page.id);

@@ -7,7 +7,7 @@
  * - Both statements unpivot (fp, fp_v1) so `w.fact_hash = ...` is always a join
  *   key (Hash Cond, Merge Cond, or Index Cond), never an OR Join Filter that
  *   compares every incoming fence row with every withdrawal of the source.
- * - With a non-null subject, `fact_withdrawals_pkey` keeps all four key columns
+ * - With a non-null subject, `fact_withdrawals_claim_idx` keeps all four key columns
  *   (source_id, visibility, subject, fact_hash) in Index Cond on the index path.
  * - Result equivalence with the legacy OR query across v2/v1 hashes, earliest
  *   withdrawal date, visibility, subject vs '*' vs null subject, purges, empty
@@ -210,7 +210,7 @@ for (const backend of testBackends()) describe(`withdrawal lookup plan #11477 ($
           );
         });
         expect(hasFactHashOrJoinFilter(nlPlan)).toBe(false);
-        const pkScan = collectNodes(nlPlan).find(n => n['Index Name'] === 'fact_withdrawals_pkey');
+        const pkScan = collectNodes(nlPlan).find(n => n['Index Name'] === 'fact_withdrawals_claim_idx');
         expect(pkScan).toBeDefined();
         expect(pkScan!['Index Cond']).toContain('source_id');
         expect(pkScan!['Index Cond']).toContain('visibility');

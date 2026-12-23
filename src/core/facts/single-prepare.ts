@@ -18,8 +18,7 @@ import { ownerMemberId } from '../access/owner.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { callerMember, factOriginAllowedOnTargetSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
-import { claimMarks } from './claim-marks.ts';
-import { isHoldingSlug, sameClaimText } from '../facts-fence.ts';
+import { claimMarks, isHoldingSlug, sameClaimText } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };

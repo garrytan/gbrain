@@ -5945,44 +5945,61 @@ END $fn$`;
 });
 
 // src/core/facts/claim-marks.ts
-function claimMarks(claim) {
-  const text = claim.replace(SPACE_RUN, " ");
-  let marks = "", place = 0, read = 0;
-  for (const { 0: mark, index } of text.matchAll(MARKS)) {
-    for (const _ of text.slice(read, index).replace(OTHER, ""))
-      place++;
-    read = index;
-    marks += `${place}${MARK_ALIAS[mark] ?? mark} `;
+function ledgerMarks(claim) {
+  if (claim.length > LIMIT && [...claim].length > LIMIT)
+    return "*";
+  const [first = "", ...parts] = claim.replace(/[\u0001\u0002]/g, "").replace(SPACE_RUN, " ").replace(SURE, "\x01$&\x02").replace(DOUBTFUL, "\x01?\x02").split("\x01");
+  const length = (text) => [...text.replace(OTHER, "")].length;
+  let place = length(first), marks = "";
+  for (const part of parts) {
+    const [mark, rest] = part.split("\x02");
+    marks += `${place}${mark.replace("–", "-")} `;
+    place += length(rest);
   }
   return marks;
 }
-function keyWithMarksSql(table, columns) {
-  return `
+function marksCover(a, b) {
+  if (a === "*" || b === "*" || a === b)
+    return true;
+  const both = new Set(`${a}${b}`.split(" "));
+  const signs = (marks) => marks.split(" ").filter((mark) => mark && !mark.endsWith("?") && !(/[-~]$/.test(mark) && both.has(`${mark.slice(0, -1)}?`))).map((mark) => /[$%]$/.test(mark) ? mark.slice(-1) : mark).sort().join(" ");
+  return signs(a) === signs(b);
+}
+var CURRENCY_BMP = "\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6", OTHER_BMP = "\\u0001-/:-@\\[-`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u2125\\u2127-\\u2129\\u212c-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6", SPACES = "\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff", CODE2, LIMIT = 4000, OPEN = "\\u0001", patterns = (astral, currency) => {
+  const other = OTHER_BMP + CURRENCY_BMP + astral + currency, symbol = `[$${CURRENCY_BMP}${currency}]`;
+  const amount = `(${symbol} ?|${CODE2}(?![^${other}]) ?)?\\.?[0-9]`;
+  const before = `(?=[${other}]{0,20}(${CODE2}[${other}]{0,5})?[0-9])(?! ?${OPEN}[-\\u2013~])`;
+  return {
+    other,
+    sure: [
+      "!=",
+      `(?<![-\\u2013=])[<>]=?(?![^<> ]{0,60}>)(?= ?[-\\u2013~]?${amount})`,
+      "\\$(?= ?[-\\u2013]? ?\\.?[0-9])",
+      "(?<=[0-9] ?)\\$",
+      "(?<=[0-9.] ?)%",
+      "%(?= ?[0-9])",
+      `(?<![^${other}])(?<![-~])[-\\u2013~](?=${amount})`
+    ].join("|"),
+    doubtful: `(?<!${OPEN})[-\\u2013~]${before}|[\\u2014\\u2015](?=${symbol}|\\.?[0-9])(?! ?${OPEN}[-\\u2013~])|(?<=[0-9])[\\u2014\\u2015]${before}`
+  };
+}, JS, SQL, SURE, DOUBTFUL, OTHER, SPACE_RUN, sqlText = (value) => `'${value.replace(/'/g, "''")}'`, signsSql = (marks) => `ARRAY(SELECT CASE WHEN mark ~ '[$%]$' THEN pg_catalog.right(mark, 1) ELSE mark END AS sign FROM pg_catalog.unnest(pg_catalog.string_to_array(${marks}, ' ')) mark
+        WHERE mark <> '' AND mark !~ '[?]$' AND NOT (mark ~ '[-~]$' AND pg_catalog.rtrim(mark, '-~') || '?' = ANY(pg_catalog.string_to_array(a || b, ' '))) ORDER BY sign)`, MARKS_FUNCTION_SQL, COVER_FUNCTION_SQL, LEDGER_ID_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_ledger_claim_id(source_id TEXT, visibility TEXT, subject TEXT, claim_hash TEXT, marks TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
+      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(visibility || ' ' || claim_hash || ' ' || marks || pg_catalog.chr(10) || source_id || pg_catalog.chr(10) || subject, 'UTF8')), 'hex')
+    $fn$`, FACT_MARKS_FUNCTION_SQL, LEDGERS, ledgerIdColumnSql = (table) => `claim_id TEXT NOT NULL GENERATED ALWAYS AS (gbrain_ledger_claim_id(source_id, ${table === "take_purges" ? "'', subject, claim_hash" : "visibility, subject, fact_hash"}, marks)) STORED`, keyWithMarksSql = ([table, columns]) => `
+ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${ledgerIdColumnSql(table)};
 DO $key$
 DECLARE old_key TEXT;
 BEGIN
   SELECT c.conname INTO old_key FROM pg_constraint c WHERE c.conrelid = '${table}'::regclass AND c.contype = 'p';
   IF old_key IS NULL OR NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
-    WHERE c.conrelid = '${table}'::regclass AND c.contype = 'p' AND a.attname = 'marks') THEN
+    WHERE c.conrelid = '${table}'::regclass AND c.contype = 'p' AND a.attname = 'claim_id') THEN
     IF old_key IS NOT NULL THEN EXECUTE format('ALTER TABLE ${table} DROP CONSTRAINT %I', old_key); END IF;
-    ALTER TABLE ${table} ADD CONSTRAINT ${table}_pkey PRIMARY KEY (${columns}, marks);
+    ALTER TABLE ${table} ADD CONSTRAINT ${table}_pkey PRIMARY KEY (claim_id);
   END IF;
-END $key$;`;
-}
-var OTHER_BMP = "\\u0001-/:-@\\[-`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6", SPACES = "\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff", CURRENCY = "[$\\u00a2-\\u00a5\\u0e3f\\u20a0-\\u20cf\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]", marksPattern = (other) => {
-  const after = `(?<![^${other}])`, before = `(?![^${other}])`;
-  return [
-    "[<>]=?",
-    "!=",
-    "[$%]",
-    "(?<=[0-9] ?)[-\\u2013/:*^](?= ?[0-9])",
-    "(?<=[0-9]),(?=[0-9])",
-    `${after}[-\\u2013~](?= ?(${CURRENCY}|[A-Z]{3}${before})? ?\\.?[0-9])`,
-    `(?<=${after}[A-Z]{1,3})[-\\u2013]${before}`,
-    `\\((?= ?(${CURRENCY} ?[0-9.,]{1,30} ?[^${other}]{0,3}|[0-9.,]{1,30} ?%) ?\\))`,
-    `(?<=[0-9])['"\\u2019\\u201d]`
-  ].join("|");
-}, JS_OTHER, SQL_OTHER, MARKS, OTHER, SPACE_RUN, MARK_ALIAS, sqlText = (value) => `'${value.replace(/'/g, "''")}'`, FACT_MARKS_FUNCTION_SQL, UNMARKED_WITHDRAWAL_SQL = `
+END $key$;
+CREATE INDEX IF NOT EXISTS ${table}_claim_idx ON ${table} (source_id, ${columns});`, FACT_WITHDRAWALS_KEY_SQL, UNMARKED_WITHDRAWAL_SQL = `
 CREATE OR REPLACE FUNCTION gbrain_mark_unmarked_withdrawal() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
   BEGIN
@@ -5999,33 +6016,61 @@ CREATE OR REPLACE FUNCTION gbrain_mark_unmarked_withdrawal() RETURNS trigger
 ALTER TABLE fact_withdrawals ALTER COLUMN marks DROP DEFAULT;
 DROP TRIGGER IF EXISTS fact_withdrawals_mark_unmarked ON fact_withdrawals;
 CREATE TRIGGER fact_withdrawals_mark_unmarked BEFORE INSERT ON fact_withdrawals
-  FOR EACH ROW WHEN (NEW.marks IS NULL) EXECUTE FUNCTION gbrain_mark_unmarked_withdrawal();`, FACT_LEDGER_MARKS_SQL;
+  FOR EACH ROW WHEN (NEW.marks IS NULL) EXECUTE FUNCTION gbrain_mark_unmarked_withdrawal();`, UNSIGNED_PAGE_WRITE_SQL = `
+CREATE OR REPLACE FUNCTION gbrain_keep_signed_claims() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+  DECLARE body TEXT;
+  BEGIN
+    IF COALESCE(current_setting('gbrain.ledger_marks', true), '') = '1' OR NEW.deleted_at IS NOT NULL
+      OR (NEW.content_hash IS NOT DISTINCT FROM OLD.content_hash AND NEW.body_generation IS NOT DISTINCT FROM OLD.body_generation) THEN RETURN NEW; END IF;
+    body := COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, '');
+    IF EXISTS (SELECT 1 FROM (SELECT visibility, fact_hash FROM fact_purges WHERE source_id = OLD.source_id AND marks <> '*'
+          UNION SELECT visibility, fact_hash FROM fact_withdrawals WHERE source_id = OLD.source_id AND marks <> '*') l
+        JOIN facts f ON f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.expired_at IS NULL
+          AND f.visibility = l.visibility AND gbrain_fact_fingerprint(f.fact) = l.fact_hash
+        WHERE strpos(body, f.fact) = 0 OR strpos(body, '~~' || f.fact) > 0) THEN
+      RAISE EXCEPTION 'writer_upgrade_required: this page holds a fact that differs only in its signs from a forgotten or purged one, and this gbrain would remove both; upgrade it, then save the page again' USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END
+  $fn$;
+DROP TRIGGER IF EXISTS pages_keep_signed_claims ON pages;
+CREATE TRIGGER pages_keep_signed_claims BEFORE UPDATE ON pages
+  FOR EACH ROW EXECUTE FUNCTION gbrain_keep_signed_claims();`, FACT_LEDGER_MARKS_SQL;
 var init_claim_marks = __esm(() => {
-  JS_OTHER = `${OTHER_BMP}\\u{1f000}-\\u{1faff}`;
-  SQL_OTHER = `${OTHER_BMP}\\U0001f000-\\U0001faff`;
-  MARKS = new RegExp(marksPattern(JS_OTHER), "gu");
-  OTHER = new RegExp(`[${JS_OTHER}]+`, "gu");
+  CODE2 = "(?:usd|eur|gbp|jpy|chf|cad|aud|nzd|cny|hkd|sgd|inr|krw|brl|mxn|sek|nok|dkk|pln|czk|huf|ils|zar)".replace(/[a-z]/g, (c) => `[${c.toUpperCase()}${c}]`);
+  JS = patterns("\\u{1f000}-\\u{1faff}", "\\u{11fdd}-\\u{11fe0}\\u{1e2ff}\\u{1ecb0}");
+  SQL = patterns("\\U0001f000-\\U0001faff", "\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0");
+  SURE = new RegExp(JS.sure, "gu");
+  DOUBTFUL = new RegExp(JS.doubtful, "gu");
+  OTHER = new RegExp(`[${JS.other}]+`, "gu");
   SPACE_RUN = new RegExp(`[${SPACES}]+`, "gu");
-  MARK_ALIAS = { "–": "-", "’": "'", "”": '"' };
-  FACT_MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim TEXT) RETURNS TEXT
+  MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim TEXT) RETURNS TEXT
     LANGUAGE SQL IMMUTABLE STRICT AS $fn$
-      SELECT COALESCE(pg_catalog.string_agg(m.place::text || m.mark || ' ', '' ORDER BY m.ord), '') FROM (
-        SELECT part.ord, pg_catalog.translate(pg_catalog.split_part(part.text, pg_catalog.chr(2), 1), '–’”', '-''"') AS mark,
-          pg_catalog.sum(pg_catalog.char_length(pg_catalog.regexp_replace(CASE WHEN part.ord = 1 THEN part.text ELSE pg_catalog.split_part(part.text, pg_catalog.chr(2), 2) END, ${sqlText(`[${SQL_OTHER}]+`)}, '', 'g')))
+      SELECT CASE WHEN pg_catalog.getdatabaseencoding() <> 'UTF8' OR pg_catalog.char_length(claim) > ${LIMIT} THEN '*' ELSE (SELECT COALESCE(pg_catalog.string_agg(m.place::text || m.mark || ' ', '' ORDER BY m.ord), '') FROM (
+        SELECT part.ord, pg_catalog.translate(pg_catalog.split_part(part.text, pg_catalog.chr(2), 1), '–', '-') AS mark,
+          pg_catalog.sum(pg_catalog.char_length(pg_catalog.regexp_replace(CASE WHEN part.ord = 1 THEN part.text ELSE pg_catalog.split_part(part.text, pg_catalog.chr(2), 2) END, ${sqlText(`[${SQL.other}]+`)}, '', 'g')))
             OVER (ORDER BY part.ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS place
-        FROM pg_catalog.unnest(pg_catalog.string_to_array(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(claim, pg_catalog.chr(1) || pg_catalog.chr(2), ''),
-          ${sqlText(`[${SPACES}]+`)}, ' ', 'g'), ${sqlText(marksPattern(SQL_OTHER))}, pg_catalog.chr(1) || '\\&' || pg_catalog.chr(2), 'g'), pg_catalog.chr(1))) WITH ORDINALITY AS part(text, ord)
-      ) m WHERE m.ord > 1
+        FROM pg_catalog.unnest(pg_catalog.string_to_array(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(claim, pg_catalog.chr(1) || pg_catalog.chr(2), ''),
+          ${sqlText(`[${SPACES}]+`)}, ' ', 'g'), ${sqlText(SQL.sure)}, pg_catalog.chr(1) || '\\&' || pg_catalog.chr(2), 'g'),
+          ${sqlText(SQL.doubtful)}, pg_catalog.chr(1) || '?' || pg_catalog.chr(2), 'g'), pg_catalog.chr(1))) WITH ORDINALITY AS part(text, ord)
+      ) m WHERE m.ord > 1) END
     $fn$`;
+  COVER_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks_cover(a TEXT, b TEXT) RETURNS BOOLEAN
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
+      SELECT a = '*' OR b = '*' OR a = b OR ${signsSql("a")}
+        = ${signsSql("b")}
+    $fn$`;
+  FACT_MARKS_FUNCTION_SQL = `${LEDGER_ID_FUNCTION_SQL};
+${MARKS_FUNCTION_SQL};
+${COVER_FUNCTION_SQL}`;
+  LEDGERS = [["fact_withdrawals", "visibility, subject, fact_hash"], ["fact_purges", "visibility, subject, fact_hash"], ["take_purges", "subject, claim_hash"]];
+  FACT_WITHDRAWALS_KEY_SQL = keyWithMarksSql(LEDGERS[0]);
   FACT_LEDGER_MARKS_SQL = `
 ${FACT_MARKS_FUNCTION_SQL};
-ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
-ALTER TABLE fact_purges ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
-ALTER TABLE take_purges ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
-${keyWithMarksSql("fact_withdrawals", "source_id, visibility, subject, fact_hash")}
-${keyWithMarksSql("fact_purges", "source_id, visibility, subject, fact_hash")}
-${keyWithMarksSql("take_purges", "source_id, subject, claim_hash")}
+${LEDGERS.map(keyWithMarksSql).join("")}
 ${UNMARKED_WITHDRAWAL_SQL}
+${UNSIGNED_PAGE_WRITE_SQL}
 `;
 });
 
@@ -6047,7 +6092,7 @@ function ownedMemoryPageRowSql(r) {
   return `(starts_with(COALESCE(${r}.source_markdown_slug, ''), 'memory/members/') OR COALESCE(${r}.source_markdown_slug, '') = 'memory/scope')`;
 }
 function ledgerMarksSql(l, text) {
-  return `(${l}.marks = '*' OR ${l}.marks = gbrain_fact_marks(${text}))`;
+  return `(${l}.marks = '*' OR gbrain_fact_marks_cover(${l}.marks, gbrain_fact_marks(${text})))`;
 }
 function ledgerMarksColumnSql(alias) {
   return `COALESCE(to_jsonb(${alias})->>'marks', '*')`;
@@ -6103,14 +6148,16 @@ var init_withdrawal_schema = __esm(() => {
     END
     $fn$`;
   FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
-    `CREATE TABLE IF NOT EXISTS fact_withdrawals (
+    `${LEDGER_ID_FUNCTION_SQL};
+  CREATE TABLE IF NOT EXISTS fact_withdrawals (
     source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
     visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
     subject TEXT NOT NULL DEFAULT '*',
     fact_hash TEXT NOT NULL,
     marks TEXT NOT NULL DEFAULT '*',
     withdrawn_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)
+    ${ledgerIdColumnSql("fact_withdrawals")},
+    PRIMARY KEY (claim_id)
   )`,
     ...FACT_FINGERPRINT_FUNCTION_STATEMENTS,
     FACT_MARKS_FUNCTION_SQL,
@@ -6123,9 +6170,7 @@ var init_withdrawal_schema = __esm(() => {
 `) + `;
 `;
   FACT_WITHDRAWAL_SUBJECT_SQL = `ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT '*';
-ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
-ALTER TABLE fact_withdrawals DROP CONSTRAINT IF EXISTS fact_withdrawals_pkey;
-ALTER TABLE fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash, marks);
+${FACT_MARKS_FUNCTION_SQL};${FACT_WITHDRAWALS_KEY_SQL}
 ` + FACT_WITHDRAWAL_SCHEMA_SQL;
   FACT_WITHDRAWAL_NORMALIZED_SQL = FACT_WITHDRAWAL_SCHEMA_SQL + `
 INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, marks, withdrawn_at)
@@ -6152,6 +6197,7 @@ var RLS = (table) => `DO $rls$ BEGIN
 END $rls$;`, MEMORY_PURGE_SCHEMA_SQL, rederiveRowIdSql = (alias) => `CASE WHEN ${alias}.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (${alias}.derived_id ~ '^[1-9][0-9]{18}$' AND ${alias}.derived_id <= '9223372036854775807') THEN ${alias}.derived_id::bigint END`, FACT_PURGES_SUBJECT_INDEX, FACT_PURGES_ALL_SUBJECTS_INDEX, FACT_PURGE_LOOKUP_INDEX_SQL, REFUSE_PURGED_FACT_FUNCTION_SQL, REFUSE_PURGED_TAKE_FUNCTION_SQL, REFUSE_PURGED_PAGE_FUNCTION_SQL, MEMORY_PURGE_GUARD_SQL;
 var init_purge_schema = __esm(() => {
   init_derived_state_maintainers();
+  init_claim_marks();
   init_withdrawal_schema();
   MEMORY_PURGE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS fact_purges (
@@ -6164,7 +6210,8 @@ CREATE TABLE IF NOT EXISTS fact_purges (
   actor       TEXT,
   reason      TEXT,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)
+  ${ledgerIdColumnSql("fact_purges")},
+  PRIMARY KEY (claim_id)
 );
 ${RLS("fact_purges")}
 CREATE TABLE IF NOT EXISTS take_purges (
@@ -6174,7 +6221,8 @@ CREATE TABLE IF NOT EXISTS take_purges (
   marks       TEXT NOT NULL DEFAULT '*',
   request_id  UUID,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, subject, claim_hash, marks)
+  ${ledgerIdColumnSql("take_purges")},
+  PRIMARY KEY (claim_id)
 );
 ${RLS("take_purges")}
 CREATE TABLE IF NOT EXISTS page_purges (
@@ -12005,7 +12053,7 @@ function coveringRow(rows, claim) {
     return;
   let marks, found;
   for (const w of rows) {
-    if (w.marks !== undefined && w.marks !== "*" && w.marks !== (marks ??= claimMarks(claim)))
+    if (w.marks !== undefined && !marksCover(w.marks, marks ??= ledgerMarks(claim)))
       continue;
     if (!found?.purged)
       found = w;
@@ -24325,16 +24373,16 @@ function findClose(text, from) {
   return null;
 }
 function splitPastedContent(text) {
-  if (!text.includes(OPEN))
+  if (!text.includes(OPEN2))
     return { text, blocks: [], tail: null };
   let out = "";
   let pos = 0;
   const blocks = [];
-  let at = text.indexOf(OPEN, pos);
+  let at = text.indexOf(OPEN2, pos);
   while (at >= 0) {
-    const openEnd = tagEnd(text, at + OPEN.length);
+    const openEnd = tagEnd(text, at + OPEN2.length);
     if (openEnd < 0) {
-      at = text.indexOf(OPEN, at + OPEN.length);
+      at = text.indexOf(OPEN2, at + OPEN2.length);
       continue;
     }
     const close = findClose(text, openEnd);
@@ -24342,13 +24390,13 @@ function splitPastedContent(text) {
       out += text.slice(pos, at) + " ";
       blocks.push(text.slice(openEnd, close[0]));
       pos = close[1];
-      at = text.indexOf(OPEN, pos);
+      at = text.indexOf(OPEN2, pos);
       continue;
     }
     if (HARNESS_OPEN_RE.test(text.slice(at, openEnd))) {
       return { text: out + text.slice(pos, at) + " ", blocks, tail: text.slice(openEnd) };
     }
-    at = text.indexOf(OPEN, openEnd);
+    at = text.indexOf(OPEN2, openEnd);
   }
   return { text: out + text.slice(pos), blocks, tail: null };
 }
@@ -24357,11 +24405,11 @@ function stripPastedContent(text) {
   return { text: r.text, stripped: r.blocks.length + (r.tail === null ? 0 : 1) };
 }
 function stripPastedContentFromCorpus(corpus) {
-  if (!corpus.includes(OPEN))
+  if (!corpus.includes(OPEN2))
     return corpus;
   return corpus.split(CORPUS_BLOCK_RE).map((block) => {
     if (!block.startsWith(`[user]
-`) || !block.includes(OPEN))
+`) || !block.includes(OPEN2))
       return block;
     const body = block.slice(`[user]
 `.length);
@@ -24374,7 +24422,7 @@ ${stripPastedContent(body).text.trim()}${trailing}`;
 
 `);
 }
-var OPEN = "<pasted_content", CLOSE2 = "</pasted_content", HARNESS_OPEN_RE, MAX_TAG_CHARS = 256, CORPUS_BLOCK_RE;
+var OPEN2 = "<pasted_content", CLOSE2 = "</pasted_content", HARNESS_OPEN_RE, MAX_TAG_CHARS = 256, CORPUS_BLOCK_RE;
 var init_pasted_content = __esm(() => {
   HARNESS_OPEN_RE = /^<pasted_content id="[^"<>\r\n]*">$/;
   CORPUS_BLOCK_RE = /(?:^|\n\n)(?=\[(?:user|assistant)\]\n)/;

@@ -535,8 +535,8 @@ entity is a row of the `memory/unattributed` page, so its withdrawal has a file
 too.
 
 A forget matches the claim without regard to capitals and most punctuation. A sign
-counts: a minus before a number, `<`, `>`, `$`, `%` and the mark between two
-numbers. So forgetting "is -5 degrees" leaves "is 5 degrees" alone, and that can
+counts: a minus that touches the number after it, `<` or `>` before a number, `$`
+and `%`. A dash that may be a hyphen ("was-5", "Q3 - 5%") covers both. So forgetting "is -5 degrees" leaves "is 5 degrees" alone, and that can
 still be saved. A claim forgotten or purged before migration v361 stays forgotten
 with either sign, because gbrain did not record then which one was meant.
 
@@ -547,10 +547,11 @@ and names that fact's id. To end both, run it again with those ids,
 first save it in other words with `remember` and `replaces`.
 
 While servers of different versions share one database, one from before v361 cannot
-tell the signs apart. What it forgets counts for both, and it treats a claim whose
+tell the signs apart. What it forgets counts for both, and so does what was
+forgotten about an entity that it renames, and it treats a claim whose
 opposite was forgotten as forgotten too. If it is asked to forget "is 5 degrees"
-after "is -5 degrees" was forgotten, it fails with `storage_error` and saves
-nothing; upgrade it, then forget the fact again.
+after "is -5 degrees" was forgotten, or to save a page that holds "is 5 degrees"
+and would lose it, it fails and saves nothing; upgrade it, then try again.
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
 pages, the sweep) skips a candidate whose exact claim was forgotten in that
@@ -646,6 +647,11 @@ a residual count.
 The tombstone fingerprint of a short claim is guessable: anyone who already
 knows the claim can confirm it was purged. It never reveals what an unknown
 claim said.
+
+A page purge stops with `purge_similar`, and changes nothing, when another page
+holds a fact about the same entity that it cannot tell from one of its own but that
+may mean something else, such as "is rated BBB" beside "is rated BBB-". It names
+that fact; to keep it, save it in other words first, as above.
 
 `gbrain delete <slug> --purge` purges a whole page the same way: facts filed on
 it (tombstoned), its takes, take proposals, open loops, core notices, stored

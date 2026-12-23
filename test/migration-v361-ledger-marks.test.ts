@@ -3,11 +3,12 @@
  * both spellings, a brain whose schema is replayed keeps its signed rows, and the SQL and JS readings of the signs agree.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { readExportWithdrawals } from '../src/core/export-snapshot.ts';
-import { claimMarks } from '../src/core/facts/claim-marks.ts';
+import { ledgerMarks, marksCover } from '../src/core/facts/claim-marks.ts';
 import { MIGRATIONS } from '../src/core/migrate.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { v321 } from '../src/core/schema-migrations/v321-unbacked-entity-keys-guards.ts';
@@ -53,7 +54,7 @@ for (const backend of testBackends()) describe(`v361 fact ledger marks (${backen
       await expect(insertFact(claim)).rejects.toThrow('purged_content');
       await expect(insertTake(claim, i + 1)).rejects.toThrow('purged_content');
     }
-    for (const table of Object.keys(LEDGERS)) expect((await engine.executeRaw<{ name: string; keyed: boolean }>(`SELECT c.conname AS name, bool_or(a.attname = 'marks') AS keyed
+    for (const table of Object.keys(LEDGERS)) expect((await engine.executeRaw<{ name: string; keyed: boolean }>(`SELECT c.conname AS name, bool_or(a.attname = 'claim_id') AS keyed
       FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey) WHERE c.conrelid = $1::regclass AND c.contype = 'p' GROUP BY 1`, [table]))).toEqual([{ name: `${table}_pkey`, keyed: true }]);
   }, 180_000);
 
@@ -79,18 +80,37 @@ for (const backend of testBackends()) describe(`v361 fact ledger marks (${backen
     expect((await insertFact(NEGATIVE))[0]!.expired).toBe(true);
   }, 120_000);
 
+  // A subject and the signs can be longer than an index entry, and a withdrawal the old key just held must not stop the upgrade.
+  test('a ledger row whose subject filled the old key upgrades, and a claim full of signs can be forgotten', async () => {
+    const subject = (length: number) => { let text = ''; for (let i = 0; text.length < length; i++) text += createHash('sha256').update(`${length}/${i}`).digest('base64url'); return text.slice(0, length); };
+    await rewindLedgerMarks(engine, 360);
+    for (let length = 2_580; length < 2_612; length++) await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2))`, [subject(length), NEGATIVE]);
+    await engine.initSchema();
+    expect(await ledger('fact_withdrawals')).toEqual(Array(32).fill('*'));
+    const long = Array.from({ length: 600 }, (_, i) => `-${i}%`).join(' ');
+    expect(ledgerMarks(long).length).toBeGreaterThan(4_000);
+    await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, marks) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1), gbrain_fact_marks($1))`, [long]);
+    expect((await insertFact(long))[0]!.expired).toBe(true);
+  }, 180_000);
+
   test('the database reads the signs of a claim as gbrain does', async () => {
     const claims = readFileSync(join(import.meta.dir, 'fixtures/facts/close-pairs.tsv'), 'utf8').split(/[\n\t]/).filter(Boolean);
     const parts = ['-', '\u2013', '~', '5', '12', '%', '$', '\u20ac', 'USD', ' ', '  ', '(', ')', 'a', 'BBB', 'bbb', 'usd', 'O', '\u00e9', '\u4e2d', '<', '>', '=', '!', ',', '.', '/', ':', '*', '^', "'", '"', '\u2019', '\u201d', '\ud83d\udd3b', '\u00a0', 'x', '\u00b2', '\u3000', '\n', '+', '#', '\u2014', '\u2212', '_', '\u0301'];
     let seed = 7;
     const next = (n: number) => { seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff; return (seed >> 8) % n; };
-    for (let i = 0; i < 4_000; i++) claims.push(Array.from({ length: 1 + next(12) }, () => parts[next(parts.length)]).join(''));
+    for (let i = 0; i < 16_000; i++) claims.push(Array.from({ length: 1 + next(12) }, () => parts[next(parts.length)]).join(''));
+    claims.push('-1 '.repeat(1_333), '-1 '.repeat(1_334), '\u0001-5\u0002', '\ud83d\ude00'.repeat(4_000), '\ud83d\ude00'.repeat(4_001));
     const rows = await engine.executeRaw<{ claim: string; marks: string }>('SELECT c AS claim, gbrain_fact_marks(c) AS marks FROM unnest($1::text[]) c', [claims]);
     expect(rows.length).toBe(claims.length);
-    expect(rows.filter(r => r.marks !== claimMarks(r.claim)).slice(0, 5)).toEqual([]);
+    expect(rows.filter(r => r.marks !== ledgerMarks(r.claim)).slice(0, 5)).toEqual([]);
     // The fingerprint ignores case, so the signs must too, or a forgotten claim comes back in other capitals.
-    expect(claims.filter(c => claimMarks(c) !== claimMarks(c.toLowerCase()) || claimMarks(c) !== claimMarks(c.toUpperCase())).slice(0, 5)).toEqual([]);
+    expect(claims.filter(c => ledgerMarks(c) !== ledgerMarks(c.toLowerCase()) || ledgerMarks(c) !== ledgerMarks(c.toUpperCase())).slice(0, 5)).toEqual([]);
     expect(rows.filter(r => r.marks !== '').length).toBeGreaterThan(1_000);
-    expect(rows.some(r => r.marks === '*')).toBe(false);
+    expect(rows.filter(r => r.marks === '*')).toHaveLength(2);
+    const marks = [...new Set(rows.map(r => r.marks))];
+    const pairs = marks.flatMap((a, i) => [a, marks[(i * 7 + 1) % marks.length]!, a.replaceAll('-', '?'), a.replace(/\d+([$%])/g, '0$1'), a.split(' ').slice(1).join(' ')].map(b => ({ a, b })));
+    const covers = await engine.executeRaw<{ a: string; b: string; cover: boolean; back: boolean }>(`SELECT p.a, p.b, gbrain_fact_marks_cover(p.a, p.b) AS cover, gbrain_fact_marks_cover(p.b, p.a) AS back FROM jsonb_to_recordset($1::text::jsonb) p(a text, b text)`, [JSON.stringify(pairs)]);
+    expect(covers.filter(p => p.cover !== marksCover(p.a, p.b) || p.back !== p.cover).slice(0, 5)).toEqual([]);
+    expect(covers.filter(p => !p.cover).length).toBeGreaterThan(50);
   }, 60_000);
 });

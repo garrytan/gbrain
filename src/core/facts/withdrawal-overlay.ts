@@ -4,7 +4,7 @@ import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells } from '.
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
-import { claimMarks } from './claim-marks.ts';
+import { ledgerMarks, marksCover } from './claim-marks.ts';
 
 export const WITHDRAWAL_MARKER_LIMIT = 16_384;
 export const WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 10_000, batch: 128, matchRows: 16_384, matchBytes: 8 * 1024 * 1024 } as const;
@@ -325,7 +325,7 @@ function coveringRow(rows: readonly PageWithdrawal[] | undefined, claim: string)
   if (!rows) return undefined;
   let marks: string | undefined, found: PageWithdrawal | undefined;
   for (const w of rows) {
-    if (w.marks !== undefined && w.marks !== '*' && w.marks !== (marks ??= claimMarks(claim))) continue;
+    if (w.marks !== undefined && !marksCover(w.marks, marks ??= ledgerMarks(claim))) continue;
     if (!found?.purged) found = w;
   }
   return found;

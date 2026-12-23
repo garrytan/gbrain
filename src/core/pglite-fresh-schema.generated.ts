@@ -591,13 +591,25 @@ CREATE OR REPLACE FUNCTION public.gbrain_fact_marks(claim text)
  LANGUAGE sql
  IMMUTABLE STRICT
 AS \$function\$
-      SELECT COALESCE(pg_catalog.string_agg(m.place::text || m.mark || ' ', '' ORDER BY m.ord), '') FROM (
-        SELECT part.ord, pg_catalog.translate(pg_catalog.split_part(part.text, pg_catalog.chr(2), 1), '–’”', '-''"') AS mark,
-          pg_catalog.sum(pg_catalog.char_length(pg_catalog.regexp_replace(CASE WHEN part.ord = 1 THEN part.text ELSE pg_catalog.split_part(part.text, pg_catalog.chr(2), 2) END, '[\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff]+', '', 'g')))
+      SELECT CASE WHEN pg_catalog.getdatabaseencoding() <> 'UTF8' OR pg_catalog.char_length(claim) > 4000 THEN '*' ELSE (SELECT COALESCE(pg_catalog.string_agg(m.place::text || m.mark || ' ', '' ORDER BY m.ord), '') FROM (
+        SELECT part.ord, pg_catalog.translate(pg_catalog.split_part(part.text, pg_catalog.chr(2), 1), '–', '-') AS mark,
+          pg_catalog.sum(pg_catalog.char_length(pg_catalog.regexp_replace(CASE WHEN part.ord = 1 THEN part.text ELSE pg_catalog.split_part(part.text, pg_catalog.chr(2), 2) END, '[\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u2125\\u2127-\\u2129\\u212c-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6\\U0001f000-\\U0001faff\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0]+', '', 'g')))
             OVER (ORDER BY part.ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS place
-        FROM pg_catalog.unnest(pg_catalog.string_to_array(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(claim, pg_catalog.chr(1) || pg_catalog.chr(2), ''),
-          '[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g'), '[<>]=?|!=|[\$%]|(?<=[0-9] ?)[-\\u2013/:*^](?= ?[0-9])|(?<=[0-9]),(?=[0-9])|(?<![^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff])[-\\u2013~](?= ?([\$\\u00a2-\\u00a5\\u0e3f\\u20a0-\\u20cf\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]|[A-Z]{3}(?![^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff]))? ?\\.?[0-9])|(?<=(?<![^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff])[A-Z]{1,3})[-\\u2013](?![^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff])|\\((?= ?([\$\\u00a2-\\u00a5\\u0e3f\\u20a0-\\u20cf\\uff04\\uffe0\\uffe1\\uffe5\\uffe6] ?[0-9.,]{1,30} ?[^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff]{0,3}|[0-9.,]{1,30} ?%) ?\\))|(?<=[0-9])[''"\\u2019\\u201d]', pg_catalog.chr(1) || '\\&' || pg_catalog.chr(2), 'g'), pg_catalog.chr(1))) WITH ORDINALITY AS part(text, ord)
-      ) m WHERE m.ord > 1
+        FROM pg_catalog.unnest(pg_catalog.string_to_array(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(claim, pg_catalog.chr(1) || pg_catalog.chr(2), ''),
+          '[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g'), '!=|(?<![-\\u2013=])[<>]=?(?![^<> ]{0,60}>)(?= ?[-\\u2013~]?([\$\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0] ?|(?:[Uu][Ss][Dd]|[Ee][Uu][Rr]|[Gg][Bb][Pp]|[Jj][Pp][Yy]|[Cc][Hh][Ff]|[Cc][Aa][Dd]|[Aa][Uu][Dd]|[Nn][Zz][Dd]|[Cc][Nn][Yy]|[Hh][Kk][Dd]|[Ss][Gg][Dd]|[Ii][Nn][Rr]|[Kk][Rr][Ww]|[Bb][Rr][Ll]|[Mm][Xx][Nn]|[Ss][Ee][Kk]|[Nn][Oo][Kk]|[Dd][Kk][Kk]|[Pp][Ll][Nn]|[Cc][Zz][Kk]|[Hh][Uu][Ff]|[Ii][Ll][Ss]|[Zz][Aa][Rr])(?![^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u2125\\u2127-\\u2129\\u212c-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6\\U0001f000-\\U0001faff\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0]) ?)?\\.?[0-9])|\\\$(?= ?[-\\u2013]? ?\\.?[0-9])|(?<=[0-9] ?)\\\$|(?<=[0-9.] ?)%|%(?= ?[0-9])|(?<![^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u2125\\u2127-\\u2129\\u212c-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6\\U0001f000-\\U0001faff\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0])(?<![-~])[-\\u2013~](?=([\$\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0] ?|(?:[Uu][Ss][Dd]|[Ee][Uu][Rr]|[Gg][Bb][Pp]|[Jj][Pp][Yy]|[Cc][Hh][Ff]|[Cc][Aa][Dd]|[Aa][Uu][Dd]|[Nn][Zz][Dd]|[Cc][Nn][Yy]|[Hh][Kk][Dd]|[Ss][Gg][Dd]|[Ii][Nn][Rr]|[Kk][Rr][Ww]|[Bb][Rr][Ll]|[Mm][Xx][Nn]|[Ss][Ee][Kk]|[Nn][Oo][Kk]|[Dd][Kk][Kk]|[Pp][Ll][Nn]|[Cc][Zz][Kk]|[Hh][Uu][Ff]|[Ii][Ll][Ss]|[Zz][Aa][Rr])(?![^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u2125\\u2127-\\u2129\\u212c-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6\\U0001f000-\\U0001faff\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0]) ?)?\\.?[0-9])', pg_catalog.chr(1) || '\\&' || pg_catalog.chr(2), 'g'),
+          '(?<!\\u0001)[-\\u2013~](?=[\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u2125\\u2127-\\u2129\\u212c-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6\\U0001f000-\\U0001faff\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0]{0,20}((?:[Uu][Ss][Dd]|[Ee][Uu][Rr]|[Gg][Bb][Pp]|[Jj][Pp][Yy]|[Cc][Hh][Ff]|[Cc][Aa][Dd]|[Aa][Uu][Dd]|[Nn][Zz][Dd]|[Cc][Nn][Yy]|[Hh][Kk][Dd]|[Ss][Gg][Dd]|[Ii][Nn][Rr]|[Kk][Rr][Ww]|[Bb][Rr][Ll]|[Mm][Xx][Nn]|[Ss][Ee][Kk]|[Nn][Oo][Kk]|[Dd][Kk][Kk]|[Pp][Ll][Nn]|[Cc][Zz][Kk]|[Hh][Uu][Ff]|[Ii][Ll][Ss]|[Zz][Aa][Rr])[\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u2125\\u2127-\\u2129\\u212c-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6\\U0001f000-\\U0001faff\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0]{0,5})?[0-9])(?! ?\\u0001[-\\u2013~])|[\\u2014\\u2015](?=[\$\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0]|\\.?[0-9])(?! ?\\u0001[-\\u2013~])|(?<=[0-9])[\\u2014\\u2015](?=[\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u2125\\u2127-\\u2129\\u212c-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6\\U0001f000-\\U0001faff\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0]{0,20}((?:[Uu][Ss][Dd]|[Ee][Uu][Rr]|[Gg][Bb][Pp]|[Jj][Pp][Yy]|[Cc][Hh][Ff]|[Cc][Aa][Dd]|[Aa][Uu][Dd]|[Nn][Zz][Dd]|[Cc][Nn][Yy]|[Hh][Kk][Dd]|[Ss][Gg][Dd]|[Ii][Nn][Rr]|[Kk][Rr][Ww]|[Bb][Rr][Ll]|[Mm][Xx][Nn]|[Ss][Ee][Kk]|[Nn][Oo][Kk]|[Dd][Kk][Kk]|[Pp][Ll][Nn]|[Cc][Zz][Kk]|[Hh][Uu][Ff]|[Ii][Ll][Ss]|[Zz][Aa][Rr])[\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u2125\\u2127-\\u2129\\u212c-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6\\U0001f000-\\U0001faff\\U00011fdd-\\U00011fe0\\U0001e2ff\\U0001ecb0]{0,5})?[0-9])(?! ?\\u0001[-\\u2013~])', pg_catalog.chr(1) || '?' || pg_catalog.chr(2), 'g'), pg_catalog.chr(1))) WITH ORDINALITY AS part(text, ord)
+      ) m WHERE m.ord > 1) END
+    \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_fact_marks_cover(a text, b text)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE STRICT
+AS \$function\$
+      SELECT a = '*' OR b = '*' OR a = b OR ARRAY(SELECT CASE WHEN mark ~ '[\$%]\$' THEN pg_catalog.right(mark, 1) ELSE mark END AS sign FROM pg_catalog.unnest(pg_catalog.string_to_array(a, ' ')) mark
+        WHERE mark <> '' AND mark !~ '[?]\$' AND NOT (mark ~ '[-~]\$' AND pg_catalog.rtrim(mark, '-~') || '?' = ANY(pg_catalog.string_to_array(a || b, ' '))) ORDER BY sign)
+        = ARRAY(SELECT CASE WHEN mark ~ '[\$%]\$' THEN pg_catalog.right(mark, 1) ELSE mark END AS sign FROM pg_catalog.unnest(pg_catalog.string_to_array(b, ' ')) mark
+        WHERE mark <> '' AND mark !~ '[?]\$' AND NOT (mark ~ '[-~]\$' AND pg_catalog.rtrim(mark, '-~') || '?' = ANY(pg_catalog.string_to_array(a || b, ' '))) ORDER BY sign)
     \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_fact_normalize(claim text)
@@ -770,7 +782,7 @@ AS \$function\$
         WHERE EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id = n.source_id AND p.visibility = n.visibility
           AND (p.subject IN ('*', n.entity_slug) OR COALESCE(strpos(n.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = n.source_id AND unbacked_page.slug = n.entity_slug AND unbacked_page.deleted_at IS NULL), false)) AND p.fact_hash = n.fact_hash
-          AND (p.marks = '*' OR p.marks = gbrain_fact_marks(n.fact)))
+          AND (p.marks = '*' OR gbrain_fact_marks_cover(p.marks, gbrain_fact_marks(n.fact))))
         ORDER BY n.ord LIMIT 1;
       IF purged IS NOT NULL THEN
         RAISE EXCEPTION USING ERRCODE = 'P0001',
@@ -799,7 +811,7 @@ AS \$function\$
       m AS (
         SELECT n.id, min(w.withdrawn_at) AS withdrawn_at FROM n JOIN fact_withdrawals w
           ON w.source_id = n.source_id AND w.visibility = n.visibility
-          AND ((w.marks = '*' OR w.marks = gbrain_fact_marks(n.fact)) AND CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
+          AND ((w.marks = '*' OR gbrain_fact_marks_cover(w.marks, gbrain_fact_marks(n.fact))) AND CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
     ELSE (true AND (w.subject = '*' OR w.subject = COALESCE(n.entity_slug, '*') OR (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') OR COALESCE(n.source_markdown_slug, '') = 'memory/scope') AND w.subject = n.source_markdown_slug))) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
         GROUP BY n.id) SELECT 1 FROM m) THEN
         IF pg_catalog.row_security_active('facts') THEN
@@ -823,7 +835,7 @@ AS \$function\$
       m AS (
         SELECT n.id, min(w.withdrawn_at) AS withdrawn_at FROM n JOIN fact_withdrawals w
           ON w.source_id = n.source_id AND w.visibility = n.visibility
-          AND ((w.marks = '*' OR w.marks = gbrain_fact_marks(n.fact)) AND CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
+          AND ((w.marks = '*' OR gbrain_fact_marks_cover(w.marks, gbrain_fact_marks(n.fact))) AND CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
     ELSE (true AND (w.subject = '*' OR w.subject = COALESCE(n.entity_slug, '*') OR (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') OR COALESCE(n.source_markdown_slug, '') = 'memory/scope') AND w.subject = n.source_markdown_slug))) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
         GROUP BY n.id)
       UPDATE facts f SET expired_at = m.withdrawn_at, valid_until = LEAST(COALESCE(f.valid_until, m.withdrawn_at), m.withdrawn_at)
@@ -929,6 +941,27 @@ AS \$function\$
     RETURN NEW;
   END \$function\$;
 
+CREATE OR REPLACE FUNCTION public.gbrain_keep_signed_claims()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+  DECLARE body TEXT;
+  BEGIN
+    IF COALESCE(current_setting('gbrain.ledger_marks', true), '') = '1' OR NEW.deleted_at IS NOT NULL
+      OR (NEW.content_hash IS NOT DISTINCT FROM OLD.content_hash AND NEW.body_generation IS NOT DISTINCT FROM OLD.body_generation) THEN RETURN NEW; END IF;
+    body := COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, '');
+    IF EXISTS (SELECT 1 FROM (SELECT visibility, fact_hash FROM fact_purges WHERE source_id = OLD.source_id AND marks <> '*'
+          UNION SELECT visibility, fact_hash FROM fact_withdrawals WHERE source_id = OLD.source_id AND marks <> '*') l
+        JOIN facts f ON f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.expired_at IS NULL
+          AND f.visibility = l.visibility AND gbrain_fact_fingerprint(f.fact) = l.fact_hash
+        WHERE strpos(body, f.fact) = 0 OR strpos(body, '~~' || f.fact) > 0) THEN
+      RAISE EXCEPTION 'writer_upgrade_required: this page holds a fact that differs only in its signs from a forgotten or purged one, and this gbrain would remove both; upgrade it, then save the page again' USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END
+  \$function\$;
+
 CREATE OR REPLACE FUNCTION public.gbrain_lease_shared_skill_delivery()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -951,6 +984,14 @@ AS \$function\$
     END LOOP;
     RETURN NEW;
   END \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_ledger_claim_id(source_id text, visibility text, subject text, claim_hash text, marks text)
+ RETURNS text
+ LANGUAGE sql
+ IMMUTABLE STRICT
+AS \$function\$
+      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(visibility || ' ' || claim_hash || ' ' || marks || pg_catalog.chr(10) || source_id || pg_catalog.chr(10) || subject, 'UTF8')), 'hex')
+    \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_mark_derivation_scope_entry()
  RETURNS trigger
@@ -1347,7 +1388,7 @@ AS \$function\$
         -- concurrent reimport. Ordinary row locks work on both engines.
         PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
         SELECT min(w.withdrawn_at) INTO withdrawn FROM fact_withdrawals w
-          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND ((w.marks = '*' OR w.marks = gbrain_fact_marks(NEW.fact)) AND CASE WHEN starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') THEN w.subject = NEW.source_markdown_slug
+          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND ((w.marks = '*' OR gbrain_fact_marks_cover(w.marks, gbrain_fact_marks(NEW.fact))) AND CASE WHEN starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') THEN w.subject = NEW.source_markdown_slug
     ELSE (true AND (w.subject = '*' OR w.subject = COALESCE(NEW.entity_slug, '*') OR (COALESCE(strpos(NEW.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = NEW.source_id AND unbacked_page.slug = NEW.entity_slug AND unbacked_page.deleted_at IS NULL), false) AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') OR COALESCE(NEW.source_markdown_slug, '') = 'memory/scope') AND w.subject = NEW.source_markdown_slug))) END)
             AND w.fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
@@ -1453,7 +1494,7 @@ AS \$function\$
       WHERE source_id = NEW.source_id AND visibility = NEW.visibility
         AND (subject = '*' OR subject = NEW.entity_slug OR COALESCE(strpos(NEW.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = NEW.source_id AND unbacked_page.slug = NEW.entity_slug AND unbacked_page.deleted_at IS NULL), false))
-        AND fact_hash = gbrain_fact_fingerprint(NEW.fact) AND (fact_purges.marks = '*' OR fact_purges.marks = gbrain_fact_marks(NEW.fact))) THEN
+        AND fact_hash = gbrain_fact_fingerprint(NEW.fact) AND (fact_purges.marks = '*' OR gbrain_fact_marks_cover(fact_purges.marks, gbrain_fact_marks(NEW.fact)))) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'facts', 'hash8', left(gbrain_fact_fingerprint(NEW.fact), 8))::text;
@@ -1521,7 +1562,7 @@ AS \$function\$
     SELECT p.source_id, p.slug INTO src, subj FROM pages p WHERE p.id = NEW.page_id;
     IF src IS NOT NULL AND EXISTS (SELECT 1 FROM take_purges
       WHERE source_id = src AND (subject = '*' OR subject = subj)
-        AND claim_hash = gbrain_fact_fingerprint(NEW.claim) AND (take_purges.marks = '*' OR take_purges.marks = gbrain_fact_marks(NEW.claim))) THEN
+        AND claim_hash = gbrain_fact_fingerprint(NEW.claim) AND (take_purges.marks = '*' OR gbrain_fact_marks_cover(take_purges.marks, gbrain_fact_marks(NEW.claim)))) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this take claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'takes', 'hash8', left(gbrain_fact_fingerprint(NEW.claim), 8))::text;
@@ -3164,7 +3205,8 @@ CREATE TABLE public."fact_purges" (
   request_id uuid,
   actor text,
   reason text,
-  purged_at timestamp with time zone DEFAULT now() NOT NULL
+  purged_at timestamp with time zone DEFAULT now() NOT NULL,
+  claim_id text GENERATED ALWAYS AS (gbrain_ledger_claim_id(source_id, visibility, subject, fact_hash, marks)) STORED NOT NULL
 );
 
 ALTER TABLE public."fact_purges" ENABLE ROW LEVEL SECURITY;
@@ -3189,7 +3231,8 @@ CREATE TABLE public."fact_withdrawals" (
   subject text DEFAULT '*'::text NOT NULL,
   fact_hash text NOT NULL,
   marks text NOT NULL,
-  withdrawn_at timestamp with time zone DEFAULT now() NOT NULL
+  withdrawn_at timestamp with time zone DEFAULT now() NOT NULL,
+  claim_id text GENERATED ALWAYS AS (gbrain_ledger_claim_id(source_id, visibility, subject, fact_hash, marks)) STORED NOT NULL
 );
 
 CREATE TABLE public."facts" (
@@ -5127,7 +5170,8 @@ CREATE TABLE public."take_purges" (
   claim_hash text NOT NULL,
   marks text DEFAULT '*'::text NOT NULL,
   request_id uuid,
-  purged_at timestamp with time zone DEFAULT now() NOT NULL
+  purged_at timestamp with time zone DEFAULT now() NOT NULL,
+  claim_id text GENERATED ALWAYS AS (gbrain_ledger_claim_id(source_id, ''::text, subject, claim_hash, marks)) STORED NOT NULL
 );
 
 ALTER TABLE public."take_purges" ENABLE ROW LEVEL SECURITY;
@@ -5857,13 +5901,13 @@ ALTER TABLE public.extract_atoms_transcript_state ADD CONSTRAINT extract_atoms_t
 
 ALTER TABLE public.extract_rollup_7d ADD CONSTRAINT extract_rollup_7d_pkey PRIMARY KEY (kind, source_id, day);
 
-ALTER TABLE public.fact_purges ADD CONSTRAINT fact_purges_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash, marks);
+ALTER TABLE public.fact_purges ADD CONSTRAINT fact_purges_pkey PRIMARY KEY (claim_id);
 
 ALTER TABLE public.fact_purges ADD CONSTRAINT fact_purges_visibility_check CHECK ((visibility = ANY (ARRAY['private'::text, 'world'::text])));
 
 ALTER TABLE public.fact_relink_attempts ADD CONSTRAINT fact_relink_attempts_pkey PRIMARY KEY (source_id, fact_id);
 
-ALTER TABLE public.fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash, marks);
+ALTER TABLE public.fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (claim_id);
 
 ALTER TABLE public.fact_withdrawals ADD CONSTRAINT fact_withdrawals_visibility_check CHECK ((visibility = ANY (ARRAY['private'::text, 'world'::text])));
 
@@ -6523,7 +6567,7 @@ ALTER TABLE public.take_proposals ADD CONSTRAINT take_proposals_pkey PRIMARY KEY
 
 ALTER TABLE public.take_proposals ADD CONSTRAINT take_proposals_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'rejected'::text, 'superseded'::text])));
 
-ALTER TABLE public.take_purges ADD CONSTRAINT take_purges_pkey PRIMARY KEY (source_id, subject, claim_hash, marks);
+ALTER TABLE public.take_purges ADD CONSTRAINT take_purges_pkey PRIMARY KEY (claim_id);
 
 ALTER TABLE public.takes ADD CONSTRAINT takes_page_row_key UNIQUE (page_id, row_num);
 
@@ -6771,9 +6815,13 @@ CREATE INDEX extract_atoms_transcript_state_tombstoned_idx ON public.extract_ato
 
 CREATE INDEX fact_purges_all_subjects_idx ON public.fact_purges USING btree (source_id, purged_at) WHERE (subject = '*'::text);
 
+CREATE INDEX fact_purges_claim_idx ON public.fact_purges USING btree (source_id, visibility, subject, fact_hash);
+
 CREATE INDEX fact_purges_subject_idx ON public.fact_purges USING btree (source_id, subject, fact_hash) INCLUDE (visibility, purged_at);
 
 CREATE INDEX fact_relink_attempts_outcome_idx ON public.fact_relink_attempts USING btree (source_id, outcome, attempted_at);
+
+CREATE INDEX fact_withdrawals_claim_idx ON public.fact_withdrawals USING btree (source_id, visibility, subject, fact_hash);
 
 CREATE INDEX facts_typed_claim_idx ON public.facts USING btree (entity_slug, claim_metric, valid_from) WHERE (claim_metric IS NOT NULL);
 
@@ -7323,6 +7371,8 @@ CREATE INDEX take_proposals_pending_idx ON public.take_proposals USING btree (so
 
 CREATE INDEX take_proposals_run_id_idx ON public.take_proposals USING btree (proposal_run_id);
 
+CREATE INDEX take_purges_claim_idx ON public.take_purges USING btree (source_id, subject, claim_hash);
+
 CREATE INDEX takes_resolved_at_idx ON public.takes USING btree (resolved_at DESC) WHERE (resolved_at IS NOT NULL);
 
 CREATE INDEX think_ab_results_recent_idx ON public.think_ab_results USING btree (source_id, ran_at DESC);
@@ -7803,6 +7853,8 @@ CREATE TRIGGER pages_content_author BEFORE UPDATE ON public.pages FOR EACH ROW E
 CREATE TRIGGER pages_derivation_scope_delete AFTER UPDATE OF deleted_at ON public.pages FOR EACH ROW WHEN (((old.deleted_at IS NULL) AND (new.deleted_at IS NOT NULL))) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
 
 CREATE TRIGGER pages_forget_retrievals AFTER DELETE ON public.pages REFERENCING OLD TABLE AS gbrain_deleted_pages FOR EACH STATEMENT EXECUTE FUNCTION gbrain_forget_page_retrievals();
+
+CREATE TRIGGER pages_keep_signed_claims BEFORE UPDATE ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_keep_signed_claims();
 
 CREATE TRIGGER pages_knowledge_revision BEFORE UPDATE ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_advance_page_revision();
 

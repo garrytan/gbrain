@@ -25,6 +25,7 @@
  */
 
 import { requireLedgerPoliciesSql } from '../derived-state-maintainers.ts';
+import { ledgerIdColumnSql } from './claim-marks.ts';
 import { ledgerMarksSql, unbackedEntitySql } from './withdrawal-schema.ts';
 
 const RLS = (table: string) => `DO $rls$ BEGIN
@@ -45,7 +46,8 @@ CREATE TABLE IF NOT EXISTS fact_purges (
   actor       TEXT,
   reason      TEXT,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)
+  ${ledgerIdColumnSql('fact_purges')},
+  PRIMARY KEY (claim_id)
 );
 ${RLS('fact_purges')}
 CREATE TABLE IF NOT EXISTS take_purges (
@@ -55,7 +57,8 @@ CREATE TABLE IF NOT EXISTS take_purges (
   marks       TEXT NOT NULL DEFAULT '*',
   request_id  UUID,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, subject, claim_hash, marks)
+  ${ledgerIdColumnSql('take_purges')},
+  PRIMARY KEY (claim_id)
 );
 ${RLS('take_purges')}
 CREATE TABLE IF NOT EXISTS page_purges (

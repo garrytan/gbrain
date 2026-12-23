@@ -8,7 +8,7 @@ import { ledgerMarksSql, ownedMemorySubjectSql, withdrawalCoversRowSplitSql } fr
 
 // The canonical rule for whether a withdrawal covers a fact (access/member-facts.ts withdrawalCoversFactSql), so a claim
 // forgotten on the scope page or on an unbacked name key is never sent to the embedding provider again. It is split so
-// each anti-join keeps its fact_withdrawals_pkey probe (withdrawalCoversRowSplitSql).
+// each anti-join keeps its fact_withdrawals_claim_idx probe (withdrawalCoversRowSplitSql).
 const WITHDRAWAL_COVERS = withdrawalCoversRowSplitSql('w', 'f');
 
 export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_by IS NULL
@@ -41,7 +41,7 @@ function unbackedLedgerMissSql(fpExpr: string, scope: { sourceIdExpr?: string; s
 // (paired with factFingerprintsLateralSql) and use keyMatch: 'distinct' so
 // w.fact_hash is the sole hash-/merge-joinable equality on unanalyzed
 // fact_withdrawals tables; point UPDATEs and correlated SubPlans omit fpAlias
-// and keep '=' so fact_withdrawals_pkey keeps its (source_id, visibility)
+// and keep '=' so fact_withdrawals_claim_idx keeps its (source_id, visibility)
 // index prefix. A bulk ('distinct') scan gates the unbacked-entity arm on the
 // fact and tests it with an uncorrelated sublink: while the ledger hash fits in
 // hash memory it is read once, else it is rescanned per gated fact. Only a fact

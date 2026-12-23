@@ -30,6 +30,16 @@ const PAIRS = [
 ] as const;
 const ORDERS = PAIRS.flatMap(([a, b]) => [[a, b], [b, a]] as const);
 const [NEGATIVE, POSITIVE] = PAIRS[0];
+/** Two spellings of one claim, or two that nobody can tell apart: when in doubt, what was forgotten stays forgotten. */
+const SPELLINGS = [
+  ['The bond is rated BBB-', 'the bond is rated bbb-'], ['The loss was -usd 5 per seat', 'The loss was -USD 5 per seat'],
+  ['The temperature was -12 degrees', 'The temperature was-12 degrees'], ['The temperature was -12 degrees', 'The temperature was - 12 degrees'],
+  ['The door code is "1234"', 'The door code is 1234'], ["Alice's phone is 555-123-4567", "Alice's phone is (555) 123-4567"],
+  ['Alice was born on 1980-05-01', 'Alice was born on 1980/05/01'], ['Alice worked there 2010-2014', 'Alice worked there 2010\u20142014'],
+  ["Alice's email is <alice@example.com>", "Alice's email is alice@example.com"], ['Alice has type O- blood', 'Alice has type o- blood'],
+  ['She lived there in 2020,2021 and 2022', 'She lived there in 2020, 2021 and 2022'], ['Acme \u2014 5 people', 'Acme - 5 people'],
+  ['Alice is 12% owner', 'Alice is "12%" owner'], ['The seat costs $5', 'The seat costs 5$'], ['The loss was -$5 per seat', 'The loss was $-5 per seat'],
+] as const;
 const COMMA = 'Operating margin was 12%, in 2026';
 const row = (n: number, claim: string) => `| ${n} | ${claim} | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |`;
 const page = (rows: string[]) => `---\ntitle: Acme Example\ntype: company\n---\n# Acme Example\n\nA synthetic company.\n\n## Facts\n\n<!--- gbrain:facts:begin -->
@@ -110,16 +120,38 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
     expect([await saved(NEGATIVE), await saved(POSITIVE)]).toEqual(['fact_withdrawn', 'fact_withdrawn']);
   }), 60_000);
 
-  for (const [claim, recased] of [['The bond is rated BBB-', 'the bond is rated bbb-'], ['the loss was -usd 5 per seat', 'The loss was -USD 5 per seat']] as const) {
-    test(`"${recased}" is still covered by the forget and the purge of "${claim}"`, inHome(async () => {
-      await call('forget', { id: String((await remember(claim)).id) });
-      expect(await saved(recased)).toBe('fact_withdrawn');
-      await engine.executeRaw('DELETE FROM fact_withdrawals');
-      await engine.executeRaw('DELETE FROM facts');
-      await purge((await remember(claim)).id);
-      expect(await saved(recased)).toBe('purged_content');
+  for (const [claim, again] of SPELLINGS) for (const [gone, resaved] of [[claim, again], [again, claim]] as const) {
+    test(`"${resaved}" is still covered by the forget and the purge of "${gone}"`, inHome(async () => {
+      await call('forget', { id: String((await remember(gone)).id) });
+      for (const remote of [false, true]) expect(await saved(resaved, remote)).toBe('fact_withdrawn');
+      await importFacts(resaved);
+      expect(await active()).toEqual([]);
+      for (const table of ['fact_withdrawals', 'facts']) await engine.executeRaw(`DELETE FROM ${table}`);
+      await purge((await remember(gone)).id);
+      for (const remote of [false, true]) expect(await saved(resaved, remote)).toBe('purged_content');
+      await importFacts(resaved);
+      expect(await active()).toEqual([]);
     }), 60_000);
   }
+
+  for (const [gone, kept] of [['The fee was -\u09f3500', 'The fee was \u09f3500'], ['Alice paid -$12 in 2026', 'Alice paid $12 in 2026'], ['COVID-19 cut revenue by -12%', 'COVID-19 cut revenue by 12%'], ['Q3 \u2014 -12% growth', 'Q3 \u2014 12% growth'], ['In 2024, -12% growth', 'In 2024, 12% growth']] as const) {
+    test(`"${kept}" is kept beside a purged "${gone}"`, inHome(async () => {
+      const { id } = await remember(gone);
+      await remember(kept);
+      await purge(id);
+      expect(await active()).toEqual([kept]);
+      expect(await saved(gone, true)).toBe('purged_content');
+    }), 60_000);
+  }
+
+  test('a purge names the other spelling it removes with a claim before it removes it', inHome(async () => {
+    const { id } = await remember('The door code is 1234');
+    const other = Number((await remember('The door code is "1234"')).id);
+    const dry = await call('purge_fact', { id: Number(id), dry_run: true });
+    expect([dry, JSON.stringify(dry).includes(String(other))]).toEqual([dry, true]);
+    await purge(id);
+    expect(await active()).toEqual([]);
+  }), 60_000);
 
   test('a claim that differs only in a comma is still covered by the forget and the purge', inHome(async () => {
     await call('forget', { id: String((await remember(POSITIVE)).id) });
@@ -165,6 +197,31 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
     expect(await older('Alice Example keeps bees')).toHaveLength(1);
     expect(await older('Alice Example keeps bees')).toHaveLength(0);
     expect((await engine.executeRaw<{ marks: string }>(`SELECT marks FROM fact_withdrawals WHERE fact_hash = gbrain_fact_fingerprint('Alice Example keeps bees')`)).map(r => r.marks)).toEqual(['*']);
+  }), 60_000);
+
+  test('an older gbrain cannot save a page without the fact that its opposite was purged beside', inHome(async () => {
+    await importFacts(POSITIVE, 'Alice Example keeps bees');
+    await purge((await remember(NEGATIVE)).id);
+    const [stored] = await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE slug = $1', [ENTITY]);
+    const older = (body: string) => engine.executeRaw(`UPDATE pages SET compiled_truth = $2, content_hash = md5($2), updated_at = now() WHERE slug = $1`, [ENTITY, body]);
+    // Its page import drops every line with a purged fingerprint and strikes every one with a forgotten fingerprint.
+    await expect(older(stored!.body.split('\n').filter(line => !line.includes(POSITIVE)).join('\n'))).rejects.toThrow('writer_upgrade_required');
+    await expect(older(stored!.body.replace(POSITIVE, `~~${POSITIVE}~~`))).rejects.toThrow('writer_upgrade_required');
+    await older(stored!.body.replace('Alice Example keeps bees', 'Alice Example keeps goats'));
+    // This gbrain may take the line out: the user edited the page.
+    await importFacts('Alice Example keeps goats');
+    expect(await active()).toEqual(['Alice Example keeps goats']);
+  }), 60_000);
+
+  test('a page purge stops when it cannot tell a fact on another page from its own', inHome(async () => {
+    const kept = 'The bond is rated BBB', gone = 'The bond is rated BBB-';
+    await importFacts(kept);
+    await importFromContent(engine, 'conversations/drift', page([row(1, gone)]), { noEmbed: true, sourceId: 'default' });
+    await runExtractFacts(engine, { slugs: ['conversations/drift'] });
+    await engine.executeRaw(`UPDATE facts SET entity_slug = $1`, [ENTITY]);
+    const purged = () => call('delete_page', { slug: 'conversations/drift', force: true, purge: true }).then(r => JSON.stringify(r), (e: Error) => e.message);
+    expect(await purged()).toContain('purge_similar');
+    expect((await active()).sort()).toEqual([kept, gone]);
   }), 60_000);
 });
 
