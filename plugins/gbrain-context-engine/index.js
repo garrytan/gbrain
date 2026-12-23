@@ -5164,6 +5164,12 @@ function parsePlainNumberCell(raw) {
   const n = Number(trimmed);
   return Number.isFinite(n) ? n : undefined;
 }
+function plainDecimal(cell) {
+  const number = /^(?:\+|(-))?0*(\d*)(?:\.(\d*?)0*)?$/.exec(cell.trim());
+  if (!number || !/\d/.test(cell))
+    return cell.trim();
+  return `${number[1] ?? ""}${number[2] || "0"}${number[3] ? `.${number[3]}` : ""}`;
+}
 function escapeFenceCell(s) {
   return encodeFenceMarkers(s.replace(/\|/g, "\\|").replace(/\r\n?|\n/g, "<br>"));
 }
@@ -5659,7 +5665,9 @@ function parseFactsTable(inner, opts) {
       claimUnit: parseStringCell(claimUnitRaw),
       claimPeriod: parseStringCell(claimPeriodRaw),
       ...attributedTo ? { attributedTo } : {},
-      ...entity ? { entity } : {}
+      ...entity ? { entity } : {},
+      ...plainDecimal(formatConfidence(confidence)) === plainDecimal(confidenceRaw) ? {} : { writtenConfidence: confidenceRaw.trim() },
+      ...claimValue === undefined || String(claimValue) === claimValueRaw.trim() ? {} : { writtenClaimValue: claimValueRaw.trim() }
     });
   }
   if (!sawHeader && facts.length === 0 && lines.some((l) => l.trim().startsWith("|"))) {
@@ -5672,7 +5680,7 @@ function formatConfidence(c) {
     return c.toFixed(1);
   return String(parseFloat(c.toFixed(2)));
 }
-function renderFactsTable(facts) {
+function renderFactsTable(facts, opts = {}) {
   const anyTyped = facts.some((f) => f.claimMetric !== undefined || f.claimValue !== undefined || f.claimUnit !== undefined || f.claimPeriod !== undefined);
   const anyEntity = facts.some((f) => f.entity !== undefined);
   const anyAttributed = anyEntity || facts.some((f) => f.attributedTo !== undefined);
@@ -5681,10 +5689,11 @@ function renderFactsTable(facts) {
   const separator = wide ? `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|--------------|-------------|------------|--------------|${anyAttributed ? "---------------|" : ""}${anyEntity ? "--------|" : ""}` : `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|`;
   const rows = facts.map((f) => {
     const claimCell = f.active ? f.claim : `~~${f.claim}~~`;
-    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${formatConfidence(f.confidence)} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? "")} | ${escapeFenceCell(f.validUntil ?? "")} | ${escapeFenceCell(f.source ?? "")} | ${escapeFenceCell(f.context ?? "")} |`;
+    const confidenceCell = !opts.plainNumbers && f.writtenConfidence && parsePlainNumberCell(f.writtenConfidence) === f.confidence ? escapeFenceCell(f.writtenConfidence) : formatConfidence(f.confidence);
+    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${confidenceCell} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? "")} | ${escapeFenceCell(f.validUntil ?? "")} | ${escapeFenceCell(f.source ?? "")} | ${escapeFenceCell(f.context ?? "")} |`;
     if (!wide)
       return base;
-    const valueCell = f.claimValue === undefined ? "" : String(f.claimValue);
+    const valueCell = f.claimValue === undefined ? "" : !opts.plainNumbers && f.writtenClaimValue && parseNumericCell(f.writtenClaimValue) === f.claimValue ? f.writtenClaimValue : String(f.claimValue);
     const typed = `${base} ${escapeFenceCell(f.claimMetric ?? "")} | ${escapeFenceCell(valueCell)} | ${escapeFenceCell(f.claimUnit ?? "")} | ${escapeFenceCell(f.claimPeriod ?? "")} |`;
     if (f.entity)
       return `${typed} ${f.attributedTo ?? ""} | ${escapeFenceCell(f.entity)} |`;

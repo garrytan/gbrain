@@ -165,6 +165,13 @@ export function parsePlainNumberCell(raw: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+/** A number cell without the signs and zeros that say nothing: `+0.50` as `0.5`, `1.0` as `1`. Compared as text, because a number would round digits a person typed. */
+export function plainDecimal(cell: string): string {
+  const number = /^(?:\+|(-))?0*(\d*)(?:\.(\d*?)0*)?$/.exec(cell.trim());
+  if (!number || !/\d/.test(cell)) return cell.trim();
+  return `${number[1] ?? ''}${number[2] || '0'}${number[3] ? `.${number[3]}` : ''}`;
+}
+
 /**
  * Escape a value for safe placement inside a pipe-separated cell. Replaces
  * literal `|` with `\|` and line breaks (`\r\n`, `\r`, `\n`) with `<br>` so

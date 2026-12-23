@@ -546,7 +546,7 @@ function factsChangedSincePlanning(body: string, assignments: Array<{ id: string
     const cell = cells.get(a.row_num);
     const now = pinned.find(f => f.id === Number(a.id))?.value as unknown as UnfencedFactRow | undefined;
     if (!cell || !now || normalizeClaimWhitespace(String(now.fact)) !== normalizeClaimWhitespace(cell.claim)) return true;
-    return renderFactsTable([fenceRowOf(now, cell.rowNum, cell.claim)]) !== renderFactsTable([cell]);
+    return renderFactsTable([fenceRowOf(now, cell.rowNum, cell.claim)]) !== renderFactsTable([cell], { plainNumbers: true });
   });
 }
 
