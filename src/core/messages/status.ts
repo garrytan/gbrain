@@ -35,6 +35,7 @@ export type RunResult = { ok: true; received: number } | { ok: false; code: stri
 export function turnOn(queue: MessageQueue, account: string | null, now: number = Date.now()): void {
   queue.tx(() => {
     queue.set('on', '1');
+    queue.set('linking', null);
     queue.set('off_since', null);
     queue.set('on_since', String(now));
     if (account !== null) queue.set('account_label', account);
@@ -46,6 +47,7 @@ export function turnOn(queue: MessageQueue, account: string | null, now: number 
 export function turnOff(queue: MessageQueue, now: number = Date.now()): void {
   queue.tx(() => {
     queue.set('on', null);
+    queue.set('linking', null);
     queue.set('off_since', String(now));
     queue.set('good_until', null);
     queue.set('problem', null);
@@ -53,6 +55,13 @@ export function turnOff(queue: MessageQueue, now: number = Date.now()): void {
 }
 
 export const isOn = (queue: MessageQueue): boolean => queue.get('on') === '1';
+
+/**
+ * A new link is being made, also while the app is on because its old link was ended: a login on disk is unfinished until
+ * `turnOn` or `turnOff`, maybe another account's, and nothing is collected with it.
+ */
+export const startLinking = (queue: MessageQueue): void => queue.set('linking', '1');
+export const isLinked = (queue: MessageQueue): boolean => isOn(queue) && queue.get('linking') === null;
 
 export function startRun(queue: MessageQueue, now: number = Date.now()): number {
   return Number(queue.db.query('INSERT INTO runs(started_at) VALUES(?)').run(now).lastInsertRowid);

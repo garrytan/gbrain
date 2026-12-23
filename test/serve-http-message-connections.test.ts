@@ -188,6 +188,24 @@ describe('/admin/api/v1/message-connections', () => {
     queue.close();
   });
 
+  test('a new link that hangs after its login was saved is no link: the login goes, and nothing is collected with it', async () => {
+    t = await setUp({ FAKE_HANGS: '1' }, { save: 30, silent: 300 });
+    const queue = openQueue('whatsapp', t.root);
+    turnOn(queue, '…0100');
+    finishRun(queue, startRun(queue), { ok: false, code: 'logged_out', message: 'WhatsApp ended the link to this server.' }, 10 * 365 * 86_400_000);
+    t.collectors.start();
+    await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
+    await until('the login', () => queue.db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE name='login'").get()!.n === 1 && queue.db.query<{ n: number }, []>('SELECT count(*) AS n FROM login').get()!.n === 1);
+    await until('the end', async () => (await t.call('/whatsapp/pairing')).body.status !== 'finishing');
+    expect((await t.call('/whatsapp/pairing')).body).toMatchObject({ status: 'failed', problem: { code: 'not_started' } });
+    await until('the end of the login', () => queue.db.query<{ n: number }, []>('SELECT count(*) AS n FROM login').get()!.n === 0);
+    expect(queue.db.query('SELECT count(*) AS n FROM runs WHERE ok=1').get()).toEqual({ n: 0 });
+    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'needs_you', problem: { code: 'logged_out' } });
+    // Nothing stands in the way of the next try.
+    expect((await t.call('/whatsapp/pairing', { body: { method: 'qr' } })).status).toBe(200);
+    queue.close();
+  });
+
   test('without its key a saved login is left as it is and no new key is made', async () => {
     t = await setUp();
     const queue = openQueue('whatsapp', t.root);

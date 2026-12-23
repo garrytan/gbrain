@@ -19,7 +19,7 @@ import type { PairingMethod, PairingProblem, PairingStatus } from './pairing.ts'
 import { holdLock, messagesDir, openQueue, type MessageQueue } from './queue.ts';
 import type { PageWriter } from './save.ts';
 import { saveWaiting } from './save.ts';
-import { finishRun, isOn, messageConnection, startRun, turnOff, type MessageConnection } from './status.ts';
+import { finishRun, isLinked, isOn, messageConnection, startLinking, startRun, turnOff, type MessageConnection } from './status.ts';
 import { MESSAGE_APPS, MESSAGES_BRAIN_KEY, type MessageApp } from './types.ts';
 import { WhatsAppLogin } from './whatsapp/login.ts';
 
@@ -186,9 +186,10 @@ export class MessageCollectors {
   startPairing(app: Collected, pair: NonNullable<CollectorStart['pair']>): Promise<Pairing> {
     return this.turn(app, async () => {
       const queue = (await this.ours(app, true))!;
-      if (isOn(queue) && WhatsAppLogin.exists(queue)) throw new PairingRefused('It is linked already. Turn it off first to link another phone.');
+      if (isLinked(queue) && WhatsAppLogin.exists(queue)) throw new PairingRefused('It is linked already. Turn it off first to link another phone.');
       const before = this.running.get(app);
       if (before) await this.end(before, 'stop', this.times.stop);
+      startLinking(queue);
       WhatsAppLogin.forget(queue);
       const pairing: Pairing = { id: randomUUID(), app, method: pair.method, status: 'preparing', code: null, code_expires_at: null, problem: null };
       const key = await loginKey(this.options.vault, app, true);
@@ -393,7 +394,7 @@ export class MessageCollectors {
       return;
     }
     // Turned off, or a link that never finished, and the server stopped before the login was gone.
-    if (!isOn(queue)) { await this.unlink(app, queue); return; }
+    if (!isLinked(queue)) { await this.unlink(app, queue); return; }
     try { this.launch(app, queue, await loginKey(this.options.vault, app), null); } catch (error) { this.again(app, queue, error instanceof Error ? error.message : String(error)); }
   }
 
@@ -451,7 +452,7 @@ export class MessageCollectors {
       return;
     }
     if (pairing && !['connected', 'failed', 'expired'].includes(pairing.status)) {
-      const linked = isOn(queue) && WhatsAppLogin.exists(queue);
+      const linked = isLinked(queue);
       Object.assign(pairing, { status: linked ? 'connected' : 'failed', code: null, code_expires_at: null,
         problem: linked ? null : { code: 'not_started', message: run.lastError ?? 'The link could not be started.' } });
     }

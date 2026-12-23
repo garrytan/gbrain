@@ -20,11 +20,12 @@ if (start.pair) {
   if (start.pair.method === 'phone_code') {
     say({ type: 'finishing' });
     queue.db.query("INSERT INTO login VALUES ('creds','',x'00')").run();
+    if (process.env.FAKE_HANGS) await new Promise(() => {});
     turnOn(queue, '…0100');
     ok();
     say({ type: 'connected' });
   }
-} else ok();
+} else setTimeout(ok, 20);
 for await (const line of lines) {
   if (JSON.parse(line) === 'unlink') { queue.db.query('DELETE FROM login').run(); say({ type: 'unlinked', told: true }); }
   process.exit(0);

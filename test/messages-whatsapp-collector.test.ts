@@ -229,6 +229,24 @@ run('WhatsApp collector', () => {
     expect((await t.collectors.connection('whatsapp')).state).toBe('off');
   }, 60_000);
 
+  for (const linking of ['1', null]) {
+    test(`a saved login of another account, from a link that was cut off, collects nothing and is ended (${linking ? 'known to be unfinished' : 'found out by the collector'})`, async () => {
+      const t = await setUp();
+      await t.linked();
+      await t.collectors.stop();
+      const queue = openQueue('whatsapp', t.root);
+      queue.set('account', '15550003333');
+      queue.set('linking', linking);
+      await t.server.direct(t.dana, { conversation: 'not for this brain' });
+      await t.restart();
+      await until('the end of the login', () => queue.db.query<{ n: number }, []>('SELECT count(*) AS n FROM login').get()!.n === 0);
+      await until('the end of the link', () => t.server.linkedJid === null);
+      expect(t.messages()).toEqual([]);
+      expect(queue.arrivalCount()).toBe(0);
+      queue.close();
+    }, 60_000);
+  }
+
   test('lets a code run out, ends a link that is no longer wanted, and refuses a second link', async () => {
     const t = await setUp();
     t.server.refCount = 1;

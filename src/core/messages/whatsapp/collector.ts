@@ -277,7 +277,7 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
           paired = true;
           const account = accountOf(login.creds.me?.id ?? '');
           const before = queue.get('account');
-          if (before && before !== account) problem = { code: 'other_account', message: 'That phone uses another WhatsApp account.' };
+          if (before && before !== account) problem = OTHER_ACCOUNT;
           else emit({ type: 'finishing' });
         }
         if (update.connection === 'open') {
@@ -302,14 +302,18 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
     return true;
   };
   let codes = 0;
-  let problem: PairingProblem | null = null;
+  const OTHER_ACCOUNT = { code: 'other_account', message: 'That phone uses another WhatsApp account.' };
+  /** A saved login counts only for the account whose link was finished last: the one of an attempt that was cut off may be another phone's. */
+  let problem: PairingProblem | null = options.pair || accountOf(login.creds.me?.id ?? '') === queue.get('account') ? null : OTHER_ACCOUNT;
   /** The phone has accepted this device; from here on a lost connection is made again. */
   let paired = false;
   /** This login has been connected and is the owner's. */
-  let linked = !options.pair;
+  let linked = !options.pair && !problem;
   let unlinking = false;
   const foreign = () => problem?.code === 'other_account';
   const opened = () => {
+    // Connected only to say goodbye: that is no working link, and it turns nothing on.
+    if (unlinking) return;
     if (foreign()) {
       void socket!.logout().catch(() => socket?.end());
       return;
@@ -323,7 +327,7 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
     void read(true);
   };
   const report = () => {
-    if (!open || foreign()) return;
+    if (!open || unlinking || foreign()) return;
     const row = unreadable();
     const age = row ? Date.now() - row.since : 0;
     finishRun(queue, run, !row || age < waits.unreadable ? { ok: true, received }
