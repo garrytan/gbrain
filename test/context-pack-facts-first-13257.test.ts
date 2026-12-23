@@ -162,6 +162,12 @@ for (const backend of testBackends()) describe(`context_pack facts and cards (${
       expect(got.cards, name).toEqual([]);
       expect(gapsOf(got.text), `${name}, asked for ${hidden}`).toEqual([]);
     }
+    // A slow page the reader may see is told, and so is a read every name gets.
+    const told = [packGapLine({ facts: false, cards: 1, mentions: false })];
+    const inTime = { sourceId: 'default', untrusted: true, deadlineMs: 700 } as const;
+    expect(gapsOf((await assembleContextPack(withReads(engine, CARD_READ, never), { ...inTime, entities: ['Bob Example'] })).text)).toEqual(told);
+    for (const name of ['quiet falcon', 'Hidden Example', 'Ivan Example', 'Bob Example', 'Nobody Example'])
+      expect(gapsOf((await assembleContextPack(withReads(engine, ['resolveAliases'], never), { ...inTime, eligibility: { floor: 'user_confirmed' }, entities: [name] })).text), name).toEqual(told);
     // The alias of a private page is not followed at all, so its name still gets the pages that only mention it.
     await engine.putPage('notes/quiet-falcon-report', { type: 'note', title: 'Quiet Falcon Report', compiled_truth: 'The quiet falcon report.', timeline: '' });
     await installFixtureChunks(engine, 'notes/quiet-falcon-report', [{ chunk_index: 0, chunk_text: 'The quiet falcon report.', chunk_source: 'compiled_truth' }], { sourceId: 'default' });

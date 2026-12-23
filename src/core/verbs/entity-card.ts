@@ -330,9 +330,9 @@ export type EntityCandidates =
 /**
  * What a caller may say about a lookup that failed without telling a page it must not name from one that does not exist
  * (#13257): `failed` when a read that every name gets failed; `matched` once a page was picked, so what fails after that
- * fails only because there is one; `later` once a source after the first is read, which a name found in an earlier one never is.
+ * fails only because there is one; `checked` once the reads every name gets are done; `later` once a source after the first is read, which a name found in an earlier one never is.
  */
-export interface LookupTrace { failed?: true; matched?: true; later?: true }
+export interface LookupTrace { failed?: true; matched?: true; checked?: true; later?: true }
 
 /** Resolve a trimmed, non-empty name to its candidates. A failed read is reported through `opts.degraded`, never as a miss. */
 export async function selectEntityCandidates(
@@ -403,6 +403,7 @@ export async function selectEntityCandidates(
     lookupReadFailed(err, opts.degraded);
     rows = [];
   }
+  if (opts.trace) opts.trace.checked = true;
   const rowBySlug = new Map<string, CardPageRow>();
   for (const r of rows) {
     rowBySlug.set(r.slug, r);

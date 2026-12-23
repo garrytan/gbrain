@@ -855,7 +855,7 @@ async function assemblePack(
   let factsRead = 'pending' as 'pending' | 'ok' | 'incomplete';
   let mentionsDone = false;
   const unreadCards = new Set(requested);
-  let lastLookup: (typeof requested)[number] | null = null;
+  let lastLookup: { entity: (typeof requested)[number]; trace: LookupTrace } | null = null;
   let partialCards = 0;
   const readFacts = async () => {
     const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack, packSuppressRuleMeta);
@@ -894,7 +894,7 @@ async function assemblePack(
     for (const entity of entities) {
       const { name, sources: nameSources, isRef } = entity;
       const trace: LookupTrace = {};
-      lastLookup = entity === entities[entities.length - 1] ? entity : null;
+      lastLookup = entity === entities[entities.length - 1] ? { entity, trace } : null;
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
         const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, trace, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
@@ -1045,8 +1045,10 @@ async function assemblePack(
   // response could diverge from the rendered text after the first await
   // downstream. Copies freeze the delivered view.
   const mentions = new Map(acc.mentions);
-  // When only this lookup outlasted the budget, saying so would tell a slow hidden page from a name that does not exist.
-  if (remote && lastLookup) unreadCards.delete(lastLookup);
+  // When only the last lookup outlasted the budget, it is told while every name gets the same reads, and once its page is
+  // known to be readable. In between, saying so would tell a slow hidden page from a name that does not exist.
+  const last = lastLookup as { entity: (typeof requested)[number]; trace: LookupTrace } | null;
+  if (remote && last?.trace.checked && !(last.trace.matched && !policy.floor && !policy.suppressFlagged)) unreadCards.delete(last.entity);
   const cards = acc.cards.map((c) => (mentions.has(keyOf(c)) ? copyRecordVisibility(c, { ...c, newer_mentions: mentions.get(keyOf(c)) }) : c));
   const facts = [...acc.facts];
   const unread: PackGaps = { facts: factsRead !== 'ok', cards: new Set([...unreadCards].map((e) => JSON.stringify([e.name.trim().toLowerCase(), e.sources]))).size + partialCards, mentions: cards.length > 0 && !mentionsDone, ...(opts.entitiesUnread ? { someEntities: true } : {}) };
