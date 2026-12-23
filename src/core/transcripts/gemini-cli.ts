@@ -29,6 +29,7 @@ import {
   type TranscriptAdapter,
   type TranscriptMessage,
 } from './types.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 
 export const SPEC_TARGET: HostSpecTarget = {
   id: 'gemini-cli-transcript-2026-12',
@@ -639,7 +640,9 @@ export const geminiCliAdapter: TranscriptAdapter = {
     }
 
     const turns: TranscriptMessage[] = [];
+    const library = new LibraryMarkTracker();
     for (const msg of messagesMap.values()) {
+      library.observe(msg);
       if (msg.type !== 'user' && msg.type !== 'gemini') continue;
       const turnText = extractMessageText(msg);
       if (!turnText) {
@@ -647,11 +650,11 @@ export const geminiCliAdapter: TranscriptAdapter = {
         continue;
       }
       const ts = utcTimestamp(msg.timestamp) || meta.startTime || meta.lastUpdated || '';
-      turns.push({
+      turns.push(library.keep({
         role: msg.type === 'user' ? 'user' : 'assistant',
         timestamp: ts,
         text: turnText,
-      });
+      }));
     }
 
     const ancestry = resolveChatAncestry(path);

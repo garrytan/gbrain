@@ -117,6 +117,7 @@ const CLASSIFIED: Record<string, Args | { skip: string }> = {
   find_conflicts: { slug: GUEST, source_id: SRC },
   entity_timeline: { slug: GUEST, source_id: SRC },
   correct_explain: { skip: 'localOnly owner-direct preference diagnostic; refused over remote MCP and reads owner personal scoped preferences only, never guest pages' },
+  library_cite: { skip: 'reopens a passage of an attached reference archive outside the brain, fenced as untrusted library text; it never reads a page, so no guest-source text reaches it' },
   policy_check: { skip: 'answers from the owner-approved agent policy in the default source only; no guest-source text reaches it' },
   agent_policy: { skip: 'returns the owner-approved agent policy rules from the default source only; no guest-source text reaches it' },
   policy_snapshot: { skip: 'returns the served policy snapshot (owner-approved rules, enforcement mode and tool map) projected to the caller\'s scopes; no page text from any source' },
