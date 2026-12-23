@@ -6,18 +6,20 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import postgres from '#postgres';
 import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeLinesFromDatabase, purgeMirrorPath, purgeReplayExitCode, readPurgeRecord, replayPurges, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
+import { checkPurgeMirror } from '../src/commands/doctor/checks/purge-mirror.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { beliefBrain, beliefEngineCase, beliefPage, openFileBeliefBrain, withFileBeliefBrain, type BeliefBrain } from './helpers/belief-ledger.ts';
+import { withoutOriginal } from './helpers/purge-restored.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -32,6 +34,21 @@ async function purgePage(b: BeliefBrain, slug: string): Promise<void> {
   const page = await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId, includeDeleted: true });
   const result = await opOf('delete_page').handler(b.ctx, { slug, purge: true, expected_revision: page!.revision, request_id: randomUUID() }) as { status: string };
   expect(result.status).toBe('purged');
+}
+
+/** Purges the page, takes the purge back, and saves the page again when `content` is given. */
+async function purgeAndWithdraw(b: BeliefBrain, slug: string, content?: string): Promise<void> {
+  await purgePage(b, slug);
+  await opOf('unpurge_page').handler(b.ctx, { slug, source_id: b.sourceId });
+  if (content) await b.put(slug, content);
+}
+
+/** A copy of the purge record without the marker beside it. */
+function recordWithoutMarker(): string {
+  const copy = join(dirname(purgeMirrorPath()), 'record-copy', PURGE_MIRROR_FILE);
+  mkdirSync(dirname(copy), { recursive: true });
+  copyFileSync(purgeMirrorPath(), copy);
+  return copy;
 }
 
 async function purgeFact(b: BeliefBrain, claim: string, entity: string): Promise<void> {
@@ -68,8 +85,6 @@ interface Case {
   pages: string[]; facts: string[];
   /** A purge the restored brain cannot prove: it holds something that may be the purged one or another, or nothing of it. */
   undecided?: true;
-  /** What stays, for the owner to decide, when the original database is read without the purge record. */
-  fromDatabase?: { pages: string[]; facts: string[] };
 }
 const CASES: Case[] = [
   { name: 'a later copy of a page was purged: the original stays',
@@ -117,27 +132,26 @@ const CASES: Case[] = [
   { name: 'a purge was withdrawn: the page stays',
     before: async b => { await b.put('notes/original', NOTES); await b.put('notes/other', RENEWED); },
     after: async b => {
-      await purgePage(b, 'notes/original');
-      await opOf('unpurge_page').handler(b.ctx, { slug: 'notes/original', source_id: b.sourceId });
-      await b.put('notes/original', NOTES);
+      await purgeAndWithdraw(b, 'notes/original', NOTES);
       await purgePage(b, 'notes/other');
     }, pages: ['notes/original'], facts: [`notes/original: ${CLAIM}`] },
-  { name: 'a withdrawn purge was made again: the page goes',
+  { name: 'a withdrawn purge was made again: the older page stays for the owner to decide',
+    before: async b => { await b.put('notes/original', NOTES); },
+    after: async b => { await purgeAndWithdraw(b, 'notes/original', NOTES); await purgePage(b, 'notes/original'); },
+    pages: ['notes/original'], facts: [`notes/original: ${CLAIM}`], undecided: true },
+  { name: 'a withdrawn purge was tried again and never finished: the page stays',
     before: async b => { await b.put('notes/original', NOTES); },
     after: async b => {
+      await purgeAndWithdraw(b, 'notes/original', NOTES);
       await purgePage(b, 'notes/original');
-      await opOf('unpurge_page').handler(b.ctx, { slug: 'notes/original', source_id: b.sourceId });
-      await b.put('notes/original', NOTES);
-      await purgePage(b, 'notes/original');
-    }, pages: [], facts: [], undecided: true,
-    // The database forgot the first purge, and with it which page that was.
-    fromDatabase: { pages: ['notes/original'], facts: [`notes/original: ${CLAIM}`] } },
+      const lines = readFileSync(purgeMirrorPath(), 'utf8').trimEnd().split('\n');
+      expect(JSON.parse(lines.at(-1)!).kind).toBe('committed');
+      writeFileSync(purgeMirrorPath(), `${lines.slice(0, -1).join('\n')}\n`);
+    }, pages: ['notes/original'], facts: [`notes/original: ${CLAIM}`], undecided: true },
   { name: 'a withdrawn purge, then a new page of that name was purged: the older page stays',
     before: async b => { await b.put('notes/original', NOTES); },
     after: async b => {
-      await purgePage(b, 'notes/original');
-      await opOf('unpurge_page').handler(b.ctx, { slug: 'notes/original', source_id: b.sourceId });
-      await b.put('notes/original', NOTES);
+      await purgeAndWithdraw(b, 'notes/original', NOTES);
       await renameOriginal(b);
       await b.put('notes/original', RENEWED);
       await purgePage(b, 'notes/original');
@@ -161,6 +175,35 @@ describe('replayed purges (pglite restore)', () => {
       out = { ...await restored(fb.home, into), exit: purgeReplayExitCode(result.purge_replay) };
     }, { enable: c.ledger ?? true });
     expect(out).toEqual({ pages: c.pages, facts: c.facts, exit: c.undecided ? 19 : 0 });
+  }, 300_000);
+
+  test('a record that names only withdrawn purges and lacks its marker cannot say it is whole', async () => {
+    let out: unknown;
+    await withFileBeliefBrain(SOURCE, async fb => {
+      await fb.open(async b => { await b.put('notes/original', NOTES); await b.put('notes/other', RENEWED); });
+      const archive = join(fb.home, 'a.gbrain-backup');
+      await createPgliteBackup({ root: fb.home, output: archive });
+      let purgeMirror = '', doctor = '';
+      await fb.open(async b => {
+        await purgeAndWithdraw(b, 'notes/original', NOTES);
+        purgeMirror = recordWithoutMarker();
+        doctor = (await checkPurgeMirror(b.engine, dirname(purgeMirror))).status;
+        await purgePage(b, 'notes/other');
+      });
+      const { purge_replay: replay } = await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into: join(fb.home, 'restored'), purgeMirror }));
+      out = { doctor, exit: purgeReplayExitCode(replay), unmarked: replay.record?.unmarked, closed: replay.closed_sources?.includes(SOURCE) };
+    }, { enable: true });
+    expect(out).toEqual({ doctor: 'warn', exit: 19, unmarked: true, closed: true });
+  }, 300_000);
+
+  test('an earlier version reads the mark of a withdrawn purge as an ordinary line of that purge', async () => {
+    let kinds: string[] = [];
+    await withFileBeliefBrain(SOURCE, fb => fb.open(async b => {
+      await b.put('notes/original', NOTES);
+      await purgeAndWithdraw(b, 'notes/original');
+      kinds = readFileSync(purgeMirrorPath(), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line).kind);
+    }), { enable: true });
+    expect(kinds).toEqual(['intent', 'committed', 'committed']);
   }, 300_000);
 });
 
@@ -201,8 +244,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         const { exit } = await (from === 'purge record' ? r.replay(['--purge-mirror', purgeMirrorPath()]) : r.replay(['--from-url-env', 'PRE_RESTORE_URL'], { PRE_RESTORE_URL: r.originalUrl }));
         out = { ...await left(r.target, b.sourceId), exit };
       });
-      const { pages, facts } = from === 'pre-restore database' && c.fromDatabase || c;
-      expect(out).toEqual({ pages, facts, exit: c.undecided ? 19 : 0 });
+      expect(out).toEqual({ pages: c.pages, facts: c.facts, exit: c.undecided ? 19 : 0 });
     }, 300_000);
 
     test('a purge was withdrawn, and an older copy of the original database still has it: the page stays', async () => {
@@ -222,6 +264,43 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       expect(live.length).toBeGreaterThan(0);
       expect(pages).toEqual(['notes/original']);
     }, 300_000);
+
+    test('a record that names only withdrawn purges and lacks its marker: the owner is asked, and "no" counts', async () => {
+      let out: unknown, record = '', asked = '';
+      await restore({
+        before: async b => { await b.put('notes/original', NOTES); await b.put('notes/other', RENEWED); },
+        after: async b => { await purgeAndWithdraw(b, 'notes/original', NOTES); record = recordWithoutMarker(); await purgePage(b, 'notes/other'); },
+      }, async (b, r) => {
+        const reply = await replayPurgesCli(r.target, ['--archived-at', r.archivedAt, '--purge-mirror', record, '--apply'], { interactive: () => true, ask: async q => { asked += q; return 'no'; } });
+        out = { exit: reply.exitCode, unmarked: reply.value.record?.unmarked, closed: reply.value.closed_sources?.includes(b.sourceId) };
+      });
+      expect(asked).toContain('names only purges you took back');
+      expect(out).toEqual({ exit: 19, unmarked: true, closed: true });
+    }, 300_000);
+
+    test('a withdrawn purge was made again: the current original database still speaks for a record without its marker', async () => {
+      let out: unknown;
+      await restore({
+        before: async b => { await b.put('notes/original', NOTES); await b.put('notes/other', RENEWED); },
+        after: async b => { await purgeAndWithdraw(b, 'notes/original', NOTES); await purgePage(b, 'notes/original'); await purgePage(b, 'notes/other'); },
+      }, async (b, r) => {
+        const record = recordWithoutMarker();
+        writeFileSync(join(dirname(record), 'config.json'), JSON.stringify({ engine: 'postgres', database_url: r.originalUrl }), { mode: 0o600 });
+        const reply = await replayPurgesCli(r.target, ['--archived-at', r.archivedAt, '--purge-mirror', record, '--apply'], { interactive: () => false });
+        out = { ...await left(r.target, b.sourceId), record: reply.value.record };
+      });
+      expect(out).toEqual({ pages: ['notes/original'], facts: [`notes/original: ${CLAIM}`], record: undefined });
+    }, 300_000);
+
+    test('--from-url-env keeps the reason why it could not connect', async () => {
+      let code: unknown;
+      await restore({ before: async b => { await b.put('notes/original', NOTES); }, after: async () => {} }, async (_b, r) => {
+        const url = new URL(r.originalUrl);
+        url.searchParams.set('channel_binding', 'require');
+        code = await r.replay(['--from-url-env', 'PRE_RESTORE_URL'], { PRE_RESTORE_URL: url.toString() }).catch((error: { code?: string }) => error.code);
+      });
+      expect(code).toBe('postgres_channel_binding_required');
+    }, 300_000);
   });
 
   describe('a purge record from an older copy, with the original database still there (postgres)', () => {
@@ -231,7 +310,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
     const copyOut = (tag: string) => { for (const name of files) if (existsSync(beside(name))) copyFileSync(beside(name), beside(`${name}.${tag}`)); };
     /** Puts back copy `tag`. A file the copy lacks is gone, as before the first purge. */
     const putBack = (tag: string) => { for (const name of files) { rmSync(beside(name), { force: true }); if (existsSync(beside(`${name}.${tag}`))) copyFileSync(beside(`${name}.${tag}`), beside(name)); } };
-    const name = (url: string | undefined) => writeFileSync(beside('config.json'), JSON.stringify({ engine: 'postgres', ...(url ? { database_url: url } : {}) }), { mode: 0o600 });
+    const name = (url: string | undefined, engine?: string) => writeFileSync(beside('config.json'), JSON.stringify({ engine, ...(url ? { database_url: url } : {}) }), { mode: 0o600 });
     const brain = {
       before: async (b: BeliefBrain) => {
         await b.put('notes/first', RENEWED); await purgePage(b, 'notes/first');
@@ -239,14 +318,14 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       },
       after: async (b: BeliefBrain) => { await purgeFact(b, CLAIM, FACT_PAGE); copyOut('B'); await purgePage(b, PAGE); },
     };
-    const run = async (tag: 'A' | 'B', url: (r: Restored) => string | undefined) => {
+    const run = async (tag: 'A' | 'B', url: (r: Restored) => string | undefined, engine?: string) => {
       let out!: { pages: string[]; facts: string[]; exit: number; state: string; text: string };
-      await restore(brain, async (b, r) => { putBack(tag); name(url(r)); const reply = await r.replay(['--purge-mirror', recordPath()]); out = { ...await left(r.target, b.sourceId), ...reply }; });
+      await restore(brain, async (b, r) => { putBack(tag); name(url(r), engine); const reply = await r.replay(['--purge-mirror', recordPath()]); out = { ...await left(r.target, b.sourceId), ...reply }; });
       return out;
     };
 
-    for (const [tag, missing] of [['A', 'both purges'], ['B', 'the last purge']] as const) test(`the record lacks ${missing}: the original database's are applied too`, async () => {
-      expect(await run(tag, r => r.originalUrl)).toMatchObject({ pages: [FACT_PAGE], facts: [], exit: 0, state: 'complete' });
+    for (const [tag, missing, engine] of [['A', 'both purges', 'postgres'], ['B', 'the last purge', 'postgres'], ['B', 'the last purge and the config names no engine', undefined]] as const) test(`the record lacks ${missing}: the original database's are applied too`, async () => {
+      expect(await run(tag, r => r.originalUrl, engine)).toMatchObject({ pages: [FACT_PAGE], facts: [], exit: 0, state: 'complete' });
     }, 300_000);
 
     test('the original database cannot be read: the replay applies the record and says so', async () => {

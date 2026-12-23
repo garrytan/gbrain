@@ -679,9 +679,9 @@ same way. It records the page's content hash and the hash of every saved
 version, so the same content or an older version of it is refused under any slug
 until `gbrain pages unpurge <slug>` (which also clears the purge request's
 `needs_rederive` marks on facts, and marks the purge as withdrawn in the
-[purge record](#purge-mirror), so a restore no longer applies it unless the
-same page was purged again since); `gbrain pages purges list` shows the
-tombstones, and `gbrain forget --purge --status --request-id <id>` also accepts
+[purge record](#purge-mirror), so a restore no longer applies it; if the page
+was purged again since, a restore from before both purges leaves it for you to
+decide); `gbrain pages purges list` shows the tombstones, and `gbrain forget --purge --status --request-id <id>` also accepts
 a page-purge request id. An edited file imports normally. Its response carries
 the same store-by-store `receipt` as a fact purge, naming other pages whose
 prose still states one of the purged page's facts. A write refused because it

@@ -21,20 +21,13 @@ export interface PurgeMirrorIntent {
   /** The page a page purge deleted. */
   page_id?: number;
 }
-/** `withdrawn`: the owner cleared the purge with `gbrain pages unpurge`, so no replay applies it. */
-export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed' | 'withdrawn'; request: string; recorded_at: string };
+/** `withdrawn`: the owner cleared the finished purge with `gbrain pages unpurge`, so no replay applies it. An earlier version reads such a line as an ordinary `committed` one. */
+export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed'; request: string; recorded_at: string; withdrawn?: true };
+const withdrawnIn = (lines: readonly PurgeMirrorLine[]): ReadonlySet<string> => new Set(lines.filter(l => l.kind === 'committed' && l.withdrawn === true).map(l => l.request));
 /** The lines of the purges that still stand. */
 export function standingLines(lines: readonly PurgeMirrorLine[]): PurgeMirrorLine[] {
   const withdrawn = withdrawnIn(lines);
   return lines.filter(l => !withdrawn.has(l.request));
-}
-/** Withdrawn purges, without those whose page came back with the same content and was purged again: a backup from before both holds the first page. */
-function withdrawnIn(lines: readonly PurgeMirrorLine[]): ReadonlySet<string> {
-  const withdrawn = new Set(lines.filter(l => l.kind === 'withdrawn').map(l => l.request));
-  const pages = lines.filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && l.scope === 'page');
-  for (const [at, old] of pages.entries()) if (withdrawn.has(old.request) && pages.slice(at + 1).some(later => !withdrawn.has(later.request) && later.source_id === old.source_id
-    && later.source_incarnation === old.source_incarnation && later.slug === old.slug && later.content_hashes?.some(hash => old.content_hashes?.includes(hash)))) withdrawn.delete(old.request);
-  return withdrawn;
 }
 
 export const PURGE_MIRROR_FILE = 'purge-events.jsonl';
@@ -131,16 +124,22 @@ export function appendPurgeCommitted(request: string, home = configDir()): boole
   try { writeMirrorLine({ kind: 'committed', request }, home); return true; } catch { return false; }
 }
 
-/** Appends the `withdrawn` line after `unpurge` committed. False when it could not be written: a restore from a backup older than the purge would then apply it again. */
+/**
+ * Marks a purge as withdrawn after `unpurge` committed. False when the mark could not be written: a restore from a backup
+ * older than the purge would then apply it again. A record that does not describe the purge needs no mark.
+ */
 export function appendPurgeWithdrawn(request: string, home = configDir()): boolean {
-  try { writeMirrorLine({ kind: 'withdrawn', request }, home); return true; } catch { return false; }
+  try {
+    if (requestsOf(readWholeRecord(purgeMirrorPath(home)).lines).includes(request)) writeMirrorLine({ kind: 'committed', request, withdrawn: true }, home);
+    return true;
+  } catch { return false; }
 }
 
 export interface PurgeRecord {
   state: 'read' | 'empty' | 'missing' | 'unreadable';
   /** Every whole line of a purge that still stands. */
   lines: PurgeMirrorLine[];
-  /** Withdrawn purges, which an older copy of the original database still holds. */
+  /** Withdrawn purges, which an older copy of the original database still holds and the marker counts. Absent without one. */
   withdrawn?: string[];
   /** Lines that are not whole, with the purge each names when that part can be read. */
   damaged: Array<{ line: number; request?: string; request_id?: string }>;
@@ -164,7 +163,7 @@ function wholeLine(text: string): { line?: PurgeMirrorLine; cut?: string } {
       const { sum, ...line } = JSON.parse(text.slice(at)) as PurgeMirrorLine & { sum?: string };
       if (sum !== undefined && sum !== sumOf(line)) continue;
       if (sum === undefined && line.kind === 'intent') { delete line.fact_ids; delete line.take_ids; delete line.page_id; for (const fact of line.facts ?? []) delete fact.page_id; }
-      if (typeof line === 'object' && typeof line.request === 'string' && (line.kind === 'committed' || line.kind === 'intent' || line.kind === 'withdrawn')) return { line, ...(at ? { cut: text.slice(0, at) } : {}) };
+      if (typeof line === 'object' && typeof line.request === 'string' && (line.kind === 'committed' || line.kind === 'intent')) return { line, ...(at ? { cut: text.slice(0, at) } : {}) };
     } catch { /* not from here */ }
   }
   return { cut: text };
@@ -224,6 +223,9 @@ export function readPurgeMirror(path: string): PurgeMirrorLine[] | null {
   return state === 'unreadable' || state === 'missing' && !existsSync(join(dirname(path), 'config.json')) ? null : lines;
 }
 
+/** Whether the record describes a purge, a withdrawn one included. */
+export const namesPurge = (record: PurgeRecord): boolean => record.lines.some(l => l.kind === 'intent') || !!record.withdrawn;
+
 /** Whether all that speaks against the record is that nothing beside it says how many purges it was given: what its owner may know. */
 export const lacksOnlyMarker = (record: PurgeRecord): boolean => record.last === undefined && record.state !== 'unreadable' && !record.damaged.length && !record.lost.length;
 
@@ -234,6 +236,6 @@ export async function checkRecord(tx: Pick<BrainEngine, 'executeRaw'>, record: P
   for (const purge of record.lost) if (!damaged.some(d => d.request === purge.request) && !await holdsPurge(raw, purge.request)) lost.push(purge);
   const gap = record.gap === true;
   // Without a marker nothing says whether a later purge was cut off: with purges in the record or in the database there were some.
-  const unmarked = record.last === undefined && (requestsOf(record.lines).length > 0 || await holdsPurge(raw, null));
+  const unmarked = record.last === undefined && (namesPurge(record) || await holdsPurge(raw, null));
   return { whole: !damaged.length && !lost.length && !gap && !unmarked && record.state !== 'unreadable', unmarked, damaged, lost, gap };
 }

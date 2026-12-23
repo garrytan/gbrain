@@ -10,7 +10,7 @@
 import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { configDir } from '../../../core/config.ts';
-import { PURGE_LAST_FILE, purgeMirrorPath, readPurgeMirror, readPurgeRecord } from '../../../core/belief/purge-mirror.ts';
+import { namesPurge, PURGE_LAST_FILE, purgeMirrorPath, readPurgeMirror, readPurgeRecord } from '../../../core/belief/purge-mirror.ts';
 import { readOwedReplay } from '../../../core/belief/purge-gate.ts';
 import { checkError, doctorVerify } from '../check-fix.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
@@ -40,7 +40,7 @@ export async function checkPurgeMirror(engine: BrainEngine, home = configDir()):
   const capped = rows.length > REQUEST_CAP;
   const requests = capped ? rows.slice(0, REQUEST_CAP) : rows;
   const path = purgeMirrorPath(home), record = readPurgeRecord(path);
-  const uncounted: Check | null = record.last === undefined && record.lines.some(line => line.kind === 'intent') ? { name: NAME, status: 'warn', details: { path, uncounted: true },
+  const uncounted: Check | null = record.last === undefined && namesPurge(record) ? { name: NAME, status: 'warn', details: { path, uncounted: true },
     message: `${PURGE_LAST_FILE} is missing beside the purge mirror at ${path}, so a restore could not tell whether the mirror holds every purge, and would close every source of the restored brain until you decide.`,
     fix: { argv: ['gbrain', 'post-upgrade'], consent: [], actor: 'agent', requires_exclusive: false, verify: doctorVerify(NAME), docs: DOCS, why: 'Writes the missing file from this brain\'s own record of its purges. The next purge or backup does it too.' } } : null;
   if (!requests.length) return uncounted ?? { name: NAME, status: 'ok', message: `No purge in the last ${WINDOW_DAYS} days to check against the purge mirror at ${path}.`, details: { path, recent: 0, missing: 0 } };

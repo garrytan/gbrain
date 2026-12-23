@@ -474,7 +474,7 @@ describe('the purge mirror a Rust restore reads', () => {
   });
 
   test('a purge the owner withdrew is not there to check', () => {
-    const read = readMirrorForRestore(mirror([intent('r1'), committed('r1'), intent('r2'), committed('r2'), JSON.stringify({ kind: 'withdrawn', request: 'r1' })]));
+    const read = readMirrorForRestore(mirror([intent('r1'), committed('r1'), intent('r2'), committed('r2'), JSON.stringify({ kind: 'committed', request: 'r1', withdrawn: true })]));
     expect(read.state === 'ok' && read.lines.map(l => `${l.kind}:${l.request}`)).toEqual(['intent:r2', 'committed:r2']);
   });
 

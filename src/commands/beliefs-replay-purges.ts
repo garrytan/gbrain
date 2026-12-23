@@ -12,7 +12,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { lacksRawSql } from '../core/engine-capabilities.ts';
 import type { EngineConfig } from '../core/types.ts';
 import { readFileConfigState } from '../core/agent-install/state.ts';
-import { opError } from '../core/ops/contract.ts';
+import { OperationError, opError } from '../core/ops/contract.ts';
 import { redactDisplayDatabasePath, redactUrlsInText, stripUrlSecrets } from '../core/url-redact.ts';
 import { isOwnerAtTerminal, readLine } from '../core/interaction.ts';
 import { stampPurgeDatabase } from '../core/belief/purge-gate.ts';
@@ -126,7 +126,7 @@ export async function ownerConfirmsRecord(mirror: string, owner: RecordOwner = {
   const record = readPurgeRecord(mirror);
   if (!lacksOnlyMarker(record)) return false;
   const last = record.lines.filter(l => l.kind === 'intent').at(-1)?.recorded_at;
-  return ownerSays(owner, 'no later purge', `The record of purges at ${mirror} ${last ? `ends with a purge of ${last}` : 'names no purge'}, and nothing beside it says whether later ones are missing. What such a purge removed would come back. Do you know that no later purge was made in the original brain?`);
+  return ownerSays(owner, 'no later purge', `The record of purges at ${mirror} ${last ? `ends with a purge of ${last}` : record.withdrawn ? 'names only purges you took back' : 'names no purge'}, and nothing beside it says whether later ones are missing. What such a purge removed would come back. Do you know that no later purge was made in the original brain?`);
 }
 
 /** The purges the pre-restore database at `url` holds, null when that is the restored database itself, or why it could not be read. */
@@ -147,7 +147,9 @@ async function readOriginalDatabase(engine: BrainEngine, url: string): Promise<P
 
 /** What the original brain's own database knows, when the config beside its purge record names one: a record put back from an older copy lacks the purges made since. */
 async function originalPurges(engine: BrainEngine, mirror: string): Promise<PurgeMirrorLine[] | 'unreadable' | undefined> {
-  const state = readFileConfigState(join(dirname(mirror), 'config.json')), url = state.kind === 'present' && state.config.engine === 'postgres' ? state.config.database_url : undefined;
+  const state = readFileConfigState(join(dirname(mirror), 'config.json')), config = state.kind === 'present' ? state.config : undefined;
+  // A config without an engine means PostgreSQL unless it names a PGLite folder, as in toEngineConfig.
+  const url = config && (config.engine ?? (config.database_path ? 'pglite' : 'postgres')) === 'postgres' ? config.database_url : undefined;
   if (engine.kind !== 'postgres' || typeof url !== 'string' || !url.trim()) return undefined;
   const read = await readOriginalDatabase(engine, url);
   return Array.isArray(read) ? read : read ? 'unreadable' : undefined;
@@ -182,6 +184,7 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[], owner
     if (!url || !url.trim()) throw opError('invalid_params', `Environment variable ${urlEnv} is not set.`, `Set ${urlEnv} to the pre-restore database URL, then run the command again.`);
     const read = await readOriginalDatabase(engine, url);
     if (!read) throw sameDatabaseError(urlEnv!, url);
+    if (!Array.isArray(read) && read.unreadable instanceof OperationError) throw read.unreadable;
     if (!Array.isArray(read)) throw opError(
       'database_error',
       `Could not read pre-restore Postgres database from ${urlEnv} (${redactUrl(url)}): ${redactAuxiliaryDetail(read.unreadable)}`,
