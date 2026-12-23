@@ -178,8 +178,8 @@ export function scanRange(root: string, base: string, head: string, timeoutMs = 
   if (problems.length) scan.allowlist_problems = problems;
   const restored = opts.restored ?? restoredMatcher(root);
   // A match around a store marker counts by the text beside the marker, as a redaction splits it.
-  const hits = (text: string): SecretFinding[] => scanTextSpans(text, { allowlist })
-    .flatMap(({ start, end, finding }) => finding && !outsideMarkers(text, [{ start, end }]).every(part => restored(text.slice(part.start, part.end))) ? [finding] : []);
+  const hits = (text: string): SecretFinding[] => [...new Set(outsideMarkers(text, scanTextSpans(text, { allowlist }))
+    .flatMap(({ start, end, finding }) => finding && !restored(text.slice(start, end)) ? [finding] : []))];
   let allowFile = SCAN_ALLOW_FILENAME, prefix = '';
   const allowed = (path: string) => path.startsWith(prefix) && pathAllowlisted(path.slice(prefix.length), allowlist);
   const scanned = (path: string, commit: string, text: string, lineAt: (line: number) => number = line => line) => {

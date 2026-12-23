@@ -82,11 +82,12 @@ export async function markedFiles(engine: BrainEngine, sourceId: string, slugs: 
   if (!root) return { managed, root: null, checkout: root === null ? 'elsewhere' : 'none', files: [] };
   const { fileMatchesSnapshot } = await import('../persistence/page-prepare.ts');
   const { slugPathFile } = await import('../persistence/unbound-pages.ts');
+  const { materializedSnapshot } = await import('../persistence/segmented-apply.ts');
   const { recordedReconcilePath } = await import('../persistence/file-claims.ts');
   const mode = await scannerSlugRootMode(engine, sourceId, root);
   const files: MarkedFile[] = [];
   for (const slug of slugs) {
-    const snapshot = await engine.readPageSnapshot(slug, { sourceId });
+    const snapshot = await materializedSnapshot(engine, await engine.readPageSnapshot(slug, { sourceId }));
     if (!snapshot || snapshot.page.deleted_at) continue;
     const path = recordedReconcilePath(root, snapshot.page, mode) ?? slugPathFile(root, slug, mode);
     if (!isWriteTargetContained(path, root) || !existsSync(path)) continue;

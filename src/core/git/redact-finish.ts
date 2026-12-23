@@ -33,7 +33,8 @@ async function checkoutPaths(engine: BrainEngine): Promise<Array<{ id: string; l
   try {
     rows.push(...await engine.executeRaw<{ id: string; local_path: string }>(`SELECT s.source_id AS id, h.local_path FROM persistence_host_bindings h
       JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY s.source_id`));
-  } catch { /* a brain without persistence bindings */ }
+  // capability-refusal-ok: the sources' own paths are the answer on an engine without these tables
+  } catch { /* silent-read-ok: a brain without persistence bindings has only its sources' own paths */ }
   return rows;
 }
 
