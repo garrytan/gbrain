@@ -23,6 +23,7 @@ import type { PointerBlock } from '../src/core/context/retrieval-reflex.ts';
 import type { ChatOpts, ChatResult } from '../src/core/ai/gateway.ts';
 import { runPhaseWithStoredPageFixtures as runPhaseExtractAtoms } from './helpers/extract-atoms-page-fixtures.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const TICKS = '```';
 const fence = (body: string, lang = 'json') => `${TICKS}${lang}\n${body}\n${TICKS}`;
@@ -612,6 +613,57 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     expect(parseJudgeJson(t6EventReply)).toEqual([t6FinalEvent]);
   });
 
+  test('Capy Round 1: populated answer wrapper in first fence is preserved over later excluded example', () => {
+    const realEvent = {
+      title: 'Signed enterprise pilot',
+      summary: 'Acme Example signed its enterprise pilot agreement.',
+      event_date: '2026-04-12',
+      event_date_precision: 'day',
+      category: 'work',
+      significance: 4,
+      sentiment: 'positive',
+      confidence: 0.9,
+      people: [],
+    };
+    const excludedEvent = {
+      title: 'Hypothetical future merger',
+      summary: 'Excluded hypothetical example that must not be published.',
+      event_date: '2026-05-01',
+      event_date_precision: 'day',
+      category: 'work',
+      significance: 3,
+      sentiment: 'neutral',
+      confidence: 0.5,
+      people: [],
+    };
+    const eventsReply = `${fence(JSON.stringify({ events: [realEvent] }))}\n\nExcluded hypothetical example:\n${fence(JSON.stringify([excludedEvent]))}`;
+    const parsedEvents = parseJudgeJson(eventsReply);
+    expect(parsedEvents).toHaveLength(1);
+    expect(parsedEvents?.[0]?.title).toBe('Signed enterprise pilot');
+
+    const eventsWithSibling = `${fence(JSON.stringify({ note: 'verified', events: [realEvent] }))}\n\nExcluded:\n${fence(JSON.stringify([excludedEvent]))}`;
+    const parsedEventsSibling = parseJudgeJson(eventsWithSibling);
+    expect(parsedEventsSibling).toHaveLength(1);
+    expect(parsedEventsSibling?.[0]?.title).toBe('Signed enterprise pilot');
+
+    const excludedAtom = {
+      title: 'Excluded draft atom',
+      atom_type: 'insight' as const,
+      body: 'Must not replace the real atom.',
+      source_quote: 'Draft only.',
+      concepts: [],
+    };
+    const atomsReply = `${fence(JSON.stringify({ atoms: [ATOM_ORDINARY_CODE] }))}\n\nExcluded example:\n${fence(JSON.stringify([excludedAtom]))}`;
+    const parsedAtoms = parseAtomsOutcome(atomsReply);
+    expect(parsedAtoms.ok).toBe(true);
+    expect(parsedAtoms.atoms).toHaveLength(1);
+    expect(parsedAtoms.atoms[0]?.title).toBe(ATOM_ORDINARY_CODE.title);
+
+    const messagesReply = `${fence(JSON.stringify({ messages: [{ role: 'user', text: 'Real message' }] }))}\n\nExcluded:\n${fence(JSON.stringify([{ role: 'user', text: 'Excluded message' }]))}`;
+    const parsedMsgs = parseLlmJson<Array<{ role: string; text: string }>>(messagesReply, { array: true });
+    expect(parsedMsgs).toEqual([{ role: 'user', text: 'Real message' }]);
+  });
+
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {
     const msgs = [{ speaker: 'Alice Example', timestamp: '2024-03-15T18:37:00Z', text: `${TICKS}ts\nconst seen = [];\n${TICKS}` }];
     const withCitation = `Parsed [Source: chat]:\n${JSON.stringify(msgs)}`;
@@ -710,9 +762,8 @@ describe('multi-byte UTF-8 split across stream chunks (#13394)', () => {
     const stubBin = join(binDir, 'claude');
     writeFileSync(stubBin, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.334 (Claude Code)"; exit 0; fi\nexit 0\n');
     chmodSync(stubBin, 0o755);
-    const prevBin = process.env.GBRAIN_CLAUDE_CLI_BIN;
-    process.env.GBRAIN_CLAUDE_CLI_BIN = stubBin;
     try {
+    await withEnv({ GBRAIN_CLAUDE_CLI_BIN: stubBin }, async () => {
     const envelopeJson = JSON.stringify({
       type: 'result',
       subtype: 'success',
@@ -765,9 +816,8 @@ describe('multi-byte UTF-8 split across stream chunks (#13394)', () => {
     const text = res.content.map(c => (c.type === 'text' ? c.text : '')).join('');
     expect(text).toBe(SAMPLE);
     expect(text).not.toContain('\uFFFD');
+    });
     } finally {
-      if (prevBin === undefined) delete process.env.GBRAIN_CLAUDE_CLI_BIN;
-      else process.env.GBRAIN_CLAUDE_CLI_BIN = prevBin;
       rmSync(binDir, { recursive: true, force: true });
     }
   });
@@ -777,9 +827,8 @@ describe('multi-byte UTF-8 split across stream chunks (#13394)', () => {
     const stubBin = join(binDir, 'claude');
     writeFileSync(stubBin, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.334 (Claude Code)"; exit 0; fi\nexit 0\n');
     chmodSync(stubBin, 0o755);
-    const prevBin = process.env.GBRAIN_CLAUDE_CLI_BIN;
-    process.env.GBRAIN_CLAUDE_CLI_BIN = stubBin;
     try {
+      await withEnv({ GBRAIN_CLAUDE_CLI_BIN: stubBin }, async () => {
       const errBytes = Buffer.from(`error: ${SAMPLE}`, 'utf8');
       const splitAt = errBytes.indexOf(Buffer.from('ñ', 'utf8')) + 1;
       claudeCliSpawnRetry.spawn = (() => {
@@ -811,9 +860,8 @@ describe('multi-byte UTF-8 split across stream chunks (#13394)', () => {
           prompt: [{ role: 'user', content: [{ type: 'text', text: 'fail' }] }],
         } as LanguageModelV2CallOptions),
       ).rejects.toThrow(SAMPLE);
+      });
     } finally {
-      if (prevBin === undefined) delete process.env.GBRAIN_CLAUDE_CLI_BIN;
-      else process.env.GBRAIN_CLAUDE_CLI_BIN = prevBin;
       rmSync(binDir, { recursive: true, force: true });
     }
   });

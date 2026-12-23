@@ -226,6 +226,22 @@ function isEmptyAnswerWrapper(text: string): boolean {
   return false;
 }
 
+function isPopulatedAnswerWrapper(text: string): boolean {
+  if (!text.startsWith('{')) return false;
+  try {
+    const val: unknown = JSON.parse(text);
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (ANSWER_WRAPPER_KEYS.has(k) && Array.isArray(v) && v.some((el) => el !== null && typeof el === 'object')) {
+        return true;
+      }
+    }
+  } catch {
+    // Not a complete JSON object.
+  }
+  return false;
+}
+
 function hasLeadingEmptyAnswer(prefix: string): boolean {
   const trimmed = prefix.trimStart();
   if (/^\[\s*\]/.test(trimmed)) return true;
@@ -298,7 +314,7 @@ export function jsonReplyText(raw: string, depth = 0): string {
     if (rest && hasNonEmptyStructuredJson(rest, true)) return '';
     return trimmed;
   }
-  if (trimmed.startsWith('{')) {
+  if (trimmed.startsWith('{') && !isPopulatedAnswerWrapper(trimmed)) {
     const rest = text.slice(first.fenceEnd).trim();
     if (rest) {
       const later = jsonReplyText(rest, depth + 1);
@@ -506,7 +522,7 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
     if (isEmptyJsonValue(bodyTrim) || (opts.array && isEmptyAnswerWrapper(bodyTrim))) {
       const rest = raw.slice(first.fenceEnd).trim();
       if (rest && hasNonEmptyStructuredJson(rest, Boolean(opts.array))) return null;
-    } else if (opts.array && bodyTrim.startsWith('{')) {
+    } else if (opts.array && bodyTrim.startsWith('{') && !isPopulatedAnswerWrapper(bodyTrim)) {
       const rest = raw.slice(first.fenceEnd).trim();
       if (rest) {
         const later = parseLlmJsonInner<T>(rest, opts, depth + 1);
