@@ -64,6 +64,8 @@ async function askServe(cfg: GBrainConfig | null, phase: 'pre' | 'post', call: T
     ...(call.tool_use_id ? { tool_use_id: call.tool_use_id } : {}), ...(call.session ? { session: call.session } : {}),
     ...(call.session_scope ? { session_scope: call.session_scope } : {}), ...(call.failed ? { failed: true } : {}), ...(brain !== null ? { brain } : {}) });
   if (res === IPC_UNAVAILABLE || 'degraded' in res || !res.ok || !res.decision) return null;
+  // A serve from before the brain check may hold another brain: its "no opinion" is not proof that nothing covers the call.
+  if (brain !== null && res.brain !== brain && res.decision === 'none') return null;
   return {
     decision: res.decision,
     via: 'serve',

@@ -348,8 +348,8 @@ export interface PolicyHookMarking { harness: PolicyHookHarness; state: 'updated
  * Write the enforcement into the hooks this machine runs from this gbrain folder. Only an entry that already carries the
  * mark is changed; one from an older gbrain comes back `unmarked`, one whose enforcement this brain may not take back
  * `held`, one Codex does not trust `needs_retrust`, and a hook that runs another folder's prefilter is not mentioned.
- * Codex's trust moves with the command. A hook the user turned off in Codex stays as it is, so setup still finds it off,
- * and one in a group that covers only some tools is refused. Never throws.
+ * Codex's trust moves with the command. An event's hook the user turned off in Codex stays as it is, so setup still finds
+ * it off, while the other one follows. One in a group that covers only some tools is refused. Never throws.
  */
 export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; confirmed?: boolean; paths?: PolicyHookPaths }): PolicyHookMarking[] {
   const paths = opts.paths ?? {};
@@ -365,13 +365,13 @@ export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; conf
       const config = configOf(paths);
       const tables = harness === 'codex' ? trustTables(config) : {};
       if (mine.some(f => !coversEveryTool(f))) throw new Error(`gbrain's hook is in a group that covers only some tools`);
-      const off = mine.some(f => Object.entries(tables).some(([key, t]) => t?.enabled === false && (key === trustKey(path, f.event, f.index, f.handler) || (key.startsWith(`${path}:${EVENTS[f.event].state}:`) && ownedHashes(f.event, [f.entry]).has(String(t.trusted_hash))))));
-      if (off) return [{ harness, state: 'kept', path, detail: `gbrain's policy hook in ${path} is turned off in Codex and was left as it is` }];
+      const isOff = (f: Found) => Object.entries(tables).some(([key, t]) => t?.enabled === false && (key === trustKey(path, f.event, f.index, f.handler) || (key.startsWith(`${path}:${EVENTS[f.event].state}:`) && ownedHashes(f.event, [f.entry]).has(String(t.trusted_hash)))));
+      const off = mine.filter(isOff);
       const set: CodexTrustEdit[] = [];
       let untrusted = false;
       let changed = false;
       let mark: Mark | null = null;
-      for (const f of mine) {
+      for (const f of mine.filter(f => !off.includes(f))) {
         const now = markOf(f.entry.command);
         const next = now && nextMark(now, opts.enforcement, opts.confirmed);
         const owned = ownedHashes(f.event, [f.entry]);
@@ -389,7 +389,8 @@ export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; conf
       if (changed) writeHooks(path, doc, trust);
       else trust?.();
       if (mine.some(f => !markOf(f.entry.command))) return [{ harness, state: 'unmarked', path, detail: `the policy hook in ${path} is from an older gbrain and does not record whether the policy is enforced; run ${setup} to refresh it` }];
-      if (mark!.mark === 'enforced' && !opts.enforcement.enforced) return [{ harness, state: 'held', path, detail: `the policy hook in ${path} still says enforced, because the owner turned that on for another brain or gbrain cannot verify that it was turned off; to turn it off, delete the two entries that contain ${POLICY_HOOK_LANE_TOKEN} from that file by hand, then run ${setup}` }];
+      if (mark?.mark === 'enforced' && !opts.enforcement.enforced) return [{ harness, state: 'held', path, detail: `the policy hook in ${path} still says enforced, because the owner turned that on for another brain or gbrain cannot verify that it was turned off; to turn it off, delete the two entries that contain ${POLICY_HOOK_LANE_TOKEN} from that file by hand, then run ${setup}` }];
+      if (off.length) return [{ harness, state: 'needs_retrust', path, detail: `Codex does not run gbrain's ${off.map(f => f.event).join(' and ')} hook in ${path}, because it is turned off there; that one was left as it is. Turn it on in Codex's /hooks` }];
       if (untrusted) return [{ harness, state: 'needs_retrust', path, detail: `Codex does not trust the policy hook in ${path}, so it does not run it; trust it in Codex's /hooks` }];
       return [changed || trust ? { harness, state: 'updated', path, detail: `the policy hook in ${path} now says ${mark!.mark}; start a new ${harness} session to load it` } : { harness, state: 'kept', path, detail: `the policy hook in ${path} already says ${mark!.mark}` }];
     } catch (e) {

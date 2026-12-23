@@ -63,6 +63,8 @@ export interface PolicyHookResponse {
   verb?: string;
   /** The ledger action or one-time approval id bound to this decision. */
   action_id?: string;
+  /** The brain_ref the request named, when it is this serve's brain. An older serve does not check it and leaves it out. */
+  brain?: string;
   /** Explicit side-effect guarantee when a pre-tool hook blocks or asks before execution. */
   side_effects?: 'none';
   /** Documentation anchor explaining recovery for this refusal/ask. */

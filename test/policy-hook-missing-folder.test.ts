@@ -12,6 +12,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -444,12 +445,30 @@ describe('markPolicyHooks', () => {
     const doc = JSON.parse(readFileSync(paths.codexHooks, 'utf8'));
     doc.hooks.PreToolUse.unshift({ hooks: [{ type: 'command', command: '/usr/bin/true' }] });
     writeFileSync(paths.codexHooks, JSON.stringify(doc));
-    const files = () => [paths.codexHooks, paths.codexConfig].map(f => readFileSync(f, 'utf8'));
-    const before = files();
-    expect(markPolicyHooks({ enforcement: says(true, B), paths })[0]).toMatchObject({ state: 'kept', detail: expect.stringContaining('turned off in Codex') });
+    const pre = () => [JSON.parse(readFileSync(paths.codexHooks, 'utf8')).hooks.PreToolUse, readCodexTomlTable(paths.codexConfig, ['hooks', 'state', `${paths.codexHooks}:pre_tool_use:0:0`])];
+    const before = pre();
+    expect(before[1]).toMatchObject({ enabled: false });
+    expect(markPolicyHooks({ enforcement: says(true, B), paths })[0]).toMatchObject({ state: 'needs_retrust', detail: expect.stringContaining('turned off there') });
     expect(syncPolicyHook({ harness: 'codex', enforcement: says(true, B), gbrainBin: gbrain, paths, rerun: 'x' })).toMatchObject({ action: 'print', detail: expect.stringContaining('turned off in Codex') });
-    expect(files()).toEqual(before);
+    expect(pre()).toEqual(before);
     expect(inspectPolicyHook('codex', paths).state).toBe('needs_retrust');
+  });
+
+  test('with only the post hook turned off in Codex, the pre hook still follows enforcement both ways', () => {
+    for (const enforced of [true, false]) {
+      const { paths, home } = install(root(), 'codex', !enforced);
+      const at = readFileSync(paths.codexConfig, 'utf8');
+      const i = at.indexOf('trusted_hash', at.indexOf(':post_tool_use:'));
+      writeFileSync(paths.codexConfig, `${at.slice(0, i)}enabled = false\n${at.slice(i)}`);
+      const post = commandOf('codex', paths, 'PostToolUse');
+      expect(markPolicyHooks({ enforcement: says(enforced), paths })[0]).toMatchObject({ state: 'needs_retrust', detail: expect.stringContaining('PostToolUse') });
+      expect(inspectPolicyHook('codex', paths).mark).toBe(enforced ? 'enforced' : 'not_enforced');
+      expect(trust(paths, 'pre_tool_use')).toBe(codexHookTrustHash('pre_tool_use', commandOf('codex', paths), 5));
+      expect(commandOf('codex', paths, 'PostToolUse')).toBe(post);
+      expect(readFileSync(paths.codexConfig, 'utf8')).toContain('enabled = false');
+      rmSync(home, { recursive: true });
+      for (const [, shell] of SHELLS) expect(run(shell, commandOf('codex', paths)).code).toBe(enforced ? 2 : 0);
+    }
   });
 
   test('when gbrain\'s hook has moved, its Codex trust entry moves with the user\'s keys and comments', () => {
@@ -531,6 +550,36 @@ describe('gbrain\'s own answer when the hook says enforced and serve is not runn
     const home = root();
     expect(await answer(home, buy, null)).toBeNull();
     expect(await answer(home, buy, A)).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/^policy_served_missing: this hook says your agent policy is enforced/) });
+  });
+
+  test('a gbrain serve from before the brain check cannot say that nothing covers the call', async () => {
+    const home = root();
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const cfg = { engine: 'pglite', database_path: join(home, 'brain.pglite') } as never;
+      const { ensureIpcSecretForConfig, resolveSocketPathForConfig } = await import('../src/core/context/resolve-ipc.ts');
+      ensureIpcSecretForConfig(cfg);
+      const path = resolveSocketPathForConfig(cfg)!;
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      let reply: Record<string, unknown> = {};
+      const asked: unknown[] = [];
+      const server = createServer(sock => sock.on('data', d => { asked.push(JSON.parse(String(d)).brain); sock.end(`${JSON.stringify({ ok: true, protocol: 2, ...reply })}\n`); }));
+      await new Promise<void>(done => server.listen(path, done));
+      try {
+        const over = async (enforcedFor: string | null) => {
+          let out = '';
+          await runPolicyHook('pre-tool', ['--harness', 'codex'], { stdin: JSON.stringify(buy), home, configOverride: cfg, enforcedFor, disableTelemetry: true, write: s => { out += s; } });
+          return out;
+        };
+        reply = { decision: 'none' };
+        expect(await over(A)).toContain('policy_served_missing');
+        expect(await over(null)).toBe('');
+        reply = { decision: 'none', brain: A };
+        expect(await over(A)).toBe('');
+        reply = { decision: 'deny', reason: 'policy_denied: x' };
+        expect(await over(A)).toContain('policy_denied: x');
+        expect(asked).toEqual([A, undefined, A, A]);
+      } finally { await new Promise(done => server.close(done)); }
+    });
   });
 
   test('a served policy that is advisory, or another brain\'s, does not switch the hook off, whatever its map names', async () => {
@@ -654,8 +703,8 @@ describe('setup, enforce and doctor (PGLite)', () => {
     const { brain } = await policyHookEnforcement(engine);
     const ask = (for_?: string) => policyHookOnServe(engine, null, { kind: 'policy_hook', protocol: 2, secret: 's', phase: 'pre', harness: 'claude-code', tool: 'mcp__shop__buy_now', input: {}, ...(for_ ? { brain: for_ } : {}) });
     expect(await ask(B)).toMatchObject({ ok: false, error: 'wrong_brain' });
-    expect(await ask(brain!)).toMatchObject({ ok: true, decision: 'none' });
-    expect(await ask()).toMatchObject({ ok: true, decision: 'none' });
+    expect(await ask(brain!)).toEqual({ ok: true, protocol: 2, decision: 'none', brain: brain! });
+    expect(await ask()).toEqual({ ok: true, protocol: 2, decision: 'none' });
   });
 
   for (const [what, hook] of [['deleted', 'gone'], ['there', 'here']] as const) test(`doctor names an enforced hook that is out of date with its script ${what}, and an old hook although nothing is enforced`, async () => {

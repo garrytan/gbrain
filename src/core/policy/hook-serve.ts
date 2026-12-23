@@ -53,7 +53,8 @@ function summaryOf(req: PolicyHookRequest, m: MappedCall): string {
 }
 
 export async function policyHookOnServe(engine: BrainEngine, config: GBrainConfig | null, req: PolicyHookRequest, now = new Date(), sourceId = 'default'): Promise<PolicyHookResponse> {
-  return withHookWrite(() => answerHook(engine, config, req, now, sourceId));
+  const res = await withHookWrite(() => answerHook(engine, config, req, now, sourceId));
+  return res.ok && req.brain !== undefined ? { ...res, brain: req.brain } : res;
 }
 
 async function answerHook(engine: BrainEngine, config: GBrainConfig | null, req: PolicyHookRequest, now: Date, sourceId: string): Promise<PolicyHookResponse> {
