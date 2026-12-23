@@ -11,4 +11,4 @@ bump: patch
 - An archive with more files than one run may request (5,000 by default) now finishes when you run the command again. Every rerun used to spend its requests on checking the files it had already read.
 - A second run reads nothing when the store lists times more precisely than it reports them for one file and the file's ETag is the same.
 
-Adding one file to an archive without a manifest still makes the next run read the whole archive again.
+When you add, change or remove a file in an archive, the next run still reads the whole archive again, with or without a manifest.
