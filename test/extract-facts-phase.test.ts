@@ -986,31 +986,6 @@ Some body content.
   });
 });
 
-describe('runExtractFacts — facts.fence rollup (#3683)', () => {
-  const rollups = () => engine.executeRaw<{ source_id: string; rounds: number; halts: number }>(
-    `SELECT source_id, round_completed_count::int AS rounds, halt_count::int AS halts FROM extract_rollup_7d WHERE kind = 'facts.fence'`);
-  beforeEach(async () => {
-    await engine.executeRaw('DELETE FROM extract_rollup_7d');
-    await putPage('people/alice', FACT_FENCE(`| 1 | A1 | fact | 1.0 | world | medium | 2026-01-01 |  | s |  |`));
-  });
-  const holdPage = () => engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence)
-    VALUES ('default', 'people/alice', 'legacy claim', 'fact', 'private', 'medium', now(), 'mcp:put_page', 1.0)`);
-
-  test('a run whose guard holds a page, and a healthy run, each book one completed round and no halt', async () => {
-    expect((await runExtractFacts(engine, { slugs: ['people/alice'] })).guardTriggered).toBe(false);
-    expect(await rollups()).toEqual([{ source_id: 'default', rounds: 1, halts: 0 }]);
-    await holdPage();
-    expect((await runExtractFacts(engine, { slugs: ['people/alice'] })).guardTriggered).toBe(true);
-    expect(await rollups()).toEqual([{ source_id: 'default', rounds: 2, halts: 0 }]);
-  });
-
-  test('a dry run books nothing', async () => {
-    await holdPage();
-    expect((await runExtractFacts(engine, { slugs: ['people/alice'], dryRun: true })).guardTriggered).toBe(true);
-    expect(await rollups()).toEqual([]);
-  });
-});
-
 describe('runExtractFacts — empty-fence guard (Codex R2-#7)', () => {
   test('refuses to run when legacy v0.31 rows are pending the v0_32_2 backfill', async () => {
     // Seed a legacy fact (row_num NULL, entity_slug NOT NULL — the

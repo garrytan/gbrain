@@ -61,6 +61,9 @@ describe('runner boundaries — pre-LLM (no API calls fire)', () => {
   });
 
   test('--budget-usd null with unknown model → does NOT pre-flight pricing (allowed; cost may be unknown)', async () => {
+    await engine.putPage('test/no-budget', { type: 'note', title: 't', compiled_truth: 'b', frontmatter: {} });
+    const [page] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'test/no-budget'`);
+    await engine.addTakesBatch([{ page_id: page!.id, row_num: 1, claim: 'uncapped claim', kind: 'take', holder: 'world', weight: 0.5 }]);
     // Without a cap no price is needed: the judge is tried, and only its missing provider stops the run.
     const { receipt, budgetAborted } = await runEval(engine, { models: ['unknown:gpt-99'], budgetUsd: null, limit: 1 });
     expect({ verdict: receipt.verdict, budgetAborted }).toEqual({ verdict: 'inconclusive', budgetAborted: false });
