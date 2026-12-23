@@ -2,7 +2,7 @@
 
 > **Status:** Measured belief + negative / null findings · **Date:** 2026-12-23
 
-- **We learned:** Seventeen opt-in GBrain features were kept off after reviewing existing benchmarks, decision records, and code paths. Only four showed concrete harm in tests; the remaining thirteen either produced no clear gain over default retrieval or were never properly measured — so most were not proven bad, only unproven. The shared mistake was enabling opt-in features with no way to tell whether they helped; going forward, every live trial requires an owner, an end date, and server-recorded measurement before it starts, and none of these 17 toggles comes off the `rust-next/` "do not port" list without new evidence clearing its bar and explicit owner approval.
+- **We learned:** Seventeen opt-in GBrain features were kept off after reviewing existing benchmarks, decision records, and code paths. Only four showed concrete harm in tests; the remaining thirteen either produced no clear gain over default retrieval or were never properly measured — so most were not proven bad, only unproven. Six of the search toggles (`search.entity_anchoring`, `search.supersession_promote`, `search.alias_token_hop`, `search.qualified_aliases`, `search.title_qualified`, `search.keyword_phrase`) never got a fair test and now wait for one isolated retest each on PostgreSQL, real embeddings, reranker on, current defaults, newest models, and unseen questions; all six — along with the other eleven kept off without a retest — stay on the `rust-next/` "do not port" list until a fair test passes and explicit owner approval is granted. The shared mistake was enabling opt-in features with no way to tell whether they helped; going forward, every live trial requires an owner, an end date, and server-recorded measurement before it starts.
 
 ## Question
 
@@ -159,12 +159,14 @@ These six opt-in features have **no public evaluation benchmark or decision reco
 ## Resulting product decision
 
 - Keep all 17 features off by default in GBrain v1; do not alter existing user defaults in this documentation change.
-- **Keep all 17 toggles out of the native Rust rewrite (`rust-next/`)**: a feature comes off the "do not port" list only with new evidence clearing its reversal bar **and explicit owner approval** (tracked in [`docs/architecture/rust-roadmap.md`](../architecture/rust-roadmap.md)).
+- **Six search toggles wait for a fair isolated retest (one at a time):** `search.entity_anchoring`, `search.supersession_promote`, `search.alias_token_hop`, `search.qualified_aliases`, `search.title_qualified`, and `search.keyword_phrase` never received a fair production-stack test. Each waits for one isolated retest on PostgreSQL, real embeddings, reranker on, current defaults, newest frontier models only, and unseen questions not used to build the feature, scored against pre-set pass marks counting wins, wrong matches (false matches on names weighed heaviest), and added latency, with firing recorded explicitly. A clear win is proposed as default-on for everyone; no clear win means it stays off and can be removed.
+- **Eleven toggles stay off without a retest:** `search.evidence_tail_trim`, `serve.vector_prewarm`, `put_page.similar_pages`, `skills.resolver.enabled`, `search.evidence_titles`, `search.query_budget_unit` (`=auto`), `search.temporal_fact_reserve`, `search.fact_source_pages`, `context.proactive_brief`, `recall.confidence_weighting`, and `recall.group_by_entity`.
+- **Keep all 17 toggles on the native Rust (`rust-next/`) "do not port" list:** the six toggles waiting for a fair retest stay on the "do not port" list until one passes its fair test **and the project owner agrees** (tracked in [`docs/architecture/rust-roadmap.md`](../architecture/rust-roadmap.md)). The remaining eleven stay excluded absent new evidence clearing their reversal bar and explicit owner approval.
 - Apply the live-trial rule (owner + end date + server-recorded measure before activation; auto-off on missing result at the end date) to every future opt-in trial.
 
 ## Evidence that would reverse that decision
 
-Each feature above states the exact paired held-out evaluation and server instrumentation required to justify retrying it. Coming off the `rust-next/` "do not port" list requires both that new evidence **and explicit owner approval**.
+For the six search toggles waiting for a fair test, clearing their pre-set production-stack retest bar (wins, low wrong-match rate with false name matches weighed heaviest, bounded latency, and recorded firing on unseen questions) justifies proposing default-on promotion; coming off the `rust-next/` "do not port" list requires both passing that fair test **and explicit owner approval**. For the remaining eleven toggles, each entry above states the paired held-out evaluation and server instrumentation that would be required to reconsider it.
 
 ## Reproducer
 
@@ -174,4 +176,4 @@ Each feature above states the exact paired held-out evaluation and server instru
 
 ## Supersedes and next test
 
-Supersedes no prior `docs/research/` entry; consolidates the disposition of 17 opt-in flags across earlier decision records and links the resulting exclusion list to [`docs/architecture/rust-roadmap.md`](../architecture/rust-roadmap.md). Next test: enforce the live-trial rule (owner, end date, and server-recorded measure) on any feature kept in active testing before expanding or porting it.
+Supersedes no prior `docs/research/` entry; consolidates the disposition of 17 opt-in flags across earlier decision records and links the resulting exclusion list to [`docs/architecture/rust-roadmap.md`](../architecture/rust-roadmap.md). Next test: run one isolated production-stack fair retest each for the six queued search toggles (`search.entity_anchoring`, `search.supersession_promote`, `search.alias_token_hop`, `search.qualified_aliases`, `search.title_qualified`, `search.keyword_phrase`) against pre-set pass marks while keeping all six on the `rust-next/` "do not port" list until one passes and the project owner agrees, and enforce the live-trial rule on any future opt-in trial.
