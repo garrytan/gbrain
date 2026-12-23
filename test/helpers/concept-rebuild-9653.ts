@@ -5,6 +5,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext, AuthInfo } from '../../src/core/ops/contract.ts';
 import { runPhaseSynthesizeConcepts } from '../../src/core/cycle/synthesize-concepts.ts';
 import { submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
+import { withTrustKeep } from '../../src/core/persistence/context.ts';
 import { purgeDeletedPagesCoordinated } from '../../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
@@ -41,16 +42,18 @@ export async function unmanagedWhile<T>(engine: BrainEngine, on: boolean, fn: ()
     await disposePersistenceConsumer(engine);
   }
 }
+/** A fixture write that names no writer: the page keeps the record of who wrote it. */
+const keepWriter = (engine: BrainEngine, fn: (tx: BrainEngine) => Promise<unknown>) => engine.transaction(tx => withTrustKeep(tx, ['pages'], () => fn(tx)));
 /** Moves a tombstone (and its rederive mark, which time moves with it) `hours` into the past. */
 export async function age(engine: BrainEngine, slug: string, hours = 100): Promise<void> {
   await unmanagedWhile(engine, true, async () => {
     await engine.executeRaw(`UPDATE needs_rederive n SET marked_at = n.marked_at - ($2 || ' hours')::interval FROM pages p
       WHERE n.derived_table='pages' AND n.derived_id=p.id::text AND p.source_id='default' AND p.slug=$1`, [slug, String(hours)]);
-    await engine.executeRaw(`UPDATE pages SET deleted_at=deleted_at - ($2 || ' hours')::interval WHERE source_id='default' AND slug=$1`, [slug, String(hours)]);
+    await keepWriter(engine, tx => tx.executeRaw(`UPDATE pages SET deleted_at=deleted_at - ($2 || ' hours')::interval WHERE source_id='default' AND slug=$1`, [slug, String(hours)]));
   });
 }
 export async function raw(engine: BrainEngine, sql: string, params: unknown[] = []): Promise<void> {
-  await unmanagedWhile(engine, true, async () => { await engine.executeRaw(sql, params); });
+  await unmanagedWhile(engine, true, async () => { await keepWriter(engine, tx => tx.executeRaw(sql, params)); });
 }
 /** What a member who is neither the owner nor a reader gets from get_page over the remote path. */
 export async function remoteRead(engine: BrainEngine): Promise<string> {

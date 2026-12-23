@@ -196,13 +196,14 @@ async function expiringOrigins(engine: BrainEngine, olderThanHours: number): Pro
  * private, judged against all of them at once (a page private through two of them opens only when both go); each one
  * still blocked is parked (the purge skips it). The parks written this run, and the origins whose earlier park no longer
  * applies: the caller clears those after its purge, so an origin parked when the purge was previewed stays this run.
+ * `only`: the page ids this purge may remove, when it is limited to some; every other origin stays, so nothing is labelled for it.
  */
-export async function carryPrivateBeforePurge(engine: BrainEngine, olderThanHours: number): Promise<{ parks: DerivedOriginPark[]; unparked: Origin[] }> {
+export async function carryPrivateBeforePurge(engine: BrainEngine, olderThanHours: number, only?: ReadonlySet<number>): Promise<{ parks: DerivedOriginPark[]; unparked: Origin[] }> {
   assertPurgeAge(olderThanHours);
   await pruneDerivedOriginParks(engine);
   const parks: DerivedOriginPark[] = [];
   const batch = `derived-origin-carry:purge-${randomUUID()}`;
-  const expired = await expiringOrigins(engine, olderThanHours);
+  const expired = (await expiringOrigins(engine, olderThanHours)).filter(origin => !only || only.has(origin.id));
   const blocked = await carryPrivate(engine, expired, batch);
   for (const origin of expired) {
     const block = blocked.get(origin.id);

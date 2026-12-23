@@ -97,7 +97,8 @@ const DELETED_US = `floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::tex
  * person or an agent stated, plus a title other than the slug's, a frontmatter key synthesis does not write, a stored
  * timeline, a file other than `<slug>.md`, dated link transitions, an attached raw_data payload, a person's decision on an
  * edge proposal (rejected, undone or reverted), an entity identity, a guest mark or promotion, and a sealed secret original the purge would delete with the page
- * (one also recorded on another page or a commit survives it and holds nothing).
+ * (one also recorded on another page or a commit survives it and holds nothing). `text`: the page's last text does not name
+ * a job as its writer, or a version names someone else; an unknown writer counts as the owner.
  */
 const STATED_SQL = `SELECT array_remove(ARRAY[
   CASE WHEN EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2 AND (f.entity_slug = $3 OR f.source_markdown_slug = $3) AND NOT ${extractedFromPageSql('f', '$3')}) THEN 'facts' END,
@@ -130,7 +131,9 @@ const STATED_SQL = `SELECT array_remove(ARRAY[
       AND (k.commit_sha IS NOT NULL OR EXISTS (SELECT 1 FROM pages pk WHERE pk.deleted_at IS NULL
         AND (pk.id = k.page_id OR (k.page_id IS NULL AND pk.source_id = k.source_id AND pk.slug = k.slug)))))) THEN 'secret_store_occurrence' END,
   CASE WHEN EXISTS (SELECT 1 FROM page_label_guards g WHERE g.page_id = $1) OR EXISTS (SELECT 1 FROM pages p WHERE p.id = $1
-    AND p.frontmatter ?| $5::text[]) THEN 'labels' END
+    AND p.frontmatter ?| $5::text[]) THEN 'labels' END,
+  CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.id = $1 AND coalesce(p.write_origin->>'channel', '') NOT LIKE 'derive:%')
+    OR EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = $1 AND v.write_origin->>'channel' NOT LIKE 'derive:%') THEN 'text' END
 ], NULL) AS kinds,
   (SELECT ${boundedBodyPrefixSql('p')} FROM pages p WHERE p.id = $1) AS lead, (SELECT p.body_storage = 'segmented' FROM pages p WHERE p.id = $1) AS segmented`;
 
@@ -327,13 +330,6 @@ async function readHeldConceptRows(engine: Sql, model: boolean): Promise<{ held:
     else if (!model) kept.push({ source_id: row.source_id, slug: row.slug, reason: 'no_model' });
   }
   return { held: rows.map(({ source_id, slug }) => ({ source_id, slug })), kept };
-}
-
-/** When a tombstone's recovery window ends: its own delete plus `hours` (UTC, to the second), and whether that has passed. */
-export async function tombstoneWindow(tx: Sql, pageId: number, hours: number): Promise<{ until: string; past: boolean } | null> {
-  const [window] = await tx.executeRaw<{ until: string; past: boolean }>(`SELECT to_char((deleted_at + ($2 || ' hours')::interval) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS until,
-    deleted_at + ($2 || ' hours')::interval <= now() AS past FROM pages WHERE id = $1 AND deleted_at IS NOT NULL`, [pageId, String(hours)]);
-  return window ?? null;
 }
 
 /** One preview line per kept concept, naming its reason. */

@@ -24,11 +24,12 @@ import { isDbOnly, loadStorageConfig } from '../storage-config.ts';
 import { publishMaintenancePages, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { withCoordinatedWrite, withWriteAttribution } from '../persistence/context.ts';
 import { keepsCanonicalFile } from '../persistence/git-declared.ts';
-import { maintenanceAttribution } from '../persistence/attribution.ts';
+import { maintenanceAttribution, maintenanceTransaction } from '../persistence/attribution.ts';
 import { acquirePageLock } from '../page-lock.ts';
 import { derivedFileTarget, writeDerivedPageThrough } from './derived-write-through.ts';
 import { fileDatabaseDriftToken, replaceableFile } from '../facts/file-body-guard.ts';
-import { declareDerivation, deriveTrust, lowerDerivedPage, lowerDerivedPageIn } from '../trust/taint.ts';
+import { declareDerivation, deriveTrust, lowerDerivedPageIn } from '../trust/taint.ts';
+import type { WriteTrust } from '../trust/tier.ts';
 import { rebuildHeldConcept, type ConceptRebuild } from '../persistence/concept-rebuild.ts';
 
 /** #5575 I2: the narrative carries the tier of the member atoms its prompt was built from (capped at agent_written). */
@@ -285,6 +286,11 @@ export function stripFenceSections(body: string): string {
     .replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/** Names synthesis as the writer of the concept it just imported, so a later rebuild can tell its text from anyone else's (concept-rebuild.ts `text`). */
+async function recordConceptWriter(tx: BrainEngine, trust: WriteTrust, sourceId: string, slug: string): Promise<void> {
+  await tx.executeRaw('UPDATE pages SET write_origin = $3::text::jsonb WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, slug, JSON.stringify(trust.origin ?? { channel: 'derive:concepts' })]);
+}
+
 /**
  * Publish one concept page on an unmanaged brain (D-N3). Under the page lock
  * the fence writers take, the page is re-read: when its narrative changed
@@ -338,10 +344,16 @@ export async function publishClassicConcept(engine: BrainEngine, slug: string, s
       await rebuildHeldConcept(engine, sourceId, slug, rebuild, async tx => {
         await opts.importPage(markdown, tx);
         if (derivation && attribution) await withWriteAttribution(tx, attribution, () => lowerDerivedPageIn(tx, derivation, sourceId, slug));
+        if (derivation) await recordConceptWriter(tx, derivation.trust, sourceId, slug);
       });
     } else {
       await opts.importPage(markdown);
-      if (derivation) await lowerDerivedPage(engine, derivation, sourceId, slug);
+      if (derivation) {
+        await maintenanceTransaction(engine, async tx => {
+          await lowerDerivedPageIn(tx, derivation, sourceId, slug);
+          await recordConceptWriter(tx, derivation.trust, sourceId, slug);
+        }, derivation.trust);
+      }
     }
     if (file && (file.expectedFileBytes !== null || opts.writeThrough)) {
       const written = await writeDerivedPageThrough(engine, slug, sourceId, { expectedFileBytes: file.expectedFileBytes });

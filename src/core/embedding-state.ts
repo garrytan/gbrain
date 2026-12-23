@@ -31,9 +31,9 @@
  *   body (`compiled_truth` and `timeline` both ''), or a current revision
  *   whose sealed text projection has no chunks (#8473: a body holding only
  *   a protected takes fence).
- * - `deleted_page_chunks`: chunks on a soft-deleted page. The purge lifecycle
- *   (`gbrain pages purge-deleted`, the autopilot purge phase, 72 h) removes
- *   them; past that window they are overdue.
+ * - `deleted_page_chunks`: chunks on a soft-deleted page, stored until
+ *   somebody purges the page (`gbrain pages purge-deleted`, by default those
+ *   deleted more than 72 h ago).
  * - `chunkless_healable`: a live, unquarantined page with body text, no
  *   chunk rows and no sealed projection of its current revision
  *   (`listChunklessPagesWithContent`'s predicate): `gbrain embed
@@ -239,7 +239,7 @@ export function embeddingStateFix(state: EmbeddingState, ctx: { sourceId?: strin
     case 'deleted_page_chunks':
       return { ...base, argv: ['gbrain', 'pages', 'purge-deleted', '--yes'], preview_argv: ['gbrain', 'pages', 'purge-deleted', '--dry-run', '--json'],
         consent: ['destructive'], actor: 'agent',
-        why: `These chunks belong to soft-deleted pages; search never reads them. The purge lifecycle hard-deletes pages soft-deleted more than ${DELETED_PAGE_PURGE_WINDOW_HOURS}h ago (brain-wide, irreversible), taking their chunks with them.` };
+        why: `These chunks belong to soft-deleted pages, which stay stored until the owner purges them; search never reads them. This hard-deletes every page soft-deleted more than ${DELETED_PAGE_PURGE_WINDOW_HOURS}h ago (brain-wide, irreversible), with its chunks.` };
   }
 }
 

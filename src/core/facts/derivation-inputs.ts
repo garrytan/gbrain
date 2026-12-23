@@ -12,6 +12,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { noteBelief } from '../belief/ledger.ts';
+import { withTrustKeep } from '../persistence/context.ts';
 import { extractedFromPageSql } from './gone-page-facts.ts';
 
 /** A row reference: `table` is the owning table name, `id` its primary key (stringified). */
@@ -151,9 +152,10 @@ export async function hideDerivedRows(tx: BrainEngine, rows: readonly DerivedRow
     else if (table === 'takes') count = (await tx.executeRaw(`UPDATE takes k SET active=false FROM pages p WHERE k.id=ANY($1::bigint[]) AND p.id=k.page_id AND p.source_id=$2 RETURNING k.id`, [numeric, mark.sourceId])).length;
     let hiddenNow: string[] = [];
     if (table === 'pages') {
-      const pages = await tx.executeRaw<{ id: number; now: boolean }>(`WITH gone AS (SELECT id FROM pages WHERE id=ANY($1::integer[]) AND source_id=$2 AND deleted_at IS NOT NULL),
+      // A hide authors no content, so the page keeps its tier and the record of who wrote it, like any other soft delete.
+      const pages = await withTrustKeep(tx, ['pages'], () => tx.executeRaw<{ id: number; now: boolean }>(`WITH gone AS (SELECT id FROM pages WHERE id=ANY($1::integer[]) AND source_id=$2 AND deleted_at IS NOT NULL),
         hid AS (UPDATE pages SET deleted_at=now() WHERE id=ANY($1::integer[]) AND source_id=$2 AND deleted_at IS NULL RETURNING id)
-        SELECT id, true AS now FROM hid UNION ALL SELECT id, false AS now FROM gone`, [numeric, mark.sourceId]);
+        SELECT id, true AS now FROM hid UNION ALL SELECT id, false AS now FROM gone`, [numeric, mark.sourceId]));
       hiddenNow = pages.filter(row => row.now).map(row => String(row.id));
       count = pages.length;
       if (hiddenNow.length) noteBelief({ kind: 'derived_hidden', table: 'pages', ids: hiddenNow.map(Number) });

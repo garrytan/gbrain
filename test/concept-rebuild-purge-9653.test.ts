@@ -147,16 +147,15 @@ for (const backend of testBackends()) {
       }, { databaseUrl });
     }, 300_000);
 
-    for (const aged of [100, 10]) test(`deleting a held concept aged ${aged}h: the receipt states the true expiry and the tombstone keeps its date`, async () => {
+    for (const aged of [100, 10]) test(`deleting a held concept aged ${aged}h: the receipt says the text stays stored and the tombstone keeps its date`, async () => {
       await managedBrain(async ({ engine, ctx, root }) => {
         await heldConcept(engine, ctx, root);
         await age(engine, CONCEPT, aged);
-        const [before] = await engine.executeRaw<{ at: string; until: string }>(`SELECT deleted_at::text AS at,
-          to_char((deleted_at + interval '72 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS until FROM pages WHERE slug=$1`, [CONCEPT]);
+        const [before] = await engine.executeRaw<{ at: string }>('SELECT deleted_at::text AS at FROM pages WHERE slug=$1', [CONCEPT]);
         const receipt = await deletePage(engine, ctx, CONCEPT);
         const [after] = await engine.executeRaw<{ at: string }>('SELECT deleted_at::text AS at FROM pages WHERE slug=$1', [CONCEPT]);
         expect(after!.at).toBe(before!.at);
-        expect(String(receipt.recoverable_until)).toStartWith(aged > 72 ? `the next purge (its 72h window ended ${before!.until})` : `${before!.until} via restore_page`);
+        expect(String(receipt.recoverable_until)).toStartWith('someone deletes it for good: the text stays stored');
         expect(await purge(engine, true)).toEqual(aged > 72 ? [CONCEPT] : []);
       }, { databaseUrl });
     }, 300_000);

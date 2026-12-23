@@ -27,6 +27,7 @@ import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import { readUnreviewedSyncTombstones, syncDeleteHeld } from './sync-delete-tombstones.ts';
 import { APPROVED_PURGE_JOB } from '../minions/handlers/purge.ts';
 import { assertBulkPurgeSafe } from './bulk-purge-breaker.ts';
+import { EXPIRED_ARCHIVE_SQL } from '../source-delete.ts';
 
 /**
  * #9653: concept tombstones the automatic purges keep, whatever their age: a concept hidden only because one of its
@@ -602,12 +603,12 @@ export interface PurgePage { source_id: string; slug: string; deleted_at?: Date 
 /** Limits a purge to pages the caller already showed the person (`gbrain maintain --purge --expect`), or the owner approved. */
 export type PurgeFilter = (page: PurgePage) => boolean;
 
-export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; release?: readonly number[]; allowBulkPurge?: boolean } = {}): Promise<DeletedPagePurge> {
+export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; release?: readonly number[]; allowBulkPurge?: boolean; carryOnly?: ReadonlySet<number> } = {}): Promise<DeletedPagePurge> {
   // Refuse an age that is not a finite number of hours, 0 or more, before the carry, the recorded-tombstone expiry or
   // any other step runs: a negative or NaN age used to clamp to 0 there and hard-delete every recorded tombstone even
   // though the engine purge itself refuses it (engine-errors.ts PurgeAgeError).
   assertPurgeAge(olderThanHours);
-  const { release = [], allowBulkPurge = false, ...purge } = opts;
+  const { release = [], allowBulkPurge = false, carryOnly, ...purge } = opts;
   let breakerAllowed: ReadonlySet<string> | undefined;
   if (!allowBulkPurge) {
     const releaseForecast = release.length
@@ -641,7 +642,7 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   for (const park of await readDerivedOriginParks(engine)) if (park.held_request_id) await recordOwedPurge(engine, park.page_id, park.held_request_id);
   await pruneOwedPurges(engine);
   const owed = new Set((await readOwedPurges(engine)).map(record => record.page_id));
-  const carried = await (await import('../repair/origin-carry.ts')).carryPrivateBeforePurge(engine, olderThanHours);
+  const carried = await (await import('../repair/origin-carry.ts')).carryPrivateBeforePurge(engine, olderThanHours, carryOnly);
   const origins = originParked(carried.parks);
   // GST-2689: a consented manual purge releases now the parked origins its preview counted, once their carry landed.
   await clearDerivedOriginParks(engine, carried.unparked.filter(origin => release.includes(origin.id)).map(origin => origin.id));
@@ -653,27 +654,47 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   return parked ? { ...result, blocked: [...origins, ...result.blocked], origin_parked: parked } : result;
 }
 
-/** Cycle purge phase wrapper: turns a >50% bulk-purge abort into a warn result so sibling retention steps still run. */
-export async function purgeDeletedPagesForCycle(engine: BrainEngine, olderThanHours: number): Promise<DeletedPagePurge> {
-  try {
-    return await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true });
-  } catch (e) {
-    if (e instanceof OperationError && e.code === 'bulk_purge_aborted') {
-      return {
-        slugs: [],
-        count: 0,
-        blocked: [{ source_id: '*', slug: '*', code: 'bulk_purge_aborted', reason: e.message }],
-        deferred: 0,
-        failed: 0,
-        inactive: 0,
-        parked: 0,
-        capacity_deferred: 0,
-        held: 0,
-        bulk_purge_aborted: true,
-      };
-    }
-    throw e;
+/** Nothing purged and nothing left over. */
+const NOTHING_PURGED: DeletedPagePurge = { slugs: [], count: 0, blocked: [], deferred: 0, failed: 0, inactive: 0, parked: 0, capacity_deferred: 0, held: 0 };
+
+/**
+ * The cycle purge phase's only page purge: it finishes the purges an owner ordered (`gbrain delete --purge`) that a park held
+ * (GST-2766). Every other deleted page stays stored until somebody purges it, so nothing here selects by age alone.
+ */
+export async function finishOrderedPurges(engine: BrainEngine, olderThanHours: number): Promise<DeletedPagePurge> {
+  assertPurgeAge(olderThanHours);
+  await releaseStaleHolds(engine);
+  const ids = new Set([...(await readOwedPurges(engine)).map(record => record.page_id),
+    ...(await readDerivedOriginParks(engine)).filter(park => park.held_request_id).map(park => Number(park.page_id))]);
+  if (!ids.size) {
+    // A purge an earlier version left pending still gets its receipt read.
+    const deferral = await managedPersistenceEnabled(engine) ? await DreamWriteDeferralPass.start(engine, 'purge', true) : null;
+    return { ...NOTHING_PURGED, ...(deferral ? { write_deferred: deferral.skipped, deferral } : {}) };
   }
+  const pages = await engine.executeRaw<{ source_id: string; slug: string; deleted_us: string }>(`SELECT source_id, slug, floor(extract(epoch FROM deleted_at)*1000000)::bigint::text AS deleted_us
+    FROM pages WHERE id = ANY($1::int[]) AND deleted_at IS NOT NULL`, [[...ids]]);
+  const deletedAt = new Map(pages.map(page => [`${page.source_id}/${page.slug}`, page.deleted_us]));
+  const ordered = (page: PurgePage) => { const us = deletedAt.get(`${page.source_id}/${page.slug}`); return us !== undefined && (page.deleted_us === undefined || page.deleted_us === us); };
+  const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true, allowBulkPurge: true, only: ordered, carryOnly: ids });
+  const blocked = result.blocked.filter(ordered), coded = (code: string) => blocked.filter(entry => entry.code === code).length;
+  return { ...result, blocked, inactive: coded('writer_not_active'), parked: coded('purge_parked'), held: coded('sync_delete_unreviewed') };
+}
+
+/** How many deleted pages and archived sources past the window stay stored until somebody deletes them for good (counts only, never names). */
+export async function countKeptDeletions(engine: BrainEngine, olderThanHours: number): Promise<{ pages: number; sources: number }> {
+  const [row] = await engine.executeRaw<{ pages: number | string; sources: number | string }>(`SELECT
+    (SELECT count(*) FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.deleted_at < now() - ($1 || ' hours')::interval AND ${purgeHoldsSql('p', 's')}) AS pages,
+    (SELECT count(*) FROM sources WHERE ${EXPIRED_ARCHIVE_SQL}) AS sources`, [String(Math.max(0, Math.floor(olderThanHours)))]);
+  return { pages: Number(row?.pages ?? 0), sources: Number(row?.sources ?? 0) };
+}
+
+/** The cycle purge phase's sentence on what it kept (empty when there is nothing): what an agent shows the owner, and what it runs once the owner agrees. */
+export function keptDeletionsNote(kept: { pages: number; sources: number }, olderThanHours: number): string {
+  const what = [kept.pages ? `${kept.pages} deleted page(s)` : '', kept.sources ? `${kept.sources} archived source(s)` : ''].filter(Boolean).join(' and ');
+  if (!what) return '';
+  const list = [kept.pages ? `gbrain pages purge-deleted --older-than ${Math.floor(olderThanHours)}h --dry-run` : '', kept.sources ? 'gbrain sources archived' : ''].filter(Boolean).join(' and ');
+  const run = [kept.pages ? `gbrain pages purge-deleted --older-than ${Math.floor(olderThanHours)}h` : '', kept.sources ? 'gbrain sources purge <id>' : ''].filter(Boolean).join(' or ');
+  return `; ${what} kept past the ${Math.floor(olderThanHours)}h window. To delete them for good, show the owner the list (${list}), ask, then run ${run}`;
 }
 
 function originParked(parks: DerivedOriginPark[]): DeletedPagePurge['blocked'] {

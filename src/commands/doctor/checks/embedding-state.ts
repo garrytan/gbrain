@@ -47,22 +47,21 @@ async function runEmbeddingState(ctx: DoctorContext): Promise<Check[]> {
     if ((counts.pending ?? 0) > 0) notes.push(enabled ? 'The pending backlog is the embeddings check\'s to age and warn on.' : 'Embeddings are disabled by choice: keyword search reads the pending chunks.');
     if ((counts.quarantined ?? 0) > 0) notes.push('Quarantined pages are reviewed under quarantined_pages.');
     if ((counts.keyword_only ?? 0) > 0) notes.push('Keyword-only chunks sit on embed_skip pages by design (split the page or approve a higher content_sanity.bytes_block; `gbrain pages unsearchable --state keyword_only` lists them).');
-    if (deleted.within_window > 0) notes.push(`${deleted.within_window} chunk(s) on pages soft-deleted within ${deleted.window_hours}h wait for the purge lifecycle.`);
+    if (deleted.within_window > 0) notes.push(`${deleted.within_window} chunk(s) on pages soft-deleted within ${deleted.window_hours}h stay stored; search never reads them.`);
+    if (deleted.purgeable > 0) notes.push(`${deleted.purgeable} chunk(s) on pages soft-deleted more than ${deleted.window_hours}h ago stay stored until the owner purges them; search never reads them. \`gbrain pages purge-deleted --dry-run --json\` lists the pages; the purge is brain-wide and irreversible, so ask the user first.`);
     if (deleted.held > 0) notes.push(`${deleted.held} chunk(s) on pages soft-deleted more than ${deleted.window_hours}h ago are held from the purge by design (a derived retirement inside generations.restore_days, a restorable atom, an open rename-identity pair, a parked derived-page origin or an archived source).`);
-    if (deleted.purgeable > 0 || healable > 0) {
-      const warnings: string[] = [];
-      if (deleted.purgeable > 0) warnings.push(`${deleted.purgeable} chunk(s) belong to pages soft-deleted more than ${deleted.window_hours}h ago; \`gbrain pages purge-deleted\` removes them (preview with --dry-run --json; it is brain-wide and irreversible, so ask the user first).`);
-      if (healable > 0) warnings.push(`${healable} live page(s) have body text but no chunk rows, so search cannot read their body; \`gbrain embed --stale\` chunks and embeds them (paid).`);
-      const fix = embeddingStateFix(deleted.purgeable > 0 ? 'deleted_page_chunks' : 'chunkless_healable', { embeddingsEnabled: enabled, verify: doctorVerify('embedding_state') });
+    if (healable > 0) {
+      const warnings = [`${healable} live page(s) have body text but no chunk rows, so search cannot read their body; \`gbrain embed --stale\` chunks and embeds them (paid).`];
+      const fix = embeddingStateFix('chunkless_healable', { embeddingsEnabled: enabled, verify: doctorVerify('embedding_state') });
       checks.push({ name: 'embedding_state', status: 'warn', message: [summary, ...warnings, ...notes].join(' '),
-        details: { ...details, code: deleted.purgeable > 0 ? 'deleted_page_chunks_overdue' : 'chunkless_pages_healable' }, ...(fix ? { fix } : {}) });
+        details: { ...details, code: 'chunkless_pages_healable' }, ...(fix ? { fix } : {}) });
       return checks;
     }
     const message = [summary, ...notes].join(' ');
     if (!enabled) {
       checks.push(infoCheck('embedding_state', message, 'disabled_by_choice', keylessEnablementFix(), details));
-    } else if ((counts.keyword_only ?? 0) > 0 || deleted.within_window > 0 || deleted.held > 0) {
-      checks.push(infoCheck('embedding_state', message, (counts.keyword_only ?? 0) > 0 ? 'disabled_by_choice' : 'not_applicable', undefined, details));
+    } else if ((counts.keyword_only ?? 0) > 0 || deleted.within_window > 0 || deleted.purgeable > 0 || deleted.held > 0) {
+      checks.push(infoCheck('embedding_state', message, (counts.keyword_only ?? 0) > 0 ? 'disabled_by_choice' : 'not_applicable', undefined, deleted.purgeable > 0 ? { ...details, code: 'deleted_page_chunks_overdue' } : details));
     } else {
       checks.push({ name: 'embedding_state', status: 'ok', message, details });
     }
