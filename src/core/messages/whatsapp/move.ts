@@ -1,11 +1,12 @@
 /**
- * Takes over from another program that read WhatsApp with Baileys: its login (a folder of `useMultiFileAuthState`) and
- * the messages it wrote down, one JSON object per line. That program has to be stopped first, and its copy of the login
+ * Takes over from another program that read WhatsApp with Baileys: its login (a folder of `useMultiFileAuthState`), its
+ * record of what it sent, and the messages it wrote down, one JSON object per line. That program has to be stopped first, and its copy of the login
  * must not be used again once ours has connected: WhatsApp would end the link.
  */
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { JsonLines } from '../json-lines.ts';
+import { Outbox, type Earlier } from '../outbox.ts';
 import { holdLock, messagesDir, openQueue, type MessageQueue } from '../queue.ts';
 import { makeDirectory } from './directory.ts';
 import { accountOf, linkedTo, WhatsAppLogin, type BaileysLogin, type Creds } from './login.ts';
@@ -16,8 +17,31 @@ export interface BaileysFolder extends BaileysLogin {
 }
 const TYPES = ['pre-key', 'session', 'sender-key', 'sender-key-memory', 'app-state-sync-key', 'app-state-sync-version', 'lid-mapping', 'device-list', 'tctoken', 'identity-key', 'message-secret'];
 
-/** Copies a login, compares every record, and only then turns collecting on. The folder is only read. */
-export async function moveLogin(folder: string, root: string | undefined, key: Uint8Array, baileys: BaileysFolder): Promise<{ records: number }> {
+type Sent = { jid: string; text?: unknown; at: string; state: string; id?: string; name?: unknown };
+const NOT_CONFIRMED = 'The program before gbrain sent this without a confirmation from WhatsApp. Look at the chat before you send it again.';
+const ENDS: Record<string, Pick<Earlier, 'state' | 'message'>> = {
+  sending: { state: 'unknown', message: NOT_CONFIRMED }, submitted: { state: 'unknown', message: NOT_CONFIRMED },
+  error: { state: 'failed', message: 'WhatsApp refused the message, before gbrain took over.' },
+  sent: { state: 'sent', message: null },
+  delivered: { state: 'sent', message: 'Sent and delivered, before gbrain took over.' },
+  read: { state: 'sent', message: 'Sent and read, before gbrain took over.' },
+};
+
+/** What the other program sent, by the ID each message was sent under. A group it created is no message and stays out. */
+export function readSent(path: string): Earlier[] {
+  return Object.entries(JSON.parse(readFileSync(path, 'utf8')) as Record<string, Sent>).flatMap(([id, row]) => {
+    if (row.text === undefined && row.name !== undefined) return [];
+    const at = Date.parse(row.at);
+    if (typeof row.text !== 'string' || typeof row.jid !== 'string' || !Object.hasOwn(ENDS, row.state) || Number.isNaN(at)) throw new Error(`The record of sent messages has an entry gbrain can't read ("${id}"), so nothing was moved.`);
+    return [{ id, chat: row.jid, text: row.text, wireId: row.id ?? null, at, ...ENDS[row.state]! }];
+  });
+}
+
+/**
+ * Copies a login with the record of what was sent through it, compares every record, and only then turns collecting on.
+ * The folder is only read.
+ */
+export async function moveLogin(folder: string, root: string | undefined, key: Uint8Array, baileys: BaileysFolder, sent: readonly Earlier[] = []): Promise<{ records: number }> {
   const files = readdirSync(folder).filter(name => name.endsWith('.json'));
   if (!files.includes('creds.json')) throw new Error('The folder holds no WhatsApp login.');
   const lock = holdLock(messagesDir('whatsapp', root), 'collector');
@@ -43,6 +67,7 @@ export async function moveLogin(folder: string, root: string | undefined, key: U
       const moved = new Map([...login.records()].map(r => [`${r.type}/${r.id}`, text(r.value)]));
       if (!isDeepStrictEqual(moved, wanted)) throw new Error('The copy of the login is not the same as the original, so nothing was moved.');
       linkedTo(queue, state.creds.me!.id);
+      new Outbox(queue).takeOver(sent);
     });
     return { records: records.length };
   } finally { queue.close(); lock.close(); }

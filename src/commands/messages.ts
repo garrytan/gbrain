@@ -33,7 +33,7 @@ export function chatOf(to: string): string | null {
 const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
 const result = (row: Pick<Outgoing, 'id' | 'chat' | 'state' | 'message' | 'deliveredAt' | 'readAt'> & { at: number | null }) =>
   ({ id: row.id, chat: row.chat, state: row.state, message: row.message, at: iso(row.at), delivered_at: iso(row.deliveredAt), read_at: iso(row.readAt) });
-const inWords = (state: Outgoing['state'], message: string | null, row: Outgoing | null) => (state !== 'sent' ? message ?? 'Not sent yet.' : row?.readAt ? 'Sent and read.' : row?.deliveredAt ? 'Sent and delivered.' : 'Sent.');
+const inWords = (state: Outgoing['state'], message: string | null, row: Outgoing | null) => (state !== 'sent' ? message ?? 'Not sent yet.' : row?.readAt ? 'Sent and read.' : row?.deliveredAt ? 'Sent and delivered.' : message ?? 'Sent.');
 const exitCode = (state: Outgoing['state']) => (state === 'sent' ? 0 : state === 'failed' ? 1 : 3);
 
 function show(id: string | undefined, json: boolean, print: (line: string) => void, wrong: (why: string) => number, root?: string): number {

@@ -13,7 +13,7 @@ import { MessageCollectors, type Pairing } from '../src/core/messages/collectors
 import { holdLock, openQueue } from '../src/core/messages/queue.ts';
 import type { ChatMessage } from '../src/core/messages/types.ts';
 import { WhatsAppLogin } from '../src/core/messages/whatsapp/login.ts';
-import { moveLogin } from '../src/core/messages/whatsapp/move.ts';
+import { moveLogin, readSent } from '../src/core/messages/whatsapp/move.ts';
 import { WHATSAPP_PACKAGES } from '../src/core/messages/whatsapp/package-list.ts';
 import { MadeUpWhatsApp, Phone, type Node } from './helpers/made-up-whatsapp.ts';
 
@@ -320,7 +320,9 @@ run('WhatsApp collector', () => {
     expect(WhatsAppLogin.exists(empty)).toBe(false);
     empty.close();
 
-    expect(await moveLogin(folder, t.root, key, t.b)).toEqual({ records: Object.keys(before).length - 1 });
+    const record = join(t.root, 'sent.json');
+    writeFileSync(record, JSON.stringify({ 'approved-1': { jid: t.dana.pn, text: 'On my way', approval: '1', key: 'approved-1', at: '2026-12-23T18:00:00.000Z', state: 'delivered', id: '3EB0OTHERPROGRAM', status: 3 } }));
+    expect(await moveLogin(folder, t.root, key, t.b, readSent(record))).toEqual({ records: Object.keys(before).length - 1 });
     expect(files()).toEqual(before);
     await expect(moveLogin(folder, t.root, key, t.b)).rejects.toThrow('already');
 
@@ -331,6 +333,13 @@ run('WhatsApp collector', () => {
     await until('the group message', () => t.messages().some(m => m.text === 'Same group'));
     expect(t.collectors.connection('whatsapp')).toMatchObject({ state: 'working', account_label: '…9999' });
     expect(t.messages().map(m => m.text).sort()).toEqual(['Same group', 'Sent while nobody read']);
+    // What the other program sent stays sent: asked for again, it doesn't go out a second time.
+    const said: string[] = [];
+    const again = (text: string) => runMessages(['send', 'whatsapp', '--to', t.dana.pn, '--text-file', '-', '--id', 'approved-1', '--json'], { root: t.root, print: line => said.push(line), stdin: async () => text });
+    expect(await again('On my way')).toBe(0);
+    expect(await again('Something else')).toBe(1);
+    expect(said.map(line => JSON.parse(line))).toMatchObject([{ state: 'sent', message: 'Sent and delivered, before gbrain took over.', at: '2026-12-23T18:00:00.000Z', delivered_at: null }, { state: 'failed' }]);
+    await Bun.sleep(1500);
     expect(noticed(t.server.frames)).toEqual([]);
   }, 60_000);
 

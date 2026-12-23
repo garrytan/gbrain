@@ -13,6 +13,10 @@ export type SendState = 'waiting' | 'sending' | 'sent' | 'failed' | 'unknown';
 /** `to` is the chat as the app itself names it, once the message is on its way. */
 export interface Outgoing { id: string; chat: string; to: string; text: string; state: SendState; message: string | null; wireId: string; at: number; deliveredAt: number | null; readAt: number | null }
 
+/** A message another program sent before gbrain took over; without `wireId` when it never learned WhatsApp's ID. */
+export interface Earlier { id: string; chat: string; text: string; state: 'sent' | 'failed' | 'unknown'; message: string | null; wireId: string | null; at: number }
+
+const newWireId = () => `3EB0${randomBytes(9).toString('hex').toUpperCase()}`;
 const SCHEMA = `CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, chat TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, message TEXT, wire_id TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, sent_to TEXT,
   delivered_at INTEGER, read_at INTEGER)`;
 const FIELDS = 'id,chat,coalesce(sent_to,chat) AS "to",text,state,message,wire_id AS wireId,at,delivered_at AS deliveredAt,read_at AS readAt';
@@ -29,10 +33,16 @@ export class Outbox {
   /** Puts a message in; an ID that was used before gives what became of it. */
   add(id: string, chat: string, text: string, now: number = Date.now()): Outgoing {
     this.queue.db.query("INSERT INTO outbox(id,chat,text,state,wire_id,at) VALUES(?,?,?,'waiting',?,?) ON CONFLICT(id) DO NOTHING")
-      .run(id, chat, text, `3EB0${randomBytes(9).toString('hex').toUpperCase()}`, now);
+      .run(id, chat, text, newWireId(), now);
     const row = this.get(id)!;
     if (row.chat !== chat || row.text !== text) throw new Error(`The ID "${id}" belongs to another message already, so nothing was sent.`);
     return row;
+  }
+
+  /** Takes over what another program sent, so that none of its IDs sends again here. */
+  takeOver(rows: readonly Earlier[]): void {
+    const add = this.queue.db.query('INSERT INTO outbox(id,chat,text,state,message,wire_id,at,sent_to) VALUES(?1,?2,?3,?4,?5,?6,?7,?2)');
+    for (const row of rows) add.run(row.id, row.chat, row.text, row.state, row.message, row.wireId ?? newWireId(), row.at);
   }
 
   /** Takes the next message for sending; from here on it counts as possibly sent. */

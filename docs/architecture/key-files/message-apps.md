@@ -9,5 +9,5 @@ How chat apps become pages (`src/core/messages/`). User guide: [WhatsApp in your
 - `packages.ts`, `whatsapp/package-list.ts`: the outside client, downloaded at the first link, checked against pinned SHA-512 values, patched so every outgoing stanza passes `whatsapp/gate.ts` and every message is on disk before WhatsApp hears that it arrived, and bundled into one file, because a compiled gbrain finds no packages by name.
 - `whatsapp/login.ts`: the login, encrypted. Decrypting a message changes its keys, so each step can be rolled back until the message is on disk, and nobody else reads those keys before that.
 - `whatsapp/gate.ts`, `outbox.ts`: the only messages that may leave are the ones `gbrain messages send` put into the outbox, and only to whom he named. A send that was cut off stays `unknown` and is never repeated.
-- `whatsapp/move.ts`: takes over another Baileys program's login and messages (`scripts/move-whatsapp.ts`).
+- `whatsapp/move.ts`: takes over another Baileys program's login, record of sent messages and messages (`scripts/move-whatsapp.ts`).
 - `src/commands/serve-http-message-connections.ts`: the admin endpoints.

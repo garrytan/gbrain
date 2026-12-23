@@ -11,7 +11,7 @@ import { ensurePackages, type PackageSet } from '../src/core/messages/packages.t
 import { MessageQueue } from '../src/core/messages/queue.ts';
 import { refuseFrame, type Frame } from '../src/core/messages/whatsapp/gate.ts';
 import { linkedTo, openWith, sealWith, WhatsAppLogin, type BaileysLogin } from '../src/core/messages/whatsapp/login.ts';
-import { importRaw } from '../src/core/messages/whatsapp/move.ts';
+import { importRaw, readSent } from '../src/core/messages/whatsapp/move.ts';
 import { WHATSAPP_PACKAGES } from '../src/core/messages/whatsapp/package-list.ts';
 import { contentOf, type BaileysRead } from '../src/core/messages/whatsapp/read.ts';
 
@@ -345,6 +345,25 @@ describe('the outbox', () => {
       outbox.goesTo('a', 'real chat');
       expect(outbox.leftAs(wireId)!.to).toBe('real chat');
     } finally { queue.close(); }
+  });
+
+  test('what another program sent keeps its ID, and one without a confirmation stays unknown', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sent-'));
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    const record = (rows: Record<string, unknown>) => { const path = join(dir, 'sent.json'); writeFileSync(path, JSON.stringify(rows)); return readSent(path); };
+    const row = (state: string, over: Record<string, unknown> = {}) => ({ jid: 'chat', text: `text ${state}`, at: '2026-12-23T18:00:00.000Z', state, id: `3EB0${state}`, ...over });
+    try {
+      const outbox = new Outbox(queue);
+      const states = ['sending', 'submitted', 'error', 'sent', 'delivered', 'read'];
+      outbox.takeOver(record({ ...Object.fromEntries(states.map(state => [state, row(state, state === 'sending' ? { id: undefined } : {})])), group: { name: 'Lunch', members: [], at: '2026-12-23T18:00:00.000Z', state: 'created', jid: 'g' } }));
+      expect(states.map(id => outbox.get(id)!.state)).toEqual(['unknown', 'unknown', 'failed', 'sent', 'sent', 'sent']);
+      expect(outbox.get('group')).toBeNull();
+      expect(outbox.take(0)).toBeNull();
+      expect(outbox.add('read', 'chat', 'text read')).toMatchObject({ state: 'sent', wireId: '3EB0read', to: 'chat', at: Date.parse('2026-12-23T18:00:00.000Z') });
+      expect(() => outbox.add('read', 'chat', 'other text')).toThrow('another message');
+      expect(outbox.leftAs('3EB0submitted')!.id).toBe('submitted');
+      for (const bad of [row('new-state'), row('toString'), row('sent', { text: 1 }), row('sent', { at: 'yesterday' }), row('sent', { jid: undefined })]) expect(() => record({ bad })).toThrow('"bad"');
+    } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
   test('nothing asked for under one link goes out under the next', () => {

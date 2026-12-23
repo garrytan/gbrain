@@ -68,5 +68,6 @@ All need an admin session; the POSTs also need the CSRF token and an `Idempotenc
 
 ## Moving from another Baileys program
 
-`scripts/move-whatsapp.ts` takes over the login of another program and the messages it wrote down, without a new link.
+`scripts/move-whatsapp.ts` takes over the login of another program, the messages it wrote down and its record of what it
+sent (`--sent`), without a new link. An ID that program used doesn't send again.
 Stop that program for good first: two programs on one login lose messages.
