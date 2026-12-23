@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366180,
-    "stdoutSha256": "5c0b210d743adbd77c18efc78d6b6b19ab6bc01b6174a8ab21c2af964b377035",
+    "stdoutBytes": 366248,
+    "stdoutSha256": "87a8cd03fa238e692e6facb7e4be2a95679ac17074709a9180895df548d20165",
     "toolNames": [
       "remember",
       "entity",
@@ -995,7 +995,7 @@
         "scope": "write"
       },
       {
-        "description": "Admin-only. Hard-deletes pages whose deleted_at is older than older_than_hours (default 72), in every source. Cascades through content_chunks, page_links, chunk_relations. Trusted local CLI only; the command is `gbrain pages purge-deleted`, which asks first (yes: true is the consent). Manual escape hatch alongside the autopilot purge phase.",
+        "description": "Admin-only. Hard-deletes pages whose deleted_at is older than older_than_hours (default purge.retention_hours, 72 unless set), in every source. Cascades through content_chunks, page_links, chunk_relations. Trusted local CLI only; the command is `gbrain pages purge-deleted`, which asks first (yes: true is the consent). Manual escape hatch alongside the autopilot purge phase.",
         "idempotent": false,
         "local_only": true,
         "mutating": true,
@@ -1013,7 +1013,7 @@
               "type": "string"
             },
             "older_than_hours": {
-              "description": "Age cutoff in hours. Default 72.",
+              "description": "Age cutoff in hours. Default purge.retention_hours, 72 unless set.",
               "type": "number"
             },
             "yes": {

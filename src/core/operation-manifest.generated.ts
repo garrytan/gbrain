@@ -755,11 +755,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "purge_deleted_pages",
     "idempotent": false,
     "outputRedaction": "no_stored_text",
-    "description": "Admin-only. Hard-deletes pages whose deleted_at is older than older_than_hours (default 72), in every source. Cascades through content_chunks, page_links, chunk_relations. Trusted local CLI only; the command is `gbrain pages purge-deleted`, which asks first (yes: true is the consent). Manual escape hatch alongside the autopilot purge phase.",
+    "description": "Admin-only. Hard-deletes pages whose deleted_at is older than older_than_hours (default purge.retention_hours, 72 unless set), in every source. Cascades through content_chunks, page_links, chunk_relations. Trusted local CLI only; the command is `gbrain pages purge-deleted`, which asks first (yes: true is the consent). Manual escape hatch alongside the autopilot purge phase.",
     "params": {
       "older_than_hours": {
         "type": "number",
-        "description": "Age cutoff in hours. Default 72."
+        "description": "Age cutoff in hours. Default purge.retention_hours, 72 unless set."
       },
       "yes": {
         "type": "boolean",

@@ -32,7 +32,8 @@
  *   whose sealed text projection has no chunks (#8473: a body holding only
  *   a protected takes fence).
  * - `deleted_page_chunks`: chunks on a soft-deleted page. The purge lifecycle
- *   (`gbrain pages purge-deleted`, the autopilot purge phase, 72 h) removes
+ *   (`gbrain pages purge-deleted`, the autopilot purge phase; both wait
+ *   `purge.retention_hours`, 72 unless set) removes
  *   them; past that window they are overdue.
  * - `chunkless_healable`: a live, unquarantined page with body text, no
  *   chunk rows and no sealed projection of its current revision
@@ -62,7 +63,7 @@ export { EMBEDDING_STATES } from './engine-sql/chunks.ts';
 /** The states `unsearchable` sums (pending drops out on a brain keyless by choice). */
 export const UNSEARCHABLE_STATES: readonly EmbeddingState[] = ['pending', 'quarantined', 'empty', 'chunkless_healable'];
 
-/** Hours a soft-deleted page waits before the purge lifecycle removes it (`pages purge-deleted` default). */
+/** Hours a soft-deleted page waits before the purge lifecycle removes it, on a brain that never set `purge.retention_hours`. */
 export const DELETED_PAGE_PURGE_WINDOW_HOURS = SOFT_DELETE_TTL_HOURS;
 
 export const EMBEDDING_STATE_DOCS = 'docs/guides/troubleshooting.md#embedding-state';
@@ -123,7 +124,8 @@ export interface EmbeddingStateSummary {
  * resolved scope (sourceScopeOpts); absent means brain-wide.
  */
 export async function readEmbeddingState(engine: BrainEngine, opts: { mode: 'ops' | 'full'; sourceIds?: string[] }): Promise<EmbeddingStateSummary> {
-  const raw = await engine.readEmbeddingStateCounts({ mode: opts.mode, sourceIds: opts.sourceIds, purgeWindowHours: DELETED_PAGE_PURGE_WINDOW_HOURS });
+  const purgeWindowHours = await (await import('./sync-reconcile.ts')).readPurgeRetentionHours(engine);
+  const raw = await engine.readEmbeddingStateCounts({ mode: opts.mode, sourceIds: opts.sourceIds, purgeWindowHours });
   if (raw.basis === 'unknown') {
     return { status: 'unknown', basis: 'unknown', reason: 'no_covering_index', active_column: raw.active_column, counts: {}, unsearchable: null, mode: opts.mode };
   }
@@ -132,7 +134,7 @@ export async function readEmbeddingState(engine: BrainEngine, opts: { mode: 'ops
   const counts = raw.counts;
   const pending = counts.pending ?? 0;
   const threshold = await effectiveBlockThreshold(engine);
-  const purgeable = raw.deleted_overdue ? Math.min(raw.deleted_overdue, await purgeableDeletedChunks(engine, opts)) : 0;
+  const purgeable = raw.deleted_overdue ? Math.min(raw.deleted_overdue, await purgeableDeletedChunks(engine, opts, purgeWindowHours)) : 0;
   return {
     status: 'known',
     basis: raw.basis,
@@ -151,7 +153,7 @@ export async function readEmbeddingState(engine: BrainEngine, opts: { mode: 'ops
       : { basis: 'exact', embedded: raw.eligible_embedded, eligible: raw.eligible_embedded + pending, ratio: ratio(raw.eligible_embedded, pending) },
     keyword_only: { reason: 'embed_skip', pages: raw.embed_skip_pages, marker_bytes: raw.embed_skip_marker_bytes, threshold_bytes: threshold },
     deleted_page_chunks: { within_window: (counts.deleted_page_chunks ?? 0) - raw.deleted_overdue, past_window: raw.deleted_overdue,
-      purgeable, held: raw.deleted_overdue - purgeable, window_hours: DELETED_PAGE_PURGE_WINDOW_HOURS },
+      purgeable, held: raw.deleted_overdue - purgeable, window_hours: purgeWindowHours },
     unstamped_pending: { count: raw.unstamped_pending, created_at_lower_bound: raw.unstamped_created_at_min?.toISOString() ?? null, writer_version: VERSION },
   };
 }
@@ -162,13 +164,13 @@ function ratio(embedded: number | undefined, pending: number): number | null {
 }
 
 /** #7825: chunks past the window that `gbrain pages purge-deleted` would remove, under the purge's own holds (`purgeHoldsSql`); counted as the classifier counts them. */
-async function purgeableDeletedChunks(engine: BrainEngine, opts: { mode: 'ops' | 'full'; sourceIds?: string[] }): Promise<number> {
+async function purgeableDeletedChunks(engine: BrainEngine, opts: { mode: 'ops' | 'full'; sourceIds?: string[] }, purgeWindowHours: number): Promise<number> {
   const { purgeHoldsSql } = await import('./persistence/purge-deleted.ts');
   const [row] = await engine.executeRaw<{ n: string | number }>(`SELECT count(*)::bigint AS n
       FROM pages p JOIN sources s ON s.id = p.source_id JOIN content_chunks cc ON cc.page_id = p.id
      WHERE p.deleted_at < now() - make_interval(hours => $1::int) AND ${purgeHoldsSql('p', 's')}
        ${opts.mode === 'full' ? `AND ${chunkGenerationFilter('p', 'cc')}` : ''}${opts.sourceIds ? ' AND p.source_id = ANY($2::text[])' : ''}`,
-    opts.sourceIds ? [DELETED_PAGE_PURGE_WINDOW_HOURS, opts.sourceIds] : [DELETED_PAGE_PURGE_WINDOW_HOURS]);
+    opts.sourceIds ? [purgeWindowHours, opts.sourceIds] : [purgeWindowHours]);
   return Number(row?.n ?? 0);
 }
 
@@ -192,7 +194,7 @@ export function embeddingStateVerify(sourceId: string, state: EmbeddingState): {
  * docs). Null for `embedded`, which needs none. Without `sourceId` the
  * commands run brain-wide; pass `verify` then (doctor verifies with itself).
  */
-export function embeddingStateFix(state: EmbeddingState, ctx: { sourceId?: string; slug?: string; markerBytes?: number | null; blockBytes?: number; embeddingsEnabled: boolean; verify?: { argv: string[] } }): Action | null {
+export function embeddingStateFix(state: EmbeddingState, ctx: { sourceId?: string; slug?: string; markerBytes?: number | null; blockBytes?: number; embeddingsEnabled: boolean; verify?: { argv: string[] }; purgeWindowHours?: number }): Action | null {
   const verify = ctx.verify ?? embeddingStateVerify(ctx.sourceId ?? 'default', state);
   const base = { verify, docs: EMBEDDING_STATE_DOCS, requires_exclusive: false };
   const source = ctx.sourceId ? ['--source', ctx.sourceId] : [];
@@ -239,7 +241,7 @@ export function embeddingStateFix(state: EmbeddingState, ctx: { sourceId?: strin
     case 'deleted_page_chunks':
       return { ...base, argv: ['gbrain', 'pages', 'purge-deleted', '--yes'], preview_argv: ['gbrain', 'pages', 'purge-deleted', '--dry-run', '--json'],
         consent: ['destructive'], actor: 'agent',
-        why: `These chunks belong to soft-deleted pages; search never reads them. The purge lifecycle hard-deletes pages soft-deleted more than ${DELETED_PAGE_PURGE_WINDOW_HOURS}h ago (brain-wide, irreversible), taking their chunks with them.` };
+        why: `These chunks belong to soft-deleted pages; search never reads them. The purge lifecycle hard-deletes pages soft-deleted more than ${ctx.purgeWindowHours ?? DELETED_PAGE_PURGE_WINDOW_HOURS}h ago (brain-wide, irreversible), taking their chunks with them.` };
   }
 }
 

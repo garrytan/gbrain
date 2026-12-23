@@ -28,6 +28,7 @@ import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import { readUnreviewedSyncTombstones, syncDeleteHeld } from './sync-delete-tombstones.ts';
 import { APPROVED_PURGE_JOB } from '../minions/handlers/purge.ts';
 import { assertBulkPurgeSafe } from './bulk-purge-breaker.ts';
+export { readPurgeRetentionHours } from '../sync-reconcile.ts';
 
 /**
  * #9653: concept tombstones the automatic purges keep, whatever their age: a concept hidden only because one of its

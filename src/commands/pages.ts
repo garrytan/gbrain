@@ -11,7 +11,7 @@
  * page_links, chunk_relations via existing FKs.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import { guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
+import { guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, readPurgeRetentionHours, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
 import { PURGE_PARK_LIMIT } from '../core/persistence/purge-parks.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { OperationError } from '../core/ops/contract.ts';
@@ -48,7 +48,9 @@ export function parsePurgeArgs(args: readonly string[]): PurgeArgs {
 }
 
 async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<void> {
-  const { olderThanHours, dryRun, json, retryParked, approvalId, allowBulkPurge } = parsePurgeArgs(args);
+  const { olderThanHours: asked, dryRun, json, retryParked, approvalId, allowBulkPurge } = parsePurgeArgs(args);
+  // #14116: without --older-than the cutoff is the window this brain keeps, the one a delete promised.
+  const olderThanHours = args.some(a => a.startsWith('--older-than')) ? asked : await readPurgeRetentionHours(engine);
   // #6741: one selector for the preview, the consent and the run (selectPurgeCandidates): the same cutoff, rename
   // holds, writer state and parks; --retry-parked puts the parked pages the cutoff selects back among the candidates.
   // GST-2689: the preview reads ahead what the run's carry does (forecastCarry, read-only), so it lists the parked origins
@@ -138,7 +140,8 @@ Subcommands:
                                     imported again. Restores nothing.
   purge-deleted [--older-than HOURS|Nh|Nd] [--retry-parked] [--dry-run] [--json] [--yes]
                                     Hard-delete soft-deleted pages older than the cutoff
-                                    (default 72h) in every source of the brain (per-source
+                                    (default: purge.retention_hours, 72h unless you set it)
+                                    in every source of the brain (per-source
                                     purge is not supported). Cascades to chunks/links/edges.
                                     Asks first: a TTY prompt, --yes, or exit 3 with the
                                     consent payload. Preview with --dry-run --json.

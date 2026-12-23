@@ -28,7 +28,7 @@ import { EQUALS_READERS } from '../cli/equals-readers.ts';
 export const PURGE_FAMILY_HELP = `Purge family (remove content from live stores; never physical erasure):
   gbrain forget <id> --purge            purge one fact's claim (dry-run receipt, then a typed token)
   gbrain delete <slug> --purge          purge a page and its derived rows, with a page tombstone
-  gbrain pages purge-deleted            hard-delete pages soft-deleted more than 72h ago
+  gbrain pages purge-deleted            hard-delete pages soft-deleted longer ago than purge.retention_hours (72h unless you set it)
   gbrain sources purge <id>             remove a whole source
   gbrain pages purges list              list page purge tombstones
   gbrain pages unpurge <slug>           clear a page tombstone so the content can be imported again
