@@ -213,7 +213,7 @@ test('a message split over pages keeps the store id of every piece when it grows
   const again = async (edit: (text: string) => string, on = false) => {
     const chat = (text: string): ParsedSession => ({ meta: { harness: 'openclaw', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z' }, messages: [{ role: 'user', timestamp: '2026-10-01T10:00:00.000Z', text }] });
     const text = `deploy ${other} ${filler}\n${filler}then ${KEY} ok`;
-    const stored = renderSessionParts({ session: chat(text.replace(other, '<REDACTED:aws_access_key>').replace(KEY, MARKER)), redactionCount: 2 }, { sourcePath: '', layout: 'split', partTargetBytes: 650 }).parts.map(p => p.body);
+    const stored = renderSessionParts({ session: chat(text.replace(other, '<REDACTED:aws_access_key>').replace(KEY, MARKER)), redactionCount: 2, imperativesFlagged: 0 }, { sourcePath: '', layout: 'split', partTargetBytes: 650 }).parts.map(p => p.body);
     expect(stored.map(body => [body.includes('<REDACTED:aws_access_key>'), body.includes(MARKER)])).toEqual([[true, false], [false, true]]);
     const read = await readSavedText({ executeRaw: async (sql: string) => sql.includes('secret_store') ? [] : stored.map((body, id) => ({ id, title: 'about work', body, segmented: false, cron_job: null, hides: true })) } as unknown as BrainEngine, 'default', 'chat');
     const session = chat(edit(text));

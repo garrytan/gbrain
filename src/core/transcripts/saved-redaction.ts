@@ -44,19 +44,19 @@ export interface SaveRedaction {
 }
 
 /** Compiled once per run: the pattern file is read and compiled on every call. */
-export function saveRedaction(userPatternsPath?: string): SaveRedaction {
+export function saveRedaction(userPatternsPath?: string, redact?: SaveRedaction['redact']): SaveRedaction {
   const on = redactsWhileSaving();
   const hiddenPatterns = loadImportRedactionPatterns(userPatternsPath);
   const patterns = on ? hiddenPatterns : loadUserRedactionPatterns(userPatternsPath);
   const earlier = new WeakMap<ParsedSession, RedactedSession>();
   return {
     on, patterns, hiddenPatterns,
-    redact: session => redactSession(session, { patterns, credentials: on }),
-    hidden: session => {
+    redact: redact ?? (session => redactSession(session, { patterns, credentials: on })),
+    hidden: redact ?? (session => {
       let read = earlier.get(session);
       if (!read) earlier.set(session, read = redactSession(session, { patterns: hiddenPatterns, labeledEcho: true }));
       return read;
-    },
+    }),
   };
 }
 
@@ -332,12 +332,12 @@ function keepHiddenField(given: string, saves: string, stored: string, earlier: 
 
 const hiddenCount = (text: string | undefined) => (text ? text.split(HIDDEN).length - 1 : 0);
 
-const givenOf = new WeakMap<ParsedSession, ParsedSession>();
-/** The session with nothing hidden, as it's stored when nothing is. */
-function asGiven(session: ParsedSession): ParsedSession {
-  let given = givenOf.get(session);
-  if (!given) givenOf.set(session, given = redactSession(session, { patterns: [], credentials: false }).session);
-  return given;
+/** The session with nothing hidden, as it's stored when nothing is; of its messages, only those at `held`. */
+function asGiven(session: ParsedSession, held: readonly number[]): ParsedSession {
+  const { session: given } = redactSession({ ...session, messages: held.map(i => session.messages[i]!) }, { patterns: [], credentials: false });
+  const messages: ParsedSession['messages'] = [];
+  held.forEach((i, place) => { messages[i] = given.messages[place]!; });
+  return { ...given, messages };
 }
 
 /**
@@ -347,12 +347,12 @@ function asGiven(session: ParsedSession): ParsedSession {
  */
 export function keepHidden(session: ParsedSession, saves: RedactedSession, earlier: () => RedactedSession, saved: SavedText, only?: readonly number[], added: (i: number) => boolean = () => false): RedactedSession {
   let redactionCount = saves.redactionCount;
-  const given = asGiven(session);
+  const held = only ?? saves.session.messages.map((_, i) => i);
+  const given = asGiven(session, held);
   const keep = <T extends string | undefined>(plain: T, hidden: T): T => {
     redactionCount += Math.max(0, hiddenCount(hidden) - hiddenCount(plain));
     return hidden;
   };
-  const held = only ?? saves.session.messages.map((_, i) => i);
   // The minutes the page's anchors have: an archived day's page starts at its own first time (renderArchiveDay).
   const times = messageTimes(only ? undefined : saves.session.meta.startedAt, held.map(i => saves.session.messages[i]!));
   const minuteOf = new Map(held.map((i, place) => [i, Math.floor(Date.parse(times[place]!) / 60_000) * 60_000]));
@@ -428,7 +428,7 @@ export function keepHidden(session: ParsedSession, saves: RedactedSession, earli
 /** Session metadata as it goes beside the page: a value the stored copy hides stays hidden. */
 export function keepHiddenRaw(session: ParsedSession, saves: Record<string, unknown>, earlier: () => RedactedSession, stored: unknown, original: SavedText['original']): Record<string, unknown> {
   const raw = { ...saves };
-  const given = asGiven(session).meta.raw ?? {};
+  const given = asGiven(session, []).meta.raw ?? {};
   for (const [key, held] of Object.entries(stored ?? {})) {
     if (typeof held !== 'string' || !held.includes(HIDDEN) || typeof given[key] !== 'string' || typeof raw[key] !== 'string') continue;
     raw[key] = keepHiddenField(given[key], raw[key], held, () => earlier().session.meta.raw?.[key] as string | undefined, original);

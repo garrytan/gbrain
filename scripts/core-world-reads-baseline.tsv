@@ -772,7 +772,6 @@ src/core/persistence/maintenance.ts	fs_import	1	W5: repo-less persistence for ho
 src/core/persistence/native-file-target.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/native-lock.ts	fs_import	2	W5: repo-less persistence for hosts
 src/core/persistence/native-lock.ts	module_collection	2	W6: per-engine state, or mark as a constant table
-src/core/persistence/on-write-mode.ts	fs_import	1	W7: filesystem boundary moves to the local app; tells a missing config file (off) from one that can't be read (hides)
 src/core/persistence/onboarding.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/origin-guard.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/origin-twins.ts	fs_import	1	W5: repo-less persistence for hosts
