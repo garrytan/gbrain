@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
@@ -177,6 +177,21 @@ describe.each(LANES)('%s', (_name, read) => {
     expect(out).not.toContain(PARAPHRASE);
     expect(out).not.toContain('tents were cold');
     expect(out).not.toContain('Synthetic report of tents');
+  });
+
+  test('a user message with their own words after an excerpt that never closes is saved whole', async () => {
+    const opened = EXCERPT.slice(0, EXCERPT.indexOf('Synthetic report of tents') + 'Synthetic report'.length);
+    const out = (await read([
+      { user: 'Where do I like to sit?' },
+      { assistant: BEFORE },
+      { user: `Can you check this for me?\n${opened}\n\n${OWN_WORDS}` },
+      { assistant: PARAPHRASE },
+      { user: 'And my sister moves on Monday.' },
+    ])).join('\n');
+    expect(out).toContain('Can you check this for me?');
+    expect(out).toContain('Synthetic report');
+    expect(out).toContain(OWN_WORDS);
+    expect(out).toContain('And my sister moves on Monday.');
   });
 
   test('keeps replies when gbrain searched a library but returned no excerpt', async () => {
@@ -424,6 +439,22 @@ describe('Hermes', () => {
     const path = hermesDb([{ id: 'h-filter', steps: [{ user: 'Where did people sleep?' }, { assistant: 'Looking it up.' }, { call: 'terminal', input: {}, result: 'In tents.' }, { assistant: PARAPHRASE }] }]);
     const calls = JSON.stringify([{ id: 'h2', type: 'function', function: { name: 'terminal', arguments: JSON.stringify({ command: 'gbrain query camps --json | jq -r .library_evidence.items[0].excerpt' }) } }]);
     expect(await afterEdit(path, 'ALTER TABLE messages ADD COLUMN tool_calls TEXT', `UPDATE messages SET tool_calls = '${calls}' WHERE content = 'Looking it up.'`)).not.toContain(PARAPHRASE);
+  });
+
+  test('withholding a reply that carries prose and a filtered library command keeps every user turn and never writes to the store', async () => {
+    const path = hermesDb([{ id: 'h-prose', steps: [{ user: 'Where did people sleep?' }, { assistant: 'Looking it up.' }, { call: 'terminal', input: {}, result: 'In tents.' }, { user: OWN_WORDS }, { assistant: PARAPHRASE }, { user: 'And my sister moves on Monday.' }] }]);
+    const calls = JSON.stringify([{ id: 'h2', type: 'function', function: { name: 'terminal', arguments: JSON.stringify({ command: 'gbrain query camps --json | jq -r .library_evidence.items[0].excerpt' }) } }]);
+    await afterEdit(path, 'ALTER TABLE messages ADD COLUMN tool_calls TEXT', `UPDATE messages SET tool_calls = '${calls}' WHERE content = 'Looking it up.'`);
+    const before = readFileSync(path);
+    const out = (await viaAdapter(hermesAdapter, path)).join('\n');
+    expect(out).toContain('Where did people sleep?');
+    expect(out).toContain(OWN_WORDS);
+    expect(out).toContain('And my sister moves on Monday.');
+    expect(out).not.toContain(PARAPHRASE);
+    expect(readFileSync(path).equals(before)).toBe(true);
+    const db = new Database(path, { readonly: true });
+    expect(db.query('SELECT content FROM messages WHERE content = ?').all(PARAPHRASE)).toHaveLength(1);
+    db.close();
   });
 
   test('a filtered gbrain command that found nothing in a library keeps the replies', async () => {

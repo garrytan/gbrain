@@ -28,7 +28,8 @@
 import type { HostSpecTarget } from '../../bootstrap/host-specs.ts';
 import { ConnectorRunLimitError, probeFailure } from '../client.ts';
 import type { ConnectorClient } from '../client.ts';
-import { servesLibraryText } from '../../libraries/session-mark.ts';
+import { readsGbrain, servesLibraryText } from '../../libraries/session-mark.ts';
+import { byTime } from '../../transcripts/export-library-check.ts';
 import { toIso } from './chatgpt.ts';
 import type {
   ChatHistoryProvider,
@@ -151,12 +152,6 @@ function isReadableResult(content: unknown): boolean {
 /** A label the library check can use: text, or none at all. */
 const isLabel = (v: unknown): boolean => v == null || (typeof v === 'string' && v !== '');
 
-/** Order in time, to the last digit the server gives: `Date.parse` stops at milliseconds. */
-function byTime(a: MsgRow, b: MsgRow): number {
-  const fraction = (m: MsgRow) => Number(`0.${/\.(\d+)/.exec(m.created_at!)?.[1] ?? 0}`);
-  return Date.parse(a.created_at!) - Date.parse(b.created_at!) || fraction(a) - fraction(b);
-}
-
 /** Whether the response leaves out what a gbrain read returned, or holds a step in a form or an order this reader can't follow. */
 function hidesToolResults(rows: readonly MsgRow[]): boolean {
   const unanswered: Array<{ id: unknown; name: string }> = [];
@@ -173,7 +168,7 @@ function hidesToolResults(rows: readonly MsgRow[]): boolean {
       if (m.sender === 'assistant' && b.type === 'text' && noticesIn(b.text)) return true;
       if (b.type === 'tool_use') {
         if (typeof b.name !== 'string' || !b.name || !isLabel(b.id)) return true;
-        const serves = servesLibraryText(b.name, b.input);
+        const serves = readsGbrain(b.name, b.input);
         // Without an id, a result shows only the tool's name, and a shell's name doesn't say that it read gbrain.
         if (serves && !b.id && !servesLibraryText(b.name, '')) return true;
         if (b.id) called.set(b.id, b.name);
@@ -183,7 +178,7 @@ function hidesToolResults(rows: readonly MsgRow[]): boolean {
         const name = b.tool_use_id ? called.get(b.tool_use_id) : undefined;
         if (!name && !b.name || name && b.name && name !== b.name) return true;
         const open = unanswered.findIndex((c) => (c.id ? c.id === b.tool_use_id : c.name === b.name));
-        if ((open >= 0 || servesLibraryText(name ?? b.name as string, '')) && !isReadableResult(b.content)) return true;
+        if ((open >= 0 || readsGbrain(name ?? b.name as string, '')) && !isReadableResult(b.content)) return true;
         if (open >= 0) unanswered.splice(open, 1);
       }
     }
