@@ -4,17 +4,16 @@
  * a tag the user took out would stay on the page only, until the next write put it back into their note.
  *
  * A stored tag is taken out only on proof that the note had it: the last import read it there (the import record's
- * `file_tags`, which also knows an uncommitted file that Git never held), the page's own last write rendered it into the
+ * `file_tags`, which also knows an uncommitted file that Git never held), the page's own last write put it in the
  * file, or a version the file had since the page exists lists it. A tag the note never had (enrichment, an import from
  * another path) stays on the page. Once `checked`, the import records the file's tags: a `--full` reads a tagged page again
  * until they are there, and later imports need no earlier versions of the file.
  */
 import type { BrainEngine } from '../engine.ts';
-import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
+import { parseMarkdown } from '../markdown.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { sealPageTextProjection } from '../page-state/projections.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import { sha256 } from './digest.ts';
 import { gitBytes } from './pending-import.ts';
 import { sealSegmentedPage } from './segmented-apply.ts';
 import { readBlobs } from './sync-git-stream.ts';
@@ -29,8 +28,7 @@ export async function tagsFileLost(engine: BrainEngine, input: {
   const { base, root } = input, page = base.page;
   const missing = base.tags.filter(tag => !input.fileTags.includes(tag));
   if (!missing.length) return { lost: [], checked: true };
-  if (!bodyUnread(page) && !isSegmentedPage(page) && await gbrainWroteHeldBytes(engine, { source_id: input.sourceId, slug: page.slug, page_id: Number(page.id),
-    raw_file_hash: sha256(serializePageToMarkdown(page, base.tags)) }, { revisionOnly: base.revision })) return { lost: missing, checked: true };
+  if (await gbrainWroteHeldBytes(engine, { source_id: input.sourceId, slug: page.slug, page_id: Number(page.id), raw_file_hash: null }, { revisionOnly: base.revision })) return { lost: missing, checked: true };
   const record = await readSyncImportProvenance(engine, input.sourceId, input.incarnation, Number(page.id));
   if (!record) return { lost: [], checked: false };
   const had = new Set(record.file_tags);

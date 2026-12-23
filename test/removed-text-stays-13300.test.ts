@@ -317,31 +317,64 @@ for (const backend of testBackends()) {
       writeFileSync(s.file('facts'), note(['house'], FACTS).replace('title: Garden', REMINDER));
       writeFileSync(s.file('tag'), note(['house', 'temporary']));
       await workingTree();
-      writeFileSync(s.file('tag'), note(['house']).replace('title: Garden', REMINDER));
+      writeFileSync(s.file('tag'), `\n${note([]).replace('title: Garden', `${REMINDER}\ntags: house  # the old one`)}`);
       await workingTree();
       const file = s.read('facts');
       expect(await addEntry(s, 'facts')).toBe('source_changed');
       expect(s.read('facts')).toBe(file);
       const [before, after] = [s.read('tag'), (await addEntry(s, 'tag'), s.read('tag'))];
       expect(before).toContain(REMINDER);
-      expect(after).toContain(REMINDER);
+      for (const comment of [REMINDER, '# the old one']) expect(after).toContain(comment);
       expect(after).toContain('Another call');
       expect(await s.tags('tag')).toEqual(['house']);
     }), 120_000);
 
-    test('a write keeps the comments in the frontmatter of a note, committed or not', () => env(async () => {
-      const text = note(['house']).replace('title: Garden', `# Mine, do not sort\n${REMINDER}`).replace('  - house', '  - house  # the old one'), s = await source({ committed: text, uncommitted: note(['house']) });
-      writeFileSync(s.file('uncommitted'), text);
-      const head = (slug: string) => s.read(slug).split('\n---\n')[0]!;
-      for (const slug of ['committed', 'uncommitted']) {
-        expect(s.written(await s.call('append_page', { slug, text: 'Ask the builder.', request_id: randomUUID() })), slug).toBe('written');
-        expect(head(slug), slug).toStartWith(text.split('\n---\n')[0]!);
-        expect(s.read(slug), slug).toContain('Ask the builder.');
-        expect(s.written(await s.call('add_tag', { slug, tag: 'garden' })), slug).toBe('written');
-        expect(await s.tags(slug), slug).toEqual(['garden', 'house']);
-        for (const line of ['# Mine, do not sort', REMINDER, '  - garden']) expect(head(slug), slug).toContain(line);
-      }
-    }), 120_000);
+    describe('a comment in the frontmatter of a note', () => {
+      const append = async (s: Source, slug: string) => s.written(await s.call('append_page', { slug, text: 'Ask the builder.', request_id: randomUUID() }));
+      const COMMENTS: Record<string, string> = {
+        'beside a value and on its own line': note(['house']).replace('title: Garden', `# Mine, do not sort\n${REMINDER}`),
+        'after blank lines at the top': `\n\n${note(['house']).replace('title: Garden', REMINDER)}`,
+        'beside a tag written as one word': note([]).replace('title: Garden', 'title: Garden\ntags: house  # Call the contractor before Friday'),
+        'beside tags in an order of their own': note([]).replace('title: Garden', 'title: Garden\ntags:\n- zebra  # Call the contractor before Friday\n- house'),
+      };
+      for (const [where, text] of Object.entries(COMMENTS)) test(`${where} survives a write, committed or not`, () => env(async () => {
+        const s = await source({ committed: text, uncommitted: text.replace(/  # Call.*|# Mine.*\n/g, '') });
+        writeFileSync(s.file('uncommitted'), text);
+        for (const slug of ['committed', 'uncommitted']) {
+          expect(await append(s, slug), slug).toBe('written');
+          expect(s.read(slug), slug).toStartWith(text.trimStart().split('\n---\n')[0]!);
+          expect(s.read(slug), slug).toContain('Ask the builder.');
+        }
+      }), 120_000);
+
+      test('in a value the write changes is dropped only when Git holds it', () => env(async () => {
+        const tags = (rest = '') => note(['house']).replace('  - house', `  - house  # the old one${rest}`), s = await source({ committed: tags(), uncommitted: note(['house']), quoted: note(['house']).replace('Garden', "'Garden #1'") });
+        writeFileSync(s.file('uncommitted'), tags());
+        writeFileSync(s.file('quoted'), note(['house']).replace('title: Garden', 'title: "Garden #1"'));
+        expect(s.written(await s.call('add_tag', { slug: 'quoted', tag: 'garden' }))).toBe('written');
+        expect(s.written(await s.call('add_tag', { slug: 'committed', tag: 'garden' }))).toBe('written');
+        expect(s.read('committed')).toContain('  - garden');
+        const refused = await s.call('add_tag', { slug: 'uncommitted', tag: 'garden' });
+        expect({ code: refused.code, file: s.read('uncommitted') }).toEqual({ code: 'source_changed', file: tags() });
+        expect(refused.message).toContain('Git does not hold that comment');
+        expect(await append(s, 'uncommitted')).toBe('written');
+        expect(s.read('uncommitted')).toContain('# the old one');
+        s.git('add', '-A'); s.git('commit', '-qm', 'my comment'); await s.sync();
+        expect(s.written(await s.call('add_tag', { slug: 'uncommitted', tag: 'garden' }))).toBe('written');
+        expect(await s.tags('uncommitted')).toEqual(['garden', 'house']);
+      }), 120_000);
+
+      test("does not keep an agent's tag the user took out on the page", () => env(async () => {
+        const text = note(['house']).replace('title: Garden', REMINDER), s = await source({ garden: text }, { uncommitted: true });
+        expect(s.written(await s.call('add_tag', { slug: 'garden', tag: 'agent' }))).toBe('written'); await s.sync();
+        expect(s.read('garden')).toContain('  - agent');
+        writeFileSync(s.file('garden'), s.read('garden').replace(/ +- agent\n/, '').replace('new fence', 'new gate')); await s.sync();
+        expect(await s.tags('garden')).toEqual(['house']);
+        expect(await s.entry('garden')).toBe('written');
+        expect(s.read('garden')).toContain(REMINDER);
+        expect(s.read('garden')).not.toContain('agent');
+      }), 120_000);
+    });
 
     for (const declared of [true, false]) test(`control: what a storage.db_only import kept out of the file is not written into it${declared ? '' : ', also once the folder is no longer declared'}`, () => env(async () => {
       const s = await source({ taken: note(['house']), labeled: note(['house']) }, { durable: true });

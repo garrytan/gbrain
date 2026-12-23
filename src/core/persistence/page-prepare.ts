@@ -18,6 +18,7 @@ import { applyInference } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
 import { pageCameFromBytes } from './unimported-file.ts';
+import { keepFileComments } from './file-comments.ts';
 import { committedBlob, committedPendingImport, headBlob, isHeadPathAbsent, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
 import { sourceCanonicalGit } from './git-door.ts';
 import { assertLfsTarget, ignoredTarget, isNeverFiledDerivedPage, isPrivacyClass, renderedPageForClass, strictPageClass } from './git-declared.ts';
@@ -26,7 +27,7 @@ import { isOpPageSlug } from '../ops/context.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { pageIdentityError } from './page-identity.ts';
-import { contentRefusalError, PAGE_OVER_LIMIT_SUGGESTION, TAG_TOO_LONG_SUGGESTION, type ContentRefusal } from '../import-screen.ts';
+import { type ContentRefusal, PAGE_OVER_LIMIT_SUGGESTION, TAG_TOO_LONG_SUGGESTION, contentRefusalError, loadImportSanityConfig } from '../import-screen.ts';
 import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
 import { assertPageRevision, type PageSnapshot } from '../page-state/types.ts';
@@ -78,7 +79,6 @@ import { occurrencesWithoutChunks, readSegmentedBody } from '../page-body/ingest
 import { ContentHashStream } from '../page-body/content-hash-stream.ts';
 import { buildSegmentedProjection, hasStaleChunks } from '../page-body/projection.ts';
 import { segmentedExportMarkdown } from '../export-snapshot.ts';
-import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { materializeTimeline, prepareCanonicalProjections, type TimelineRowsRemoved } from './canonical-projections.ts';
 import { assertTimelineNotOmitted, timelineWritePolicy } from './timeline-omission.ts';
@@ -106,7 +106,7 @@ import { parseFenceRepairReceipt } from '../fence-repair/receipt.ts';
 import { fenceRepairCommit } from './effect-model.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
-import { readLabelEdit, spliceLabelLines, withFileComments, type LabelEdit } from './label-edit.ts';
+import { readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
@@ -678,8 +678,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (matches && options.labelEdit && typeof content === 'string') {
       return { path, root, content: labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack), expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
     }
-    const own = matches && before instanceof Buffer && typeof content === 'string' ? withFileComments(before.toString('utf8'), content) : null, kept = own !== null && typeof content === 'string' ? labelEditFit(row.slug, Buffer.from(own), content, { set: {}, remove: [] }, snapshot, options.activePack) : null;
-    return { path, root, content: typeof kept === 'string' ? kept : content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
+    if (matches && before instanceof Buffer && typeof content === 'string') content = await keepFileComments({ root, path, slug: row.slug, sourceId: row.source_id, activePack: options.activePack }, before, content, (text, render) => typeof labelEditFit(row.slug, Buffer.from(text), render, { set: {}, remove: [] }, snapshot, options.activePack) === 'string');
+    return { path, root, content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
     const held = await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true);
