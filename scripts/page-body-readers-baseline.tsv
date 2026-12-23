@@ -351,6 +351,7 @@ src/core/facts/unfenced-facts.ts	planPageFence	call:serializePageToMarkdown	SEGW
 src/core/facts/unfenced-facts.ts	withHeldFactsFence	field	NONE	the body object its caller passes (file text or an inline snapshot); no stored page body is read here
 src/core/facts/withdrawal-discovery.ts	discoverWithdrawalTargets	field	STREAM	inline rows only
 src/core/facts/withdrawal-discovery.ts	discoverWithdrawalTargets	sql	STREAM	page scan reads inline bodies (NULL never matches); segmented pages are found by the chunk scan and their mirror writers refuse or skip (per-segment discovery, PR 2)
+src/core/facts/withdrawal-overlay.ts	renderFactsBodies	field	SEGW	#13031: moved out of fileSnapshotDifference, which passes it the inline or materialized body it already read; segmented page: getter throws page_body_segmented
 src/core/fence-repair/census.ts	judgePages	field	STREAM	
 src/core/fence-repair/content.ts	contentPass	field	STREAM	
 src/core/fence-repair/hold-fix.ts	fenceFileLine	field	STREAM	
@@ -412,6 +413,7 @@ src/core/import-file.ts	importFromContent	call:putPage	SEGW	lane 1d file (stream
 src/core/import-file.ts	importFromContent	call:refreshPageBody	SEGW	lane 1d file (streaming ingest); code/image pages inline
 src/core/import-file.ts	importFromContent	field	SEGW	lane 1d file (streaming ingest); code/image pages inline
 src/core/import-file.ts	importImageFile	field	SEGW	lane 1d file (streaming ingest); code/image pages inline
+src/core/import-hidden-rows.ts	holdsHiddenFactRows	field	NONE	view.timeline is the parsed facts fence of the timeline section (FactsFenceView); a segmented page reads it from its marker segments (segmentedFactsFenceView)
 src/core/import-identity.ts	decideImportIdentity	field	META	
 src/core/import-screen.ts	assessImportSanity	field	STREAM	
 src/core/import-screen.ts	screenImportContent	call:contentHash	META	
