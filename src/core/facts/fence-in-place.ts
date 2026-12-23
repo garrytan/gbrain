@@ -1,0 +1,156 @@
+/**
+ * #13277 / #13266: change one row of a `## Facts` table that also holds a person's own text.
+ *
+ * A re-render (`renderFactsTable`) writes the table's rows and nothing else, so a table with other lines inside its
+ * markers is never re-rendered (#13031, `rewriteWarnings`). An automatic writer that stops there loses the page's new
+ * facts, and a fact it ends in the database alone comes back with the next read of the page. The writers here add
+ * their row after the last table line, or strike their own row, and keep every other line as it is.
+ *
+ * A table with a row the parser could not read (`warnings`), or a section that repeats its markers, still refuses: which
+ * row a number names is unknown there.
+ */
+import { assertFenceRewritable, escapeFenceCell, FenceRewriteRefusal, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import { locateOutsideCode } from '../fence-scan.ts';
+import {
+  FACTS_FENCE_BEGIN, FACTS_FENCE_COLUMNS, FACTS_FENCE_END, factsFenceEditor, factsHeaderLayout, hasRepeatedFactsFenceMarker, hasRepeatedSectionFactsFence,
+  HOLDING_FACTS_COLUMNS, isHoldingSlug, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, upsertFactRow,
+  type FactsFenceColumn, type FactsFenceParseOpts, type FactsFenceParseResult, type NewFactRow, type ParsedFact,
+} from '../facts-fence.ts';
+import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
+import { strikeFactsFenceRows } from './withdrawal-overlay.ts';
+
+type NumberedRow = NewFactRow & { rowNum: number };
+
+/** What the index says about the fact that a row held when the page was last read. */
+export interface IndexedFact { fact: string; source: string | null; entity_slug: string | null }
+
+/** Whether `row` is still the one `fact` was indexed from: the same claim and source and, on a holding page, the same entity. */
+export function rowHoldsFact(row: ParsedFact, fact: IndexedFact, slug: string | null | undefined): boolean {
+  return normalizeClaimWhitespace(row.claim) === normalizeClaimWhitespace(fact.fact)
+    && (row.source ?? FENCE_SOURCE_DEFAULT) === (fact.source ?? FENCE_SOURCE_DEFAULT)
+    && (!isHoldingSlug(slug) || (row.entity ?? null) === fact.entity_slug);
+}
+
+const besideText = (parsed: FactsFenceParseResult): boolean => parsed.warnings.length === 0 && (parsed.rewriteWarnings?.length ?? 0) > 0;
+
+/** Whether the facts tables of `body` (a section, or a whole page file with one table in each) read every row and hold other text, so rows go in beside it. */
+export function factsTableHoldsText(body: string, opts?: FactsFenceParseOpts): boolean {
+  return !hasRepeatedSectionFactsFence(body) && besideText(parseAllFactsFencesFor(body, opts));
+}
+
+function sameRows(before: readonly ParsedFact[], after: FactsFenceParseResult, changed: ReadonlySet<number>): boolean {
+  const byNumber = new Map(after.facts.map(fact => [fact.rowNum, JSON.stringify(fact)]));
+  return before.every(fact => changed.has(fact.rowNum) || byNumber.get(fact.rowNum) === JSON.stringify(fact));
+}
+
+/**
+ * `body` with row `rowNum` replaced by `end(row)`, an ended row: the table is re-rendered when it holds only rows, and
+ * only that line changes when it holds other text. Null when the table lacks the row or its markers, has a row that
+ * cannot be read, or holds other text in a section that repeats the markers. `opts.slug` names the page, so a holding
+ * page's `entity` column is read. `opts.fact` is the fact to end: a row that no longer holds it took the
+ * number since the caller read the fact, and is not ended.
+ */
+export function endFactRow(body: string, rowNum: number, end: (fact: ParsedFact) => ParsedFact, opts?: FactsFenceParseOpts & { fact?: IndexedFact }): string | null {
+  const parsed = parseFactsFenceFor(body, opts);
+  const target = parsed.facts.find(fact => fact.rowNum === rowNum);
+  if (parsed.warnings.length > 0 || !target) return null;
+  if (opts?.fact && !rowHoldsFact(target, opts.fact, opts.slug)) return null;
+  const ended = end(target);
+  if (!besideText(parsed)) return replaceOrInsertFactsFence(body, renderFactsTable(parsed.facts.map(fact => fact === target ? ended : fact)));
+  if (hasRepeatedSectionFactsFence(body)) return null;
+  const { beginIdx, endIdx } = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
+  const blockEnd = endIdx + FACTS_FENCE_END.length;
+  const next = body.slice(0, beginIdx) + strikeFactsFenceRows(body.slice(beginIdx, blockEnd), new Map([[rowNum, ended]])) + body.slice(blockEnd);
+  const after = parseFactsFenceFor(next, opts);
+  return after.warnings.length === 0 && after.facts.some(fact => fact.rowNum === rowNum && !fact.active) && sameRows(parsed.facts, after, new Set([rowNum])) ? next : null;
+}
+
+/** `body` with `rows` added after the last line of its facts table, which holds other text too. Throws `FenceRewriteRefusal` when that cannot keep the rows it has. */
+function appendBesideText(body: string, rows: readonly NumberedRow[], opts?: FactsFenceParseOpts): string {
+  const parsed = parseFactsFenceFor(body, opts);
+  const { beginIdx, endIdx } = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
+  const start = beginIdx + FACTS_FENCE_BEGIN.length;
+  const rendered = renderFactsTable(rows.map(row => ({ active: true, ...row })))
+    .slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length).split('\n').filter(line => line.trim());
+  const lines = body.slice(start, endIdx).split('\n');
+  const isTableLine = (line: string) => parseRowCells(line) !== null;
+  const headerAt = lines.findIndex(isTableLine);
+  const cr = (lines.length > 1 ? lines[0]!.endsWith('\r') : body.includes('\r\n')) ? '\r' : '';
+  if (headerAt === -1) {
+    const last = lines.pop()!;
+    lines.push(...(last.trim() ? [last + cr] : []), cr, ...rendered.map(line => line + cr), '');
+  } else {
+    const [columns, , ...added] = rendered.map(line => parseRowCells(line)!) as [FactsFenceColumn[], string[], ...string[][]];
+    const headerCells = parseRowCells(lines[headerAt]!)!;
+    const header = factsHeaderLayout(headerCells, isHoldingSlug(opts?.slug) ? HOLDING_FACTS_COLUMNS : FACTS_FENCE_COLUMNS);
+    if ('problem' in header) throw new FenceRewriteRefusal('facts', [header.problem]);
+    const missing = columns.filter((column, i) => !header.layout.includes(column) && added.some(cells => cells[i]?.trim()));
+    const layout = [...header.layout, ...missing];
+    if (missing.length) {
+      const widen = (at: number, cells: readonly string[]) => {
+        lines[at] = `${lines[at]!.trimEnd().replace(/\|?$/, '|')} ${cells.join(' | ')} |${lines[at]!.endsWith('\r') ? '\r' : ''}`;
+      };
+      widen(headerAt, missing);
+      if (isSeparatorRow(parseRowCells(lines[headerAt + 1] ?? '') ?? [])) widen(headerAt + 1, missing.map(() => '---'));
+    }
+    const written = added.map(cells => {
+      const row = layout.map(column => escapeFenceCell(cells[columns.indexOf(column)] ?? ''));
+      while (row.length > header.named && !row.at(-1)) row.pop();
+      return `| ${row.join(' | ')} |${cr}`;
+    });
+    const lastTableLine = lines.findLastIndex(isTableLine);
+    if (lastTableLine === lines.length - 1) {
+      lines[lastTableLine] += cr;
+      lines.push('');
+    }
+    lines.splice(lastTableLine + 1, 0, ...written);
+  }
+  const next = body.slice(0, start) + lines.join('\n') + body.slice(endIdx);
+  const after = parseFactsFenceFor(next, opts);
+  if (!sameRows(parsed.facts, after, new Set())) throw new FenceRewriteRefusal('facts', after.warnings);
+  return next;
+}
+
+/** `upsertFactRow` for an automatic writer: a table that holds other text takes the row beside it instead of refusing. */
+export function addFactRow(body: string, row: NumberedRow, opts?: FactsFenceParseOpts): string {
+  return factsTableHoldsText(body, opts) ? appendBesideText(body, [row], opts) : upsertFactRow(body, row, opts).body;
+}
+
+/** `factsFenceEditor` for an automatic writer: the same edits, made beside the text a section's table holds. */
+export function factRowEditor<T extends { compiled_truth: string; timeline: string; slug?: string }>(page: T, section: 'compiled_truth' | 'timeline'): ReturnType<typeof factsFenceEditor<T>> {
+  const opts = { slug: page.slug };
+  const sections = ['compiled_truth', 'timeline'] as const;
+  if (!sections.some(key => factsTableHoldsText(page[key], opts))) return factsFenceEditor(page, section);
+  let current = page;
+  let added: NumberedRow[] = [];
+  const flush = () => {
+    if (!added.length) return;
+    const body = current[section];
+    current = { ...current, [section]: factsTableHoldsText(body, opts) ? appendBesideText(body, added, opts) : added.reduce((text, row) => upsertFactRow(text, row, opts).body, body) };
+    added = [];
+  };
+  return {
+    append(row) {
+      if (hasRepeatedFactsFenceMarker(current[section])) throw new FenceRewriteRefusal('facts', ['FACTS_FENCE_REPEATED_MARKER']);
+      const { warnings } = parseFactsFenceFor(current[section], opts);
+      assertFenceRewritable('facts', { warnings });
+      added.push(row);
+    },
+    strike(rowNum, by, validUntil) {
+      flush();
+      for (const key of sections) {
+        const parsed = parseFactsFenceFor(current[key], opts);
+        if (!parsed.facts.some(fact => fact.rowNum === rowNum)) continue;
+        const next = hasRepeatedFactsFenceMarker(current[key]) ? null : endFactRow(current[key], rowNum,
+          fact => ({ ...fact, active: false, supersededBy: by, context: `superseded by #${by}`, ...(validUntil ? { validUntil } : {}) }), opts);
+        if (next === null) throw new FenceRewriteRefusal('facts', parsed.warnings);
+        current = { ...current, [key]: next };
+        return;
+      }
+    },
+    page() {
+      flush();
+      return current;
+    },
+  };
+}
