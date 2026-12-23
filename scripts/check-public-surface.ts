@@ -9,7 +9,8 @@
  * deepened until it has one) it refuses:
  *   1. an entry of docs/contracts/public-surface.json that the base has and this tree drops (or an exit code whose
  *      number changed), unless deprecations.d/<id>.md names it (same surface and name, or the command or MCP tool a
- *      dropped flag or parameter belongs to) and its remove_after date has passed. Exempt: an entry the manifest at the
+ *      dropped flag or parameter belongs to, or a config-key record ending in `*` that covers the key) and its
+ *      remove_after date has passed. Exempt: an entry the manifest at the
  *      stable release ($GBRAIN_SURFACE_STABLE_REF, default refs/tags/stable; fetched from origin when the clone lacks
  *      it, and under CI=true a fetch that fails or times out refuses) lacks, every drop when a new kind: breaking row
  *      has exception: security or data-loss, and, while no stable manifest can be read (it is said so), every drop
@@ -206,7 +207,8 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
     for (const { surface, name } of dropped) {
       if (!onStable(surface, name) || (exceptions.has('revert') && !stable)) continue;
       const coveredByParent = (r: Deprecation) => (r.surface === 'cli-command' && (surface === 'cli-command' || surface === 'cli-flag') && name.startsWith(`${r.name} `))
-        || (r.surface === 'mcp-tool' && surface === 'mcp-param' && name.startsWith(`${r.name}.`));
+        || (r.surface === 'mcp-tool' && surface === 'mcp-param' && name.startsWith(`${r.name}.`))
+        || (r.surface === 'config-key' && surface === 'config-key' && r.name.endsWith('*') && name.startsWith(r.name.slice(0, -1)));
       const record = [...records.values()].find(r => r.surface === surface && r.name === name)
         ?? [...records.values()].find(coveredByParent);
       if (!record) problems.push(`${surface} \`${name}\` is removed or changed with no ${DEPRECATION_DIR}/<id>.md naming it (surface: ${surface}, name: ${name})${exceptions.has('revert') ? '; it is on stable, so exception: revert does not cover it' : ''}`);

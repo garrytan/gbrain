@@ -92,6 +92,7 @@ const extract_facts: Operation = {
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
+    ctx.emitNotice?.((await import('../moving-to-agent.ts')).movingToolNotice('extract_facts'));
     if (ctx.dryRun) return { dry_run: true, action: 'extract_facts' };
     const { isFactsExtractionEnabled } = await import('../facts/extract.ts');
     const { runFactsPipeline } = await import('../facts/backstop.ts');
