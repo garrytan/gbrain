@@ -49,8 +49,14 @@ export async function buildRelayParentCardsCheck(dbPath?: string, nowMs?: number
 
 async function runRelayParentCards(ctx: DoctorContext): Promise<Check[]> {
   if (ctx.remote) return [];
+  const checks: Check[] = [];
   const check = await buildRelayParentCardsCheck();
-  return check ? [check] : [];
+  if (check) checks.push({ ...check, name: 'relay_parent_cards' });
+  return checks;
 }
 
-export const relayParentCardsEntry: DoctorEntry = { name: NAME, emits: [NAME], run: runRelayParentCards };
+export const relayParentCardsEntry: DoctorEntry = {
+  name: 'relay_parent_cards',
+  emits: ['relay_parent_cards'],
+  run: runRelayParentCards,
+};

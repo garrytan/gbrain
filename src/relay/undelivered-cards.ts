@@ -26,7 +26,7 @@ export function countUndeliveredParentCards(dbPath: string, nowMs: number = Date
   const db = new Database(dbPath, { readonly: true, strict: true });
   try {
     db.run('PRAGMA busy_timeout = 5000');
-    const row = db.query(
+    const row = db.prepare(
       `SELECT
          COUNT(*) FILTER (WHERE alert AND ended) AS alerts_lost,
          COUNT(*) FILTER (WHERE alert AND NOT ended AND created_at <= ?) AS alerts_waiting,

@@ -1,4 +1,5 @@
 ---
+important: data-loss
 bump: patch
 ---
 

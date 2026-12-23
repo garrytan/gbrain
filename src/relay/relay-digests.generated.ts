@@ -9,11 +9,11 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["harness/ghome-reconciler.ts", "e966f1c8a313813b31c40d012b2238a186c252e92101b0f6bea62661e4b36051"],
 
-  ["harness/openclaw-adapter.ts", "3e8df763f5b91e8424b66884098225c3dbb380951d21b259f8cbe074416ea377"],
+  ["harness/openclaw-adapter.ts", "978ec7bda78f501e1e26be48ab0d0f1dc362e6ec368803aae708cec21b8357c4"],
 
   ["harness/types.ts", "9483bfc9b5ad100ff737c255b61aa36ad067db3d66fbe5084670c11139d7ad77"],
 
-  ["listener.ts", "2458ca0a5c1d4dff3727c90d88a75f667c834538636f00c4b6839db4b5452ff4"],
+  ["listener.ts", "553138211f5aa6bb1098c55a6851c0c7c6732bd47d8d3c78e16ff9f6bc18f103"],
 
   ["mcp-server.ts", "9479f26eb16e6bcf29e0c7ec9a4ea454b96eeaf1856f155a76474d1aa3853ffb"],
 
@@ -29,7 +29,7 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["schema.ts", "c7657d2f268d873b84ef8ef1cdea675747ad40160e4e83f5263b4175ad2340e9"],
 
-  ["store-sqlite-messages.ts", "196414e3eae97b8b5e86398773a742c709064303e45a42e16511c3a8d7ccce32"],
+  ["store-sqlite-messages.ts", "d1617b77f0f4ca735aab0a5761304b4b751a28bbf5235d9165965e45955a991a"],
 
   ["store-sqlite-open.ts", "ed8217f9610927a08101a4f0f082c6f6497129bedd1e92a9a52f1b9cbc77b721"],
 
@@ -40,6 +40,8 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store.ts", "b32fb769b963be53b3a4985389acc20375755823f7aefa9c791833edb2eea7d1"],
 
   ["types.ts", "bd9bd687c2eea0613338b95c296c7a72a8cc22324a32232c84a224938196f312"],
+
+  ["undelivered-cards.ts", "8c2e97c353c9357930220d465949a71876620bfd90c99ec52b3d54776bbb4eaa"],
 
   ["upstream-ipc.ts", "953af500d7b6af468a5c8360636423fc96b3c9c992d1817f58a75d02ece1bdf6"],
 
