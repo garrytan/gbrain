@@ -48,6 +48,7 @@ const factRow = (n: number, claim: string, visibility: 'world' | 'private' = 'wo
 const facts = (...rows: string[]) => [FACTS_FENCE_BEGIN,
   '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
   '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|', ...rows, FACTS_FENCE_END].join('\n');
+const withEntity = (table: string) => table.replace('| # |', '| # | Entity |').replace('|---|', '|---|---|').replace(/^\| (\d+) \|/m, '| $1 | people/alice-example |');
 const takes = (claim: string) => [TAKES_FENCE_BEGIN, '| # | claim | kind | who | weight | since | source |',
   '|---|-------|------|-----|--------|-------|--------|', `| 1 | ${claim} | take | alice-example | 0.8 | 2026-01 | note |`, TAKES_FENCE_END].join('\n');
 const code = (...lines: string[]) => ['```markdown', ...lines, '```'].join('\n');
@@ -92,14 +93,20 @@ const QUOTING_PAGES: Record<string, { body: string; replace: string; change: str
   'no marker': { replace: 'stores', change: 'stores', body: paragraphs('First beta note.', 'End.') },
 };
 /** Pages older versions could store: two facts fences, the first one cut short for a remote reader by a marker in a row. */
-const LEGACY_PAGES: Record<string, { slug: string; body: string }> = Object.fromEntries([
+const twoFences = (claim: string, change = (table: string) => table) => paragraphs('# Legacy', change(facts(factRow(1, claim))), 'Hidden prose between fences.', change(facts(factRow(2, 'Second fence claim'))));
+const LEGACY_PAGES: Record<string, { slug: string; body: string }> = {
+  'all columns, a facts begin marker in a row': { slug: 'people/legacy-full-begin-example', body: twoFences(`See ${BEGIN}`) },
+  'all columns, a takes end marker in a row': { slug: 'people/legacy-full-takes-end-example', body: twoFences(`Note ${TAKES_FENCE_END} here`) },
+  'all columns, a holding page with an entity column': { slug: 'people/unattributed', body: twoFences(`Quoted ${BEGIN} row`, withEntity) },
+  ...Object.fromEntries([
   ['a facts begin marker quoted in a row', 'people/legacy-quoted-begin-example', '', `See ${BEGIN}`],
   ['a takes end marker in a row', 'people/legacy-takes-end-example', '', `Note ${TAKES_FENCE_END} here`],
   ['a holding page with an entity column', 'memory/unattributed', 'people/alice-example | ', `Quoted ${BEGIN} row`],
 ].map(([name, slug, entity, claim]) => [name!, { slug: slug!, body: paragraphs('# Legacy',
   [FACTS_FENCE_BEGIN, `| # | ${entity && 'Entity | '}Claim | Visibility | Recorded | Source |`, `|---|${entity && '---|'}---|---|---|---|`,
     `| 1 | ${entity}${claim} | world | 2026-01-01 | test |`, FACTS_FENCE_END].join('\n'),
-  'Hidden prose between fences.', facts(factRow(2, 'Second fence claim'))) }]));
+  'Hidden prose between fences.', facts(factRow(2, 'Second fence claim'))) }])),
+};
 
 /**
  * Every remote operation that can change a stored page, on two pages with text remote reads hide: `split`, a facts table
@@ -337,7 +344,7 @@ for (const backend of testBackends()) {
         for (const { slug } of Object.values(LEGACY_PAGES)) {
           const page = await read(slug);
           expect(page.content).not.toContain('Hidden prose');
-          await refused(slug, () => call('put_page', { slug, content: page.content.replace('# Legacy', '# Edited'), expected_revision: page.revision, wait_ms: 25_000 }), /./);
+          await refused(slug, () => call('put_page', { slug, content: page.content.replace('# Legacy', '# Edited'), expected_revision: page.revision, wait_ms: 25_000 }), /Remote reads can leave out/);
         }
       }, 90_000);
 
@@ -844,7 +851,7 @@ for (const backend of testBackends()) {
       expect((await stored(slug)).truth).toBe(page('First.', 'Visible row'));
 
       const entities = 'notes/entity-table-example';
-      const entityPage = (claim: string) => paragraphs('Intro.', code(facts(factRow(1, claim)).replace('| # |', '| # | Entity |').replace('|---|', '|---|---|').replace('| 1 |', '| 1 | people/alice-example |')), 'End.');
+      const entityPage = (claim: string) => paragraphs('Intro.', code(withEntity(facts(factRow(1, claim)))), 'End.');
       await seed(entities, doc(entityPage('Visible row')));
       expect((await read(entities)).content).toContain('Visible row');
       expect(await call('put_page', { slug: entities, content: doc(entityPage('Changed row')), expected_revision: await revision(entities), wait_ms: 25_000 })).toMatchObject({ ok: true });
