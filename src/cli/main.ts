@@ -2309,28 +2309,23 @@ async function runReadOnlyTimeoutDispatch(command: string, args: string[]): Prom
   if (readOnlyTimeoutMs !== null) {
     const { withTimeout, OperationTimeoutError } = await import('../core/timeout.ts');
     const label = `gbrain ${command}`;
+    const rethrow = (e: unknown): never => {
+      if (!(e instanceof OperationTimeoutError)) throw e;
+      console.error(`${e.label} timed out${userTimeoutMs ? '' : ` (default ${e.ms}ms; pass --timeout=Ns to override)`}.`);
+      process.exit(124);
+    };
     let engine: BrainEngine;
     try {
       if (command === 'sources' && await withTimeout(hostCommandInServe(command, args), readOnlyTimeoutMs, label)) return true;
       engine = await withTimeout(connectEngine({ oneShotRead: command === 'search' || args[0] === 'list' || args[0] === undefined }), readOnlyTimeoutMs, `${label}: connect`);
     } catch (e) {
-      if (e instanceof OperationTimeoutError) {
-        const hint = userTimeoutMs ? '' : ` (default ${e.ms}ms; pass --timeout=Ns to override)`;
-        console.error(`${e.label} timed out${hint}.`);
-        process.exit(124);
-      }
-      throw e;
+      return rethrow(e);
     }
     const configSnapshot = takeStartupConfigSnapshot(engine);
     try {
       await withTimeout(configSnapshot ? configSnapshot.run(() => dispatchReadOnlyCommand(engine, command, args)) : dispatchReadOnlyCommand(engine, command, args), readOnlyTimeoutMs, label);
     } catch (e) {
-      if (e instanceof OperationTimeoutError) {
-        const hint = userTimeoutMs ? '' : ` (default ${e.ms}ms; pass --timeout=Ns to override)`;
-        console.error(`${e.label} timed out${hint}.`);
-        process.exit(124);
-      }
-      throw e;
+      return rethrow(e);
     } finally {
       configSnapshot?.close();
       await finishCliTeardown({ engine });
@@ -2338,11 +2333,6 @@ async function runReadOnlyTimeoutDispatch(command: string, args: string[]): Prom
     return true;
   }
   return false;
-}
-
-/** A live serve holds the local brain: it runs the command (core/persistence/hosted-commands.ts) for this terminal. */
-async function hostCommandInServe(command: string, args: string[]): Promise<boolean> {
-  return isHostedCommand(command, args) && (await import('../commands/hosted-command-delegate.ts')).maybeHostCommand(tryLoadConfig(), command, args);
 }
 
 interface ConnectedDispatchPlan {
@@ -2681,7 +2671,7 @@ export { buildGatewayConfig };
 import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
-import { isHostedCommand } from '../core/persistence/hosted-commands.ts';
+import { hostCommandInServe } from './host-command.ts';
 
 /**
  * Which brain this process's engine targets. Set by connectEngine after brain

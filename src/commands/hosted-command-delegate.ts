@@ -8,7 +8,7 @@ import { HOST_BRAIN_ID, loadMounts } from '../core/brain-registry.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { jsonGuardActive } from '../core/cli-force-exit.ts';
 import { getCliOptions } from '../core/cli-options.ts';
-import { gbrainPath, type GBrainConfig } from '../core/config.ts';
+import { gbrainPath, isThinClient, type GBrainConfig } from '../core/config.ts';
 import { isHumanStderr, isHumanStdout, isInteractive, ownerWriteAgentMarker, promptLineStderr } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
 import { isHostedCommand } from '../core/persistence/hosted-commands.ts';
@@ -20,7 +20,7 @@ import { followHostedRun, hostedRunSender, hostedStart, ownerHosts } from './hos
 export async function maybeHostCommand(hostConfig: GBrainConfig | null, command: string, args: string[]): Promise<boolean> {
   const cli = getCliOptions();
   // A read previewed as another member (`--as`, an enforced member) is answered with that member's rights, which this lane does not carry.
-  if (!isHostedCommand(command, args) || cli.as !== undefined || process.env.GBRAIN_ENFORCED_MEMBER !== undefined) return false;
+  if (!isHostedCommand(command, args) || isThinClient(hostConfig) || cli.as !== undefined || process.env.GBRAIN_ENFORCED_MEMBER !== undefined) return false;
   const brainId = resolveBrainId(cli.brain, process.cwd());
   const config = persistenceConfigForBrain(hostConfig, brainId, brainId === HOST_BRAIN_ID ? [] : loadMounts());
   const owner = config ? await persistenceResidentOwner(config) : null;
