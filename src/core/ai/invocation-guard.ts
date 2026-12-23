@@ -40,7 +40,9 @@ function settleOrDefer(permit: AIInvocationPermit, usage: AIInvocationUsage | nu
   return permit.defer ? permit.defer(usage) : permit.settle(usage);
 }
 export type AIInvocationGuard = (call: AIInvocation) => Promise<AIInvocationPermit>;
-const guards = new AsyncLocalStorage<AIInvocationGuard>();
+/** `preflightOnly`: it checks each call and holds nothing (a `keepRetries` preflight with no guard around it). */
+type InstalledGuard = AIInvocationGuard & { preflightOnly?: boolean };
+const guards = new AsyncLocalStorage<InstalledGuard>();
 const refused = new WeakSet<object>();
 
 /** Preserve admission refusals through provider fallback/error normalization. */
@@ -63,24 +65,23 @@ export function withAIInvocationGuard<T>(guard: AIInvocationGuard, run: () => Pr
       defer: async usage => { await settleOrDefer(outer, usage); await settleOrDefer(inner, usage); } };
   }, run);
 }
-const preflightOnly = new WeakSet<AIInvocationGuard>();
 /** `keepRetries`: with no guard around it the preflight only checks, so `hasAIInvocationGuard` stays false and the SDK keeps its own retries. */
 export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>, opts: { keepRetries?: boolean } = {}): Promise<T> {
   const parent = guards.getStore();
-  const guard: AIInvocationGuard = async call => {
+  const guard: InstalledGuard = async call => {
     await preflight(call);
     return parent ? parent(call) : { settle: async () => {} };
   };
-  if (opts.keepRetries && !hasAIInvocationGuard()) preflightOnly.add(guard);
+  guard.preflightOnly = opts.keepRetries === true && !hasAIInvocationGuard();
   return guards.run(guard, run);
 }
 export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined && !hasAIInvocationPreflightOnly(); }
 /** True inside a `keepRetries` preflight with no guard around it: each call must still go through `invokeAI`. */
-export function hasAIInvocationPreflightOnly(): boolean { const guard = guards.getStore(); return guard !== undefined && preflightOnly.has(guard); }
+export function hasAIInvocationPreflightOnly(): boolean { return guards.getStore()?.preflightOnly === true; }
 /** `model` for one `invokeAI` call: under a `keepRetries` preflight, the SDK's second and later attempts run the preflight again. */
 export function preflightRetries<M>(model: M, call: AIInvocation): M {
   const guard = guards.getStore();
-  if (!guard || !preflightOnly.has(guard) || typeof model !== 'object' || model === null) return model;
+  if (!guard?.preflightOnly || typeof model !== 'object' || model === null) return model;
   let attempts = 0;
   return new Proxy(model, { get(target, key) {
     const value = Reflect.get(target, key, target);
