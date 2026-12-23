@@ -318,6 +318,30 @@ describe('runJobInChild (real children)', () => {
     await expect(p).rejects.toThrow(/terminated after abort/);
   }, TEST_TIMEOUT_MS);
 
+  test('#13122: only a worker shutdown leaves the shutdown marker; a cancel, or a timeout during a shutdown, does not', async () => {
+    const stops: Array<[string, (abort: AbortController, shutdown: AbortController) => void, boolean]> = [
+      ['shutdown', (_, shutdown) => shutdown.abort(new Error('worker-shutdown')), true],
+      ['watchdog', (abort, shutdown) => { abort.abort(new Error('watchdog')); shutdown.abort(new Error('watchdog')); }, true],
+      ['cancel', abort => abort.abort(new Error('cancel')), false],
+      ['timeout-in-shutdown', (abort, shutdown) => { shutdown.abort(new Error('worker-shutdown')); abort.abort(new Error('timeout')); }, false],
+    ];
+    for (const [name, stop, marked] of stops) {
+      const harness = makeHarness(
+        `marker-${name}`,
+        `const { existsSync } = await import('node:fs');\n` +
+        `process.on('SIGTERM', () => setTimeout(() => { writeOutcome({ outcome: 'success', result: { marked: existsSync(RESULT + '.worker-shutdown') } }); process.exit(0); }, 100));\n` +
+        `setInterval(() => {}, 1000);\n`,
+      );
+      const abort = new AbortController();
+      const shutdown = new AbortController();
+      const ready = readiness(`marker-${name}`);
+      const run = runJobInChild({ ...baseOpts(harness), abortSignal: abort.signal, shutdownSignal: shutdown.signal, killGraceMs: 5_000, env: ready.env });
+      await ready.wait();
+      stop(abort, shutdown);
+      expect([name, await run]).toEqual([name, { marked }]);
+    }
+  }, TEST_TIMEOUT_MS * 2);
+
   test('bootstrap exit codes: 13 → ChildSpawnInfraError, 14 → ChildNotClaimedError (no burned attempts)', async () => {
     const usage = makeHarness('exit13', `process.exit(13);\n`);
     await expect(runJobInChild(baseOpts(usage))).rejects.toBeInstanceOf(ChildSpawnInfraError);
