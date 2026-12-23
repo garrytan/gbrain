@@ -184,6 +184,63 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     expect(await holds()).toEqual([]);
   }, 180_000);
 
+  /** A page at people/new that `gbrain delete` removed, its file removed from Git by the same or a later commit. */
+  const deletedByHand = async (text = person('Another Example', 'Another page.')) => {
+    write('people/new.md', text);
+    commit();
+    await sync();
+    await removeStored();
+    git('rm', '-q', 'people/new.md');
+    commit();
+    await sync();
+  };
+
+  for (const [what, name, pause, edited] of [
+    ['a page deleted with gbrain delete, its file gone too', 'by hand', null, false],
+    ['a page deleted with gbrain delete that had the note\'s text', 'by hand, same text', null, false],
+    ['a page deleted with gbrain delete, with an edit to the note', 'by hand', null, true],
+    ['a page deleted through Git while imports_only pauses deletes', 'through Git', ['sync.admission', 'imports_only'], false],
+    ['a page deleted through Git while sync.max_deletes withholds deletes', 'through Git', ['sync.max_deletes', '0'], false],
+    ['a page deleted through Git while deletes wait, with an edit to the note', 'through Git', ['sync.admission', 'imports_only'], true],
+    ['a page deleted with gbrain delete while imports_only pauses deletes', 'by hand', ['sync.admission', 'imports_only'], false],
+    ['a page deleted with gbrain delete while sync.max_deletes withholds deletes, with an edit to the note', 'by hand', ['sync.max_deletes', '0'], true],
+  ] as const) test(`the name of ${what}: the note keeps its page, and the same way out moves it`, async () => {
+    // A live copy of the note's text is what let the purge remove the note's own page for good.
+    if (!edited) write('people/twin.md', person('Alice Example'));
+    const { old } = await arrange({ stored: null });
+    await (name === 'through Git' ? deletedThroughGit() : deletedByHand(name === 'by hand, same text' ? person('Alice Example') : undefined));
+    rename('people/new.md', edited ? person('Alice Example', `${LONG}\nAn added line.`) : undefined);
+    const stays = async (step: string) => {
+      expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, ...ROWS } });
+      expect({ step, held: (await holds()).map(hold => [hold.path, hold.code]) }).toEqual({ step, held: [['people/new.md', 'file_drift']] });
+    };
+    if (pause) {
+      await engine.setConfig(pause[0], pause[1]);
+      try { for (const step of ['a paused sync', 'a second paused sync']) { await sync(); await stays(step); } } finally { await engine.unsetConfig(pause[0]); }
+    }
+    await everyStep(stays);
+    expect((await holds())[0]!.message).toContain('it was renamed from page people/old');
+    git('mv', 'people/new.md', 'people/alice.md');
+    commit();
+    await everyStep(async step => expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/alice', live: true, ...ROWS } }));
+    expect(await holds()).toEqual([]);
+  }, 180_000);
+
+  for (const paused of [false, true]) test(`a deleted page's file that stays where it was takes no part in another note's deletion${paused ? ', also after a pause' : ''}`, async () => {
+    write('people/new.md', person('Alice Example'));
+    const { old } = await arrange({ stored: null });
+    await removeStored();
+    git('rm', '-q', 'people/old.md');
+    commit();
+    if (paused) {
+      await engine.setConfig('sync.admission', 'imports_only');
+      try { await sync(); expect(await page(old)).toMatchObject({ live: true }); } finally { await engine.unsetConfig('sync.admission'); }
+      await sync({ full: true });
+    } else await sync();
+    expect(await page(old)).toMatchObject({ slug: 'people/old', live: false });
+    expect((await holds()).filter(hold => hold.meta.rename_from)).toEqual([]);
+  }, 180_000);
+
   for (const deleted of [false, true]) test(`sync.holds=fail with a ${deleted ? 'deleted' : 'live'} stored page: sync stops and says why, and the note's page stays`, async () => {
     const { old, stored } = await arrange();
     if (deleted) await removeStored();
