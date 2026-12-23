@@ -76,7 +76,7 @@ for (const kind of testBackends()) describe(`commands use the current source (${
       spyOn(process, 'exit').mockImplementation(((code?: number) => { exit = code ?? 0; throw new Error('__exit__'); }) as never)];
     try { await withEnv({ ...env, ...extra }, () => command(engine, args)); }
     catch (error) { if (!(error instanceof Error && error.message === '__exit__')) throw error; }
-    finally { for (const spy of spies) spy.mockRestore(); process.exitCode = exitCode; }
+    finally { for (const spy of spies) spy.mockRestore(); process.exitCode = exitCode ?? 0; }
     return { text: lines.join('\n'), exit };
   }
 
