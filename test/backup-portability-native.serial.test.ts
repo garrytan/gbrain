@@ -1151,6 +1151,18 @@ for (const failureCode of [null, 'EPERM', 'EIO'] as const) test(failureCode
   await expectOriginal();
 }, 120_000);
 
+test.if(process.platform === 'linux')('restore publishes nothing when the folder that holds the new brain cannot be synced', async () => {
+  const into = join(temporary, 'parent-flush');
+  const holder = fs.realpathSync(temporary);
+  const failure = Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO', syscall: 'fsync' });
+  const fsync = fs.fsyncSync;
+  const synced = spyOn(fs, 'fsyncSync').mockImplementation(fd => { if (fs.readlinkSync(`/proc/self/fd/${fd}`) === holder) throw failure; fsync(fd); });
+  try { await expect(restorePgliteBackup({ archive, into })).rejects.toBe(failure); } finally { synced.mockRestore(); }
+  await expectIncomplete(into);
+  expect(fs.existsSync(join(into, '.gbrain'))).toBe(false);
+  await expectOriginal();
+}, 120_000);
+
 test('restore flushes every restored cluster file in the tree sync before the ready receipt, none while extracting', async () => {
   // win32-arm64 (2026-10-22, native-only probe runs): a per-file flush while extracting the cluster cost 11-22 s per
   // restore, and the tree sync flushed every file again; the tree sync alone keeps the durability contract.
