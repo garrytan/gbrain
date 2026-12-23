@@ -9,7 +9,7 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { SyncOpts } from '../src/commands/sync.ts';
@@ -193,6 +193,30 @@ for (const backend of testBackends()) describe(`[${backend}] a working-tree sync
     await performManagedSync(engine, WORKING_TREE);
     expect(await live(engine)).toEqual(['far/c', 'far/d', 'far/kept/twin', 'notes/a', 'notes/b']);
     expect(await idOf(engine, 'far/kept/twin')).toBe(id!);
+  }, { databaseUrl, setup }), 240_000);
+
+  test('a staged copy that Git takes for the moved note costs the note moved off the disk no page', () => managedBrain(async ({ engine, root }) => {
+    write(root, 'notes/a.md', LONG);
+    commit(root, 'long note');
+    await performManagedSync(engine, OPTS);
+    const id = await idOf(engine, 'notes/a');
+    copyFileSync(join(root, 'notes/a.md'), join(root, 'notes/copy.md'));
+    git(root, 'mv', 'notes/a.md', 'notes/moved.md');
+    writeFileSync(join(root, 'notes/moved.md'), `${readFileSync(join(root, 'notes/moved.md'), 'utf8')}One more line.\n`);
+    git(root, 'add', 'notes/copy.md', 'notes/moved.md');
+    git(root, 'update-index', '--skip-worktree', 'notes/moved.md');
+    for (const path of ['notes/copy.md', 'notes/moved.md']) rmSync(join(root, path));
+    git(root, 'rm', '-q', 'notes/b.md');
+    expect(git(root, 'diff', '--cached', '--name-status', '-M', '--diff-filter=R')).toBe('R100\tnotes/a.md\tnotes/copy.md');
+    await performManagedSync(engine, WORKING_TREE);
+    expect(await live(engine)).toEqual(ALL);
+    expect(await idOf(engine, 'notes/a')).toBe(id!);
+    git(root, 'rm', '-q', '--cached', 'notes/copy.md');
+    git(root, 'commit', '-qm', 'move and remove');
+    await performManagedSync(engine, WORKING_TREE);
+    // The commit names the move, so the other page goes; the moved file's edit waits, as after a staged edit above.
+    expect(await live(engine)).toEqual(['far/c', 'far/d', 'notes/a']);
+    expect(await idOf(engine, 'notes/a')).toBe(id!);
   }, { databaseUrl, setup }), 240_000);
 
   test('a hidden symlink or submodule is never read as a note, and a page whose file became one keeps its text', () => managedBrain(async ({ engine, root }) => {

@@ -280,15 +280,15 @@ function levelReader(mode: 'committed' | 'working', tree: Map<string, GitTreeEnt
 /**
  * Working mode, a path with no level: whether Git still has its file with nothing to import yet, so its page stays as it is.
  * That is a path the index keeps off disk (skip-worktree) that is only staged or is no regular file, and the old path of an
- * uncommitted move to such a path (`absent`: no file there). Git's own pairing names the move, one old path per new one; for
- * a file it did not pair with a page of the source (`paged`), `imported` (the blobs the page was imported from) does.
+ * uncommitted move to such a path (`absent`: no file there). Git's own pairing names the move, one old path per new one. While
+ * it pairs such a file with no page of the source (`paged`), the file may be any removed one's: a copy that is staged too can
+ * take the pair of the note that moved. Every page whose file left the index then waits for the commit.
  */
-async function hiddenKept(gitRoot: string, head: string, index: Map<string, GitIndexEntry>, tree: Map<string, GitTreeEntry>, absent: (path: string) => boolean, paged: (path: string) => boolean): Promise<(path: string, imported: string[]) => boolean> {
-  const staged = new Map<string, string>(), movedFrom = new Set<string>();
-  for (const [path, entry] of index) if (entry.hidden && !tree.has(path) && absent(path)) staged.set(path, entry.oid);
+async function hiddenKept(gitRoot: string, head: string, index: Map<string, GitIndexEntry>, tree: Map<string, GitTreeEntry>, absent: (path: string) => boolean, paged: (path: string) => boolean): Promise<(path: string) => boolean> {
+  const staged = new Set<string>(), movedFrom = new Set<string>();
+  for (const [path, entry] of index) if (entry.hidden && !tree.has(path) && absent(path)) staged.add(path);
   if (staged.size) for (const [to, from] of await readStagedRenames(gitRoot, head)) if (paged(from) && staged.delete(to)) movedFrom.add(from);
-  const unpaired = new Set(staged.values());
-  return (path, imported) => index.get(path)?.hidden === true || (!index.has(path) && (movedFrom.has(path) || imported.some(oid => unpaired.has(oid))));
+  return path => index.get(path)?.hidden === true || (!index.has(path) && (staged.size > 0 || movedFrom.has(path)));
 }
 
 export interface ShadowLevel {
@@ -890,7 +890,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     // #5459 (`keptWorkingTreePages`): a page whose import provenance is the pinned Git blob follows Git, so a lingering
     // untracked copy of its file does not keep it.
     const fromGit = working === false || (working === undefined && record && !!pages.blobOid[at]);
-    const presentNow = mode === 'working' ? level !== null || keptHidden!(path, row ? pages.oids(at) : []) : level === null ? !fromGit && readPresent(root, path, scope) : true;
+    const presentNow = mode === 'working' ? level !== null || keptHidden!(path) : level === null ? !fromGit && readPresent(root, path, scope) : true;
     const recordBlobOids = row ? pages.oids(at, level) : [];
     const proof = row ? pages.attested.get(at) : undefined;
     const attested = proof && (proof.arm1 || proof.hash) ? { hash: proof.hash ?? null, arm1: proof.arm1 === true } : null;
