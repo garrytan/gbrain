@@ -382,7 +382,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const done = await rotateRecoveryKey(custodyDirs(), { given, recoveryOut: out, rules: await rulesFor(run) });
     recordUse('recovery_rotate', []);
     const notices = [...await autoUpload(run), ...unsafePlaces(resolve(out)), ...(done.damaged.length ? [{ code: 'custody_entry_damaged', message: 'Some stored versions are damaged and were left as they are.', ids: done.damaged }] : [])];
-    return { result: { ok: true, ...done, notices }, text: [`${done.entries} stored versions are sealed to the new recovery key ${done.recovery_id}.`, `Keep the old key ${done.previous_recovery_id}. Older backups still need it, and it still opens them.`, KEEP_KEY, ...say(notices)] };
+    return { result: { ok: true, ...done, notices }, text: [`${done.entries} stored versions are sealed to the new recovery key ${done.recovery_id}. It was written to ${done.recovery_out}.`, `Keep the old key ${done.previous_recovery_id}. Older backups still need it, and it still opens them.`, KEEP_KEY, ...say(notices)] };
   },
 
   async 'machine-key new'(run) {

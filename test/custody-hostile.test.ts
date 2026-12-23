@@ -272,7 +272,7 @@ describe('a restore that does not finish', () => {
       expect((await m.run(['get', 'known-name-1', '--recovery-key-stdin', '--out', out], piped(key))).exit).toBe(0);
       expect(readFileSync(out, 'utf8')).toBe(values[1]!);
       const again = await restore(m, [file, '--write-files', join(m.root, 'w')], key);
-      expect([again.exit, again.json.readable_export, readdirSync(join(m.root, 'w', 'files'))]).toEqual([0, 'complete', items.map(item => item.id)]);
+      expect([again.exit, again.json.readable_export, readdirSync(join(m.root, 'w', 'files')).sort()]).toEqual([0, 'complete', items.map(item => item.id)]);
     }
   });
 
@@ -282,7 +282,7 @@ describe('a restore that does not finish', () => {
       __setChangeStepForTest(name => { if (name === `name ${other}`) writeFileSync(other, 'not from gbrain'); });
       const done = await restore(m, [file, '--write-files', folder], key);
       __setChangeStepForTest(null);
-      expect([done.exit, done.json.readable_export, readdirSync(join(folder, 'files')), readFileSync(other, 'utf8')]).toEqual([1, 'failed', items.slice(0, at + 1).map(item => item.id), 'not from gbrain']);
+      expect([done.exit, done.json.readable_export, readdirSync(join(folder, 'files')).sort(), readFileSync(other, 'utf8')]).toEqual([1, 'failed', items.slice(0, at + 1).map(item => item.id), 'not from gbrain']);
       await m.run(['auto-backup', 'off']); await m.run(['remove', '--leftover-notices']);
       expect(readFileSync(other, 'utf8')).toBe('not from gbrain'); rmSync(folder, { recursive: true });
       expect((await restore(m, [file, '--write-files', join(m.root, 'again')], key)).json.readable_export).toBe('complete');
@@ -332,7 +332,7 @@ describe('a restore that does not finish', () => {
       rmSync(folder, { recursive: true, force: true });
       if (published) {
         const again = await restore(m, [file, '--write-files', folder], key);
-        expect([step, again.exit, again.json.readable_export, readdirSync(join(folder, 'files')).map(name => readFileSync(join(folder, 'files', name), 'utf8'))]).toEqual([step, 0, 'complete', values]);
+        expect([step, again.exit, again.json.readable_export, readdirSync(join(folder, 'files')).sort().map(name => readFileSync(join(folder, 'files', name), 'utf8'))]).toEqual([step, 0, 'complete', values]);
       }
       cleanMachines();
     }
