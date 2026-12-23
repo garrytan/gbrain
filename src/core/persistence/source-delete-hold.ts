@@ -80,10 +80,11 @@ export const OWNER_TEXT_SQL = (alias: string) => `EXISTS (SELECT 1 FROM (
  * Before the source changes or deletes a page: when nobody knows who wrote its text and no older one is saved, that is a gap
  * in its history. `gbrain migrate --to` before 0.60.273.0 copied pages without their versions and writers. Without the mark
  * the version saved now would pass for what the importer first wrote, and an edit in it would no longer count as the owner's.
+ * Await it before the page write: inside `pipelined` the version would be saved after that write and carry the importer's name.
  */
-export async function markUnclearText(tx: Pick<BrainEngine, 'executeRaw'>, pageId: number): Promise<void> {
-  await tx.executeRaw(`UPDATE pages p SET version_history_gap_at = now() WHERE p.id = $1 AND p.version_history_gap_at IS NULL
-    AND NOT EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = p.id) AND ${writerSql('p', 'revision_write_request_id')} = 'unknown' AND ${OWNER_TEXT_SQL('p')}`, [pageId]);
+export async function markUnclearText(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<void> {
+  await tx.executeRaw(`UPDATE pages p SET version_history_gap_at = now() WHERE p.source_id = $1 AND p.slug = $2 AND p.version_history_gap_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = p.id) AND ${writerSql('p', 'revision_write_request_id')} = 'unknown' AND ${OWNER_TEXT_SQL('p')}`, [sourceId, slug]);
 }
 
 /** Kinds whose deletions are not recorded: pages named after a person (#13087), and works the owner removes himself. */

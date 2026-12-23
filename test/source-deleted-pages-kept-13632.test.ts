@@ -669,6 +669,24 @@ describe('a transcript part that is gone after a re-import', () => {
     for (const n of [4, 5]) expect(await stored(engine, f.id, part(n))).toEqual(GONE);
   }), 240_000);
 
+  test('the version saved before the importer writes again names who wrote it, not the importer', () => each(async (engine, isManaged) => {
+    const f = await source(engine, githubConfig);
+    await managed(engine, isManaged);
+    const provenance = { source_kind: 'transcript:chatgpt', source_uri: 'synthetic.json', ingested_via: 'cli:transcripts-ingest' };
+    const part = (n: number) => `conversations/chatgpt/order-p${n}`, content = (text: string) => `---\ntitle: Synthetic part\ntype: conversation\n---\n${text}\n`;
+    const write = async (n: number, text: string) => isManaged ? submitTranscriptPart(await makeContext(engine, { source: f.id }), engine, f.id, { slug: part(n), content: content(text) } as never, provenance)
+      : importFromContent(engine, part(n), content(text), { sourceId: f.id, noEmbed: true, ...provenance });
+    // Postgres sends the statements of one write without waiting, so a wrong order shows only in some of the writes.
+    for (let n = 1; n <= 20; n++) {
+      await write(n, `first text of part ${n}`);
+      await op(engine, f.id, 'put_page', { slug: part(n), content: content('My own note'), expected_revision: await revision(engine, f.id, part(n)) });
+      await write(n, `the importer wrote part ${n} again`);
+    }
+    const notes = await engine.executeRaw<{ importer: string | null }>(`SELECT v.write_origin->>'importer' AS importer FROM page_versions v JOIN pages p ON p.id=v.page_id
+      WHERE p.source_id=$1 AND p.slug LIKE 'conversations/chatgpt/order-%' AND v.compiled_truth LIKE '%My own note%'`, [f.id]);
+    expect(notes).toEqual(Array.from({ length: 20 }, () => ({ importer: null })));
+  }), 240_000);
+
   test('of more than 1 MiB stays stored with the owner\'s text on it, and is erased without', () => each(async (engine, isManaged) => {
     await engine.setConfig('pages.segmented_storage', 'on');
     try {

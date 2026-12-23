@@ -5,15 +5,16 @@
 import type { BrainEngine } from '../engine.ts';
 import { maintenanceTransaction } from './attribution.ts';
 import { withTrustKeep } from './context.ts';
-import { SOURCE_DELETE_TOMBSTONE_OP, UNRECORDED_KINDS } from './source-delete-hold.ts';
+import { markUnclearText, SOURCE_DELETE_TOMBSTONE_OP, UNRECORDED_KINDS } from './source-delete-hold.ts';
 import { recordKeptDeletions } from './sync-delete-tombstones.ts';
 
-/** `deletedBy`: the source kind. */
-export interface SourceDelete { deletedBy: string }
+/** `deletedBy`: the source kind. `versionFirst`: save each page as a version before it is hidden. */
+export interface SourceDelete { deletedBy: string; versionFirst?: boolean }
 
 /** Soft-deletes `slugs` inside the caller's attributed transaction and records each tombstone (UNRECORDED_KINDS excepted); returns the pages it hid. */
 export async function softDeleteSourcePagesInTransaction(tx: BrainEngine, sourceId: string, slugs: readonly string[], del: SourceDelete): Promise<string[]> {
   if (!slugs.length) return [];
+  if (del.versionFirst) for (const slug of slugs) { await markUnclearText(tx, sourceId, slug); await tx.createVersion(slug, { sourceId }); }
   const recorded = !UNRECORDED_KINDS.includes(del.deletedBy);
   const deleted = await withTrustKeep(tx, ['pages'], () => tx.softDeletePages([...slugs], { sourceId }));
   if (recorded && deleted.length) await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)

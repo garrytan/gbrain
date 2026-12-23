@@ -7,7 +7,6 @@ import { opError, type OperationError } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { AGENT_POLICY_TYPE } from '../policy/slugs.ts';
 import { markPrunedHistory } from '../engine-sql/version-prune.ts';
-import { markUnclearText } from '../persistence/source-delete-hold.ts';
 
 export { LARGE_PAGE_VERSIONS_KEPT };
 /** GST-2497: the most saved versions of a holding page one save removes, so a page with a long history drains over later saves. */
@@ -18,7 +17,7 @@ export const HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE = 100;
  * (`page_versions.change_reason`), the commit and repository path that reason came from, and whether the import consumed
  * more than one commit for the page's file, or could not tell (`pages.version_history_gap_at`).
  */
-export interface VersionHistory { reason?: string | null; reasonSource?: { commit: string; path: string }; historyGap?: boolean; /** The page's source, not its owner, is about to change or delete it. */ bySource?: boolean }
+export interface VersionHistory { reason?: string | null; reasonSource?: { commit: string; path: string }; historyGap?: boolean }
 
 /**
  * #8635: a Git reason is read before its publication, so a purge may tombstone its (commit, path) in between. The snapshot
@@ -41,7 +40,6 @@ export async function createPageVersion(engine: BrainEngine, slug: string, sourc
   const insert = async (tx: BrainEngine, snapshot: PageSnapshot) => {
     const { page, tags, revision } = snapshot;
     if (history.historyGap) await tx.executeRaw('UPDATE pages SET version_history_gap_at = now() WHERE id = $1', [page.id]);
-    else if (history.bySource) await markUnclearText(tx, page.id);
     const reason = await stampableReason(tx, sourceId, history);
     if (isSegmentedPage(page)) return insertSegmentedVersion(tx, snapshot, reason);
     const rows = await tx.executeRaw<PageVersion>(`INSERT INTO page_versions
