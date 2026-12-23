@@ -168,6 +168,8 @@ runs on, and the call takes its cold path until the serve restarts:
 - **A provider key saved with `gbrain creds set`** or on the Connections page is used
   from the next call. If it changes a default model, the serve refuses
   (`model settings`) until its next MCP call or a restart.
+- **A call the serve has accepted** finishes on the models it was accepted with,
+  even if another client changes them meanwhile.
 - **`search.hnsw_iterative_scan`, `search.vector_legacy_guard` and
   `search.vector_halfvec_index`** are kept from the first search or CLI read the serve answers, so a
   change refuses (`search settings`).

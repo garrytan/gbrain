@@ -8,7 +8,7 @@
  */
 import type { Notice } from '../agent-output.ts';
 import { buildGatewayConfig } from '../ai/build-gateway-config.ts';
-import { freshGatewayConfig, requireConfig } from '../ai/gateway.ts';
+import { freshGatewayConfig, requireConfig, withPinnedGateway } from '../ai/gateway.ts';
 import type { AIGatewayConfig } from '../ai/types.ts';
 import { AIConfigError } from '../ai/errors.ts';
 import { takeChatFallbackHopNotices } from '../ai/fallback-hop-queue.ts';
@@ -63,10 +63,11 @@ export type SettingsCheck = (engine: BrainEngine, merged: GBrainConfig, cli: Cli
 export const settingsRefusal: SettingsCheck = async (engine, merged, cli) => {
   const rows = await requestConfigRows(engine);
   if (!rows) return SETTINGS_UNREADABLE;
+  const env = process.env;
   const comparable = (config: AIGatewayConfig) => JSON.stringify({ ...config, env: providerEnv().map(name => config.env[name] ?? null) });
   try {
     if (comparable(await freshGatewayConfig(engine, buildGatewayConfig(merged))) !== comparable(requireConfig())) return MODEL_SETTINGS_REFUSAL;
-    const account = routingMismatch(cli, process.env, requireConfig().env) ?? claudeLoginMismatch(cli, process.env, [requireConfig(), merged, rows]);
+    const account = routingMismatch(cli, env, requireConfig().env) ?? claudeLoginMismatch(cli, env, [requireConfig(), merged, rows]);
     if (account) return refusalFor(account);
   } catch (error) {
     if (error instanceof AIConfigError) return MODEL_SETTINGS_REFUSAL; // the cold path reports the unusable model
@@ -303,11 +304,7 @@ export interface ExecutedRequest {
   settled: Promise<unknown>;
 }
 
-/**
- * `signal`: the serve aborts it when the client disconnects before the answer; the request's work is then cancelled (request-signal.ts).
- * `check`: a serve passes `settingsRefusal`; when it gives a reason, nothing runs and the CLI takes its cold path.
- */
-export async function executeCliSocketRequest(engine: BrainEngine, request: CliSocketRequest, signal?: AbortSignal, check: SettingsCheck = async () => null): Promise<ExecutedRequest> {
+async function executePinned(engine: BrainEngine, request: CliSocketRequest, signal: AbortSignal | undefined, check: SettingsCheck): Promise<ExecutedRequest> {
   const capture = new OutputCapture();
   const work: Work = [];
   const cancel = new AbortController();
@@ -321,4 +318,22 @@ export async function executeCliSocketRequest(engine: BrainEngine, request: CliS
   // GBRA-156: the request's writes (background-work.ts deferUntilResponse) start once the serve has written this answer.
   setImmediate(release);
   return { frame: { ...answered, source: capture.resolvedSource ?? null }, settled };
+}
+
+/**
+ * `signal`: the serve aborts it when the client disconnects before the answer; the request's work is then cancelled (request-signal.ts).
+ * `check`: a serve passes `settingsRefusal`; when it gives a reason, nothing runs and the CLI takes its cold path.
+ * Both the check and the handler run on one pinned gateway: an MCP call that installs other models meanwhile changes the next request, not this one.
+ */
+export function executeCliSocketRequest(engine: BrainEngine, request: CliSocketRequest, signal?: AbortSignal, check: SettingsCheck = async () => null): Promise<ExecutedRequest> {
+  return withPinnedGateway(async release => {
+    try {
+      const executed = await executePinned(engine, request, signal, check);
+      void executed.settled.then(release);
+      return executed;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  });
 }

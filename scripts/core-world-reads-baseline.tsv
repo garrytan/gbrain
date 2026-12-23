@@ -42,6 +42,7 @@ src/core/ai/decide/receipts.ts	process_env	2	W3: AI settings arrive on the engin
 src/core/ai/decide/review-lane.ts	module_collection	1	W3: per-engine gateway state
 src/core/ai/decide/runtime.ts	module_collection	1	W3: per-engine gateway state
 src/core/ai/decide/store.ts	module_collection	2	W3: per-engine gateway state
+src/core/ai/engine-gateway.ts	als_store	1	W3: per-engine gateway state (the process gateway as one warm CLI request was admitted on)
 src/core/ai/engine-gateway.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/ai/gateway-model-sources.ts	load_config	1	W3: AI settings arrive on the engine (moved from ai/gateway.ts)
 src/core/ai/gateway-model-sources.ts	module_collection	1	W3: per-engine gateway state

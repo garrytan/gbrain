@@ -69,7 +69,7 @@ import type { BrainEngine } from '../engine.ts';
 import { dimsProviderOptions } from './dims.ts';
 import { hasAnthropicKey, stashGatewayAnthropicKeyFromEnv } from './anthropic-key.ts';
 import { unscopedInEmbeddedProcess, withEngineScope } from '../engine-scope.ts';
-import { engineScopeMissing, freshGatewayState, refuseUnscoped, releasedKeyEnv, scopedGatewayState, type GatewayState } from './engine-gateway.ts';
+import { engineScopeMissing, freshGatewayState, pinGatewayState, pinnedGatewayState, refuseUnscoped, releasedKeyEnv, scopedGatewayState, type GatewayState } from './engine-gateway.ts';
 import { AIConfigError, AITransientError, isStructuredOutputRejection, isUnbilledEmbeddingRejection, normalizeAIError } from './errors.ts';
 import { embeddingModelNotFoundHint, gatewayModelNotFoundHint } from './model-not-found-hint.ts';
 import { fitMatryoshkaPrefix, isEmbeddingZeroNormError, screenAlignedEmbeddings, screenEmbeddings, sendableEmbeddingInputs } from './embedding-guard.ts';
@@ -151,7 +151,9 @@ const DEFAULT_CHAT_MODEL = 'anthropic:claude-sonnet-5-5';
 const processState: GatewayState = freshGatewayState(null, '');
 /** A call with no scope in a process holding open embedded engines: no config and no provider, so every read of it refuses or reads as unavailable. */
 const unscopedState: GatewayState = freshGatewayState(null, '', new Set());
-const gw = (): GatewayState => scopedGatewayState(gatewayConfigOf) ?? (unscopedInEmbeddedProcess() ? unscopedState : syncSavedProviderKeys(processState));
+const gw = (): GatewayState => scopedGatewayState(gatewayConfigOf) ?? (unscopedInEmbeddedProcess() ? unscopedState : syncSavedProviderKeys(pinnedGatewayState() ?? processState));
+/** Runs one warm CLI request on the process gateway as it is now, whatever an MCP call or a background job installs meanwhile (engine-gateway.ts). */
+export const withPinnedGateway = <T>(fn: (release: () => void) => Promise<T>): Promise<T> => pinGatewayState(processState, fn);
 /** The config a call to `recipe` uses; an embedded engine not given that provider refuses `engine_scope_missing`. */
 function configFor(recipe: Recipe, touchpoint: string): AIGatewayConfig {
   refuseUnscoped();
@@ -483,8 +485,7 @@ export function recipeSupportsStructuredOutputs(recipe: Recipe): boolean {
 export function configureGateway(config: AIGatewayConfig): void {
   processState.config = withAllowedSavedKeys(gatewayConfigOf(config));
   processState.savedKeys = savedKeySnapshot(processState.config.env);
-  _discoverySettings = null;
-  _discovery = null;
+  _discoverySettings = _discovery = null;
   clearGatewayModelSources();
   stashGatewayAnthropicKeyFromEnv(config.env ?? {}); // #2119: filter + rationale in anthropic-key.ts
   setThinkingOffBaseUrls(config.base_urls);
@@ -593,8 +594,7 @@ export function freshGatewayConfig(engine: BrainEngine, config: AIGatewayConfig)
   return withEngineScope(engine, () => resolveModelsFrom(gatewaySettings(engine), gatewayConfigOf(config), false));
 }
 
-let _discoverySettings: GatewaySettings | null = null;
-let _discovery: Promise<void> | null = null;
+let _discoverySettings: GatewaySettings | null = null, _discovery: Promise<void> | null = null;
 
 /**
  * #6607: OpenAI model discovery runs once per reconfigure, just before an
@@ -613,7 +613,7 @@ export async function discoverBeforeOpenAICall(modelStr: string | undefined): Pr
       const { refreshLatestOpenAIModels, latestOpenAITiers } = await import('./openai-latest.ts');
       const before = JSON.stringify(latestOpenAITiers());
       await refreshLatestOpenAIModels({ env: cfg.env ?? process.env, baseUrl: resolveNativeBaseUrl('openai', cfg) });
-      if (_discoverySettings && JSON.stringify(latestOpenAITiers()) !== before) await resolveModelsFrom(_discoverySettings, undefined, 'openai');
+      if (_discoverySettings && processState.config && JSON.stringify(latestOpenAITiers()) !== before) await resolveModelsFrom(_discoverySettings, processState.config, 'openai');
     } catch {
       // Fail-open: the call proceeds on the models already resolved.
     }

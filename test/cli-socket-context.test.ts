@@ -32,6 +32,7 @@ import { _resetVectorLegacyGuardForTests, resolveVectorLegacyGuard } from '../sr
 import { resolveVectorHalfvecIndex } from '../src/core/search/vector-halfvec-index.ts';
 import { loadEngineIntentPatterns } from '../src/core/search/query-intent.ts';
 import { requestConfigRows, withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -272,6 +273,63 @@ describe('a serve whose models were changed in the brain (gbrain config set, a d
       });
     } finally {
       resetGateway();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('a request the serve accepted keeps its models: another provider installed meanwhile by an MCP call gets the next request, not this one', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-cli-sock-pinned-'));
+    const asked: string[] = [];
+    const provider = (name: string) => Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) {
+      const body = await req.text();
+      if (body.includes('alpha')) asked.push(`${name}${new URL(req.url).pathname}`);
+      return Response.json({ error: { message: 'example' } }, { status: 400 });
+    } });
+    const [checked, later] = [provider('checked'), provider('later')];
+    mkdirSync(join(home, '.gbrain'));
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(home, 'brain'), chat_model: 'litellm:model-example', embedding_model: 'litellm:embed-example', embedding_dimensions: 1536 }));
+    installOutputCapture();
+    // As in the serve, where an MCP call runs outside the CLI request's async context.
+    const outside = AsyncLocalStorage.snapshot();
+    try {
+      await withEnv({ GBRAIN_HOME: home, HOME: home, GBRAIN_MODEL: undefined, GBRAIN_CHAT_MODEL: undefined, GBRAIN_EXPANSION_MODEL: undefined, GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_MODEL_DISCOVERY: '0',
+        OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, GOOGLE_GENERATIVE_AI_API_KEY: undefined, GEMINI_API_KEY: undefined, VOYAGE_API_KEY: undefined, OPENAI_ORG_ID: undefined, OPENAI_PROJECT: undefined,
+        LITELLM_BASE_URL: `${checked.url.href}v1`, OPENAI_BASE_URL: `${later.url.href}v1` }, async () => {
+        const env = { LITELLM_BASE_URL: process.env.LITELLM_BASE_URL, OPENAI_BASE_URL: process.env.OPENAI_BASE_URL };
+        for (const form of [{ command: 'query', kind: 'op', op: 'query', params: { query: 'alpha example question', expand: true } }, { command: 'recall', kind: 'recall', args: ['--query', 'alpha example question', '--json'] }] as Partial<CliSocketRequest>[]) {
+          await engine.setConfig('search.mode', 'tokenmax');
+          await engine.setConfig('models.expansion', 'litellm:model-example');
+          await mergeDbPlaneConfig(engine, loadConfig()!, new WeakMap());
+          const seen: string[] = [];
+          const watched = new Proxy(engine, { get(target, key) {
+            if (key === 'searchKeyword') seen.push(requireConfig().expansion_model!);
+            const value = Reflect.get(target, key, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          } });
+          const { frame, settled } = await executeCliSocketRequest(watched, { v: 1, identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env }),
+            routing: { cwd: home, source_env: null }, cli: { quiet: true, timeout_ms: null }, ...form } as CliSocketRequest, undefined, async (...args) => {
+            const refusal = await settingsRefusal(...args);
+            await outside(async () => {
+              await engine.setConfig('models.expansion', 'openai:model-example');
+              await new FileVaultBackend().upsertGrant({ entry: { id: 'openai:default', provider: 'openai', kind: 'api_key', client_ref: 'byo', secret: { token: `synthetic-${form.command}` },
+                meta: { account: 'default', connected_at: '2026-12-01T00:00:00.000Z', use_allowed_at: '2026-12-01T00:00:00.000Z' } } });
+              await settleSavedKeyModels(engine);
+              expect(requireConfig().expansion_model).toBe('openai:model-example');
+            });
+            return refusal;
+          });
+          await settled;
+          expect(frame.kind, form.command).toBe('result');
+          expect(seen, form.command).not.toEqual([]);
+          expect(new Set(seen), form.command).toEqual(new Set(['litellm:model-example']));
+          expect(asked.filter(a => a.startsWith('later')), form.command).toEqual([]);
+          if (form.command === 'query') expect(asked).toContain('checked/v1/chat/completions');
+          expect(requireConfig().expansion_model).toBe('openai:model-example');
+        }
+      });
+    } finally {
+      resetGateway();
+      await Promise.all([checked.stop(true), later.stop(true)]);
       rmSync(home, { recursive: true, force: true });
     }
   });
