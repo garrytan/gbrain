@@ -36,7 +36,7 @@ const night = async (engine: BrainEngine, slug: string) => {
 const copies = async (engine: BrainEngine) => Promise.all((await listKeptPages(engine)).map(async copy => ({ slug: copy.slug, rows: await readKeptRows(engine, copy.id) })));
 const pageId = async (engine: BrainEngine, slug: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
 const purgePage = async (engine: BrainEngine, slug: string) => call(engine, 'delete_page', { slug, purge: true, expected_revision: (await call(engine, 'get_page', { slug })).revision, request_id: randomUUID() });
-const bringBack = (engine: BrainEngine, id: number) => restoreKeptPage({ engine, config: {}, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, id);
+const bringBack = (engine: BrainEngine, id: number, to?: string) => restoreKeptPage({ engine, config: {}, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, id, to);
 const purgeFact = async (engine: BrainEngine, id: number) => {
   const dry = await call(engine, 'purge_fact', { id, dry_run: true });
   return call(engine, 'purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() });
@@ -199,6 +199,40 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
     expect((await copies(restored)).length).toBe(0);
   });
 
+  it('a page purge replayed after a restore drops a copy the purge dropped, also once it was brought back twice', async (brain, replay) => {
+    await put(brain.engine, LIST, 'The first plan.');
+    await night(brain.engine, LIST);
+    await bringBack(brain.engine, (await listKeptPages(brain.engine))[0]!.id);
+    await brain.engine.updateSlug(LIST, PLAN, { sourceId: 'default' });
+    await put(brain.engine, PLAN, 'The old plan.');
+    await brain.engine.executeRaw('DELETE FROM page_versions WHERE page_id = $1', [await pageId(brain.engine, PLAN)]);
+    const archivedAt = new Date().toISOString(), restored = await brain.copy(), [copy] = await listKeptPages(restored);
+    await bringBack(restored, copy!.id, 'notes/second');
+    expect((await listKeptPages(restored))[0]!.page_id).not.toBe(copy!.page_id);
+    await put(restored, 'notes/second', 'Written since.');
+    await purgePage(brain.engine, PLAN);
+    expect((await copies(brain.engine)).length).toBe(0);
+    await replay(restored, archivedAt);
+    expect((await copies(restored)).length).toBe(0);
+    expect((await call(restored, 'get_page', { slug: 'notes/second' })).compiled_truth).toContain('Written since.');
+  });
+
+  it('a page purge replayed after a restore takes the link of a page renamed before the backup out of a copy', async (brain, replay) => {
+    await put(brain.engine, LIST, 'The plan.');
+    await put(brain.engine, PERSON, 'Alice.');
+    await brain.engine.addLink(LIST, PERSON, 'Known to Alice only', 'mentions', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' });
+    await night(brain.engine, PERSON);
+    await brain.engine.updateSlug(LIST, PLAN, { sourceId: 'default' });
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await purgePage(brain.engine, PLAN);
+    // The page itself stays here, because it was edited since.
+    await put(restored, PLAN, 'The plan, edited.');
+    expect(JSON.stringify(await copies(restored))).toContain('Known to Alice only');
+    await replay(restored, archivedAt);
+    expect(JSON.stringify(await copies(restored))).not.toContain('Known to Alice only');
+    expect((await call(restored, 'get_page', { slug: PLAN })).compiled_truth).toContain('The plan, edited.');
+  });
+
   it('a page purge replayed after a restore keeps the copy of a page with its number that was made since', async (brain, replay) => {
     await put(brain.engine, PERSON, 'Alice.');
     const archivedAt = new Date().toISOString(), restored = await brain.copy(), label = 'trust_tier: agent_written\n';
@@ -232,10 +266,11 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
     const { restored, archivedAt } = await broughtBack(brain, 'trust_tier: agent_written\n');
     await write(restored);
     await night(restored, PLAN);
-    await replay(restored, archivedAt);
-    const left = await copies(restored);
+    const { edited_copies } = await replay(restored, archivedAt), left = await copies(restored);
     expect(left).toHaveLength(1);
     expect(JSON.stringify(left[0]!.rows)).toContain('Written since');
+    // It also has the text of the copy that went.
+    expect(edited_copies).toEqual([{ id: (await listKeptPages(restored))[0]!.id, slug: PLAN, source_id: 'default' }]);
   });
 
   it('a fact purge takes its linked timeline entry out of a copy', async ({ engine }) => {

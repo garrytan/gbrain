@@ -273,7 +273,7 @@ interface ReplayRun {
   rebuiltBySource: Map<string, ReplayedPurgeSourceRebuild>;
   /** The replayed fact purges per source, for one search of what their text is still in. */
   facts: Map<string, { requests: string[]; ids: number[]; claims: string[] }>;
-  /** Copies of purged pages that hold what was written here since the backup, so they stay. */
+  /** Copies that may hold purged text and hold what was written here since the backup, so they stay. */
   editedCopies: Array<{ id: number; slug: string; source_id: string }>;
 }
 
@@ -501,6 +501,17 @@ const withLinkedRemoval = (tx: BrainEngine, src: string, purgedIds: readonly num
   await removeFact();
   await withTrustKeep(tx, ['pages'], () => refreshPurgedTimelinePageSearchVectors(raw, src, pageIds));
 };
+
+/** The owner's copies of deleted pages. The archive may hold the purged text in an erased page's copy only, so the purge's hashes are looked up there as well. */
+async function replayOnCopies(tx: BrainEngine, intent: ReplayedIntent, run: ReplayRun, purged: { lifetimes?: readonly string[]; restoredId?: number; stated: readonly string[]; hashes: readonly string[] }): Promise<void> {
+  const src = intent.source_id;
+  if (intent.scope === 'page' && intent.slug) {
+    const edited = await dropReplayedCopies(tx, src, { slug: intent.slug, pageId: intent.page_id, created: intent.page_id === undefined ? undefined : intent.created?.pages?.[intent.page_id], existedBy: intent.existed_by, backup: intent.backup,
+      copies: intent.copies ?? [], hashes: intent.content_hashes ?? [], lifetimes: purged.lifetimes, restoredId: purged.restoredId });
+    run.editedCopies.push(...edited.map(copy => ({ ...copy, source_id: src })));
+  }
+  await redactKeptClaims(tx, src, [...new Set([...purged.stated, ...await keptClaimTexts(tx, src, purged.hashes)])]);
+}
 
 async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolean, run: ReplayRun): Promise<{ outcome: ReplayOutcome; unresolved?: true } & Withheld> {
   const src = intent.source_id, actor = 'restore_replay', publicationId = randomUUID();
@@ -776,16 +787,7 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   }
   if (derivedRows.length) await clearRebuildableCache(tx, 'query_cache');
   await removeRows();
-  if (run.present.has('kept_pages')) {
-    // The archive may hold the purged text in an erased page's copy only, so the purge's hashes are looked up there as well.
-    if (intent.scope === 'page' && intent.slug) {
-      const edited = await dropReplayedCopies(tx, src, { slug: intent.slug, pageId: intent.page_id, created: intent.page_id === undefined ? undefined : intent.created?.pages?.[intent.page_id], existedBy: intent.existed_by,
-        backup: intent.backup, copies: intent.copies ?? [], hashes: intent.content_hashes ?? [], ...(ledger ? { lifetimes: intent.lifetimes } : {}), restoredId: restoredPage?.id });
-      run.editedCopies.push(...edited.map(copy => ({ ...copy, source_id: src })));
-    }
-    const stated = intent.scope === 'fact' ? claims : pageReplayDerivedClaims;
-    await redactKeptClaims(tx, src, [...new Set([...stated, ...await keptClaimTexts(tx, src, intent.scope === 'fact' ? unknown ? [] : intent.facts.map(f => f.fact_hash) : pageReplayDerivedHashes)])]);
-  }
+  if (run.present.has('kept_pages')) await replayOnCopies(tx, intent, run, { lifetimes: ledger ? intent.lifetimes : undefined, restoredId: restoredPage?.id, stated: fact ? claims : pageReplayDerivedClaims, hashes: fact ? unknown ? [] : intent.facts.map(f => f.fact_hash) : pageReplayDerivedHashes });
   const truncated = inputsTruncated || walk.truncated;
   // A page is found by its content or lifetime, whether or not it states a fact. A take with the same claim is not the fact.
   const proven = (restoredPage || fact?.own.length || replayFault === 'always_complete') && walkable && !truncated;
@@ -835,7 +837,7 @@ export interface PurgeReplayResult { state: PurgeReplayState; replays: ReplayRec
   closed_sources?: string[];
   /** A dry run's: the pages this replay would delete. */
   would_delete?: Array<{ source_id: string; slug: string }>;
-  /** The owner's copies of purged pages that stay, because something was written there since the backup. Only the owner's own command may say so. */
+  /** The owner's copies that stay although they may hold purged text, because something was written there since the backup. Only the owner's own command may say so. */
   edited_copies?: ReplayRun['editedCopies'];
   /** Why the original brain's own database was not compared with the record. */
   original?: 'in_use' | 'unreadable' }
@@ -865,7 +867,7 @@ export function purgeReplayNotes(result: PurgeReplayResult, backup?: string): st
         : !finished && !r.absent ? ` To finish it, run gbrain delete ${at} --purge --dry-run and then the command it prints.` : finished && !r.absent ? ' Look with gbrain search for what the page said.' : ''}${r.gone?.length ? ` It is no longer under that name, and if you did not delete it, its words may stand on another page now, for example after a rename.` : ''}`);
     }
   }
-  for (const copy of result.edited_copies ?? []) notes.push(`Page ${copy.slug} was purged, but something was written on it in this brain after the backup, so your own copy of it stays. Only you can read it: gbrain pages kept show ${copy.id}. To delete it: gbrain pages kept erase ${copy.id}.`);
+  for (const copy of result.edited_copies ?? []) notes.push(`Your own copy ${copy.id} of page ${copy.slug} may hold text that a purge removed. Something was written on that page in this brain after the backup, so the copy stays. Only you can read it: gbrain pages kept show ${copy.id}. To delete it: gbrain pages kept erase ${copy.id}.`);
   if (result.record?.state === 'incomplete') {
     const { damaged_lines: lines = [], damaged_requests: ids = [], lost_requests: lost = [], unmarked, gap, compared } = result.record, date = backup ? ` of ${backup}` : '';
     const found = [...(lines.length ? [`line ${lines.join(', ')} ${lines.length === 1 ? 'is' : 'are'} damaged${ids.length ? ` (purge ${ids.join(', ')})` : ''}`] : []), ...(lost.length ? [`purge ${lost.join(', ')} is not in it any more`] : []),
