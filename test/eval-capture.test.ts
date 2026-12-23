@@ -101,9 +101,17 @@ describe('buildEvalCandidateInput', () => {
     expect(input.source_ids).toEqual([]);
   });
 
-  test('scrubs PII by default', () => {
+  test('keeps the query as asked by default', () => {
     const input = buildEvalCandidateInput(
       makeCtx({ query: 'email alice@example.com about the ticket' }),
+    );
+    expect(input.query).toBe('email alice@example.com about the ticket');
+  });
+
+  test('scrubs PII when scrub_pii is true', () => {
+    const input = buildEvalCandidateInput(
+      makeCtx({ query: 'email alice@example.com about the ticket' }),
+      { scrub_pii: true },
     );
     expect(input.query).not.toContain('alice@example.com');
     expect(input.query).toContain('[REDACTED]');
@@ -288,24 +296,19 @@ describe('isEvalCaptureEnabled / isEvalScrubEnabled (CONTRIBUTOR_MODE-gated)', (
     } finally { restore(); }
   });
 
-  test('isEvalScrubEnabled: defaults true, only false when explicitly disabled', () => {
-    expect(isEvalScrubEnabled(null)).toBe(true);
-    expect(isEvalScrubEnabled(undefined)).toBe(true);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const partial: any = { engine: 'pglite', eval: {} };
-    expect(isEvalScrubEnabled(partial)).toBe(true);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const disabled: any = { engine: 'pglite', eval: { scrub_pii: false } };
-    expect(isEvalScrubEnabled(disabled)).toBe(false);
+  test('isEvalScrubEnabled: off by default, on only when the owner sets it', () => {
+    expect(isEvalScrubEnabled(null)).toBe(false);
+    expect(isEvalScrubEnabled(undefined)).toBe(false);
+    expect(isEvalScrubEnabled({ engine: 'pglite', eval: {} } as any)).toBe(false);
+    expect(isEvalScrubEnabled({ engine: 'pglite', eval: { scrub_pii: false } } as any)).toBe(false);
+    expect(isEvalScrubEnabled({ engine: 'pglite', eval: { scrub_pii: true } } as any)).toBe(true);
   });
 
   test('isEvalScrubEnabled is independent of CONTRIBUTOR_MODE', () => {
     process.env.GBRAIN_CONTRIBUTOR_MODE = '1';
     try {
-      expect(isEvalScrubEnabled(null)).toBe(true);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const opt: any = { engine: 'pglite', eval: { scrub_pii: false } };
-      expect(isEvalScrubEnabled(opt)).toBe(false);
+      expect(isEvalScrubEnabled(null)).toBe(false);
+      expect(isEvalScrubEnabled({ engine: 'pglite', eval: { scrub_pii: true } } as any)).toBe(true);
     } finally { restore(); }
   });
 });

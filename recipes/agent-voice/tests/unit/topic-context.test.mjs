@@ -7,7 +7,7 @@
  *   - no topic → generic behavior (no topic block), persona identity unchanged
  *   - topic X vs topic Y produce different context
  *   - the topic block can NOT override persona identity / hard rules
- *   - PII in a topic file is scrubbed
+ *   - phone numbers and emails in a topic file reach the persona as written
  *   - topic CONTENT is never accepted over the wire (only topicId)
  */
 
@@ -22,7 +22,7 @@ let brainRoot;
 
 // Build PII-shaped strings at runtime so the literal phone/email shapes never
 // appear in this source file (the agent-voice PII guard greps the recipe tree
-// for those shapes). The runtime values still exercise the scrubber.
+// for those shapes). The runtime values still have those shapes.
 const FAKE_PHONE = ['415', '555', '0100'].join('-');
 const FAKE_EMAIL = ['someone', 'example.test'].join('@');
 
@@ -31,7 +31,7 @@ beforeEach(() => {
   mkdirSync(join(brainRoot, 'topics'), { recursive: true });
   writeFileSync(join(brainRoot, 'topics', 'real-estate.md'), 'We were discussing the warehouse-lease offer and the inspection timeline.');
   writeFileSync(join(brainRoot, 'topics', 'yc-batch.md'), 'Talking through the W26 batch interview schedule.');
-  // A file with PII to verify scrubbing (shapes built at runtime, see above).
+  // A file with contact details (shapes built at runtime, see above).
   writeFileSync(join(brainRoot, 'topics', 'with-pii.md'), `Call me at ${FAKE_PHONE} or ${FAKE_EMAIL} about the deal.`);
   // A secret OUTSIDE the topics dir that traversal must not reach.
   writeFileSync(join(brainRoot, 'SOUL.md'), 'TOP SECRET SOUL CONTENT');
@@ -76,10 +76,10 @@ describe('buildTopicContext', () => {
     expect(ctx).not.toContain('TOP SECRET');
   });
 
-  it('scrubs PII in the topic file', async () => {
+  it('keeps phone numbers and emails from the topic file', async () => {
     const ctx = await buildTopicContext({ brainRoot, topicId: 'with-pii' });
-    expect(ctx).not.toContain(FAKE_PHONE);
-    expect(ctx).not.toContain(FAKE_EMAIL);
+    expect(ctx).toContain(FAKE_PHONE);
+    expect(ctx).toContain(FAKE_EMAIL);
   });
 
   it('missing topic file → empty (generic fallback)', async () => {

@@ -842,7 +842,6 @@ export const BUNDLED_SKILLS: readonly BundledSkillMeta[] = [
       "conventions/agent-operator-protocol.md",
       "conventions/brain-first.md",
       "conventions/model-routing.md",
-      "conventions/regex-discipline.md",
       "conventions/test-before-bulk.md",
       "conventions/untrusted-content.md",
       "two-tier-extraction/hardening.md"

@@ -78,9 +78,8 @@ URLs carrying a password, private keys (also when an excerpt cut off the
 `BEGIN` or `END` line), high-entropy `KEY=`/`TOKEN=`/`password=`
 assignments (quoted values may contain punctuation), and typed passwords
 after a credential label (see [Credential redaction](#credential-redaction)) become `<REDACTED:…>` placeholders (preview with
-`--dry-run`; no pattern set is complete, so if a secret still lands see
-["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain):
-rotate it, then `gbrain delete <slug> --purge`). Embedding is off by default
+`--dry-run`; no pattern set is complete; what to do about one that lands is in
+["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain)). Embedding is off by default
 for bulk backfills, and re-runs are free — unchanged sessions skip on content hash:
 
 ```bash
@@ -192,9 +191,8 @@ audit's cached summary (it never scans pages itself) and says when no audit
 has run or what the last one found and how long ago. Review, edit and
 removal are separate steps: `gbrain get <slug>`, then `gbrain put <slug> <
 edited.md` to remove the credential, or `gbrain delete <slug> --purge` after
-asking the user. Rotate any real credential that reached a page (see
-["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain)),
-then re-run the audit.
+asking the user. A credential the user meant to keep can stay (see
+["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain)).
 
 **Say to your agent:** *"Check my imported transcripts for passwords"* (your agent runs the audit, lists the pages by slug and asks before changing any).
 

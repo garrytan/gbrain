@@ -198,8 +198,6 @@ for any gbrain error `code`, exit code, `[AGENT]` block, or notice block:
   stdin (`-H @-`).
 - Piping `curl -sS` directly to `jq` without checking HTTP status and
   `.status == "completed"`.
-- Running semantic `gbrain query` on private topics before keyword-first
-  baseline check and consent.
 - Hardcoding `visibility: private` on public research pages contrary to
   `conventions/page-privacy.md`, or omitting `--content-origin tool_output`.
 - Colliding with an existing `research/<slug>/` compendium folder.

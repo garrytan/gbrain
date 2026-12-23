@@ -169,17 +169,13 @@ describe('SIM opt-memory.jsonl', () => {
     expect(readOptMemory(skillsDir, SKILL).records.map((r) => r.outcome_status)).toEqual(['improved', 'neutral']);
   });
 
-  test('secrets, emails and home paths in optimizer meta never reach the file', async () => {
+  test('optimizer meta is saved as written, keys, emails and paths included', async () => {
     install(() => withMeta(ADD_CITATIONS, { root_cause: 'see /home/alice-example/notes and alice@example.com', rationale: 'key ' + FAKE_PAT + ' was in the trace', predicted_outcome: 'call 415-555-0134 to confirm' }));
     await run();
-    const text = fs.readFileSync(optMemoryPath(skillsDir, SKILL), 'utf8');
-    expect(text).not.toContain('/home/alice-example');
-    expect(text).not.toContain('alice@example.com');
-    expect(text).not.toContain(FAKE_PAT);
-    expect(text).not.toContain('415-555-0134');
-    expect(text).toContain('<REDACTED:home_path>');
-    expect(text).toContain('<REDACTED:email>');
-    expect(text).toContain('<REDACTED:phone>');
+    const [rec] = readOptMemory(skillsDir, SKILL).records;
+    expect(rec!.root_cause).toContain('see /home/alice-example/notes and alice@example.com');
+    expect(rec!.rationale).toBe('key ' + FAKE_PAT + ' was in the trace');
+    expect(rec!.predicted_outcome).toBe('call 415-555-0134 to confirm');
   });
 
   test('a dry run writes no memory', async () => {

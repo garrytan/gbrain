@@ -121,18 +121,18 @@ export function createRunAdmission(input: {
     safetyCheck,
     /** Appends this run's records, minus any a resumed step already wrote; a write failure never fails the run. Returns the receipt fields. */
     finish(): Pick<RunReceipt, 'safety_rejections' | 'opt_memory'> {
-      let written = 0, blocked = 0;
+      let written = 0;
       const fresh = pending.filter((r) => !prior.records.some((p) => p.edit === r.edit && p.base_commit === r.base_commit && p.model === r.model && p.benchmark === r.benchmark));
       if (fresh.length > 0) {
         try {
-          ({ written, blocked } = appendOptMemory(input.skillsDir, input.skillName, fresh));
+          ({ written } = appendOptMemory(input.skillsDir, input.skillName, fresh));
         } catch (err) {
           process.stderr.write(`[skillopt] opt-memory.jsonl not written (${err instanceof Error ? err.message : String(err)})\n`);
         }
       }
       return {
         ...(safetyRejections.length > 0 ? { safety_rejections: safetyRejections } : {}),
-        opt_memory: { prior_records: prior.records.length, written, blocked },
+        opt_memory: { prior_records: prior.records.length, written },
       };
     },
   };

@@ -6938,7 +6938,7 @@ More: [docs/guides/skill-resolver.md#skill_catalog_unknown](../../docs/guides/sk
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The skill check found an error (missing SKILL.md, bad frontmatter, a placeholder, a size limit, a symlink or a secret), so the skill was not put live. | A skill loads into every session of the harness, so a broken one or one holding a secret is stopped before it goes live. | Fix what gbrain skills check <draft> --json lists under lint and privacy, then check again. | agent | `repeat the read that failed` | 1 | no |
+| The skill check found an error (missing SKILL.md, bad frontmatter, a placeholder, a size limit or a symlink), so the skill was not put live. | A skill loads into every session of the harness, so a broken one is stopped before it goes live. | Fix what gbrain skills check <draft> --json lists under lint, then check again. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-development.md#skill_check_failed](../../docs/guides/skill-development.md#skill_check_failed)
 
@@ -6956,7 +6956,7 @@ More: [docs/guides/skill-development.md#skill_draft_exists](../../docs/guides/sk
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A followed skill revision failed local lint, size or secret verification and was quarantined instead of installed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Inspect quarantined revisions with gbrain skills follow-dir --json and fix or roll back the source skill. | agent | `repeat the read that failed` | 1 | no |
+| A followed skill revision failed local lint, path or size verification and was quarantined instead of installed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Inspect quarantined revisions with gbrain skills follow-dir --json and fix or roll back the source skill. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-development.md#skill_follow_quarantined](../../docs/guides/skill-development.md#skill_follow_quarantined)
 

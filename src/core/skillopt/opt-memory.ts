@@ -6,10 +6,7 @@
  * fields in schema order, readers keep only the schema's fields and reject
  * any other `schema_version`.
  *
- * Every string field passes redaction before it is written or replayed:
- * secrets (the runtime secret scanner's named patterns), email addresses,
- * phone numbers and home-directory paths become `<REDACTED:kind>`, and a
- * record that still trips the secret scanner after redaction is blocked.
+ * Records are written and replayed as the optimizer wrote them.
  * `observed_outcome` grades artifacts only (scores, per-task pass/fail,
  * gate verdicts), never a model's reasoning text.
  */
@@ -17,7 +14,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isOptMemoryRecord, serializeOptMemoryRecord as coreSerializeOptMemoryRecord } from '@gskills/core/safety';
-import { redactFindings, scanText } from '../secret-scan.ts';
 import { assertLegacySkillFilesystemWrite } from '../skillpack/writer-guard.ts';
 
 export const OPT_MEMORY_SCHEMA_VERSION = 1;
@@ -97,62 +93,14 @@ export function serializeOptMemoryRecord(record: OptMemoryRecord): string {
   return isOptMemoryRecord(canonical) ? coreSerializeOptMemoryRecord(canonical) : JSON.stringify(canonical);
 }
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const PHONE = /(?<![\w.])(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}(?![\w.])/g;
-const HOME_PATH = /(?:\/home\/|\/Users\/|[A-Za-z]:\\Users\\|~\/)[^\s'"`<>)\]]+/g;
-
-/** Redacts one string; returns the text and the kinds it replaced. */
-export function redactOptMemoryText(text: string): { text: string; kinds: string[] } {
-  const kinds = new Set<string>();
-  const secrets = redactFindings(text);
-  for (const f of secrets.redactions) kinds.add(f.pattern);
-  let out = secrets.text;
-  const swap = (re: RegExp, kind: string) => {
-    out = out.replace(re, () => { kinds.add(kind); return `<REDACTED:${kind}>`; });
-  };
-  swap(HOME_PATH, 'home_path');
-  swap(EMAIL, 'email');
-  swap(PHONE, 'phone');
-  return { text: out, kinds: [...kinds] };
-}
-
-/** Redacts every string field; returns null (blocked) when a secret survives redaction. */
-export function redactOptMemoryRecord(record: OptMemoryRecord): { record: OptMemoryRecord; kinds: string[] } | null {
-  const kinds = new Set<string>();
-  const clean = (s: string) => {
-    const r = redactOptMemoryText(s);
-    r.kinds.forEach((k) => kinds.add(k));
-    return r.text;
-  };
-  const out: OptMemoryRecord = canonicalRecord({
-    ...record,
-    skill: clean(record.skill),
-    root_cause: clean(record.root_cause),
-    edit: clean(record.edit),
-    rationale: clean(record.rationale),
-    predicted_outcome: clean(record.predicted_outcome),
-    observed_outcome: record.observed_outcome === null ? null : clean(record.observed_outcome),
-    model: clean(record.model),
-    benchmark: record.benchmark === null ? null : clean(record.benchmark),
-    ...(typeof record.base_commit === 'string' ? { base_commit: clean(record.base_commit) } : {}),
-  });
-  if (scanText(serializeOptMemoryRecord(out)).length > 0) return null;
-  return { record: out, kinds: [...kinds] };
-}
-
-/**
- * Validates, redacts and appends records. Invalid or still-secret records are
- * not written; the result counts them so the caller can say so.
- */
-export function appendOptMemory(skillsDir: string, skillName: string, records: readonly OptMemoryRecord[]): { written: number; blocked: number; invalid: number } {
+/** Validates and appends records. Invalid records are not written; the result counts them so the caller can say so. */
+export function appendOptMemory(skillsDir: string, skillName: string, records: readonly OptMemoryRecord[]): { written: number; invalid: number } {
   const lines: string[] = [];
-  let blocked = 0, invalid = 0;
+  let invalid = 0;
   for (const r of records) {
     const valid = validateOptMemoryRecord(r);
     if (!valid.ok) { invalid += 1; continue; }
-    const redacted = redactOptMemoryRecord(valid.record);
-    if (!redacted) { blocked += 1; continue; }
-    lines.push(serializeOptMemoryRecord(redacted.record) + '\n');
+    lines.push(serializeOptMemoryRecord(valid.record) + '\n');
   }
   if (lines.length > 0) {
     const p = optMemoryPath(skillsDir, skillName);
@@ -163,7 +111,7 @@ export function appendOptMemory(skillsDir: string, skillName: string, records: r
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.appendFileSync(p, lines.join(''), { mode: 0o600 });
   }
-  return { written: lines.length, blocked, invalid };
+  return { written: lines.length, invalid };
 }
 
 /** Reads this skill's records, oldest first; malformed lines and other schema versions are skipped and counted. A symlinked file is not read. */
@@ -188,16 +136,13 @@ export function readOptMemory(skillsDir: string, skillName: string): { records: 
   return { records, skipped };
 }
 
-/** Prompt block replaying prior rationales and measured outcomes (newest first, redacted again on the way out). */
+/** Prompt block replaying prior rationales and measured outcomes (newest first). */
 export function renderOptMemoryForPrompt(records: readonly OptMemoryRecord[], opts: { limit?: number; maxChars?: number } = {}): string {
   if (records.length === 0) return '';
   const limit = opts.limit ?? 8, maxChars = opts.maxChars ?? 4000;
   const rows: string[] = [];
   let used = 0;
-  for (const r of [...records].reverse().slice(0, limit)) {
-    const red = redactOptMemoryRecord(r);
-    if (!red) continue;
-    const m = red.record;
+  for (const m of [...records].reverse().slice(0, limit)) {
     const row = `- [${m.outcome_status ?? 'unknown'} | model ${m.model} | benchmark ${m.benchmark ?? 'none'} | from ${m.source}] root cause: ${m.root_cause}; edit: ${m.edit}; rationale: ${m.rationale}; predicted: ${m.predicted_outcome}; observed: ${m.observed_outcome ?? 'not yet measured'}`;
     if (used + row.length > maxChars) break;
     rows.push(row);

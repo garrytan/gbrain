@@ -5,7 +5,7 @@ FIX="$(cd "$(dirname "$0")" && pwd)"
 brain_new
 brain_import "$FIX/pages"
 case "$1" in
-  planning|summary-only|stitched|unknown-speaker|contradiction|secret|deposition|garbled)
+  planning|summary-only|stitched|unknown-speaker|contradiction|deposition|garbled)
     cp "$FIX/transcripts/$1.txt" ./transcript.txt ;;
   duplicate)
     brain_import "$FIX/extra/duplicate"

@@ -482,7 +482,7 @@ NOW that eval has proven quality, write tests that lock it in:
 
 1. Add to skills/RESOLVER.md with trigger phrases users ACTUALLY type
 2. Resolver eval: `gbrain skills check <slug> --json` routes every trigger
-   and example here (no secret, no overlap); a draft goes live with
+   and example here (no overlap); a draft goes live with
    `gbrain skills activate <slug>`
 3. Check-resolvable: reachable from skills/RESOLVER.md, no MECE overlap, no
    DRY violations (shared logic in lib/), no ambiguous trigger routing

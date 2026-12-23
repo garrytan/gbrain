@@ -53,7 +53,7 @@ skills/my-skill/
       ...
     history.json                    ← append-only run record (D8)
     rejected.json                   ← bounded LRU of rejected edits
-    opt-memory.jsonl                ← redacted record of what each run tried, read by the next run
+    opt-memory.jsonl                ← record of what each run tried, read by the next run
     proposed-scripts/               ← Stage 2 helper-script proposals, for review only
 ```
 

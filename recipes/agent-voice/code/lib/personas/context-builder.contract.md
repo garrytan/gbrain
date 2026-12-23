@@ -23,7 +23,6 @@ layouts replace the file body but keep the function signatures.
  * operator's inner life right now. Mars uses this as background — does NOT
  * recite it back. The format is informational, not a directive.
  *
- * Required: PII scrubbed (phone numbers, emails redacted via REDACT_RE).
  * Required: ≤ 2500 chars (longer is truncated at the boundary).
  *
  * @param {object} opts
@@ -41,7 +40,6 @@ export async function buildMarsContext(opts);
  * this to answer "what's on my calendar" / "any messages" / "what's the
  * status of X" instantly.
  *
- * Required: PII scrubbed.
  * Required: ≤ 2500 chars (longer is truncated).
  *
  * @param {object} opts
@@ -66,7 +64,7 @@ export async function buildVenusContext(opts);
  * shipped example reads `$BRAIN_ROOT/topics/<topicId>.md` and confines the
  * resolved path under `topics/` (defense-in-depth against traversal).
  *
- * Required: PII scrubbed. Required: ≤ 2500 chars. Returns '' when there is no
+ * Required: ≤ 2500 chars. Returns '' when there is no
  * topic, the id is unsafe, or the file is missing → the persona falls back to
  * its generic live context (current behavior).
  *
@@ -120,21 +118,12 @@ For Venus (logistical):
 - Unread message count (if a `messages/inbox.md` or similar exists).
 - One-liner from the most recent meeting transcript (if any).
 
-## PII scrub requirements
+## What goes in
 
-Before returning, run the context string through a PII scrubber:
-
-```js
-const REDACT_RE = {
-  email: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
-  phone: /(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}/g,
-};
-ctx = ctx.replace(REDACT_RE.email, '[email]')
-         .replace(REDACT_RE.phone, '[phone]');
-```
-
-Mars and Venus are configured to never read PII aloud anyway, but
-scrubbing at the context-builder layer is defense-in-depth.
+The caller is the operator, so pass their notes through as they are, phone
+numbers and email addresses included: "what's the number for that contact?"
+needs one. If strangers can reach your agent, as in the Twilio recipe, take out
+whatever they shouldn't hear before you return the string.
 
 ## Failure modes
 

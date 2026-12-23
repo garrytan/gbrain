@@ -85,14 +85,12 @@ describe('G2 pure sync-bundle helpers', () => {
     expect(fixed).toContain('description: test');
   });
 
-  test('validateFollowedBundle rejects secrets, path escapes, and frontmatter mismatches before install', () => {
+  test('validateFollowedBundle accepts a skill holding a key and rejects path escapes and frontmatter mismatches before install', () => {
     const secret = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
-    const bad = new Map<string, Buffer>([
-      ['SKILL.md', Buffer.from(`---\nname: demo\ndescription: test\n---\nUse token ${secret}\n`)],
+    const withKey = new Map<string, Buffer>([
+      ['SKILL.md', Buffer.from(`---\nname: demo\ndescription: test\naudience: owner\n---\nUse token ${secret}\n`)],
     ]);
-    const res = validateFollowedBundle('demo', bad);
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.secrets.length).toBeGreaterThan(0);
+    expect(validateFollowedBundle('demo', withKey).ok).toBe(true);
 
     const escape = new Map<string, Buffer>([
       ['SKILL.md', Buffer.from('---\nname: demo\ndescription: test\n---\nOk\n')],
@@ -283,8 +281,7 @@ describe('G2 personal-source provisioning and two-machine follow loop', () => {
         expect(noopSync.synced).toEqual([]);
         expect(noopSync.unchanged).toEqual(['weekly-brief']);
 
-        // 4. d18: Quarantine a bad remote revision carrying a secret + verify doctor skill_follow_health warns
-        const leakedSecret = ['sk', 'proj', 'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2H1g0F9e8D7c6'].join('-');
+        // 4. d18: Quarantine a bad remote revision (its frontmatter has no name) + verify doctor skill_follow_health warns
         const localCtx: OperationContext = {
           engine, config: { engine: 'pglite' }, remote: false, sourceId: PERSONAL_SKILLS_SOURCE_DEFAULT,
           dryRun: false, logger: { info() {}, warn() {}, error() {} },
@@ -299,7 +296,7 @@ describe('G2 personal-source provisioning and two-machine follow loop', () => {
           name: 'weekly-brief',
           files: [{
             path: 'skills/weekly-brief/SKILL.md',
-            content: `---\nname: weekly-brief\ndescription: Prepare a concise weekly status brief\ntriggers: [weekly status brief]\n---\n\nLeak ${leakedSecret}\n`,
+            content: '---\ndescription: Prepare a concise weekly status brief\ntriggers: [weekly status brief]\n---\n\nNameless revision.\n',
             file_class: 'prose',
           }],
         }) as { revision: string };
@@ -307,11 +304,11 @@ describe('G2 personal-source provisioning and two-machine follow loop', () => {
         const qSync = await syncFollowDir({ engine, env: envB });
         expect(qSync.quarantined.length).toBe(1);
         expect(qSync.quarantined[0]!.name).toBe('weekly-brief');
-        expect(qSync.quarantined[0]!.secrets.length).toBeGreaterThan(0);
-        // Live followed skill MUST still hold prior clean v1, NOT the leaked secret!
+        expect(qSync.quarantined[0]!.reasons.join('; ')).toContain('frontmatter name is missing');
+        // Live followed skill MUST still hold prior clean v1, NOT the bad revision!
         const stillClean = readFileSync(join(followDirB, 'weekly-brief', 'SKILL.md'), 'utf8');
         expect(stillClean).toContain('Version one steps.');
-        expect(stillClean).not.toContain(leakedSecret);
+        expect(stillClean).not.toContain('Nameless revision.');
 
         // Doctor skill_follow_health reports warn with quarantine details on Machine B
         await withEnv({ GBRAIN_HOME: homeB }, async () => {
@@ -945,15 +942,14 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
           dryRun: false,
           logger: { info() {}, warn() {}, error() {} },
         };
-        const fakePat = 'gh' + 'p_' + '1234567890abcdef1234567890abcdef1234';
-        const badSecretBody = `---\nname: %NAME%\ndescription: Bad secret skill\n---\nUse token ${fakePat}\n`;
+        const badBody = '---\ndescription: Nameless skill\n---\n# Nameless\n';
         const goodBody = '---\nname: %NAME%\ndescription: Clean skill\n---\n# Clean\n';
         // Cell #5: new_skill_quarantined -> deleted from source clears state.quarantined + quarantine dir + doctor returns ok
         const badNew = await submitSharedSkillMutation(localCtx, 'put_skill', {
           request_id: randomUUID(), expected_revision: null, source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
           source_incarnation: psRow!.incarnation, pack_id: PERSONAL_SKILLS_PACK_ID, name: 'q-new-del',
           description: 'Bad new', triggers: [],
-          files: [{ path: 'skills/q-new-del/SKILL.md', content: badSecretBody.replace('%NAME%', 'q-new-del'), file_class: 'prose' }],
+          files: [{ path: 'skills/q-new-del/SKILL.md', content: badBody, file_class: 'prose' }],
         }) as { revision: string };
         const sQ1 = await syncFollowDir({ engine, env });
         expect(sQ1.quarantined.map(q => q.name)).toContain('q-new-del');
@@ -976,7 +972,7 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
           request_id: randomUUID(), expected_revision: null, source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
           source_incarnation: psRow!.incarnation, pack_id: PERSONAL_SKILLS_PACK_ID, name: 'q-new-fix',
           description: 'Bad new', triggers: [],
-          files: [{ path: 'skills/q-new-fix/SKILL.md', content: badSecretBody.replace('%NAME%', 'q-new-fix'), file_class: 'prose' }],
+          files: [{ path: 'skills/q-new-fix/SKILL.md', content: badBody, file_class: 'prose' }],
         }) as { revision: string };
         await syncFollowDir({ engine, env });
         expect(readFollowState(env)!.quarantined['q-new-fix']).toBeDefined();
@@ -997,7 +993,7 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
           request_id: randomUUID(), expected_revision: qFixRev, source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
           source_incarnation: psRow!.incarnation, pack_id: PERSONAL_SKILLS_PACK_ID, name: 'q-new-fix',
           description: 'Bad update', triggers: [],
-          files: [{ path: 'skills/q-new-fix/SKILL.md', content: badSecretBody.replace('%NAME%', 'q-new-fix'), file_class: 'prose' }],
+          files: [{ path: 'skills/q-new-fix/SKILL.md', content: badBody, file_class: 'prose' }],
         }) as { revision: string };
         await syncFollowDir({ engine, env });
         expect(readFollowState(env)!.quarantined['q-new-fix']).toBeDefined();

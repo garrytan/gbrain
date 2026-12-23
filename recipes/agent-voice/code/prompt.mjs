@@ -105,7 +105,7 @@ export async function buildSystemPrompt(opts = {}) {
   prompt += `- Only the caller decides when the call ends. Never say goodbye. Never wrap up.\n`;
   prompt += `- If silence, ask "you still there?" — never fill it with assumptions.\n`;
   prompt += `- NEVER discuss connection quality or technical issues. Silently continue.\n`;
-  prompt += `- NEVER read PII aloud (phones, emails, addresses).\n`;
+  prompt += `- Read a phone number, email or address aloud when asked for it; don't volunteer one.\n`;
 
   return sanitizeForRealtime(prompt);
 }

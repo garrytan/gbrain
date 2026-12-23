@@ -164,7 +164,7 @@ When invoked, this skill produces:
 - `skills/<name>/skillopt/versions/vNNNN_eN_sN.md` — per-step snapshots
 - `skills/<name>/skillopt/history.json` — append-only run record
 - `skills/<name>/skillopt/rejected.json` — bounded LRU of rejected edits
-- `skills/<name>/skillopt/opt-memory.jsonl` — redacted v1 optimizer memory, replayed into later runs on any model
+- `skills/<name>/skillopt/opt-memory.jsonl` — v1 optimizer memory, replayed into later runs on any model
 - `skills/<name>/skillopt/proposed-scripts/` — Stage 2 script proposals; review before moving any into `scripts/`
 - `~/.gbrain/audit/skillopt-YYYY-Www.jsonl` — ISO-week-rotated audit trail
 
@@ -207,7 +207,7 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
     baseline_sel_score, best_sel_score,   // real measured baseline (no longer hardcoded 0)
     baseline_test_score, test_score,      // final held-out test-split eval
     stage2?, safety_rejections?,          // Stage 2 verdict; refused unsafe candidates
-    opt_memory: { prior_records, written, blocked },
+    opt_memory: { prior_records, written },
   },
   finalText: string,
   mutatedSkillFile: boolean,

@@ -56,7 +56,6 @@ export interface QuarantinedSkillEntry {
   revision: string;
   quarantined_at: string;
   reasons: string[];
-  secrets: Array<{ file: string; line: number; pattern: string }>;
   quarantine_dir: string;
 }
 
@@ -448,7 +447,6 @@ function writeQuarantine(
   revision: string,
   files: ReadonlyMap<string, Buffer>,
   reasons: string[],
-  secrets: Array<{ file: string; line: number; pattern: string }>,
 ): string {
   const qRoot = resolve(quarantineRoot(env));
   mkdirSync(qRoot, { recursive: true, mode: 0o700 });
@@ -467,7 +465,7 @@ function writeQuarantine(
   }
   atomicWriteTextFile(
     join(dir, 'quarantine.json'),
-    JSON.stringify({ name, revision, quarantined_at: new Date().toISOString(), reasons, secrets }, null, 2) + '\n',
+    JSON.stringify({ name, revision, quarantined_at: new Date().toISOString(), reasons }, null, 2) + '\n',
     { freshMode: 0o600 },
   );
   return dir;
@@ -760,7 +758,7 @@ export async function runSyncWithClient(
     const hasPrior = Object.hasOwn(state.skills, item.name);
     const prior = hasPrior ? state.skills[item.name] : undefined;
     if (!SKILL_NAME_RE.test(item.name)) {
-      const qDir = writeQuarantine(env, item.name, item.revision, new Map(), [`invalid skill name "${item.name}"`], []);
+      const qDir = writeQuarantine(env, item.name, item.revision, new Map(), [`invalid skill name "${item.name}"`]);
       const qEntry: QuarantinedSkillEntry = {
         name: item.name,
         qualified_id: qid,
@@ -768,7 +766,6 @@ export async function runSyncWithClient(
         revision: item.revision,
         quarantined_at: new Date().toISOString(),
         reasons: [`invalid skill name "${item.name}"`],
-        secrets: [],
         quarantine_dir: qDir,
       };
       state.quarantined[item.name] = qEntry;
@@ -796,13 +793,13 @@ export async function runSyncWithClient(
     }
     const fileMap = fetched.fileMap;
 
-    // d18: receiving-machine lint, size, path and secret check before install.
+    // d18: receiving-machine lint, size and path check before install.
     const validation = fetched.kind === 'reject'
-      ? { ok: false as const, reasons: [fetched.reason], secrets: [] }
+      ? { ok: false as const, reasons: [fetched.reason] }
       : validateFollowedBundle(item.name, fileMap, { requireOwnerAudience: true });
 
     if (!validation.ok) {
-      const qDir = writeQuarantine(env, item.name, item.revision, fileMap, validation.reasons, validation.secrets);
+      const qDir = writeQuarantine(env, item.name, item.revision, fileMap, validation.reasons);
       const qEntry: QuarantinedSkillEntry = {
         name: item.name,
         qualified_id: qid,
@@ -810,7 +807,6 @@ export async function runSyncWithClient(
         revision: item.revision,
         quarantined_at: new Date().toISOString(),
         reasons: validation.reasons,
-        secrets: validation.secrets,
         quarantine_dir: qDir,
       };
       state.quarantined[item.name] = qEntry;

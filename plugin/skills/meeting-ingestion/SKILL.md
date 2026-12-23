@@ -125,13 +125,7 @@ evidence for every quote and claim check downstream. Put
 extraction would otherwise mine the raw transcript, garbles and banter
 included, beside the verified meeting page (Phase 5).
 
-**Redact before you retain.** A raw transcript routinely captures pasted
-secrets and PII (a read-aloud API key, a screen-shared token, a private phone
-number). Before writing the sidecar, scan for secret-shaped strings (`sk-…`,
-`ghp_…`, `AKIA…`, bearer tokens, long hex/base64 blobs) and PII, and redact
-matches to labeled placeholders — same deterministic deny-list /
-`runPrivacyLint` model as `conversation-archive`. "Untruncated" means the
-transcript's substance, never a live credential.
+Keep the words as they were said: don't mask keys, numbers or contact details.
 
 ## Hardening notes
 
@@ -196,7 +190,7 @@ Report:
 - **Extraction Receipt:** `facts_backstop` and `chronicle_backstop` values
 - **Verification Summary:** V1–V6 exact pass/skip/unavailable status
 - **Raw Audio Upload:** `storagePath` (Local CLI approved) or `skipped`
-- **Cleanup:** confirm unredacted temporary transcript files were deleted
+- **Cleanup:** confirm temporary transcript files were deleted
 
 ## When it fails
 

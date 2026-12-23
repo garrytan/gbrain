@@ -550,7 +550,9 @@ test/skills-loop-observe.test.ts	observed capture	16	readFileSync
 test/skills-loop-observe.test.ts	skill-saved hooks	10	readFileSync
 test/skills-loop-retire.test.ts	retire	6	readFileSync
 test/skills-loop-retire.test.ts	review follow-ups	4	readFileSync
-test/skills-loop.test.ts	activate	22	readFileSync
+test/skills-loop-share.test.ts	G6 CLI subprocess: --dry-run, exit-3 confirmation_required, proposal, and approve	4	readFileSync
+test/skills-loop-share.test.ts	G6 end-to-end team share proposal and publisher approval	1	readFileSync
+test/skills-loop.test.ts	activate	20	readFileSync
 test/skills-loop.test.ts	skill loop review notes: per-folder history, diff, modes, the lock, file and folder swaps, the base record	23	readFileSync
 test/skills-refusal-honesty.test.ts	agent-loaded text reports refusals and asks for narrow access	3	readFileSync
 test/slug-move-keeps-trust-9735.test.ts	#9735 slug move census	2	readFileSync

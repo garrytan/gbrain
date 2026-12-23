@@ -31,7 +31,6 @@ searchable.
 | Brain identity & sharing check | `gbrain status` | `whoami` | `whoami` |
 | Native transcript import | `gbrain transcripts ingest <path-or-glob> --format <fmt> [--provider <slug>] [--dry-run]` | CLI via `exec` | Unavailable (use Manual Lane) |
 | Native gap status | `gbrain transcripts status` | CLI via `exec` | Unavailable |
-| Native secret audit (importer-stamped pages only) | `gbrain transcripts audit-secrets [--source-id <S>] --json` | CLI via `exec` | Unavailable (use Manual verification) |
 | Exact dedup lookup | `gbrain list --slug-prefix conversations/<p>/ --where origin_id=<id>` | `list_pages { slug_prefix, where: { origin_id } }` | `list_pages { slug_prefix, where: { origin_id } }` (paginate with `updated_after` + `updated_after_slug`) |
 | Exact/keyword leak check | `gbrain search-exact "<phrase>"` | `search_exact` | `search { query: "<phrase>", match: "keyword", slug_prefix: "conversations/<p>/" }` |
 | Write / update / append | `gbrain put`, `gbrain append`, `gbrain import <wave-dir> --allow-noncanonical-root --no-embed` | `put_page`, `edit_page`, `append_page` | `put_page`, `edit_page` (split >1 MB into part pages) |
@@ -41,9 +40,9 @@ searchable.
 
 - **Bind discovery, filing, and read-back to one connection:** check transport once via `<root>/bin/gbrain whoami --json` (or MCP `whoami`), and run all writes and verification reads on that **same** MCP connection or verified absolute `<root>/bin/gbrain` launcher — never mix MCP `whoami` with ambient `gbrain` on `PATH`. Never treat a remote thin-client binary as a local engine, never probe local Postgres/PGLite or `~/.gbrain`, and never infer host CLI authority from `transport === "stdio"` alone.
 - **Personal-visibility gate before private imports:** `whoami.shared === false` alone cannot guarantee personal-only access (a new team brain with no other members yet returns `shared: false`, `whoami.shared` omits unbound tokens/OAuth clients without a `member_id`, and `audience: owner` in frontmatter adds no reader restriction). Before importing private chats over a remote connection, require **both** `whoami.shared === false` and independent confirmation of effective destination readers (including unbound tokens/OAuth clients) and personal audience (or verified folder reader restrictions, or explicit user consent to shared/team visibility); otherwise stop and stage locally.
-- **Route to Manual Lane (OAuth & legacy):** Native Lane commands (`gbrain transcripts ingest`, `gbrain transcripts status`, `gbrain transcripts audit-secrets`, `gbrain import`, `gbrain sync`, `gbrain extract-conversation-facts`, `gbrain embed`, `gbrain config set`) are **host-only** (`requires_local_engine`, `fix.actor: "host_admin"`). `gbrain delete <slug> --purge` is also host-only, but routes to `delete_page` and is refused server-side with `permission_denied` without deleting the page (non-purge `gbrain delete` routes to remote `delete_page`). Verify effective write permission (`"write"` or `"admin"` in `scopes`) and `write_source !== null` (honoring `direct_write.prefixes` when present), plus `put_page`, `append_page`, `list_pages`, `search`, and `get_write_request` in `available_operations` (when `whoami` omits `available_operations` or `direct_write` on `legacy` or older hosts, check `gbrain://capabilities` / MCP `capabilities` or fall back to effective `scopes` and `write_source`). Then run **Step 3B (Manual Lane)** on that same bound connection, pinning all dedup lookups (`list_pages`), collision checks, mutations, and verification reads to `whoami.write_source` (`source_id` / `--source`) on federated connections.
+- **Route to Manual Lane (OAuth & legacy):** Native Lane commands (`gbrain transcripts ingest`, `gbrain transcripts status`, `gbrain import`, `gbrain sync`, `gbrain extract-conversation-facts`, `gbrain embed`, `gbrain config set`) are **host-only** (`requires_local_engine`, `fix.actor: "host_admin"`). `gbrain delete <slug> --purge` is also host-only, but routes to `delete_page` and is refused server-side with `permission_denied` without deleting the page (non-purge `gbrain delete` routes to remote `delete_page`). Verify effective write permission (`"write"` or `"admin"` in `scopes`) and `write_source !== null` (honoring `direct_write.prefixes` when present), plus `put_page`, `append_page`, `list_pages`, `search`, and `get_write_request` in `available_operations` (when `whoami` omits `available_operations` or `direct_write` on `legacy` or older hosts, check `gbrain://capabilities` / MCP `capabilities` or fall back to effective `scopes` and `write_source`). Then run **Step 3B (Manual Lane)** on that same bound connection, pinning all dedup lookups (`list_pages`), collision checks, mutations, and verification reads to `whoami.write_source` (`source_id` / `--source`) on federated connections.
 - **Large-page `trust_tier` preservation (`external_untrusted`):** keep **one page per `origin_id`** (never split into colliding multi-part `put_page` calls with the same `origin_id`). Whenever the JSON-encoded request frame exceeds the direct-frame cap (even for raw files slightly under 1 MB), thin-client `gbrain put <slug> --file <path>` switches to chunked `commit_page_upload` without forwarding `--content-origin tool_output` (recording `agent_written`), and bare host `gbrain import` assigns `operator_curated`. Use a write path that preserves `content_origin: "tool_output"` through commit — direct MCP upload session (`commit_page_upload` with `content_origin: "tool_output"` when available) or local CLI `gbrain put <slug> --file <path> --content-origin tool_output` on the brain host — and verify `get_page` read-back returns `trust_tier: "external_untrusted"` before reporting success.
-- **Isolated state & patterns:** a managed thin-client launcher exports `GBRAIN_HOME=<root>` only inside its child process, not in the caller shell. Resolve optional private-pattern regexes explicitly from the verified installation root `<root>/.gbrain/harvest-private-patterns.txt` rather than an ambient `${GBRAIN_HOME:-$HOME}` shell fallback (which silently skips an installation-specific pattern file).
+- **Isolated state & patterns:** a managed thin-client launcher exports `GBRAIN_HOME=<root>` only inside its child process, not in the caller shell.
 - **Fact extraction:** skip host-only `gbrain extract-conversation-facts` in remote mode and report `Fact extraction: skipped (host-only CLI)` (per-note MCP `extract_facts` or quarantined `gbrain extract-entities` runs only when explicitly requested and callable on the bound connection).
 
 ## Choose the Right Lane
@@ -63,7 +62,7 @@ searchable.
    GBrain MCP, or imports manual-only providers (**Gemini**, **Cursor**, custom
    JSON/Markdown exports).
 
-## Step 1: Preflight, Shared-Brain Check & Complete Redaction Scan
+## Step 1: Preflight & Shared-Brain Check
 
 Before writing any page on either lane:
 
@@ -72,28 +71,13 @@ Before writing any page on either lane:
    brain** or a **shared / team workspace** (on Hosted GBrain, every workspace
    member can read `conversations/`). If shared, stop and require explicit
    confirmation before importing private AI chats.
-2. **Inspect the export locally without echoing secrets:** unzip consumer ZIP
+2. **Inspect the export locally:** unzip consumer ZIP
    archives into a private local staging directory (`chmod 700`) to obtain
    `conversations.json` (or export files). Count total threads, date range,
    approximate byte size, and detect oversized threads (>1 MB or >24 MiB hard
    ceiling).
-3. **Complete pre-write secret & PII scan (every persisted field):** scan the
-   entire working export — **all turns, titles, slugs, and source URIs** (not
-   merely sample turns) — using a deterministic local pre-pass for:
-   - API keys & tokens (`sk-`, `ghp_`, `gho_`, `xoxb-`, `xoxp-`, `AKIA`,
-     `AIza`, `Bearer `, `-----BEGIN ... PRIVATE KEY-----`, signed query
-     params like `X-Amz-Signature=`, `token=`, `password=`)
-   - Passwords, recovery codes, seed phrases, session cookies
-   - Government/financial IDs (SSN, credit card, routing/account numbers)
-   - Personal phone numbers, street addresses, or private emails the user did
-     not explicitly approve keeping
-   Replace every match with `<REDACTED:labeled_credential>` (or kind-tagged
-   `<REDACTED:api_key>`, `<REDACTED:private_key>`, `<REDACTED:pii>`) so one
-   pattern matches both Native and Manual lanes. Never print raw secret values
-   into chat logs.
-   - If the Native Lane's built-in scanner cannot cover arbitrary PII present
-     in the export, redact a staged copy locally first or switch to the Manual
-     Lane.
+3. **Keep the words:** import the turns as they are. Don't mask keys, numbers,
+   addresses or contact details; leave something out only when the user asks.
 
 ## Step 2: Paid-Flow Disclosure, Approval Preview & Canary Receipt Check
 
@@ -104,8 +88,7 @@ Present one concise consent preview before writing:
 - **Exact input path & lane:** Native search copy vs Manual verbatim archive,
   exact destination prefix (`conversations/<provider>/` or
   `conversations/sessions/`).
-- **Counts & redactions:** thread count, date range, oversized threads split or
-  skipped, and total redacted spans by category (never raw values).
+- **Counts:** thread count, date range, oversized threads split or skipped.
 - **Real paid-flow disclosure (exact GBrain eligibility):**
   - `type: conversation` pages **skip** page-write `facts_backstop`
     (`conversation_pipeline`), so `facts_backstop: false` is a harmless belt
@@ -142,12 +125,6 @@ queued, stop immediately.
    ```
 4. Check gaps with `gbrain transcripts status` (found vs imported table;
    content-hash skip prevents duplicates).
-5. Run native secret audit:
-   ```bash
-   gbrain transcripts audit-secrets --json
-   # Pass --source-id <brain-source-id> when targeting a specific brain source
-   ```
-
 ## Step 3B: Manual Lane (Verbatim Archive / Hosted MCP / Gemini / Cursor)
 
 ### Page & Turn Format (Parseable by GBrain)
@@ -214,17 +191,6 @@ gbrain embed --stale --pace
 gbrain sync --source <id> --no-pull --pace
 ```
 
-### Manual Lane Secret Verification (Mandatory)
-
-`gbrain transcripts audit-secrets` **only scans importer-stamped pages**
-(`transcript_import` frontmatter) and returns 0 scanned for Manual Lane pages.
-Therefore Manual Lane verification MUST run:
-1. Complete pre-write scan of every staged file (all fields + turns), AND
-2. Post-write prefix check for canonical secret markers (`sk-`, `ghp_`,
-   `AKIA`, `BEGIN PRIVATE KEY`, `password:`) via `gbrain search-exact` (CLI)
-   or `search { query, match: "keyword", slug_prefix: "conversations/<provider>/" }`
-   (Hosted MCP). Report honestly which check actually ran.
-
 ## Step 4: Optional Scoped Fact Extraction (Local CLI Only)
 
 Only after the user agrees to paid fact extraction after archival, preview free
@@ -246,27 +212,14 @@ setting it to `off` or `shadow` also bypasses the default cron skip unless
 On Hosted MCP, report `Fact extraction: skipped (no slug-scoped batch op on
 Hosted MCP)` — never invoke per-turn `extract_facts` with a `slug` parameter.
 
-## Leak Recovery
-
-If a real credential is found on an already-written page:
-1. **Tell the user immediately to rotate the leaked credential.**
-2. State plainly that in-place redaction (`edit_page` / `put_page`) does
-   **not** scrub prior page revisions, git history, synced copies, or backups.
-3. Only if the user explicitly confirms permanent removal of the entire page
-   (losing all turns and revisions), run:
-   ```bash
-   gbrain delete <slug> --expected-revision <rev> --purge
-   ```
-
 ## Contract
 
 - **Inputs:** exported AI chat files (`conversations.json`, ZIP archives) or local agent session logs.
-- **Guarantees:** checks personal-vs-shared visibility, redacts credentials/PII across every persisted field before writing, discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
+- **Guarantees:** checks personal-vs-shared visibility, discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
 
 ## Anti-Patterns
 
 - Mixing Native and Manual lanes for the same provider (breaks gap tracking and causes duplicates).
-- Treating `gbrain transcripts audit-secrets` as coverage for Manual Lane pages (it scans only importer-stamped pages).
 - Splitting a conversation under 24 MiB into part pages on local CLI or telling users to delete original exports after a Native search-copy import.
 - Importing private chats into a shared workspace without explicit confirmation.
 
@@ -286,6 +239,6 @@ Report:
 - **Imported / Updated / Skipped / Split:** exact counts and prefix
 - **Extraction Receipt:** `facts_backstop` and `chronicle_backstop` values read
   from the canary receipt
-- **Verification Ran:** `transcripts audit-secrets` (Native) or pre-write full
-  scan + post-write `search-exact` / keyword `search` (Manual)
+- **Verification Ran:** `transcripts status` (Native) or read-back of a sample
+  against the export (Manual)
 - **Cleanup:** confirm temporary unzipped staging directories were deleted

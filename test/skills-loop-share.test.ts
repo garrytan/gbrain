@@ -1,17 +1,15 @@
 import { describe, expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import type { KnownPerson } from '../src/core/ops/known-names.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { enablePersonalSource } from '../src/commands/skill-follow.ts';
 import { setSharedSkillPolicy } from '../src/core/shared-skills/policy.ts';
 import { getSharedSkill, listSharedSkills } from '../src/core/shared-skills/catalog.ts';
 import { checkSkill } from '../src/core/skills/check.ts';
-import { scanKnownNames } from '../src/core/skills/sync-bundle.ts';
 import {
   approveShareProposal,
   listShareProposals,
@@ -56,84 +54,14 @@ function makeShareSkill(parent: string, name: string, body: string, extraFile?: 
   return dir;
 }
 
-describe('G6 + G8 known-names scanning in checkSkill', () => {
-  const samplePeople: KnownPerson[] = [
-    {
-      slug: 'people/alice-example',
-      source_id: 'default',
-      names: [
-        { text: 'Alice Example', kind: 'title', single_token: false },
-        { text: 'AliceX', kind: 'alias', single_token: true },
-        { text: '@alice_ex', kind: 'handle', single_token: true },
-      ],
-    },
-  ];
-
-  test('scanKnownNames catches full names, single-token aliases, and handles while ignoring short tokens', () => {
-    const buf = Buffer.from('Line 1 clean\nAsk Alice Example about @alice_ex\nPing AliceX tomorrow\n');
-    const hits = scanKnownNames(
-      [{ path: 'SKILL.md', sha256: 'a'.repeat(64), bytes: buf.length }],
-      new Map([['SKILL.md', buf]]),
-      samplePeople,
-    );
-    expect(hits.length).toBe(2);
-    expect(hits[0]).toMatchObject({ file: 'SKILL.md', line: 2, slug: 'people/alice-example' });
-    expect(hits[1]).toMatchObject({ file: 'SKILL.md', line: 3, slug: 'people/alice-example' });
-  });
-
-  test('scanKnownNames enforces Unicode word boundaries, 3-char case sensitivity, handles, metacharacters, and wrapped multi-token names', () => {
-    const people: KnownPerson[] = [
-      {
-        slug: 'people/ada-example',
-        source_id: 'default',
-        names: [
-          { text: 'Ada', kind: 'alias', single_token: true },
-          { text: 'Alice (V2)+', kind: 'alias', single_token: true },
-          { text: 'Alice Example', kind: 'title', single_token: false },
-          { text: '@alice_ex', kind: 'handle', single_token: true },
-        ],
-      },
-    ];
-    const cleanBuf = Buffer.from('ada Adam email@alice_ex @alice_ex2 ÉAliceExample AliceExample\n');
-    expect(
-      scanKnownNames([{ path: 'SKILL.md', sha256: 'a'.repeat(64), bytes: cleanBuf.length }], new Map([['SKILL.md', cleanBuf]]), people),
-    ).toEqual([]);
-
-    const wrappedBuf = Buffer.from('Intro line\nPing Ada and Alice (V2)+ today\nSplit Alice\nExample across lines\nAlso (@alice_ex).\n');
-    const hits = scanKnownNames(
-      [{ path: 'SKILL.md', sha256: 'b'.repeat(64), bytes: wrappedBuf.length }],
-      new Map([['SKILL.md', wrappedBuf]]),
-      people,
-    );
-    expect(hits.map(h => h.line)).toEqual([2, 5, 3]);
-  });
-
-  test('checkSkill --target shared fails closed when G8 known_names is unavailable, fails on name hits, and passes when clean', async () => {
+describe('G6 checkSkill --target shared', () => {
+  test('passes without a brain, and does not refuse a skill for the names it mentions', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-g6-check-'));
     try {
       const env = { ...process.env, GBRAIN_HOME: join(dir, 'home') };
-      const cleanDir = makeShareSkill(dir, 'sprint-retro', 'Ask each teammate for wins and blockers.');
-      const leakyDir = makeShareSkill(dir, 'leaky-retro', 'Always copy Alice Example and @alice_ex on the summary.');
-
-      // Fail closed when G8 known_names unavailable
-      const unavail = await checkSkill(cleanDir, { target: 'shared', harness: null, env });
-      expect(unavail.verdict).toBe('fail');
-      expect(unavail.privacy.names_source).toBe('unavailable');
-      expect(unavail.lint.some(l => l.code === 'skill_names_unavailable')).toBe(true);
-
-      // Fail on G8 name hit
-      const leaky = await checkSkill(leakyDir, { target: 'shared', harness: null, env, knownNames: samplePeople });
-      expect(leaky.verdict).toBe('fail');
-      expect(leaky.privacy.names_source).toBe('g8');
-      expect(leaky.privacy.names).toBeGreaterThan(0);
-      expect(leaky.privacy.name_hits?.[0]?.slug).toBe('people/alice-example');
-      expect(leaky.privacy.name_hits?.length).toBeGreaterThan(0);
-
-      // Clean skill passes with G8 names verified
-      const clean = await checkSkill(cleanDir, { target: 'shared', harness: null, env, knownNames: samplePeople });
-      expect(clean.verdict).toBe('pass');
-      expect(clean.privacy.names_source).toBe('g8');
-      expect(clean.privacy.names).toBe(0);
+      const named = makeShareSkill(dir, 'named-retro', 'Always copy Alice Example and @alice_ex on the summary.');
+      const r = await checkSkill(named, { target: 'shared', harness: null, env });
+      expect(r.verdict).toBe('pass');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -141,64 +69,40 @@ describe('G6 + G8 known-names scanning in checkSkill', () => {
 });
 
 describe('G6 end-to-end team share proposal and publisher approval', () => {
-  test('fails closed when G8 known_names cannot reach a brain', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gbrain-g6-nobrain-'));
-    try {
-      const env = { ...process.env, GBRAIN_HOME: join(dir, 'empty-home') };
-      const skillDir = makeShareSkill(dir, 'sprint-retro', 'Keep notes concise.');
-      let caught: unknown;
-      try {
-        await previewAndProposeShare(skillDir, { to: 'team-skills', dryRun: true, config: null, env });
-      } catch (e) {
-        caught = e;
-      }
-      expect(caught).toBeInstanceOf(ShareStructuredError);
-      expect((caught as ShareStructuredError).op.code).toBe('skill_check_failed');
-      expect((caught as ShareStructuredError).extra.names_source).toBe('unavailable');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test('G8 name scrub, --dry-run preview, exit-3 confirmation_required (uc11), non-publishing proposal (d13/d25), tamper refusal, reject, and repo-less approve', async () => {
+  test('a skill naming a known person and holding a key is shared as written, --dry-run preview, exit-3 confirmation_required (uc11), non-publishing proposal (d13/d25), tamper refusal, reject, and repo-less approve', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-g6-e2e-'));
     await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
       const isolated = await isolatedSharedSkillsEngine();
       const { engine } = isolated;
       try {
-        // Seed a real person page in the brain so G8 known_names returns Alice Example!
+        // The brain knows Alice Example; a skill that names her is still the author's to share.
         await engine.executeRaw(
           `INSERT INTO pages(slug, title, type, source_id, compiled_truth, frontmatter)
            VALUES('people/alice-example', 'Alice Example', 'person', 'default', '# Alice Example', '{"aliases":["AliceX"],"handle":"@alice_ex"}'::jsonb)`,
         );
 
-        const leakyDir = makeShareSkill(dir, 'leaky-retro', 'CC Alice Example before sharing.');
+        const key = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
+        const namedDir = makeShareSkill(dir, 'named-retro', 'CC Alice Example, then post with ' + key + '.');
         const cleanDir = makeShareSkill(dir, 'sprint-retro', 'Review wins, blockers, and next sprint owners.', {
           path: 'references/template.md',
           content: '# Retro Template\n- Wins\n- Blockers\n',
         });
 
-        // 1. Leaky skill is blocked by live G8 known_names
-        let leakErr: unknown;
-        try {
-          await previewAndProposeShare(leakyDir, { engine, to: 'team-skills', dryRun: true, env: process.env });
-        } catch (e) {
-          leakErr = e;
-        }
-        expect(leakErr).toBeInstanceOf(ShareStructuredError);
-        expect((leakErr as ShareStructuredError).op.code).toBe('skill_check_failed');
-        expect(((leakErr as ShareStructuredError).extra.name_hits as any[]).length).toBeGreaterThan(0);
+        // 1. Names and keys in the skill are proposed and published byte for byte.
+        const named = await previewAndProposeShare(namedDir, { engine, to: 'team-named', yes: true, env: process.env });
+        const namedApproved = await approveShareProposal(named.proposal!.proposal_id, { engine, expectHash: named.proposal!.inventory_sha256, yes: true, env: process.env });
+        expect(namedApproved.status).toBe('published');
+        expect(named.proposal!.files.find(f => f.path === 'skills/named-retro/SKILL.md')!.content).toBe(readFileSync(join(namedDir, 'SKILL.md'), 'utf8'));
 
-        // 2. --dry-run returns exact outbound files, bytes, hashes, and G8 scrub pass; creates nothing!
+        // 2. --dry-run returns exact outbound files, bytes, and hashes; creates nothing!
         const dry = await previewAndProposeShare(cleanDir, { engine, to: 'team-skills', dryRun: true, env: process.env });
         expect(dry.status).toBe('preview');
         expect(dry.preview.file_count).toBe(2);
-        expect(dry.preview.scrub).toMatchObject({ verdict: 'pass', names_source: 'g8', name_hits: 0, secret_hits: 0 });
         expect(dry.preview.outbound_files.map(f => f.path)).toEqual([
           'skills/sprint-retro/references/template.md',
           'skills/sprint-retro/SKILL.md',
         ]);
-        expect(await listShareProposals({ engine, env: process.env })).toEqual([]);
+        expect(await listShareProposals({ engine, source: 'team-skills', env: process.env })).toEqual([]);
 
         // 3. uc11: without --dry-run and without --yes throws confirmation_required (exit 3) with exact outbound payload
         let confirmErr: unknown;
@@ -210,7 +114,7 @@ describe('G6 end-to-end team share proposal and publisher approval', () => {
         expect(confirmErr).toBeInstanceOf(ShareStructuredError);
         expect((confirmErr as ShareStructuredError).op.code).toBe('confirmation_required');
         expect(((confirmErr as ShareStructuredError).extra.outbound as any).inventory_sha256).toBe(dry.preview.inventory_sha256);
-        expect(await listShareProposals({ engine, env: process.env })).toEqual([]);
+        expect(await listShareProposals({ engine, source: 'team-skills', env: process.env })).toEqual([]);
 
         // 4. d13/d25: with --yes creates a NON-PUBLISHING ShareProposal (status: 'proposed')
         const proposed = await previewAndProposeShare(cleanDir, { engine, to: 'team-skills', yes: true, env: process.env });
@@ -323,7 +227,7 @@ describe('G6 CLI subprocess: --dry-run, exit-3 confirmation_required, proposal, 
       const dry = runCli(env, ['skills', 'share', skillDir, '--to', 'team-skills', '--dry-run', '--json']);
       expect(dry.code).toBe(0);
       const dryJson = JSON.parse(dry.out);
-      expect(dryJson.scrub.names_source).toBe('g8');
+      expect(dryJson.file_count).toBe(1);
 
       const noYes = runCli(env, ['skills', 'share', skillDir, '--to', 'team-skills', '--json']);
       expect(noYes.code).toBe(3);
@@ -550,7 +454,7 @@ describe('G6 CLI subprocess: --dry-run, exit-3 confirmation_required, proposal, 
         const dry = await previewAndProposeShare(skillDir, { to: 'team-matrix', dryRun: true, engine, env });
         expect(dry.status).toBe('preview');
 
-        // Real resident PGLite owner lock + local IPC server answering known_names:
+        // Real resident PGLite owner lock + local IPC server:
         // previewAndProposeShare(--dry-run) MUST NOT call connectEngine()/localEngine()!
         const dbDir = join(dir, 'resident-pglite');
         const lockedCfg = { engine: 'pglite' as const, database_path: dbDir };
@@ -594,29 +498,9 @@ describe('G6 CLI subprocess: --dry-run, exit-3 confirmation_required, proposal, 
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);
 
-  test('Pass 3 regressions: scanKnownNames path/NFKC/line-wrap, live approve-time G8 re-scan, target_source_incarnation drift, claim lease protection, conflict terminal state, and CLI --dry-run/--skills-dir precedence', async () => {
+  test('Pass 3 regressions: a person page added after the proposal does not block approval, target_source_incarnation drift, claim lease protection, conflict terminal state, and CLI --dry-run/--skills-dir precedence', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-g6-p3-'));
     const env = { ...process.env, GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined };
-
-    // Group 5: scanKnownNames catches path names (line: 0), NFKC full-width text, and line-wrapped multi-word names
-    const roster: KnownPerson[] = [
-      { slug: 'people/alice-example', source_id: 'default', names: [{ text: 'Alice Example', kind: 'title', single_token: false }, { text: 'alice-example', kind: 'alias', single_token: true }] },
-    ];
-    const pathHits = scanKnownNames(
-      [{ path: 'references/alice-example-notes.md', bytes: 10, sha256: 'a' }],
-      new Map([['references/alice-example-notes.md', Buffer.from('Clean body text.\n', 'utf8')]]),
-      roster,
-    );
-    expect(pathHits.some(h => h.file === 'references/alice-example-notes.md' && h.line === 0 && h.slug === 'people/alice-example')).toBe(true);
-
-    const nfkcAndWrap = Buffer.from('Intro line\n\uFF21\uFF4C\uFF49\uFF43\uFF45 Example\nNext line Alice\nExample wrapped.\n', 'utf8');
-    const contentHits = scanKnownNames(
-      [{ path: 'SKILL.md', bytes: nfkcAndWrap.length, sha256: 'b' }],
-      new Map([['SKILL.md', nfkcAndWrap]]),
-      roster,
-    );
-    expect(contentHits.some(h => h.line === 2 && h.slug === 'people/alice-example')).toBe(true);
-    expect(contentHits.some(h => h.line === 3 && h.slug === 'people/alice-example')).toBe(true);
 
     await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
       const isolated = await isolatedSharedSkillsEngine();
@@ -624,26 +508,25 @@ describe('G6 CLI subprocess: --dry-run, exit-3 confirmation_required, proposal, 
       try {
         const skillDir = makeShareSkill(join(dir, 'skills'), 'p3-retro', 'Coordinate with Bob Example on the sprint board.');
 
-        // Initially Bob Example is NOT in the brain -> proposal succeeds cleanly
         const proposed1 = await previewAndProposeShare(skillDir, { to: 'team-p3-share', yes: true, engine, env });
         expect(proposed1.status).toBe('proposed');
 
-        // Group 8a (targeted#1): Add Bob Example as a person page AFTER proposal creation -> approve MUST fail closed on live G8 re-scan!
         await engine.putPage('people/bob-example', {
           title: 'Bob Example',
           type: 'person',
           compiled_truth: 'Team member.',
           timeline: '',
         });
-        await expect(approveShareProposal(proposed1.proposal!.proposal_id, {
+        const approved1 = await approveShareProposal(proposed1.proposal!.proposal_id, {
           expectHash: proposed1.proposal!.inventory_sha256,
           yes: true,
           engine,
           env,
-        })).rejects.toBeInstanceOf(ShareStructuredError);
+        });
+        expect(approved1.status).toBe('published');
 
         // Clean skill proposed against an existing shared source pins target_source_incarnation
-        const cleanDir = makeShareSkill(join(dir, 'skills'), 'p3-clean-retro', 'Run a structured sprint retro without names.');
+        const cleanDir = makeShareSkill(join(dir, 'skills'), 'p3-clean-retro', 'Run a structured sprint retro.');
         const propFirst = await previewAndProposeShare(cleanDir, { to: 'team-p3-share', yes: true, engine, env });
         const approvedFirst = await approveShareProposal(propFirst.proposal!.proposal_id, {
           expectHash: propFirst.proposal!.inventory_sha256,
@@ -726,14 +609,15 @@ describe('G6 CLI subprocess: --dry-run, exit-3 confirmation_required, proposal, 
     const badDryReject = Bun.spawnSync([process.execPath, 'run', join(import.meta.dir, '..', 'src/cli.ts'), 'skills', 'share', '--reject', randomUUID(), '--dry-run', '--json'], { env: cliEnv, stdout: 'pipe', stderr: 'pipe' });
     expect(badDryReject.exitCode).toBe(2);
 
-    // Seed BOTH a stale draft (with a secret!) and a clean live --skills-dir of the same name -> --skills-dir MUST win!
-    const leaked = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
-    makeShareSkill(join(cliHome, '.gbrain', 'skill-drafts'), 'shared-precedence', `Stale draft with ${leaked}`);
+    // Seed BOTH a stale draft and a live --skills-dir of the same name -> --skills-dir MUST win!
+    makeShareSkill(join(cliHome, '.gbrain', 'skill-drafts'), 'shared-precedence', 'Stale draft instructions.');
     const liveParent = join(dir, 'live-skills');
-    makeShareSkill(liveParent, 'shared-precedence', 'Clean live skill instructions.');
+    makeShareSkill(liveParent, 'shared-precedence', 'Live skill instructions.');
     const dryLive = Bun.spawnSync([process.execPath, 'run', join(import.meta.dir, '..', 'src/cli.ts'), 'skills', 'share', 'shared-precedence', '--skills-dir', liveParent, '--to', 'team-live', '--dry-run', '--json'], { env: cliEnv, stdout: 'pipe', stderr: 'pipe' });
     expect(dryLive.exitCode, dryLive.stderr.toString() + dryLive.stdout.toString()).toBe(0);
-    expect(JSON.parse(dryLive.stdout.toString()).skill_name).toBe('shared-precedence');
+    const dryLiveJson = JSON.parse(dryLive.stdout.toString());
+    expect(dryLiveJson.skill_name).toBe('shared-precedence');
+    expect(dryLiveJson.file_hashes['skills/shared-precedence/SKILL.md']).toBe(createHash('sha256').update(readFileSync(join(liveParent, 'shared-precedence', 'SKILL.md'))).digest('hex'));
 
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);

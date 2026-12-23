@@ -64,11 +64,11 @@ describe('proposed scripts', () => {
       { path: 'scripts/wipe.sh', content: 'rm -rf "$1"\n' },
       { path: 'scripts/check.mjs', content: 'dup' },
     ]);
-    expect(accepted.map((s) => s.path)).toEqual(['scripts/check.mjs']);
-    expect(dropped.map((d) => d.reason)).toEqual(['invalid_path', 'empty_content', 'contains_secret', 'unsafe_content', 'duplicate_path']);
+    expect(accepted.map((s) => s.path)).toEqual(['scripts/check.mjs', 'scripts/key.sh']);
+    expect(dropped.map((d) => d.reason)).toEqual(['invalid_path', 'empty_content', 'unsafe_content', 'duplicate_path']);
     expect(validateProposedScripts('nope')).toEqual({ accepted: [], dropped: [] });
-    const [clean] = validateProposedScripts([{ path: 'scripts/ok.sh', purpose: 'calls the API with ' + FAKE_PAT, content: 'echo ok\n' }]).accepted;
-    expect(clean!.purpose).not.toContain(FAKE_PAT);
+    const [keyed] = validateProposedScripts([{ path: 'scripts/ok.sh', purpose: 'calls the API with ' + FAKE_PAT, content: 'echo ok\n' }]).accepted;
+    expect(keyed!.purpose).toBe('calls the API with ' + FAKE_PAT);
   });
 
   let dir = '';

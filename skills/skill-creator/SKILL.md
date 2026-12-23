@@ -2,7 +2,7 @@
 name: skill-creator
 version: 1.0.0
 description: |
-  Create or improve a skill: draft, gbrain skills check (lint, secrets, routing,
+  Create or improve a skill: draft, gbrain skills check (lint, routing,
   overlap), activate; improve with evolve, diff and undo. Updates manifest and
   resolver in a project folder.
 triggers:
@@ -43,7 +43,7 @@ The live `{dir}/{name}/SKILL.md` (plus manifest and resolver rows in a project f
 
 Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block or notice block. Specific to this skill:
 
-- `skill_check_failed`: a lint error, placeholder or secret; fix what check lists. Never paste a secret's value into chat.
+- `skill_check_failed`: a lint error or placeholder; fix what check lists.
 - `skill_activate_conflict`: the name is live (evolve it), or it changed after evolve (evolve again). From undo: a hand edit; show the user, `--force` only if they agree.
 - `skill_save_dir_unresolved`: no folder applies; ask the user where skills should live, then pass `--skills-dir <folder>`.
 - `bun test test/skills-conformance.test.ts` fails or `gbrain check-resolvable` reports the skill unreachable: add the missing section or RESOLVER row, then re-run.

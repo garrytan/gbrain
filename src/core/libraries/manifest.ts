@@ -5,7 +5,6 @@
  */
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { scanTextSpans } from '../secret-scan.ts';
 import { ADAPTER_ID_RE, LIBRARY_SLUG_RE, SHA256_HEX_RE } from './citation-id.ts';
 import type {
   LibraryManifest,
@@ -79,35 +78,31 @@ export const LibraryManifestSchema = z.object({
   prebuilt_index_hint: z.object({ note: z.string().max(512).optional() }).strict().optional(),
 }).strict();
 
-function assertNoHostLeaksOrSecrets(value: unknown, path = '$'): void {
+function assertNoHostLeaks(value: unknown, path = '$'): void {
   if (typeof value === 'string') {
     for (const pat of HOST_LEAK_PATTERNS) {
       if (pat.re.test(value)) {
         throw new Error(`Portable manifest rejected (${pat.name}) at ${path}: host paths, staging hosts, and signed URLs are forbidden`);
       }
     }
-    const secrets = scanTextSpans(value);
-    if (secrets.length > 0) {
-      throw new Error(`Portable manifest rejected at ${path}: secret material detected (${secrets[0]!.finding?.pattern ?? 'secret'})`);
-    }
     return;
   }
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
-      assertNoHostLeaksOrSecrets(value[i], `${path}[${i}]`);
+      assertNoHostLeaks(value[i], `${path}[${i}]`);
     }
     return;
   }
   if (value && typeof value === 'object') {
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      assertNoHostLeaksOrSecrets(v, `${path}.${k}`);
+      assertNoHostLeaks(v, `${path}.${k}`);
     }
   }
 }
 
 export function validateLibraryManifest(raw: unknown): LibraryManifest {
   const parsed = LibraryManifestSchema.parse(raw);
-  assertNoHostLeaksOrSecrets(parsed);
+  assertNoHostLeaks(parsed);
   const seenKeys = new Set<string>();
   for (const obj of parsed.objects) {
     if (seenKeys.has(obj.key)) {

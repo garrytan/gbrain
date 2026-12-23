@@ -7,7 +7,6 @@ import {
   buildOptMemoryRecord,
   optMemoryPath,
   readOptMemory,
-  redactOptMemoryText,
   renderOptMemoryForPrompt,
   serializeOptMemoryRecord,
   validateOptMemoryRecord,
@@ -63,30 +62,18 @@ describe('v1 schema', () => {
   });
 });
 
-describe('redaction', () => {
-  test('secrets, emails, phones and home paths are replaced', () => {
-    const r = redactOptMemoryText('token ' + FAKE_PAT + ' at /Users/alice-example/x.md, ~/notes/a.md, alice@example.com, +1 415-555-0134');
-    expect(r.text).not.toMatch(/ghp_|alice-example|alice@|555-0134|~\/notes/);
-    expect(r.kinds).toEqual(expect.arrayContaining(['home_path', 'email', 'phone']));
-    expect(r.kinds.length).toBeGreaterThanOrEqual(4);
-  });
-
-  test('scores and hashes are left alone', () => {
-    expect(redactOptMemoryText('sel 0.200 -> 1.000; sha8:0a1b2c3d; fixed 4, broken 0').text).toBe('sel 0.200 -> 1.000; sha8:0a1b2c3d; fixed 4, broken 0');
-  });
-});
-
 describe('file round trip', () => {
-  test('appends redacted lines, skips invalid ones, reads only this skill and v1', () => {
+  test('appends lines as written, skips invalid ones, reads only this skill and v1', () => {
     const res = appendOptMemory(dir, SKILL, [
-      record({ rationale: 'mail alice@example.com' }),
+      record({ rationale: 'mail alice@example.com, key ' + FAKE_PAT + ', see /home/alice-example/notes' }),
       { ...record(), schema_version: 3 } as unknown as OptMemoryRecord,
     ]);
-    expect(res).toEqual({ written: 1, blocked: 0, invalid: 1 });
+    expect(res).toEqual({ written: 1, invalid: 1 });
     fs.appendFileSync(optMemoryPath(dir, SKILL), 'not json\n' + JSON.stringify(record({ skill: 'other' })) + '\n' + JSON.stringify({ ...record(), schema_version: 2 }) + '\n');
     const read = readOptMemory(dir, SKILL);
     expect(read.records).toHaveLength(1);
-    expect(read.records[0]!.rationale).toBe('mail <REDACTED:email>');
+    expect(read.records[0]!.rationale).toBe('mail alice@example.com, key ' + FAKE_PAT + ', see /home/alice-example/notes');
+    expect(renderOptMemoryForPrompt(read.records)).toContain(FAKE_PAT);
     expect(read.skipped).toBe(3);
     expect(fs.statSync(optMemoryPath(dir, SKILL)).mode & 0o777).toBe(0o600);
   });
@@ -144,7 +131,7 @@ test('buildOptMemoryRecord fills the fixed fields and second-precision UTC ts', 
 test('opt-memory rejects unparseable ts dates and strips extra unknown keys before serializing', () => {
   expect(validateOptMemoryRecord(record({ ts: 'not-a-date' }))).toEqual({ ok: false, error: 'invalid_ts' });
   expect(validateOptMemoryRecord(record({ ts: '2026-99-99T00:00:00Z' }))).toEqual({ ok: false, error: 'invalid_ts' });
-  expect(appendOptMemory(dir, SKILL, [record({ ts: '2026-99-99T00:00:00Z' })])).toEqual({ written: 0, blocked: 0, invalid: 1 });
+  expect(appendOptMemory(dir, SKILL, [record({ ts: '2026-99-99T00:00:00Z' })])).toEqual({ written: 0, invalid: 1 });
   const withExtra = { ...record(), leaked_field: 'should-not-serialize' } as OptMemoryRecord;
   const parsed = JSON.parse(serializeOptMemoryRecord(withExtra)) as Record<string, unknown>;
   expect('leaked_field' in parsed).toBe(false);

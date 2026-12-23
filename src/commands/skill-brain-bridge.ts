@@ -2,7 +2,7 @@
  * Lazy brain bridge for G2 (personal skill follow) and G6 (team skill share).
  *
  * Nothing in this module runs until a skill-loop command actually needs the
- * brain (personal-source, follow-dir, share, check --target shared, or
+ * brain (personal-source, follow-dir, share, or
  * post-activate/undo/retire auto-publish when skills.follow.enabled is on).
  * Supports three transports transparently:
  *   1. Thin client (remote_mcp): calls existing MCP tools via callRemoteTool.
@@ -19,7 +19,6 @@ import { noBrainError } from '../core/engine-connect.ts';
 import { callRemoteTool, RemoteMcpError, unpackToolResult } from '../core/mcp-client.ts';
 import { opError, OperationError, type Operation, type OperationContext } from '../core/ops/contract.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
-import { knownNamesOperations, type KnownPerson } from '../core/ops/known-names.ts';
 import { skillsCatalogOperations } from '../core/ops/skills-catalog.ts';
 import { brainMembershipOperations } from '../core/ops/brain-membership.ts';
 import { sourcesOperations } from '../core/ops/sources.ts';
@@ -80,7 +79,6 @@ export interface OpenSkillBrainOptions {
 
 const LOCAL_OPS: ReadonlyMap<string, Operation> = new Map(
   [
-    ...knownNamesOperations,
     ...skillsCatalogOperations,
     ...brainMembershipOperations,
     ...sourcesOperations.filter(op => op.name === 'whoami'),
@@ -203,66 +201,6 @@ export function openSkillBrain(opts: OpenSkillBrainOptions = {}): SkillBrainClie
       await eng.disconnect().catch(() => {});
     },
   };
-}
-
-export type KnownNamesFetchResult =
-  | { ok: true; people: KnownPerson[]; brain_scope: string; digest: string }
-  | { ok: false; code: string; message: string };
-
-/**
- * Fetch the full G8 known_names roster from the active brain (local host,
- * resident PGLite serve, or thin client over MCP). Never writes to disk and
- * never logs a name. Fails closed when the brain is unreachable or changes mid-page.
- */
-export async function fetchKnownNamesFromBrain(
-  opts: OpenSkillBrainOptions & { source?: string; maxPages?: number } = {},
-): Promise<KnownNamesFetchResult> {
-  let client: SkillBrainClient;
-  try {
-    client = openSkillBrain(opts);
-  } catch (err) {
-    return {
-      ok: false,
-      code: err instanceof OperationError ? err.code : 'no_brain',
-      message: err instanceof Error ? err.message : String(err),
-    };
-  }
-  try {
-    const people: KnownPerson[] = [];
-    let cursor: string | undefined;
-    let brainScope = '';
-    let digest = '';
-    const maxPages = opts.maxPages ?? 100;
-    for (let page = 0; page < maxPages; page++) {
-      const params: Record<string, unknown> = {
-        ...(opts.source ? { source_id: opts.source } : {}),
-        ...(cursor ? { cursor } : {}),
-      };
-      const res = await client.call<{
-        brain_scope?: string;
-        digest?: string;
-        people?: KnownPerson[];
-        next_cursor?: string;
-      }>('known_names', params, { source: opts.source });
-      if (typeof res?.brain_scope !== 'string' || typeof res?.digest !== 'string' || !Array.isArray(res?.people)) {
-        return { ok: false, code: 'known_names_unavailable', message: 'The brain returned an unexpected known_names response.' };
-      }
-      brainScope = res.brain_scope;
-      digest = res.digest;
-      people.push(...res.people);
-      if (!res.next_cursor) return { ok: true, people, brain_scope: brainScope, digest };
-      cursor = res.next_cursor;
-    }
-    return { ok: false, code: 'known_names_truncated', message: `known_names exceeded ${maxPages} pages; refusing partial names list.` };
-  } catch (err) {
-    return {
-      ok: false,
-      code: err instanceof OperationError ? err.code : 'known_names_unavailable',
-      message: err instanceof Error ? err.message : String(err),
-    };
-  } finally {
-    await client.close();
-  }
 }
 
 export interface BrainSharingStatus {

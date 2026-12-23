@@ -338,7 +338,7 @@ export interface RunReceipt {
   /** Safe-Personal-RSI: candidates the differential safety gate refused, by global step. */
   safety_rejections?: Array<{ step: number; findings: SafetyFinding[] }>;
   /** SIM: records read from and appended to skillopt/opt-memory.jsonl. */
-  opt_memory?: { prior_records: number; written: number; blocked: number };
+  opt_memory?: { prior_records: number; written: number };
 }
 
 export interface HistoryRow {
