@@ -22,7 +22,12 @@ export interface OwedFacts {
 
 export interface FactsOwingRun { sourceId: string; sessionId: (slug: string) => string; noExtract?: boolean; remote?: boolean }
 
+/** Null when the run wants no facts, or when what it needs to record them cannot be read: that never stops a sync. */
 export async function openOwedFacts(engine: BrainEngine, run: FactsOwingRun): Promise<OwedFacts | null> {
+  return prepareOwedFacts(engine, run).catch(error => { rethrowCapabilityRefusal(error); return null; });
+}
+
+async function prepareOwedFacts(engine: BrainEngine, run: FactsOwingRun): Promise<OwedFacts | null> {
   const { isFactsExtractionEnabled } = await import('./extract.ts');
   if (run.noExtract || !await isFactsExtractionEnabled(engine)) return null;
   const [{ resolveDefaultVisibility, tightenToStoredPage }, { computeFactsPolicyHash, markFactsPending }] = await Promise.all([import('./visibility.ts'), import('./durable-coverage.ts')]);
