@@ -105,6 +105,8 @@ error such as `library_range_not_supported`.
   when its text quotes an excerpt from a library that is or was attached here. Notes in the assistant's
   own words with the `cit:v1` id are saved, and the lines that carry the id are left out when gbrain
   takes facts from a page.
+- **An excerpt you kept is your own fact:** its page can be edited like any other, conversations that find it
+  are saved whole, and it stays when the library is disconnected or your access to it ends.
 - **No questions kept for replay:** once a library was attached to a brain, `eval.capture` saves no
   more questions there, because a follow-up question can repeat what an excerpt said.
 - **Granting a token or an OAuth client:** `client:<id>` takes the id `gbrain auth list` shows for a
@@ -124,7 +126,10 @@ error such as `library_range_not_supported`.
   Grok, Gemini CLI and Hermes, and Claude.ai and ChatGPT exports. A shell command that filters gbrain's
   output (`gbrain query … | jq …`) hides the excerpt marks, so it counts when it names a library or
   prints its `library_evidence`; one that does neither isn't noticed. Reading a file that merely
-  contains the excerpt format changes nothing, and nothing already saved is deleted.
+  contains the excerpt format changes nothing, and nothing already saved is deleted. When an account
+  export doesn't show clearly what a gbrain read returned, gbrain can't check that conversation: on a
+  brain that has had a library attached, or when the conversation itself shows library text,
+  `gbrain transcripts ingest` doesn't save it and says so.
 - **Losing access in OpenClaw:** before each model call the gbrain context engine checks which
   libraries used in the conversation are still readable. For one that was revoked or disconnected it
   removes the excerpts and results that repeat a passage from them, coverage notices, library lists and

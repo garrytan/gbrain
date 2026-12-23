@@ -213,13 +213,16 @@ describe('fix-wave gate decision', () => {
 describe('fix-wave gate workflow', () => {
   const text = readFileSync(join(ROOT, '.github', 'workflows', 'fix-wave-gate.yml'), 'utf8');
   type Step = { uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-  const wf = loadYaml(text) as { on: Record<string, { branches: string[]; types: string[] }>; permissions: unknown; jobs: Record<string, { permissions: Record<string, string>; steps: Step[]; if?: string }> };
+  const wf = loadYaml(text) as { on: Record<string, { types: string[] }>; permissions: unknown; jobs: Record<string, { permissions: Record<string, string>; steps: Step[]; if?: string }> };
 
   test('a PR that edits the workflow or the gate script cannot change its own result', async () => {
     // pull_request_target runs the default-branch copy of both files; a pull_request trigger would run the PR's copy.
     expect(Object.keys(wf.on)).toEqual(['pull_request_target']);
-    expect(wf.on.pull_request_target.branches).toEqual(['master']);
-    expect([...wf.on.pull_request_target.types].sort()).toEqual(['edited', 'labeled', 'opened', 'reopened', 'synchronize', 'unlabeled']);
+    // An outside PR opened against another branch can carry a passing job of its own named contributor-gate. Moving that PR
+    // to master starts nothing, so the real check must have run, and failed, before the move.
+    expect(Object.keys(wf.on.pull_request_target)).toEqual(['types']);
+    expect(wf.jobs['contributor-gate'].if).toBeUndefined();
+    expect([...wf.on.pull_request_target.types].sort()).toEqual(['opened', 'reopened', 'synchronize']);
     for (const job of Object.values(wf.jobs)) {
       const checkout = job.steps.find(s => s.uses?.startsWith('actions/checkout@'))!;
       expect(checkout.with).toEqual({ 'persist-credentials': false, 'sparse-checkout': 'scripts/fix-wave-gate.ts', 'sparse-checkout-cone-mode': false });
@@ -235,7 +238,7 @@ describe('fix-wave gate workflow', () => {
     expect(wf.permissions).toEqual({});
     expect(wf.jobs['contributor-gate'].permissions).toEqual({ contents: 'read', 'pull-requests': 'read' });
     expect(wf.jobs['welcome-comment'].permissions).toEqual({ contents: 'read', 'pull-requests': 'write' });
-    expect(wf.jobs['welcome-comment'].if).toBe("github.event.action == 'opened'");
+    expect(wf.jobs['welcome-comment'].if).toBe("github.event.action == 'opened' && github.event.pull_request.base.ref == 'master'");
     for (const job of Object.values(wf.jobs)) for (const s of job.steps) if (s.uses) expect(s.uses).toMatch(/@[0-9a-f]{40}$/);
     const script = readFileSync(join(ROOT, 'scripts', 'fix-wave-gate.ts'), 'utf8');
     const imports = [...script.matchAll(/^import .* from '([^']+)';$/gm)].map(m => m[1]);

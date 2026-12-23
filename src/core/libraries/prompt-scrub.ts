@@ -26,7 +26,7 @@ export function librarySlugsInMessages(messages: readonly ScrubMessage[]): Map<s
 }
 
 /** The same, plus the libraries gbrain results report on without an excerpt, every one that calls or results name, and those read over a token or for another person. */
-export function libraryUseInMessages(messages: readonly ScrubMessage[]): { excerpts: Map<string, number>; reported: Map<string, number>; named: string[]; connected: Map<string, number> } {
+export function libraryUseInMessages(messages: readonly ScrubMessage[]): { excerpts: Map<string, number>; reported: Map<string, number>; named: string[]; connected: Map<string, number>; accessStamps?: ReadonlyMap<string, ReadonlySet<string>> } {
   const tracker = new LibraryMarkTracker();
   const excerpts = new Map<string, number>();
   const reported = new Map<string, number>();
@@ -37,7 +37,7 @@ export function libraryUseInMessages(messages: readonly ScrubMessage[]): { excer
     for (const slug of tracker.reported) if (!reported.has(slug)) reported.set(slug, i);
     for (const slug of tracker.connected) if (!connected.has(slug)) connected.set(slug, i);
   });
-  return { excerpts, reported, named: tracker.named, connected };
+  return { excerpts, reported, named: tracker.named, connected, ...(tracker.accessStamps.size > 0 ? { accessStamps: tracker.accessStamps } : {}) };
 }
 
 export function writtenAt(m: ScrubMessage): number | null {
