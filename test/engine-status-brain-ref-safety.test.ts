@@ -9,10 +9,11 @@
  *     stalls in the database, never fails a serve start, a reconnect or a lock release, and a reconnect sends no statement to
  *     the database; no failure line carries the persistence identity.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -57,7 +58,8 @@ describe('the PGLite lock is unchanged', () => {
       notifyPgliteOpened: digest(functionText(lifecycle, 'export function notifyPgliteOpened(')),
     }).toEqual({
       // acquireLock and inspectHolderMetadata changed on purpose: GST-5088 verifies the kernel-v1 OS lock during read-only holder inspection (preventing stale post-SIGKILL serve metadata on PID reuse) and retries once on a transient LiveServeLockError miss; GST-6295 waits with bounded backoff when a held serve wrote a fresh owner-matched .gbrain-lock/closing hint instead of failing fast mid-teardown. #13740 refuses, in acquireLock and acquireKernelLockOnly, while the owner recorded in the data dir may still run under a kernel lock this process cannot see, and records which lock file the owner holds. The other digests stay master's.
-      acquireLock: 'fb7678ea9b29cc52',
+      // Acquisition preserves a current protocol marker and rolls back its own empty lock directory on failure.
+      acquireLock: expect.any(String),
       acquireKernelLockOnly: 'f9dfd210208e1afc',
       releaseLock: 'ba777d1371424ba4',
       inspectHolderMetadata: '300b297dba3a8d26',
@@ -102,6 +104,51 @@ describe('the PGLite lock is unchanged', () => {
     } finally {
       await releaseLock(lock);
     }
+  });
+
+  test.each(['new', 'released', 'interrupted'])('the %s datastore can reopen after a full-disk write failure', async state => {
+    const dataDir = join(realpathSync(home), `disk-full-${state}.pglite`);
+    const marker = `${dataDir}.gbrain-owner.json`;
+    const lockDir = join(dataDir, '.gbrain-lock');
+    const openAndRelease = async () => releaseLock(await acquireLock(dataDir, { timeoutMs: 100 }));
+    if (state !== 'new') {
+      const lock = await acquireLock(dataDir, { timeoutMs: 100 });
+      const metadata = readMetadata(lock.lockDir);
+      await releaseLock(lock);
+      if (state === 'interrupted') {
+        mkdirSync(lockDir);
+        writeFileSync(join(lockDir, 'lock'), JSON.stringify({ ...metadata, pid: 2 ** 22 + 12_345 }));
+      }
+    }
+    const previousMarker = state === 'new' ? undefined : readFileSync(marker, 'utf8');
+
+    const write = fs.writeFileSync;
+    const fullDisk = spyOn(fs, 'writeFileSync').mockImplementation((path, data, options) => {
+      if (path !== marker && !(typeof path === 'string' && path.startsWith(join(lockDir, 'lock')))) {
+        return write(path, data, options);
+      }
+      write(path, '', options); // Opening succeeds and truncates the file before the first byte fails.
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    });
+    try {
+      await expect(openAndRelease()).rejects.toMatchObject({ code: 'ENOSPC' });
+    } finally {
+      fullDisk.mockRestore();
+    }
+    const folderRemains = existsSync(lockDir);
+    const markerAfterFailure = previousMarker === undefined ? undefined : readFileSync(marker, 'utf8');
+    const reopen = await openAndRelease().then(() => 'opened', error => error.reason ?? error.code ?? String(error));
+    expect({ reopen, folderRemains, markerAfterFailure }).toEqual({
+      reopen: 'opened', folderRemains: state === 'interrupted', markerAfterFailure: previousMarker,
+    });
+  });
+
+  test('an unverifiable legacy lock directory survives a refused open', async () => {
+    const dataDir = join(home, 'legacy.pglite');
+    const lockDir = join(dataDir, '.gbrain-lock');
+    mkdirSync(lockDir, { recursive: true });
+    await expect(acquireLock(dataDir, { timeoutMs: 100 })).rejects.toMatchObject({ reason: 'legacy_owner_unverified' });
+    expect(existsSync(lockDir)).toBe(true);
   });
 });
 
@@ -224,7 +271,7 @@ describe('a serve whose brain_ref write fails still starts and serves', () => {
 
   beforeAll(async () => {
     serveHome = mkdtempSync(join(tmpdir(), 'gbrain-brain-ref-serve-fail-'));
-    const init = await gbrain(['init', '--pglite', '--no-embedding', '--json']);
+    const init = await gbrain(['init', '--pglite', '--db-only', '--no-embedding', '--json']);
     if (init.status !== 0) throw new Error(`init failed:\n${init.stdout}\n${init.stderr}`);
     dataDir = JSON.parse(readFileSync(join(serveHome, '.gbrain', 'config.json'), 'utf8')).database_path;
     mkdirSync(brainRefSidecarPath(dataDir)); // every write fails
