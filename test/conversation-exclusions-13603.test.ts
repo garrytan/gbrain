@@ -14,7 +14,8 @@
  * Runs on PGLite and, with DATABASE_URL, Postgres.
  */
 import { describe, expect, spyOn, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
@@ -39,7 +40,9 @@ import { BatchLane } from '../src/core/ai/batch/lane.ts';
 import { setSourceGrant, sourceIncarnation } from '../src/core/ai/batch/ledger.ts';
 import { FakeBatches } from './helpers/fake-anthropic-batches.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const MODEL = 'anthropic:claude-haiku-5-5';
 const BUDGET_KEY = 'cycle.extract_atoms.budget_usd';
@@ -73,7 +76,7 @@ const failing = (engine: BrainEngine, key: string) => {
 
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
-  const world = (run: (w: World) => Promise<void>) => managedBrain(async ({ engine, ctx, root }) => {
+  const inWorld = (run: (w: World) => Promise<void>) => async ({ engine, ctx, root }: Pick<World, 'engine' | 'ctx' | 'root'>) => {
     const [corpus, meetings] = ['corpus', 'meetings'].map(name => join(dirname(root), name));
     for (const dir of [corpus, meetings]) mkdirSync(dir!);
     await engine.setConfig('dream.synthesize.session_corpus_dir', corpus!);
@@ -83,7 +86,18 @@ for (const backend of testBackends()) {
     const sent: string[] = [];
     __setChatTransportForTests(async (o: ChatOpts) => { sent.push(wordIn(o)); return reply('{"atoms":[],"score":0.01,"content_type":"other","segments":[],"entities":[],"reasons":["x"]}'); });
     try { await run({ engine, ctx, root, corpus: corpus!, meetings: meetings!, sent }); } finally { __setChatTransportForTests(null); resetGateway(); }
-  }, { databaseUrl });
+  };
+  const world = (run: (w: World) => Promise<void>) => managedBrain(inWorld(run), { databaseUrl });
+  /** A brain without a writer: nothing but the check itself stops a page that changed during the run. */
+  const plainWorld = async (run: (w: World) => Promise<void>) => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-plain-brain-'));
+    const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+    try {
+      const root = join(home, 'content'); mkdirSync(root);
+      await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, () => inWorld(run)({ engine, root,
+        ctx: { engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as OperationContext }));
+    } finally { await close(); rmSync(home, { recursive: true, force: true }); }
+  };
 
   describe(`#13603 excluded conversations never reach a model (${backend})`, () => {
     test('extract_atoms: session files and meeting files', async () => {
@@ -526,6 +540,20 @@ for (const backend of testBackends()) {
         try { await atoms(w, { _batchDeps: { transport: () => fake } }); } finally { spy.mockRestore(); }
         expect(captured).toBe(1);
         expect(fake.created).toEqual([]);
+      });
+    }, 180_000);
+
+    test('a page deleted or retyped during a run is not sent, wherever its word was', async () => {
+      const put = (w: World, n: string, type: string, title: string, body: string, events: string) => w.engine.getPage(`conversations/${n}`, { sourceId: 'default' }).then(old => operationsByName.put_page!.handler(w.ctx, { slug: `conversations/${n}`,
+        ...(old ? { expected_revision: old.knowledge_revision } : {}), content: `---\ntype: ${type}\ntitle: ${title}\ndate: 2026-12-01\n---\n${body}${events ? `\n\n<!-- timeline -->\n\n- **2026-12-01** | ${events}\n` : ''}` }));
+      const gone = (w: World, n: string) => w.engine.softDeletePage(`conversations/${n}`, { sourceId: 'default' });
+      const cases: Array<[string, string, string, (w: World, n: string) => Promise<unknown>]> = [['Acmeword consult', text('one'), '', gone], ['A talk', text('one'), 'Discussed acmeword', gone],
+        ['A talk', text('acmeword'), '', (w, n) => put(w, n, 'note', 'A talk', text('clean'), '')]];
+      for (const [title, body, events, change] of cases) await plainWorld(async w => {
+        for (const n of ['a', 'b']) await put(w, n, 'conversation', title, `${body}\nPart ${n}.`, events);
+        let calls = 0;
+        await atoms(w, { dryRun: true, _chat: async () => { calls++; await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]'); for (const n of ['a', 'b']) await change(w, n); return reply('{"atoms":[]}'); } });
+        expect(calls).toBe(1);
       });
     }, 180_000);
 

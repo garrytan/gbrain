@@ -37,14 +37,16 @@ export async function readAtomSendLimits(engine: Pick<BrainEngine, 'getConfig'>,
   }
 }
 
-export type AtomSendItem = { kind: 'transcript'; filePath: string; content: string; root?: { path: string } } | { kind: 'page'; slug: string; content: string; contentHash: string };
+export type AtomSendItem = { kind: 'transcript'; filePath: string; content: string; root?: { path: string } } | { kind: 'page'; slug: string; content: string; contentHash: string; identity?: unknown };
 
 /**
  * Whether an item may still be sent, read right before its model call and
  * again when it joins a batch: a run can take hours, and the exclusions or the
  * page can change meanwhile. Both what was captured (`item.content`) and the
- * page as it is now are tested. A page that is gone is tested by what was
- * captured, like a transcript. `stop` means the exclusions could not be read,
+ * page as it is now are tested. A stored page (`item.identity`) that is gone or
+ * changed since is not sent at all: its title, timeline and type as captured
+ * are no longer here to test, and a changed page is offered again as it is now.
+ * Any other item is tested by what was captured, like a transcript. `stop` means the exclusions could not be read,
  * so nothing more is sent.
  */
 export async function atomSendDecision(engine: Pick<BrainEngine, 'getConfig'>, item: AtomSendItem, page?: Page | null): Promise<'send' | 'excluded' | 'stop'> {
@@ -56,6 +58,7 @@ export async function atomSendDecision(engine: Pick<BrainEngine, 'getConfig'>, i
     console.error(`[extract_atoms] ${err.message} ${err.suggestion ?? ''}`.trimEnd());
     return 'stop';
   }
+  if (item.kind === 'page' && item.identity && page?.content_hash !== item.contentHash) return 'excluded';
   const names = item.kind === 'transcript' ? transcriptNames(item.filePath, [item.root?.path]) : [item.slug, page?.title];
   if (page && !isConversationPage(page)) return 'send';
   return isExcludedConversation([item.content], patterns, names) || (page && isExcludedPage(page, patterns)) ? 'excluded' : 'send';
