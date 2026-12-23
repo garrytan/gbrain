@@ -942,13 +942,15 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
           hooks.fileBoundary?.('before_restore', current, index);
           const actual = isBundleRecovery(current.recovery) ? bundleFileHash(record) : fileHash(record.path);
           if (actual !== record.beforeHash && actual !== record.afterHash) throw unexpectedRecoveryBytes('Canonical recovery bytes changed during restoration.', current, 'changed while recovery was restoring it and');
+          // Checked again right before the file is replaced: preparing the restored copy takes time an editor can save in.
+          const assertUnedited = () => { if ((isBundleRecovery(current.recovery) ? bundleFileHash(record) : fileHash(record.path)) !== actual) throw unexpectedRecoveryBytes('Canonical recovery bytes changed during restoration.', current, 'changed while recovery was restoring it and'); };
           // G2: a strict publication whose commit landed keeps the committed file; Git holds it.
           if (!isBundleRecovery(current.recovery) && await doorCommitLanded(record)) {
             landed = await landedCommit(record.door!.root, record.door!.head, record.path);
             if (record.staging?.before) await withFilesystemPublication([record.root], async () => cleanupRecoveryStaging(record, { priorIntact: true }));
           } else if (record.staging?.before) {
             await withFilesystemPublication([record.root], async () => {
-              if (actual === record.afterHash && actual !== record.beforeHash) restoreBeforeStage(record, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
+              if (actual === record.afterHash && actual !== record.beforeHash) restoreBeforeStage(record, assertUnedited, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
               else cleanupRecoveryStaging(record, { priorIntact: actual === record.beforeHash });
             });
           } else if (actual === record.afterHash && actual !== record.beforeHash) {
@@ -962,7 +964,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
                 if (file.content !== null) hooks.fileBoundary?.('restoration_staging_flushed', current, index);
                 publishStagedBundleFile(restored, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
               } else publishFile(file, record.staging?.restoration?.path,
-                () => hooks.fileBoundary?.('restoration_staging_flushed', current, index), record.mode);
+                () => { hooks.fileBoundary?.('restoration_staging_flushed', current, index); assertUnedited(); }, record.mode);
             });
           }
           hooks.fileBoundary?.('after_restore', current, index);

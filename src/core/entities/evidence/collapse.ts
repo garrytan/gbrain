@@ -268,10 +268,10 @@ async function writeInGit(engine: BrainEngine, root: string, sourceId: string, s
     const title = (h: Head, fallback: string) => (typeof h.fm.title === 'string' ? h.fm.title : fallback);
     const delta = change({ title: title(goneHead, gone.title), fm: goneHead.fm }, keptHead && { title: title(keptHead, kept!.title), fm: keptHead.fm });
     if (!delta) return [];
-    const files = [{ path: paths.retired, text: editFile(goneText, delta.retired) }];
-    if (keptText !== null && Object.keys(delta.kept).length) files.push({ path: paths.kept!, text: editFile(keptText, delta.kept) });
+    const files = [{ path: paths.retired, text: editFile(goneText, delta.retired), was: goneText }];
+    if (keptText !== null && Object.keys(delta.kept).length) files.push({ path: paths.kept!, text: editFile(keptText, delta.kept), was: keptText });
     if (files.some(f => f.text === null)) { blocked = 'frontmatter_not_editable'; return []; }
-    return files as Array<{ path: string; text: string }>;
+    return files as Array<{ path: string; text: string; was: string }>;
   });
   if (!receipt) return { written: false, ...(blocked ? { blocked } : {}) };
   for (const p of receipt.paths) await importFromFile(engine, join(root, p), p, { sourceId, noEmbed: true });

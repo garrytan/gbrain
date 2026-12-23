@@ -17,7 +17,8 @@ import { existsSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { PageSnapshot, PageWithdrawal } from '../page-state/types.ts';
-import { verbError } from '../ops/contract.ts';
+import { OperationError, verbError } from '../ops/contract.ts';
+import { FILE_NOT_UTF8 } from '../file-encoding.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -216,6 +217,11 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   const withdrawnAt = new Date().toISOString();
   const withdrawal: PageWithdrawal = { visibility: plan.visibility, fact_hash: plan.fact_hash, withdrawn_at: withdrawnAt };
   const struck = new Set(plan.affected.map(page => page.slug));
+  // #11623: a deleted or private source item's fact is withdrawn even when its page's file cannot be struck (facts/retire.ts); every other forget is refused.
+  const unlessUnreadable = (file: Promise<PageMutationFile | undefined>) => file.catch((error: unknown) => {
+    if (!remote && p.keep_unreadable_file === true && error instanceof OperationError && error.reason === FILE_NOT_UTF8) return undefined;
+    throw error;
+  });
   const strike = async (slug: string, snapshot: PageSnapshot | null): Promise<PageMutationFile | undefined> => {
     if (!snapshot || snapshot.page.deleted_at || !row.worktree_id || !struck.has(slug) || (plan.subject !== '*' && plan.subject !== slug)) return undefined;
     const target = { source_id: sourceId, worktree_id: row.worktree_id, slug, operation: row.operation };
@@ -224,7 +230,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       // never rendered as one string, so a page of any size can be struck.
       const struckFile = await unreadPageFile(engine, snapshot, undefined, { ...snapshotLedger(snapshot), withdrawals: [...snapshot.withdrawals, withdrawal] });
       if (struckFile.hash === (await unreadPageFile(engine, snapshot)).hash) return undefined;
-      const file = await prepareFileTarget(engine, target, snapshot, struckFile, undefined, { allowMissing: true, remote, multiPageTargets });
+      const file = await unlessUnreadable(prepareFileTarget(engine, target, snapshot, struckFile, undefined, { allowMissing: true, remote, multiPageTargets }));
       return file && file.content !== null && existsSync(file.path) ? file : undefined;
     }
     const page = await materializedPage(engine, snapshot.page);
@@ -232,7 +238,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
     const bodies = await overlayCanonicalBodies(query, page.compiled_truth, page.timeline ?? '', [...snapshot.withdrawals, withdrawal],
       { sourceId, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals });
     if (bodies.compiled_truth === page.compiled_truth && bodies.timeline === (page.timeline ?? '')) return undefined;
-    const file = await prepareFileTarget(engine, target, snapshot, serializePageToMarkdown({ ...page, ...bodies }, snapshot.tags), undefined, { allowMissing: true, remote, multiPageTargets });
+    const file = await unlessUnreadable(prepareFileTarget(engine, target, snapshot, serializePageToMarkdown({ ...page, ...bodies }, snapshot.tags), undefined, { allowMissing: true, remote, multiPageTargets }));
     // A removal (a strict page turning private, git-declared.ts) is that transition's own write, never a withdrawal's.
     return file && file.content !== null && existsSync(file.path) ? file : undefined;
   };

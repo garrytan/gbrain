@@ -107,10 +107,6 @@ const instructionsTarget = (f: Pick<ExportFlags, 'preset'>): 'chatgpt' | 'grok' 
  * file changed after it was read.
  */
 function writeWhole(path: string, text: string, before: string, ownerOnly: boolean): void {
-  if (text.includes('\uFFFD') && fileNotUtf8(path)) {
-    throw opError('invalid_params', `profile export: ${path} is not UTF-8 text (often a Windows-1252 or Latin-1 save), so it was left as it is: rewriting it would lose the letters gbrain cannot read.`,
-      'Save the file as UTF-8 in your editor, then export again.');
-  }
   const mode = ownerOnly ? 0o600 : existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
   const tmp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
   const fd = openSync(tmp, 'wx', 0o600);
@@ -118,6 +114,10 @@ function writeWhole(path: string, text: string, before: string, ownerOnly: boole
     try { writeFileSync(fd, text); fchmodSync(fd, mode); } finally { closeSync(fd); }
     if ((existsSync(path) ? readFileSync(path, 'utf8') : '') !== before) {
       throw opError('invalid_params', `profile export: ${path} changed while the export was writing it; it was left as it is.`, 'Export again.');
+    }
+    if (text.includes('\uFFFD') && fileNotUtf8(path)) {
+      throw opError('invalid_params', `profile export: ${path} is not UTF-8 text (often a Windows-1252 or Latin-1 save), so it was left as it is: rewriting it would lose the letters gbrain cannot read.`,
+        'Save the file as UTF-8 in your editor, then export again.');
     }
     renameSync(tmp, path);
   } catch (e) { rmSync(tmp, { force: true }); throw e; }

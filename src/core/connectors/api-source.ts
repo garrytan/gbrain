@@ -22,7 +22,8 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { connectorFileNotUtf8, FILE_NOT_UTF8, fileStillHolds } from '../file-encoding.ts';
+import { connectorFileNotUtf8, fileNotUtf8, fileStillHolds } from '../file-encoding.ts';
+import { isFileNotUtf8Refusal } from './item-holds.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -82,7 +83,7 @@ export function connectorDryRunResult(label: string, sourceId: string): SyncResu
  * file is not UTF-8 (#11623) refuses with the same code and is that item's failure alone.
  */
 export function isLeaseLoss(error: unknown): boolean {
-  return ((error as { name?: string } | null)?.name ?? '').startsWith('Lock') || (error instanceof OperationError && error.code === 'source_changed' && error.reason !== FILE_NOT_UTF8);
+  return ((error as { name?: string } | null)?.name ?? '').startsWith('Lock') || (error instanceof OperationError && error.code === 'source_changed' && !isFileNotUtf8Refusal(error));
 }
 
 /** Errors that stop the whole run (credential, permission, quota, budget, cancel) rather than hold one item. */
@@ -340,6 +341,10 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const fileLeft = () => ctx.record === 'git' && !!ctx.dir && existsSync(join(ctx.dir, relPath));
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
+    if (isPrivacyPrivatePage(parseMarkdown(markdown, relPath))) {
+      const before = await engine.getPage(slug, { sourceId });
+      becamePrivate = !!before && !isPrivacyPrivatePage(before);
+    }
     const result = await managed.importMarkdown(relPath, markdown);
     status = result.status; created = result.created;
     summary.chunksCreated += result.chunks;
@@ -413,6 +418,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         const idx = ctx.stagedGit.writes.findIndex((w) => w.slug === slug);
         const removalIdx = ctx.stagedGit.removals.findIndex((r) => r.relPath === relPath);
         let expectedFileSha: string | null;
+        // A write that replaces a queued one keeps its preimage, which the first one checked; a queued removal checks no encoding.
+        if (removalIdx >= 0 && fileNotUtf8(filePath)) throw connectorFileNotUtf8(slug, sourceId);
         if (idx >= 0) expectedFileSha = ctx.stagedGit.writes[idx]!.expectedFileSha;
         else if (removalIdx >= 0) expectedFileSha = ctx.stagedGit.removals[removalIdx]!.expectedFileSha;
         else {
@@ -538,7 +545,7 @@ export async function flushStagedConnectorGit(
           }
         };
         batch.writes.forEach(unchanged);
-        for (const r of removalsToApply.values()) {
+        const stillRemovable = (r: StagedConnectorRemoval) => {
           const liveSha = sha256FileIfExists(r.filePath);
           if (liveSha !== r.expectedFileSha) {
             throw new OperationError(
@@ -547,12 +554,14 @@ export async function flushStagedConnectorGit(
               `Commit or discard local changes to ${r.relPath} and re-run gbrain sync --source ${ctx.sourceId}.`,
             );
           }
-        }
-        for (const r of removalsToApply.values()) rmSync(r.filePath, { force: true });
+        };
+        const removals = [...removalsToApply.values()];
+        removals.forEach(stillRemovable);
         for (const w of batch.writes) {
           mkdirSync(join(w.filePath, '..'), { recursive: true, mode: 0o700 });
           atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600, verify: () => unchanged(w) });
         }
+        for (const r of removals) { stillRemovable(r); rmSync(r.filePath, { force: true }); }
       },
     });
   }

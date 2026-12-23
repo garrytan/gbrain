@@ -761,7 +761,8 @@ Promise<ResolutionResult & { replayed: boolean }> {
             if (record.staging?.before) {
               // A prior over the single-string ceiling: recovery's own restoration renames the verified staged copy back.
               cleanupRecoveryStaging(record, { keepBefore: true });
-              if (hashFile(record.path) !== record.beforeHash) restoreBeforeStage(record);
+              const seen = hashFile(record.path), backup = journal!.backup_dir;
+              if (seen !== record.beforeHash) restoreBeforeStage(record, () => { if (hashFile(record.path) !== seen) throw changedAgain(item, backup, command); });
               continue;
             }
             cleanupRecoveryStaging(record);

@@ -238,15 +238,16 @@ export class ItemHoldsRun {
 
   /**
    * False when the item is held and nothing re-admits it this run: no
-   * `retry-held` request, no upstream change, and no transient
-   * reconsideration due. A false answer is a skip that neither counts nor
+   * `retry-held` request, no upstream change, no transient
+   * reconsideration due, and it is not held for a file that is not UTF-8. A false answer is a skip that neither counts nor
    * resets the item's count.
    */
   shouldAttempt(key: string, upstreamVersion: string | null = null): boolean {
     key = clean(key);
     upstreamVersion = cleanOrNull(upstreamVersion);
     const record = this.state.items[key];
-    if (!record || record.state !== 'held') return true;
+    // #11623: tried again on every run: the owner may have saved the file as UTF-8, or the item may have turned private.
+    if (!record || record.state !== 'held' || record.code === FILE_NOT_UTF8) return true;
     if (this.retryKeys.has(key)) return true;
     if (upstreamVersion !== null && record.upstream_version !== null && upstreamVersion !== record.upstream_version) return true;
     if (record.class === 'transient' && record.next_attempt_at && this.now() >= Date.parse(record.next_attempt_at)) return true;

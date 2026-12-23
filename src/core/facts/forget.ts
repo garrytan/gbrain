@@ -52,6 +52,7 @@ interface FactDbRow {
   row_num: number | null;
   source_markdown_slug: string | null;
   expired_at: Date | null;
+  valid_until: string | null;
   visibility: string;
 }
 
@@ -168,7 +169,7 @@ async function expiryHeld(engine: BrainEngine, row: FactDbRow): Promise<string |
 }
 
 const readFactRow = (db: BrainEngine, factId: number) => db.executeRaw<FactDbRow>(
-  `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility
+  `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, valid_until::text AS valid_until, visibility
      FROM facts WHERE id = $1`,
   [factId],
 );
@@ -255,6 +256,9 @@ export async function forgetFactInFence(
   // first, or the row left a world-only call's scope) and the strike does not run.
   const expiresOnly = supersession !== undefined || opts.retired !== undefined;
   let reassertExpiry = async (): Promise<ReassertOutcome> => true;
+  // #11623: the file was saved in another encoding after this call expired the row, so the next import would bring the fact
+  // back: the row is put back as it was, and the caller learns that nothing changed.
+  let undoExpiry = async (): Promise<void> => {};
   if (expiresOnly) {
     const expire = (tx: BrainEngine, validUntil: string | null) => tx.executeRaw<{ valid_until: Date | string; token: string }>(
       `UPDATE facts SET valid_until = COALESCE($2::timestamptz, GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now()))), expired_at = now()
@@ -278,6 +282,9 @@ export async function forgetFactInFence(
     });
     if (outcome !== 'expired') return { ok: false, path: outcome, reason, ...(warning ? { warning } : {}) };
     reassertExpiry = () => maintenanceTransaction(engine, tx => reassertOwnExpiry(tx, factId, row.source_id, claim, expire, supersession?.factId));
+    undoExpiry = async () => { await maintenanceTransaction(engine, tx => tx.executeRaw(
+      `UPDATE facts SET expired_at = NULL, valid_until = $3::timestamptz, superseded_by = NULL
+        WHERE id = $1 AND source_id = $2 AND ${EXPIRY_TOKEN_SQL('facts')} = $4`, [factId, row.source_id, row.valid_until, claim.token])); };
   } else {
     // W1 #6783 §5.1: the withdrawal's ledger publication is marked committed once its transaction commits.
     const publicationId = randomUUID();
@@ -381,9 +388,16 @@ export async function forgetFactInFence(
     return withPageLock(slug, async () => {
       const reasserted = await reassertExpiry();
       if (reasserted !== true) return { ok: false, path: reasserted, reason };
+      const notUtf8 = async (): Promise<ForgetFactResult> => {
+        await undoExpiry();
+        const warning = fileNotUtf8Token(slug, row.source_id, `fact ${row.id} stays active`);
+        console.warn(`[facts.forget] ${warning}`);
+        return { ok: false, path: 'file_not_utf8', reason, warning };
+      };
       const body = readUtf8File(filePath);
+      if (body === null && expiresOnly) return notUtf8();
       if (body === null) {
-        mirrorWarning = fileNotUtf8Token(slug, row.source_id, 'the withdrawal or supersession is recorded in the database only');
+        mirrorWarning = fileNotUtf8Token(slug, row.source_id, 'the withdrawal is recorded in the database only');
         console.warn(`[facts.forget] ${mirrorWarning}`);
         // The file mirror's candidates: the file cannot be struck, so the stored page is, wherever its first fence is.
         return legacyExpire(true, ['truth', 'timeline']);
@@ -431,13 +445,13 @@ export async function forgetFactInFence(
         });
         if (!written) {
           rmSync(tmpPath, { force: true });
-          return held('during');
+          return expiresOnly && fileNotUtf8(filePath) ? notUtf8() : held('during');
         }
         return { ok: true, path: 'fence', reason, ...(mirrorWarning ? { warning: mirrorWarning } : {}) };
       }
       if (!fileStillHolds(filePath, body)) {
         rmSync(tmpPath, { force: true });
-        return held('during');
+        return expiresOnly && fileNotUtf8(filePath) ? notUtf8() : held('during');
       }
       renameSync(tmpPath, filePath);
 

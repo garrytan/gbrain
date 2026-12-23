@@ -5,9 +5,12 @@
  */
 import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { commitPolicyFile } from '../src/core/access/policy-git.ts';
+import { commitBrainFiles } from '../src/core/entities/identity-decisions.ts';
 import { atomicWriteFileSync } from '../src/core/atomic-write.ts';
 import { atomicWriteTextFile } from '../src/core/bootstrap/atomic-write.ts';
 import { repairWritebackContract } from '../src/core/bootstrap/contract.ts';
@@ -39,6 +42,11 @@ beforeAll(async () => {
 afterAll(async () => { await engine.disconnect(); rmSync(dir, { recursive: true, force: true }); });
 const spies: Array<{ mockRestore(): void }> = [];
 afterEach(() => { while (spies.length) spies.pop()!.mockRestore(); });
+/** Runs `save` once, right before the first call of `fs[name]` on a path `at` accepts. */
+function saveBefore(name: 'openSync' | 'writeFileSync', at: (path: string) => boolean, save: () => void): void {
+  const real = fs[name] as (...args: unknown[]) => unknown; let done = false;
+  spies.push(spyOn(fs, name).mockImplementation(((...args: unknown[]) => { if (!done && at(String(args[0]))) { done = true; save(); } return real(...args); }) as never));
+}
 /** A new folder holding `files`, each saved as Latin-1. */
 function folder(files: Record<string, string>): string {
   const root = join(dir, `w${++n}`);
@@ -162,6 +170,38 @@ test('gbrain profile export --into keeps a Memory.md that is not UTF-8', async (
   expect(readFileSync(path, 'utf8')).toContain('Eats vegetarian');
 });
 
+test('gbrain profile export --into keeps a Memory.md saved in another encoding while it writes', async () => {
+  const root = folder({}), path = join(root, 'Memory.md'), late = latin1('# M\u00e9moire\n');
+  writeFileSync(path, '# M\uFFFDmoire\n');
+  const profile = { entity: { slug: 'memory/owner', basis: 'reserved_page' }, constraints: [], preferences: [], relationships: [], withheld: 0, facets: [] };
+  spies.push(spyOn(console, 'log').mockImplementation(() => {}), spyOn(console, 'error').mockImplementation(() => {}));
+  saveBefore('openSync', at => at.includes('.Memory.md.'), () => writeFileSync(path, late));
+  await expect(runProfileExport(['--for', 'muse', '--into', path], (async () => ({ profile })) as never)).rejects.toThrow('not UTF-8 text');
+  expect(readFileSync(path).equals(late)).toBe(true);
+  expect(readdirSync(root)).toEqual(['Memory.md']);
+});
+
+test('a refused folder-rule commit puts the file back, unless the owner saved it while the commit ran', async () => {
+  for (const saves of [false, true]) {
+    const root = folder({ 'seed.md': 'seed\n', 'late.bin': '# été\n' }), policy = join(root, '.gbrain/access.yml');
+    git(root, 'init', '-q'); git(root, 'config', 'user.name', 'Example'); git(root, 'config', 'user.email', 'example@example.invalid'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'seed');
+    mkdirSync(dirname(policy)); writeFileSync(policy, '# mine\n');
+    writeFileSync(join(root, '.git/hooks/pre-commit'), `#!/bin/sh\n${saves ? 'cp late.bin .gbrain/access.yml\n' : ''}exit 1\n`, { mode: 0o755 });
+    await expect(commitPolicyFile(root, '.gbrain/access.yml', () => '# gbrain\n', 'rules')).rejects.toThrow();
+    expect({ saves, kept: readFileSync(policy).equals(saves ? latin1('# été\n') : Buffer.from('# mine\n')) }).toEqual({ saves, kept: true });
+  }
+});
+
+test('gbrain dedupe writes no file when one of them was saved while the edit was prepared', async () => {
+  const root = folder({}), late = latin1(`${LINE}\n`);
+  git(root, 'init', '-q'); writeFileSync(join(root, 'a.md'), 'one\n'); writeFileSync(join(root, 'b.md'), 'two\n');
+  git(root, 'add', '-A'); git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'seed');
+  const merge = commitBrainFiles(root, [], 'merge', async () => { writeFileSync(join(root, 'b.md'), late); return [{ path: 'a.md', text: 'merged\n', was: 'one\n' }, { path: 'b.md', text: 'gone\n', was: 'two\n' }]; });
+  await expect(merge).rejects.toMatchObject({ code: 'revision_conflict' });
+  expect(bytes(root, 'b.md').equals(late)).toBe(true);
+  expect(bytes(root, 'a.md').toString()).toBe('one\n');
+});
+
 test('the conversation archive keeps a day page that is not UTF-8, names it, writes the other days, and catches up once it is', async () => {
   const root = folder({}); git(root, 'init', '-q');
   await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('conversations','conversations',$1,'{}')", [root]);
@@ -182,6 +222,14 @@ test('the conversation archive keeps a day page that is not UTF-8, names it, wri
   expect(JSON.stringify(held)).toContain('file_not_utf8');
   expect(readFileSync(second!, 'utf8')).toContain('water the beans');
   writeFileSync(first!, edited.toString('latin1'));
+  // One day's page is saved in another encoding while the day before it in the run, the newer one, is written.
+  const late = Buffer.concat([readFileSync(first!), latin1(`\n${LINE}\n`)]);
+  saveBefore('writeFileSync', at => at === second, () => fs.appendFileSync(first!, latin1(`\n${LINE}\n`)));
+  more.push(['user', '2026-11-08T11:00:00.000Z', 'mulch the beds'], ['user', '2026-11-09T11:00:00.000Z', 'pick the plums']);
+  expect(JSON.stringify(await archive(more))).toContain('file_not_utf8');
+  expect(readFileSync(first!).equals(late)).toBe(true);
+  expect(readFileSync(second!, 'utf8')).toContain('pick the plums');
+  writeFileSync(first!, Buffer.concat([late.subarray(0, late.length - LINE.length - 1), Buffer.from(`${LINE}\n`)]));
   expect(JSON.stringify(await archive(more))).not.toContain('file_not_utf8');
   expect(readFileSync(first!, 'utf8')).toContain('plant the peas');
   expect(readFileSync(index, 'utf8')).not.toBe(indexed);

@@ -77,7 +77,7 @@ export function rewritableDays<W extends { outcome: object; parts: ReadonlyArray
 
 /** The refusal of a connector item whose page file is not UTF-8; the item is held and the rest of the run continues. */
 export function connectorFileNotUtf8(slug: string, sourceId: string): OperationError {
-  return new OperationError(FILE_NOT_UTF8, fileNotUtf8Token(slug, sourceId, 'the item is held'), `Save the file as UTF-8, run gbrain sync --source ${sourceId}, then gbrain sources retry-held ${sourceId}: a held item is not tried again on its own.`);
+  return new OperationError(FILE_NOT_UTF8, fileNotUtf8Token(slug, sourceId, 'the item is held'), `Save the file as UTF-8, then run gbrain sync --source ${sourceId}: every sync tries the held item again.`);
 }
 
 /** Location-free, so receipts keep it; writeFailureDiagnostic (persistence/verb-errors.ts) matches this exact text. */

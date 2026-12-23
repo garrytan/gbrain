@@ -97,15 +97,15 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   return { visibility, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
 }
 
-/** Whether withdrawing fact `id` would expire another active fact with it, among the rows `expireFactsByWithdrawal` reaches. */
-export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourceId: string): Promise<boolean> {
+/** Whether withdrawing fact `id` would expire another active fact with it, among the rows `expireFactsByWithdrawal` reaches; `besides` names facts that end with it anyway. */
+export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourceId: string, besides: readonly number[] = []): Promise<boolean> {
   const rows = await engine.executeRaw(
     `SELECT 1
        FROM (SELECT visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
-       JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1
+       JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1 AND o.id <> ALL($3::bigint[])
         AND (t.subject = '*' OR o.entity_slug = t.subject OR (${unbackedEntitySql('o')} AND NOT ${ownedMemorySubjectSql('t.subject')}) OR (${onOwnedMemoryPageSql('o')} AND o.source_markdown_slug = t.subject))
         AND o.expired_at IS NULL AND (o.valid_until IS NULL OR o.valid_until > now()) AND NOT ${outcomeMarkerSql('o')}
-      LIMIT 1`, [id, sourceId]);
+      LIMIT 1`, [id, sourceId, [...besides]]);
   return rows.length > 0;
 }
 

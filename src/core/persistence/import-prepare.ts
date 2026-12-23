@@ -15,7 +15,7 @@ import { applyInference } from '../frontmatter-inference.ts';
 import { getCompanyBrainProfile } from '../company-brain/profile.ts';
 import { hasMalformedPathSegment, isCodeFilePath, slugifyCodePath, slugifyPath } from '../sync.ts';
 import { OperationError, opError } from '../ops/contract.ts';
-import { FILE_NOT_UTF8, fileNotUtf8 } from '../file-encoding.ts';
+import { FILE_NOT_UTF8 } from '../file-encoding.ts';
 import { contentRefusalError, importSizeLimit, screenImportContent, type ContentRefusal } from '../import-screen.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
 import { pageFencesNormalized } from '../fence-repair/report.ts';
@@ -129,23 +129,25 @@ export function reservedSkillPathRefusal(path: string): OperationError | null {
 
 const FILE_NOT_UTF8_DOCS = 'docs/guides/write-refusals.md#file_not_utf8';
 
-/** The hash of the file an import would replace (null: none). #11623: a text file that is not UTF-8 is never replaced, whatever the incoming bytes are. */
-export function importTargetHash(target: string): string | null {
+/** The hash of the file an import would replace (null: none). #11623: a text file that is not UTF-8 is never replaced by an `input` from elsewhere; imported in place it keeps its bytes. */
+export function importTargetHash(target: string, input: string): string | null {
   if (!existsSync(target)) return null;
   const bytes = readImportBytes(target);
-  if (!isImageFilePath(target) && !isUtf8(bytes)) throw opError('invalid_params', 'The file already at this path in the source is not UTF-8 text, so nothing was imported over it and its bytes were not changed.',
+  if (input !== target && !isImageFilePath(target) && !isUtf8(bytes)) throw opError('invalid_params', 'The file already at this path in the source is not UTF-8 text, so nothing was imported over it and its bytes were not changed.',
     `Save ${target} as UTF-8 (it holds bytes from another encoding, often Windows-1252 or Latin-1) or move it away, then import again.`, { reason: FILE_NOT_UTF8, docs: FILE_NOT_UTF8_DOCS });
   return sha256(bytes);
 }
 
+/** #11623: a text file from another folder is stored here as gbrain reads it, so its letters would be missing from this copy. A file already in place keeps its bytes (#13398), and is indexed as it reads. */
+export function assertUtf8Input(sourcePath: string, input: string, target: string, bytes: Buffer): void {
+  if (input !== target && !isImageFilePath(sourcePath) && !isUtf8(bytes)) throw inputNotUtf8(sourcePath);
+}
 const inputNotUtf8 = (sourcePath: string) => opError('invalid_params', 'The file is not UTF-8 text, so it was not imported and its bytes were not changed. Save it as UTF-8, then import it again.',
   `Save ${sourcePath} as UTF-8 (it holds bytes from another encoding, often Windows-1252 or Latin-1), then import it again.`, { reason: FILE_NOT_UTF8, docs: FILE_NOT_UTF8_DOCS });
 
 export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string; frontmatter_recovery?: { quoted: boolean; comment_value: boolean } } {
   managedImportPathChecks(sourcePath);
   if (isImageFilePath(sourcePath)) return { slug: sourcePath.replaceAll('\\', '/').toLowerCase(), content: bytes.toString('base64') };
-  // #11623: the page would hold U+FFFD for every byte that is not UTF-8, and a later write of the page would put that in the file.
-  if (!isUtf8(bytes)) throw inputNotUtf8(sourcePath);
   let content = bytes.toString('utf8').replace(/^\uFEFF/, '');
   if (isCodeFilePath(sourcePath)) return { slug: slugifyCodePath(sourcePath), content };
   if (!/\.mdx?$/i.test(sourcePath)) throw opError('invalid_params', 'Managed import supports Markdown, code and supported image files.',
@@ -185,7 +187,6 @@ export async function managedStreamedIdentity(sourcePath: string, input: string,
   managedImportPathChecks(sourcePath);
   if (target !== input) throw outsideRootTooLarge(input, target, sourceId, bytes,
     `${basename(input)} is over the single-string import limit, so it imports only from its place inside the source root (its canonical file is never rewritten). Move it into the source and import it there.`);
-  if (fileNotUtf8(input)) throw inputNotUtf8(sourcePath);
   const hash = createHash('sha256');
   for await (const part of createReadStream(input)) hash.update(part);
   const head = Buffer.alloc(Math.min(FRONTMATTER_HEAD_MAX_BYTES, bytes));
@@ -278,7 +279,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     if (sha256(readImportBytes(p.inputPath)) !== p.inputHash) throw opError('source_changed', 'The input file changed after import admission.',
       `${p.sourcePath} was edited after import request ${row.request_id} was accepted, so the request published nothing. Import it again to publish the current bytes.`,
       { fix: reimportFix(p.inputPath, row.source_id) });
-    if (importTargetHash(path) !== p.targetHash) throw targetChanged();
+    if (importTargetHash(path, p.inputPath) !== p.targetHash) throw targetChanged();
   };
   if (!screen) await checkPaths(engine);
   const normalized = screen ? { slug: row.slug, content } : managedImportContent(p.sourcePath, readImportBytes(p.inputPath), p.activePack);

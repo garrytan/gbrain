@@ -117,11 +117,12 @@ export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefor
  * ceiling): the verified copy of the prior file is renamed over the canonical
  * path with its recorded mode. A missing copy refuses (`unexpected_staging_bytes`): the bytes cannot be guessed.
  */
-export function restoreBeforeStage(record: StagedRecovery & { mode: number | null }, boundary?: (phase: 'file_replaced' | 'directory_flushed') => void): void {
+export function restoreBeforeStage(record: StagedRecovery & { mode: number | null }, assertUnedited: () => void, boundary?: (phase: 'file_replaced' | 'directory_flushed') => void): void {
   const stage = record.staging?.before;
   if (!stage || !stages(record).includes(stage)) throw blocked();
   const restored = withVerifiedStage(stage, fd => {
     if (record.mode !== null) fchmodSync(fd, record.mode);
+    assertUnedited();
     renameSync(stage.path, record.path);
   });
   if (!restored) throw blocked();

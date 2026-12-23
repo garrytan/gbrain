@@ -633,7 +633,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (landed) return { path, root, content, expectedBeforeHash: beforeHash() };
     const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
     if (!matches && !staleCache) {
-      if (content !== null && bodyUnread(snapshot.page) && bytesNotUtf8(before)) throw fileNotUtf8Refusal(row.slug, row.source_id);
+      if ((content !== null || options.willWrite) && bodyUnread(snapshot.page) && bytesNotUtf8(before)) throw fileNotUtf8Refusal(row.slug, row.source_id);
       const held = await heldFileRefusal(engine, row, root, path, 'drift', options.remote === true);
       if (held) {
         await observeShadowDriftReason(engine, { row, reason: 'sync_held' });

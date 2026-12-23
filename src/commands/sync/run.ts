@@ -865,7 +865,6 @@ function emitSyncAllEnvelope(input: {
         // types) — the whole point of the result-field plumbing is that
         // JSON/worker consumers can see them (codex re-review).
         ...(r.result.malformedSkipped ? { malformed_skipped: r.result.malformedSkipped } : {}),
-        ...(r.result.fileRefusals?.length ? { file_refusals: r.result.fileRefusals } : {}),
         ...(r.result.type_warnings ? { type_warnings: r.result.type_warnings } : {}),
       } : {}),
       ...(r.error ? { error: r.error } : {}),
@@ -1186,7 +1185,6 @@ async function runSingleSourceSync(
       } else if (result.drain && result.drain.outcome !== 'synced') {
         for (const line of formatDrainSummary(result, resumeCommand, sourceId)) slog(`[${ts}] ${line}`);
       }
-      for (const refusal of result.fileRefusals ?? []) slog(`[${ts}] Refused ${refusal.code}: ${refusal.message} ${refusal.suggestion}`);
       if (result.deletes_withheld?.newly_withheld) slog(`[${ts}] ${deletesWithheldLine(result.deletes_withheld).trimStart()}`);
       // Same gate as non-watch: only manage .gitignore on successful sync.
       // v0.41.13.0 (T7 / D-V3-5): partial joins the deferred posture.

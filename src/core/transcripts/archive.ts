@@ -1272,9 +1272,11 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     if (recheck) await recheck();
     const root = target.root!;
     const paths: string[] = [];
-    writes = rewritableDays(root, sourceId, writes);
-    if (!writes.length) return;
+    // Each day is checked right before its files change: writing the days before it takes time an editor can save in.
+    const ready: DayWrite[] = [];
     for (const w of writes) {
+      if (!rewritableDays(root, sourceId, [w]).length) continue;
+      ready.push(w);
       for (const part of w.parts) {
         const file = join(root, part.slug + '.md');
         mkdirSync(dirname(file), { recursive: true });
@@ -1286,6 +1288,8 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         if (existsSync(file)) { rmSync(file); paths.push(relative(root, file).split(sep).join('/')); }
       }
     }
+    writes = ready;
+    if (!writes.length) return;
     try {
       await (opts.commitPaths ?? defaultCommit)(root, paths, 'gbrain: archive ' + writes.filter(w => w.ledger).length + ' conversation day(s)');
       await (opts.syncSource ?? defaultSync)(engine, sourceId, root);

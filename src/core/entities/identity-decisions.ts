@@ -31,6 +31,7 @@ import { loadBoundedYaml } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { ApplyIdentityDecisionsResult, IdentityDecision, IdentityDecisionsRead, IdentityMemberRef, IdentityVerdict, PendingIdentityMember } from '../engine-sql/identity-decisions.ts';
 import { opError, OperationError } from '../ops/contract.ts';
+import { fileStillHolds } from '../file-encoding.ts';
 import { isGitWorkTree, sourcePolicyRoot } from '../access/policy-git.ts';
 import { acquireCommitLock, checkoutRoot, commitAndPush, COMMIT_LOCK_ENV } from '../git/commit-push.ts';
 import { execFileBounded } from '../bounded-child-exec.ts';
@@ -197,7 +198,8 @@ export async function applyIdentityProjection(engine: BrainEngine, plan: Identit
 
 export interface DecisionCommitReceipt { outcome: string; commit: string | null; paths: string[]; note?: string }
 
-export interface BrainFile { path: string; text: string | null; create?: true }
+/** `was`: the text the edit started from; the files are written only while each still holds it. */
+export interface BrainFile { path: string; text: string | null; create?: true; was?: string }
 
 /**
  * Writes files (text) and removes others (null) under the checkout's commit lock and commits them through the door; a
@@ -228,6 +230,11 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           'Run the command again: it picks the next free name.');
       }
       for (const dir of new Set(files.map(f => dirname(f.path)))) mkdirSync(join(root, dir), { recursive: true });
+      for (const f of files) {
+        if (f.was !== undefined && !fileStillHolds(join(root, f.path), f.was)) {
+          throw opError('revision_conflict', `gbrain dedupe: ${f.path} in ${root} was saved while its edit was prepared, so nothing was written.`, 'Run the command again: it starts from the file as it is now.');
+        }
+      }
       for (const f of files) {
         const abs = join(root, f.path);
         before.set(abs, existsSync(abs) ? readFileSync(abs) : null);

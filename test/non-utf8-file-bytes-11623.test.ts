@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { performSync, printSyncResult } from '../src/commands/sync.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { runImport } from '../src/commands/import.ts';
 import { runLintCore } from '../src/commands/lint.ts';
 import { fixBacklinkGaps } from '../src/commands/backlinks.ts';
@@ -14,6 +14,10 @@ import { runFrontmatter } from '../src/commands/frontmatter.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { beginConnectorSync } from '../src/core/persistence/connector-sync.ts';
+import { parseGitHubSourceConfig } from '../src/core/github-source.ts';
+import { importRendered } from '../src/core/google/sweep-shared.ts';
+import { githubConfig, options as connectorOptions } from './helpers/connector-fixture.ts';
 import { importManagedFiles } from '../src/core/persistence/import-mutations.ts';
 import { createStagedConnectorGitBatch, deleteConnectorPage, flushStagedConnectorGit, isLeaseLoss, publishConnectorPage, type ConnectorPublishCtx } from '../src/core/connectors/api-source.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
@@ -30,10 +34,10 @@ import { applyAutoLinks, planAutoLinks } from '../src/core/entities/evidence/aut
 import { submissionAuthority } from '../src/core/persistence/authority.ts';
 import { admitWrite, claimNextWrite } from '../src/core/persistence/journal.ts';
 import { publishMutation, recoverPublication } from '../src/core/persistence/coordinator.ts';
+import { liveFileDrift } from '../src/core/persistence/drift-conflicts.ts';
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { hostIdFor } from '../src/core/persistence/identity.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { buildSingleSyncJsonEnvelope } from '../src/core/sync-embed-backfill.ts';
 import { frontmatterRepair } from '../src/core/repair/frontmatter.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -152,6 +156,7 @@ each('managed: a page stored in segments names the encoding of its file and keep
     const refused = await op(f, 'append_page', { slug: 'menu', text: 'Closed on Sunday.', request_id: randomUUID() });
     expect(refused.error).toBe(true); expect(refused.text).toContain('file_not_utf8');
     expect(f.bytes('menu').equals(original)).toBe(true);
+    expect(await liveFileDrift(engine, f.id, 'menu', undefined, { willWrite: true })).toMatchObject({ still_present: true, reason: 'file_not_utf8' });
   } finally { await engine.unsetConfig('pages.segmented_storage'); }
 });
 
@@ -176,54 +181,42 @@ each('managed: the first managed sync of a page with a database-only tag imports
   expect(await engine.getTags('menu', { sourceId: f.id })).toEqual(['lunch']);
 });
 
-each('managed: import refuses the file that is not UTF-8 and imports its siblings', async engine => {
-  const f = await fixture(engine, true, { seed: note('Seed') });
-  const original = cp1252(note('Menu')), code = cp1252('// café\nexport const open = true;\n');
-  writeFileSync(f.path('menu'), original); writeFileSync(join(f.root, 'hours.ts'), code); writeFileSync(f.path('fresh'), note('Fresh'));
-  await runImport(engine, [f.root, '--no-embed'], { sourceId: f.id } as Parameters<typeof runImport>[2]);
-  expect(f.bytes('menu').equals(original)).toBe(true);
-  expect(readFileSync(join(f.root, 'hours.ts')).equals(code)).toBe(true);
-  expect(await engine.getPage('menu', { sourceId: f.id })).toBeNull();
+each('managed: import indexes a file in place that is not UTF-8 without rewriting it, private when it says so', async engine => {
+  const f = await fixture(engine, true, { seed: note('Seed'), diary: note('Diary') });
+  const original = cp1252(note('Menu')), diary = cp1252(note('Diary').replace('type: note', 'type: note\nvisibility: private')), code = cp1252('// café\nexport const open = true;\n');
+  writeFileSync(f.path('menu'), original); writeFileSync(f.path('diary'), diary); writeFileSync(join(f.root, 'hours.ts'), code); writeFileSync(f.path('fresh'), note('Fresh'));
+  const run = () => runImport(engine, [f.root, '--no-embed'], { sourceId: f.id } as Parameters<typeof runImport>[2]);
+  expect((await run()).failures).toEqual([]);
+  expect((await run()).failures).toEqual([]);
+  expect([f.bytes('menu').equals(original), f.bytes('diary').equals(diary), readFileSync(join(f.root, 'hours.ts')).equals(code)]).toEqual([true, true, true]);
+  expect((await engine.getPage('menu', { sourceId: f.id }))!.compiled_truth).toBe(original.toString('utf8').split('---\n\n')[1]!.trim());
+  expect((await engine.getPage('diary', { sourceId: f.id }))!.frontmatter.visibility).toBe('private');
   expect((await engine.getPage('fresh', { sourceId: f.id }))!.compiled_truth).toBe(PROSE);
 });
 
-each('managed: sync of a folder without Git names the file that is not UTF-8, syncs the others and finishes', async engine => {
-  const id = `src-${randomUUID().slice(0, 12)}`, root = join(home, id), original = cp1252(note('Menu')), at = (slug: string) => join(root, `${slug}.md`);
-  mkdirSync(root); writeFileSync(at('menu'), original); writeFileSync(at('fresh'), note('Fresh'));
+each('managed: sync of a folder without Git keeps a file that is not UTF-8, makes its page private when it says so, and finishes', async engine => {
+  const id = `src-${randomUUID().slice(0, 12)}`, root = join(home, id), at = (slug: string) => join(root, `${slug}.md`);
+  mkdirSync(root); writeFileSync(at('menu'), note('Menu')); writeFileSync(at('fresh'), note('Fresh'));
   await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
   await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [id, root]);
   await enableManaged({ id, root, engine });
-  const sync = () => performSync(engine, { repoPath: root, sourceId: id, noPull: true, noEmbed: true, noExtract: true, concurrency: 1 } as Parameters<typeof performSync>[1]);
-  const syncedAt = async () => (await engine.getSource(id))!.last_sync_at;
-  const page = async (slug: string) => (await engine.getPage(slug, { sourceId: id }))?.compiled_truth ?? null;
-  const kept = (result: Awaited<ReturnType<typeof sync>>) => {
-    expect(result.status).toBe('synced');
-    expect(result.failedFiles ?? 0).toBe(0);
-    expect(result.fileRefusals).toMatchObject([{ path: 'menu.md', code: 'file_not_utf8', docs: 'docs/guides/write-refusals.md#file_not_utf8' }]);
-    expect(buildSingleSyncJsonEnvelope(id, result)).toMatchObject({ sync_status: 'synced', file_refusals: [{ path: 'menu.md', code: 'file_not_utf8' }] });
-    let printed = ''; printSyncResult(result, { write: (text: string) => { printed += text; return true; } } as unknown as NodeJS.WriteStream);
-    expect(printed).toContain('Refused file_not_utf8: menu.md');
-    expect(readFileSync(at('menu')).equals(original)).toBe(true);
+  const sync = async () => {
+    const result = await performSync(engine, { repoPath: root, sourceId: id, noPull: true, noEmbed: true, noExtract: true, concurrency: 1 } as Parameters<typeof performSync>[1]);
+    expect([result.status, result.failedFiles ?? 0]).toEqual(['synced', 0]);
   };
-  kept(await sync());
-  const first = await syncedAt();
-  expect(first).not.toBeNull();
-  expect(await page('fresh')).toBe(PROSE);
-  expect(await page('menu')).toBeNull();
-  writeFileSync(at('fresh'), note('Fresh', 'Changed.'));
-  kept(await sync());
-  expect(new Date((await syncedAt())!).getTime()).toBeGreaterThan(new Date(first!).getTime());
-  expect(await page('fresh')).toBe('Changed.');
-  writeFileSync(at('menu'), note('Menu'));
-  const saved = await sync();
-  expect(saved.status).toBe('synced');
-  expect(saved.fileRefusals).toBeUndefined();
-  expect(await page('menu')).toBe(PROSE);
-  const imported = await (async () => { writeFileSync(at('menu'), original); return runImport(engine, [root, '--no-embed'], { sourceId: id } as Parameters<typeof runImport>[2]); })();
-  expect(imported.failures.map(f => f.path)).toEqual(['menu.md']);
+  const page = async (slug: string) => (await engine.getPage(slug, { sourceId: id }))!;
+  await sync();
+  expect((await page('menu')).compiled_truth).toBe(PROSE);
+  const original = cp1252(note('Menu').replace('type: note', 'type: note\nvisibility: private'));
+  writeFileSync(at('menu'), original); writeFileSync(at('fresh'), note('Fresh', 'Changed.'));
+  await sync();
+  await sync();
   expect(readFileSync(at('menu')).equals(original)).toBe(true);
-  kept(await sync());
-  expect(await page('menu')).toBe(PROSE);
+  expect((await page('menu')).frontmatter.visibility).toBe('private');
+  expect((await page('fresh')).compiled_truth).toBe('Changed.');
+  writeFileSync(at('menu'), original.toString('latin1'));
+  await sync();
+  expect((await page('menu')).compiled_truth).toContain('Crème brûlée');
 });
 
 const FACT = (text: string) => ({ fact: text, kind: 'fact' as const, notability: 'medium' as const, source: 'synthetic test', visibility: 'world' as const, embedding: null, sessionId: null });
@@ -297,12 +290,12 @@ each('managed: forget_fact refuses a page whose file is not UTF-8 and rewrites a
   expect(f.bytes('plain').toString('utf8')).toContain(`~~${claim}~~`);
 });
 
-each('managed: a file too large to import as one string is refused for its encoding too', async engine => {
+each('managed: a file too large to import as one string is refused and names its encoding', async engine => {
   const f = await fixture(engine, true, { seed: note('Seed') });
   const original = Buffer.concat([Buffer.from(note('Big', 'A long synthetic line of text for a large page.\n'.repeat(560_000))), Buffer.from([0xe9, 0x0a])]);
   writeFileSync(f.path('big'), original);
   const [big] = await importManagedFiles(engine, [{ filePath: f.path('big'), sourcePath: 'big.md' }], { sourceId: f.id, noEmbed: true });
-  expect(big).toMatchObject({ status: 'rejected', reason: { reason: 'file_not_utf8' } });
+  expect(big!.status === 'rejected' && String(big!.reason)).toContain('not valid UTF-8');
   expect(f.bytes('big').equals(original)).toBe(true);
 });
 
@@ -396,6 +389,92 @@ each('unmanaged: a fact on another page whose file is not UTF-8 holds the connec
     await runExtractFacts(engine, { sourceId: f.id, slugs: ['bar'] });
     expect(await active()).toBe(0);
   }
+});
+
+each('unmanaged: a file saved in another encoding while a fact is superseded or retired keeps the fact as it was', async engine => {
+  const text = note('Menu', 'Served at the caf\uFFFD.');
+  const f = await fixture(engine, false, { old: text, item: text, gone: text, next: note('Next') });
+  const next = await writeFactsToFence(engine, target(f, 'next'), [FACT('The kitchen opens at one')]);
+  const during = async (slug: string, claim: string, run: (late: BrainEngine, id: number) => Promise<unknown>) => {
+    const { ids: [id] } = await writeFactsToFence(engine, target(f, slug), [FACT(claim)]);
+    await engine.executeRaw("UPDATE facts SET source_session=$2, valid_until='2031-05-01T10:00:00.123456Z' WHERE id=$1", [id, connectorFactsSession(f.id, slug)]);
+    const row = () => engine.executeRaw('SELECT expired_at,valid_until::text,superseded_by FROM facts WHERE id=$1', [id]);
+    const before = await row(), late = lateSave(f.path(slug));
+    const result = await run(savedDuring(engine, sql => /^\s*UPDATE facts SET valid_until/.test(sql ?? ''), () => writeFileSync(f.path(slug), late)), id!);
+    expect(f.bytes(slug).equals(late)).toBe(true);
+    return { result, kept: JSON.stringify(await row()) === JSON.stringify(before) };
+  };
+  expect(await during('old', 'The kitchen opens at noon', (late, id) => forgetFactInFence(late, id, { sourceId: f.id, supersededBy: { rowNum: null, factId: next.ids[0]! } })))
+    .toMatchObject({ result: { ok: false, path: 'file_not_utf8' }, kept: true });
+  const retire = (slug: string, gone: boolean) => (late: BrainEngine) => retireFactsFromPage(late, { sourceId: f.id, slug, reason: 'changed upstream', managed: false, gone });
+  expect(await during('item', 'The terrace opens in May', retire('item', false))).toMatchObject({ result: { retired: 0, failed: 1 }, kept: true });
+  expect(await during('gone', 'The cellar opens at ten', retire('gone', true))).toMatchObject({ result: { retired: 1, failed: 0 }, kept: false });
+  expect((await engine.executeRaw('SELECT 1 FROM fact_withdrawals WHERE source_id=$1', [f.id])).length).toBe(1);
+});
+
+each('a deleted item takes its fact from a page whose file is not UTF-8, and an equal fact somebody else stated stays', async engine => {
+  for (const managed of [false, true]) {
+    const f = await fixture(engine, false, { menu: note('Menu'), other: note('Other'), attic: note('Attic') });
+    const claim = 'The terrace opens in May';
+    const items = [await factOnResavedNote(f, 'menu', claim), await factOnResavedNote(f, 'attic', 'The attic opens at two')];
+    // The same sentence about the same page, remembered by a person.
+    const [stated] = await engine.executeRaw<{ id: number }>(`INSERT INTO facts(source_id,entity_slug,fact,kind,visibility,source,source_session) SELECT source_id,entity_slug,fact,kind,visibility,'stated',NULL FROM facts WHERE id=$1 RETURNING id`, [items[0]!.id]);
+    for (const item of items) await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [item.id, connectorFactsSession(f.id, 'item')]);
+    const active = async (id: number) => (await engine.executeRaw('SELECT 1 FROM facts WHERE id=$1 AND expired_at IS NULL', [id])).length === 1;
+    if (managed) await enableManaged(f);
+    const retire = (gone: boolean) => retireFactsFromPage(engine, { sourceId: f.id, slug: 'item', reason: 'deleted upstream', managed, gone });
+    expect({ managed, result: await retire(false) }).toMatchObject({ managed, result: { retired: 0, failed: 2 } });
+    expect([await active(items[0]!.id), await active(items[1]!.id)]).toEqual([true, true]);
+    await retire(true);
+    // A managed brain leaves the doubled claim active: the same sentence is active anyway.
+    expect({ managed, rows: [await active(items[0]!.id), await active(items[1]!.id), await active(Number(stated!.id))] }).toEqual({ managed, rows: [managed, false, true] });
+    expect([f.bytes('menu').equals(items[0]!.original), f.bytes('attic').equals(items[1]!.original)]).toEqual([true, true]);
+    if (managed) continue;
+    writeFileSync(f.path('attic'), items[1]!.original.toString('latin1')); commit(f.root); await f.sync();
+    await runExtractFacts(engine, { sourceId: f.id, slugs: ['attic'] });
+    expect((await engine.executeRaw('SELECT 1 FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [f.id, 'The attic opens at two'])).length).toBe(0);
+  }
+});
+
+each('managed: a connector item that is deleted or turns private is not held for a file that is not UTF-8', async engine => {
+  const f = await fixture(engine, false, { item: note('Item'), turns: cp1252(note('Turns')), saved: note('Saved'), gone: cp1252(note('Gone')), late: note('Late'), diner: note('Diner') });
+  const fact = await factOnResavedNote(f, 'diner', 'The cellar opens at ten');
+  await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [fact.id, connectorFactsSession(f.id, 'turns')]);
+  await engine.executeRaw('UPDATE sources SET config=$2::text::jsonb WHERE id=$1', [f.id, JSON.stringify(githubConfig)]);
+  await enableManaged(f);
+  const kept = Object.fromEntries(['turns', 'saved', 'gone', 'late'].map(slug => [slug, cp1252(note(slug === 'saved' || slug === 'late' ? slug[0]!.toUpperCase() + slug.slice(1) : slug === 'turns' ? 'Turns' : 'Gone'))]));
+  for (const slug of ['saved', 'late']) writeFileSync(f.path(slug), kept[slug]!);   // saved in another encoding after the last sync
+  const session = (await beginConnectorSync(engine, f.id, 'github', parseGitHubSourceConfig(githubConfig, f.root), connectorOptions))!;
+  const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: session, label: 'Example', tag: 'example', record: 'git', dir: f.root,
+    summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } };
+  const publish = (slug: string, front = '') => publishConnectorPage(ctx, { relPath: `${slug}.md`, markdown: note(slug, 'Upstream.').replace('type: note\n', `type: note\n${front}`), commitMessage: 'update', privateMessage: 'remove', retireReason: 'turned private' });
+  const page = async (slug: string) => engine.getPage(slug, { sourceId: f.id });
+  for (const slug of ['turns', 'saved']) {
+    expect(await publish(slug).catch(error => ({ code: error.code, reason: error.reason }))).toEqual({ code: 'source_changed', reason: 'file_not_utf8' });
+    expect(await publish(slug, 'visibility: private\n')).toBe('modified');
+    expect((await page(slug))!.frontmatter.visibility).toBe('private');
+    expect(f.bytes(slug).equals(kept[slug]!)).toBe(true);
+  }
+  expect((await engine.executeRaw('SELECT 1 FROM facts WHERE id=$1 AND expired_at IS NULL', [fact.id])).length).toBe(0);
+  expect(f.bytes('diner').equals(fact.original)).toBe(true);
+  for (const slug of ['gone', 'late']) {
+    expect((await session.page(slug).catch(() => null))?.slug ?? slug).toBe(slug);
+    await deleteConnectorPage(ctx, `${slug}.md`, 'remove', 'deleted upstream');
+    expect(await page(slug)).toBeNull();
+  }
+  expect(ctx.summary.deleted).toBe(2);
+  expect(f.bytes('late').equals(kept.late!)).toBe(true);
+});
+
+each('unmanaged: a Google item that turns private is private at once, also when its file is not UTF-8', async engine => {
+  const original = cp1252(note('Event'));
+  const f = await fixture(engine, false, { event: original });
+  const summary = { pagesAffected: [], chunksCreated: 0, added: 0, modified: 0 };
+  const run = (markdown: string) => importRendered({ engine, sourceId: f.id, cfg: { account: 'alice@example.com', dir: f.root }, opts: {}, log() {}, tick() {} } as never, 'event.md', markdown, undefined as never, summary as never, new Set());
+  await expect(run(note('Event', 'Moved to noon.'))).rejects.toMatchObject({ code: 'file_not_utf8' });
+  await run(note('Event', 'Moved to noon.').replace('type: note\n', 'type: note\nvisibility: private\n'));
+  expect((await engine.getPage('event', { sourceId: f.id }))!.frontmatter.visibility).toBe('private');
+  expect(f.bytes('event').equals(original)).toBe(true);
 });
 
 each('unmanaged: a fact restated on a page whose file is not UTF-8 is added beside the old one, which is not expired', async engine => {
@@ -550,6 +629,27 @@ each('unmanaged: a page saved while a connector writes the pages before it in on
   for (const slug of ['first', 'second']) expect(f.bytes(slug).toString('utf8')).toContain('Rewritten.');
 });
 
+each('unmanaged: a save that stops a staged commit leaves the removal of a page that turned private to the next run', async engine => {
+  const f = await fixture(engine, false, { first: note('First'), second: note('Second'), secret: note('Secret') });
+  const run = async (late?: Buffer) => {
+    const batch = createStagedConnectorGitBatch();
+    const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root, stagedGit: batch,
+      summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } };
+    for (const slug of ['first', 'second', 'secret']) await publishConnectorPage(ctx, { relPath: `${slug}.md`, commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream',
+      markdown: slug === 'secret' ? note('Secret') : note('Upstream', 'Rewritten.') });
+    if (late) { const text = batch.writes[0]!.markdown; Object.defineProperty(batch.writes[0]!, 'markdown', { get: () => { writeFileSync(f.path('second'), late); return text; } }); }
+    await flushStagedConnectorGit(ctx, 'example: update');
+  };
+  const committed = f.bytes('second');
+  git(f.root, 'commit', '-q', '--amend', '-m', `example(${f.id}): update`);   // the connector committed these pages
+  await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND slug='secret'`, [f.id]);   // the owner's own label
+  await expect(run(cp1252(note('Second', `${PROSE} Closed on Sunday.`)))).rejects.toMatchObject({ code: 'revision_conflict' });
+  writeFileSync(f.path('second'), committed);
+  await run();
+  expect(git(f.root, 'ls-tree', '--name-only', 'HEAD').split('\n').sort()).toEqual(['first.md', 'second.md']);
+  expect(git(f.root, 'status', '--porcelain')).toBe('');
+});
+
 each('unmanaged: merging two pages of one person leaves both files alone when one is not UTF-8', async engine => {
   const person = (title: string, handle: string, body: string) => `---\ntype: person\ntitle: ${title}\ngithub: ${handle}\n---\n\n${body}\n`;
   const handle = `ex-${randomUUID().slice(0, 8)}`, other = `ex-${randomUUID().slice(0, 8)}`;
@@ -589,6 +689,23 @@ each('managed: a file saved while the new bytes are staged is kept and the write
   expect(f.bytes('menu').toString('utf8')).toContain('Rewritten.');
 });
 
+each('managed: a file saved while a failed write is being undone is kept', async engine => {
+  const f = await fixture(engine, true, { menu: note('Menu') });
+  const binding = (await getWorktreeBinding(engine, f.id))!, host = hostIdFor(engine), late = cp1252(note('Menu', `${PROSE} Closed on Sunday.`));
+  const authority = await submissionAuthority({ engine, remote: false, sourceId: f.id } as OperationContext, 'put_page', f.id, binding.source_incarnation, 'menu');
+  const page = (await engine.readPageSnapshot('menu', { sourceId: f.id }))!, intent = { content: note('Menu', 'Rewritten.') };
+  await admitWrite(engine, { principal: authority.principal, authority, operation: 'put_page', sourceId: f.id, sourceIncarnation: binding.source_incarnation, slug: 'menu',
+    worktreeId: binding.worktree_id, topologyGeneration: binding.topology_generation, pageId: page.page.id, callerIntent: intent, intent });
+  const row = (await claimNextWrite(engine, host))!;
+  const stopped = await publishMutation(engine, row, { observedRevision: page.revision, file: { path: f.path('menu'), root: f.root, content: intent.content },
+    apply: async () => ({ slug: 'menu' }) }, host, { fileBoundary: name => { if (name === 'after_file') { writeFileSync(f.path('menu'), 'Something else.\n'); throw new Error('synthetic failure'); } } });
+  expect(stopped).toMatchObject({ state: 'recovering', blocked_reason: 'unexpected_file_bytes' });
+  writeFileSync(f.path('menu'), intent.content);
+  const undone = await recoverPublication(engine, stopped.id, host, false, undefined, undefined, { fileBoundary: name => { if (name === 'restoration_staging_flushed') writeFileSync(f.path('menu'), late); } });
+  expect(f.bytes('menu').equals(late)).toBe(true);
+  expect(undone).toMatchObject({ state: 'recovering', blocked_reason: 'unexpected_file_bytes' });
+});
+
 each('unmanaged: gbrain repair frontmatter keeps a file saved at any database call of its apply', async engine => {
   const broken = `---\ntype: note\ntitle: Menu: of the day\n---\n\n${PROSE}\n`, late = cp1252(note('Menu', `${PROSE} Closed on Sunday.`));
   const f = await fixture(engine, false, { menu: broken });
@@ -612,6 +729,14 @@ test('a page whose file is not UTF-8 holds one connector item, not the run', asy
   const { opError } = await import('../src/core/ops/contract.ts');
   expect(isLeaseLoss(fileNotUtf8Refusal('menu', 'example'))).toBe(false);
   expect(isLeaseLoss(opError('source_changed', 'The source was replaced.', 'Run the sync again.'))).toBe(true);
+  // A held item is read again on every sync: the file may be UTF-8 by then, or the item may have turned private.
+  const { ItemHoldsRun } = await import('../src/core/connectors/item-holds.ts');
+  let state: unknown = null;
+  for (let at = 0, held = false; !held; at++) {
+    expect(at).toBeLessThan(10);
+    const run = new ItemHoldsRun(state); run.fail('meeting-1', fileNotUtf8Refusal('menu', 'example')); state = run.finish().state; held = new ItemHoldsRun(state).isHeld('meeting-1');
+  }
+  expect(new ItemHoldsRun(state).shouldAttempt('meeting-1')).toBe(true);
 });
 
 test('gbrain lint --fix keeps a file saved after it read the file', async () => withEnv(env(), async () => {

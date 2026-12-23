@@ -27,6 +27,7 @@ import { gitChildEnv } from '../git-env.ts';
 import { execFileBounded } from '../bounded-child-exec.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV, unbornHead } from '../hardened-git.ts';
 import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
+import { fileStillHolds } from '../file-encoding.ts';
 import { acquireCommitLock, checkoutRoot, commitAndPush, COMMIT_LOCK_ENV, type CommitPushResult } from '../git/commit-push.ts';
 import { parsePolicyYaml, rulebookDigest, serializePolicyYaml, type FolderRule, type PolicyProblem } from './folder-rules.ts';
 import { clearPolicyInvalid, coverageRows, getRevision, listRevisions, markPolicyInvalid, proposeRevision, readAccessStore, writeAccessStore, type ProposalResult, type RestampProgress } from './policy.ts';
@@ -240,7 +241,8 @@ export async function commitPolicyFile(root: string, relPath: string, edit: (cur
     const prior = process.env[COMMIT_LOCK_ENV];
     process.env[COMMIT_LOCK_ENV] = lock.lockPath;
     try {
-      const current = existsSync(file) ? readFileSync(file, 'utf8') : null;
+      const original = existsSync(file) ? readFileSync(file) : null;
+      const current = original?.toString('utf8') ?? null;
       mkdirSync(join(root, POLICY_DIR), { recursive: true });
       const next = edit(current);
       assertNotLossyRewrite(file, next);
@@ -265,8 +267,9 @@ export async function commitPolicyFile(root: string, relPath: string, edit: (cur
           return { outcome: 'committed_not_pushed', commit: head || null, path: relPath,
             note: `Committed locally; nothing was pushed. ${e.code}: ${e.message} Fix: ${e.suggestion}` };
         }
-        if (gitShow(root, 'HEAD', relPath) !== next) {
-          if (current === null) rmSync(file, { force: true }); else writeFileSync(file, current);
+        // Only gbrain's own text is taken back; a save made while the commit ran stays.
+        if (gitShow(root, 'HEAD', relPath) !== next && fileStillHolds(file, next)) {
+          if (original === null) rmSync(file, { force: true }); else writeFileSync(file, original);
         }
         throw e;
       }
