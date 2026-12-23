@@ -35,6 +35,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
 import { hasRepeatedFactsFenceMarker, parseFactsFenceFor, type FactsFenceParseResult } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { bodyStagingGoneError } from '../engine-sql/page-body.ts';
@@ -80,7 +81,7 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
     repeated = Object.values(view.repeated).some(Boolean);
     fences = Object.values(view).filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
   }
-  let hiddenFacts = repeated || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
+  let hiddenFacts = repeated || fences.some(fence => fenceRewriteWarnings(fence).length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
   // GST-2891: a world row whose stored fact is narrower is held from a writer that reads world facts only (heldRowSql);
   // put_page restores such a row (mergeHiddenFactRows), so here it refuses like any other hidden row.
   if (!hiddenFacts && !await storedWriterReadsHeld(engine, row.authority)) {
