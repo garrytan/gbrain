@@ -37,6 +37,7 @@ import { resolveHoursEnv } from './env-number.ts';
 import { isSyncDisabledConfig } from './sync-policy.ts';
 import { gitChildEnv } from './git-env.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { embeddablePageFilter } from './page-size-policy.ts';
 
 export interface SourceMetrics {
   source_id: string;
@@ -299,12 +300,12 @@ export async function computeAllSourceMetrics(
   return Promise.all(sources.map(async (src) => {
     const cfg = parseSourceConfig(src.config);
     const pages = pageCounts.get(src.id) ?? 0;
-    const chunkStats = chunkCounts.get(src.id) ?? { total: 0, embedded: 0 };
+    const chunkStats = chunkCounts.get(src.id) ?? { total: 0, embedded: 0, eligible: 0, eligibleEmbedded: 0 };
     const jobStats = jobCounts.get(src.id) ?? { failed_24h: 0, queue_depth: 0, backfill_active: 0, backfill_queued: 0 };
 
-    const embedCoverage = chunkStats.total === 0
+    const embedCoverage = chunkStats.eligible === 0
       ? 100
-      : Math.round((chunkStats.embedded / chunkStats.total) * 1000) / 10;
+      : Math.round((chunkStats.eligibleEmbedded / chunkStats.eligible) * 1000) / 10;
 
     const lastMs = src.last_sync_at ? new Date(src.last_sync_at).getTime() : null;
     const dueMs = firstDue.get(src.id)?.firstDueAt ?? null;
@@ -393,7 +394,10 @@ async function pageCountsBySource(engine: BrainEngine): Promise<Map<string, numb
   return m;
 }
 
-async function chunkCountsBySource(engine: BrainEngine): Promise<Map<string, { total: number; embedded: number }>> {
+/** A source's chunks, and the `eligible` ones an embed run may send: its coverage counts only those (`embeddablePageFilter`). */
+interface ChunkCounts { total: number; embedded: number; eligible: number; eligibleEmbedded: number }
+
+async function chunkCountsBySource(engine: BrainEngine): Promise<Map<string, ChunkCounts>> {
   // Coverage must count the ACTIVE embedding column: a registry-routed brain
   // (search_embedding_column != 'embedding') writes vectors elsewhere, and
   // keying the literal legacy column here read 0% forever — a permanently-red
@@ -401,17 +405,20 @@ async function chunkCountsBySource(engine: BrainEngine): Promise<Map<string, { t
   const { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } = await import('./search/embedding-column.ts');
   const active = await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true });
   const col = quoteIdentifier(active.name);
-  const rows = await engine.executeRaw<{ source_id: string; total: number; embedded: number }>(
-    `SELECT p.source_id,
-            COUNT(*)::int AS total,
-            COUNT(*) FILTER (WHERE c.${col} IS NOT NULL)::int AS embedded
-       FROM content_chunks c
-       JOIN pages p ON p.id = c.page_id
-      WHERE p.deleted_at IS NULL
-      GROUP BY p.source_id`,
+  const rows = await engine.executeRaw<{ source_id: string } & Record<'total' | 'embedded' | 'eligible' | 'eligible_embedded', number>>(
+    `SELECT f.source_id,
+            sum(c.chunks)::int AS total,
+            sum(c.embedded)::int AS embedded,
+            COALESCE(sum(c.chunks) FILTER (WHERE f.embeddable), 0)::int AS eligible,
+            COALESCE(sum(c.embedded) FILTER (WHERE f.embeddable), 0)::int AS eligible_embedded
+       FROM (SELECT cc.page_id, count(*) AS chunks, count(*) FILTER (WHERE cc.${col} IS NOT NULL) AS embedded
+               FROM content_chunks cc GROUP BY cc.page_id) c
+      CROSS JOIN LATERAL (SELECT p.source_id, ${embeddablePageFilter('p')} AS embeddable
+                            FROM pages p WHERE p.id = c.page_id AND p.deleted_at IS NULL OFFSET 0) f
+      GROUP BY f.source_id`,
   );
-  const m = new Map<string, { total: number; embedded: number }>();
-  for (const r of rows) m.set(r.source_id, { total: Number(r.total), embedded: Number(r.embedded) });
+  const m = new Map<string, ChunkCounts>();
+  for (const r of rows) m.set(r.source_id, { total: Number(r.total), embedded: Number(r.embedded), eligible: Number(r.eligible), eligibleEmbedded: Number(r.eligible_embedded) });
   return m;
 }
 

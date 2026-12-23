@@ -51,7 +51,7 @@ import { quoteIdentifier } from '../search/embedding-column.ts';
 import { entityTypePredicateSql, type EntityTypeFilter, type EntityTypeResolution } from '../schema-pack/entity-types.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
-import { EMBED_SKIP_FILTER_FRAGMENT } from '../embed-skip.ts';
+import { embeddablePageFilter } from '../page-size-policy.ts';
 import { compileRowNormalizer } from './normalize.ts';
 
 /** What getHealth needs from its engine besides the executor. */
@@ -145,7 +145,7 @@ export async function getHealth(
         FROM chunk_pages c
         CROSS JOIN LATERAL (
           SELECT p.deleted_at IS NULL AS live,
-                 NOT jsonb_exists(COALESCE(p.frontmatter, '{}'::jsonb), 'embed_skip') AS eligible
+                 ${trustedSql(embeddablePageFilter('p'))} AS eligible
             FROM pages p
            WHERE p.id = c.page_id ${inScope.p}
           OFFSET 0
@@ -289,7 +289,7 @@ export async function countOnboardSignal(
     sqlFragment`SELECT COUNT(*) AS count FROM pages p WHERE ${entityTypePredicateSql('p', entityTypes)} AND p.deleted_at IS NULL${extra}`;
   const statement = signal === 'stale_chunks'
     ? sqlFragment`SELECT COUNT(*) AS count FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-           WHERE cc.embedding IS NULL AND p.deleted_at IS NULL AND ${trustedSql(EMBED_SKIP_FILTER_FRAGMENT)}`
+           WHERE cc.embedding IS NULL AND p.deleted_at IS NULL AND ${trustedSql(embeddablePageFilter('p'))}`
     : signal === 'entities' ? entity(sqlFragment``)
     : signal === 'linked_entities' ? entity(sqlFragment` AND EXISTS (SELECT 1 FROM links l WHERE l.to_page_id = p.id)`)
     : signal === 'timeline_entities' ? entity(sqlFragment` AND EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id = p.id)`)

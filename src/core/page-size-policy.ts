@@ -61,3 +61,13 @@ export function budgetRowAppliesFilter(budget: string, page: string): string {
 export function pageBudgetLimitedFilter(alias: string): string {
   return `EXISTS (SELECT 1 FROM page_embedding_budget peb WHERE peb.page_id = ${alias}.id AND ${budgetRowAppliesFilter('peb', alias)})`;
 }
+
+/**
+ * SQL over a `pages` row aliased `alias`: an embed run may send this page's text, so its chunks without a vector are
+ * work left to do. Not so for a page marked `embed_skip` and one held for approval or at its spend cap. The one rule
+ * the embed queue (`staleChunkWhere`), the price it asks for, a migration's completion check and every coverage number
+ * share: a page counted as missing that no run embeds makes the first refuse work that fits and the rest never finish.
+ */
+export function embeddablePageFilter(alias: string): string {
+  return `NOT (COALESCE(${alias}.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${pageBudgetLimitedFilter(alias)}`;
+}

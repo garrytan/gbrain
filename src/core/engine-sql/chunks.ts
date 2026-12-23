@@ -41,7 +41,7 @@ import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { currentSpaceChunkPredicate, splitEmbeddingSignature, lockEmbeddingSources } from '../embedding-invalidation.ts';
 import { EMBED_SKIP_FILTER_FRAGMENT } from '../embed-skip.ts';
 import { QUARANTINE_FILTER_FRAGMENT } from '../quarantine.ts';
-import { pageBudgetLimitedFilter } from '../page-size-policy.ts';
+import { embeddablePageFilter, pageBudgetLimitedFilter } from '../page-size-policy.ts';
 import { SAFE_FENCE_CHUNKER_VERSION } from '../search/safe-chunks.ts';
 import { mapChunkWindowRows, type ChunkWindowOpts, type ChunkWindowPage, type ChunkWindowRequest } from '../search/chunk-windows.ts';
 import type { SqlExecutor } from './executor.ts';
@@ -512,7 +512,7 @@ export async function getChunkPage(
  * its two disjoint halves, an unembedded chunk or an embedded chunk of a page
  * whose signature drifted.
  */
-function staleChunkWhere(column: string, opts?: StaleChunkOpts, arm?: 'unembedded' | 'drifted'): SqlFragment {
+export function staleChunkWhere(column: string, opts?: StaleChunkOpts, arm?: 'unembedded' | 'drifted'): SqlFragment {
   const staleColRef = trustedSql(`cc.${quoteIdentifier(column)}`);
   const conds: SqlFragment[] = [sqlFragment`p.deleted_at IS NULL`, sqlFragment`${trustedSql(chunkGenerationFilter('p', 'cc'))}`];
   if (arm === 'unembedded') {
@@ -532,9 +532,8 @@ function staleChunkWhere(column: string, opts?: StaleChunkOpts, arm?: 'unembedde
   } else {
     conds.push(sqlFragment`${staleColRef} IS NULL`);
   }
-  conds.push(sqlFragment`NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`);
   // Large pages held for approval or at their spend cap (page-embedding-budget.ts) leave the queue until it changes or the page is no longer large.
-  conds.push(sqlFragment`NOT ${budgetLimited}`);
+  conds.push(sqlFragment`${trustedSql(embeddablePageFilter('p'))}`);
   if (opts?.sourceId !== undefined) conds.push(sqlFragment`p.source_id = ${opts.sourceId}`);
   return joinFragments(conds, ' AND ');
 }
@@ -829,7 +828,7 @@ export async function listStaleChunks(exec: ScopedRead, column: string, opts?: {
  * size skip, or a backfill rewrite that never landed) is drift the safety net
  * chunks; its chunks get no vectors (#7174).
  */
-function chunklessPagesWhere(opts?: { sourceId?: string }): SqlFragment {
+export function chunklessPagesWhere(opts?: { sourceId?: string }): SqlFragment {
   const conds: SqlFragment[] = [
     sqlFragment`p.deleted_at IS NULL`,
     // healChunklessPages chunks BOTH compiled_truth and timeline (mirrors

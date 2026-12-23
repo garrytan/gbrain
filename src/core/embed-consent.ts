@@ -27,6 +27,11 @@ import { estimateCostFromChars } from './embedding-pricing.ts';
 import { buildContextualPrefix, modeRequiresWrapper } from './embedding-context.ts';
 import { loadPricingOverrides, type PricingOverrides } from './budget/budget-tracker.ts';
 import { effectiveEmbeddingRatePerMTok, overrideFor, priceChatUsage } from './budget/reservation-cost.ts';
+import { chunklessPagesWhere, staleChunkWhere } from './engine-sql/chunks.ts';
+import { renderFragment, sqlFragment, trustedSql } from './engine-sql/fragment.ts';
+import { embeddablePageFilter } from './page-size-policy.ts';
+import { resolveActiveEmbeddingColumnFromEngine } from './search/embedding-column.ts';
+import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { formatUsdAmount } from './budget/format-usd.ts';
 import { DEFAULT_PAID_CAP_USD, derivedCapUsd, parseConsentFlags, requireConsent, type Authorization } from './consent.ts';
 import { opError } from './ops/contract.ts';
@@ -103,18 +108,24 @@ export async function embedWouldSpend(engine: BrainEngine, opts: {
   }
 }
 
+/** The text a run would send: the embed queue's own selection (`staleChunkWhere`), or with `all` every piece of the pages it may embed. */
 async function textWork(engine: BrainEngine, scope: EmbedBackfillScope) {
-  const params = scope.sourceId ? [scope.sourceId] : [];
-  const bySource = scope.sourceId ? ' AND p.source_id = $1' : '';
+  const column = (await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
+  const bySource = scope.sourceId ? { sourceId: scope.sourceId } : undefined;
+  const mayEmbed = trustedSql(embeddablePageFilter('p'));
+  const chunkWhere = scope.all
+    ? sqlFragment`p.deleted_at IS NULL AND ${trustedSql(chunkGenerationFilter('p', 'cc'))} AND ${mayEmbed}${scope.sourceId ? sqlFragment` AND p.source_id = ${scope.sourceId}` : sqlFragment``}`
+    : staleChunkWhere(column, bySource);
+  const chunkQuery = renderFragment(sqlFragment`SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(cc.chunk_text)), 0)::bigint AS chars,
+        COALESCE(SUM(CASE WHEN cc.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
+      FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+      WHERE ${chunkWhere}
+      GROUP BY p.id, p.title, p.contextual_retrieval_mode`);
   const chunks = await engine.executeRaw<{ title: string | null; mode: import('./types.ts').CRMode | null; n: number | string; chars: number | string; wrappable: number | string }>(
-    `SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
-        COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
-      FROM content_chunks c JOIN pages p ON p.id = c.page_id
-      WHERE p.deleted_at IS NULL${scope.all ? '' : ' AND c.embedding IS NULL'}${bySource}
-      GROUP BY p.id, p.title, p.contextual_retrieval_mode`, params);
-  const chunkless = scope.all ? [] : await engine.executeRaw<{ n: number | string; chars: number | string }>(
-    `SELECT COUNT(*) AS n, COALESCE(SUM(length(p.compiled_truth) + length(p.timeline)), 0)::bigint AS chars FROM pages p
-      WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id)${bySource}`, params);
+    chunkQuery.text, chunkQuery.params);
+  const chunklessQuery = renderFragment(sqlFragment`SELECT COUNT(*) AS n, COALESCE(SUM(length(p.compiled_truth) + length(p.timeline)), 0)::bigint AS chars FROM pages p
+      WHERE ${chunklessPagesWhere(bySource)} AND ${mayEmbed}`);
+  const chunkless = scope.all ? [] : await engine.executeRaw<{ n: number | string; chars: number | string }>(chunklessQuery.text, chunklessQuery.params);
   const chunkChars = chunks.reduce((sum, row) => {
     const prefix = row.mode && modeRequiresWrapper(row.mode) ? buildContextualPrefix(row.title ?? '', null) : null;
     return sum + Number(row.chars ?? 0) + (prefix ? prefix.length * Number(row.wrappable ?? 0) : 0);
