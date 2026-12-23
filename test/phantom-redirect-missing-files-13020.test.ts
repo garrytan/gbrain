@@ -1258,6 +1258,44 @@ for (const backend of testBackends()) {
         expect(existsSync(decoyAbs)).toBe(true);
       }
 
+      const wrapAfterSoftDeleteCommit = (base: BrainEngine, after: () => void): BrainEngine => {
+        let fired = false;
+        return new Proxy(base, {
+          get(target, prop) {
+            if (prop === 'transaction') {
+              return async (fn: (tx: BrainEngine) => Promise<unknown>, opts?: Parameters<BrainEngine['transaction']>[1]) => {
+                let sawStubDelete = false;
+                const result = await target.transaction(
+                  (tx) =>
+                    fn(
+                      new Proxy(tx, {
+                        get(inner, key) {
+                          if (key === 'softDeletePage') {
+                            return async (slug: string, delOpts: unknown) => {
+                              if (slug === STUB_SLUG) sawStubDelete = true;
+                              return inner.softDeletePage(slug, delOpts as never);
+                            };
+                          }
+                          const val = Reflect.get(inner, key, inner);
+                          return typeof val === 'function' ? val.bind(inner) : val;
+                        },
+                      }),
+                    ),
+                  opts,
+                );
+                if (sawStubDelete && !fired) {
+                  fired = true;
+                  after();
+                }
+                return result;
+              };
+            }
+            const val = Reflect.get(target, prop, target);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+      };
+
       // 3. Symlinked checkout root repointed to a sibling directory holding a byte-identical stub before unlink -> held drift, new target file preserved.
       {
         const { id, brain, home, audit, stubAbs } = await setupClassicSynced();
@@ -1274,7 +1312,7 @@ for (const backend of testBackends()) {
           [`file://${join(linkDir, 'alice.md')}`, id, STUB_SLUG],
         );
         let swapped = false;
-        const proxied = wrapBeforeSoftDelete(engine, () => {
+        const proxied = wrapAfterSoftDeleteCommit(engine, () => {
           swapped = true;
           rmSync(linkDir);
           symlinkSync(brainB, linkDir);
