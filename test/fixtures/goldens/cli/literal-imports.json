@@ -129,10 +129,7 @@
         "./commands/imessage-attachment.ts"
       ],
       "import": [
-        "./commands/import.ts",
-        "./core/agent-output.ts",
-        "./core/agent-markers.ts",
-        "./core/interaction.ts"
+        "./commands/import.ts"
       ],
       "jobs": [
         "./commands/jobs.ts"
