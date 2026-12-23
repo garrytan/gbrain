@@ -31,16 +31,18 @@ export async function tagsFileLost(engine: BrainEngine, input: {
   const record = await readSyncImportProvenance(engine, input.sourceId, input.incarnation, Number(page.id));
   if (!record) return { lost: [], checked: false };
   const had = new Set<string>();
-  const read = async (oids: ReadonlyArray<string | null | undefined>) => {
-    const blobs = await readBlobs(root, [...new Set(oids.filter(oid => typeof oid === 'string'))], BLOB_BYTES).catch(() => new Map<string, Buffer>());
+  const read = async (oids: ReadonlyArray<string | null | undefined>): Promise<boolean> => {
+    const blobs = await readBlobs(root, [...new Set(oids.filter(oid => typeof oid === 'string'))], BLOB_BYTES).catch(() => null);
+    if (!blobs) return false;
     for (const blob of blobs.values()) for (const tag of parseMarkdown(blob.toString('utf8'), `${page.slug}.md`).tags) had.add(tag);
+    return true;
   };
   await read([record.blob_oid, record.disk_blob_oid]);
   let checked = record.tags_checked === true || missing.every(tag => had.has(tag));
   // An import by an older version kept the tags the file had lost: only the versions the file had since then can tell.
   if (!checked && record.revision === base.revision) {
     const versions = await versionsSince(root, input.path, input.commit, new Date(page.created_at)).catch(() => null);
-    if (versions) { await read(versions); checked = true; }
+    checked = !!versions && await read(versions);
   }
   return { lost: missing.filter(tag => had.has(tag)), checked };
 }

@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { tagsFileLost } from '../src/core/persistence/removed-tags.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
@@ -60,8 +61,8 @@ for (const backend of testBackends()) {
       await claimWorktree(engine, id, root);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       const auth = { token: 't', clientId: id, principal: { kind: 'oauth_client', id }, scopes: ['read', 'write'], sourceId: id, allowedSources: [id] };
-      const call = async (tool: string, args: Record<string, unknown>) => {
-        const out = await dispatchToolCall(engine as never, tool, args, { remote: true, transport: 'http', sourceId: id, auth, surface: 'full' } as never);
+      const call = async (tool: string, args: Record<string, unknown>, remote = true) => {
+        const out = await dispatchToolCall(engine as never, tool, args, { remote, transport: remote ? 'http' : 'stdio', sourceId: id, ...(remote ? { auth } : {}), surface: 'full' } as never);
         return JSON.parse(out.content[0]!.text!) as Record<string, any>;
       };
       const revision = async (slug: string) => (await call('get_page', { slug })).revision as string;
@@ -199,6 +200,17 @@ for (const backend of testBackends()) {
         expect(await s.tags('reused')).toEqual(['house', 'priority']);
       }), 120_000);
 
+      test('control: a history that cannot be read settles nothing, so a later sync --full reads the page again', () => env(async () => {
+        const s = await source({ garden: note(['draft', 'house']) });
+        await s.change('garden', note(['house']));
+        await lock(s, 'garden');
+        const [row] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [s.id]);
+        const read = async (commit: string) => tagsFileLost(engine, { sourceId: s.id, incarnation: row!.incarnation, root: s.root, path: 'garden.md', commit,
+          base: (await engine.readPageSnapshot('garden', { sourceId: s.id }))!, fileTags: ['house'] });
+        expect(await read('0'.repeat(39) + '1')).toEqual({ lost: [], checked: false });
+        expect(await read(s.git('rev-parse', 'HEAD'))).toEqual({ lost: ['draft'], checked: true });
+      }), 120_000);
+
       test('a page an older version locked takes a write before any sync', () => env(async () => {
         const s = await source({ garden: note(['draft', 'house']) });
         await s.change('garden', note(['house']));
@@ -249,6 +261,29 @@ for (const backend of testBackends()) {
         const file = s.read(slug);
         expect(await addEntry(s, slug), slug).toBe('source_changed');
         expect(s.read(slug), slug).toBe(file);
+      }
+    }), 120_000);
+
+    for (const declared of [true, false]) test(`control: what a storage.db_only import kept out of the file is not written into it${declared ? '' : ', also once the folder is no longer declared'}`, () => env(async () => {
+      const s = await source({ taken: note(['house']), labeled: note(['house']) }, { durable: true });
+      const settled = async () => { for (let i = 0; i < 100 && (await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE kind='git' AND state IN ('queued','running')")).length; i++) await Bun.sleep(100); };
+      expect(s.written(await s.call('takes_add', { slug: 'taken', claim: 'A private bet', kind: 'bet', holder: 'brain', weight: 0.9 }, false))).toBe('written');
+      await s.change('labeled', note(['house']).replace('type: note', 'type: note\nvisibility: private'));
+      await settled();
+      mkdirSync(join(s.root, 'atoms'));
+      for (const slug of ['taken', 'labeled']) renameSync(s.file(slug), s.file(`atoms/${slug}`));
+      writeFileSync(join(s.root, 'gbrain.yml'), 'storage:\n  db_only:\n    - atoms/\n');
+      s.git('add', '-A'); s.git('commit', '-qm', 'move'); await s.sync();
+      const files = { 'atoms/taken': note(['house'], 'Changed in Git.'), 'atoms/labeled': note(['house'], 'Changed in Git too.') };
+      for (const [slug, text] of Object.entries(files)) writeFileSync(s.file(slug), text);
+      s.git('add', '-A'); s.git('commit', '-qm', 'edit'); await s.sync();
+      expect((await engine.readPageSnapshot('atoms/taken', { sourceId: s.id }))!.page.compiled_truth).toContain('A private bet');
+      expect((await engine.readPageSnapshot('atoms/labeled', { sourceId: s.id }))!.page.frontmatter).toMatchObject({ visibility: 'private' });
+      if (!declared) { s.git('rm', '-q', 'gbrain.yml'); s.git('commit', '-qm', 'no database-only folder'); }
+      for (const [slug, text] of Object.entries(files).filter(([slug]) => !declared || slug === 'atoms/taken')) {
+        const out = await s.call('add_timeline_entry', { slug, date: '2026-12-17', summary: 'Called the builder', request_id: randomUUID() }, false);
+        await settled();
+        expect({ slug, file: s.read(slug), code: out.code }).toEqual({ slug, file: text, code: 'source_changed' });
       }
     }), 120_000);
 
