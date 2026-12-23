@@ -43,7 +43,8 @@ import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { storedMemberCallerAccess, storedOwnerSpeaksForItself } from './page-visibility.ts';
 import type { CompanionPage, PageMutationFile, PreparedMutation } from './coordinator.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
-import { isHoldingSlug } from '../facts-fence.ts';
+import { factsFenceView, isHoldingSlug, normalizeClaimWhitespace } from '../facts-fence.ts';
+import { readLineBreaks } from '../fence-shared.ts';
 import { prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
 
 interface ForgetTarget { id: number; entity_slug: string | null; trust_tier?: string | null }
@@ -307,8 +308,11 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   if ((own?.page.id ?? null) !== row.page_id) throw pageIdentityError(own != null || row.page_id === null, 'The page of the forgotten fact was deleted or recreated.');
   // GST-2492: a fact held on a holding page for an entity with no page is struck at its own row, in the file and the
   // page, so a rebuild from Git does not bring it back; the claim-wide strike would also reach other entities' rows there.
-  const held = isHoldingSlug(row.slug) && fact.source_markdown_slug === row.slug && fact.entity_slug !== null && fact.row_num !== null
-    && plan.subject !== '*' && own && !own.page.deleted_at && row.worktree_id
+  const onOwnRow = fact.source_markdown_slug === row.slug && fact.row_num !== null && own && !own.page.deleted_at && row.worktree_id;
+  // #13047: so is a fact whose own `<br>` an older gbrain wrote into its row, which reads back as a line break and so as another claim.
+  const brokenRow = () => /<br/i.test(plan.fact) && factsFenceView({ ...own!.page, slug: row.slug }).body.facts
+    .some(f => f.active && f.rowNum === Number(fact.row_num) && f.claim === readLineBreaks(normalizeClaimWhitespace(plan.fact)));
+  const held = onOwnRow && ((isHoldingSlug(row.slug) && fact.entity_slug !== null && plan.subject !== '*') || brokenRow())
     ? await prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: Number(fact.row_num), note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true, multiPageTargets }, signal)
     : null;
   const file = held ? held.file : await strike(row.slug, own);

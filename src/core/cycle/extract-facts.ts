@@ -101,6 +101,7 @@ import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unf
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
 import { factsFenceView } from '../facts-fence.ts';
+import { readLineBreaks } from '../fence-shared.ts';
 import { clearFenceHold, fenceOwnerKey, fenceReadOf, listFenceHolds, publishFenceGeneration, readFenceBlocks, FACT_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
 import { factsFenceHeld, moveKeptRows } from '../generations/fence-evidence.ts';
 import type { BodyStorage } from '../page-body/types.ts';
@@ -109,6 +110,7 @@ import { incrementalFactsFence, segmentedBodyMatchesFile, segmentedFactsFence } 
 import {
   duplicateActiveFenceRows,
   extractFactsFromFenceText,
+  rowsAsSaved,
   FACT_DATE_SOURCES,
   type FenceExtractedFact,
 } from '../facts/extract-from-fence.ts';
@@ -542,19 +544,20 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // page states; a creation or fallback date is when the page was made or imported.
   const pageEffectiveDate = page.effective_date && FACT_DATE_SOURCES.has(page.effective_date_source ?? '') ? new Date(page.effective_date) : null;
   // #1781: duplicate ACTIVE rows (same claim and source) index once.
-  const duplicates = duplicateActiveFenceRows(parsed.facts);
+  const existing = await listExistingFactsForPage(db, slug, sourceId);
+  const rows = rowsAsSaved(parsed.facts, existing);
+  const duplicates = duplicateActiveFenceRows(rows);
   const extracted = await filterPurgedExtractedFacts(
     db,
     sourceId,
     slug,
-    extractFactsFromFenceText(parsed.facts, slug, sourceId, { pageEffectiveDate })
+    extractFactsFromFenceText(rows, slug, sourceId, { pageEffectiveDate })
       .filter(f => !duplicates.has(f.row_num)),
   );
   // Reconcile by row number, the fence's own unique identity. A DB row whose
   // (row_num, claim) is still in the fence keeps its id and has its other
   // cells updated in place; a row whose number disappeared or whose claim
   // was rewritten is expired and detached (row_num NULL), never deleted.
-  const existing = await listExistingFactsForPage(db, slug, sourceId);
   const desiredByRow = new Map(extracted.map(f => [f.row_num, f]));
   const matched = new Map<number, ExistingPageFact>();
   const stale: ExistingPageFact[] = [];
@@ -590,9 +593,10 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   );
   // #8819: on a managed brain, a stale row whose number and claim no fence of the page ever held was never in the fence,
   // so no edit of it withdrew the row: it stays active, and a new fence row claiming its number takes that position. A
-  // row whose claim the fence states, at any number or visibility, still retires, so no wider copy of it stays active.
+  // row whose claim the fence states, at any number or visibility, still retires, so no wider copy of it stays active;
+  // so does one whose own `<br>` the fence gave back as a line break, which an earlier read saved as a second fact.
   const claims = new Set(extracted.map(f => f.fact));
-  const positioned = managed ? stale.filter(fact => fact.row_num != null && !claims.has(fact.fact) && fact.needs_rederive !== true && fact.expired_at == null)
+  const positioned = managed ? stale.filter(fact => fact.row_num != null && !claims.has(fact.fact) && !claims.has(readLineBreaks(fact.fact)) && fact.needs_rederive !== true && fact.expired_at == null)
     .map(fact => ({ id: Number(fact.id), row_num: Number(fact.row_num), fact: fact.fact, visibility: fact.visibility })) : [];
   const { held } = await factsFenceHeld(db, { sourceId, slug, rows: positioned });
   const kept = positioned.filter(row => !held.has(row.id)).map(row => row.id);

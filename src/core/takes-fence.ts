@@ -287,6 +287,7 @@ import {
   parseRowCells,
   isSeparatorRow,
   stripStrikethrough,
+  escapeClaimCell,
   escapeFenceCell as safeFenceCell,
   assertFenceRewritable,
   parsePlainNumberCell,
@@ -552,7 +553,6 @@ export function renderTakesFence(takes: ParsedTake[], reservedRowNums: readonly 
   }
   ordered.push(...reserved.map(reservationRow));
   const rows = ordered.map(t => {
-    const claimCell = t.active ? t.claim : `~~${t.claim}~~`;
     const sinceCell = t.untilDate ? `${t.sinceDate ?? ''} → ${t.untilDate}` : (t.sinceDate ?? '');
     const w = formatWeight(t.weight);
     const source = t.source ?? '';
@@ -560,7 +560,7 @@ export function renderTakesFence(takes: ParsedTake[], reservedRowNums: readonly 
     // escapeFenceCell primitive lives in fence-shared.ts and is re-aliased
     // as `safe` here purely to keep the row-render lines visually compact.
     const safe = safeFenceCell;
-    const baseCells = `| ${t.rowNum} | ${safe(claimCell)} | ${t.kind} | ${safe(t.holder)} | ${w} | ${safe(sinceCell)} | ${safe(source)} |`;
+    const baseCells = `| ${t.rowNum} | ${escapeClaimCell(t.claim, t.active)} | ${t.kind} | ${safe(t.holder)} | ${w} | ${safe(sinceCell)} | ${safe(source)} |`;
     if (!hasAnyResolution) return baseCells;
     // Resolution cells. Empty string for unresolved rows keeps the table
     // visually clean; the parser treats empty cells as undefined fields.

@@ -17,7 +17,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
-import { escapeFenceCell, parseRowCells, stripStrikethrough } from '../fence-shared.ts';
+import { escapeClaimCell, parseRowCells, stripStrikethrough } from '../fence-shared.ts';
 import { normalizeLoweredClaim } from '../facts/withdrawal-schema.ts';
 
 export const COMPILED_WITHDRAWAL_FP_DOMAIN = 'gbrain:compiled-withdrawal-fp:v1\0';
@@ -480,7 +480,7 @@ export function confirmDiskLeakLocally(
     const trimmed = claim.trim();
     if (!trimmed) continue;
     const lower = trimmed.toLowerCase();
-    const escaped = escapeFenceCell(trimmed).toLowerCase();
+    const escaped = escapeClaimCell(trimmed).toLowerCase();
     const norm = normalizeWhitespaceLower(trimmed);
     const inRemoved = trimmed.length >= 4
       ? (removedLower.includes(lower) || removedLower.includes(escaped) || (norm.length >= 4 && removedNorm.includes(norm)))

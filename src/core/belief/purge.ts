@@ -25,7 +25,7 @@
  */
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import type { BrainEngine } from '../engine.ts';
-import { escapeFenceCell } from '../fence-shared.ts';
+import { escapeClaimCell } from '../fence-shared.ts';
 import { parseFactsFenceFor } from '../facts-fence.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
@@ -67,7 +67,7 @@ export function claimForms(claims: readonly string[]): string[] {
   const out = new Set<string>();
   for (const claim of claims) {
     const lower = claim.trim().toLowerCase();
-    if (lower) { out.add(lower); out.add(escapeFenceCell(lower)); }
+    if (lower) { out.add(lower); out.add(escapeClaimCell(lower)); }
   }
   return [...out];
 }

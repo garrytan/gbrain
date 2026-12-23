@@ -50,7 +50,8 @@ import { computeEffectiveDate } from '../effective-date.ts';
  * was. A held row (GST-2492: its entity has no page yet, on a strict source) projects the entity its cell names.
  */
 export { UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
-import { folderHoldingSlug, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
+import { folderHoldingSlug, isHoldingSlug, normalizeClaimWhitespace, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
+import { readLineBreaks, stripStrikethrough } from '../fence-shared.ts';
 import { facetOfMetric, PROFILE_METRIC_PREFIX } from '../profile/facets.ts';
 import { MEMBER_PAGE_PREFIX, RESERVED_OWNER_SLUG } from '../access/principals.ts';
 
@@ -326,5 +327,22 @@ export function extractFactsFromFenceText(
       attributed_to: f.attributedTo ?? null,
     };
     return row;
+  });
+}
+
+/**
+ * #13047: a fact that holds its own `<br>`, or `~~` around all of it, was once written into its row as it stands, and
+ * the row reads back with a line break, or struck. Such a row is that fact, so it is given the saved text again.
+ */
+export function rowsAsSaved(rows: readonly ParsedFact[], existing: ReadonlyArray<{ row_num: number | string | null; fact: string; expired_at: unknown }>): ParsedFact[] {
+  const saved = new Map(existing.filter(fact => fact.row_num != null).map(fact => [Number(fact.row_num), fact]));
+  return rows.map(row => {
+    const fact = saved.get(row.rowNum);
+    if (!fact || fact.fact === row.claim) return row;
+    const written = readLineBreaks(normalizeClaimWhitespace(fact.fact));
+    if (row.claim === written) return { ...row, claim: fact.fact };
+    const unstruck = !row.active && !row.forgotten && row.supersededBy === undefined && fact.expired_at == null;
+    const wrapped = stripStrikethrough(written);
+    return unstruck && wrapped.struck && wrapped.text === row.claim ? { ...row, claim: fact.fact, active: true } : row;
   });
 }

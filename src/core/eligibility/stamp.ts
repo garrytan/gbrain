@@ -10,7 +10,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { admitsTrust, compareTrust, minTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { chunkFenceMarker, FENCE_TRUST_ORIGIN, fenceTrustMarker, heldRowSql, lowestFenceTrustMarker } from './fence-overlay.ts';
-import { decodeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import { decodeFenceCell, isSeparatorRow, parseRowCells, stripStrikethrough } from '../fence-shared.ts';
 import { needsDataEnvelope, parseContested, renderTrustedText, trustFields, type Contested, type TrustFields } from './labels.ts';
 import { activationSuppressedSql, contestedRefSql } from './sql.ts';
 import { GUEST_ORIGIN, guestView, loadGuestMarks, unattributedGuest, type GuestStamp } from '../guests/marker.ts';
@@ -114,7 +114,7 @@ function fenceRowLines(text: string, hasDateHeader = false): Array<{ line: numbe
     const cells = /^\s*\|\s*\d+\s*\|/.test(line) ? parseRowCells(line) : null;
     const claim = cells?.[1];
     const cut = i === first && /\|\s*world\s*\|/.test(line) ? (line.trim().startsWith('|') ? parseRowCells(line)?.[0] : /^\s*\d+\s*\|/.test(line) ? parseRowCells('| ' + line)?.[1] : null) : null;
-    if (cells && claim) out.push({ line: i, rowNum: Number(cells[0]), claim: claim.replace(/^~~([\s\S]*)~~$/, '$1').replace(/^~~/, ''), partial: i === lines.length - 1 });
+    if (cells && claim) out.push({ line: i, rowNum: Number(cells[0]), claim: stripStrikethrough(claim).text.replace(/^~~/, ''), partial: i === lines.length - 1 });
     else if (cut) out.push({ line: i, rowNum: -1, claim: cut.replace(/^~~|~~$/g, ''), partial: true });
     else if (i === first && !line.trim().startsWith('|') && /[^\\]\|/.test(line)) {
       const fragment = decodeFenceCell(line.split(/(?<!\\)\|/)[0]!.trim()).replace(/^~~|~~$/g, '');

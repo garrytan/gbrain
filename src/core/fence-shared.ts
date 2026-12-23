@@ -29,8 +29,9 @@
  *
  * Escaped pipes (`\|`) stay inside their cell and are decoded back to `|`.
  * After cell boundaries are found, `<br>` (also `<br/>` and `<br />`, case
- * insensitive) decodes to `\n`. A literal `<br>` in a claim therefore reads
- * back as a newline. Other backslashes are preserved verbatim.
+ * insensitive) decodes to `\n`; the writer stores a literal `<br>` as
+ * `&#60;br>`, so it reads back as written. Other backslashes are preserved
+ * verbatim.
  */
 export function parseRowCells(line: string): string[] | null {
   const trimmed = line.trim();
@@ -57,14 +58,28 @@ export function parseRowCells(line: string): string[] | null {
 /**
  * The cell-content decoder `parseRowCells` applies after cell boundaries are
  * found: `<br>` (also `<br/>`, `<br />`, case insensitive) → `\n`, then one
- * level of the fence-marker encoding below is removed. Exported so a parser
+ * level of the literal `<br>` and fence-marker encodings below is removed. Exported so a parser
  * that tracks offsets itself (`fence-repair/raw-rows.ts`) reads cells
  * byte-identically to `parseRowCells`.
  */
 export function decodeFenceCell(cell: string): string {
-  return cell.replace(/<br\s*\/?>/gi, '\n').replace(ENCODED_MARKER_RE, (_m, amps: string, kind: string, edge: string) =>
+  return readLineBreaks(cell).replace(ENCODED_BREAK_RE, (_m, amps: string, tag: string) => amps === '' ? `<${tag}` : `&${amps.slice('amp;'.length)}#60;${tag}`)
+    .replace(ENCODED_MARKER_RE, (_m, amps: string, kind: string, edge: string) =>
     amps === '' ? `gbrain:${kind}:${edge}` : `gbrain&${amps.slice('amp;'.length)}#58;${kind}:${edge}`);
 }
+
+/** Every `<br>` as the line break it stands for. Before #13047 a claim's own `<br>` was stored bare, so this is also how such a row reads back. */
+export function readLineBreaks(text: string): string {
+  return text.replace(/<br\s*\/?>/gi, '\n');
+}
+
+/**
+ * A claim's own `<br>` (#13047), which would read back as a line break. Its `<` is written as the HTML entity `&#60;`,
+ * with the ampersand run one longer for text that already holds that form, as for the fence markers below, so every text
+ * reads back as written.
+ */
+const BARE_OR_ENCODED_BREAK_RE = /(?:<|&((?:amp;)*)#60;)(br\s*\/?>)/gi;
+const ENCODED_BREAK_RE = /&((?:amp;)*)#60;(br\s*\/?>)/gi;
 
 /**
  * Fence-marker text inside a cell (#5395). A claim that quotes
@@ -139,7 +154,17 @@ export function stripStrikethrough(s: string): { text: string; struck: boolean }
   // [\s\S] rather than `.`: cells may hold decoded newlines (<br>).
   const m = s.match(/^~~([\s\S]+?)~~$/);
   if (m) return { text: m[1].trim(), struck: true };
-  return { text: s, struck: false };
+  return { text: s.replace(ENCODED_STRIKE_RE, (_m, space: string, amps: string, rest: string) => `${space}${amps === '' ? '~' : `&${amps.slice('amp;'.length)}#126;`}${rest}`), struck: false };
+}
+
+/** An active claim that itself starts and ends with `~~` (#13047), whose first `~` is stored as `&#126;` so the row does not read as struck. */
+const BARE_OR_ENCODED_STRIKE_RE = /^(\s*)(?:~|&((?:amp;)*)#126;)(~[\s\S]+?~~\s*)$/;
+const ENCODED_STRIKE_RE = /^(\s*)&((?:amp;)*)#126;(~[\s\S]+?~~\s*)$/;
+
+/** The claim cell of a row: `escapeFenceCell`, struck when the row is inactive. `stripStrikethrough` reads it back. */
+export function escapeClaimCell(claim: string, active = true): string {
+  return escapeFenceCell(!active ? `~~${claim}~~` : claim.replace(BARE_OR_ENCODED_STRIKE_RE,
+    (_m, space: string, amps: string | undefined, rest: string) => amps === undefined ? `${space}&#126;${rest}` : `${space}&amp;${amps}#126;${rest}`));
 }
 
 /**
@@ -167,22 +192,23 @@ export function parsePlainNumberCell(raw: string): number | undefined {
 
 /**
  * Escape a value for safe placement inside a pipe-separated cell. Replaces
- * literal `|` with `\|` and line breaks (`\r\n`, `\r`, `\n`) with `<br>` so
- * each row stays on one physical line, and encodes fence-marker text (see
- * `encodeFenceMarkers`) so a quoted marker never becomes a live one.
- * `parseRowCells` decodes these after identifying cell boundaries. A
- * literal `<br>` collides with this encoding and reads back as a newline.
+ * literal `|` with `\|`, a literal `<br>` with `&#60;br>` and line breaks
+ * (`\r\n`, `\r`, `\n`) with `<br>` so each row stays on one physical line,
+ * and encodes fence-marker text (see `encodeFenceMarkers`) so a quoted marker
+ * never becomes a live one. `parseRowCells` decodes these after identifying
+ * cell boundaries.
  */
 export function escapeFenceCell(s: string): string {
-  return encodeFenceMarkers(s.replace(/\|/g, '\\|').replace(/\r\n?|\n/g, '<br>'));
+  return encodeFenceMarkers(s.replace(/\|/g, '\\|').replace(BARE_OR_ENCODED_BREAK_RE, (_m, amps: string | undefined, tag: string) =>
+    amps === undefined ? `&#60;${tag}` : `&amp;${amps}#60;${tag}`).replace(/\r\n?|\n/g, '<br>'));
 }
 
 /** The most claim forms one segment-text statement tests per row; a longer list runs in batches of this size. */
 export const CLAIM_FORMS_BATCH = 512;
 
-/** Each claim lowered, plain and as a facts-fence cell stores it (escapeFenceCell), deduplicated: the forms stored text holds it in. */
+/** Each claim lowered, plain and as a facts-fence cell stores it (escapeClaimCell), deduplicated: the forms stored text holds it in. */
 export function claimTextForms(claims: readonly string[]): string[] {
-  return [...new Set(claims.flatMap(claim => [claim.toLowerCase(), escapeFenceCell(claim).toLowerCase()]).filter(Boolean))];
+  return [...new Set(claims.flatMap(claim => [claim.toLowerCase(), escapeClaimCell(claim).toLowerCase()]).filter(Boolean))];
 }
 
 /**
