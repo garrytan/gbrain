@@ -32,6 +32,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resetUpstream } from '../src/commands/sources-reset-upstream.ts';
 import { performSync, type SyncResult } from '../src/commands/sync.ts';
+import { printSyncResult } from '../src/commands/sync/report.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { setEngineHostId } from '../src/core/persistence/identity.ts';
@@ -270,7 +271,8 @@ for (const backend of testBackends()) {
       expect(preview.status).toBe('partial');
       expect(preview.reason).toBe('behind_other_host');
       expect(preview.stderr).toContain('branch history was rewritten');
-      expect(preview.stderr).toContain('gbrain sync --full');
+      expect(preview.stderr).toContain(`gbrain sync --full --source ${ctx.sourceId}`);
+      expect(preview.stderr).toContain('only on the checkout that already has the new history');
       expect(preview.stderr).toContain('Nothing was changed.');
       expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
 
@@ -278,7 +280,8 @@ for (const backend of testBackends()) {
       const liveRefused = await ctx.syncHost('hostA');
       expect(liveRefused.status).toBe('partial');
       expect(liveRefused.reason).toBe('behind_other_host');
-      expect(liveRefused.stderr).toContain('gbrain sync --full');
+      expect(liveRefused.stderr).toContain(`gbrain sync --full --source ${ctx.sourceId}`);
+      expect(liveRefused.stderr).toContain('only on the checkout that already has the new history');
       expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
 
       // Explicit gbrain sync --full adopts the rewritten history cleanly
@@ -417,12 +420,22 @@ for (const backend of testBackends()) {
           status: 'partial',
           reason: 'behind_other_host',
         });
+        expect(res.pullFailed).toBe(true);
+        expect(res.stderr).not.toContain('gbrain sync --full');
         expect(res.stderr).toContain('Warning [upstream_rewritten]:');
         expect(res.stderr).toContain('This checkout syncs nothing until this is resolved.');
         expect(res.stderr).not.toContain('keeps syncing');
         expect(res.stderr).toContain(
           `gbrain sources reset-upstream ${ctx.sourceId} --expect-local ${c1} --expect-upstream ${c2}`,
         );
+        // Human CLI summary also omits --full when pullFailed is true, and scopes --full otherwise
+        const bufFail: string[] = [];
+        printSyncResult(res, { write: (s: string) => { bufFail.push(s); return true; } } as unknown as NodeJS.WriteStream);
+        expect(bufFail.join('')).not.toContain('gbrain sync --full');
+        expect(bufFail.join('')).toContain('Fix the pull failure shown above');
+        const bufOk: string[] = [];
+        printSyncResult({ ...res, pullFailed: false }, { write: (s: string) => { bufOk.push(s); return true; } } as unknown as NodeJS.WriteStream);
+        expect(bufOk.join('')).toContain('only on the checkout that already has the new history');
         // Shared DB baseline & divergence belong to the syncing host and stay untouched
         expect((await readUpstreamBaseline(engine, ctx.sourceId))?.sha).toBe(c2);
         expect(await readUpstreamDivergences(engine, [ctx.sourceId])).toEqual([]);
@@ -448,6 +461,8 @@ for (const backend of testBackends()) {
       const res = await ctx.syncHost('hostB');
       expect(res.status).toBe('partial');
       expect(res.reason).toBe('behind_other_host');
+      expect(res.pullFailed).toBe(true);
+      expect(res.stderr).not.toContain('gbrain sync --full');
       expect(res.stderr).toContain('pull_blocked_local_changes');
       expect(res.stderr).toContain(`gbrain repair url-clone-fences --source ${ctx.sourceId}`);
       expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta updated by hostA.');

@@ -10,6 +10,7 @@ import { readRecordedSyncerHost } from '../../core/notifier/store.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 import { existingHostIdFor } from '../../core/persistence/identity.ts';
 import { abortOnCleanupPass } from '../../core/process-cleanup.ts';
+import { DEFAULT_SOURCE_ID } from '../../core/sync.ts';
 import { gitAsync } from '../../core/sync-git.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import { composeAbortSignals } from '../../core/sync-reconcile.ts';
@@ -108,15 +109,20 @@ export async function guardAgainstOtherHostBookmark(
     }
     shallow = await isShallowGitRepo(gitContextRoot);
   }
+  const fullCmd = sourceId === DEFAULT_SOURCE_ID ? 'gbrain sync --full' : `gbrain sync --full --source ${sourceId}`;
+  const failedPull = pullAttempted && pullFailed;
   serr(
-    shallow
+    failedPull
       ? `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
-        `which this shallow checkout cannot verify without deepening history. Run 'git fetch --unshallow' and sync again ` +
-        `(or if branch history was intentionally rewritten or reset, run 'gbrain sync --full' once to make this checkout win). Nothing was changed.`
-      : `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
-        `which this checkout does not contain (that host has unpulled commits, or branch history was rewritten). ` +
-        `Pull that host's commits, then sync again — or if branch history was intentionally rewritten or reset, ` +
-        `run 'gbrain sync --full' once to make this checkout win. Nothing was changed.`,
+        `which this checkout does not contain, and git pull failed — see the diagnosis below to update this checkout before syncing again. Nothing was changed.`
+      : shallow
+        ? `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
+          `which this shallow checkout cannot verify without deepening history. Run 'git fetch --unshallow' and sync again ` +
+          `(or if branch history was intentionally rewritten or reset, run '${fullCmd}' once — only on the checkout that already has the new history — to make it win). Nothing was changed.`
+        : `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
+          `which this checkout does not contain (that host has unpulled commits, or branch history was rewritten). ` +
+          `Pull that host's commits, then sync again — or if branch history was intentionally rewritten or reset, ` +
+          `run '${fullCmd}' once — only on the checkout that already has the new history — to make it win. Nothing was changed.`,
   );
   return buildPartialResult({
     fromCommit: lastCommit,
