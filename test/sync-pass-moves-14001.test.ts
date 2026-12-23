@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { keepMovedPages, moveClaims, pathMoves, type MoveEvidence, type PathMoves } from '../src/core/persistence/sync-pass-moves.ts';
+import { keepMovedPages, moveClaims, pathMoves, type MoveClaim, type MoveEvidence, type PathMoves } from '../src/core/persistence/sync-pass-moves.ts';
 import type { ShadowPath } from '../src/core/persistence/sync-pass.ts';
 
 const file = (path: string, level: string) => ({ path, state: { level } }) as ShadowPath;
@@ -28,16 +28,18 @@ test('10,000 moved pages, half of them with one text, are settled within 2 s; mo
 });
 
 test('what the commits show about a moved file', () => {
-  const claim = (file: ShadowPath, more: Partial<MoveEvidence>) => { const gone = page('old.md'), { git, bytes } = moveClaims([file], [gone], evidence(more))(gone); return [git, ...bytes]; };
+  const list = ({ git, bytes, copies = [] }: MoveClaim) => [git, ...bytes, ...copies.map(path => `copy: ${path}`)];
+  const claim = (file: ShadowPath, more: Partial<MoveEvidence>) => { const gone = page('old.md'); return list(moveClaims([file], [gone], evidence(more))(gone)); };
   const baseline = new Map([['old.md', 'A']]), moved: PathMoves = { added: [1], removed: [] }, renamed = (to: 'commit' | 'disk') => new Map([['new.md', { from: 'old.md', at: to }]]);
   const removed = (commit: number, blob?: string): PathMoves => ({ added: [], removed: [commit], ...(blob ? { blob } : {}) });
   const same = (moves: MoveEvidence['moves']) => claim(at('new.md', 'A'), { baseline, moves, git: renamed('commit') });
-  // Moved in one commit, by way of a third name, or on disk.
-  expect(same(new Map([['old.md', removed(1)], ['new.md', moved]]))).toEqual(['new.md', 'new.md']);
-  expect(same(new Map([['old.md', removed(4)], ['new.md', moved]]))).toEqual(['new.md', 'new.md']);
+  // Moved in one commit, by way of a third name, or on disk; and added again after a commit without it, which may be a copy.
+  expect(same(new Map([['old.md', { ...removed(1), to: 'new.md' }], ['new.md', moved]]))).toEqual(['new.md', 'new.md']);
+  expect(same(new Map([['old.md', { ...removed(4), to: 'new.md' }], ['new.md', moved]]))).toEqual(['new.md', 'new.md']);
+  expect(same(new Map([['old.md', removed(4)], ['new.md', moved]]))).toEqual([undefined, 'copy: new.md']);
   expect(claim(at('new.md', 'A', null), { baseline })).toEqual([undefined, 'new.md']);
   // A merge lists the move of the branch it brings in once more.
-  expect(same(new Map([['old.md', { added: [], removed: [0, 1] }], ['new.md', { added: [0, 1], removed: [] }]]))).toEqual(['new.md', 'new.md']);
+  expect(same(new Map([['old.md', { added: [], removed: [0, 1], to: 'new.md' }], ['new.md', { added: [0, 1], removed: [] }]]))).toEqual(['new.md', 'new.md']);
   // A copy made before the old file went, one that was there all along, and one made while the old file was back.
   expect(same(new Map([['old.md', removed(0)], ['new.md', moved]]))).toEqual([undefined]);
   expect(claim(at('new.md', 'A'), { baseline })).toEqual([undefined]);
@@ -48,11 +50,11 @@ test('what the commits show about a moved file', () => {
     const files = [{ path: 'new.md', state: { level: 'B', tree: 'B', ...more } } as ShadowPath, at('copy.md', 'A')], pages = [page('old.md'), page('other.md')];
     const claimOf = moveClaims(files, pages, evidence({ baseline: new Map([['old.md', 'A'], ['other.md', 'B']]), git: new Map([['new.md', { from: 'other.md', at: 'commit' }], ['copy.md', { from: 'old.md', at: 'commit' }]]),
       moves: new Map([['old.md', { ...removed(2), to: 'new.md' }], ['other.md', removed(2)], ['new.md', { added: [2], removed: [], from: { path: 'old.md', exact } }], ['copy.md', moved]]) }));
-    return pages.map(gone => { const { git, bytes, copies } = claimOf(gone); return [git, ...bytes, ...copies!.map(path => `copy: ${path}`)]; });
+    return pages.map(gone => list(claimOf(gone)));
   };
   expect(pair({}, true)).toEqual([['new.md', 'copy: copy.md'], [undefined]]);
   expect(pair({}, false)).toEqual([[undefined, 'copy: copy.md'], [undefined]]);
-  expect(pair({ tree: 'A' }, true)).toEqual([[undefined, 'copy: copy.md'], [undefined, 'new.md']]);
+  expect(pair({ tree: 'A' }, true)).toEqual([[undefined, 'copy: copy.md'], [undefined, 'copy: new.md']]);
   // The old file had other bytes by the time it left; the new one was changed on disk since.
   expect(same(new Map([['old.md', removed(1, 'B')], ['new.md', moved]]))).toEqual([undefined]);
   expect(claim(at('new.md', 'C', 'A'), { baseline, moves: new Map([['old.md', removed(1)], ['new.md', moved]]), git: renamed('commit') })).toEqual([undefined]);

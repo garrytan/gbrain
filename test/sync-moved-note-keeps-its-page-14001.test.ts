@@ -117,12 +117,14 @@ for (const backend of testBackends()) describe(`[${backend}] a note that only mo
     expect([...before.values()]).not.toContain(after.get('notes/q')!);
   });
 
-  for (const how of ['moved', 'moved with an edit', 'moved, and was edited again on disk', 'moved, and moved on on disk']) moved(`a copy committed after the note ${how} takes no page`, files, { 'notes/b.md': X, 'notes/c.md': Z }, async ({ engine, root, before }) => {
+  for (const how of ['was moved', 'was moved with an edit', 'was copied and then removed', 'was moved, and edited again on disk', 'was moved, and moved on on disk']) moved(`a copy committed after the note ${how} takes no page`, files, { 'notes/b.md': X, 'notes/c.md': Z }, async ({ engine, root, before }) => {
     const onDisk = how.endsWith('on disk'), first = how.includes('moved on') ? 'notes/m.md' : 'notes/f.md';
     git(root, 'mv', 'notes/b.md', first);
-    if (how === 'moved with an edit') write(root, 'notes/f.md', `${Y}One more row.\n`);
+    if (how.includes('copied')) write(root, 'notes/b.md', Y);
+    if (how.endsWith('with an edit')) write(root, 'notes/f.md', `${Y}One more row.\n`);
     git(root, 'rm', '-q', 'notes/c.md');
     commit(root, 'move b, remove c');
+    if (how.includes('copied')) { git(root, 'rm', '-q', 'notes/b.md'); commit(root, 'remove b'); }
     write(root, 'notes/q.md', Y);
     commit(root, 'copy b');
     if (first !== 'notes/f.md') git(root, 'mv', first, 'notes/f.md');
@@ -132,6 +134,18 @@ for (const backend of testBackends()) describe(`[${backend}] a note that only mo
     await sync(engine, onDisk ? working : {});
     const after = await pages(engine);
     expect([...after.keys()].sort()).toEqual(['notes/e', 'notes/f', 'notes/q']);
+    expect(after.get('notes/f')).toBe(before.get('notes/b')!);
+    expect([...before.values()]).not.toContain(after.get('notes/q')!);
+  });
+
+  moved('a copy made on disk after the note was moved in a commit takes no page', files, { 'notes/b.md': X, 'notes/c.md': Z }, async ({ engine, root, before }) => {
+    git(root, 'mv', 'notes/b.md', 'notes/f.md');
+    git(root, 'rm', '-q', 'notes/c.md');
+    commit(root, 'move b, remove c');
+    write(root, 'notes/q.md', Y);
+    write(root, 'notes/f.md', X);
+    await sync(engine, working);
+    const after = await pages(engine);
     expect(after.get('notes/f')).toBe(before.get('notes/b')!);
     expect([...before.values()]).not.toContain(after.get('notes/q')!);
   });

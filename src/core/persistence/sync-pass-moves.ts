@@ -70,8 +70,8 @@ const SAME_BYTES_MAX = 50;
 
 /**
  * The files a page can have moved to: Git's pair, then those with its file's last committed bytes. `unsure`: there are more of
- * those than pages they can belong to. `copies` are committed files with these bytes when the commits show the page's own file
- * went elsewhere: better than no file, but no reason to take a page off the file it has.
+ * those than pages they can belong to. `copies` are such files the commits don't show the page's own file became: better than
+ * no file, but no reason to take a page off the file it has.
  */
 export interface MoveClaim { git?: string; bytes: readonly string[]; unsure: boolean; copies?: readonly string[] }
 
@@ -107,17 +107,19 @@ export function moveClaims(files: readonly ShadowPath[], pages: readonly ShadowP
     if (pair && (pair.at === 'disk' || now === file.state.tree)) renamedTo.set(pair.from, file);
   }
   for (const page of pages) { const oid = committed(page); if (oid !== undefined) pagesAt.set(oid, (pagesAt.get(oid) ?? 0) + 1); }
-  const claims = new Map<ShadowPath, MoveClaim>();
+  const claims = new Map<ShadowPath, MoveClaim>(), paths = new Set(files.map(({ path }) => path));
   return page => {
     const known = claims.get(page);
     if (known) return known;
     const oid = committed(page), same = (oid !== undefined && filesAt.get(oid)) || [], to = renamedTo.get(page.path), moved = movedTo.get(page.path);
     const open = (file: ShadowPath) => (origin(file)?.path ?? page.path) === page.path && after(page, file);
-    const own = moves.get(page.path)?.to, copy = (file: ShadowPath) => own !== undefined && own !== file.path && !!moves.get(file.path)?.added.length;
-    const found = same.length > SAME_BYTES_MAX ? [] : same.filter(open), bytes = found.filter(file => !copy(file)).map(file => file.path), copies = found.filter(copy).map(file => file.path);
+    // While the file the commits show it became is still there, or once a new file is committed, any other file is a copy as far as Git can tell.
+    const own = moves.get(page.path)?.to, copy = (file: ShadowPath) => own !== file.path && (paths.has(own ?? '') || !!moves.get(file.path)?.added.length);
+    const found = same.length > SAME_BYTES_MAX ? [] : same.filter(open), bytes = found.filter(file => !copy(file)).map(file => file.path);
     // Nor does Git's pair count when it rests on bytes the page's file no longer had when it left.
     const stale = to && to.state.level === baseline.get(page.path) && to.state.level !== oid;
-    const claim = { ...(moved ? { git: moved.path } : to && !stale && open(to) && !copy(to) ? { git: to.path } : {}), bytes, copies, unsure: found.length > (pagesAt.get(oid ?? '') ?? 0) };
+    const pair = moved ?? (to && !stale && open(to) ? to : undefined), copies = [...new Set([...(pair ? [pair] : []), ...found].filter(copy).map(file => file.path))];
+    const claim = { ...(pair && !copy(pair) ? { git: pair.path } : {}), bytes, copies, unsure: found.length > (pagesAt.get(oid ?? '') ?? 0) };
     claims.set(page, claim);
     return claim;
   };
@@ -126,17 +128,19 @@ export function moveClaims(files: readonly ShadowPath[], pages: readonly ShadowP
 /** `pageOf` holds the round's pairs by the path of the new file, and is corrected in place. */
 export function keepMovedPages(lost: readonly ShadowPath[], pageOf: Map<string, ShadowPath>, claimOf: (page: ShadowPath) => MoveClaim): void {
   const shown = (page: ShadowPath, path: string) => { const claim = claimOf(page); return claim.git === path || claim.bytes.includes(path); };
-  // Git's pairs first, then the files with the same bytes, which only their names tell apart.
-  for (const byGit of [true, false]) {
+  // Git's pairs first, then the files with the same bytes, which only their names tell apart, then copies, for the page without a file alone.
+  for (const round of ['git', 'bytes', 'copies']) {
     const placed = new Set(pageOf.values()), dead = new Set<string>();
-    const wanted = (page: ShadowPath) => { const { git, bytes, unsure } = claimOf(page); return [...(git === undefined ? [] : [git]), ...((byGit && git !== undefined) || unsure ? [] : bytes)]; };
-    const open = (page: ShadowPath) => { const { unsure, copies = [] } = claimOf(page); return byGit || unsure ? undefined : copies.find(path => !pageOf.has(path)); };
+    const wanted = (page: ShadowPath, first: boolean) => {
+      const { git, bytes, copies = [], unsure } = claimOf(page);
+      return [...(git === undefined ? [] : [git]), ...((round === 'git' && git !== undefined) || unsure ? [] : bytes), ...(first && round === 'copies' && !unsure ? copies : [])];
+    };
     for (const page of lost) {
       if (placed.has(page)) continue;
       const queue = [page], wantedBy = new Map<string, ShadowPath>(), fileOf = new Map<ShadowPath, string>();
       let free: string | undefined;
       for (const next of queue) {
-        const paths = wanted(next);
+        const paths = wanted(next, next === page);
         free = paths.find(path => !pageOf.has(path));
         if (free !== undefined) { wantedBy.set(free, next); break; }
         for (const path of paths) {
@@ -146,12 +150,7 @@ export function keepMovedPages(lost: readonly ShadowPath[], pageOf: Map<string, 
         }
       }
       // What a failed search went through leads to no free file, and later searches leave it out.
-      if (free === undefined) {
-        for (const path of wantedBy.keys()) dead.add(path);
-        const copy = open(page);
-        if (copy !== undefined) pageOf.set(copy, page);
-        continue;
-      }
+      if (free === undefined) { for (const path of wantedBy.keys()) dead.add(path); continue; }
       for (let path: string | undefined = free; path !== undefined;) {
         const taker: ShadowPath = wantedBy.get(path)!;
         pageOf.set(path, taker);
