@@ -54,6 +54,7 @@ export interface HeldGenerationInspectRow {
   held_reason: string;
   hold_id: string;
   input_pin: string | null;
+  partial: boolean;
   attempts: number;
   proposal_bytes: number | null;
   items: number | null;
@@ -77,14 +78,14 @@ export async function listHeldGenerationsForInspect(
   const { text, params } = renderFragment(
     sqlFragment`WITH held AS (
       SELECT g.id, g.source_id, g.kind, g.owner_key, g.held_reason, g.hold_id, g.input_pin,
-             g.attempts, g.proposal_bytes, jsonb_array_length(g.proposal) AS items,
+             COALESCE(g.held_context->>'partial', 'false') = 'true' AS partial, g.attempts, g.proposal_bytes, jsonb_array_length(g.proposal) AS items,
              g.created_at::text AS created_at,
              (${ORIGIN_SLUG_EXPR}) AS origin_slug
         FROM derived_generations g
        WHERE g.source_id = ANY(${[...sourceIds]}::text[]) AND g.state = 'held'${kindPart}${extraFilter}
     )
     SELECT h.id, h.source_id, h.kind, h.owner_key, h.held_reason, h.hold_id, h.input_pin,
-           h.attempts, h.proposal_bytes, h.items, h.created_at, h.origin_slug,
+           h.partial, h.attempts, h.proposal_bytes, h.items, h.created_at, h.origin_slug,
            CASE WHEN h.origin_slug IS NULL THEN NULL
                 ELSE EXISTS (SELECT 1 FROM pages p WHERE p.source_id = h.source_id AND p.slug = h.origin_slug)
            END AS origin_exists,
@@ -326,12 +327,14 @@ export async function heldGenerationStillActive(
   raw: EngineRawRead,
   key: { sourceId: string; kind: string; ownerKey: string },
   holdId: string,
+  partial?: boolean,
 ): Promise<boolean> {
+  const partialPart = partial === undefined ? sqlFragment`` : sqlFragment` AND (COALESCE(held_context->>'partial', 'false') = 'true') = ${partial}`;
   const { text, params } = renderFragment(
     sqlFragment`SELECT 1 AS ok
       FROM derived_generations
       WHERE source_id = ${key.sourceId} AND kind = ${key.kind} AND owner_key = ${key.ownerKey}
-        AND state = 'held' AND hold_id = ${holdId}
+        AND state = 'held' AND hold_id = ${holdId}${partialPart}
       LIMIT 1`,
   );
   const rows = await raw<{ ok: number }>(text, params);
