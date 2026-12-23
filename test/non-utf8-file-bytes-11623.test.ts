@@ -444,7 +444,7 @@ each('two items that are deleted or turn private do not keep their shared claim 
     expect(ids).toHaveLength(claims.length);
     const original = cp1252(f.bytes('menu').toString('utf8')); writeFileSync(f.path('menu'), original); commit(f.root); await f.sync();
     const items = ids.map((id, at) => ({ slug: ['items/one', 'items/two'][at]!, id }));
-    for (const { slug, id } of items) await engine.executeRaw(`UPDATE facts SET ${origin === 'session' ? 'source_session' : 'context'}=$2 WHERE id=$1`, [id, origin === 'session' ? connectorFactsSession(f.id, slug) : slug]);
+    for (const { slug, id } of items) await engine.executeRaw(`UPDATE facts SET ${origin === 'session' ? 'source_session' : 'context'}=$2, source=$3 WHERE id=$1`, [id, origin === 'session' ? connectorFactsSession(f.id, slug) : slug, ends === 'purged' ? 'sync:import' : 'fence:reconcile']);
     if (managed) await enableManaged(f);
     const active = async () => (await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [f.id])).map(row => Number(row.id));
     // Prepares a state the brain is in, past the coordinator of a managed one.
@@ -477,6 +477,19 @@ each('two items that are deleted or turn private do not keep their shared claim 
     const own = await run(managed, 'private', 'private');
     await own.page('items/two'); await own.end('items/one');
     expect({ managed, two: (await own.active()).includes(own.items[1]!.id) }).toEqual({ managed, two: true });
+    // Somebody states it by hand and names a link, or the item, as where it is from.
+    for (const from of ['https://example.invalid/menu', 'items/two']) {
+      const hand = await run(managed, 'private', 'world');
+      await hand.seed("UPDATE facts SET source='manual', source_session=NULL, context=$2 WHERE id=$1 RETURNING id", [hand.items[1]!.id, from]);
+      await hand.page('items/two'); await hand.end('items/one');
+      expect({ managed, from, two: (await hand.active()).includes(hand.items[1]!.id) }).toEqual({ managed, from, two: true });
+    }
+    // A page that was purged is known by its record when the row names no source.
+    const purged = await run(managed, 'purged', 'world', undefined, 'context');
+    await purged.seed("UPDATE facts SET source='fence:reconcile' WHERE source_id=$1 RETURNING id", [purged.f.id]);
+    await purged.seed("INSERT INTO page_purges(source_id,content_hash,slug) VALUES ($1,'made-up','items/one') RETURNING slug", [purged.f.id]);
+    await purged.page('items/one'); await purged.end('items/two');
+    expect({ managed, active: await purged.active() }).toEqual({ managed, active: [] });
     // Somebody states the claim after the item's rows were read and before the withdrawal starts.
     const late = await run(managed, 'deleted', 'world', ['The terrace opens in May']);
     let stated = 0, transactions = 0;

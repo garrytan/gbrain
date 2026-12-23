@@ -6,7 +6,8 @@ import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { derivationPrivateSql, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
-import { contextHeadSql } from './gone-page-facts.ts';
+import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
+import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from './gone-page-facts.ts';
 import { connectorFactsSession } from './retire.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '../belief/ledger.ts';
@@ -111,10 +112,12 @@ export class ClaimStatedElsewhere extends OperationError {
  * `goneItem`, the slug of a connector item that was deleted or turned private: its own facts don't count, and neither do those
  * of another item whose page is deleted, or private while the claim is public. They have nothing left to stand on either.
  * As in `retireFactsFromPage`, a fact names its item in its session, or at the head of its context once it was read back
- * from the file; a purged page leaves only its path there.
+ * from the file. That counts only for a source gbrain writes for a page or for a row with none, never for a stated one such as
+ * `manual`; a page that no longer exists counts by the source, or by its purge record.
  */
 export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourceId: string, goneItem?: string): Promise<boolean> {
-  const standing = `item.deleted_at IS NULL AND (o.visibility <> 'world' OR NOT ${derivationPrivateSql('item')})`, named = contextHeadSql('o');
+  const standing = `item.deleted_at IS NULL AND (o.visibility <> 'world' OR NOT ${derivationPrivateSql('item')})`, named = contextHeadSql('o'),
+    fromPages = PAGE_EXTRACTION_SOURCE_LIST.map(source => `'${source}'`).join(',');
   const rows = await engine.executeRaw(
     `SELECT 1
        FROM (SELECT visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
@@ -124,8 +127,10 @@ export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourc
         AND ($3::text IS NULL OR NOT (COALESCE(o.source_session = $4::text || $3 OR split_part(o.context, ' ', 1) = $3, false)
           OR (COALESCE(left(o.source_session, length($4)) = $4, false) AND NOT EXISTS (SELECT 1 FROM pages item WHERE item.source_id = $2
             AND item.slug = substr(o.source_session, length($4) + 1) AND ${standing}))
-          OR (COALESCE(strpos(${named}, '/') > 0 OR EXISTS (SELECT 1 FROM pages item WHERE item.source_id = $2 AND item.slug = ${named}), false)
-            AND ${named} !~ '[[:space:]]' AND NOT EXISTS (SELECT 1 FROM pages item WHERE item.source_id = $2 AND item.slug = ${named} AND ${standing}))))
+          OR (o.source IN (${fromPages}, '${FENCE_SOURCE_DEFAULT}') AND ${named} <> '' AND ${named} !~ '[[:space:]]'
+            AND ((o.source IN (${fromPages}) AND strpos(${named}, '/') > 0) OR EXISTS (SELECT 1 FROM pages item WHERE item.source_id = $2 AND item.slug = ${named})
+              OR EXISTS (SELECT 1 FROM page_purges item WHERE item.source_id = $2 AND item.slug = ${named} AND item.purged_at >= o.created_at))
+            AND NOT EXISTS (SELECT 1 FROM pages item WHERE item.source_id = $2 AND item.slug = ${named} AND ${standing}))))
       LIMIT 1`, [id, sourceId, goneItem ?? null, connectorFactsSession(sourceId, '')]);
   return rows.length > 0;
 }
