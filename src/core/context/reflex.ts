@@ -45,6 +45,7 @@ import {
 } from './entity-salience.ts';
 import {
   resolveEntitiesToPointers,
+  resolveKnownPages,
   DEFAULT_MAX_POINTERS,
   type PointerBlock,
 } from './retrieval-reflex.ts';
@@ -75,6 +76,8 @@ export interface ResolveEntitiesOpts {
    * an older serve ignores it too (accepted mixed-version stat noise, minor).
    */
   probe?: 'volunteer';
+  /** Pages to read by exact slug; the resolvers gbrain runs itself then ignore the candidates. */
+  slugs?: string[];
   /** Hears about a read the resolver answered without; only the direct Postgres path calls it. */
   onDegraded?: (stage: string, error: unknown) => void;
 }
@@ -336,12 +339,12 @@ export async function pagesStillShown(params: Pick<ReflexParams, 'workspaceDir' 
     const cfg = loadConfig();
     const direct = !params.resolveEntities && isPostgres(cfg);
     let failed = false;
-    const ask = async (group: readonly ShownPage[], queries: (p: ShownPage) => string[]): Promise<void> => {
-      const candidates = group.flatMap(queries).filter(Boolean).map((query) => ({ display: query, query }));
-      if (!candidates.length) return;
+    const ask = async (group: readonly ShownPage[], queries: (p: ShownPage) => string[], slugs?: string[]): Promise<void> => {
+      const candidates = slugs ? [] : group.flatMap(queries).filter(Boolean).map((query) => ({ display: query, query }));
+      if (!candidates.length && !slugs) return;
       const r = await resolveWithStatus({ ...params, currentUserText: '', priorContextText: '' }, cfg, candidates, {
         maxPointers: direct ? candidates.length * 10 : VOLUNTEER_MAX_PAGES_CAP * 2,
-        suppression: 'slug-only', lexicalArms: false, probe: 'volunteer', onDegraded: () => { failed = true; },
+        suppression: 'slug-only', lexicalArms: false, probe: 'volunteer', ...(slugs ? { slugs } : {}), onDegraded: () => { failed = true; },
       }, PAGE_CHECK_TIMEOUT_MS);
       if (r.degraded || failed) throw new Error('page check unavailable');
       for (const p of r.block?.pointers ?? []) found.set(shownPageKey(p), shownPage(p));
@@ -350,7 +353,9 @@ export async function pagesStillShown(params: Pick<ReflexParams, 'workspaceDir' 
       for (let i = 0; i < list.length; i += size) await ask(list.slice(i, i + size), queries);
     };
     const done = await withTimeoutSentinel((async () => {
-      await askAll(wanted, direct ? wanted.length : VOLUNTEER_MAX_PAGES_CAP, (p) => [p.slug.slice(p.slug.lastIndexOf('/') + 1)]);
+      if (!params.resolveEntities) await ask(wanted, () => [], wanted.map((p) => p.slug));
+      // An older serve finds nothing by slug, and a host's own resolver only knows names, so what is missing is asked for by name.
+      await askAll(wanted.filter((p) => !found.has(shownPageKey(p))), direct ? wanted.length : VOLUNTEER_MAX_PAGES_CAP, (p) => [p.slug.slice(p.slug.lastIndexOf('/') + 1)]);
       // A slug the resolver cannot match by its tail (accents, dots, another script) is asked for by the names that found it.
       const missing = wanted.filter((p) => !found.has(shownPageKey(p)));
       await askAll(missing, direct ? wanted.length : 1, (p) => [p.display, p.matchedNorm ?? '']);
@@ -412,8 +417,9 @@ async function resolveWithStatus(
     if (!engine) return { block: null, degraded: true };
     const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('../source-resolver.ts'));
     const sourceId = await resolveSourceId(engine, null, params.workspaceDir);
+    const eligibility = await proactiveEligibility({ engine }, 'context_engine');
     return {
-      block: await resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility: await proactiveEligibility({ engine }, 'context_engine') }),
+      block: opts.slugs ? await resolveKnownPages(engine, sourceId, opts.slugs, { eligibility }) : await resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility }),
       degraded: false,
     };
   }

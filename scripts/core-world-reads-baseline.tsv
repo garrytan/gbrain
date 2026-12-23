@@ -296,7 +296,7 @@ src/core/context/pressure.ts	process_env	2	W6: settings plane out of the core
 src/core/context/proactive-brief.ts	module_collection	2	W6: per-engine state, or mark as a constant table
 src/core/context/recall-needed.ts	process_env	1	W6: settings plane out of the core
 src/core/context/reflex.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/context/reflex.ts	load_config	2	W6: settings plane out of the core
+src/core/context/reflex.ts	load_config	3	W6: settings plane out of the core; +1 pagesStillShown, which picks the same route to the brain as the pointer read
 src/core/context/reflex.ts	process_env	4	W6: settings plane out of the core
 src/core/context/released-transcripts.ts	fs_import	1	W7: filesystem boundary moves to the local app (#13438: lists and deletes this brain's own captures)
 src/core/context/released-transcripts.ts	load_config	1	W6: settings plane out of the core; SessionEnd's corpus directory and retention are file-plane settings the engine does not hold (#13438)

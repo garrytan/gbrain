@@ -795,7 +795,7 @@ async function assembleKept(params: AssembleTurnParams, handedBack: boolean, att
     session.systemText = [core.failed ? '' : session.core?.text, memoryAddition].filter(Boolean).join('\n\n');
 
     if (!running) {
-      const checkpoint = params.checkpointSid ? (await params.getCheckpointState(params.checkpointSid).catch(() => null))?.block : null;
+      const checkpoint = params.checkpointSid ? (await params.getCheckpointState(params.checkpointSid).catch(() => null))?.block : null; // silent-read-ok: a checkpoint is optional; the older text of this chat still stands
       const liveContext = params.buildLiveContextBlock();
       const reflex = await params.buildReflex(params.effectiveMessages, slugs);
       const atRisk = core.atRisk && core.dynamicNotices.includes(core.atRisk) ? core.atRisk : undefined;

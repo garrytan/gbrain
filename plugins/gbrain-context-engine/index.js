@@ -14958,6 +14958,7 @@ __export(exports_retrieval_reflex, {
   renderPointerBlock: () => renderPointerBlock,
   renderPointerLine: () => renderPointerLine,
   resolveEntitiesToPointers: () => resolveEntitiesToPointers,
+  resolveKnownPages: () => resolveKnownPages,
   safeSynopsis: () => safeSynopsis
 });
 async function weakTitleHits(engine, scope, norms, onDegraded) {
@@ -15245,6 +15246,15 @@ async function resolveEntitiesToPointers(engine, sourceId, candidates, opts = {}
     ...trust.get(pageKey({ source_id: s.source_id, slug: s.slug }))
   }));
   return { pointers, text: renderPointerBlock(pointers) };
+}
+async function resolveKnownPages(engine, sourceId, slugs, opts = {}) {
+  const rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: "floor" }, { kind: "slugs", slugs });
+  const trust = await gatePointerCandidates(engine, rows, opts);
+  const shown = rows.filter((r) => trust.has(pageKey(r)));
+  if (!shown.length)
+    return null;
+  const overlaid = await overlaidBoundedRows(engine, shown, { excludePrivate: true });
+  return { text: "", pointers: shown.map((r, i) => ({ display: r.title, slug: r.slug, source_id: r.source_id, synopsis: safeSynopsis(overlaid[i]), arm: "slug-suffix", confidence: ARM_CONFIDENCE["slug-suffix"], ...trust.get(pageKey(r)) })) };
 }
 async function gatePointerCandidates(engine, resolved, opts) {
   const policy = opts.eligibility ?? await proactiveEligibility({ engine }, "retrieval_reflex");
@@ -22618,15 +22628,16 @@ async function pagesStillShown(params, pages) {
     const cfg = loadConfig();
     const direct = !params.resolveEntities && isPostgres(cfg);
     let failed = false;
-    const ask = async (group, queries) => {
-      const candidates = group.flatMap(queries).filter(Boolean).map((query) => ({ display: query, query }));
-      if (!candidates.length)
+    const ask = async (group, queries, slugs) => {
+      const candidates = slugs ? [] : group.flatMap(queries).filter(Boolean).map((query) => ({ display: query, query }));
+      if (!candidates.length && !slugs)
         return;
       const r = await resolveWithStatus({ ...params, currentUserText: "", priorContextText: "" }, cfg, candidates, {
         maxPointers: direct ? candidates.length * 10 : VOLUNTEER_MAX_PAGES_CAP * 2,
         suppression: "slug-only",
         lexicalArms: false,
         probe: "volunteer",
+        ...slugs ? { slugs } : {},
         onDegraded: () => {
           failed = true;
         }
@@ -22641,7 +22652,9 @@ async function pagesStillShown(params, pages) {
         await ask(list.slice(i, i + size), queries);
     };
     const done = await withTimeoutSentinel((async () => {
-      await askAll(wanted, direct ? wanted.length : VOLUNTEER_MAX_PAGES_CAP, (p) => [p.slug.slice(p.slug.lastIndexOf("/") + 1)]);
+      if (!params.resolveEntities)
+        await ask(wanted, () => [], wanted.map((p) => p.slug));
+      await askAll(wanted.filter((p) => !found.has(shownPageKey(p))), direct ? wanted.length : VOLUNTEER_MAX_PAGES_CAP, (p) => [p.slug.slice(p.slug.lastIndexOf("/") + 1)]);
       const missing = wanted.filter((p) => !found.has(shownPageKey(p)));
       await askAll(missing, direct ? wanted.length : 1, (p) => [p.display, p.matchedNorm ?? ""]);
     })(), PAGE_CHECK_TIMEOUT_MS);
@@ -22685,8 +22698,9 @@ async function resolveWithStatus(params, cfg, candidates, opts, ipcTimeoutMs) {
       return { block: null, degraded: true };
     const { resolveSourceId } = await loadContextModule("src/core/source-resolver.ts", () => Promise.resolve().then(() => (init_source_resolver(), exports_source_resolver)));
     const sourceId = await resolveSourceId(engine, null, params.workspaceDir);
+    const eligibility = await proactiveEligibility({ engine }, "context_engine");
     return {
-      block: await resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility: await proactiveEligibility({ engine }, "context_engine") }),
+      block: opts.slugs ? await resolveKnownPages(engine, sourceId, opts.slugs, { eligibility }) : await resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility }),
       degraded: false
     };
   }

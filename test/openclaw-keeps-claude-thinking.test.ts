@@ -26,6 +26,7 @@ import { serializeMarkdown } from '../src/core/markdown.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { withLocalScope } from '../src/core/engine-scope.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { resolveSocketPathForConfig, startResolveIpcServer } from '../src/core/context/resolve-ipc.ts';
 import { bindResolveIpcForServe } from '../src/mcp/resolve-ipc-binding.ts';
 import { asOwner } from './helpers/owner-tier.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -227,13 +228,16 @@ describe('text the brain no longer shows leaves the chat', () => {
     expect(chat.lost.slice(-2)).toEqual([0, 0]);
   }));
 
-  test('on the routes real installs use: through a running serve on PGLite, direct on Postgres', async () => {
-    for (const brain of brains) {
+  test('on the routes real installs use: through a running serve on PGLite (also one from before this change), direct on Postgres', async () => {
+    for (const [brain, older] of brains.flatMap((b) => (b.kind === 'pglite' ? [[b, false], [b, true]] : [[b, false]]) as Array<[BrainEngine, boolean]>)) {
+      for (const slug of Object.keys(PAGES)) await writePage(brain, slug);
       const own = mkdtempSync(join(tmpdir(), 'gbrain-keep-route-'));
       mkdirSync(join(own, '.gbrain')); mkdirSync(join(own, 'db'));
       writeFileSync(join(own, '.gbrain', 'config.json'), JSON.stringify(brain.kind === 'pglite' ? { engine: 'pglite', database_path: join(own, 'db') } : { engine: 'postgres', database_url: postgresUrl }));
       await withEnv({ GBRAIN_HOME: own, HOME: own, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
-        const serve = brain.kind === 'pglite' ? await withLocalScope(() => bindResolveIpcForServe(brain, 'default', undefined, { lean: true })) : null;
+        const serve = brain.kind !== 'pglite' ? null
+          : older ? await startResolveIpcServer(resolveSocketPathForConfig({ engine: 'pglite', database_path: join(own, 'db') })!, (req) => resolveEntitiesToPointers(brain, 'default', req.candidates, { maxPointers: req.maxPointers, suppression: req.suppression, lexicalArms: req.lexicalArms, priorContextText: req.priorContextText }))
+          : await withLocalScope(() => bindResolveIpcForServe(brain, 'default', undefined, { lean: true }));
         try {
           const chat = chatWith(brain, GRANTED, null);
           await chat.ask('How many tiles does Widget Co fire?');
