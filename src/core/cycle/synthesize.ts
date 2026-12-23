@@ -868,7 +868,7 @@ async function runPhaseSynthesizeInner(
       if (manifestCtx) {
         const manifest = await buildLinkManifest(
           engine, manifestCtx, triageVerdict, t.basename,
-          { outputRoot: config.outputRoot, sourceId: cycleSourceId },
+          { outputRoot: config.outputRoot, sourceId: cycleSourceId, openOnly: !privatePaths.has(t.filePath) },
         );
         manifestBlock = manifest.block;
         if (!privatePaths.has(t.filePath) && (await closedSlugs(engine, manifest.slugs, cycleSourceId)).size) privatePaths.add(t.filePath);

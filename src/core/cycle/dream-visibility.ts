@@ -9,7 +9,12 @@ import { throwIfAborted } from '../abort-check.ts';
 import { corpusFileSessionId } from '../context/corpus-segments.ts';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown, serializeMarkdown } from '../markdown.ts';
+import type { OperationContext } from '../operations.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { getWriteRequest } from '../persistence/journal.ts';
+import { spliceLabelLines, withStoredLabels } from '../persistence/label-edit.ts';
+import type { WriteRequest } from '../persistence/model.ts';
+import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { isDerivationPrivate } from '../search/private-visibility.ts';
 import { executeRawJsonb } from '../sql-query.ts';
 import { slugifyPath } from '../sync.ts';
@@ -46,10 +51,11 @@ export interface TranscriptRef { filePath: string; content?: string }
 const NAME_KEY_MIN = 12;
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
-function fileText(ref: TranscriptRef): string | null {
-  if (ref.content !== undefined) return ref.content;
+/** A transcript as the run read it and as its file is now: a mark in either counts. */
+function fileTexts(ref: TranscriptRef): string[] {
+  const texts = ref.content === undefined ? [] : [ref.content];
   // silent-read-ok: a transcript that is gone or unreadable has no header to pass on; its name and session still count
-  try { return readFileSync(ref.filePath, 'utf8'); } catch { return null; }
+  try { return [...new Set([...texts, readFileSync(ref.filePath, 'utf8')])]; } catch { return texts; }
 }
 
 /** A transcript's header as an import of the file reads it (a block that strict YAML refuses is recovered), and the texts its page could hold. */
@@ -93,15 +99,18 @@ export async function privateTranscripts(engine: BrainEngine, refs: readonly Tra
       if (row.known ? row.closed !== false : opts.missing === 'private' && row.file.startsWith(CONVERSATION_PAGE_URI_PREFIX)) closed.add(row.file);
     }
   }
-  const open = files.filter(ref => !closed.has(ref.filePath)).map(ref => {
-    const text = fileText(ref);
-    return { filePath: ref.filePath, ...(text === null ? { header: {}, bodies: [] } : readFile(text)) };
+  const open = files.filter(ref => !closed.has(ref.filePath)).flatMap(ref => {
+    const texts = fileTexts(ref);
+    return (texts.length ? texts.map(readFile) : [{ header: {}, bodies: [] }]).map(read => ({ filePath: ref.filePath, ...read }));
   });
   if (!open.length) return closed;
   const rows = await asOtherReader(engine, () => engine.executeRaw<{ slug: string; session: string | null; hash: string | null }>(
     `SELECT p.slug, p.frontmatter->'transcript_import'->>'session_id' AS session,
-            CASE WHEN EXISTS (SELECT 1 FROM unnest($1::int[]) AS n(bytes) WHERE octet_length(p.compiled_truth) BETWEEN n.bytes AND n.bytes + 64)
-              THEN encode(sha256(convert_to(btrim(p.compiled_truth, E' \\n\\r\\t'), 'UTF8')), 'hex') END AS hash
+            CASE WHEN EXISTS (SELECT 1 FROM unnest($1::int[]) AS n(bytes) WHERE COALESCE(octet_length(p.compiled_truth), p.truth_bytes) BETWEEN n.bytes AND n.bytes + 64)
+              THEN encode(sha256(convert_to(btrim(COALESCE(p.compiled_truth, (SELECT convert_from(string_agg(t.body, ''::bytea ORDER BY m.seq), 'UTF8')
+                FROM page_body_manifest m JOIN page_segment_texts t ON t.source_id = m.source_id AND t.sha256 = m.sha256
+                WHERE m.page_id = p.id AND m.region = 'truth' AND m.staging_id IS NULL AND m.gen_from <= p.body_generation AND (m.gen_to IS NULL OR m.gen_to > p.body_generation))),
+                E' \\n\\r\\t'), 'UTF8')), 'hex') END AS hash
        FROM pages p WHERE p.type NOT IN ('atom', 'event', 'question') AND NOT (p.type = 'concept' AND p.frontmatter ? 'synthesized_by') AND ${hiddenPageSql('p')}`,
     [[...new Set(open.flatMap(file => file.bodies.map(body => Buffer.byteLength(body, 'utf8'))))]]));
   const hashes = new Set(rows.flatMap(row => row.hash ? [row.hash] : []));
@@ -151,8 +160,24 @@ export async function markPagesPrivate(engine: BrainEngine, refs: ReadonlyArray<
   }
 }
 
-/** `content` (a page's whole Markdown) with the private mark in its header. */
+const isMarked = (content: string) => parseMarkdown(content).frontmatter.visibility === PRIVATE_MARK.visibility;
+
+/** Whether this job already sent the write `requestId` with the private mark; undefined when it didn't send it, or its text is no longer kept. */
+export async function sentPrivate(ctx: OperationContext, requestId: string | undefined): Promise<boolean | undefined> {
+  if (!requestId) return undefined;
+  await initializeLocalPersistence(ctx);
+  const sent = await getWriteRequest(ctx.engine, await requestPrincipalForContext(ctx), requestId);
+  return typeof sent?.intent?.content === 'string' ? writtenPrivate(sent) : undefined;
+}
+
+/** A dream child sent this page with the private mark. */
+export const writtenPrivate = (request: WriteRequest): boolean => typeof request.intent?.content === 'string' && isMarked(request.intent.content);
+
+/** `content` (a page's whole Markdown) with the private mark in its header, which otherwise stays as it was sent. */
 export function withPrivateMark(content: string): string {
+  if (isMarked(content)) return content;
+  const edited = spliceLabelLines(content, { set: { ...PRIVATE_MARK }, remove: [] })?.text ?? withStoredLabels(content, PRIVATE_MARK, {});
+  if (edited && isMarked(edited)) return edited;
   const page = parseMarkdown(content);
   return serializeMarkdown({ ...page.frontmatter, ...PRIVATE_MARK }, page.compiled_truth, page.timeline ?? '', { type: page.type, title: page.title, tags: page.tags });
 }

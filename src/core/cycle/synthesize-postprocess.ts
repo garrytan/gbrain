@@ -24,7 +24,7 @@ import { CANONICAL_FILE_MISSING } from '../persistence/publication-failure.ts';
 import type { PhaseResult } from '../cycle.ts';
 import type { DiscoveredTranscript } from './transcript-discovery.ts';
 import { transcriptDerivation } from './dream-taint.ts';
-import { PRIVATE_MARK, privateTranscripts } from './dream-visibility.ts';
+import { PRIVATE_MARK, privateTranscripts, writtenPrivate } from './dream-visibility.ts';
 import { declareDerivation, readDerivationDeclaration } from '../trust/taint.ts';
 import { addGroundingCounts, addVerifyStats, type ChildVerification } from './synthesize-child-verify.ts';
 import { storedPageTier } from '../trust/page-write.ts';
@@ -154,10 +154,6 @@ async function laterRequests(engine: BrainEngine, output: WriteRequest): Promise
 }
 
 const localMaintenance = (r: WriteRequest) => r.operation === 'submit_job' && r.intent?.kind === 'managed_maintenance_page' && r.authority?.remote === false;
-
-/** The child itself saved this page private, so the page is closed to the member this connection acts for because of the dream step, not because someone else closed it. */
-const writtenPrivate = (request: WriteRequest): boolean =>
-  typeof request.intent?.content === 'string' && parseMarkdown(request.intent.content).frontmatter.visibility === PRIVATE_MARK.visibility;
 
 async function hasLiveStdioMemberBinding(engine: BrainEngine): Promise<boolean> {
   const raw = (await engine.getConfig(STDIO_MEMBER_KEY))?.trim();
@@ -521,6 +517,7 @@ export async function postprocessManagedSynthesis(
       }
     }
     let restrictedOutput = false;
+    // A page the child itself saved private is closed to a member connection because of this step, not because someone else closed it.
     try { await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, output.request)); } catch (error) {
       if (error instanceof OperationError && error.code === 'page_not_found'
         && isLocalDreamChild(output.request, authority) && (privatePaths.has(transcript.filePath) || writtenPrivate(output.request) || !await hasLiveStdioMemberBinding(engine))) {

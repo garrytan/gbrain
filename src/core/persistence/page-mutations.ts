@@ -672,9 +672,12 @@ export async function preparePageAdmission(ctx: OperationContext,
   const callerIntent = { ...p };
   delete callerIntent.request_id;
   if (prior) {
-    await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug);
-    await authorizeStoredRequest(ctx.engine, prior);
-    assertReplayIntent(prior, intentDigest({ operation: input.operation, sourceId, slug: prior.slug, callerIntent }));
+    const digest = intentDigest({ operation: input.operation, sourceId, slug: prior.slug, callerIntent });
+    // A local job that resends exactly its own write gets the receipt although the page is private by now (a dream child saves such pages itself): it holds only what the job sent.
+    const pageVisibility = !(ctx.viaSubagent === true && !ctx.auth && prior.authority.restrictedNamespace === true && !prior.authority.delegated && prior.digest === digest);
+    await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug, { pageVisibility });
+    await authorizeStoredRequest(ctx.engine, prior, false, { pageVisibility });
+    assertReplayIntent(prior, digest);
     return { prior };
   }
   // E: a write on an existing page addresses the exact stored row (legacy-slug-put.ts storedWriteSlug), so a page stored under another spelling changes in place, never a composed twin.

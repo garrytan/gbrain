@@ -285,13 +285,20 @@ export function buildBrainPutPagesTool(opts: BuildBrainToolsOpts): ToolDef {
 const DREAM_WRITES = new Set(['put_page', 'put_pages', 'add_timeline_entry']);
 
 /** A write of a job that writes from a private page: its pages carry the private mark, and other pages get no timeline entry. */
-async function markPrivate(engine: BrainEngine, opName: string, params: Record<string, unknown>, opts: BuildBrainToolsOpts): Promise<void> {
+async function markPrivate(ctx: OperationContext, opName: string, params: Record<string, unknown>, opts: BuildBrainToolsOpts): Promise<void> {
   if (!DREAM_WRITES.has(opName) || !(opts.privateOutput || opts.madeFrom)) return;
-  const { madeFromPrivate, withPrivateMark } = await import('../../cycle/dream-visibility.ts');
-  if (!opts.privateOutput && !await madeFromPrivate(engine, opts.madeFrom!)) return;
-  if (opName === 'add_timeline_entry') throw new Error('This job writes from a page that was marked private, so it adds no timeline entry to another page. Write the point on a page of its own with put_page, or leave it out.');
-  if (opName === 'put_page') params.content = withPrivateMark(String(params.content));
-  else params.pages = (params.pages as Array<Record<string, unknown>>).map(page => ({ ...page, content: withPrivateMark(String(page.content)) }));
+  const { madeFromPrivate, sentPrivate, withPrivateMark } = await import('../../cycle/dream-visibility.ts');
+  const isPrivate = opts.privateOutput || await madeFromPrivate(ctx.engine, opts.madeFrom!);
+  if (opName === 'add_timeline_entry') {
+    if (isPrivate) throw new Error('This job writes from a page that was marked private, so it adds no timeline entry to another page. Write the point on a page of its own with put_page, or leave it out.');
+    return;
+  }
+  // A write sent before goes out as it did then, so its request id still names the same write.
+  const { pageBatchChildRequestId } = await import('../../persistence/page-batch-id.ts');
+  const id = typeof params.request_id === 'string' ? params.request_id : undefined;
+  const marked = async (content: unknown, requestId?: string) => (await sentPrivate(ctx, requestId) ?? isPrivate) ? withPrivateMark(String(content)) : content;
+  if (opName === 'put_page') params.content = await marked(params.content, id);
+  else params.pages = await Promise.all((params.pages as Array<Record<string, unknown>>).map(async (page, i) => ({ ...page, content: await marked(page.content, id && pageBatchChildRequestId(id, i)) })));
 }
 
 /** One subagent tool: `op` under a subagent-tagged OperationContext, with a namespace-wrapped schema for put_page. */
@@ -352,7 +359,7 @@ function brainTool(op: Operation, opts: BuildBrainToolsOpts): ToolDef {
       if (op.name === 'get_page' && params.include_content === true) params.content_only = true;
       const validationError = validateParams(op, params);
       if (validationError) throw new Error(`${toolName}: ${validationError}`);
-      await markPrivate(ctx.engine, op.name, params, opts);
+      await markPrivate(opCtx, op.name, params, opts);
       const write = op.name === 'put_page' && opts.stageWrites ? stagePutPage : op.handler;
       const run = (c: typeof opCtx = opCtx) => op.name === 'put_page'
         ? write(c, params).catch(e => rethrowWithCurrentRevision(ctx.engine, c.sourceId ?? 'default', params.slug, e))

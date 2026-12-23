@@ -10,11 +10,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { runPhaseSynthesize } from '../src/core/cycle/synthesize.ts';
+import { __testing as synth, runPhaseSynthesize } from '../src/core/cycle/synthesize.ts';
 import { runPhasePatterns } from '../src/core/cycle/patterns.ts';
-import { privateTranscripts } from '../src/core/cycle/dream-visibility.ts';
-import { buildBrainTools, privateMarkRule } from '../src/core/minions/tools/brain-allowlist.ts';
-import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { privateTranscripts, withPrivateMark } from '../src/core/cycle/dream-visibility.ts';
+import { MinionQueue } from '../src/core/minions/queue.ts';
+import { buildBrainPutPagesTool, buildBrainTools, privateMarkRule } from '../src/core/minions/tools/brain-allowlist.ts';
+import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -112,13 +113,13 @@ async function mark(f: Fixture, slug: string, label: Record<string, unknown>, bo
 }
 
 /** Each child writes one reflection that names the conversation's own word (`zebra…`). */
-function stubSynthesis(beforeWrite: (word: string) => Promise<void> = async () => {}) {
+function stubSynthesis(beforeWrite: (word: string, prompt: string) => Promise<void> = async () => {}) {
   __setChatTransportForTests(async opts => {
     const user = String(opts.messages?.[0]?.content ?? '');
     const word = /zebra[a-z]+/.exec(user.split('We agreed that').pop() ?? '')?.[0] ?? 'zebranone';
     const triage = (opts.system ?? '').startsWith('You triage a conversation transcript');
     const hash = /hash suffix \(USE THIS in slugs\): ([a-z0-9-]+)/i.exec(user)?.[1] ?? 'missing';
-    if (!triage) await beforeWrite(word);
+    if (!triage) await beforeWrite(word, user);
     const text = triage
       ? JSON.stringify({ score: 0.9, content_type: 'reflection', segments: [{ quote: `We agreed that ${word}`, note: 'evidence' }], entities: ['Hidden Example'], reasons: ['durable insight'] })
       : JSON.stringify({ pages: [{ slug: `wiki/personal/reflections/session-${hash}`, title: 'Session', type: 'note',
@@ -126,6 +127,21 @@ function stubSynthesis(beforeWrite: (word: string) => Promise<void> = async () =
     return { text, blocks: [{ type: 'text', text }], stopReason: 'end', usage, model: opts.model!, providerId: 'anthropic' };
   });
 }
+
+/** A run that stops as soon as its child's page is stored. */
+async function synthesizeStopped(f: Fixture) {
+  const controller = new AbortController();
+  const stopped = await runPhaseSynthesize(f.engine, { brainDir: f.root, sourceId: f.sourceId, dryRun: false, signal: controller.signal,
+    yieldDuringPhase: async () => { if ((await outputs(f)).length) controller.abort(); } });
+  expect(stopped.status).toBe('fail');
+  await disposePersistenceConsumer(f.engine);
+}
+const childTools = (f: Fixture, data: Record<string, unknown>) => {
+  const opts = { subagentId: 1, engine: f.engine, config: { engine: f.engine.kind } as never, sourceId: f.sourceId,
+    allowedSlugPrefixes: ['wiki/personal/reflections/*', 'people/*'], ...privateMarkRule({ prompt: '', ...data } as never, null) };
+  const tools = [...buildBrainTools(opts), buildBrainPutPagesTool(opts)];
+  return (name: string, input: Record<string, unknown>) => tools.find(t => t.name === name)!.execute(input, { engine: f.engine, jobId: 1, remote: true } as never) as Promise<Record<string, unknown>>;
+};
 
 const synthesize = (f: Fixture) => runPhaseSynthesize(f.engine, { brainDir: f.root, sourceId: f.sourceId, dryRun: false });
 
@@ -220,14 +236,22 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
     }, { 'dream.synthesize.conversation_pages': pagesSetting, 'dream.synthesize.meeting_transcripts_dir': '' });
   }, 240_000);
 
-  test('an open conversation whose prompt also held a private page', async () => {
+  test('a private page is a link candidate for a private conversation only; an open one stays open', async () => {
     await fixture(managed, async f => {
       await putPage(f, 'people/hidden-example', `${header({ title: 'Hidden Example', type: 'person', visibility: 'private' })}Hidden Example plans a move.`);
+      await putPage(f, 'teams/hidden-example', `${header({ title: 'Hidden Example', type: 'note' })}Everyone knows this team.`);
       await chat(f, 'conversations/open', 'zebracandidate');
+      await chat(f, 'conversations/closed', 'zebrainside', { visibility: 'private' });
     }, async f => {
-      stubSynthesis();
+      const prompts: Record<string, string> = {};
+      stubSynthesis(async (word, prompt) => { prompts[word] = prompt; });
       expect((await synthesize(f)).status).toBe('ok');
-      await expectMark(f, 'zebracandidate', true);
+      await expectMark(f, 'zebracandidate', false);
+      await expectMark(f, 'zebrainside', true);
+      expect(prompts.zebracandidate).toContain('teams/hidden-example');
+      expect(prompts.zebracandidate).not.toContain('people/hidden-example');
+      expect(prompts.zebracandidate).not.toContain('plans a move');
+      expect(prompts.zebrainside).toContain('people/hidden-example');
     }, { 'dream.synthesize.link_manifest': 'true' });
   }, 240_000);
 
@@ -240,19 +264,114 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
     });
   }, 240_000);
 
-  test('a member connection and a private link candidate: the next run still passes', async () => {
-    await fixture(managed, async f => {
-      await putPage(f, 'people/hidden-example', `${header({ title: 'Hidden Example', type: 'person', visibility: 'private' })}Hidden Example plans a move.`);
-      writeFileSync(join(f.corpus, 'plain.txt'), `${header({ title: 'Plain' })}${talk('zebraagain')}`);
-      freezeCorpusSessions(f.corpus, f.sourceId);
-    }, async f => {
+  test('a member connection, a stopped run and a conversation opened again: the next runs still pass', async () => {
+    await fixture(managed, f => chat(f, 'conversations/closed', 'zebraagain', { visibility: 'private' }), async f => {
       await f.engine.setConfig(STDIO_MEMBER_KEY, 'bob-example');
       stubSynthesis();
+      await synthesizeStopped(f);
+      await mark(f, 'conversations/closed', { visibility: 'world' });
       for (let run = 0; run < 2; run++) {
         expect((await synthesize(f)).status).not.toBe('fail');
         await expectMark(f, 'zebraagain', true);
       }
-    }, { 'dream.synthesize.link_manifest': 'true' });
+    });
+  }, 240_000);
+
+  for (const when of ['before', 'after']) test(`a transcript file whose header is marked private while its child runs, ${when} the write`, async () => {
+    let file = '';
+    const closeFile = () => writeFileSync(file, `${header({ title: 'Plain', visibility: 'private' })}${talk('zebrafile')}`);
+    await fixture(managed, async f => {
+      file = join(f.corpus, 'plain.txt');
+      writeFileSync(file, `${header({ title: 'Plain' })}${talk('zebrafile')}`);
+      freezeCorpusSessions(f.corpus, f.sourceId);
+    }, async f => {
+      stubSynthesis(async () => { if (when === 'before') closeFile(); });
+      await runPhaseSynthesize(f.engine, { brainDir: f.root, sourceId: f.sourceId, dryRun: false,
+        yieldDuringPhase: async () => { if (when === 'after' && (await outputs(f)).length) closeFile(); } });
+      await expectMark(f, 'zebrafile', true);
+    });
+  }, 240_000);
+
+  test('a job picked up again after its private page was stored: the page counts, and nothing is paid twice', async () => {
+    await fixture(managed, f => chat(f, 'conversations/closed', 'zebraresumed', { visibility: 'private' }), async f => {
+      let paid = 0;
+      stubSynthesis(async () => { paid++; });
+      await synthesizeStopped(f);
+      const [job] = await f.engine.executeRaw<{ id: number }>("SELECT id FROM minion_jobs WHERE data->>'source_id'=$1 ORDER BY id DESC LIMIT 1", [f.sourceId]);
+      await f.engine.executeRaw("UPDATE subagent_tool_executions SET status='pending', output=NULL, ended_at=NULL WHERE job_id=$1", [job!.id]);
+      await f.engine.executeRaw('DELETE FROM subagent_messages WHERE job_id=$1', [job!.id]);
+      await f.engine.executeRaw("UPDATE minion_jobs SET status='waiting', result=NULL, finished_at=NULL, started_at=NULL, lock_token=NULL, lock_until=NULL, queue='marks-resume' WHERE id=$1", [job!.id]);
+      await synth.runSubagentsInline(f.engine, new MinionQueue(f.engine), 'marks-resume');
+      expect((await f.engine.executeRaw('SELECT status, error_text FROM minion_jobs WHERE id=$1', [job!.id]))[0]).toEqual({ status: 'completed', error_text: null });
+      expect((await synthesize(f)).status).not.toBe('fail');
+      expect([paid, (await outputs(f)).length]).toEqual([1, 1]);
+      await expectMark(f, 'zebraresumed', true);
+    });
+  }, 240_000);
+
+  test('a write sent again gets its receipt, also when the conversation was marked private in between; another job\'s text gets none', async () => {
+    await fixture(managed, f => chat(f, 'conversations/closed', 'zebrareplay'), async f => {
+      const call = childTools(f, { made_from: { transcript: `gbrain-page://${f.sourceId}/conversations/closed` } });
+      const page = (name: string) => ({ slug: `wiki/personal/reflections/${name}`, content: `${header({ title: name, type: 'note' })}A lasting thought about zebrareplay.` });
+      const open = { ...page('open'), request_id: randomUUID() };
+      await call('brain_put_page', open);
+      await mark(f, 'conversations/closed', { visibility: 'private' });
+      const single = { ...page('single'), request_id: randomUUID() }, batch = { request_id: randomUUID(), pages: [page('first'), page('second')] };
+      await call('brain_put_page', single);
+      await call('brain_put_pages', batch);
+      expect((await outputs(f)).map(p => [p.slug.split('/').pop(), p.visibility])).toEqual([['first', 'private'], ['open', null], ['second', 'private'], ['single', 'private']]);
+      expect((await call('brain_put_page', open)).slug).toBe(open.slug);
+      expect((await call('brain_put_page', single)).slug).toBe(single.slug);
+      expect(((await call('brain_put_pages', batch)).pages as Array<{ state: string }>).map(p => p.state)).toEqual(['committed', 'committed']);
+      await expect(call('brain_put_page', { ...single, content: `${single.content} More.` })).rejects.toThrow();
+      await expect(call('brain_get_page', { slug: single.slug })).rejects.toThrow('not found');
+    });
+  }, 240_000);
+
+  test('the mark changes nothing else on a page a child sends', async () => {
+    await fixture(managed, f => putPage(f, 'people/person-example', `${header({ title: 'Person Example', type: 'person', tags: ['friend'] })}Known to all.`), async f => {
+      const call = childTools(f, { private_output: true });
+      const { revision } = (await f.engine.readPageSnapshot('people/person-example', { sourceId: f.sourceId }))!;
+      await call('brain_put_page', { slug: 'people/person-example', content: `${header({ title: 'Person Example' })}Known to all. A lasting thought about zebraperson.`, expected_revision: revision });
+      const { page } = (await f.engine.readPageSnapshot('people/person-example', { sourceId: f.sourceId }))!;
+      expect([page.type, page.title, page.frontmatter.visibility]).toEqual(['person', 'Person Example', 'private']);
+    });
+    for (const content of ['Body only words', '# A heading\n\nBody', '---\r\ntitle: T\r\nvisibility: world\r\n---\r\nBody', '---\ntitle: T\naccess: open\nvisibility: >\n  world\n---\nBody', '---\ntitle: Call: part one: notes\n---\nBody',
+      '---\nNo header, a rule.\n\n---\n\nBody']) {
+      const marked = withPrivateMark(content), [before, after] = [parseMarkdown(content), parseMarkdown(marked)];
+      expect([after.frontmatter.visibility, after.title, after.type]).toEqual(['private', before.title, before.type]);
+      expect(after.compiled_truth).toContain('Body');
+      expect(withPrivateMark(marked)).toBe(marked);
+    }
+  }, 240_000);
+
+  test('a private page too large for one row closes a file with the same text', async () => {
+    const large = Array.from({ length: 24_000 }, (_, i) => `Speaker ${i}: line about zebralarge number ${i} and nothing else.`).join('\n\n');
+    await fixture(managed, f => chat(f, 'conversations/large', 'zebralarge', { visibility: 'private' }), async f => {
+      if (managed) return;
+      await putPage(f, 'conversations/large', `${header({ title: 'Large', type: 'conversation', visibility: 'private' })}${large}`);
+      expect((await f.engine.executeRaw<{ parts: boolean }>("SELECT compiled_truth IS NULL AS parts FROM pages WHERE source_id=$1 AND slug='conversations/large'", [f.sourceId]))[0]!.parts).toBe(true);
+      expect([...await privateTranscripts(f.engine, [{ filePath: '/x/a.txt', content: large }, { filePath: '/x/b.txt', content: `${large} More.` }], { missing: 'private' })]).toEqual(['/x/a.txt']);
+    });
+  }, 240_000);
+
+  for (const when of ['before', 'during']) test(`a child that works in steps, its conversation marked private ${when} the run: no other page gets a line from it`, async () => {
+    await fixture(managed, f => chat(f, 'conversations/closed', 'zebrasteps', when === 'before' ? { visibility: 'private' } : {}), async f => {
+      let step = 0;
+      __setChatTransportForTests(async opts => {
+        const reply = (blocks: unknown[], text = '') => ({ text, blocks, stopReason: text ? 'end' : 'tool_calls', usage, model: opts.model!, providerId: 'anthropic' }) as never;
+        const say = (text: string) => reply([{ type: 'text', text }], text);
+        if ((opts.system ?? '').startsWith('You triage a conversation transcript')) return say(JSON.stringify({ score: 0.9, content_type: 'reflection', segments: [], entities: [], reasons: ['durable insight'] }));
+        if (++step === 1 && when === 'during') await mark(f, 'conversations/closed', { visibility: 'private' });
+        const hash = /([0-9a-f]{6})/.exec(/hash suffix[^\n]*/i.exec(String(opts.messages?.[0]?.content ?? ''))?.[0] ?? '')?.[1] ?? 'abcdef';
+        if (step === 1) return reply([{ type: 'tool-call', toolCallId: 't-1', toolName: 'brain_put_page', input: { slug: `wiki/personal/reflections/session-${hash}`, content: `${header({ title: 'Session', type: 'note' })}A lasting thought about zebrasteps with [[people/example]].` } }]);
+        if (step === 2 && opts.tools?.some(t => t.name === 'brain_add_timeline_entry')) return reply([{ type: 'tool-call', toolCallId: 't-2', toolName: 'brain_add_timeline_entry', input: { slug: 'people/example', date: '2026-10-07', summary: 'A lasting thought about zebrasteps', source: 'conversation' } }]);
+        return say('Done.');
+      });
+      expect((await synthesize(f)).status).toBe('ok');
+      await expectMark(f, 'zebrasteps', true);
+      expect((await f.engine.executeRaw("SELECT 1 FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1 AND t.summary LIKE '%zebrasteps%'", [f.sourceId])).length).toBe(0);
+    }, { 'dream.synthesize.mode': 'agentic' });
   }, 240_000);
 
   test('a private page of any stored type, and a checkout known only by sync.repo_path, close the file that belongs to them', async () => {
