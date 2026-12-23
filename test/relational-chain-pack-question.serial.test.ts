@@ -70,6 +70,32 @@ frontmatter_links: []
 `;
 
 
+
+const COMBINED_PACK = `api_version: gbrain-schema-pack-v1
+name: chain-combined-fixture
+version: 0.1.0
+description: combined chain fixture
+extends: gbrain-base-v2
+link_types:
+  - name: built
+    inverse: built_by
+    temporal: event
+    chain:
+      subject_types: [company]
+      object_types: [project]
+      question:
+        verbs: [built]
+  - name: source_reference_for
+    inverse: source_evidenced_by
+    temporal: state
+    chain:
+      subject_types: [project]
+      object_types: [deal]
+      question:
+        verbs: [prove]
+frontmatter_links: []
+`;
+
 const SOURCE_PACK = `api_version: gbrain-schema-pack-v1
 name: chain-source-fixture
 version: 0.1.0
@@ -102,6 +128,8 @@ beforeAll(async () => {
   writeFileSync(join(home, '.gbrain', 'schema-packs', 'chain-question-fixture', 'pack.yaml'), PACK);
   mkdirSync(join(home, '.gbrain', 'schema-packs', 'chain-source-fixture'), { recursive: true });
   writeFileSync(join(home, '.gbrain', 'schema-packs', 'chain-source-fixture', 'pack.yaml'), SOURCE_PACK);
+  mkdirSync(join(home, '.gbrain', 'schema-packs', 'chain-combined-fixture'), { recursive: true });
+  writeFileSync(join(home, '.gbrain', 'schema-packs', 'chain-combined-fixture', 'pack.yaml'), COMBINED_PACK);
   await withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
     engine = new PGLiteEngine();
     await engine.connect({});
@@ -137,6 +165,8 @@ beforeAll(async () => {
     await engine.addLink('people/second-founder-example', 'companies/alice-second-example', 'founded the second company', 'founded', 'manual');
     await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('projects', 'projects') ON CONFLICT (id) DO NOTHING`);
     await engine.setConfig('schema_pack.source.projects', 'chain-source-fixture');
+    await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('combined', 'combined') ON CONFLICT (id) DO NOTHING`);
+    await engine.setConfig('schema_pack.source.combined', 'chain-combined-fixture');
     for (const [slug, type] of [['companies/source-acme-example', 'company'], ['projects/source-widget-tool', 'project'], ['deals/source-widget-deal', 'deal']] as const) {
       await engine.putPage(slug, { type: type as never, title: slug, compiled_truth: `${slug} body`, timeline: '' }, { sourceId: 'projects' } as never);
       await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: `${slug} body` }], { sourceId: 'projects' });
@@ -286,6 +316,16 @@ describe('schema-pack custom chain signatures', () => {
         hops: [{ link_type: 'built', toward: 'object' }, { link_type: 'source_reference_for', toward: 'object' }],
       })).rejects.toMatchObject({ code: 'invalid_params' });
     }
+  }));
+
+  test('local all-sources validation considers live packs without a matching anchor', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+    const res = await operationsByName.traverse_graph.handler(ctx(), {
+      slug: 'companies/acme-example',
+      all_sources: true,
+      hops: [{ link_type: 'built', toward: 'object' }, { link_type: 'source_reference_for', toward: 'object' }],
+    }) as any;
+    expect(res.diagnostics.status).toBe('no_edges');
+    expect(res.answers).toEqual([]);
   }));
 
   test('source_ids planning uses the selected source pack', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {

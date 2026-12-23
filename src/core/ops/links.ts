@@ -598,11 +598,16 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
   const anchors = await resolveChainAnchors(ctx.engine, slug, policy);
   const ambientPack = await loadChainPack(ctx);
   const ambientSignatures = chainSignaturesWithLinkTypes(ambientPack?.manifest.link_types);
-  const scopedSources = scope.sourceIds !== undefined
+  let scopedSources = scope.sourceIds !== undefined
     ? scope.sourceIds
     : scope.sourceId !== undefined
       ? [scope.sourceId]
-      : [...new Set(anchors.map(a => a.source_id))];
+      : undefined;
+  if (!scopedSources) {
+    const live = await ctx.engine.executeRaw<{ id: string }>(`SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id`);
+    scopedSources = live.map(row => row.id);
+    if (scopedSources.length === 0) scopedSources = [...new Set(anchors.map(a => a.source_id))];
+  }
   const signaturesBySource = new Map<string, ChainSignatureMap>();
   await Promise.all(scopedSources.map(async sourceId => {
     const pack = await loadChainPack(ctx, sourceId);
@@ -625,7 +630,7 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
   }
   const { rows, diagnostics } = await runRelationalChainBySource(
     ctx.engine, anchors, plan, temporal.disabled ? policy : { ...policy, temporal }, DEFAULT_CHAIN_LIMITS, unionSignatures,
-    sourceId => signaturesBySource.get(sourceId) ?? ambientSignatures,
+    sourceId => signaturesBySource.get(sourceId),
   );
   const remote = appliesRemoteReadPolicy(ctx.remote);
   const edge = (e: ChainEvidenceEdge) => ({ ...e, context: presentEdgeContext(e.context, remote) });
