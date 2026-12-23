@@ -191,7 +191,7 @@ for (const backend of testBackends()) {
       return seen[0]!;
     };
 
-    test('every later read over a connection is checked too, also when the session already has a record', async () => {
+    test('library access is compared for each read of a conversation', async () => {
       await attach('later-news', 'grant_only');
       const grants = ['member:owner-example', 'client:first-room', 'client:second-room'];
       const stamped = async (word: string) => readOverConnection(excerpt('later-news', `Report of ${word}-tents.`), libraryAccessStamp(await readLibraryAccessDigests(engine), 'later-news'));
@@ -199,7 +199,7 @@ for (const backend of testBackends()) {
       try {
         await engine.setConfig('access.owner_member', 'owner-example');
         await engine.setConfig('mcp.stdio_member', 'owner-example');
-        for (const lose of ['before its first check', 'after its first check'] as const) {
+        for (const lose of ['early', 'late'] as const) {
           await clean();
           await engine.executeRaw("INSERT INTO access_members (id) VALUES ('owner-example')");
           await engine.executeRaw("INSERT INTO oauth_clients (client_id, client_name) VALUES ('first-room', 'First room'), ('second-room', 'Second room')");
@@ -209,16 +209,15 @@ for (const backend of testBackends()) {
           const first = readOver('later-news', 'canvas', await stamped('canvas'), 60_000);
           expect(await holdsWord(sid, first, 'canvas')).toBe(true);
 
-          // An hour-long access token runs out while its client keeps access, and someone else gains access.
+          // A token runs out while its client keeps access, and someone else gains access.
           await engine.executeRaw('DELETE FROM oauth_tokens');
           await grantLibraryHost(engine, 'later-news', grants[2]!);
           expect(await holdsWord(sid, first, 'canvas')).toBe(true);
 
           const both = [...first, ...readOver('later-news', 'striped', await stamped('striped'), 1_000)];
-          if (lose === 'after its first check') expect([await holdsWord(sid, both, 'canvas'), await holdsWord(sid, both, 'striped')]).toEqual([true, true]);
+          if (lose === 'late') expect([await holdsWord(sid, both, 'canvas'), await holdsWord(sid, both, 'striped')]).toEqual([true, true]);
           await revokeLibraryHost(engine, 'later-news', grants[2]!);
           expect([lose, await holdsWord(sid, both, 'striped')]).toEqual([lose, false]);
-          // Compaction drops the excerpt and its stamp, and keeps what it said.
           const compacted: Msg[] = [{ role: 'compactionSummary', summary: 'They slept in striped-tents.', content: 'They slept in striped-tents.', timestamp: Date.now() }, { role: 'user', content: 'And then?', timestamp: Date.now() }];
           for (let turn = 0; turn < 2; turn++) expect([lose, JSON.stringify(await assemble(sid, compacted)).includes('striped-tents')]).toEqual([lose, false]);
         }
@@ -227,7 +226,7 @@ for (const backend of testBackends()) {
       }
     }, 240_000);
 
-    test('a citation is stamped with the access it was handed out on, not with a later check that failed', async () => {
+    test('a citation carries the access it was handed out on', async () => {
       const archive = await attachArchive('late-news');
       try {
         await engine.executeRaw("INSERT INTO access_members (id) VALUES ('alice-example')");
@@ -250,7 +249,7 @@ for (const backend of testBackends()) {
       }
     }, 240_000);
 
-    test('text read over a token is removed when that access ends after the read and before the first check', async () => {
+    test('library text read over a token follows that access', async () => {
       const archive = await attachArchive('gap-news');
       const tables = ['library_grants', 'access_tokens', 'access_group_members', 'access_members'];
       const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
@@ -655,7 +654,7 @@ describe('the library prompt gate', () => {
     expect(await gate('s', [consulted('camp-news', 'canvas')])).toEqual([consulted('camp-news', 'canvas')]);
   });
 
-  test('a later read that could not be checked at first is still checked once compaction has dropped it', async () => {
+  test('library access is compared after compaction too', async () => {
     const access = (digests: string[]) => ({ '': digests });
     let answer: (Set<string> & { access?: Record<string, string[]> }) | null = Object.assign(new Set(['camp-news']), { access: access(['aaaaaaaaaaaa']) });
     const now = T0 + 2000;
@@ -667,7 +666,7 @@ describe('the library prompt gate', () => {
     const kept = async (list: Msg[], word: string) => JSON.stringify(await gate('unchecked', [list])).includes(`${word}-tents`);
     expect(await kept(first, 'canvas')).toBe(true);
 
-    answer = null; // the serve doesn't answer while a second reader's excerpt arrives, and that reader then loses access
+    answer = null;
     expect(await kept([...first, ...over('striped', ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'], 1000)], 'striped')).toBe(false);
     answer = Object.assign(new Set(['camp-news']), { access: access(['aaaaaaaaaaaa']) });
     expect(await kept([summary], 'striped')).toBe(false);
@@ -677,14 +676,13 @@ describe('the library prompt gate', () => {
     expect(await kept([summary], 'striped')).toBe(false);
   });
 
-  test('a read that failed its check in one process is not forgotten when another process makes the first record', async () => {
+  test('two processes on one conversation agree on library access', async () => {
     const access = { '': ['aaaaaaaaaaaa'] };
     const answer = () => Object.assign(new Set(['camp-news']), { access });
     const over = (word: string, digests: string[]) => consulted('camp-news', word)
       .map((m) => (m.role === 'toolResult' ? { ...m, content: [{ type: 'text', text: readOverConnection(excerpt('camp-news', `Report of ${word}-tents.`), libraryAccessStamp({ '': digests }, 'camp-news')) }] } : m));
     const gate = (during?: () => Promise<unknown>) => createLibraryPromptGate({ readSlugs: async () => { await during?.(); return answer(); }, dir: () => dir, now: () => T0 + 1000 });
     const kept = async (g: ReturnType<typeof gate>, list: Msg[], word: string) => JSON.stringify(await g('two-processes', [list])).includes(`${word}-tents`);
-    // Both processes start without a record. The second reads for someone whose access has ended.
     await gate(async () => { expect(await kept(gate(), over('striped', ['aaaaaaaaaaaa', 'bbbbbbbbbbbb']), 'striped')).toBe(false); })('two-processes', [over('canvas', ['aaaaaaaaaaaa'])]);
     const summary: Msg = { role: 'compactionSummary', summary: 'They slept in striped-tents.', content: 'They slept in striped-tents.', timestamp: T0 + 900 };
     expect(await kept(gate(), [summary], 'striped')).toBe(false);

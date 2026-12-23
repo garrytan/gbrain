@@ -1,9 +1,8 @@
 /**
- * Ties an excerpt read over a connection to who could read the library at that moment. OpenClaw's prompt gate checks
- * access for the first time before the next model call; without the stamp, access that ended in between was never
- * noticed and the text stayed in that conversation. An OAuth access token that runs out isn't an end of access, since its
- * client can get the next one: readLibraryAccessDigests has the client, whose row every way of ending it changes. The nonce makes each stamp different, so a reader can't tell from
- * two of them whether anyone's access changed.
+ * Ties an excerpt read over a connection to what allowed that read, so OpenClaw's prompt gate can compare it with what
+ * is allowed now. An OAuth access token that runs out isn't an end of access, since its client can get the next one:
+ * readLibraryAccessDigests has the client, whose row every way of ending it changes. The nonce makes each stamp
+ * different, so a reader can't tell from two of them whether anyone's access changed.
  */
 import { createHash, randomBytes } from 'node:crypto';
 

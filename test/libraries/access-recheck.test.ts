@@ -123,7 +123,7 @@ for (const backend of testBackends()) {
       }, 120_000);
     }
 
-    test('the digests lose one whenever a connection stops reading for a reason other than its own row', async () => {
+    test('the digests cover every setting that decides whether a connection may read', async () => {
       const lost = async (change: () => Promise<unknown>) => {
         const before = await readLibraryAccessDigests(engine);
         await change();
