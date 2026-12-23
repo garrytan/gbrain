@@ -26,7 +26,7 @@ const RELATIONSHIP = `l.from_page_id=$1 AND l.to_page_id=t.id AND t.source_id=$2
 const DATABASE_ONLY = `l.origin_field IS DISTINCT FROM '${LINKS_FENCE_ORIGIN_FIELD}' AND l.link_source <> ALL($4::text[])`;
 const FENCED = `l.origin_field='${LINKS_FENCE_ORIGIN_FIELD}' AND l.origin_page_id=$1`;
 
-type FencedEdge = { to_page_id: number; to: string; type: string; source: string; context: string | null; semantics: 'state' | 'event' | null };
+type FencedEdge = { to_page_id: number; to: string; type: string; source: string; context: string | null; semantics: 'state' | 'event' | null; history_gap: boolean };
 type Statement = { to_page_id: number; type: string; source: string | null; kind: string; on: string };
 const relationship = (row: { to_page_id: number; type: string }) => `${Number(row.to_page_id)}\u0000${row.type}`;
 
@@ -34,8 +34,9 @@ const relationship = (row: { to_page_id: number; type: string }) => `${Number(ro
 async function storedFenceState(engine: BrainEngine, pageId: number): Promise<{ edges: FencedEdge[]; statements: Statement[] }> {
   const [edges, statements] = await Promise.all([
     engine.executeRaw<FencedEdge>(
-      `SELECT l.to_page_id, t.slug AS to, l.link_type AS type, l.link_source AS source, l.context, lr.semantics
-        FROM links l JOIN pages t ON t.id=l.to_page_id
+      `SELECT l.to_page_id, t.slug AS to, l.link_type AS type, l.link_source AS source, l.context, lr.semantics,
+          p.version_history_gap_at IS NOT NULL AS history_gap
+        FROM links l JOIN pages p ON p.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
         LEFT JOIN link_relationships lr ON lr.from_page_id=l.from_page_id AND lr.to_page_id=l.to_page_id AND lr.link_type=l.link_type AND lr.scope='all'
         WHERE l.from_page_id=$1 AND l.origin_page_id=$1 AND l.origin_field=$2 ORDER BY t.slug, l.link_type, l.link_source`, [pageId, LINKS_FENCE_ORIGIN_FIELD]),
     engine.executeRaw<Statement>(
@@ -46,11 +47,14 @@ async function storedFenceState(engine: BrainEngine, pageId: number): Promise<{ 
 }
 
 /**
- * Newest archived canonical links fence rows for a page whose live body dropped its fence, or null when the newest
- * version is segmented, unreadable, malformed, carries warnings, or no archived fence exists within history.
+ * Newest archived canonical links fence rows for a page whose live body dropped its fence, or null when the page has
+ * a recorded version history gap (selective/automatic pruning or Git history gap), when the newest version is
+ * segmented, unreadable, malformed, carries warnings, or when no archived fence exists within history.
  */
-async function latestArchivedFenceRows(engine: BrainEngine, sourceId: string, slug: string): Promise<LinksFenceRow[] | null> {
-  const versions = await engine.getVersions(slug, { sourceId, includeBody: true, limit: 50 });
+async function latestArchivedFenceRows(engine: BrainEngine, sourceId: string, slug: string, historyGap: boolean): Promise<LinksFenceRow[] | null> {
+  if (historyGap) return null;
+  const versions = [...await engine.getVersions(slug, { sourceId, includeBody: true, limit: 50 })]
+    .sort((a, b) => Number(b.id) - Number(a.id));
   for (const version of versions) {
     if ((version as { body_storage?: string }).body_storage === 'segmented' || typeof version.compiled_truth !== 'string') return null;
     const parsed = readPageLinksFence({ compiled_truth: version.compiled_truth, timeline: version.timeline ?? null });
@@ -76,13 +80,14 @@ function linkDatesUnattributed(edge: FencedEdge, rows: number, operation: string
  * The edges a links fence of page `pageId` projected that are still stored, as fence rows carrying their own dates. A
  * rewrite that drops the page's links section leaves exactly these (an absent fence retires nothing); a link the user
  * withdrew (remove_link, an empty section, a row deleted from the section) has no edge any more and is not among them.
- * Each row gets the statements stored with its source when they fit one unambiguous row (at most one start, at most one
- * end, with start < end). Multi-period or same-day/inverted transitions cannot be rebuilt from `links` +
- * `link_transitions` alone without guessing row boundaries or overwriting distinct per-period notes (`links` holds one
- * context per (to, type, source)), so they refuse `link_dates_unattributed` instead of guessing. Statements stored
- * before rows had sources (link_source NULL) belong to the row when it is the relationship's only row and they fit it;
- * otherwise the write refuses `link_dates_unattributed`. Statements of a source with no kept row belonged to a removed
- * row and are not rendered.
+ * Each row gets the statements stored with its source only when they fit one unambiguous row (at most one start, at
+ * most one end, with start < end) AND the newest unpruned archived canonical fence confirms that (to, type, source)
+ * held exactly one row with those exact dates. Multi-period, same-day/inverted, overlapping/undated-pair, or
+ * history-gapped transitions cannot be rebuilt from `links` + `link_transitions` alone without risking per-period
+ * notes or row boundaries, so they refuse `link_dates_unattributed` instead of guessing. Statements stored before rows
+ * had sources (link_source NULL) belong to the row when it is the relationship's only row and they fit and match the
+ * archived fence; otherwise the write refuses `link_dates_unattributed`. Statements of a source with no kept row
+ * belonged to a removed row and are not rendered.
  */
 async function keptLinksFenceRows(
   engine: BrainEngine,
@@ -111,7 +116,7 @@ async function keptLinksFenceRows(
     // Hand-written overlapping pairs ([,2024)+[2020,), [2020,2024)+[2020,), or undated+[2020,2024)) also project
     // to 1 start + 1 end in link_transitions. Verify against the newest archived canonical fence that this (to, type,
     // source) genuinely had exactly one row with these exact dates; fail closed otherwise.
-    if (archivedFenceRows === undefined) archivedFenceRows = await latestArchivedFenceRows(engine, sourceId, slug);
+    if (archivedFenceRows === undefined) archivedFenceRows = await latestArchivedFenceRows(engine, sourceId, slug, Boolean(edge.history_gap));
     const matching = archivedFenceRows?.filter(r => r.to === edge.to && r.type === edge.type && r.source === edge.source) ?? null;
     if (!matching || matching.length !== 1 || matching[0].validFrom !== starts[0]?.on || matching[0].validUntil !== ends[0]?.on) {
       throw linkDatesUnattributed(edge, 1, 'add_link', 'dates_do_not_fit', attributed);
@@ -193,7 +198,8 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const linkSource = optional(p.link_source);
   const validFrom = optional(p.valid_from), validUntil = optional(p.valid_until);
   const pageId = Number(stored.page.id);
-  const absent = readPageLinksFence(snapshot.page).state === 'absent';
+  const priorFence = readPageLinksFence(snapshot.page);
+  const absent = priorFence.state === 'absent';
   if (row.operation === 'add_link' && absent && row.authority.remote) {
     const targets = await engine.executeRaw<{ slug: string; deleted: boolean }>(`SELECT DISTINCT t.slug, t.deleted_at IS NOT NULL AS deleted
       FROM links l JOIN pages t ON t.id=l.to_page_id WHERE l.from_page_id=$1 AND l.origin_page_id=$1 AND l.origin_field=$2`, [pageId, LINKS_FENCE_ORIGIN_FIELD]);
@@ -237,9 +243,18 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   }
   let cachedStoredState: ReturnType<typeof storedFenceState> | undefined;
   const loadStoredState = () => (cachedStoredState ??= storedFenceState(engine, pageId));
-  if (required.sourceFallback) {
+  if (required.sourceFallback && (row.operation === 'add_link' || !absent)) {
     const { edges } = await loadStoredState();
-    const driftedTypes = [...new Set(edges
+    // Dropped-fence remove_link neither rebuilds nor re-projects unrelated edges (and passes preservePriorSemantics
+    // to refreshRelationships), so it skips this check and never inspects or discloses unrelated hidden targets.
+    // On a present fence, scope to rows already visible in the caller-readable fence body.
+    const visibleFenceKeys = !absent && priorFence.state === 'parsed'
+      ? new Set(priorFence.rows.map(r => `${r.to}\u0000${r.type}\u0000${r.source}`))
+      : null;
+    const relevantEdges = visibleFenceKeys
+      ? edges.filter(e => visibleFenceKeys.has(`${e.to}\u0000${e.type}\u0000${e.source}`))
+      : edges;
+    const driftedTypes = [...new Set(relevantEdges
       .filter(e => e.semantics && e.semantics !== resolveRelationSemantics(e.type, required.semantics))
       .map(e => e.type))].sort();
     if (driftedTypes.length) {
@@ -306,7 +321,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
       const outcome = await prepared.apply(tx);
       await tx.executeRaw(`DELETE FROM links l USING pages t WHERE ${RELATIONSHIP} AND ${DATABASE_ONLY} AND l.origin_page_id IS NULL`,
         [pageId, row.source_id, to, MANAGED_LINK_SOURCES, linkType ?? '', linkSource ?? 'manual']);
-      if (fence) await projectLinksFence(tx, origin, fence);
+      if (fence) await projectLinksFence(tx, origin, fence, { preservePriorSemantics: required.sourceFallback });
       return { ...outcome, status: 'ok' };
     } };
   }
@@ -334,7 +349,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
           AND l.origin_page_id=$1 AND l.origin_field=$2 AND l.to_page_id=v.to_page_id AND l.link_type=v.link_type)))
       RETURNING lt.from_page_id, lt.to_page_id, lt.link_type`, [pageId, LINKS_FENCE_ORIGIN_FIELD],
       [{ rows: removedRows.map(({ to_page_id, link_type, link_source }) => ({ to_page_id, link_type, link_source })) }]) : [];
-    if (keys.length) await refreshRelationships(tx, keys);
+    if (keys.length) await refreshRelationships(tx, keys, { preservePriorSemantics: required.sourceFallback });
     const outcome = await prepared.apply(tx);
     if (fence) await projectLinksFence(tx, origin, fence);
     const derived = await tx.executeRaw<{ link_type: string; link_source: string }>(`SELECT DISTINCT l.link_type, l.link_source FROM links l, pages t

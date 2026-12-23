@@ -25,6 +25,7 @@ import {
   buildRelationshipState, relationSemantics, statusAt, stintsToMultirange, dateKey, temporalLinkTypes,
   type AssertionEvidence, type TransitionEvidence, type RelationshipScope, type TransitionProducer,
 } from './link-validity.ts';
+import { isPackSemanticsFallback } from './link-semantics-pack.ts';
 
 export interface RelationshipKey { from_page_id: number; to_page_id: number; link_type: string }
 
@@ -46,7 +47,7 @@ export function temporalKeys(keys: Iterable<RelationshipKey>): RelationshipKey[]
 
 export interface AssertionRow { from_page_id: number; to_page_id: number; link_type: string; origin_id: number; tense: string; created_at: unknown; source_id: string; origin_public: boolean }
 export interface TransitionRow { from_page_id: number; to_page_id: number; link_type: string; origin_id: number | null; kind: string; occurred_on: unknown; producer: string; created_at: unknown; source_id: string; origin_public: boolean }
-export interface ExistingRow { from_page_id: number; to_page_id: number; link_type: string; scope: RelationshipScope; recorded_at: unknown; retired_at: unknown; evidence_hash: string }
+export interface ExistingRow { from_page_id: number; to_page_id: number; link_type: string; scope: RelationshipScope; semantics?: string | null; recorded_at: unknown; retired_at: unknown; evidence_hash: string }
 
 /** Every piece of evidence for a set of relationships, and their state rows (BrainEngine readLinkRelationshipEvidence). */
 export interface RelationshipEvidence { assertions: AssertionRow[]; transitions: TransitionRow[]; existing: ExistingRow[] }
@@ -66,7 +67,11 @@ export interface RelationshipStateWrite {
 }
 
 /** Refresh the state of `keys`. Returns the number of state rows written or removed. */
-export async function refreshRelationships(exec: RawExec, keys: Iterable<RelationshipKey>): Promise<number> {
+export async function refreshRelationships(
+  exec: RawExec,
+  keys: Iterable<RelationshipKey>,
+  opts: { preservePriorSemantics?: boolean } = {},
+): Promise<number> {
   const rows = temporalKeys(keys);
   if (rows.length === 0) return 0;
   const payload = { rows };
@@ -93,7 +98,7 @@ export async function refreshRelationships(exec: RawExec, keys: Iterable<Relatio
       WHERE lt.origin_page_id IS NULL OR (o.deleted_at IS NULL AND o.source_id = f.source_id)`,
     [], [payload]);
   const existing = await executeRawJsonb<ExistingRow>(exec,
-    `SELECT lr.from_page_id, lr.to_page_id, lr.link_type, lr.scope, lr.recorded_at, lr.retired_at, lr.evidence_hash
+    `SELECT lr.from_page_id, lr.to_page_id, lr.link_type, lr.scope, lr.semantics, lr.recorded_at, lr.retired_at, lr.evidence_hash
        FROM jsonb_to_recordset(($1::jsonb)->'rows') AS v(from_page_id int, to_page_id int, link_type text)
        JOIN link_relationships lr ON lr.from_page_id = v.from_page_id AND lr.to_page_id = v.to_page_id AND lr.link_type = v.link_type`,
     [], [payload]);
@@ -113,9 +118,10 @@ export async function refreshRelationships(exec: RawExec, keys: Iterable<Relatio
   const upserts: Array<Record<string, unknown>> = [];
   const removals: Array<{ from_page_id: number; to_page_id: number; link_type: string; scope: RelationshipScope }> = [];
   const now = new Date();
+  const preservePrior = opts.preservePriorSemantics ?? isPackSemanticsFallback();
   for (const key of rows) {
     const evidence = byKey.get(keyOf(key));
-    const semantics = relationSemantics(key.link_type) as 'state' | 'event';
+    const resolvedSemantics = relationSemantics(key.link_type);
     for (const scope of ['all', 'world'] as const) {
       const a = (evidence?.a ?? []).filter(r => scope === 'all' || r.origin_public);
       const t = (evidence?.t ?? []).filter(r => scope === 'all' || r.origin_public);
@@ -124,6 +130,9 @@ export async function refreshRelationships(exec: RawExec, keys: Iterable<Relatio
         if (before) removals.push({ ...key, scope });
         continue;
       }
+      const semantics = (preservePrior || resolvedSemantics === 'reference') && (before?.semantics === 'state' || before?.semantics === 'event')
+        ? before.semantics
+        : resolvedSemantics as 'state' | 'event';
       const state = buildRelationshipState(semantics,
         a.map((r): AssertionEvidence => ({ tense: r.tense === 'past' ? 'past' : 'present', originPageId: Number(r.origin_id) })),
         t.map((r): TransitionEvidence => ({ kind: r.kind === 'end' ? 'end' : 'start', occurredOn: String(dateKey(r.occurred_on)), producer: r.producer as TransitionProducer, originPageId: r.origin_id == null ? null : Number(r.origin_id) })));
@@ -144,7 +153,7 @@ export async function refreshRelationships(exec: RawExec, keys: Iterable<Relatio
         recorded_at: earliest.toISOString(), retired_at: retiredAt ? retiredAt.toISOString() : null,
         evidence_hash: hash,
       });
-      if (!before || before.evidence_hash !== hash || (before.retired_at == null) !== (retiredAt == null)) changed++;
+      if (!before || before.evidence_hash !== hash || (before.retired_at == null) !== (retiredAt == null) || (before.semantics != null && before.semantics !== semantics)) changed++;
     }
   }
 
@@ -184,7 +193,12 @@ export async function refreshRelationships(exec: RawExec, keys: Iterable<Relatio
 }
 
 /** The pure part of a refresh: the state rows `evidence` gives each of `rows` (deduped temporal keys), in both scopes. */
-export function buildRelationshipStateWrite(rows: readonly RelationshipKey[], evidence: RelationshipEvidence, now = new Date()): RelationshipStateWrite {
+export function buildRelationshipStateWrite(
+  rows: readonly RelationshipKey[],
+  evidence: RelationshipEvidence,
+  now = new Date(),
+  opts: { preservePriorSemantics?: boolean } = {},
+): RelationshipStateWrite {
   const byKey = new Map<string, { a: AssertionRow[]; t: TransitionRow[] }>();
   const bucket = (k: RelationshipKey) => {
     const id = keyOf(k);
@@ -199,9 +213,10 @@ export function buildRelationshipStateWrite(rows: readonly RelationshipKey[], ev
   let changed = 0;
   const upserts: RelationshipStateRow[] = [];
   const removals: RelationshipStateWrite['removals'] = [];
+  const preservePrior = opts.preservePriorSemantics ?? isPackSemanticsFallback();
   for (const key of rows) {
     const found = byKey.get(keyOf(key));
-    const semantics = relationSemantics(key.link_type) as 'state' | 'event';
+    const resolvedSemantics = relationSemantics(key.link_type);
     for (const scope of ['all', 'world'] as const) {
       const a = (found?.a ?? []).filter(r => scope === 'all' || r.origin_public);
       const t = (found?.t ?? []).filter(r => scope === 'all' || r.origin_public);
@@ -210,6 +225,9 @@ export function buildRelationshipStateWrite(rows: readonly RelationshipKey[], ev
         if (before) removals.push({ ...key, scope });
         continue;
       }
+      const semantics = (preservePrior || resolvedSemantics === 'reference') && (before?.semantics === 'state' || before?.semantics === 'event')
+        ? before.semantics
+        : resolvedSemantics as 'state' | 'event';
       const state = buildRelationshipState(semantics,
         a.map((r): AssertionEvidence => ({ tense: r.tense === 'past' ? 'past' : 'present', originPageId: Number(r.origin_id) })),
         t.map((r): TransitionEvidence => ({ kind: r.kind === 'end' ? 'end' : 'start', occurredOn: String(dateKey(r.occurred_on)), producer: r.producer as TransitionProducer, originPageId: r.origin_id == null ? null : Number(r.origin_id) })));
@@ -309,12 +327,18 @@ export async function staleRelationshipKeys(exec: RawExec, limit = 500): Promise
 export async function sweepStaleRelationships(engine: BrainEngine, limit = 2000): Promise<Record<string, unknown>> {
   sqlEngineKind(engine.kind, 'sweepStaleRelationships (periodic repair of stale relationship state is unavailable)');
   try {
-    const { primeRelationSemantics } = await import('./link-semantics-pack.ts');
-    await primeRelationSemantics(engine);
+    const { RelationSemanticsPackError, requireRelationSemantics } = await import('./link-semantics-pack.ts');
+    let preservePriorSemantics = true;
+    try {
+      const req = await requireRelationSemantics(engine);
+      preservePriorSemantics = req.sourceFallback;
+    } catch (e) {
+      if (!(e instanceof RelationSemanticsPackError)) throw e;
+    }
     const keys = await staleRelationshipKeys(engine, limit);
     if (!keys.length) return {};
     const { maintenanceTransaction } = await import('./persistence/attribution.ts');
-    const changed = await maintenanceTransaction(engine, tx => refreshRelationships(tx, keys));
+    const changed = await maintenanceTransaction(engine, tx => refreshRelationships(tx, keys, { preservePriorSemantics }));
     return { relationships_swept: keys.length, relationships_changed: changed };
   } catch (e) {
     return { relationship_sweep_error: e instanceof Error ? e.message : String(e) };

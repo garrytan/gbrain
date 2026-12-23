@@ -40,7 +40,7 @@ export async function linksFenceProjectionRows(engine: Pick<BrainEngine, 'getCon
 }
 
 export async function projectLinksFence(tx: Tx, page: { id: number | string; source_id?: string | null },
-  rows: readonly LinksFenceRow[]): Promise<{ created: number; removed: number }> {
+  rows: readonly LinksFenceRow[], opts: { preservePriorSemantics?: boolean } = {}): Promise<{ created: number; removed: number }> {
   const pageId = Number(page.id);
   const sourceId = page.source_id ?? 'default';
   const targets = rows.length ? await tx.executeRaw<{ id: number; slug: string }>(
@@ -106,6 +106,6 @@ export async function projectLinksFence(tx: Tx, page: { id: number | string; sou
       ON CONFLICT DO NOTHING`, [sourceId, pageId], [{ rows: newTransitions }]);
   const keys: RelationshipKey[] = [...obsolete, ...additions, ...staleTransitions, ...newTransitions]
     .map(row => ({ from_page_id: pageId, to_page_id: Number(row.to_page_id), link_type: row.link_type }));
-  if (keys.length) await refreshRelationships(tx, keys);
+  if (keys.length) await refreshRelationships(tx, keys, opts);
   return { created: additions.length, removed: obsolete.length };
 }

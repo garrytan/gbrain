@@ -43,6 +43,8 @@ import { pageNotVisibleError } from '../src/core/persistence/page-visibility.ts'
 import { admitPageMutation, awaitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { parseLinksFence, readPageLinksFence, type LinksFenceRow } from '../src/core/links-fence.ts';
+import { pruneInlineVersionsById } from '../src/core/page-state/versions.ts';
+import { sweepStaleRelationships } from '../src/core/link-relationships.ts';
 import { parseMultirange, relationSemantics, setPackRelationSemantics, type Stint } from '../src/core/link-validity.ts';
 import { __setPackLocatorForTests, _resetPackCacheForTests, _resetPackLocatorForTests } from '../src/core/schema-pack/index.ts';
 import { bundledPackPath } from '../src/core/schema-pack/bundled-assets.ts';
@@ -680,6 +682,51 @@ for (const backend of testBackends()) {
         .rejects.toMatchObject({ code: 'link_dates_unattributed' });
       await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
 
+      // (i) Selective history pruning (--version): saving [2020,2024), changing to [,2024)+[2020,), dropping the
+      //     fence, and pruning ONLY the overlapping-pair version leaves the stale single-row version behind with
+      //     successor_pruned=true and pages.version_history_gap_at set. Rebuilding MUST still refuse
+      //     link_dates_unattributed instead of matching the stale single row and deleting end:2024.
+      await putManaged(ctx, BOB, [
+        PERSON_MD('Bob Example', 'Version 1 single row.'),
+        '## Links',
+        '',
+        '<!--- gbrain:links:begin -->',
+        '| to | type | source | valid_from | valid_until | context |',
+        '|---|---|---|---|---|---|',
+        `| ${BETA} | works_at | manual | 2020-01-01 | 2024-01-01 | note B |`,
+        '<!--- gbrain:links:end -->',
+        '',
+      ].join('\n'));
+      await putManaged(ctx, BOB, [
+        PERSON_MD('Bob Example', 'Version 2 overlapping pair.'),
+        '## Links',
+        '',
+        '<!--- gbrain:links:begin -->',
+        '| to | type | source | valid_from | valid_until | context |',
+        '|---|---|---|---|---|---|',
+        `| ${BETA} | works_at | manual |  | 2024-01-01 | note A |`,
+        `| ${BETA} | works_at | manual | 2020-01-01 |  | note B |`,
+        '<!--- gbrain:links:end -->',
+        '',
+      ].join('\n'));
+      await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Version 3 dropped fence.'));
+      const bobSnap = (await engine.readPageSnapshot(BOB, { sourceId: 'default' }))!;
+      const bobVersions = await engine.getVersions(BOB, { sourceId: 'default', includeBody: true, limit: 10 });
+      const pairVersion = bobVersions.find(v => (v.compiled_truth ?? '').includes('Version 2 overlapping pair'));
+      expect(pairVersion).toBeDefined();
+      const prunedCount = await pruneInlineVersionsById(
+        engine,
+        { pageId: Number(bobSnap.page.id), sourceId: 'default', slug: BOB },
+        [Number(pairVersion!.id)],
+      );
+      expect(prunedCount).toBe(1);
+      await expect(op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_until: '2025-01-01' }))
+        .rejects.toMatchObject({ code: 'link_dates_unattributed' });
+      expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual([
+        'start 2020-01-01', 'end 2024-01-01',
+      ]);
+      await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
+
       // Direct worker preparation with inverted dates throws LinksFenceInvalidRowError mapped to invalid_params
       // without blaming the stored fence.
       await disposePersistenceConsumer(engine);
@@ -1180,6 +1227,102 @@ for (const backend of testBackends()) {
               params: { request_id: randomUUID(), slug: ALICE, to: ACME, link_type: 'works_at', link_source: 'manual', valid_from: '2022-01-01', relation_semantics: 'event' },
             });
             expect(forgedAttempt.row.intent?.relation_semantics).toBe('state');
+
+            // Extract sweep (sweepStaleRelationships) on a cold host with home override missing MUST preserve stored
+            // link_relationships.semantics='event' even after an unrelated prose edit advances origin.updated_at, so a
+            // newly admitted 2020 works_at event on the cold host still refuses unavailable instead of collapsing 2023.
+            writeFileSync(cfgFile, JSON.stringify({ engine: engine.kind, schema_pack: overridePack.name }));
+            _resetPackCacheForTests();
+            const bobCurrent = (await engine.readPageSnapshot(BOB, { sourceId: 'default' }))!;
+            await putManaged(ctx, BOB, bobCurrent.page.compiled_truth.replace('Built-in override pack page.', 'Updated prose after override pack.'));
+            // Ensure origin.updated_at > lr.refreshed_at deterministically so staleRelationshipKeys selects BOB->BETA works_at.
+            await engine.executeRaw(
+              `UPDATE link_relationships SET refreshed_at = refreshed_at - interval '5 minutes'
+                WHERE from_page_id=(SELECT id FROM pages WHERE source_id='default' AND slug=$1) AND link_type='works_at'`,
+              [BOB],
+            );
+            await disposePersistenceConsumer(engine);
+            rmSync(cfgFile, { force: true });
+            setPackRelationSemantics(new Map());
+            _resetPackCacheForTests();
+            await sweepStaleRelationships(engine);
+            expect((await readRelState(engine, BOB, BETA, 'works_at')).semantics).toBe('event');
+            await expect(op(
+              { ...ctx, config: { engine: engine.kind, embedding_disabled: true } },
+              'add_link',
+              { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2020-01-01', context: 'event 2020' },
+            )).rejects.toMatchObject({ code: 'unavailable' });
+            expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual(['start 2021-03-01', 'start 2023-06-01']);
+
+          });
+        }, { open, setup: gitSetup });
+      } finally {
+        setPackRelationSemantics(new Map());
+        _resetPackLocatorForTests();
+        _resetPackCacheForTests();
+        rmSync(packDir, { recursive: true, force: true });
+      }
+    }, 180_000);
+
+    test('dropped-fence remote remove_link does not leak an unrelated hidden target verb when home override pack is absent', async () => {
+      const packDir = mkdtempSync(join(tmpdir(), 'gbrain-pack-rm-meta-13059-'));
+      const overridePack = {
+        api_version: 'gbrain-schema-pack-v1',
+        name: 'org-rm-meta-event-13059',
+        version: '1.0.0',
+        extends: 'gbrain-base',
+        page_types: [],
+        frontmatter_links: [],
+        link_types: [
+          { name: 'works_at', temporal: 'event' },
+          { name: 'secret_relation', temporal: 'event' },
+        ],
+      };
+      writeFileSync(join(packDir, 'pack.json'), JSON.stringify(overridePack));
+      __setPackLocatorForTests(name => name === overridePack.name ? join(packDir, 'pack.json') : bundledPackPath(name));
+      _resetPackCacheForTests();
+      try {
+        await managedBrain(async ({ engine, ctx }) => {
+          const cfgFile = join(process.env.GBRAIN_HOME!, '.gbrain', 'config.json');
+          mkdirSync(join(process.env.GBRAIN_HOME!, '.gbrain'), { recursive: true });
+          await withEnv({ GBRAIN_SCHEMA_PACK: undefined }, async () => {
+            writeFileSync(cfgFile, JSON.stringify({ engine: engine.kind, schema_pack: overridePack.name }));
+            _resetPackCacheForTests();
+            await seedManaged(ctx);
+            const hiddenSlug = 'companies/hidden-override-example';
+            await putManaged(ctx, hiddenSlug, '---\ntype: company\ntitle: Hidden Override\nvisibility: private\n---\n\n# Hidden Override\n\nPrivate.\n');
+            await putManaged(ctx, ALICE, [
+              PERSON_MD('Alice Example', 'Readable origin with hidden drifted edge and readable edge.'),
+              '## Links',
+              '',
+              '<!--- gbrain:links:begin -->',
+              '| to | type | source | valid_from | valid_until | context |',
+              '|---|---|---|---|---|---|',
+              `| ${hiddenSlug} | secret_relation | manual | 2023-01-01 |  | secret event |`,
+              `| ${hiddenSlug} | works_at | manual | 2023-01-01 |  | secret override |`,
+              `| ${ACME} | advises | manual |  |  | public edge |`,
+              '<!--- gbrain:links:end -->',
+              '',
+            ].join('\n'));
+            await putManaged(ctx, ALICE, PERSON_MD('Alice Example', 'Dropped fence keeping hidden drifted edges.'));
+            await disposePersistenceConsumer(engine);
+            rmSync(cfgFile, { force: true });
+            setPackRelationSemantics(new Map());
+            _resetPackCacheForTests();
+            const remoteClient = `remote-rm-${randomUUID().slice(0, 8)}`;
+            await engine.executeRaw(
+              `INSERT INTO oauth_clients(client_id,client_secret_hash,client_name,scope,source_id) VALUES($1,'fixture-hash','example-client','read write','default')`,
+              [remoteClient],
+            );
+            const remoteRemoveCtx = {
+              ...ctx,
+              config: { engine: engine.kind, embedding_disabled: true },
+              remote: true,
+              transport: 'http',
+              auth: { token: 'fixture', clientId: remoteClient, principal: { kind: 'oauth_client', id: remoteClient }, scopes: ['read', 'write'], sourceId: 'default' },
+            } as OperationContext;
+            const rmOut = await op(remoteRemoveCtx, 'remove_link', { from: ALICE, to: ACME, link_type: 'advises' });
+            expect(rmOut.removed).toBe(1);
           });
         }, { open, setup: gitSetup });
       } finally {

@@ -22,6 +22,13 @@ import type { ResolvedPack } from './schema-pack/registry.ts';
 
 const SOURCE_PACK_PREFIX = 'schema_pack.source.';
 
+/** True when the installed process-wide pack semantics came from default fallback or failed priming (never clobber stored relationship semantics). */
+let _packSemanticsFallback = true;
+
+export function isPackSemanticsFallback(): boolean {
+  return _packSemanticsFallback;
+}
+
 /** Typed error for schema-pack or config-file failures (distinct from transient DB errors). */
 export class RelationSemanticsPackError extends Error {
   constructor(message: string, cause?: unknown) {
@@ -67,20 +74,11 @@ export function packRelationSemantics(manifests: ReadonlyArray<Pick<SchemaPackMa
  */
 export async function primeRelationSemantics(engine: Partial<Pick<BrainEngine, 'getConfig' | 'listConfigKeys'>>): Promise<void> {
   if (!engine.getConfig || !engine.listConfigKeys) return;
-  const configured = engine as Pick<BrainEngine, 'getConfig' | 'listConfigKeys'>;
   try {
-    // The key read is issued at once (not after the module load), so a caller pipelining this keeps its statement order.
-    const [{ loadActivePackForLocalEngine }, sourceKeys] = await Promise.all([import('./schema-pack/best-effort.ts'),
-      configured.listConfigKeys(SOURCE_PACK_PREFIX).catch(() => [] as string[])]);
-    const sourceIds = [...new Set(sourceKeys.map(k => k.slice(SOURCE_PACK_PREFIX.length)).filter(Boolean))];
-    const packs = await Promise.all([
-      loadActivePackForLocalEngine(configured),
-      ...sourceIds.map(sourceId => loadActivePackForLocalEngine(configured, { sourceId })),
-    ]);
-    if (packs.every(p => p === null)) return;
-    setPackRelationSemantics(packRelationSemantics(packs.map(p => p?.manifest)));
+    await requireRelationSemantics(engine);
   } catch {
-    // keep the semantics already installed
+    // Fail-soft: keep the semantics already installed, and mark fallback so periodic refreshes never overwrite stored semantics.
+    _packSemanticsFallback = true;
   }
 }
 
@@ -127,9 +125,11 @@ export async function requireRelationSemantics(
     );
     const perSourcePacks = new Map(perSourceEntries);
     const semantics = packRelationSemantics([brainPack, ...perSourcePacks.values()].map(p => p.manifest));
-    setPackRelationSemantics(semantics);
     const sourcePack = opts.sourceId ? (perSourcePacks.get(opts.sourceId) ?? brainPack) : brainPack;
-    const sourceFallback = resolveActivePackNameOnly({ cfg, remote: false, dbConfig, perSourceDb, sourceId: opts.sourceId }).source === 'default';
+    const sourceFallback = resolveActivePackNameOnly({ cfg, remote: false, dbConfig, perSourceDb, sourceId: opts.sourceId }).source === 'default'
+      && (opts.sourceId !== undefined || perSourceDb.size === 0);
+    setPackRelationSemantics(semantics);
+    _packSemanticsFallback = sourceFallback;
     return { semantics, sourcePack, sourceFallback };
   } catch (error) {
     if (error instanceof RelationSemanticsPackError) throw error;
