@@ -18,7 +18,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | Workflow | Condition | Class | Covered by |
 | --- | --- | --- | --- |
 | `test.yml` | `security-regressions` Bun matrix | Parity: every supported Bun version on every OS, every event, except the macOS cell ([below](#macos-runners)) | — |
-| `test.yml` | `security-regressions` macos-26 cell: left out of pull requests, of a full-ci dispatch whose changes `scripts/ci-macos-scope.sh` does not select, and of a master push that reuses a run whose macOS jobs passed or weren't needed | Named exception ([below](#macos-runners)) | A full-ci dispatch the scope selects (or the `macos-validation` label forces), every master push that runs in full, the merge queue and the nightly Test schedule |
+| `test.yml` | `security-regressions` macos-26 cell: only on the nightly, or on a dispatch for a release, with the `macos` input or for a pull request labelled `macos-validation` | Named exception ([below](#macos-runners)) | The nightly Test schedule |
 | `test.yml` | `changes` native scope (`smoke`/`primary`/`full`) | Named exception | Every push to master and the nightly Test schedule (`full`) |
 | `test.yml` | `gitleaks` commit range by event | Parity: each event scans the range it introduces | — |
 | `test.yml` | `dependency-audit` blocking scope | Named exception with a rule ([below](#dependency-audit-rule)) | Every push to master and the nightly Test schedule (always blocking) |
@@ -39,8 +39,8 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `engine-pregate-nightly.yml` | Report-only check that PGLite, Postgres and Rust each work from a fresh `gbrain init` (import smoke test, the memory-verb conformance checks over the CLI and MCP, 48 LongMemEval-S questions against `scripts/engine-pregate-baseline.json`): schedule and dispatch, plus pull requests that change the workflow, `scripts/engine-pregate.ts`, `scripts/engine-pregate-issue.ts` or the baseline; outside `test-status`, and it fails only when the Rust addon is missing, this run did not build it, or the Rust engine did not get a working brain: its import smoke test did not write and read back a page, or retrieval scored no question, gave no usable score or stopped early (`Rust engine: FAIL` in the report; a Rust pass needs no error, no degraded arm and every arm scored on every question; the known `persistence_journal` import refusal on master is named as expected, still fails, and is reported as expected only when nothing else in the Rust run failed; nightly-watch does not watch this workflow; its own `issue` job runs `scripts/engine-pregate-issue.ts` after a red scheduled run, which updates the standing `Nightly known-red: Engine pre-gate nightly` issue only when the report proves the known refusal is the only failure (PGLite and Postgres with no verb-suite error and every search arm present, scored on every question and not degraded) and opens a new issue for anything else, a missing or unreadable report included). It also publishes a non-blocking fresh-init diagnostic artifact: separate CLI and MCP brains attempt PGLite and Rust initialization, then a keyless fixture attempts import, search, query, get, remember and recall; MCP import uses `put_pages`. The report records a Rust init refusal rather than changing an engine, gate or threshold. Each engine's questions share a 15-minute budget, every gbrain call ends by one run deadline and each snapshot restore is killed past its 180 s limit, so the report lands inside the 90-minute step | Named exception | Itself (nightly Engine pre-gate schedule) |
 | `persistence-validation.yml` | `SOAK_OPERATIONS` 2,500 vs 10,000 | Named exception | Every push to master and the nightly Test schedule |
 | `persistence-validation.yml` | Crash robot `--robot-scope=pr` (Postgres lease-bound seams skipped, 820 s PGLite and 620 s Postgres ceilings) vs `full` (1200 s PGLite, 880 s Postgres; [ceilings](#crash-robot-ceilings)); the nightly adds that day's exploration seeds | Named exception | The full-ci dispatch, every push to master (same fixed list, so it may reuse that run) and the nightly Test schedule |
-| `native-locks.yml` | `inputs.scope` (OpenClaw, musl, cross-target cells); the Windows console probe on the nightly only; `win32-arm64` and the Windows ACL probe left out of a full-ci dispatch with `darwin: skip` | Named exception | Every push to master and the nightly Test schedule (`full`) |
-| `native-locks.yml` | darwin-arm64 and darwin-x64 cells and the darwin-x64 heartbeat finalize: never on a pull request, and on a full-ci dispatch only when `scripts/ci-macos-scope.sh` selects the change | Named exception ([below](#macos-runners)) | A full-ci dispatch the scope selects (or the `macos-validation` label forces), every push to master that runs in full, the merge queue and the nightly Test schedule |
+| `native-locks.yml` | `inputs.scope` (OpenClaw, musl, cross-target cells); the Windows console probe on the nightly only; `win32-arm64` and the Windows ACL probe left out of a full-ci dispatch with `windows: skip` | Named exception | Every push to master and the nightly Test schedule (`full`) |
+| `native-locks.yml` | darwin-arm64 and darwin-x64 cells and the darwin-x64 heartbeat finalize: on the same runs as the macos-26 cell above; their failure counts only on the nightly | Named exception ([below](#macos-runners)) | The nightly Test schedule |
 | `e2e.yml` | Doc-only merge-queue entry selects no E2E file | Named exception | Every push to master (whole corpus) and the nightly E2E schedule |
 | `e2e.yml` | Full-corpus coverage lanes and their `e2e-status` checks | Named exception | Nightly E2E schedule (or a `full_corpus` dispatch) |
 | `e2e.yml` | `openclaw-skill-resolver` (keyless, real OpenClaw gateway, one cell per OpenClaw version) | Named exception | Nightly E2E schedule (or a `full_corpus` dispatch); `scripts/require-executed-tests.ts` fails an all-skip run |
@@ -48,10 +48,10 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `heavy-tests.yml` | Label-gated jobs on pull requests | Named exception | Nightly Heavy Tests schedule |
 | `heavy-tests.yml` | `grok-door` (label or input only) | Recorded decision: no scheduled run until the `XAI_API_KEY` secret exists | None yet, by decision |
 | `heavy-tests.yml` | `opencode-door-canary` | Named exception: schedule-only, non-gating canary | Itself |
-| `macos-validation.yml` | Label-gated on pull requests; on a dispatch, both macOS jobs run only when the `macos` input is set or `scripts/ci-macos-scope.sh` selects the open pull request's diff, or that of the pull requests a `gbrain-train/*` branch adds (a skipped `macOS 26 validation` prints `GSTACK_SKIP` for the `macos-validation.yml/macos-26` pregate profile) | Named exception | Nightly macOS validation schedule |
+| `macos-validation.yml` | Both macOS jobs: nightly, on a dispatch, and on pull requests labelled `macos-validation`; never on a push. `scripts/release-gate.ts` publishes only with a green run on the release's code | Named exception ([below](#macos-runners)) | Nightly macOS validation schedule |
 | `apple-helper.yml` | Pull requests and master pushes that touch `apple/**` or the workflow; not a required check | Named exception: the Swift helper is inert files to every other workflow | Every push to master that touches those paths |
 | `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter; not run by the merge queue or a schedule ([below](#rust-addon-required)) | Parity: pull requests and pushes to master run the same files | — |
-| `rust-engine.yml` | Path-scoped to `rust/**`, `rust/Cargo.{toml,lock}`, `rust/**/Cargo.{toml,lock}` (excluding unrelated trees such as `rust-next/**`), Rust wiring/shadow paths, and `package.json`; `scope` skips all downstream jobs on pull requests and master pushes when `package.json` changed only its top-level `version` (`scripts/ci-manifest-diff.sh`) and no other changed or renamed path matches `on.<event>.paths`; `rust-engine-tree` uploads `tree.json` for the `rust-engine.yml/addon` pregate profile strictly on `workflow_dispatch` and `push` after all eight upstream jobs succeed with full scope | Named exception | Every non-skipped push to master, `workflow_dispatch`, and the daily Rust engine schedule |
+| `rust-engine.yml` | Path-scoped to `rust/**`, `rust/Cargo.{toml,lock}`, `rust/**/Cargo.{toml,lock}` (excluding unrelated trees such as `rust-next/**`), Rust wiring/shadow paths, and `package.json`; `scope` skips all downstream jobs on pull requests and master pushes when `package.json` changed only its top-level `version` (`scripts/ci-manifest-diff.sh`) and no other changed or renamed path matches `on.<event>.paths`; the macOS addon cell runs only on the daily schedule, on a dispatch for a release or with `macos: true`, and on pull requests labelled `macos-validation` ([below](#macos-runners)); `rust-engine-tree` uploads `tree.json` for the `rust-engine.yml/addon` pregate profile strictly on `workflow_dispatch` and `push` after all eight upstream jobs succeed with full scope | Named exception | Every non-skipped push to master, `workflow_dispatch`, and the daily Rust engine schedule |
 | `fix-wave-gate.yml` | Every pull_request_target to master, with no path filter: the outside-contribution decision, the CHANGELOG.md deletion guard and the Rust master-preservation check, all in `contributor-gate` ([description edits](#description-edits)). The Rust check selects matching Rust branches, explicit Rust paths and engine wiring. Addon selection covers `src/commands/rust-*` or direct literal imports of `src/core/rust-engine/addon-loader.ts` in candidate or current-master blobs, resolving each side's committed tsconfig paths and normalizing `.ts`, `.js`, extensionless and `/index` forms. Comments between `import`/`from` and the literal path remain a named text-selector limit. Other files, including transitive-only importers, remain a named limit unless another selector matches ([details](TESTING.md#rust-master-preservation)) | Authoritative base-owned YAML and checker; candidate objects are data only; unselected PRs report success without inspection | No push, merge-queue, schedule or dispatch trigger |
 | `scale-tier.yml` | Path- or label-gated 10k on pull requests | Named exception | Nightly Scale tier schedule (10k-50k) |
 | `upgrade-matrix.yml` | Pull requests run N-1 and N-50, keyless repo-less cells only, against the head; the full matrix (N-1, N-10, N-50, 30 days, stable × both engines × keys × brain shapes) is schedule and dispatch only, and those refuse any ref but master ([docs](ci-upgrade-matrix.md)) | Named exception | Nightly Upgrade matrix schedule |
@@ -120,83 +120,92 @@ runs, so re-run it after adding or removing `allow-large-doc-deletion`.
 
 ## macOS runners
 
-GitHub's macOS runners are scarce. In busy hours of 2026-11-16 to 11-17 a
-macOS job waited a median of 4 to 9 minutes for one (90th percentile 14 to 35
-minutes), while the tests themselves took 1.5 to 4.3 minutes. So a
-pull request's cheap tier starts no macOS job: `security-regressions` runs its
-Linux and Windows cells, and `native-locks` runs every target except
-darwin-arm64 and darwin-x64. The one exception is the path-gated `Apple helper`
-workflow (`apple-helper.yml`), which runs a macos-26 job only when files under
-`apple/` change and is not a required check. A master push that reuses a passed full run of
-its exact tree ([below](#master-push-reuse)) also leaves out the macOS cells
-when the reused run's three macOS jobs passed on that tree, or when its
-`macos-scope` job found that the change can't affect macOS; when any of them
-failed, the push runs just those cells (`native-locks` with `darwin: only`).
+Every macOS job runs once a night on `master`, not before a merge. GitHub gives
+this account about five macOS machines, and full runs waited for them: on
+2026-11-29 a run's three macOS jobs waited 63 to 69 minutes for a machine and
+then ran for 1.5 to 4.5, while every Linux job had finished by minute 18. A bug
+that only shows on macOS can therefore reach `master` and show up a day later.
 
-`win32-arm64` and the Windows ACL probe follow the same decision on a dispatch.
-Every release runs them, because it changes `package.json`.
+| macOS jobs | Nightly (UTC) |
+|---|---|
+| `test.yml`: the macos-26 `security-regressions` cell and the darwin `native-locks` cells | 07:23, with the Test schedule |
+| `rust-engine.yml`: `Addon and Bun smoke / darwin-arm64` | 07:17 |
+| `macos-validation.yml`: `macOS 26 validation` and `macOS 26 typecheck` | 09:41 |
 
-The full-ci dispatch runs the macOS cells only for changes that can break on
-macOS. On the 2026-11-29 full run its three macOS jobs waited 63 to 69 minutes
-for a runner and then ran for 1.5 to 4.5, while every Linux job had finished by
-minute 18, so the macOS queue alone set the run's wall time. Test's `macos-scope`
-job reads the dispatched branch's one open pull request, checks that its head
-is the dispatched commit and its base is master, and passes its changed files to
-`scripts/ci-macos-scope.sh`, which answers `run` when
+A red nightly opens a `nightly-red` issue
+([RELEASING.md](RELEASING.md#nightly-red-issues)). It gets an owner that
+morning, who fixes the cause or reverts the change. A frozen machine gets one
+re-run of its job.
+
+Pull requests, pushes to `master`, the merge queue and merge trains neither
+start these jobs nor wait for them. Before a merge they run only when somebody
+asks:
+
+- **Label:** `macos-validation` on a pull request, for a change to macOS-only
+  code. It runs `macos-validation.yml` on the pull request, and the Rust cell
+  when the change starts `rust-engine.yml` (add the label before the push, or
+  re-run the workflow). A full run of the pull request, or of a
+  `gbrain-train/*` branch that adds it, runs the Test cells: Test's
+  `macos-scope` job reads the label.
+- **By hand:** `gh workflow run macos-validation.yml --ref <branch>`, and
+  `-f macos=true` on a dispatch of `test.yml` or `rust-engine.yml`.
+- **A release:** a dispatch on a `release/*` branch runs them all.
+  `scripts/release-gate.ts` publishes only when both jobs of
+  `macos-validation.yml` passed on the release's code
+  ([RELEASING.md](RELEASING.md#release-ci-gate)).
+
+gstack's pregate asks for no macOS result: no run profile in
+`.gstack/pregate.json` names a macOS job, and `local` lets the tests of
+`macos-validation.yml/macos-26` run on Linux.
+
+Two path-gated workflows still start a macOS job on a pull request, and neither
+is a required check: `apple-helper.yml` (files under `apple/`) and
+`rust-next.yml` (files under `rust-next/`).
+
+### win32-arm64 on a dispatch
+
+`win32-arm64` and the Windows ACL probe run on a full-ci dispatch only when the
+change can alter platform behavior. Test's `macos-scope` job (named for what it
+used to decide) reads the dispatched branch's one open pull request, checks that
+its head is the dispatched commit and its base is master, and passes its changed
+files to `scripts/ci-macos-scope.sh`, which answers `run` when
 `scripts/ci-native-scope.sh` selects the primary native profile, when a file
 is an install, platform, process, signal, socket, durability, TLS, proxy,
-security or macOS-workflow path (the `MACOS_PATHS` pattern), a file the macOS
-cells' tests name (imports, mocked modules, spawned helpers), a
-`test/helpers/` file those suites or their preloads reach, `bunfig.toml`, or when the list is empty. A
-renamed file is judged by its old path as well as its new one. When a dispatch
-runs on a PR-less ephemeral shadow branch matching `refs/heads/gbrain-train/*`
-(zero open pull requests, matching `HEAD`), `macos-scope` (and
-`macos-validation.yml`'s `changes` job) judges only the pull requests the branch
-name says it adds, `gbrain-train/u<place>-<pull request>...-<tree>`: the ones in
-front have runs of their own, and one of them used to start the macOS jobs of
-every train behind it. If a named pull request can't be read, or its head isn't
-in the commit, it diffs `master...$GITHUB_SHA` through the GitHub compare API,
-failing closed to `run` on any API error, non-ahead/empty diff, or 300-file
-compare cap.
-Anything else `macos-scope` cannot read (any other PR-less ref, more than one
-open pull request, a head that is not the dispatched commit, a pull request onto
-another base such as a stacked PR or `rust-engine/main`, a head that moved
-while the list was read, 3,000 or more PR changed files, a failed API call)
-runs them.
+security or workflow path (the `MACOS_PATHS` pattern), a file the native and
+security cells' tests name (imports, mocked modules, spawned helpers), a
+`test/helpers/` file those suites or their preloads reach, `bunfig.toml`, or
+when the list is empty. A renamed file is judged by its old path as well as its
+new one. On a `gbrain-train/*` branch without a pull request, only the pull
+requests its name says it adds are judged
+(`gbrain-train/u<place>-<pull request>...-<tree>`): the ones in front have runs
+of their own. If one of them can't be read, or its head isn't in the commit, the
+job diffs `master...$GITHUB_SHA` through the GitHub compare API.
 
-To force the macOS cells on a full run, add the `macos-validation` label to
-the pull request before full-ci (full-ci then passes the dispatch input
-`macos: true`), or dispatch with `gh workflow run test.yml --ref <branch> -f
-macos=true`. The darwin `native-locks` cells are part of the
-`native-locks.yml/native` profile in `.gstack/pregate.json`, listed under
-`skippable` with `dispatch: true` (gstack 1.105.3.0 or newer): when `macos-scope`
-leaves them out of a dispatch it prints `GSTACK_SKIP native-locks / <target> /
-Bun <version>` for each, and `gstack-pregate clear` counts that skip only when
-`macos-scope` passed and the workflows and every file `macos-scope` reads match master.
-So before it skips, `macos-scope` fetches master, compares those files and runs
-the cells when any of them differs, whether the branch is behind master or
-the pull request edits one (a doc the job names, say).
-A darwin cell that ran and failed, or a skip without the line, still refuses.
-When a change needs a macOS result before landing, use the label or the
-dispatch input. A
-master push that runs in full, the merge queue and the nightly Test schedule
-always run every macOS cell, so a macOS break the scope did not foresee shows
-up on the landing push or the next nightly run.
-`test/scripts/macos-runner-events.test.ts` evaluates both workflows'
+Anything it can't read runs the cell: any other branch without a pull request,
+more than one open pull request, a head that isn't the dispatched commit, a pull
+request onto another base such as a stacked one, a head that moved while the
+list was read, 3,000 or more changed files (300 in a compare), or a failed API
+call. Every release runs it, because it changes `package.json`.
+
+The cell is listed under `skippable` with `dispatch: true` in the
+`native-locks.yml/native` profile (gstack 1.105.3.0 or newer): when
+`macos-scope` leaves it out it prints `GSTACK_SKIP native-locks / win32-arm64 /
+Bun <version>`, and `gstack-pregate clear` counts that only when `macos-scope`
+passed and the workflows and every file it reads match master. So before it
+skips, the job fetches master, compares those files and runs the cell when one
+differs. `test/scripts/macos-runner-events.test.ts` evaluates both workflows'
 conditions for each event and runs the scope step against a stub `gh`.
 
 ## Advisory native cells
 
-Three `native-locks.yml` cells run on every full event and report their own
-result, but a failure in them fails neither `native-locks` nor `test-status`
-and `full-suite` (job-level `continue-on-error`): the darwin-arm64 and
-darwin-x64 cells, whose runners wedge or wait a long time for a slot, and the
-OpenClaw context-engine startup cell, which flaps (#6143, GST-3494). A red
-advisory cell still shows on the run, so read it before landing a change to
-native, lock or OpenClaw code. Every other native cell still gates. For /ship's
-pregate the darwin cells are not advisory: the `native-locks.yml/native` profile
-refuses a darwin cell that ran and failed (a darwin-x64 wedge gets its one
-rerun) and accepts one only when it passed or `macos-scope` skipped it.
+The OpenClaw context-engine startup cell of `native-locks.yml`, which flaps
+(#6143, GST-3494), reports its own result, but its failure fails neither
+`native-locks` nor `test-status` and `full-suite` (job-level
+`continue-on-error`). The same holds for darwin-arm64 and darwin-x64, whose
+machines freeze or wait a long time for a slot, when a release, the label or an
+input starts them. On the nightly the two darwin cells count, so a failure opens
+an issue. A red advisory cell still shows on the run: read it before landing a
+change to native, lock or OpenClaw code. Every other native cell always gates.
 `test/scripts/macos-runner-events.test.ts` checks which cells are advisory.
 
 ## Unit suite gate
@@ -292,7 +301,7 @@ those heads is read, and the newest one decides, as in the
 push runs in full; a cancelled run, or one that skipped its full job, is passed
 over for the next older one. Anything else, an API error or a
 partial, cancelled or diagnostic run included, leaves reuse unset, so the push
-runs in full. A reusing push skips every full lane, the macOS `security-regressions` cell and both aggregates, records the
+runs in full. A reusing push skips every full lane and both aggregates, records the
 reused run in its summary, and runs the `reused-full-suite` job with the
 `reuse.json` artifact. The release gate (`scripts/release-gate.ts`) accepts a
 reusing push only with a readable `reuse.json` naming the same workflow, the
