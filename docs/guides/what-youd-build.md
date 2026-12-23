@@ -92,8 +92,8 @@ harnesses (Claude Code, Codex, OpenClaw, Hermes, Grok). Import downloaded ChatGP
 **The simpler alternative.** Keep the raw session logs and paste the relevant ones into the prompt. When one short
 history fits the reader's window, pasting it beat single-shot gbrain by 15.9 points pooled on LoCoMo10 (`v0.60.806.0`,
 checked by a model panel, not people; and cost 1.8x to 3.1x less per correct answer on Anthropic, OpenAI, and Particle
-when prefix caching applied across repeated questions). In the last run (`v0.60.835.0`, 12k budget) we measured no
-difference in accuracy (83.5% vs 83.0%), and pasting stayed cheaper on Anthropic and Particle. On LongMemEval-S (150-question slice on `v0.60.806.0`, checked
+when prefix caching applied across repeated questions). In the last run (`v0.60.835.0`, 12k budget) there was no
+measurable difference in accuracy (83.5% vs 83.0%), which doesn't prove they're equal, and pasting stayed cheaper on Anthropic and Particle. On LongMemEval-S (150-question slice on `v0.60.806.0`, checked
 by a model panel, not people), pasting led by 1.33 to 3.33 points at 6.32x to 7.57x higher matched reader cost per
 correct answer.
 
