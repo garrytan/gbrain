@@ -221,7 +221,13 @@ source they are kept in the database only. When a channel becomes private, or
 the source is switched to `--visibility private`, every page of it is
 re-stamped private from its stored copy (a day Slack no longer returns is kept),
 its files are removed from the checkout with a commit, and the facts extracted
-from it are retired.
+from it are retired. A file with notes of yours that are neither in the brain
+nor in Git stays where it is, and the sync names it: move the notes to a page
+of your own, then delete the file and commit the deletion.
+
+When the channel is public again, its new days are public, and the pages it
+already has stay private: write `visibility: world` in the header of the ones
+you want to open.
 
 A channel the app can no longer read (it was removed from the channel) is held
 on later syncs while the other channels keep syncing; invite the app back and

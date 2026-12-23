@@ -434,6 +434,7 @@ export async function persistSavedIdea(
       sourceId,
       sourcePath: `${args.slug}.md`,
       holdNoncanonicalPrivate: true,
+      replacesPage: true,
     });
     if (imported.refusal?.code === 'visibility_noncanonical') throw privateRequestRefusal({ slug: imported.slug, source_id: sourceId }, parseMarkdown(args.content, `${imported.slug}.md`).frontmatter);
     if (imported.refusal?.code === 'readers_noncanonical') {
