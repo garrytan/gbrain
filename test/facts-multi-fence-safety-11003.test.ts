@@ -475,7 +475,7 @@ for (const backend of testBackends()) {
         const tomlPlanned = await planFence(engine, 'default', tomlSlug, tomlDoc, []);
         expect('warnings' in tomlPlanned && tomlPlanned.warnings.some(w => w.includes('FACTS_FENCE_REPEATED_MARKER'))).toBe(true);
         await engine.executeRaw(
-          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, source) VALUES ('default', $1, 'Toml legacy row', 'fact', 'world', 'medium', 'chat'), ('default', $2, '~~struck legacy row~~', 'fact', 'world', 'medium', 'chat')`,
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, source) VALUES ('default', $1, 'Toml legacy row', 'fact', 'world', 'medium', 'chat'), ('default', $2, 'Legacy row with a spaced source', 'fact', 'world', 'medium', ' chat')`,
           [tomlSlug, goodSlug],
         );
         const plan = await planUnfencedFacts(engine, { sourceId: 'default' });
