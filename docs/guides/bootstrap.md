@@ -277,6 +277,28 @@ mode wires them in one command, with no `agent.json` and no interview:
   hooks, nothing minted), `--force` replaces a foreign same-name MCP
   registration, `--name` renames the server, `--harness` picks the hosts,
   and `--no-hooks` skips hook wiring entirely.
+- A receipt that exists but cannot be read (damaged, empty, no permission, or
+  written by a newer gbrain) stops the install before it changes anything;
+  a missing one is a first install. For a damaged receipt, name the source:
+  `gbrain bootstrap harness --source <id>` writes a new receipt and keeps the
+  damaged file beside it. When the folder itself cannot be opened, give your
+  user access to it first. A normal `gbrain setup` install stops in the same
+  way (`gbrain setup --remove` and `--instructions-only` do not use this
+  receipt), and `gbrain bootstrap harness --remove` removes nothing until the
+  receipt is readable again.
+- A re-run gives each new token the settings of the token it replaces (scopes,
+  sources, operations, takes holders, trust floor, member) and prints them in
+  one line. `--source <id>` changes only the sources. Rights that open more,
+  such as private pages, start off and are named with the command that grants
+  them again. When the stored settings are damaged or contradict each other, or
+  the token's member is disabled, removed or missing, the run stops before it
+  changes anything and names the command that settles it.
+- A re-run without `--source` keeps the source an earlier run named. If neither
+  the receipt nor the brain says which sources those are (for example after an install
+  with `--token`), the run stops and asks for `--source <id>`. The new token
+  then keeps the other settings of the token in the app's settings file; if
+  gbrain cannot find that one, it says so and names `gbrain auth revoke --id
+  <id>` for the earlier token.
 - `--remove` tears down exactly what the machine-level receipt
   (`<home>/bootstrap/harness.json`) records — host removals are engine-free
   and run even while a serve is live; the token revoke defers with exact
@@ -315,6 +337,10 @@ exact operation list:
    (plus `--sources <id>` when you pass `--source`).
 4. Start `gbrain serve --http` again.
 5. Re-run `gbrain bootstrap harness` with `--token <value>`.
+
+When an install already exists, the printed steps also show what the current
+token may do (`gbrain auth rescope --id <id>`) and have you set the same limits
+on the new one.
 
 <a id="pending-verify"></a>If the serve is still stopped when you run step 5, the run does not stop at
 the health check any more. On a PGLite brain with `--token`, when nothing

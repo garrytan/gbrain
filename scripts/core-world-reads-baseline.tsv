@@ -136,8 +136,9 @@ src/core/bootstrap/harness-cleanup.ts	fs_import	1	W7: filesystem boundary moves 
 src/core/bootstrap/harness-cleanup.ts	load_config	1	W6: settings plane out of the core
 src/core/bootstrap/harness-skills.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/bootstrap/harness-skills.ts	load_config	1	W6: settings plane out of the core
+src/core/bootstrap/harness-token.ts	load_config	1	W6: settings plane out of the core (moved from harness.ts with the token mint)
 src/core/bootstrap/harness.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/bootstrap/harness.ts	load_config	4	W6: settings plane out of the core
+src/core/bootstrap/harness.ts	load_config	3	W6: settings plane out of the core
 src/core/bootstrap/harness.ts	process_env	2	W6: settings plane out of the core
 src/core/bootstrap/hooks.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/bootstrap/host-specs.ts	fs_import	1	W7: filesystem boundary moves to the local app

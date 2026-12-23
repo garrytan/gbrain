@@ -64,7 +64,7 @@ import { ACCESS_ID_RE } from '../core/access/principals.ts';
 import { peekLock } from '../core/pglite-lock.ts';
 import { claudePluginProvidesName, codexPluginProvidesName } from '../core/bootstrap/plugin-lanes.ts';
 import { claudeUserSettingsPath, type ClaudeHookEvent } from '../core/bootstrap/host-specs.ts';
-import { readHarnessReceiptState } from '../core/bootstrap/format.ts';
+import { harnessReceiptProblem, readHarnessReceiptState } from '../core/bootstrap/format.ts';
 import { smokeStdioRegistration } from './doctor/checks/harness-wiring.ts';
 import { finishFreshSetupMigrations } from './setup-migrations.ts';
 import { memoryLine, type MemoryCheck } from './init-first-value.ts';
@@ -546,6 +546,8 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     return 1;
   }
   const brainHome = configDir();
+  const damaged = flags.remove ? null : harnessReceiptProblem(brainHome);
+  if (damaged) return refuse(ownerConflict('harness_record_unreadable', damaged, { actor: 'user', why: 'Setup cannot tell what `gbrain bootstrap harness` already connected for this install.', user_message: damaged }), out);
   const teamSource = flags.source ?? (process.env.GBRAIN_SOURCE && isValidSourceId(process.env.GBRAIN_SOURCE) ? process.env.GBRAIN_SOURCE : null);
   if (flags.teamRun && !cfg && teamSource && teamSource !== 'default') {
     return refuse(opError('invalid_params', `A brand-new brain has only the source default, so the team template cannot use source ${teamSource}. Nothing was written.`,

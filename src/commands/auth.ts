@@ -26,7 +26,7 @@ import { assertAllowedScopes } from '../core/scope.ts';
 import { isTrustTier, TRUST_TIERS, type TrustTier } from '../core/trust/tier.ts';
 import { setMinTrust } from '../core/trust/min-trust.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
-import { TOKEN_ID_RE } from '../core/token-mint.ts';
+import { describeTokenLimits, readStoredToken, TOKEN_ID_RE } from '../core/token-mint.ts';
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../core/sql-query.ts';
 import type { OAuthTransaction } from '../core/oauth-grants.ts';
@@ -883,7 +883,9 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
           return rescopeClientWith(engine, target.clientId, clientParser ? clientParser(command.args) : parseClientRescopeArgs(target.clientId, command.args));
         }
         const parsedToken = parseRescopeTokenArgs(command.kind === 'bare' ? [command.name, ...command.args] : command.args);
-        return printTokenRescope(await rescopeLegacyToken(engine, parsedToken), parsedToken.json);
+        const shown = await rescopeLegacyToken(engine, parsedToken);
+        printTokenRescope(shown, parsedToken.json);
+        return shown.changed || parsedToken.json ? undefined : console.log(`  All limits: ${describeTokenLimits((await readStoredToken(engine, { id: shown.id }))!)}`);
       }
       // GBRA-218: the binding is validated before any grant changes and applied after them; it is not a grant axis.
       await checkBindingTarget(engine, binding.patch);
