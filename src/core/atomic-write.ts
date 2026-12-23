@@ -351,37 +351,49 @@ export function atomicCopyFileSync(srcPath: string, destPath: string, opts?: { e
 
 /**
  * Puts `next` in the place of a file that holds exactly `was`. `atomicWriteFileSync` replaces whatever stands at the path
- * when it renames; here the file is moved aside before it is compared, and both it and the new one go to the path only
- * while nothing else is there. So a save that lands at any moment stays the file, or, when a second one followed it,
- * stays beside it as `kept`.
+ * when it renames; here the file is moved aside before it is compared, and it or the new one goes to the path only while
+ * nothing else is there. So a save that lands at any moment stays the file. What was moved aside is never deleted, because
+ * an editor that had it open can still write to it: unless it went back, it moves to `keepAs` (or stays beside the file,
+ * where it cannot) and is returned as `previous`. `edited`: it did not hold `was`.
  */
-export function replaceUnchangedFileSync(filePath: string, was: Uint8Array, next: Uint8Array): { replaced: boolean; kept: string | null } {
+export function replaceUnchangedFileSync(filePath: string, was: Uint8Array, next: Uint8Array, keepAs: string): { replaced: boolean; edited: boolean; previous: string | null } {
   assertManagedFilesystemWrite(filePath);
   const staged = atomicStagingPath(filePath), aside = atomicStagingPath(filePath);
-  const unchanged = () => !lstatSync(aside).isSymbolicLink() && readFileSync(aside).equals(was);
-  const place = (from: string): boolean => {
+  const place = (from: string): 'linked' | 'copied' | null => {
     try {
       linkSync(from, filePath);
-      return true;
+      return 'linked';
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'EEXIST') return false;
+      if (code === 'EEXIST') return null;
       if (!isHardlinkUnsupportedCode(code)) throw err;
     }
-    try { atomicCopyFileSync(from, filePath, { exclusive: true }); return true; }
-    catch (err) { if (err instanceof StorageAlreadyExistsError) return false; throw err; }
+    try { atomicCopyFileSync(from, filePath, { exclusive: true }); return 'copied'; }
+    catch (err) { if (err instanceof StorageAlreadyExistsError) return null; throw err; }
+  };
+  const keep = (): string => {
+    try {
+      mkdirSync(dirname(keepAs), { recursive: true });
+      renameSync(aside, keepAs);
+      return keepAs;
+    } catch { return aside; } // silent-read-ok: another filesystem or no permission; the file stays beside the new one and is named there
   };
   atomicWriteFileSync(staged, next, { mode: statSync(filePath).mode & 0o7777 });
   try {
     renameSync(filePath, aside);
     try {
-      const replaced = unchanged() && place(staged);
-      // Compared again: an editor that had the file open can finish writing it after the move.
-      const done = unchanged() || (!replaced && place(aside));
-      if (done) unlinkSync(aside);
-      return { replaced, kept: done ? null : aside };
+      const edited = lstatSync(aside).isSymbolicLink() || !readFileSync(aside).equals(was);
+      if (!edited && place(staged)) return { replaced: true, edited, previous: keep() };
+      if (edited && place(aside) === 'linked') {
+        unlinkSync(aside);
+        return { replaced: false, edited, previous: null };
+      }
+      return { replaced: false, edited, previous: keep() };
     } catch (err) {
-      if (existsSync(aside) && !existsSync(filePath)) renameSync(aside, filePath);
+      let back = false;
+      try { back = place(aside) === 'linked'; } catch { /* silent-read-ok: the first error is reported, with where the file is */ }
+      if (!back) throw new Error(`${(err as Error).message}; the file as it was is in ${keep()}`, { cause: err });
+      unlinkSync(aside);
       throw err;
     }
   } finally {

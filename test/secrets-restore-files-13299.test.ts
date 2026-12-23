@@ -13,10 +13,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runSecrets } from '../src/commands/secrets.ts';
+import { replaceUnchangedFileSync } from '../src/core/atomic-write.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { commitAndPush } from '../src/core/git/commit-push.ts';
 import { scanRange, stagedScanPublishRefusal } from '../src/core/git/range-secret-scan.ts';
-import { settlePublishRedactions } from '../src/core/git/redact-finish.ts';
+import { pruneReplacedFiles, settlePublishRedactions } from '../src/core/git/redact-finish.ts';
 import { importFromFile } from '../src/core/import-file.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
@@ -73,6 +74,25 @@ async function publishRedacted(engine: BrainEngine, root: string): Promise<{ id:
   expect(await body(engine)).toContain(marker[0]);
   return { id: marker[2]!, remote };
 }
+
+test('a file moved aside for a write that then fails stays, also when another one took its place', () => {
+  const file = join(dir, 'aside.md'), keepAs = join(dir, 'kept', 'aside.md');
+  const was = Buffer.from('As it was.\n');
+  for (const saved of [null, 'A save in between.\n']) {
+    writeFileSync(file, was);
+    let failed = false;
+    const link = { ...fs }.linkSync;
+    const links = spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+      if (failed) return link(from, to);
+      failed = true;
+      if (saved) writeFileSync(file, saved);
+      throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+    });
+    try { expect(() => replaceUnchangedFileSync(file, was, Buffer.from('New.\n'), keepAs)).toThrow(saved ? keepAs : /^EIO: i\/o error$/); } finally { links.mockRestore(); }
+    expect(readFileSync(file, 'utf8')).toBe(saved ?? 'As it was.\n');
+    expect(existsSync(keepAs) ? readFileSync(keepAs, 'utf8') : null).toBe(saved ? 'As it was.\n' : null);
+  }
+});
 
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
@@ -253,9 +273,24 @@ for (const backend of testBackends()) {
       });
       try {
         const { left } = (await applyRestore(engine, id, hash, 'test')).files;
-        const beside = left[0]?.reason.split(' its text is in ')[1];
+        const beside = left[0]?.reason.split(" text is in ")[1];
         expect([text(root), beside ? readFileSync(beside, 'utf8') : 'no other copy']).toEqual([second, first]);
       } finally { renames.mockRestore(); links.mockRestore(); }
+    }), 240_000);
+
+    test('plain checkout: what an editor writes to the file it still has open is kept', () => plain(async ({ engine, root }) => {
+      const { id } = await publishRedacted(engine, root);
+      const redacted = text(root), open = fs.openSync(join(root, FILE), 'a');
+      const { restored } = (await restore(engine, id)).files;
+      fs.writeSync(open, 'Written after the restore.\n'); fs.closeSync(open);
+      const { previous } = restored[0] as { previous?: string };
+      expect(previous ? readFileSync(previous, 'utf8') : text(root)).toBe(`${redacted}Written after the restore.\n`);
+      expect(text(root)).toBe(PAGE);
+      const common = join(root, '.git');
+      expect(previous).toStartWith(join(common, 'gbrain'));
+      expect(pruneReplacedFiles(common)).toBe(0);
+      expect(pruneReplacedFiles(common, Date.now() + 8 * 86_400_000)).toBe(1);
+      expect(existsSync(previous!)).toBe(false);
     }), 240_000);
 
     test('managed brain: a captured page restores the file its URI names, never a copy at the slug path', () => managed(async ({ engine, root }) => {

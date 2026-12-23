@@ -97,6 +97,7 @@ export async function runSecrets(engine: BrainEngine, args: string[]): Promise<v
     if (!expect) throw opError('invalid_params', 'gbrain secrets restore --apply restores only the set a preview printed.', `Preview first: gbrain secrets restore ${id}`);
     const out = await applyRestore(engine, id, expect, 'local-cli');
     print(json, out, [`Restored ${out.id} in ${out.restored.length} page(s) and ${out.files.restored.length} file(s); later redactions leave this value alone and a push may carry it.`,
+      ...out.files.restored.flatMap(f => f.previous ? [`${f.path} as it was: ${f.previous}`] : []),
       ...(out.files.commit ? [`Commit the file(s): ${out.files.commit}`] : []),
       ...out.files.left.map(f => `${f.path} still holds the marker: ${f.reason}. Importing it would bring the marker back. ${f.next}`),
       ...elsewhere(out.files.checkout, id)].join('\n'));

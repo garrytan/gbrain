@@ -14,6 +14,7 @@ import { replaceUnchangedFileSync } from '../atomic-write.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { withPageLock } from '../page-lock.ts';
+import { replacedFilePath } from '../git/redact-finish.ts';
 import { isSymlinkLeaf, isWriteTargetContained } from '../path-confine.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { scannerSlugRootMode } from '../write-through.ts';
@@ -31,7 +32,8 @@ export interface FileSet {
 }
 export interface FilesResult {
   checkout: FileSet['checkout'];
-  restored: Array<{ slug: string; path: string }>;
+  /** `previous`: where a plain checkout's file is kept as it was, for BACKUP_KEEP_DAYS. */
+  restored: Array<{ slug: string; path: string; previous?: string }>;
   /** Files that still hold the marker, each with why and what finishes it. */
   left: Array<{ slug: string; path: string; reason: string; next: string }>;
   /** The command that commits the restored files, where gbrain does not commit them itself. */
@@ -110,12 +112,15 @@ export async function restoreFiles(engine: BrainEngine, sourceId: string, id: st
   const next = (slug: string) => `Put the original in its place in the file (gbrain secrets reveal ${id} prints it), then ${set.managed
     ? `preview gbrain repair file-drift --source ${sourceId} --slug ${slug} --prefer file` : 'commit the file'}. Or settle the file's other changes and run gbrain secrets restore ${id} again.`;
   for (const file of set.files) {
-    let reason = file.keep;
+    let reason = file.keep, previous: string | undefined;
     try {
-      if (reason === null) reason = set.managed ? await rewriteManaged(engine, sourceId, set.root!, file) : await rewritePlain(file, marker, value);
+      if (reason === null) {
+        if (set.managed) reason = await rewriteManaged(engine, sourceId, set.root!, file);
+        else ({ reason, previous } = await rewritePlain(file, marker, value));
+      }
       if (reason === null && readFileSync(file.path, 'utf8').match(marker)) reason = 'the write has not reached it yet';
     } catch (error) { reason = (error as NodeJS.ErrnoException).code === 'ENOENT' ? CHANGED : (error as Error).message; }
-    if (reason === null) out.restored.push({ slug: file.slug, path: file.path });
+    if (reason === null) out.restored.push({ slug: file.slug, path: file.path, ...(previous ? { previous } : {}) });
     else out.left.push({ slug: file.slug, path: file.path, reason, next: next(file.slug) });
   }
   if (out.restored.length && !(set.managed && await commitsPages(engine, sourceId))) {
@@ -136,14 +141,15 @@ async function commitsPages(engine: BrainEngine, sourceId: string): Promise<bool
   } catch { return false; } // silent-read-ok: the result then carries the commit command, which is safe to run either way
 }
 
-/** Edits a plain checkout's file in place. Null when it did, else why not. */
-async function rewritePlain(file: MarkedFile, marker: RegExp, value: string): Promise<string | null> {
+/** Edits a plain checkout's file in place. `reason` null: it did, and the file as it was is at `previous`. */
+async function rewritePlain(file: MarkedFile, marker: RegExp, value: string): Promise<{ reason: string | null; previous?: string }> {
   return withPageLock(file.slug, async () => {
     const data = readFileSync(file.path);
-    if (isSymlinkLeaf(file.path) || sha256(data) !== file.sha256) return CHANGED;
+    if (isSymlinkLeaf(file.path) || sha256(data) !== file.sha256) return { reason: CHANGED };
     // An editor does not take the page lock, so the write itself leaves any other bytes in place.
-    const { replaced, kept } = replaceUnchangedFileSync(file.path, data, Buffer.from(exactText(data)!.replace(marker, () => value)));
-    return kept ? `another save landed at the same moment; its text is in ${kept}` : replaced ? null : CHANGED;
+    const { replaced, edited, previous } = replaceUnchangedFileSync(file.path, data, Buffer.from(exactText(data)!.replace(marker, () => value)), replacedFilePath(file.path));
+    if (replaced) return { reason: null, previous: previous! };
+    return { reason: edited && previous ? `two saves landed at the same moment; the first one's text is in ${previous}` : CHANGED };
   }, { timeoutMs: 5_000 });
 }
 
