@@ -398,7 +398,7 @@ async function applyRename(
     progress.tick(1, newSlug);
     return undefined;
   }
-  const copyHoldPath = holds?.existing.get(to)?.meta.key === 'excluded_copy' ? to : holds?.existing.get(from)?.meta.key === 'excluded_copy' ? from : null;
+  const copyHoldPath = holds?.existing.get(to)?.meta.copy_of ? to : holds?.existing.get(from)?.meta.copy_of ? from : null;
   if (!plan.company && copyHoldPath) {
     await inheritExcludedCopyLabels(engine, holds, plan.dbOnlyScope, copyHoldPath, filePath, to);
   } else if ((oldSlug === undefined || heldOriginDeleted) && !plan.company && holds?.existing.has(to)) {

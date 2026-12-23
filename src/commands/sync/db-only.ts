@@ -349,6 +349,7 @@ export interface StorageInvalidRename {
   readonly key?: string;
   readonly renameFromOverride?: SyncRename;
   readonly renameOrigins?: ReadonlyArray<SyncRename>;
+  readonly copyOf?: SyncRename;
 }
 
 export interface PreflightDbOnlyOutcome {
@@ -718,8 +719,8 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
   if (excludedRenames?.length && (hasClassicDbOnlyConfig(scope) || (holds && holds.existing.size > 0))) {
     const resolvedExc = await resolveSlugsForRemovedPaths(engine, [...new Set(excludedRenames.map(r => r.from))], sid);
     for (const r of excludedRenames) {
-      const excCopyOrigin = holds?.existing.get(r.from)?.meta.key === 'excluded_copy' ? holds.existing.get(r.from)?.meta.rename_from : undefined;
-      if (excCopyOrigin) { storageInvalidRenames.push({ from: excCopyOrigin.sourcePath, to: r.to, oldSlug: excCopyOrigin.slug, reason: 'ignored', key: 'excluded_copy', renameFromOverride: excCopyOrigin }); continue; }
+      const excCopyOrigin = holds?.existing.get(r.from)?.meta.copy_of;
+      if (excCopyOrigin && !owedRename(holds!, r.from)) { storageInvalidRenames.push({ from: excCopyOrigin.sourcePath, to: r.to, oldSlug: excCopyOrigin.slug, reason: 'ignored', key: 'excluded_copy', copyOf: excCopyOrigin }); continue; }
       const origin = resolveRenameOrigin(resolvedExc.slugs, holds, r.from);
       if (!origin) continue;
       const verdict = hasClassicDbOnlyConfig(scope) ? classicDbOnlyVerdict(scope, origin.oldSlug, { recordedPath: origin.recordedPath }) : false;
@@ -778,7 +779,7 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
         onMatch: (dest, ref) => { if (!matchedExc.has(dest)) matchedExc.set(dest, ref); },
       });
       for (const [dest, ref] of matchedExc) {
-        storageInvalidRenames.push({ from: ref.sourcePath, to: dest, oldSlug: ref.slug, reason: 'ignored', key: 'excluded_copy', renameFromOverride: ref });
+        storageInvalidRenames.push({ from: ref.sourcePath, to: dest, oldSlug: ref.slug, reason: 'ignored', key: 'excluded_copy', copyOf: ref });
       }
     }
   }
@@ -1019,7 +1020,7 @@ async function executeFullSyncDbOnlyReplays(
     chainVacated: ReadonlySet<string>;
     ambiguousVacated: ReadonlySet<string>;
     batchConfirmedCopies: Array<{ from: string; to: string }>;
-    recordInvalidOrFail: (pair: { from: string; to: string; oldSlug: string; reason?: 'storage_invalid' | 'origin_unknown' | 'ignored'; key?: string; renameFromOverride?: SyncRename; renameOrigins?: ReadonlyArray<SyncRename> }) => Promise<void>;
+    recordInvalidOrFail: (pair: { from: string; to: string; oldSlug: string; reason?: 'storage_invalid' | 'origin_unknown' | 'ignored'; key?: string; renameFromOverride?: SyncRename; renameOrigins?: ReadonlyArray<SyncRename>; copyOf?: SyncRename }) => Promise<void>;
     heldPaths: string[];
     handledPaths: string[];
     failedFiles: Array<{ path: string; error: string; storageInvalid?: boolean; noAutoSkip?: boolean }>;
@@ -1034,9 +1035,11 @@ async function executeFullSyncDbOnlyReplays(
   const resolved = await resolveSlugsForRemovedPaths(engine, allFromPaths, sid);
   const invalidToHold: Array<{
     from: string; to: string; oldSlug: string; reason: 'storage_invalid' | 'origin_unknown' | 'ignored';
-    key?: string; renameFromOverride?: SyncRename; renameOrigins?: ReadonlyArray<SyncRename>; emitNotice: boolean;
+    key?: string; renameFromOverride?: SyncRename; renameOrigins?: ReadonlyArray<SyncRename>; copyOf?: SyncRename; emitNotice: boolean;
   }> = [];
   for (const r of [...excludedScoped, ...excludedAmbiguous]) {
+    const excCopy = holds?.existing.get(r.from)?.meta.copy_of;
+    if (excCopy && !owedRename(holds!, r.from)) { invalidToHold.push({ from: excCopy.sourcePath, to: r.to, oldSlug: excCopy.slug, reason: 'ignored', key: 'excluded_copy', copyOf: excCopy, emitNotice: false }); continue; }
     const origin = resolveRenameOrigin(resolved.slugs, holds, r.from);
     if (!origin) continue;
     const verdict = classicDbOnlyVerdict(dbOnlyScope, origin.oldSlug, { recordedPath: origin.recordedPath });
@@ -1091,13 +1094,15 @@ async function executeFullSyncDbOnlyReplays(
     }
     const verdict = classicDbOnlyVerdict(dbOnlyScope, origin.oldSlug, { recordedPath: origin.recordedPath });
     const vacated = chainVacated.has(r.from);
+    const copyHoldOf = holds?.existing.get(r.from)?.meta.copy_of;
     if (verdict === 'unknown') {
       if (vacated || isOriginAbsentOnDisk(syncImportRoot, r.from)) {
-        invalidToHold.push({ from: r.from, to: r.to, oldSlug: origin.oldSlug, reason: 'storage_invalid', renameFromOverride: origin.heldOrigin ?? undefined, renameOrigins: origin.allOrigins, emitNotice: true });
+        invalidToHold.push({ from: r.from, to: r.to, oldSlug: origin.oldSlug, reason: 'storage_invalid', renameFromOverride: origin.heldOrigin ?? undefined, renameOrigins: origin.allOrigins, ...(copyHoldOf && !origin.heldOrigin ? { copyOf: copyHoldOf } : {}), emitNotice: true });
         storageInvalidKept++;
       }
       continue;
     }
+    if (copyHoldOf && !origin.heldOrigin && !(await engine.getPage(origin.oldSlug, { sourceId: sid }))) continue;
     if (verdict !== true) {
       // Opus #4 (P10-RT-3): preserve inherited db_only access across subsequent renames outside db_only.
       const origPage = await engine.getPage(origin.oldSlug, { sourceId: sid });
@@ -1355,7 +1360,7 @@ export async function replayFullSyncDbOnlyRenames(
   const skippedOriginUnknown: SkippedOriginUnknownPair[] = [];
   const recordInvalidOrFail = async (pair: {
     from: string; to: string; oldSlug: string; reason?: 'storage_invalid' | 'origin_unknown' | 'ignored';
-    key?: string; renameFromOverride?: SyncRename; renameOrigins?: ReadonlyArray<SyncRename>;
+    key?: string; renameFromOverride?: SyncRename; renameOrigins?: ReadonlyArray<SyncRename>; copyOf?: SyncRename;
   }): Promise<void> => {
     const recorded = await holdStorageInvalidRename(engine, holds, { root: syncImportRoot, ...pair });
     if (!recorded) {
@@ -1390,7 +1395,8 @@ export async function replayFullSyncDbOnlyRenames(
     if (applied.hasStorageInvalidFailure) hasStorageInvalidFailure = true;
     if (applied.hasNoAutoSkipFailure) hasNoAutoSkipFailure = true;
   }
-  // Astra B3 (P12-OV-B3): sweep remaining priorReplays for full-sync D+A retries whose destination was edited in DB since prior replay.
+  // Astra B3 (P12-OV-B3) + Opus P13-RT-3: sweep remaining priorReplays for full-sync D+A retries and refresh checkpoint when sync itself re-imports.
+  const checkedPriorPairs: Array<{ from: string; to: string }> = [];
   if (priorReplays.size > 0) {
     const handledNow = new Set(handledPaths);
     for (const [k, prior] of priorReplays) {
@@ -1400,12 +1406,12 @@ export async function replayFullSyncDbOnlyRenames(
       if (handledNow.has(pTo) || isExcluded(pTo) || isOriginAbsentOnDisk(syncImportRoot, pTo)) continue;
       const dSlug = destinationSlugOf(syncImportRoot, pTo);
       const atNew = dSlug ? await engine.getPage(dSlug, { sourceId: sid }) : null;
-      if (atNew && Number(atNew.id) === prior.pageId && String(atNew.knowledge_revision ?? '') !== prior.revision) {
-        await recordInvalidOrFail({
-          from: pFrom, to: pTo, oldSlug: atNew.slug, reason: 'storage_invalid',
-          renameFromOverride: { sourcePath: pFrom, slug: atNew.slug, pageId: prior.pageId, revision: prior.revision },
-        });
+      if (!atNew || Number(atNew.id) !== prior.pageId) continue;
+      if (String(atNew.knowledge_revision ?? '') !== prior.revision) {
+        await recordInvalidOrFail({ from: pFrom, to: pTo, oldSlug: atNew.slug, reason: 'storage_invalid', renameFromOverride: { sourcePath: pFrom, slug: atNew.slug, pageId: prior.pageId, revision: prior.revision } });
         handledNow.add(pTo);
+      } else {
+        checkedPriorPairs.push({ from: pFrom, to: pTo });
       }
     }
   }
@@ -1419,7 +1425,7 @@ export async function replayFullSyncDbOnlyRenames(
     if (moved) remappedOrigins.set(k, { ...info, sourcePath: moved, slug: destinationSlugOf(syncImportRoot, moved) || resolveSlugForPath(moved) });
   }
   const confirmedTo = new Set(handledPaths);
-  const excCopyPairs = [...scoped, ...batchDowngraded].flatMap(p => { const o = holds?.existing.get(p.from)?.meta.key === 'excluded_copy' ? holds.existing.get(p.from)?.meta.rename_from : undefined; return o ? [{ from: o.sourcePath, to: p.to }] : []; });
+  const excCopyPairs = [...scoped, ...batchDowngraded].flatMap(p => { const o = holds?.existing.get(p.from)?.meta.copy_of; return o ? [{ from: o.sourcePath, to: p.to }] : []; });
   const remappedConfirmedCopies = [...batchConfirmedCopies, ...excCopyPairs].map(d => ({ from: remapMoved(d.from), to: d.to }));
   const remappedDowngraded = batchDowngraded.map(d => ({ from: remapMoved(d.from), to: d.to }));
   const disappearedForLabels = batchDeleted.filter(d => !movedFrom.has(d.path));
@@ -1459,10 +1465,11 @@ export async function replayFullSyncDbOnlyRenames(
       onMatch: (dest, ref) => { if (!matchedExc.has(dest)) matchedExc.set(dest, ref); },
     });
     for (const [dest, ref] of matchedExc) {
-      await recordInvalidOrFail({ from: ref.sourcePath, to: dest, oldSlug: ref.slug, reason: 'ignored', key: 'excluded_copy', renameFromOverride: ref });
+      await recordInvalidOrFail({ from: ref.sourcePath, to: dest, oldSlug: ref.slug, reason: 'ignored', key: 'excluded_copy', copyOf: ref });
     }
   }
   const movedPairs = [...movedFromTo.entries()].map(([from, to]) => ({ from, to }));
+  for (const cp of checkedPriorPairs) if (!movedFromTo.has(cp.from)) movedPairs.push(cp);
   const movedToSet = new Set(movedFromTo.values());
   const workingTreePairs = wtBatchPairs.filter(p => movedToSet.has(p.to));
   return {

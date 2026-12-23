@@ -177,7 +177,8 @@ async function settleRunHolds(
   if (!holds) return;
   if (preserveMissingRenameHolds || failedPaths.size > 0) {
     for (let i = holds.gone.length - 1; i >= 0; i--) {
-      if (holds.existing.get(holds.gone[i]!)?.meta.rename_from) holds.gone.splice(i, 1);
+      const m = holds.existing.get(holds.gone[i]!)?.meta;
+      if (m?.rename_from || m?.copy_of) holds.gone.splice(i, 1);
     }
   }
   const carriedCleared = [...holds.carriedFrom.entries()]

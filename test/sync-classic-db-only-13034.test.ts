@@ -6099,5 +6099,228 @@ for (const backend of testBackends()) {
         await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
       }
     }, 150_000);
+
+    test('Pass 14 P13-RT-1: excluded_copy hold uses separate copy_of metadata so re-holding (bad frontmatter, symlink, chmod, mv+full, broken gbrain.yml) never turns into a rename', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+      const YML = 'storage:\n  db_only:\n    - meetings/\n';
+      const TPL = 'id: weekly-tpl-p14';
+      const seedExcludedCopy = async (tag: string) => {
+        const s = await makeClassicSource(tag);
+        const { sourceId, repo, home } = s;
+        writeFileSync(join(repo, 'gbrain.yml'), YML);
+        writeMd(repo, 'keep.md', 'Keep', '', 'keep');
+        writeMd(repo, 'meetings/w1.md', 'Week One', TPL, 'January hiring notes for alice-example.');
+        git(repo, 'add', '-f', 'gbrain.yml', 'keep.md', 'meetings/w1.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        const origW1 = await engine.getPage('meetings/w1', { sourceId });
+        expect(origW1).not.toBeNull();
+        await engine.putPage('meetings/w1', {
+          type: origW1!.type,
+          title: origW1!.title,
+          compiled_truth: `${origW1!.compiled_truth}\nCANONICAL_DB_EDIT_P14`,
+          frontmatter: { ...(origW1!.frontmatter as Record<string, unknown>), visibility: 'private' },
+        }, { sourceId });
+        git(repo, 'rm', '-q', 'meetings/w1.md');
+        writeMd(repo, 'meetings/w2.md', 'Week Two', TPL, 'February roadmap priorities for acme-example.');
+        git(repo, 'add', '-f', 'meetings/w2.md');
+        commitAll(repo, 'rm w1 add unrelated w2');
+        await runClassicSync(home, { repoPath: repo, sourceId, exclude: ['meetings/w2.md'] });
+        const holdsAfterExc = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+        const w2Hold = holdsAfterExc.find(h => h.path === 'meetings/w2.md');
+        return { ...s, w2Hold };
+      };
+
+      for (const full of [false, true]) {
+        // 1) Malformed frontmatter re-hold -> fix -> sync
+        {
+          const { sourceId, repo, home, w2Hold } = await seedExcludedCopy(`p14-rt1-badfm-${full}`);
+          writeFileSync(join(repo, 'meetings/w2.md'), `---\ntitle: [broken\n${TPL}\n---\n\nFebruary roadmap priorities for acme-example.\n`);
+          git(repo, 'add', '-f', 'meetings/w2.md');
+          commitAll(repo, 'break w2');
+          await runClassicSync(home, { repoPath: repo, sourceId });
+          writeMd(repo, 'meetings/w2.md', 'Week Two', TPL, 'February roadmap priorities for acme-example.');
+          git(repo, 'add', '-f', 'meetings/w2.md');
+          commitAll(repo, 'fix w2');
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+          const w1 = await engine.getPage('meetings/w1', { sourceId });
+          expect(w1).not.toBeNull();
+          expect(w1?.compiled_truth).toContain('CANONICAL_DB_EDIT_P14');
+          expect(w2Hold?.meta.rename_from).toBeUndefined();
+          expect(w2Hold?.meta.copy_of?.sourcePath).toBe('meetings/w1.md');
+        }
+        // 2) Symlink re-hold -> restore regular file -> sync
+        {
+          const { sourceId, repo, home } = await seedExcludedCopy(`p14-rt1-sym-${full}`);
+          unlinkSync(join(repo, 'meetings/w2.md'));
+          symlinkSync(join(repo, 'keep.md'), join(repo, 'meetings/w2.md'));
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+          unlinkSync(join(repo, 'meetings/w2.md'));
+          writeMd(repo, 'meetings/w2.md', 'Week Two', TPL, 'February roadmap priorities for acme-example.');
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+          const w1 = await engine.getPage('meetings/w1', { sourceId });
+          expect(w1).not.toBeNull();
+          expect(w1?.compiled_truth).toContain('CANONICAL_DB_EDIT_P14');
+        }
+        // 3) chmod 000 re-hold -> chmod 644 -> sync
+        {
+          const { sourceId, repo, home } = await seedExcludedCopy(`p14-rt1-chmod-${full}`);
+          const w2Path = join(repo, 'meetings/w2.md');
+          chmodSync(w2Path, 0o000);
+          try {
+            await runClassicSync(home, { repoPath: repo, sourceId });
+          } finally {
+            chmodSync(w2Path, 0o644);
+          }
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+          const w1 = await engine.getPage('meetings/w1', { sourceId });
+          expect(w1).not.toBeNull();
+          expect(w1?.compiled_truth).toContain('CANONICAL_DB_EDIT_P14');
+        }
+        // 4) git mv w2 -> w3 while gbrain.yml broken -> fix gbrain.yml -> sync
+        {
+          const { sourceId, repo, home } = await seedExcludedCopy(`p14-rt1-badyml-mv-${full}`);
+          writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only: [unclosed\n');
+          git(repo, 'mv', 'meetings/w2.md', 'meetings/w3.md');
+          git(repo, 'add', '-f', 'gbrain.yml');
+          commitAll(repo, 'break yml and mv w2->w3');
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+          writeFileSync(join(repo, 'gbrain.yml'), YML);
+          git(repo, 'add', '-f', 'gbrain.yml');
+          commitAll(repo, 'fix yml');
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+          const w1 = await engine.getPage('meetings/w1', { sourceId });
+          expect(w1).not.toBeNull();
+          expect(w1?.compiled_truth).toContain('CANONICAL_DB_EDIT_P14');
+        }
+      }
+
+      // 5) git mv w2 -> w3 then sync --full twice
+      {
+        const { sourceId, repo, home } = await seedExcludedCopy('p14-rt1-mv-full-twice');
+        git(repo, 'mv', 'meetings/w2.md', 'meetings/w3.md');
+        commitAll(repo, 'mv w2->w3');
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        const w1 = await engine.getPage('meetings/w1', { sourceId });
+        expect(w1).not.toBeNull();
+        expect(w1?.compiled_truth).toContain('CANONICAL_DB_EDIT_P14');
+      }
+
+      // 6) P12-RT-N2 re-hold variant: excluded copy notes/c.md hits malformed frontmatter -> fixed -> --full keeps both notes/b and notes/c private
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p14-rt1-n2-badfm');
+        writeFileSync(join(repo, 'gbrain.yml'), YML);
+        const body = Array.from({ length: 8 }, (_, i) => `Confidential inherited rehold line ${i} for acme-example.`).join('\n');
+        writeMd(repo, 'meetings/a.md', 'Secret Inherited Rehold', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed a');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        mkdirSync(join(repo, 'notes'), { recursive: true });
+        git(repo, 'mv', 'meetings/a.md', 'notes/b0.md');
+        commitAll(repo, 'move a->notes/b0');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        git(repo, 'mv', 'notes/b0.md', 'notes/b.md');
+        commitAll(repo, 'move b0->b');
+        copyFileSync(join(repo, 'notes/b.md'), join(repo, 'notes/c.md'));
+        git(repo, 'add', '-f', 'notes/c.md');
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true, exclude: ['notes/c.md'] });
+        commitAll(repo, 'commit c');
+
+        writeFileSync(join(repo, 'notes/c.md'), `---\ntitle: [broken\n---\n\n${body}\n`);
+        git(repo, 'add', '-f', 'notes/c.md');
+        commitAll(repo, 'break c frontmatter');
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+
+        copyFileSync(join(repo, 'notes/b.md'), join(repo, 'notes/c.md'));
+        git(repo, 'add', '-f', 'notes/c.md');
+        commitAll(repo, 'fix c frontmatter');
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+
+        expect(await engine.getPage('notes/b', { sourceId })).not.toBeNull();
+        expect(await engine.getPage('notes/c', { sourceId })).not.toBeNull();
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'notes/b', source_id: sourceId })).rejects.toThrow('Page not found');
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'notes/c', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+    }, 240_000);
+
+    test('Pass 14 P13-RT-2: uncommitted unrelated note with shared template ID never overwrites kept db_only page across working-tree, full, and detached HEAD', async () => {
+      const YML = 'storage:\n  db_only:\n    - meetings/\n';
+      const TPL = 'id: weekly-tpl-uncommitted';
+      for (const mode of ['wt', 'full-uncommitted', 'detached-plain'] as const) {
+        const { sourceId, repo, home } = await makeClassicSource(`p14-rt2-${mode}`);
+        writeFileSync(join(repo, 'gbrain.yml'), YML);
+        writeMd(repo, 'keep.md', 'Keep', '', 'keep');
+        writeMd(repo, 'meetings/w1.md', 'Week One', TPL, 'January hiring notes for alice-example.');
+        git(repo, 'add', '-f', 'gbrain.yml', 'keep.md', 'meetings/w1.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        const origW1 = await engine.getPage('meetings/w1', { sourceId });
+        expect(origW1).not.toBeNull();
+        await engine.putPage('meetings/w1', {
+          type: origW1!.type,
+          title: origW1!.title,
+          compiled_truth: `${origW1!.compiled_truth}\nCANONICAL_UNCOMMITTED_EDIT`,
+          frontmatter: origW1!.frontmatter,
+        }, { sourceId });
+
+        if (mode === 'detached-plain') git(repo, 'checkout', '-q', '--detach', git(repo, 'rev-parse', 'HEAD'));
+        unlinkSync(join(repo, 'meetings/w1.md'));
+        writeMd(repo, 'meetings/w2.md', 'Week Two', TPL, 'Unrelated February roadmap priorities for acme-example.');
+
+        await runClassicSync(home, {
+          repoPath: repo,
+          sourceId,
+          ...(mode === 'wt' ? { workingTree: true } : {}),
+          ...(mode === 'full-uncommitted' ? { full: true } : {}),
+        });
+
+        const w1 = await engine.getPage('meetings/w1', { sourceId });
+        expect(w1).not.toBeNull();
+        expect(w1?.compiled_truth).toContain('CANONICAL_UNCOMMITTED_EDIT');
+      }
+    }, 180_000);
+
+    test('Pass 14 P13-RT-3: full-sync retry refreshes replay checkpoint after sync own D+A import so subsequent syncs recover cleanly', async () => {
+      await engine.setConfig('sync.holds', 'fail');
+      try {
+        const { sourceId, repo, home } = await makeClassicSource('p14-rt3-sweep-recover');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Original Title', '', 'Confidential body for acme-example.');
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        writeFileSync(join(repo, 'broken.md'), '---\ntitle: [broken\n---\nBad.\n');
+        git(repo, 'add', '-f', 'broken.md');
+        commitAll(repo, 'mv + broken');
+        const r1 = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        expect(r1.status).toBe('blocked_by_failures');
+
+        writeMd(repo, 'meetings/b.md', 'Totally Different', '', 'Rewritten disk body ONE.');
+        git(repo, 'add', '-f', 'meetings/b.md');
+        commitAll(repo, 'rewrite b while broken remains');
+        const r2 = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        expect(r2.status).toBe('blocked_by_failures');
+
+        writeMd(repo, 'broken.md', 'Fixed', '', 'ok');
+        writeMd(repo, 'meetings/b.md', 'Totally Different', '', 'Rewritten disk body TWO.');
+        git(repo, 'add', '-f', 'broken.md', 'meetings/b.md');
+        commitAll(repo, 'fix broken and edit b');
+        const r3 = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        expect(r3.status).not.toBe('blocked_by_failures');
+
+        const rowB = await engine.getPage('meetings/b', { sourceId });
+        expect(rowB?.compiled_truth).toContain('Rewritten disk body TWO.');
+        const holds = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+        expect(holds.length).toBe(0);
+      } finally {
+        await engine.executeRaw(`DELETE FROM config WHERE key = 'sync.holds'`);
+      }
+    }, 180_000);
   });
 }

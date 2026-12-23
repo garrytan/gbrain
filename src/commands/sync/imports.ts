@@ -365,7 +365,7 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
   // (GBRAIN_SYNC_TRACE=1) to avoid a line per file on huge brains. serr is
   // source-prefix-aware, so under --workers>1 / --all the stuck file is the
   // begin-line with no matching completion in the in-flight set.
-  if (!company && holds?.existing.get(path)?.meta.key === 'excluded_copy') {
+  if (!company && holds?.existing.get(path)?.meta.copy_of) {
     await inheritExcludedCopyLabels(eng, holds, dbOnlyScope, path, filePath);
   }
   if (process.env.GBRAIN_SYNC_TRACE) serr(`[sync] begin import: ${path}`);

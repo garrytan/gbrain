@@ -152,6 +152,8 @@ export interface GitHoldMeta {
   /** The held file is a rename destination: the page it moves when the hold clears. */
   rename_from?: SyncRename;
   rename_origins?: SyncRename[];
+  /** Label-only provenance for an excluded copy: survives re-holds and is never treated as a rename. */
+  copy_of?: SyncRename;
   /** #6194 `concurrent_write`: the database-only request that wrote the page during the import, and the revision it wrote. */
   competing_request_id?: string;
   competing_operation?: string;

@@ -333,6 +333,14 @@ function detectExactOidSwapCycles(
   }
 }
 
+function scoredChainSimilarity(o: PreparedChainText, n: PreparedChainText, fromPath: string, toPath: string): { sim: number; exactMatch: boolean } {
+  const bagSim = bagSimilarityScore(o, n);
+  const exactMatch = o.text === n.text || (o.exactNorm.length > 0 && o.exactNorm === n.exactNorm);
+  // Opus P13-RT-2: shared template ID without text or filename continuity never pairs unrelated files as a rename.
+  const sameIdContinuous = !!(o.fmId && o.fmId === n.fmId && (bagSim >= 50 || exactMatch || fromPath.split('/').pop() === toPath.split('/').pop()));
+  return { sim: sameIdContinuous ? Math.max(85, bagSim) : bagSim, exactMatch };
+}
+
 async function breakCrossPairedInexactRenames(
   gitRoot: string,
   baseCommit: string,
@@ -373,8 +381,8 @@ async function breakCrossPairedInexactRenames(
       const nM = newPrep.get(m);
       if (!oM || !nM) continue;
       if ((oFrom.fmId && nM.fmId && oFrom.fmId !== nM.fmId) || (oM.fmId && nTo.fmId && oM.fmId !== nTo.fmId)) continue;
-      const s1 = oFrom.fmId && oFrom.fmId === nM.fmId ? Math.max(85, bagSimilarityScore(oFrom, nM)) : bagSimilarityScore(oFrom, nM);
-      const s2 = oM.fmId && oM.fmId === nTo.fmId ? Math.max(85, bagSimilarityScore(oM, nTo)) : bagSimilarityScore(oM, nTo);
+      const s1 = scoredChainSimilarity(oFrom, nM, r.from, m).sim;
+      const s2 = scoredChainSimilarity(oM, nTo, m, r.to).sim;
       const self = selfSim.get(m) ?? 100;
       if (s1 > r.similarity && s2 > r.similarity && s1 > self && s2 > self) {
         hits.push({ m, s1, s2, score: Math.min(s1, s2) });
@@ -479,10 +487,9 @@ export async function matchUnbrokenChainPairs(
             const n = newPrep.get(t);
             if (!n) continue;
             if (o.fmId && n.fmId && o.fmId !== n.fmId) continue;
-            const sim = o.fmId && o.fmId === n.fmId ? Math.max(85, bagSimilarityScore(o, n)) : bagSimilarityScore(o, n);
+            const { sim, exactMatch } = scoredChainSimilarity(o, n, f, t);
             if (sim < 50) continue;
             // Astra B2 (P12-OV-B2): reserve R100 exact-rename treatment for verified identical text, never a rounded fuzzy bag score.
-            const exactMatch = o.text === n.text || (o.exactNorm.length > 0 && o.exactNorm === n.exactNorm);
             raw.push({ from: f, to: t, similarity: exactMatch ? 100 : Math.min(99, sim) });
             if (modSet.has(f) && !selfSim.has(f)) needSelf.add(f);
             if (modSet.has(t) && !selfSim.has(t)) needSelf.add(t);
