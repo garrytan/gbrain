@@ -42,7 +42,7 @@ import { LockStolenError, syncLockId, withRefreshingLock, type DbLockHandle } fr
 import { ownedGoogleReceipts, prepareGoogleReceiptPatch, type GoogleReceipts } from './connector-google-receipts.ts';
 import { connectorCheckpointKeys, connectorIdentity, connectorIdentityMatches, type ConnectorIdentity, type ConnectorKind } from './connector-identity.ts';
 import { connectorDirKey } from './connector-kinds.ts';
-import { CONNECTOR_PURGED_LIMIT, readManagedConnectorState, recordConnectorSyncAttempt, sameConnectorAccount, writeManagedConnectorState, type ConnectorAccount, type ConnectorPendingEntry, type ConnectorPurgedItem, type ConnectorRunCounts, type ConnectorState } from './connector-state.ts';
+import { CONNECTOR_PURGED_LIMIT, readManagedConnectorState, recordConnectorSyncAttempt, sameConnectorAccount, stateAfterAccountCheck, writeManagedConnectorState, type ConnectorAccount, type ConnectorPendingEntry, type ConnectorPurgedItem, type ConnectorRunCounts, type ConnectorState } from './connector-state.ts';
 import { connectorConfigDigest } from './connector-account-mismatch.ts';
 import { connectorAccountChanged, connectorFenceHint, docsAnchor, receiptDeliveredHint, CONNECTOR_INTENT_OUTDATED_OLD_HOST, CONNECTOR_INTENT_OUTDATED_PRE_UPGRADE } from './connector-errors.ts';
 import { inspectUnchanged, screeningRequest } from './noop-kernel.ts';
@@ -598,15 +598,15 @@ export class ManagedConnectorSync {
    */
   async assertAccount(resolved: ConnectorAccount | null): Promise<void> {
     if (this.blockedByCheckpoint) { this.stopped = true; throw new ConnectorWaitBudgetStop(); }
-    const configured = this.identity.kind === 'google' ? (this.identity.config as GoogleSourceConfig).account : null;
-    if (resolved === null) throw await this.accountRefused(connectorAccountChanged(this.sourceId, this.identity.kind, this.identity.config, this.connectorState.account ?? configured ?? 'the pinned account', null));
-    if (configured !== null && resolved.kind === 'google' && resolved.email !== configured) {
-      throw await this.accountRefused(connectorAccountChanged(this.sourceId, this.identity.kind, this.identity.config, this.connectorState.account ?? configured, resolved));
+    const google = this.identity.kind === 'google' ? this.identity.config as GoogleSourceConfig : null;
+    if (resolved === null || (google && resolved.kind === 'google' && resolved.email !== google.account)) {
+      throw await this.accountRefused(connectorAccountChanged(this.sourceId, this.identity.kind, this.identity.config, this.connectorState.account ?? google?.account ?? 'the pinned account', resolved));
     }
     const pinned = this.connectorState.account;
     if (pinned && !sameConnectorAccount(pinned, resolved)) throw await this.accountRefused(connectorAccountChanged(this.sourceId, this.identity.kind, this.identity.config, pinned, resolved));
-    if (this.connectorState.account_mismatch) {
-      this.connectorState = { ...this.connectorState, account_mismatch: null };
+    const updated = await stateAfterAccountCheck(this.engine, this.sourceId, this.source.incarnation, this.connectorState, google);
+    if (updated) {
+      this.connectorState = updated;
       if (pinned) await this.writeState();
     }
     if (!pinned) {
