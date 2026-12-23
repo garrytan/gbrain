@@ -333,5 +333,55 @@ for (const kind of testBackends()) {
           { dimension: 'role', value: 'Principal Engineer' },
         ]);
       }, opts), 180_000);
+
+    if (kind === 'postgres') {
+      test('explicit delete --purge of a 1,600-fact page on a 20,000-fact Postgres source uses the fingerprint index and commits cleanly', () =>
+        managedBrain(async ({ engine, ctx }) => {
+          const ALICE = 'people/alice-scale-example';
+          const CHAT = 'chats/large-2026-09-01';
+          const SHARED = 'Alice Scale Example prefers morning standups.';
+          await putManaged(ctx, ALICE, pageDoc('person', 'Alice Scale Example', 'Notes.'));
+          await putManaged(ctx, CHAT, pageDoc('conversation', 'Large Chat', 'A large synthetic chat.'));
+          await callLocal(engine, 'remember', {
+            fact: SHARED,
+            entity: ALICE,
+            provenance: 'user stated directly',
+            visibility: 'world',
+          });
+
+          // Populate 20,000 background facts across the source plus 1,600 facts on CHAT (1 duplicate of SHARED + 1,599 unique).
+          await fixtureSql(engine, `INSERT INTO facts
+            (source_id, entity_slug, fact, kind, visibility, notability, source, source_markdown_slug, row_num, valid_from)
+            SELECT 'default', 'people/bg-' || (g % 500), 'Background synthetic claim #' || g, 'fact', 'world', 'medium',
+              'cli:extract-conversation-facts', 'notes/bg-' || (g % 500), (g / 500) + 1, now()
+            FROM generate_series(1, 20000) AS g`, []);
+          await fixtureSql(engine, `INSERT INTO facts
+            (source_id, entity_slug, fact, kind, visibility, notability, source, source_markdown_slug, row_num, valid_from)
+            VALUES ('default', $1, $2, 'fact', 'world', 'high', 'cli:extract-conversation-facts', $3, 1, now())`,
+            [ALICE, SHARED, CHAT]);
+          await fixtureSql(engine, `INSERT INTO facts
+            (source_id, entity_slug, fact, kind, visibility, notability, source, source_markdown_slug, row_num, valid_from)
+            SELECT 'default', $1, 'Large chat unique claim #' || g, 'fact', 'world', 'medium',
+              'cli:extract-conversation-facts', $2, g + 1, now()
+            FROM generate_series(1, 1599) AS g`, [ALICE, CHAT]);
+          await engine.executeRaw('ANALYZE facts');
+
+          const started = Date.now();
+          const res = await deleteManaged(engine, ctx, CHAT, true) as { status?: string };
+          const elapsedMs = Date.now() - started;
+          expect(res.status).toBe('purged');
+          expect(elapsedMs).toBeLessThan(15_000);
+
+          const [sharedFp] = await engine.executeRaw<{ h: string }>(
+            'SELECT gbrain_fact_fingerprint($1) AS h', [SHARED],
+          );
+          const tombs = await engine.executeRaw<{ fact_hash: string }>(
+            'SELECT fact_hash FROM fact_purges WHERE source_id = $1 AND subject = $2', ['default', ALICE],
+          );
+          expect(tombs.length).toBe(1599);
+          expect(tombs.some(t => t.fact_hash === sharedFp!.h)).toBe(false);
+          expect((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page.compiled_truth).toContain(SHARED);
+        }, opts), 180_000);
+    }
   });
 }

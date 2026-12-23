@@ -112,66 +112,129 @@ function pageFactsSql(alias: string, slugParam: string, retention = false): stri
   return `(${filed} OR ${extractedFromPageSql(alias, slugParam)})`;
 }
 
+/** Max distinct fingerprints probed per visibility batch via idx_facts_withdrawal_fingerprint. */
+const SURVIVING_FACT_PROBE_BATCH = 250;
+
+type PageFactCandidate = { fact_hash: string; visibility: string; subject: string };
+
 /**
- * True when another live, non-rederive-marked fact row outside the purged page `slugParam`
- * still states the same claim for the same source, visibility, fingerprint, and covered subject,
- * so writing a `fact_purges` tombstone for `alias` would strip or block that surviving copy.
+ * Insert `fact_purges` tombstones for the purged page's candidates that have no live,
+ * non-rederive-marked copy outside the purged page for the same source, visibility,
+ * fingerprint, and covered subject. Probes `facts` per visibility in bounded batches so
+ * Postgres always binds `idx_facts_withdrawal_fingerprint(source_id, visibility, gbrain_fact_fingerprint(fact))`
+ * instead of choosing a hash anti-join over the whole source. Returns the tombstoned rows
+ * for the purge mirror.
  */
-function survivingOtherPageFactSql(alias: string, slugParam: string): string {
-  return `EXISTS (
-    SELECT 1 FROM facts other
-    LEFT JOIN pages op
-      ON other.source_markdown_slug IS NOT NULL
-     AND op.source_id = other.source_id
-     AND op.slug = other.source_markdown_slug
-    LEFT JOIN pages oe
-      ON other.dimension IS NOT NULL
-     AND other.row_num IS NULL
-     AND other.entity_slug IS NOT NULL
-     AND oe.source_id = other.source_id
-     AND oe.slug = other.entity_slug
-   WHERE other.source_id = ${alias}.source_id
-     AND other.visibility = ${alias}.visibility
-     AND gbrain_fact_fingerprint(other.fact) = gbrain_fact_fingerprint(${alias}.fact)
-     AND other.expired_at IS NULL
-     AND other.source_markdown_slug IS DISTINCT FROM ${slugParam}
-     AND NOT ${extractedFromPageSql('other', slugParam)}
-     AND NOT ${outcomeMarkerSql('other')}
-     AND (${alias}.entity_slug IS NULL OR other.entity_slug = ${alias}.entity_slug OR other.source_markdown_slug = ${alias}.entity_slug)
-     AND ${REDERIVE_READABLE_SQL}
-     AND NOT EXISTS (
-       SELECT 1 FROM needs_rederive nr
-        WHERE nr.derived_table = 'facts'
-          AND nr.derived_id = other.id::text
-          AND nr.reason <> 'input_lowered'
-     )
-     AND (
-       (other.dimension IS NOT NULL AND other.row_num IS NULL AND (
-         other.entity_slug IS NULL OR (
-           oe.id IS NOT NULL
-           AND oe.deleted_at IS NULL
-           AND NOT EXISTS (
-             SELECT 1 FROM needs_rederive nre
-              WHERE nre.derived_table = 'pages'
-                AND nre.derived_id = oe.id::text
-                AND nre.reason <> 'input_lowered'
+async function tombstonePageFactsWithoutSurvivors(
+  tx: BrainEngine,
+  sourceId: string,
+  slug: string,
+  requestId: string,
+  actor: string,
+  candidates: readonly PageFactCandidate[],
+): Promise<PageFactCandidate[]> {
+  if (!candidates.length) return [];
+  const byVisibility = new Map<string, PageFactCandidate[]>();
+  for (const c of candidates) {
+    const group = byVisibility.get(c.visibility);
+    if (group) group.push(c);
+    else byVisibility.set(c.visibility, [c]);
+  }
+  const tombstoned: PageFactCandidate[] = [];
+  for (const [visibility, group] of byVisibility) {
+    const byHash = new Map<string, PageFactCandidate[]>();
+    for (const c of group) {
+      const bucket = byHash.get(c.fact_hash);
+      if (bucket) bucket.push(c);
+      else byHash.set(c.fact_hash, [c]);
+    }
+    const hashes = [...byHash.keys()];
+    for (let at = 0; at < hashes.length; at += SURVIVING_FACT_PROBE_BATCH) {
+      const hashBatch = hashes.slice(at, at + SURVIVING_FACT_PROBE_BATCH);
+      const batchCandidates = hashBatch.flatMap(h => byHash.get(h)!);
+      const rows = await tx.executeRaw<PageFactCandidate>(
+        `WITH incoming AS MATERIALIZED (
+          SELECT c.fact_hash, c.visibility, c.subject
+            FROM jsonb_to_recordset($4::text::jsonb) AS c(fact_hash text, visibility text, subject text)
+        ),
+        survivors AS MATERIALIZED (
+          SELECT DISTINCT gbrain_fact_fingerprint(other.fact) AS fact_hash,
+            other.entity_slug,
+            other.source_markdown_slug
+          FROM facts other
+          LEFT JOIN pages op
+            ON other.source_markdown_slug IS NOT NULL
+           AND op.source_id = other.source_id
+           AND op.slug = other.source_markdown_slug
+          LEFT JOIN pages oe
+            ON other.dimension IS NOT NULL
+           AND other.row_num IS NULL
+           AND other.entity_slug IS NOT NULL
+           AND oe.source_id = other.source_id
+           AND oe.slug = other.entity_slug
+          WHERE other.source_id = $1
+            AND other.visibility = $5
+            AND gbrain_fact_fingerprint(other.fact) = ANY($6::text[])
+            AND other.expired_at IS NULL
+            AND other.source_markdown_slug IS DISTINCT FROM $2
+            AND NOT ${extractedFromPageSql('other', '$2')}
+            AND NOT ${outcomeMarkerSql('other')}
+            AND ${REDERIVE_READABLE_SQL}
+            AND NOT EXISTS (
+              SELECT 1 FROM needs_rederive nr
+               WHERE nr.derived_table = 'facts'
+                 AND nr.derived_id = other.id::text
+                 AND nr.reason <> 'input_lowered'
+            )
+            AND (
+              (other.dimension IS NOT NULL AND other.row_num IS NULL AND (
+                other.entity_slug IS NULL OR (
+                  oe.id IS NOT NULL
+                  AND oe.deleted_at IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM needs_rederive nre
+                     WHERE nre.derived_table = 'pages'
+                       AND nre.derived_id = oe.id::text
+                       AND nre.reason <> 'input_lowered'
+                  )
+                )
+              ))
+              OR (NOT (other.dimension IS NOT NULL AND other.row_num IS NULL) AND (
+                other.source_markdown_slug IS NULL OR (
+                  op.id IS NOT NULL
+                  AND op.deleted_at IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM needs_rederive nrp
+                     WHERE nrp.derived_table = 'pages'
+                       AND nrp.derived_id = op.id::text
+                       AND nrp.reason <> 'input_lowered'
+                  )
+                )
+              ))
+            )
+        ),
+        keep_tombs AS MATERIALIZED (
+          SELECT i.fact_hash, i.visibility, i.subject
+            FROM incoming i
+           WHERE NOT EXISTS (
+             SELECT 1 FROM survivors s
+              WHERE s.fact_hash = i.fact_hash
+                AND (i.subject = '*' OR s.entity_slug = i.subject OR s.source_markdown_slug = i.subject)
            )
-         )
-       ))
-       OR (NOT (other.dimension IS NOT NULL AND other.row_num IS NULL) AND (
-         other.source_markdown_slug IS NULL OR (
-           op.id IS NOT NULL
-           AND op.deleted_at IS NULL
-           AND NOT EXISTS (
-             SELECT 1 FROM needs_rederive nrp
-              WHERE nrp.derived_table = 'pages'
-                AND nrp.derived_id = op.id::text
-                AND nrp.reason <> 'input_lowered'
-           )
-         )
-       ))
-     )
-  )`;
+        ),
+        ins AS (
+          INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason)
+          SELECT $1, k.visibility, k.subject, k.fact_hash, $3::uuid, $7, 'page purge'
+            FROM keep_tombs k
+          ON CONFLICT DO NOTHING
+        )
+        SELECT fact_hash, visibility, subject FROM keep_tombs`,
+        [sourceId, slug, requestId, JSON.stringify(batchCandidates), visibility, hashBatch, actor],
+      );
+      tombstoned.push(...rows);
+    }
+  }
+  return tombstoned;
 }
 
 /** The page's claims (facts filed on it, its takes) that the journal sweep searches for, bounded, trimmed, deduplicated. */
@@ -380,11 +443,9 @@ async function journalLookup<T>(row: WriteRequest, point: PurgeLookupPoint, slug
 
 /** The text-free tombstones of an owner-requested page purge: its facts, takes, and the content hash of the page and every retained version. */
 async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pageId: number, snapshot: PageSnapshot, requestId: string, actor: string,
-  stored: { hash: string | null; generation: number }, hashes: Set<string>): Promise<void> {
+  stored: { hash: string | null; generation: number }, hashes: Set<string>, candidates: readonly PageFactCandidate[]): Promise<PageFactCandidate[]> {
   const page = snapshot.page;
-  await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
-    SELECT DISTINCT f.source_id,f.visibility,COALESCE(f.entity_slug,'*'),gbrain_fact_fingerprint(f.fact),$3::uuid,$4,'page purge'
-    FROM facts f WHERE f.source_id=$1 AND ${pageFactsSql('f', '$2')} AND NOT ${outcomeMarkerSql('f')} AND NOT ${survivingOtherPageFactSql('f', '$2')} ON CONFLICT DO NOTHING`, [sourceId, slug, requestId, actor]);
+  const tombstonedFacts = await tombstonePageFactsWithoutSurvivors(tx, sourceId, slug, requestId, actor, candidates);
   await tx.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id)
     SELECT DISTINCT $1,$2,gbrain_fact_fingerprint(claim),$4::uuid FROM takes WHERE page_id=$3 ON CONFLICT DO NOTHING`, [sourceId, slug, pageId, requestId]);
   // Tombstone the content hash of the page and of every retained version, each as an import of that body would
@@ -415,6 +476,7 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
   }
   await tx.executeRaw(`INSERT INTO page_purges(source_id,content_hash,slug,request_id) SELECT $1,h,$3,$4::uuid FROM unnest($2::text[]) AS h
     ON CONFLICT (source_id,content_hash) DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id,purged_at=now()`, [sourceId, [...hashes], slug, requestId]);
+  return tombstonedFacts;
 }
 
 /** Inside the coordinated delete transaction, before the page row is deleted. */
@@ -669,11 +731,11 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     await assertDerivedPurgeGitConsumers(tx, row.worktree_id);
   }
   prepared.scrubbedDerived = derivedScrub;
-  const mirrorFacts = retention ? [] : await tx.executeRaw<{ fact_hash: string; visibility: string; subject: string }>(`SELECT DISTINCT gbrain_fact_fingerprint(f.fact) AS fact_hash,
-    f.visibility, COALESCE(f.entity_slug,'*') AS subject FROM facts f WHERE f.source_id=$1 AND ${pageFactsSql('f', '$2')} AND NOT ${outcomeMarkerSql('f')} AND NOT ${survivingOtherPageFactSql('f', '$2')}`, [sourceId, slug]);
+  const factCandidates = retention ? [] : await tx.executeRaw<PageFactCandidate>(`SELECT DISTINCT gbrain_fact_fingerprint(f.fact) AS fact_hash,
+    f.visibility, COALESCE(f.entity_slug,'*') AS subject FROM facts f WHERE f.source_id=$1 AND ${pageFactsSql('f', '$2')} AND NOT ${outcomeMarkerSql('f')}`, [sourceId, slug]);
   const mirrorTakes = retention ? [] : (await tx.executeRaw<{ claim_hash: string }>('SELECT DISTINCT gbrain_fact_fingerprint(claim) AS claim_hash FROM takes WHERE page_id=$1', [page.id])).map(t => t.claim_hash);
   const hashes = new Set<string>();
-  if (!retention) await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes);
+  const mirrorFacts = retention ? [] : await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes, factCandidates);
   if (!retention && derivedScrub.tombstonedFactIds.length) {
     noteBelief({ kind: 'purged', table: 'facts', ids: derivedScrub.tombstonedFactIds, request: row.id, markPurged: true });
   }
