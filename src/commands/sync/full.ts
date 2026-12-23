@@ -49,10 +49,12 @@ import {
   listEverCommittedPaths,
   listSkipWorktreePaths,
   massReconcileAllowed,
+  pagesBeforeArrivals,
   readSyncDeleteCaps,
   syncDeleteTrip,
   syncDeleteTripText,
 } from '../../core/sync-reconcile.ts';
+import { countMovedPages, readDeleteBaseline, type DeleteBaseline } from '../../core/sync-delete-baseline.ts';
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
@@ -107,6 +109,8 @@ export async function performFullSync(
   // PGLite stays serial because its engine is single-connection. Routes the
   // policy through autoConcurrency() so it stays consistent with incremental
   // sync and the jobs handler.
+  const baseline = opts.sourceId ? await readDeleteBaseline(engine, opts.sourceId, `full:${opts.strategy ?? 'markdown'}:${gitRelativePath(gitContextRoot, syncScopeRoot)}`) : null;
+  await baseline?.keep();
   const FULL_SYNC_LARGE_MARKER = Number.MAX_SAFE_INTEGER;
   const fullConcurrency = autoConcurrency(engine, FULL_SYNC_LARGE_MARKER, opts.concurrency);
   slog(`Running full import of ${syncScopeRoot}${fullConcurrency > 1 ? ` (${fullConcurrency} workers)` : ''}...`);
@@ -213,7 +217,7 @@ export async function performFullSync(
   class UnreadablePathsAbort extends Error {}
   let reconcileResult: { deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] } | null = null;
   const advanceFull = async (): Promise<void> => {
-    reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds });
+    reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, baseline });
     // #12104: abort before advancing last_commit (and before applySyncFailureGate
     // acknowledges/auto-skips failures) when unreadable paths prevented checking
     // live pages or walking non-excluded directories.
@@ -521,9 +525,9 @@ async function reconcileFullSyncDeletes(
   engine: BrainEngine,
   opts: SyncOpts,
   input: { company: ReturnType<typeof currentCompanyBrainSync>; gitContextRoot: string; syncScopeRoot: string; slugRoot: string | undefined;
-    metafilePages: MetafilePagesMode; previousCommit: string | null; holds: LegacyHolds | null },
+    metafilePages: MetafilePagesMode; previousCommit: string | null; holds: LegacyHolds | null; baseline: DeleteBaseline | null },
 ): Promise<{ deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] }> {
-  const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds } = input;
+  const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, baseline } = input;
   // #1970 (F-A): runImport is import-only — it never purges pages whose backing
   // file was deleted since the last sync. A full re-import is authoritative for
   // the whole tree, so reconcile deletes here too (this is what makes the
@@ -546,7 +550,7 @@ async function reconcileFullSyncDeletes(
   let reconciledDeletes = 0;
   const reexportFailures: ReexportFailure[] = [];
   const uncheckable: UncheckablePath[] = [];
-  if (opts.sourceId) {
+  if (opts.sourceId && baseline) {
     const sid = opts.sourceId;
     // GBRA-150: a metafile-named row is reconcilable exactly when the walk would collect its file: its bytes on disk, or,
     // for a file gone since the last sync, its blob at that commit. A bare or root one keeps its page (#1433).
@@ -587,8 +591,8 @@ async function reconcileFullSyncDeletes(
     // #5988 (E13): the old page of a held rename keeps its origin until the
     // renamed file imports; its file being gone does not make it stale.
     const heldOrigins = await heldRenameOrigins(engine, sid);
-    const rows = (await engine.executeRaw<{ slug: string; source_path: string | null }>(
-      `SELECT slug, source_path FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`,
+    const rows = (await engine.executeRaw<{ id: number; slug: string; source_path: string | null }>(
+      `SELECT id, slug, source_path FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`,
       [sid],
     )).filter(row => !heldOrigins.has(row.source_path!));
     // #774: a scoped full sync is authoritative ONLY for its scope — pages
@@ -609,10 +613,11 @@ async function reconcileFullSyncDeletes(
       // from pre-gate releases survive reconcile (their file still exists —
       // deleting the row would be silent data loss; cross-model finding).
       (unsyncableReason(p, reconcileSyncOpts) === 'malformed-path' && isPoisonedPath(p));
+    const inScope = (p: string) => (scopePrefix === '' || p.startsWith(scopePrefix)) && reconcileEligible(p);
     const rawPlan = planReconcileDeletes(
       rows,
       currentFiles,
-      p => (scopePrefix === '' || p.startsWith(scopePrefix)) && reconcileEligible(p),
+      inScope,
     );
     const pathBySlugAll = new Map(rows.map(r => [r.slug, r.source_path]));
     let staleSlugs = rawPlan.staleSlugs;
@@ -639,12 +644,18 @@ async function reconcileFullSyncDeletes(
         sid, rowRoot, gitContextRoot, staleSlugs, pathBySlug: pathBySlugAll, holds,
       });
     }
+    // #13107: the limits count the pages there were before this sync's new files (or before those of the sync that first
+    // withheld), so new files never make missing ones look few. A file that only moved is not missing.
+    const reconcilableCount = pagesBeforeArrivals(rawPlan.reconcilableCount, rows.filter(row => Number(row.id) <= baseline.newestPage && inScope(row.source_path!.replace(/\\/g, '/'))).length);
+    const moved = staleSlugs.length > 0 && reconcilableCount < rawPlan.reconcilableCount ? await countMovedPages(engine, sid, staleSlugs, baseline.newestPage) : 0;
     const plan = {
-      ...rawPlan,
       staleSlugs,
-      massDelete: rawPlan.reconcilableCount > MASS_RECONCILE_MIN_PAGES && staleSlugs.length > rawPlan.reconcilableCount * MASS_RECONCILE_RATIO,
+      reconcilableCount,
+      massDelete: reconcilableCount > MASS_RECONCILE_MIN_PAGES && staleSlugs.length - moved > reconcilableCount * MASS_RECONCILE_RATIO,
     };
+    let withheld = false;
     if (plan.staleSlugs.length > 0 && plan.massDelete && !massReconcileAllowed()) {
+      withheld = true;
       // #2828 mass-delete safety valve: a reconcile that would sweep more than
       // half of the pages this strategy manages, on a source with a non-trivial
       // number of them, is almost always a path-comparison bug or the wrong repo
@@ -692,11 +703,12 @@ async function reconcileFullSyncDeletes(
       }
       // #7130: the absolute caps (sync.max_deletes, sync.max_delete_ratio) brake a full reconcile below the 50% valve too.
       const caps = await readSyncDeleteCaps(engine, sid);
-      const trip = syncDeleteTrip(deletableSlugs.length, plan.reconcilableCount, caps);
+      const trip = syncDeleteTrip(Math.max(0, deletableSlugs.length - moved), plan.reconcilableCount, caps);
       if (trip && !massReconcileAllowed()) {
         serr(`\n  WARNING: refusing to reconcile-delete ${deletableSlugs.length} of ${plan.reconcilableCount} file-backed page(s) for source '${sid}' (${syncDeleteTripText(trip, caps)}). ` +
           `No pages were deleted. Check the checkout first; if the removal is intended, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>) or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1.`);
         deletableSlugs = [];
+        withheld = true;
       }
       if (dbOnlySlugs.length > 0) {
         let reExported = 0;
@@ -774,6 +786,7 @@ async function reconcileFullSyncDeletes(
         }
       }
     }
+    if (!withheld && uncheckable.length === 0) await baseline.clear();
   }
   return { deleted: reconciledDeletes, reexportFailures, uncheckable };
 }

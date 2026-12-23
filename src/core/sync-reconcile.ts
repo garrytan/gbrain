@@ -82,6 +82,14 @@ export async function readSyncDeleteCaps(engine: { getConfig(key: string): Promi
   return { maxDeletes, maxDeleteRatio };
 }
 
+/**
+ * #13107: how many pages the delete limits are judged against: the pages there were `before` new files came in, so new files
+ * never make missing ones look few. A source of at most `MASS_RECONCILE_MIN_PAGES` pages has no 50% valve to keep.
+ */
+export function pagesBeforeArrivals(reconcilable: number, before: number): number {
+  return before > MASS_RECONCILE_MIN_PAGES ? Math.min(before, reconcilable) : reconcilable;
+}
+
 /** The limit `deletes` deletions out of `reconcilable` file-backed pages go over, or null. */
 export function syncDeleteTrip(deletes: number, reconcilable: number, caps: SyncDeleteCaps): SyncDeleteTrip | null {
   if (deletes <= 0) return null;

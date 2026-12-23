@@ -19,7 +19,8 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { massReconcileAllowed, readSyncDeleteCaps, syncDeleteTrip, type SyncDeleteCaps, type SyncDeleteTrip } from '../sync-reconcile.ts';
+import { readDeletesWithheld } from './sync-markers.ts';
+import { massReconcileAllowed, pagesBeforeArrivals, readSyncDeleteCaps, syncDeleteTrip, type SyncDeleteCaps, type SyncDeleteTrip } from '../sync-reconcile.ts';
 import { syncClassAction, type SyncClass, type SyncClassAction } from './sync-classify.ts';
 import { readBlobs } from './sync-git-stream.ts';
 import type { ShadowLevel, ShadowPath } from './sync-pass.ts';
@@ -97,7 +98,9 @@ export async function buildConvergenceReceipt(engine: BrainEngine, level: Shadow
   const ratio = level.reconcilable ? deletes.length / level.reconcilable : 0;
   // #7130: the same limits the pass applies (sync-pass-apply.ts): the 50% valve and the absolute caps.
   const caps = deletes.length ? await readSyncDeleteCaps(engine, level.sourceId) : null;
-  const trip = caps ? syncDeleteTrip(deletes.length, level.reconcilable, caps) : null;
+  // #13107: a set the last pass withheld is judged against the pages of that time, as the pass does.
+  const before = deletes.length ? (await readDeletesWithheld(engine, level.sourceId, level.incarnation))?.reconcilable : undefined;
+  const trip = caps ? syncDeleteTrip(deletes.length, pagesBeforeArrivals(level.reconcilable, before ?? level.reconcilable), caps) : null;
   const tripped = trip !== null;
   const verdict = !tripped ? 'apply' : massReconcileAllowed() ? 'allowed_by_env' : 'withheld';
   for (const entry of level.paths) {
