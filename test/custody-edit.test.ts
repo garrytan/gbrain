@@ -223,7 +223,7 @@ file="\${@: -1}"; cat "$file"
 while IFS= read -r -t 60 line; do case "$line" in
   save*) sed -i.old "s/on disk only/$(printf %s "\${line#save }")/" "$file"; rm -f "$file.old"; echo SAVED;;
   helper) ${process.platform === 'darwin' ? '' : '( '}perl -e 'use POSIX "setsid"; setsid(); $SIG{$_} = "IGNORE" for qw(TERM HUP INT); $| = 1; print "HELPER $$.\\n"; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; open STDIN, "</dev/null"; open my $f, "<", "demo.yaml"; sleep 60' &${process.platform === 'darwin' ? '' : ' )'};;
-  other*) chmod -f u+w "\${line#other }"; echo 'my own notes' > "\${line#other }"; echo OTHER;;
+  other*) mkdir -p "\$(dirname "\${line#other }")"; chmod -f u+w "\${line#other }"; echo 'my own notes' > "\${line#other }"; echo OTHER;;
   quit) exit 0;;
   crash) kill -9 $$;;
 esac; done
@@ -323,14 +323,14 @@ describe.skipIf(!ptySupported() || !['linux', 'darwin'].includes(process.platfor
     const { m, key, session, canary } = await openReal(), [folder] = editFolders();
     session.send('save other words\r'); await session.waitFor(/SAVED/, { timeoutMs: 10_000 });
     // Names that look like an editor's own files are no exception.
-    const names = ['notes.txt', 'demo.yaml.saved', 'demo.yaml.save', 'demo.yaml~', '.demo.yaml.swp', 'editor-home', 'lock', 'editor-temp/draft'];
+    const names = ['notes.txt', 'demo.yaml.saved', 'demo.yaml.save', 'demo.yaml~', '.demo.yaml.swp', 'editor-home', 'lock', 'editor-temp/draft', 'editor-temp/version/draft', 'editor-temp/v123456/1', 'editor-temp/nvim.user/abcdef/0', 'demo.yaml.save.d/draft'];
     for (const [index, name] of names.entries()) { session.send(`other ${name}\r`); await session.waitFor(new RegExp(`(?:OTHER[^]*){${index + 1}}`), { timeoutMs: 10_000 }); }
     session.send('quit\r');
     expect(await session.waitForExit(20_000)).toBe(1);
     const inside = process.platform === 'darwin' ? join(folder!, 'disk') : folder!;
     const shown = session.visible().replace(/\s/g, '');
     expect([editFolders(), existsSync(join(inside, 'demo.yaml')), await text(m, 'demo', key)]).toEqual([[folder!], false, `${canary} other words\n`]);
-    for (const name of names) expect([name, readFileSync(join(inside, name), 'utf8'), shown.includes(join(inside, name))]).toEqual([name, 'my own notes\n', true]);
+    for (const name of names) expect([name, readFileSync(join(inside, name), 'utf8'), shown.includes(join(inside, name.startsWith('demo.yaml.save.d') ? dirname(name) : name))]).toEqual([name, 'my own notes\n', true]);
     expect((await m.run(['status'])).json.leftovers).toMatchObject([{ kind: 'open_edit', path: folder! }]);
   }, 60_000);
 

@@ -32,21 +32,28 @@ export interface Text { name: string; rescue: boolean }
 export interface Removed { gone: boolean; kept: string[] }
 export interface MemoryFolder { /** Where the text goes. */ path: string; /** What a later command names. */ root: string; remove(text?: Text): Removed }
 
-const SYSTEM_FILES = MAC ? ['.metadata_never_index', '.fseventsd', '.Trashes', '.TemporaryItems', '.DS_Store', '.Spotlight-V100'] : [];
-/** Deletes what is known and gives the paths of the rest. The editors in `editor.ts` make no backup, swap or lock files. */
-function clear(folder: string, shown: string, text: Text | undefined): string[] {
-  const kept: string[] = [], temp = join(folder, EDITOR_TEMP);
-  const isRescue = (name: string): boolean => text?.rescue === true && name.startsWith(`${text.name}.save`) && /^(?:\.\d+)?$/.test(name.slice(text.name.length + 5));
-  for (const item of existsSync(temp) ? readdirSync(temp, { withFileTypes: true }) : []) {
-    // Vim's and Neovim's temporary folders, Neovim's socket, and what Emacs writes when it compiles its own library.
-    if (item.isDirectory() ? /^(?:v[^.]{6}|nvim\..+|libgccjit-.{6})$/.test(item.name) : item.isSocket() || /^emacs-async-comp-.+\.el$/.test(item.name)) rmSync(join(temp, item.name), { recursive: true, force: true });
-    else kept.push(join(shown, EDITOR_TEMP, item.name));
+/** What macOS keeps on every disk for itself. */
+const SYSTEM_FILES = MAC ? ['.fseventsd', '.Spotlight-V100', '.metadata_never_index', '.DS_Store'] : [];
+const EMPTY_FOLDERS = [EDITOR_TEMP, ...(MAC ? ['.Trashes', '.TemporaryItems'] : [])];
+/** Takes away folders with no file in them, and sockets, which hold nothing. */
+function emptied(path: string, shown: string, kept: string[]): void {
+  for (const item of readdirSync(path, { withFileTypes: true })) {
+    if (item.isDirectory()) emptied(join(path, item.name), join(shown, item.name), kept);
+    else if (item.isSocket()) rmSync(join(path, item.name));
+    else kept.push(join(shown, item.name));
   }
-  for (const name of readdirSync(folder)) {
-    const path = join(folder, name);
-    if (name === EDITOR_TEMP) { if (readdirSync(path).length === 0) rmdirSync(path); }
-    else if (name === text?.name || isRescue(name) || SYSTEM_FILES.includes(name) || [LOCK, EDITOR_HOME].includes(name) && lstatSync(path).size === 0) rmSync(path, { recursive: true, force: true });
-    else kept.push(join(shown, name));
+  if (readdirSync(path).length === 0) rmdirSync(path);
+}
+/** Deletes what is known and gives the paths of the rest. A name counts only for the text itself and what nano saves of it. The editors in `editor.ts` make no other files that stay. */
+function clear(folder: string, shown: string, text: Text | undefined): string[] {
+  const kept: string[] = [];
+  const isText = (name: string): boolean => name === text?.name || text?.rescue === true && name.startsWith(`${text.name}.save`) && /^(?:\.\d+)?$/.test(name.slice(text.name.length + 5));
+  for (const item of readdirSync(folder, { withFileTypes: true })) {
+    const path = join(folder, item.name);
+    if (SYSTEM_FILES.includes(item.name)) rmSync(path, { recursive: true, force: true });
+    else if (item.isDirectory() && EMPTY_FOLDERS.includes(item.name)) emptied(path, join(shown, item.name), kept);
+    else if (!item.isDirectory() && (isText(item.name) || [LOCK, EDITOR_HOME].includes(item.name) && lstatSync(path).size === 0)) rmSync(path);
+    else kept.push(join(shown, item.name));
   }
   return kept;
 }

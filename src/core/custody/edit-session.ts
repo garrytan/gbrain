@@ -73,7 +73,7 @@ const homeIn = (folder: string): string => join(folder, EDITOR_HOME);
 const quietEnv = (folder: string, given: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(Object.entries(given).filter(([name]) => /^(?:PATH|TERM|COLORTERM|TERMINFO|TERMINFO_DIRS|LANG|LC_[A-Z]+)$/.test(name))),
   ...Object.fromEntries(['HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME'].map(name => [name, homeIn(folder)])),
-  TMPDIR: join(folder, EDITOR_TEMP), XDG_RUNTIME_DIR: join(folder, EDITOR_TEMP), NVIM_LOG_FILE: '/dev/null', SHELL: '/bin/false',
+  TMPDIR: join(folder, EDITOR_TEMP), XDG_RUNTIME_DIR: join(folder, EDITOR_TEMP), NVIM_LOG_FILE: '/dev/null', EMACS_INHIBIT_AUTOMATIC_NATIVE_COMPILATION: '1', SHELL: '/bin/false',
 });
 /** More than any credential takes as text. */
 const MAX_TEXT_BYTES = 3 * 1024 * 1024;
