@@ -1,17 +1,16 @@
 import type { BrainEngine, TakeBatchInput } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { rederiveOwnerSql, rederiveRowIdSql } from '../core/facts/purge-schema.ts';
-import { makeManifestKey } from './migrate-resume.ts';
 
 /**
  * Copies the `needs_rederive` marks to the target after every page, timeline row and fact has landed, so a row a purge
  * or a trust lowering hid on the source stays hidden on the target. Page, timeline and take ids are reassigned by the
- * copy, so those marks are matched by the row's identity (marked takes are seeded on the target by `(page_id, row_num)`
- * so a later `extract-takes` upserts in place and keeps the hold); fact ids travel unchanged. Each mark lands under the
+ * copy, so those marks are matched by the row's identity (a marked take missing from the target is seeded by
+ * `(page_id, row_num)`, so a later `extract-takes` upserts in place and keeps the hold); fact ids travel unchanged. Each mark lands under the
  * source of the row it names (#10924: an older release filed a cross-source mark under the purged input's source), and a
- * `derived_id` that is not a row id never reaches a bigint cast. Returns the marks written.
+ * `derived_id` that is not a row id never reaches a bigint cast. `only` copies the marks on takes, or all the others. Returns the marks written.
  */
-export async function copyMigrationNeedsRederive(source: BrainEngine, target: BrainEngine): Promise<number> {
+export async function copyMigrationNeedsRederive(source: BrainEngine, target: BrainEngine, only?: 'takes' | 'others'): Promise<number> {
   let rows: Array<{
     derived_table: string; derived_id: string; source_id: string | null;
     request_id: string | null; reason: string; marked_at: string;
@@ -38,7 +37,7 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
          LEFT JOIN timeline_entries te ON n.derived_table = 'timeline_entries' AND te.id = n.row_id
          LEFT JOIN pages tep ON tep.id = te.page_id
          LEFT JOIN takes t ON n.derived_table = 'takes' AND t.id = n.row_id
-         LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL`,
+         LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL${only ? ` WHERE (n.derived_table = 'takes') = ${only === 'takes'}` : ''}`,
     );
   } catch (err) { // silent-read-ok: older pre-needs_rederive schema has no table to copy; real read errors still throw
     rethrowCapabilityRefusal(err);
@@ -83,7 +82,11 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
         affectedPages.set(key, { slug: tp.slug, source_id: tp.source_id });
       }
       if (batch.size > 0) {
-        await tx.addTakesBatch([...batch.values()]);
+        // A take the copy already brought over keeps its grade and trust; only a missing one is seeded.
+        for (const t of await tx.executeRaw<{ page_id: number; row_num: number }>('SELECT page_id, row_num FROM takes WHERE page_id = ANY($1::int[])', [[...new Set([...batch.values()].map(t => t.page_id))]])) {
+          batch.delete(`${t.page_id}:${t.row_num}`);
+        }
+        if (batch.size > 0) await tx.addTakesBatch([...batch.values()]);
         if (typeof tx.setEmotionalWeightBatch === 'function') {
           await tx.setEmotionalWeightBatch([...affectedPages.values()].map(p => ({ ...p, weight: 0 })));
         }
@@ -137,6 +140,11 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
   return typeof target.transaction === 'function' ? target.transaction(writeTarget) : writeTarget(target);
 }
 
+/** One key per page. A source id never has a colon, so only a default-source slug that has `::` needs its source spelled out. */
+export function makeManifestKey(sourceId: string, slug: string): string {
+  return sourceId === 'default' && !slug.includes('::') ? slug : `${sourceId}::${slug}`;
+}
+
 /**
  * Copies the event timeline rows (`event_page_id` set) once every page exists on the target, each with its event page,
  * so a mark or delete of the event page still hides the row there. `copyPageToTarget` copies a page's own rows only: an
@@ -146,18 +154,17 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
 export async function copyMigrationEventTimeline(source: BrainEngine, target: BrainEngine, failedKeys: ReadonlySet<string> = new Set()): Promise<number> {
   const scanned = await source.executeRaw<{
     page_slug: string; page_source_id: string; event_slug: string | null; event_source_id: string | null;
-    date: string; source: string; summary: string; detail: string | null; is_event: boolean; event_deleted: boolean;
+    date: string; source: string; summary: string; detail: string | null; is_event: boolean;
   }>(
     `SELECT p.slug AS page_slug, p.source_id AS page_source_id, ep.slug AS event_slug, ep.source_id AS event_source_id,
             te.date::text AS date, te.source, te.summary, te.detail,
-            (te.event_page_id IS NOT NULL) AS is_event, (ep.deleted_at IS NOT NULL) AS event_deleted
+            (te.event_page_id IS NOT NULL) AS is_event
        FROM timeline_entries te JOIN pages p ON p.id = te.page_id LEFT JOIN pages ep ON ep.id = te.event_page_id
-      WHERE p.deleted_at IS NULL AND (te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%')
+      WHERE te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%'
       ORDER BY te.id`);
   const allEvents = scanned.filter(r => r.is_event && r.event_slug != null && r.event_source_id != null);
   const liveEvents = allEvents.filter(
-    r => !r.event_deleted
-      && !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug))
+    r => !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug))
       && !failedKeys.has(makeManifestKey(r.event_source_id!, r.event_slug!)),
   );
   const allPlainPrefixed = scanned.filter(r => !r.is_event);

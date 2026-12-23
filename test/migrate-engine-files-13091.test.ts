@@ -944,7 +944,6 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(resTargetRelax.copied).toBe(0);
     expect(resTargetRelax.failed).toHaveLength(2);
     expect(resTargetRelax.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
-    expect(resTargetRelax.failed.every((f) => f.reason.includes("the target's setting search.remote_private_pages differs from the source"))).toBe(true);
     await target.executeRaw("DELETE FROM config WHERE key = 'search.remote_private_pages'");
 
     // Case 3: target schema version < 285

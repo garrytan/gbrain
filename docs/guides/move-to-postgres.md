@@ -422,19 +422,10 @@ the agent reruns the command. Details:
 - Postgres to PGLite (`gbrain migrate --to pglite`) always uses the legacy
   copier and refuses brains with history.
 - Postgres to Postgres moves use `pg_dump` or the provider's tooling.
-
-An interrupted copy continues when you run the same `gbrain migrate` command
-again. If a page it already copied has changed on either side, it refuses and
-leaves both brains as they are. Your current brain stays the active one until
-the target matches it.
-
-| What you see | What to do |
-|---|---|
-| `The target no longer holds any page the previous run copied` | Nothing. The copy starts from the beginning. |
-| `Cannot continue the interrupted migration` | If the target holds anything you need, save it first. Then run the command again with `--force`, which empties the target and copies everything as it is now, or choose an empty target. |
-| `an older gbrain version started it` | The same as above. `--force` keeps the settings that are on the target, also ones you have since removed from your brain, so an empty target is safer. |
-| `the target does not match the source` | Something wrote to your brain during the copy. Stop it, then run the command the message names. |
-| `the target's setting <name> differs from the source`, or `the target has the setting <name> and the source does not` | An earlier run may have copied an old value. Change or remove it on the target, or choose an empty target. |
+- The legacy copier brings deleted pages along, still deleted, and refuses a
+  brain with folder rules. Move such a brain to Postgres with graduation. It
+  can't move to PGLite yet. Attachments and takes on deleted pages stay in the
+  old database; the command says how many before it copies.
 
 ## Known limits
 

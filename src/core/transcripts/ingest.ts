@@ -51,6 +51,8 @@ import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { clientRequestUuid } from '../persistence/preconditions.ts';
 import { digest } from '../persistence/digest.ts';
 import { classifyItemFailure, ItemRun } from '../item-failure.ts';
+import { mayHaveLibrary } from '../engine-sql/libraries.ts';
+import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
@@ -262,7 +264,7 @@ export async function runTranscriptsIngest(
   const redactionPatterns = loadImportRedactionPatterns(opts.userPatternsPath);
   const coordinator = !opts.dryRun && opts.context && await managedPersistenceEnabled(engine) ? opts.context : null;
   const items = new ItemRun('transcripts.ingest_session');
-  // Read with the first session that renders. A dry run reads nothing from the brain: it plans every session as a
+  // Read with the first session that renders. A dry run doesn't look at stored pages: it plans every session as a
   // new one-page session at the default ceiling.
   let pageCeiling: number | undefined;
   let ownerStamp: SpeakerOwnerStamp | null | undefined;
@@ -314,7 +316,7 @@ export async function runTranscriptsIngest(
         }
         const session = step.value;
         result.sessionsSeen++;
-        opts.onSession?.(session.meta.sessionId);
+        opts.onSession?.(session.unchecked?.safeId ?? session.meta.sessionId);
         const lastTs = lastMessageTs(session.messages);
         if (lastTs && lastTs > result.maxSessionTs) result.maxSessionTs = lastTs;
 
@@ -335,7 +337,7 @@ export async function runTranscriptsIngest(
         }
 
         const outcome: IngestSessionOutcome = {
-          sessionId: session.meta.sessionId,
+          sessionId: session.unchecked?.safeId ?? session.meta.sessionId,
           harness: opts.provider ?? session.meta.harness,
           baseSlug: '',
           parts: 0,
@@ -351,6 +353,16 @@ export async function runTranscriptsIngest(
         if (!session.meta.startedAt && !session.messages.some(m => m.timestamp)) {
           outcome.skipped = 'no_timestamp';
           result.sessionsSkippedNoTimestamp++;
+          step = await gen.next();
+          continue;
+        }
+
+        // Asked again each time: a library can be attached while a long import runs.
+        if (session.unchecked && (session.unchecked.always || await mayHaveLibrary(engine))) {
+          outcome.error = "not saved: the file doesn't show clearly what a gbrain tool returned, so gbrain can't check the conversation for text from a reference library";
+          outcome.code = TOOL_RESULTS_MISSING;
+          result.sessionsErrored++;
+          result.cleanScan = false;
           step = await gen.next();
           continue;
         }
