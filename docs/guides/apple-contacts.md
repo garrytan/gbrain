@@ -90,7 +90,7 @@ Phone numbers written without a country code are read as `identity.phone_country
 - **A second person page with the same email or phone.** The facts already on the first page stay, and the contact is
   listed under identity reviews until you decide.
 - **Your own changes stay.** A row you replaced, withdrew, purged or deleted from the page isn't written again while the
-  contact says the same, also when the person stops matching for a while. A new company, job title or group in Contacts is written as usual. One exception: `--full` writes
+  contact says the same, also when the page is renamed or the person stops matching for a while. A new company, job title or group in Contacts is written as usual. One exception: `--full` writes
   a line you deleted by hand from the page again.
 - **A contact you linked yourself** (`gbrain dedupe confirm`) gives the person page facts only while the two share an email
   or phone. When that ends, the rows come off and your link stays.

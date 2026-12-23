@@ -197,9 +197,10 @@ export async function retirePersonFactsBeforeRemove(engine: BrainEngine, sourceI
  * What the last run brought one person page to: the contact its facts come from and each claim it was given (hashed).
  * A claim listed here and missing from the page was ended by someone (replaced, withdrawn, deleted from the page), so
  * it is not written again until the contact stops saying it and says it anew; once the page no longer follows that
- * contact, ended keeps it with the contact that says it. Kept in the source's saved state.
+ * contact, ended keeps it with the contact that says it. page is the page's id: the record follows a renamed page and is not
+ * another page's that takes its name. Kept in the source's saved state.
  */
-export interface AppliedFacts { contact: string; claims: string[]; ended?: Record<string, string> }
+export interface AppliedFacts { contact: string; claims: string[]; ended?: Record<string, string>; page?: number }
 export type AppliedFactsByPage = Record<string, AppliedFacts>;
 
 const claimKey = (claim: string) => createHash('sha256').update(claim.replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex').slice(0, 16);
@@ -224,6 +225,8 @@ interface PersonFactsView {
   keysOf: (page: Pick<Page, 'frontmatter'>) => string[];
   /** What the owner had decided (ownerDecided). */
   decided: string;
+  /** By live page with an email, a phone or a row: its id. */
+  ids: Map<string, number>;
   /** By live page: this source's active rows. */
   rows: Map<string, string[]>;
   /** Contacts nothing can be decided about: the contact page does not say what Contacts says, the owner purged a page that said it, or two or more person pages match. */
@@ -255,11 +258,11 @@ async function readPersonFactsView(engine: BrainEngine, contactsSourceId: string
   const keysOf = (emails: string[], phones: string[]) => new Set([...emails.map(v => identityEmailKey(v)), ...phones.map(v => canonicalPhone(v, run.countryCode))].filter((k): k is string => !!k));
   const readable = (await engine.executeRaw<{ id: string }>(`SELECT id FROM sources WHERE archived IS NOT TRUE AND COALESCE(config->>'kind','') NOT IN (${CONNECTOR_KINDS_SQL})`)).map(r => r.id);
   const personKeys = ({ frontmatter: fm }: Pick<Page, 'frontmatter'>) => [...keysOf([fm.email, fm.emails].flatMap(strings), [fm.phone, fm.phones].flatMap(strings))].sort();
-  const people = new Map<string, Set<string>>(), live = new Set<string>(), keys = new Map<string, string>();
-  for (const p of await engine.executeRaw<{ source_id: string; slug: string; frontmatter: Record<string, unknown> | string }>(
-    `SELECT source_id, slug, ${fieldsJson('email', 'emails', 'phone', 'phones')} FROM pages WHERE type='person' AND deleted_at IS NULL AND source_id=ANY($1::text[]) AND frontmatter ?| ARRAY['email','emails','phone','phones']`, [readable])) {
+  const people = new Map<string, Set<string>>(), ids = new Map<string, number>(), keys = new Map<string, string>();
+  for (const p of await engine.executeRaw<{ id: number; source_id: string; slug: string; frontmatter: Record<string, unknown> | string }>(
+    `SELECT id, source_id, slug, ${fieldsJson('email', 'emails', 'phone', 'phones')} FROM pages WHERE type='person' AND deleted_at IS NULL AND source_id=ANY($1::text[]) AND frontmatter ?| ARRAY['email','emails','phone','phones']`, [readable])) {
     const page = pageKey(p), own = personKeys({ frontmatter: object(p.frontmatter) });
-    live.add(page);
+    ids.set(page, Number(p.id));
     keys.set(page, own.join());
     for (const key of own) people.set(key, (people.get(key) ?? new Set()).add(page));
   }
@@ -308,12 +311,12 @@ async function readPersonFactsView(engine: BrainEngine, contactsSourceId: string
   const rows = new Map<string, string[]>();
   const written = await engine.executeRaw<{ source_id: string; slug: string; fact: string }>(
     `SELECT source_id, COALESCE(source_markdown_slug,entity_slug) AS slug, fact FROM facts WHERE source=$1 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())`, [personFactSource(contactsSourceId)]);
-  const others = [...new Set(written.filter(r => r.slug && !live.has(pageKey(r))).map(r => r.slug))];
+  const others = [...new Set(written.filter(r => r.slug && !ids.has(pageKey(r))).map(r => r.slug))];
   if (others.length) {
-    for (const p of await engine.executeRaw<{ source_id: string; slug: string }>('SELECT source_id, slug FROM pages WHERE slug=ANY($1::text[]) AND source_id=ANY($2::text[]) AND deleted_at IS NULL', [others, readable])) live.add(pageKey(p));
+    for (const p of await engine.executeRaw<{ id: number; source_id: string; slug: string }>('SELECT id, source_id, slug FROM pages WHERE slug=ANY($1::text[]) AND source_id=ANY($2::text[]) AND deleted_at IS NULL', [others, readable])) ids.set(pageKey(p), Number(p.id));
   }
-  for (const row of written) if (live.has(pageKey(row))) rows.set(pageKey(row), [...rows.get(pageKey(row)) ?? [], row.fact]);
-  return { matching, keys, keysOf: personKeys, decided, rows, unsure, ambiguous };
+  for (const row of written) if (ids.has(pageKey(row))) rows.set(pageKey(row), [...rows.get(pageKey(row)) ?? [], row.fact]);
+  return { matching, keys, keysOf: personKeys, decided, ids, rows, unsure, ambiguous };
 }
 
 const appliedOf = (contact: ReadContact | null, ended: Record<string, string> = {}): AppliedFacts => ({ contact: contact?.id ?? '', claims: (contact?.claims ?? []).map(claimKey), ...(Object.keys(ended).length ? { ended } : {}) });
@@ -335,6 +338,22 @@ async function firstAppliedFacts(engine: BrainEngine, contactsSourceId: string, 
   }
   for (const page of rows.keys()) if (!matching.has(page) && holders[page]) applied[page] = { contact: holders[page]!, claims: [] };
   return applied;
+}
+
+/** Before anything is decided: a record goes where its page went, and none stays for another page that took the name. */
+async function followRenames(engine: BrainEngine, applied: AppliedFactsByPage, ids: ReadonlyMap<string, number>): Promise<void> {
+  const elsewhere = Object.entries(applied).filter(([page, last]) => last.page !== undefined && ids.get(page) !== last.page);
+  if (elsewhere.length) {
+    type Row = { id: number; source_id: string; slug: string; was?: string };
+    const now = new Map((await engine.executeRaw<Row>('SELECT id, source_id, slug FROM pages WHERE id=ANY($1::int[]) AND deleted_at IS NULL', [elsewhere.map(([, last]) => last.page)])).map(p => [Number(p.id), p]));
+    // A rename that found the new name already imported keeps that page's id, and leaves the alias.
+    const renamed = new Map((await engine.executeRaw<Row>(`SELECT p.id, p.source_id, p.slug, a.alias_slug AS was FROM slug_aliases a JOIN pages p ON p.source_id=a.source_id AND p.slug=a.canonical_slug AND p.deleted_at IS NULL
+      WHERE a.notes='rename' AND a.alias_slug=ANY($1::text[])`, [elsewhere.map(([page]) => page.split('\t')[1])])).map(p => [pageKey({ source_id: p.source_id, slug: p.was! }), p]));
+    const moved = elsewhere.flatMap(([page, last]) => { const to = now.get(last.page!) ?? renamed.get(page); return to ? [{ page, last, to }] : ids.has(page) ? [{ page, last, to: null }] : []; });
+    for (const { page } of moved) delete applied[page];
+    for (const { last, to } of moved) if (to) applied[pageKey(to)] ??= { ...last, page: Number(to.id) };
+  }
+  for (const [page, last] of Object.entries(applied)) if (last.page === undefined && ids.has(page)) last.page = ids.get(page)!;
 }
 
 export interface ReconcilePersonFacts {
@@ -363,6 +382,8 @@ export async function reconcilePersonFacts(engine: BrainEngine, contactsSourceId
   const view = await readPersonFactsView(engine, contactsSourceId, run);
   const { matching, rows, unsure } = view;
   const applied = run.applied ?? await firstAppliedFacts(engine, contactsSourceId, view, run.owed);
+  await followRenames(engine, applied, view.ids);
+  const record = (page: string, next: AppliedFacts) => { applied[page] = { ...next, page: view.ids.get(page) ?? applied[page]?.page }; };
   /** A deleted page can be restored, and an archived source brought back: what was applied there still counts then. */
   const mayReturn = async (page: string) => (await engine.executeRaw(
     'SELECT 1 FROM pages p JOIN sources s ON s.id=p.source_id WHERE p.source_id=$1 AND p.slug=$2 AND (p.deleted_at IS NOT NULL OR s.archived)', page.split('\t'))).length > 0;
@@ -386,22 +407,22 @@ export async function reconcilePersonFacts(engine: BrainEngine, contactsSourceId
     if (!contact && !have.length) {
       // Nothing written and nothing to write: what the contact stopped saying is forgotten, so it can be said anew.
       const next = appliedOf(before ?? null, endedOn(last, have, before?.id ?? ''));
-      if (before) applied[page] = next;
-      else if (last && !await mayReturn(page)) { if (next.ended) applied[page] = next; else delete applied[page]; }
+      if (before) record(page, next);
+      else if (last && !await mayReturn(page)) { if (next.ended) record(page, next); else delete applied[page]; }
       continue;
     }
     const next = appliedOf(contact, endedOn(last, have, contact?.id ?? '')), wanted = new Set(next.claims), given = new Set([...last?.claims ?? [], ...Object.keys(next.ended ?? {})]);
     if (!run.recheck && last?.contact === next.contact && last.claims.join() === next.claims.join() && have.every(fact => wanted.has(claimKey(fact)))) {
-      if (last.ended) applied[page] = next;
+      if (last.ended) record(page, next);
       continue;
     }
     const [source_id, slug] = page.split('\t') as [string, string];
     // Until the page is done: rows it was given count as this contact's, and what it was given before still does.
-    if (contact) applied[page] = { ...next, claims: last?.claims ?? [] };
+    if (contact) record(page, { ...next, claims: last?.claims ?? [] });
     const stillMatches = async (now: Page) => now.type === 'person' && view.keysOf(now).join() === view.keys.get(page) && (await ownerDecided(engine, contactsSourceId)).as === view.decided;
     try {
       const result = await syncPersonFacts(engine, contactsSourceId, { source_id, slug }, contact?.claims ?? [], run.log, { mayAdd: claim => !given.has(claimKey(claim)), addUntraced: run.recheck, stillMatches });
-      if (result !== 'skipped') applied[page] = next;
+      if (result !== 'skipped') record(page, next);
       else run.log(`[apple-contacts] ${contactsSourceId}: ${slug} changed while its facts were worked out; the next run works them out again`);
     } catch (error) { run.failed(slug, error); }
   }

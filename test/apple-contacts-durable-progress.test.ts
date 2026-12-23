@@ -12,6 +12,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SyncOpts } from '../src/commands/sync.ts';
+import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { runAppleContactsSync } from '../src/core/apple-contacts/apple-contacts-source.ts';
 import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/source-config.ts';
 import { appleContactsHelper } from '../src/core/apple/contacts-client.ts';
@@ -957,6 +958,40 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     stub.upsert(`c-${name}`, worker(name));
     await run();
     expect(await activeOn(slug)).toEqual(['Company: Bakery Example', ...FACTS]);
+  }, 60_000);
+
+  for (const full of [false, true]) for (const how of ['renamed', 'renamed twice', 'renamed onto a page already there'] as const) test(`a fact the user replaced stays replaced when the person page is ${how}, and a new page that takes the name starts afresh (${full ? 'full' : 'changes'})`, async () => {
+    const name = `ruth-${full}-${how.split(' ')[1] ?? 'once'}`, slug = `people/${name}-example`, to = `people/${name}-renamed-example`;
+    await person(name, `${name}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    await operationsByName.remember!.handler(ctxOf(), { fact: 'Company: Bakery Example', entity: slug, source_id: 'default', provenance: 'user: said on the phone', infer_entity: false, replaces: await factId(slug, FACTS[0]!) });
+    if (how === 'renamed onto a page already there') {
+      const page = (await engine.getPage(slug, { sourceId: 'default' }))!;
+      await engine.putPage(to, { type: page.type, title: page.title, compiled_truth: page.compiled_truth, timeline: page.timeline, frontmatter: page.frontmatter } as never, { sourceId: 'default' } as never);
+      await carryRenameIdentity(engine, 'default', slug, to);
+      await engine.softDeletePage(slug, { sourceId: 'default' });
+      await engine.executeRaw("DELETE FROM pages WHERE slug=$1 AND source_id='default'", [slug]);
+    } else if (how === 'renamed twice') { await engine.updateSlug(slug, `${slug}-between`, { sourceId: 'default' }); await engine.updateSlug(`${slug}-between`, to, { sourceId: 'default' }); }
+    else await engine.updateSlug(slug, to, { sourceId: 'default' });
+    const kept = ['Company: Bakery Example', ...FACTS.slice(1)];
+    expect(await activeOn(to)).toEqual(kept);
+    // Another person takes the old name, with a contact that says the very same.
+    await person(name, `${name}-namesake@example.invalid`);
+    stub.upsert(`c-${name}-namesake`, { ...worker(name), emails: [{ label: null, value: `${name}-namesake@example.invalid` }] });
+    for (let again = 0; again < 2; again++) {
+      await run({ full });
+      expect(await activeOn(to)).toEqual(kept);
+      expect(await activeOn(slug)).toEqual(FACTS);
+    }
+    stub.upsert(`c-${name}`, { ...worker(name), organization: 'Quarry Example' });
+    await run();
+    expect(await activeOn(to)).toEqual(['Company: Bakery Example', 'Company: Quarry Example', ...FACTS.slice(1)]);
+    stub.remove(`c-${name}`);
+    await run();
+    expect(await activeOn(to)).toEqual(['Company: Bakery Example']);
+    expect(await factsOf(id)).toEqual(FACTS);
   }, 60_000);
 
   test('a read of every contact the delete floor refused leaves the place in the change history where it was', async () => {

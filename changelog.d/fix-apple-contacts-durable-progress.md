@@ -9,7 +9,7 @@ important: data-loss
 - When one contact leaves a person page and another one matches it, the page gets the second contact's facts, whichever is read first.
 - A contact you match to one person after it waited for you now brings its Contacts groups to the person page along with its company and job title, on managed brains too.
 - If the contacts or your country code setting can't be read, that run changes no person page. Before, an unreadable setting was taken as country code 1.
-- A contact fact you replaced, withdrew or purged isn't written again while the contact still says the same, also with `--full`, or when the person stops matching the contact for a while.
+- A contact fact you replaced, withdrew or purged isn't written again while the contact still says the same, also with `--full`, when the person page is renamed, or when the person stops matching the contact for a while.
 - The weekly checkpoint purge keeps a contacts source's held deletions and waiting identity reviews (Apple and Google Contacts) for as long as the source exists.
 - A work you removed with `gbrain works remove` stays removed when a managed brain runs `gbrain sync --source <id> --reset-checkpoint` after a week with no sync. Before, it came back.
 
