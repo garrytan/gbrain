@@ -179,6 +179,7 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
       ['observer', 'observer', PROJ, ['work_read', 'work_claim']],
       ['verifier', 'verifier', PROJ, ['work_read', 'work_verify']],
       ['captain_elsewhere', 'captain', `${PROJ}-elsewhere`, CLAIMANT],
+      ['verifier_elsewhere', 'verifier', `${PROJ}-elsewhere`, ['work_read', 'work_verify']],
       ['captain_one', 'captain', `${PROJ}-one`, CLAIMANT],
       ['captain_two', 'captain', `${PROJ}-two`, CLAIMANT],
       ['captain_three', 'captain', `${PROJ}-three`, CLAIMANT],
@@ -452,6 +453,7 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
         captain_four: [await open('captain_four'), `${PROJ}-four`],
       };
       const unknownId = oid('P4-DOES-NOT-EXIST');
+      const foreignVerifier = await open('verifier_elsewhere');
       for (const [route, target] of [['repo-one', 'captain_one'], ['repo-two', 'captain_two']] as const) {
         const create = { source_repo: `${RUN}/${route}`, event_id: `evt-create-${route}`, title: 'routed task' };
         const made = await ok(liaison, 'work_create_objective', create);
@@ -471,11 +473,23 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
           const real = await denied(s, 'work_get_status', { project_id: target_project, objective_id: obj }, ['ERR_NOT_FOUND_OR_DENIED']);
           const fake = await denied(s, 'work_get_status', { project_id: target_project, objective_id: unknownId }, ['ERR_NOT_FOUND_OR_DENIED']);
           expect(real).toBe(fake);
+          expect(await denied(s, 'work_get_status', { project_id: project, objective_id: obj }, ['ERR_NOT_FOUND_OR_DENIED'])).toBe(real);
           await denied(s, 'work_claim', claimArgs(obj, 1, who, { project_id: target_project }), ['ERR_NOT_FOUND_OR_DENIED']);
           await denied(s, 'work_list_actionable', { project_id: target_project }, ['ERR_NOT_FOUND_OR_DENIED']);
         }
+        const home = captains[target]![1];
+        const closes = [];
+        for (const [project_id, id] of [[home, obj], [home, unknownId], [`${PROJ}-elsewhere`, obj]] as const) {
+          closes.push(await denied(foreignVerifier, 'work_verify_close', { ...closeArgs(id, 1, SHA_A), project_id }, ['ERR_NOT_FOUND_OR_DENIED']));
+        }
+        expect(new Set(closes).size).toBe(1);
         const claimed = await ok(captains[target]![0], 'work_claim', claimArgs(obj, 1, target, { project_id: captains[target]![1], isolation_domain: made.isolation_domain }));
-        expect([claimed.owner_principal, claimed.effect_count]).toEqual([target, 1]);
+        expect([claimed.owner_principal, claimed.worker_principal, claimed.effect_count]).toEqual([target, target, 1]);
+        for (const [who, [s, project]] of Object.entries(captains)) {
+          const listed = await ok(s, 'work_list_actionable', { project_id: project });
+          expect([who, listed.items.map((i: Body) => i.objective_id)]).toEqual([who, expect.not.arrayContaining([obj])]);
+          if (who === target) expect((await ok(s, 'work_list_actionable', { project_id: project, bucket: 'unclaimed_ready' })).items).toEqual([]);
+        }
       }
     }, TIMEOUT);
 
@@ -565,6 +579,7 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
       expect(elsewhere.total_count).toBe(0);
       expect(Object.keys(elsewhere.buckets).sort()).toEqual(['expired_lease', 'overdue_pickup', 'ready_to_verify', 'stalled_progress', 'stranded_completion', 'unclaimed_ready']);
       await denied(a, 'work_list_actionable', { project_id: '*' }, ['ERR_BLANKET_DATA_DENIED']);
+      for (const bucket of ['*', 'everything']) await denied(a, 'work_list_actionable', { project_id: PROJ, bucket }, ['ERR_BLANKET_DATA_DENIED', 'ERR_ADMIN_ACTION_DENIED']);
     }, TIMEOUT);
 
     test('the sweeper recovers each missed revision exactly once, across concurrent sweepers, and spares healthy work', async () => {
