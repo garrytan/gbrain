@@ -827,11 +827,14 @@ A forget never withdraws an active fact the caller cannot read; when one
 would be reached, the refusal keeps the `claim_linked:` prefix and names no fact.
 A withdrawal matches a claim without regard to capitals and punctuation, so
 forgetting "is -5 degrees" would also end "is 5 degrees". When a forget would
-end an active fact with different text, it is refused with `invalid_params`,
-message prefix `claim_similar:`, naming those facts by id, and nothing changes.
+end another fact with different text, also one that a newer fact already closed,
+it is refused with `invalid_params`, message prefix `claim_similar:`, naming
+those facts by id, and nothing changes.
 Show them to the user. If all of them should go, forget the first one again with
 `also` set to the named ids (an array of strings). A fact the caller cannot read
-is never named, and the refusal then says to ask on the brain host. Facts that
+is never named, and the refusal then says to ask on the brain host. A remote
+caller cannot end a fact more trusted than its own writes this way, whatever
+`also` says; the user forgets it on the brain host. Facts that
 differ only in the kind of quote marks or a closing period count as the same.
 In gbrain, a credential bound to one member withdraws only facts on its own
 member page, and a shared fact about itself (another fact it reads is refused

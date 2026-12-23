@@ -93,7 +93,7 @@ since the next reconcile would retire a restored row again.
 The dream consolidate phase records each cluster (`consolidation`, key `entity:<slug>:cluster:<ids>`,
 `adapters/fact-rows.ts`): a strict chain records each member's `valid_until`, `consolidated_at` and
 `consolidated_into` before it closes them (unmanaged and managed), a same-instant tie (#6023) is held `tie` with nothing
-written, and `--mode restore` reopens a chain (on a managed brain in one coordinated request), which the phase then leaves open.
+written, and `--mode restore` reopens a chain (on a managed brain in one coordinated request), which the phase then leaves open. A chain with a member whose claim a withdrawal or purge covers is refused (`withdrawn`, `purged`).
 
 Model-extracted facts publish through `publishExtractedFacts` (`adapters/extracted-facts.ts`, kind `extracted_facts`,
 key `page:<slug>:<writer>`), the path the conversation lane and the facts backstop move onto: a `whole_body` result

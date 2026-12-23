@@ -21,6 +21,7 @@ import { factRowIdentity, fenceRowKey, FACT_FENCE_KIND, publishFenceGeneration, 
 import { activateGeneration, generationKeyLock, itemSetHash, readLiveGeneration, recordHeld } from '../publish.ts';
 import { factsFenceHeld } from '../fence-evidence.ts';
 import { openedFactRowSql } from '../../persistence/context.ts';
+import { unbackedEntitySql, withdrawalCoversRowSql } from '../../facts/withdrawal-schema.ts';
 
 export const CONSOLIDATION_KIND = 'consolidation';
 
@@ -94,7 +95,8 @@ export async function projectFactFenceGeneration(tx: BrainEngine, input: { sourc
  */
 export async function restoreFactRow(tx: BrainEngine, sourceId: string, preimage: Record<string, unknown>): Promise<boolean> {
   const p = preimage as unknown as FactPreimage;
-  const rows = await tx.executeRaw<{ id: number }>(`UPDATE facts f SET expired_at=$4::timestamptz, valid_until=$5::timestamptz, superseded_by=$6::bigint,
+  // `fact` is written back unchanged so that the purge guard, which fires on that column, judges the row as well.
+  const rows = await tx.executeRaw<{ id: number }>(`UPDATE facts f SET fact=f.fact, expired_at=$4::timestamptz, valid_until=$5::timestamptz, superseded_by=$6::bigint,
       consolidated_at=$7::timestamptz, consolidated_into=$8::bigint,
       row_num=CASE WHEN $9::integer IS NULL OR f.row_num IS NOT DISTINCT FROM $9::integer THEN f.row_num
         WHEN NOT EXISTS (SELECT 1 FROM facts o WHERE o.source_id=f.source_id AND o.source_markdown_slug=f.source_markdown_slug AND o.row_num=$9::integer AND o.id<>f.id)
@@ -102,6 +104,17 @@ export async function restoreFactRow(tx: BrainEngine, sourceId: string, preimage
     WHERE f.source_id=$1 AND f.id=$2::bigint AND f.fact=$3 AND f.visibility=$10 RETURNING f.id`,
   [sourceId, p.id, p.fact, p.expired_at, p.valid_until, p.superseded_by, p.consolidated_at, p.consolidated_into, p.row_num, p.visibility]);
   return rows.length === 1;
+}
+
+/** Of the facts `ids`, those whose claim a withdrawal or a purge covers (the rule of the two guards on `facts`), with which of the two. */
+async function forgottenFacts(db: BrainEngine, sourceId: string, ids: readonly number[]): Promise<Map<number, 'withdrawn' | 'purged'>> {
+  const rows = await db.executeRaw<{ id: number; purged: boolean }>(`SELECT * FROM (SELECT f.id,
+      EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=f.source_id AND p.visibility=f.visibility AND p.fact_hash=gbrain_fact_fingerprint(f.fact)
+        AND (p.subject='*' OR p.subject=f.entity_slug OR ${unbackedEntitySql('f')})) AS purged,
+      EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
+        AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversRowSql('w', 'f')}) AS withdrawn
+    FROM facts f WHERE f.source_id=$1 AND f.id=ANY($2::bigint[])) covered WHERE purged OR withdrawn`, [sourceId, [...ids]]);
+  return new Map(rows.map(row => [Number(row.id), row.purged ? 'purged' : 'withdrawn']));
 }
 
 /** One consolidation chain's identity: a member's id, its claim and the close it carries. */
@@ -186,6 +199,10 @@ export const consolidationAdapter: GenerationAdapter<undefined> = {
     const rows = await factPreimages(engine, key.sourceId, ids);
     return new Map(rows.map(row => [`fact:${row.id}`, { key: `fact:${row.id}`, identityHash: memberIdentity(row), live: row.expired_at === null, owned: true, segmented: false,
       preimage: () => ({ json: row as unknown as Record<string, unknown>, bytes: JSON.stringify(row).length }) } satisfies ItemRow]));
+  },
+  async refuseRestore(db, key, itemKeys) {
+    const forgotten = await forgottenFacts(db, key.sourceId, itemKeys.map(itemKey => Number(itemKey.replace(/^fact:/, ''))));
+    return new Map([...forgotten].map(([id, why]) => [memberKey(id), why]));
   },
   legacyEvidence: async () => new Set(),
   publishItems: async () => { throw new Error('consolidation members publish through the consolidate phase'); },

@@ -509,7 +509,7 @@ src/core/facts/proposal-review.ts	execute_raw	3
 src/core/facts/proposal-supersede.ts	execute_raw	4
 src/core/facts/purge-overlay.ts	execute_raw	1
 src/core/facts/purge-reasons.ts	execute_raw	5
-src/core/facts/purge-verify.ts	execute_raw	2
+src/core/facts/purge-verify.ts	execute_raw	3	+1 #13216: a purge preview reads the text of the facts it removes, to name those that say something else (until purge planning returns the text with the ids)
 src/core/facts/purge.ts	execute_raw	39	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
 src/core/facts/reconcile-watermark.ts	execute_raw	2
 src/core/facts/relink-publish.ts	execute_raw	5
@@ -539,7 +539,7 @@ src/core/function-search-path.ts	execute_raw	3
 src/core/generations/adapters/atoms.ts	execute_raw	3
 src/core/generations/adapters/chronicle-events.ts	execute_raw	13
 src/core/generations/adapters/extracted-facts.ts	execute_raw	4
-src/core/generations/adapters/fact-rows.ts	execute_raw	8	+1 #13216: a consolidation restore locks each fact and refuses one the user has forgotten since the preview (until generations get a typed engine member)
+src/core/generations/adapters/fact-rows.ts	execute_raw	9	+2 #13216: a consolidation restore locks each fact and refuses one the user has forgotten since the preview, and reads which facts a withdrawal or purge covers (until generations get a typed engine member)
 src/core/generations/adapters/page.ts	execute_raw	2
 src/core/generations/adapters/single-page.ts	execute_raw	1
 src/core/generations/adapters/synthesis.ts	execute_raw	1
@@ -823,7 +823,7 @@ src/core/persistence/facts-prepare.ts	execute_raw	4
 src/core/persistence/fast-import-head.ts	execute_raw	9	GST-5715: structurally fenced single-page inline fast-import caller lock, claim, O(1) op_checkpoints crash-recovery pointer, and outcome queries (guarded by !lacksRawSql; zero Rust edits)
 src/core/persistence/file-repair.ts	execute_raw	4
 src/core/persistence/filesystem-guard.ts	execute_raw	1
-src/core/persistence/forget-prepare.ts	execute_raw	7	GBRA-574 F #9674 (opened before this ratchet): +1 forget reads whether the claim sits on an unbacked name tag
+src/core/persistence/forget-prepare.ts	execute_raw	8	GBRA-574 F #9674 (opened before this ratchet): +1 forget reads whether the claim sits on an unbacked name tag; +1 #13216: a forget reads which of the other facts it would end the remote caller can read (until forget gets a typed engine member)
 src/core/persistence/git-conversion.ts	execute_raw	16
 src/core/persistence/git-declared.ts	execute_raw	7
 src/core/persistence/git-door.ts	execute_raw	1

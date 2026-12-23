@@ -152,6 +152,7 @@ async function planRestore(db: BrainEngine, adapter: GenerationAdapter<unknown>,
     if (!expectedNow || 'visibility' in record.preimage && row?.preimage().json?.visibility !== record.preimage.visibility) { refused.push(`${itemKey}: edited_since`); continue; }
     revive.push(itemKey); preimages.set(itemKey, record.preimage);
   }
+  if (revive.length) for (const [itemKey, why] of await adapter.refuseRestore?.(db, key, revive) ?? []) refused.push(`${itemKey}: ${why}`);
   for (const [itemKey, identity] of current) {
     if (target.has(itemKey)) continue;
     const row = rows.get(itemKey);

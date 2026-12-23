@@ -14,12 +14,15 @@ import { runPhaseConsolidate } from '../../src/core/cycle/phases/consolidate.ts'
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { checkFactAgainstSaved, runFactsBackstop } from '../../src/core/facts/backstop.ts';
 import { sameClaimText } from '../../src/core/facts-fence.ts';
+import { runFactsRelink } from '../../src/core/facts/relink.ts';
 import { decideSingleFact } from '../../src/core/facts/single-prepare.ts';
 import { operationsByName, type OperationError } from '../../src/core/operations.ts';
+import { withCoordinatedWrite, withTrustPromotion } from '../../src/core/persistence/context.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { handleToolCall } from '../../src/mcp/server.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { TEST_WRITE_ATTRIBUTION } from '../helpers/write-attribution.ts';
 
 const DIMS = 1536, MODEL = 'openai:text-embedding-3-large', ENTITY = 'companies/acme-example';
 /** Consolidate leaves an entity with fewer than three facts alone. */
@@ -255,6 +258,43 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
     expect(await handleToolCall(engine, 'purge_fact', { id: second!.id, dry_run: true })).toMatchObject({ next: [expect.stringContaining(`This also removes #${first!.id}`), expect.anything()] });
     await engine.executeRaw('DELETE FROM facts WHERE id = $1', [first!.id]);
     expect(await handleToolCall(engine, 'purge_fact', { id: second!.id, dry_run: true })).toMatchObject({ next: [expect.stringContaining('Review the residuals')] });
+  }, 60_000);
+
+  test('a forget and a purge preview name a different fact that a later one closed, and one forgotten before', async () => {
+    for (const claim of PUNCTUATED[0]) await savePage(claim);
+    const [first, second] = await saved();
+    const state = async () => (await engine.executeRaw<{ expired: boolean }>('SELECT expired_at IS NOT NULL AS expired FROM facts ORDER BY id')).map(row => row.expired);
+    await engine.executeRaw("UPDATE facts SET valid_until = now() - interval '1 day' WHERE id = $1", [first!.id]);
+    await expect(forget(second!.id)).rejects.toThrow(`would also end #${first!.id}`);
+    await expect(forget(second!.id, { only_copy: true })).rejects.toThrow(`would also end #${first!.id}`);
+    expect(await state()).toEqual([false, false]);
+    await engine.executeRaw('UPDATE facts SET expired_at = now() WHERE id = $1', [first!.id]);
+    expect(await handleToolCall(engine, 'purge_fact', { id: second!.id, dry_run: true })).toMatchObject({ next: [expect.stringContaining(`This also removes #${first!.id}`), expect.anything()] });
+    expect(await forget(second!.id)).toMatchObject({ expired: true });
+  }, 60_000);
+
+  test('an agent cannot end a fact the user confirmed by naming it in also', async () => {
+    for (const claim of PUNCTUATED[0]) await savePage(claim);
+    const [first, second] = await saved();
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE facts SET trust_tier = 'user_confirmed' WHERE id = $1", [first!.id])), TEST_WRITE_ATTRIBUTION));
+    for (const more of [{}, { also: [String(first!.id)] }]) await expect(forget(second!.id, more, { remote: true })).rejects.toThrow(`#${first!.id}, which is user_confirmed; an agent cannot forget it`);
+    expect(await active()).toEqual([...PUNCTUATED[0]]);
+    expect(await forget(second!.id, { also: [String(first!.id)] })).toMatchObject({ expired: true });
+    expect(await active()).toEqual([]);
+  }, 60_000);
+
+  test('facts relink ends no fact as the copy of a different one', async () => {
+    const unlinked = async (fact: string) => (await engine.insertFact({ fact, kind: 'fact', entity_slug: null, visibility: 'world', source: 'chat' }, { source_id: 'default' })).id;
+    const claims = ['Acme Example measured 5 degrees.', 'Acme Example measured -5 degrees.'];
+    const measured = async () => (await active()).filter(fact => fact.includes('measured'));
+    for (const claim of claims) {
+      await unlinked(claim);
+      expect(await runFactsRelink(engine, { sourceId: 'default', config: { engine: engine.kind } as never, llm: false })).toMatchObject({ linked: 1, deduped: 0 });
+    }
+    expect(await measured()).toEqual(claims);
+    await unlinked(claims[1]!);
+    expect(await runFactsRelink(engine, { sourceId: 'default', config: { engine: engine.kind } as never, llm: false })).toMatchObject({ linked: 0, deduped: 1 });
+    expect(await measured()).toEqual(claims);
   }, 60_000);
 
   test('a remote forget is refused without naming a fact its caller cannot read', async () => {

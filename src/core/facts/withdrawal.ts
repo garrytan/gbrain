@@ -103,14 +103,17 @@ const withoutClosingMarks = (text: string) => text.replace(/[\u201c\u201d\u201e]
 /** #13216: whether two claims that share a fingerprint, which ignores case and punctuation, may say different things: "is 5 degrees" and "is -5 degrees". */
 export const differentStatement = (a: string, b: string): boolean => !sameClaimText(withoutClosingMarks(a), withoutClosingMarks(b));
 
-/** The other active facts that withdrawing fact `id` would expire with it (the rows `expireFactsByWithdrawal` reaches), with the text of both. */
-export async function otherWithdrawnFacts(engine: BrainEngine, id: number, sourceId: string): Promise<Array<{ id: number; fact: string; target: string }>> {
-  return (await engine.executeRaw<{ id: number; fact: string; target: string }>(
-    `SELECT o.id, o.fact, t.fact AS target
+/**
+ * The other facts that withdrawing fact `id` would expire with it: every row `expireFactsByWithdrawal` reaches, so also one
+ * that a later fact closed (`current` is false). With the text of both.
+ */
+export async function otherWithdrawnFacts(engine: BrainEngine, id: number, sourceId: string): Promise<Array<{ id: number; fact: string; target: string; trust_tier: string | null; current: boolean }>> {
+  return (await engine.executeRaw<{ id: number; fact: string; target: string; trust_tier: string | null; current: boolean }>(
+    `SELECT o.id, o.fact, t.fact AS target, o.trust_tier, (o.valid_until IS NULL OR o.valid_until > now()) AS current
        FROM (SELECT fact, visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
        JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1
         AND (t.subject = '*' OR o.entity_slug = t.subject OR (${unbackedEntitySql('o')} AND NOT ${ownedMemorySubjectSql('t.subject')}) OR (${onOwnedMemoryPageSql('o')} AND o.source_markdown_slug = t.subject))
-        AND o.expired_at IS NULL AND (o.valid_until IS NULL OR o.valid_until > now()) AND NOT ${outcomeMarkerSql('o')}
+        AND o.expired_at IS NULL AND NOT ${outcomeMarkerSql('o')}
       ORDER BY o.id`, [id, sourceId])).map(row => ({ ...row, id: Number(row.id) }));
 }
 

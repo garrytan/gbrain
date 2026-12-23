@@ -577,7 +577,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   if (otherScope) residuals.push({ store: 'facts_other_scope', status: 'out_of_scope', reason: plan.subject === '*' ? 'other_visibility' : 'other_subject', remaining: otherScope,
     detail: `${otherScope} fact row(s) state the same claim about another entity or at another visibility; rerun with --all-subjects to purge every entity's copy.` });
   residuals.push(...stores.filter(s => s.reason === 'source_prose' || s.reason === 'probed_reported' || s.store === 'canonical_markdown' && s.status === 'out_of_scope'));
-  const different = dryRun ? (await engine.executeRaw<{ id: number; fact: string }>('SELECT id, fact FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND expired_at IS NULL ORDER BY id', [src, plan.factIds]))
+  const different = dryRun ? (await engine.executeRaw<{ id: number; fact: string }>('SELECT id, fact FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) ORDER BY id', [src, plan.factIds]))
     .filter(row => Number(row.id) !== Number(target.id) && differentStatement(row.fact, target.fact)).map(row => Number(row.id)) : [];
   const next = dryRun
     ? [...(different.length ? [`This also removes ${different.map(id => `#${id}`).join(', ')}, whose text differs from fact #${target.id} in capitals or punctuation, such as a minus sign. Show each of them to the user before confirming.`] : []),

@@ -628,7 +628,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     .catch((error: unknown) => { throw ownerReach && error instanceof OperationError && error.code === 'page_not_found' ? hostWithdraws() : error; });
   if (ownerReach && !await storedOwnerSpeaksForItself(ctx.engine, authority)) throw hostWithdraws();
   if (p.only_copy === true) await refuseUndoReachingOtherFacts(ctx.engine, sourceId, id);
-  await refuseForgetReachingDifferentFacts(ctx.engine, sourceId, id, p.also, ownPage ? null : { remote: worldOnly, excludePrivate: hidePrivate });
+  await refuseForgetReachingDifferentFacts(ctx.engine, sourceId, id, p.also, ownPage ? null : { remote: worldOnly, excludePrivate: hidePrivate }, remote);
   const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   // The pages a withdrawal strikes publish through the source's canonical worktree, as remember's do. A source whose

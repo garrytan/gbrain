@@ -107,7 +107,7 @@ export async function storedOwnerReader(engine: BrainEngine, authority: WriteAut
  * one learned fact, so it is refused while another active fact would end with it. It names none of them: the reader may not see them.
  */
 export async function refuseUndoReachingOtherFacts(tx: BrainEngine, sourceId: string, id: number): Promise<void> {
-  if (!(await otherWithdrawnFacts(tx, id, sourceId)).length) return;
+  if (!(await otherWithdrawnFacts(tx, id, sourceId)).some(other => other.current)) return;
   throw verbError('invalid_params',
     `claim_duplicate: other active facts read the same as fact #${id} once capitals and punctuation are ignored. Undoing it would remove them too and stop them from being saved again. Nothing was forgotten.`,
     `Ask the user whether all of them should go. If so, call forget with id ${id}.`);
@@ -117,10 +117,12 @@ export async function refuseUndoReachingOtherFacts(tx: BrainEngine, sourceId: st
  * #13216: the fingerprint of a withdrawal ignores case and punctuation, so forgetting "is -5 degrees" would also end "is
  * 5 degrees", which a page save now keeps beside it. A forget is refused while it would end an active fact with other
  * text, unless the caller names each of them in `also`. `reads` limits a remote caller to the facts it can read: any other is not named, and `also` does not reach it.
+ * Nor does `also` let an `agent` end a fact more trusted than its own writes, which it could not forget by its id either.
  */
-export async function refuseForgetReachingDifferentFacts(tx: BrainEngine, sourceId: string, id: number, also: unknown, reads: { remote: boolean; excludePrivate: boolean } | null): Promise<void> {
+export async function refuseForgetReachingDifferentFacts(tx: BrainEngine, sourceId: string, id: number, also: unknown, reads: { remote: boolean; excludePrivate: boolean } | null, agent: boolean): Promise<void> {
   const accepted = new Set((Array.isArray(also) ? also : []).map(Number));
-  const reached = (await otherWithdrawnFacts(tx, id, sourceId)).filter(other => differentStatement(other.fact, other.target)).map(other => other.id);
+  const others = (await otherWithdrawnFacts(tx, id, sourceId)).filter(other => differentStatement(other.fact, other.target));
+  const reached = others.map(other => other.id);
   if (!reached.length) return;
   if (reads && (reads.remote || reads.excludePrivate)) {
     if (reads.excludePrivate && schemaVersionSeen(tx) === undefined) await recordSchemaVersionIfKnown(tx);
@@ -130,6 +132,10 @@ export async function refuseForgetReachingDifferentFacts(tx: BrainEngine, source
       `claim_similar: forgetting fact #${id} would also end another active fact with different text, which this caller cannot read. Nothing was forgotten.`,
       'Keep the fact, or ask the user to forget it on the brain host.');
   }
+  const guarded = agent ? others.find(other => supersessionGuarded('agent_written', other.trust_tier)) : undefined;
+  if (guarded) throw verbError('invalid_params',
+    `claim_similar: forgetting fact #${id} would also end #${guarded.id}, which is ${guarded.trust_tier}; an agent cannot forget it. Nothing was forgotten.`,
+    `Keep fact #${id}, or tell the user that forgetting it also ends #${guarded.id}, and that they can do that on the brain host: gbrain forget ${id}.`);
   const different = reached.filter(other => !accepted.has(other));
   if (!different.length) return;
   const named = different.map(other => `#${other}`).join(', '), one = different.length === 1;
@@ -297,7 +303,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       if (remote && supersessionGuarded('agent_written', current.trust_tier)) throw remoteForgetRaced(id);
       if (!ownPage) await refuseForgetReachingOtherCopies(tx, sourceId, current, worldOnly, copiesHidden);
       if (undo) await refuseUndoReachingOtherFacts(tx, sourceId, id);
-      await refuseForgetReachingDifferentFacts(tx, sourceId, id, p.also, ownPage ? null : { remote: worldOnly, excludePrivate: copiesHidden });
+      await refuseForgetReachingDifferentFacts(tx, sourceId, id, p.also, ownPage ? null : { remote: worldOnly, excludePrivate: copiesHidden }, remote);
       await held?.validate?.(tx);
     },
     apply: async (tx, preimage) => {

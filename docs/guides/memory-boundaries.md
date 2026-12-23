@@ -529,8 +529,8 @@ entity is a row of the `memory/unattributed` page, so its withdrawal has a file
 too.
 
 A forget matches the claim without regard to capitals and punctuation. If another
-active fact differs only there, such as "is 5 degrees" beside "is -5 degrees",
-the forget stops, changes nothing and names that fact's id. To end both, run it
+fact differs only there, such as "is 5 degrees" beside "is -5 degrees", the forget
+stops, changes nothing and names that fact's id. To end both, run it
 again with those ids, `gbrain forget <id> --also <id,id>` (`also` in the tools).
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, the sweep)
