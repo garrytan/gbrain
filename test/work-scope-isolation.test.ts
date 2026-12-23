@@ -6,10 +6,12 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { provisionHarnessGrant } from '../src/commands/mcp-provision.ts';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
-import { readClientGrant, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../src/core/grants/service.ts';
+import { mutateClientLifecycle } from '../src/core/grants/lifecycle.ts';
+import { readClientGrant, rescopeClientGrant, type GrantPatch } from '../src/core/grants/service.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -177,6 +179,9 @@ for (const kind of testBackends()) {
       const MEMORY: GrantPatch = { scopes: ['read', 'write'], sourceId: 'default', federatedRead: ['default'] };
       const change = (id: string, patch: GrantPatch, dryRun = false) => rescopeClientGrant(engine, id, patch, { actor: 'operator:cli', dryRun });
       const paths = async (id: string) => (await readClientGrant(engine, id)).boundSlugPrefixes;
+      const applyProfile = (clientId: string, profile: 'memory-writer' | 'coding-agent', more: { sourceId?: string } = { sourceId: 'default' }) => provisionHarnessGrant(engine,
+        { name: 'example-agent', harness: 'claude-code', url: 'http://127.0.0.1:8787/mcp', clientId, profile, patch: { federatedRead: ['default'] }, ...more }, 'operator:cli');
+      const dropNewestRecord = (id: string) => engine.executeRaw(`DELETE FROM oauth_grant_audit WHERE id = (SELECT max(id) FROM oauth_grant_audit WHERE client_id = $1)`, [id]);
       async function limited(patch: GrantPatch = { boundSlugPrefixes: ['people/'] }) {
         const client = await register('read write');
         await change(client.clientId, patch);
@@ -208,12 +213,42 @@ for (const kind of testBackends()) {
         expect(await readClientGrant(engine, client.clientId)).toMatchObject(limits);
       });
 
-      test('a profile applied on the way back keeps them', async () => {
+      test('a profile applied on the way back keeps them, and its operations fit them', async () => {
         const limits = { boundSlugPrefixes: ['people/'], boundBrainId: 'other-brain', delegatedSlugPrefixes: ['people/drafts/'], delegatedNamespace: 'prefixes' } as const;
         const client = await limited(structuredClone(limits) as unknown as GrantPatch);
+        const stayed = await limited();
         await change(client.clientId, WORK);
-        await change(client.clientId, resolveGrantProfile({ profile: 'memory-writer', sourceId: 'default', federatedRead: ['default'], existing: await readClientGrant(engine, client.clientId) }));
-        expect(await readClientGrant(engine, client.clientId)).toMatchObject({ ...limits, profile: 'memory-writer' });
+        const { grant } = await applyProfile(client.clientId, 'memory-writer');
+        expect(grant).toMatchObject({ ...limits, profile: 'memory-writer' });
+        expect(grant.allowedOperations).toEqual((await applyProfile(stayed.clientId, 'memory-writer')).grant.allowedOperations);
+      });
+
+      test('the coding-agent profile does not replace its paths, and a source has to be named', async () => {
+        const client = await limited();
+        await change(client.clientId, WORK);
+        await expect(applyProfile(client.clientId, 'coding-agent', { sourceId: undefined })).rejects.toThrow('State which one it should use on memory: --source');
+        expect((await applyProfile(client.clientId, 'coding-agent')).grant.boundSlugPrefixes).toEqual(['people/']);
+        const unknown = await limited();
+        await change(unknown.clientId, WORK);
+        await dropNewestRecord(unknown.clientId);
+        await expect(applyProfile(unknown.clientId, 'coding-agent')).rejects.toThrow('coding-agent requires an explicit isolated write namespace');
+      });
+
+      test('a repair on a work client fills nothing over its limits', async () => {
+        const limits = { boundSlugPrefixes: ['people/'], boundTools: ['search'], boundBrainId: 'other-brain', delegatedSlugPrefixes: ['people/drafts/'] };
+        const client = await limited({ ...structuredClone(limits), delegatedNamespace: 'prefixes' });
+        await change(client.clientId, WORK);
+        await rescopeClientGrant(engine, client.clientId, { boundSlugPrefixes: null, boundTools: ['search', 'put_page'], boundBrainId: null, delegatedSlugPrefixes: null }, { actor: 'operator:cli', repair: true });
+        await change(client.clientId, MEMORY);
+        expect(await readClientGrant(engine, client.clientId)).toMatchObject(limits);
+      });
+
+      test('ending its tokens while it is on work keeps the record', async () => {
+        const client = await limited();
+        await change(client.clientId, WORK);
+        await mutateClientLifecycle(engine, client.clientId, 'invalidate-tokens', { actor: 'operator:cli', dryRun: false, yes: true, expectedRevision: (await readClientGrant(engine, client.clientId)).revision });
+        await change(client.clientId, MEMORY);
+        expect(await paths(client.clientId)).toEqual(['people/']);
       });
 
       test('a limit the operator states in the change wins, and none has to be said', async () => {
@@ -237,21 +272,51 @@ for (const kind of testBackends()) {
         }
       });
 
-      test('without the record of its limits it cannot come back until they are stated', async () => {
-        const client = await limited();
-        await change(client.clientId, WORK);
-        await change(client.clientId, MEMORY);
-        await change(client.clientId, { boundSlugPrefixes: ['companies/'] });
-        await change(client.clientId, WORK);
-        await engine.executeRaw(`DELETE FROM oauth_grant_audit WHERE id = (SELECT max(id) FROM oauth_grant_audit WHERE client_id = $1)`, [client.clientId]);
-        await change(client.clientId, { scopes: ['work_read', 'work_claim'] });
-        const profile = resolveGrantProfile({ profile: 'memory-writer', sourceId: 'default', federatedRead: ['default'], existing: await readClientGrant(engine, client.clientId) });
-        for (const patch of [MEMORY, profile]) {
-          for (const dryRun of [true, false]) await expect(change(client.clientId, patch, dryRun)).rejects.toThrow('state them in this change: --bound-slug-prefixes');
+      describe('without a sure record of its limits it cannot come back until they are stated', () => {
+        const REFUSAL = 'state them in this change: --bound-slug-prefixes <prefix/,...|none> --bound-brain <id|current> --delegated-slug-prefixes';
+        /** Free on memory, then limited to people/, so an older record would lift the limit. */
+        async function limitedLater() {
+          const client = await register('read write');
+          await change(client.clientId, WORK);
+          await change(client.clientId, MEMORY);
+          await change(client.clientId, { boundSlugPrefixes: ['people/'] });
+          await change(client.clientId, WORK);
+          return client.clientId;
         }
-        expect((await readClientGrant(engine, client.clientId)).scopes).toEqual(['work_read', 'work_claim']);
-        await change(client.clientId, { ...MEMORY, boundSlugPrefixes: ['companies/'] });
-        expect(await paths(client.clientId)).toEqual(['companies/']);
+        const edit = (id: string, set: string, back = 0) => engine.executeRaw(
+          `UPDATE oauth_grant_audit SET after_grant = ${set} WHERE client_id = $1 AND revision = (SELECT max(revision) - ${back} FROM oauth_grant_audit WHERE client_id = $1)`, [id]);
+        const LOST: Array<[string, (id: string) => Promise<unknown>]> = [
+          ['the record of the move is gone', dropNewestRecord],
+          ['it is gone and the client was changed on work since', async id => { await dropNewestRecord(id); await change(id, { scopes: ['work_read', 'work_claim'] }); }],
+          ['it is gone and the row before it is damaged', async id => { await dropNewestRecord(id); await edit(id, `after_grant - 'scopes'`); }],
+          ['the record of a limit set on work is gone', async id => { await change(id, { boundSlugPrefixes: ['companies/'] }); await dropNewestRecord(id); }],
+          ['the record is not a set of limits', id => edit(id, `jsonb_set(after_grant, '{memoryLimits}', '"damaged"')`)],
+          ['the record lacks one limit', id => edit(id, `after_grant #- '{memoryLimits,boundBrainId}'`)],
+        ];
+        for (const [name, lose] of LOST) {
+          test(name, async () => {
+            const id = await limitedLater();
+            await lose(id);
+            const { scopes } = await readClientGrant(engine, id);
+            for (const patch of [MEMORY, { ...MEMORY, boundSlugPrefixes: ['people/'] }]) {
+              for (const dryRun of [true, false]) await expect(change(id, patch, dryRun)).rejects.toMatchObject({ reasons: ['memory_limits_unknown'] });
+            }
+            await expect(change(id, MEMORY)).rejects.toThrow(REFUSAL);
+            await expect(applyProfile(id, 'memory-writer')).rejects.toMatchObject({ reasons: ['memory_limits_unknown'] });
+            expect((await readClientGrant(engine, id)).scopes).toEqual(scopes);
+            await change(id, { ...MEMORY, boundSlugPrefixes: ['people/'], boundBrainId: null, delegatedSlugPrefixes: null });
+            expect(await paths(id)).toEqual(['people/']);
+          });
+        }
+
+        test('stating them while it is on work makes a new record, and stating only one is refused', async () => {
+          const id = await limitedLater();
+          await dropNewestRecord(id);
+          await expect(change(id, { boundSlugPrefixes: ['people/'] })).rejects.toMatchObject({ reasons: ['memory_limits_unknown'] });
+          await change(id, { boundSlugPrefixes: ['people/'], boundBrainId: 'other-brain', delegatedSlugPrefixes: null });
+          await change(id, MEMORY);
+          expect(await readClientGrant(engine, id)).toMatchObject({ boundSlugPrefixes: ['people/'], boundBrainId: 'other-brain' });
+        });
       });
 
       test('an access token keeps its operation list and holders, and gets no source or private read back', async () => {

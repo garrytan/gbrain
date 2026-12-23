@@ -108,12 +108,21 @@ export function storedClientGrant(grant: ClientGrant): ClientGrant {
     delegatedSlugPrefixes: null, delegatedNamespace: 'job' };
 }
 
-const MEMORY_LIMITS = ['boundSlugPrefixes', 'boundTools', 'boundSourceId', 'boundBrainId', 'delegatedSlugPrefixes', 'delegatedNamespace'] as const;
+export const MEMORY_LIMITS = ['boundSlugPrefixes', 'boundTools', 'boundSourceId', 'boundBrainId', 'delegatedSlugPrefixes', 'delegatedNamespace'] as const;
 /** The limits a work grant is stored without. The audit record keeps them for the client's way back to memory. */
 export type MemoryLimits = Pick<ClientGrant, typeof MEMORY_LIMITS[number]>;
 
 export function memoryLimitsOf(grant: MemoryLimits): MemoryLimits {
-  return Object.fromEntries(MEMORY_LIMITS.map(key => [key, grant[key]])) as unknown as MemoryLimits;
+  return Object.fromEntries(MEMORY_LIMITS.map(key => [key, grant[key] ?? null])) as unknown as MemoryLimits;
+}
+
+/** A recorded set of limits, or null unless every one of them is there and readable. */
+export function parseMemoryLimits(value: unknown): MemoryLimits | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const limits = value as Record<string, unknown>;
+  const lists = [limits.boundSlugPrefixes, limits.boundTools, limits.delegatedSlugPrefixes].every(v => v === null || stringArray(v) !== null);
+  const names = [limits.boundSourceId, limits.boundBrainId].every(v => v === null || typeof v === 'string');
+  return lists && names && (limits.delegatedNamespace === 'job' || limits.delegatedNamespace === 'prefixes') ? memoryLimitsOf(limits as unknown as MemoryLimits) : null;
 }
 
 export function stringArray(value: unknown): string[] | null {

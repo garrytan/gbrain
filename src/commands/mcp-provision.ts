@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { GBrainOAuthProvider } from '../core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
-import { resolveGrantProfile, readClientGrant, rescopeClientGrantInTransaction, validateClientGrant, grantValidationContext,
+import { resolveGrantProfile, heldMemoryLimits, readClientGrant, rescopeClientGrantInTransaction, validateClientGrant, grantValidationContext,
   type GrantPatch, type GrantProfileId, type ClientGrant } from '../core/grants/service.ts';
 import { GRANT_PROFILES, GrantError } from '../core/grants/model.ts';
 import { harnessAdapter } from '../core/harness/registry.ts';
@@ -70,12 +70,13 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
     // An omitted profile on an update is not a regrant. Rebuilding a profile
     // here would add write to readers and replace customized operation ceilings.
     const regrant = !existing || input.profile !== undefined;
-    const resolved: GrantPatch = regrant ? resolveGrantProfile({ profile, sourceId, existing,
+    const held = existing ? await heldMemoryLimits(tx, existing) : undefined;
+    const resolved: GrantPatch = regrant ? resolveGrantProfile({ profile, sourceId: input.sourceId, existing, heldLimits: held,
       staticToken: !adapter.renewable,
       federatedRead: patch.federatedRead,
       boundTools: patch.boundTools ?? undefined,
       boundSlugPrefixes: patch.boundSlugPrefixes !== undefined ? patch.boundSlugPrefixes
-        : existing?.boundSlugPrefixes ?? (profile === 'coding-agent' ? [`agents/${input.name}/`] : undefined),
+        : held?.boundSlugPrefixes ?? (profile === 'coding-agent' && held !== null ? [`agents/${input.name}/`] : undefined),
       delegatedSlugPrefixes: patch.delegatedSlugPrefixes,
       delegatedNamespace: patch.delegatedNamespace,
     }) : {};

@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../sql-query.ts';
-import { GrantError, grantFromRow, memoryLimitsOf, normalizeGrantBrain, storedClientGrant, validateClientGrant, type ClientGrant, type GrantPatch, type GrantValidationContext, type InactiveGrantSources, type MemoryLimits } from './model.ts';
-import { hasAnyWorkScope, hasScope } from '../scope.ts';
+import { GrantError, grantFromRow, MEMORY_LIMITS, memoryLimitsOf, normalizeGrantBrain, parseMemoryLimits, storedClientGrant, stringArray, validateClientGrant, type ClientGrant, type GrantPatch, type GrantValidationContext, type InactiveGrantSources, type MemoryLimits } from './model.ts';
+import { hasAnyWorkScope } from '../scope.ts';
 import { catalogProvenance, grantCatalog, type CatalogProvenance } from './profiles.ts';
 
 export type GrantDatabase = BrainEngine | SqlQuery;
@@ -86,26 +86,40 @@ function auditDocument(after: ClientGrant, before: ClientGrant | null, memoryLim
   return JSON.stringify({ ...after, ...(snapshotWritten ? { catalogProvenance: catalogProvenance() } : {}), ...(memoryLimits ? { memoryLimits } : {}) });
 }
 
-/** What a work client was limited to on memory. Null when that record is gone, also when one from an earlier move is left. */
-async function readMemoryLimits(sql: SqlQuery, clientId: string): Promise<MemoryLimits | null> {
-  const [row] = await sql`SELECT after_grant->'memoryLimits' AS limits FROM oauth_grant_audit
-    WHERE client_id = ${clientId} AND (after_grant->'memoryLimits' IS NOT NULL OR position('"work_' in after_grant->>'scopes') = 0)
-    ORDER BY id DESC LIMIT 1`;
-  const limits = typeof row?.limits === 'string' ? JSON.parse(row.limits) : row?.limits;
-  return limits ? memoryLimitsOf(limits as MemoryLimits) : null;
+/**
+ * What a client is limited to on memory: its own limits, or for a work client the ones recorded when it moved.
+ * Null when they can't be known for sure: every revision back to the newest record needs its audit row.
+ */
+export async function heldMemoryLimits(db: GrantDatabase, grant: ClientGrant): Promise<MemoryLimits | null> {
+  if (!hasAnyWorkScope(grant.scopes)) return memoryLimitsOf(grant);
+  const rows = await query(db)`SELECT revision, after_grant->'scopes' AS scopes, after_grant->'memoryLimits' AS limits
+    FROM oauth_grant_audit WHERE client_id = ${grant.clientId} AND revision <= ${grant.revision} ORDER BY revision DESC, id DESC`;
+  let revision = grant.revision;
+  for (const row of rows) {
+    const scopes = stringArray(auditJson(row.scopes));
+    if (!scopes) continue;
+    if (Number(row.revision) !== revision) return null;
+    if (row.limits != null) return parseMemoryLimits(auditJson(row.limits));
+    if (!hasAnyWorkScope(scopes)) return null;
+    revision--;
+  }
+  return null;
 }
 
-/** Without a record, a client could come back to memory with fewer limits than it had, so the operator has to state them. */
-function assertMemoryLimitsStated(before: ClientGrant, changes: GrantPatch, after: ClientGrant): void {
+function auditJson(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); } catch { return null; }
+}
+
+/** Without a record, a client could end up on memory with fewer limits than it had, so the operator has to state them. */
+function assertMemoryLimitsStated(before: ClientGrant, changes: GrantPatch): void {
   const unstated = [
     changes.boundSlugPrefixes === undefined ? '--bound-slug-prefixes <prefix/,...|none>' : null,
-    ...(hasScope(after.scopes, 'agent') ? [
-      changes.boundBrainId === undefined ? '--bound-brain <id|current>' : null,
-      changes.delegatedSlugPrefixes === undefined ? '--delegated-slug-prefixes <prefix/,...|none>' : null,
-    ] : []),
+    changes.boundBrainId === undefined ? '--bound-brain <id|current>' : null,
+    changes.delegatedSlugPrefixes === undefined ? '--delegated-slug-prefixes <prefix/,...|none>' : null,
   ].filter(Boolean);
   if (unstated.length) {
-    throw new GrantError('invalid_grant', `Client "${before.clientName}" is limited to work, and the record of the limits it had on memory is gone. `
+    throw new GrantError('invalid_grant', `Client "${before.clientName}" is limited to work, and the record of the limits it had on memory is missing or unreadable. `
       + `Ask the user which limits it should have, then state them in this change: ${unstated.join(' ')}`, ['memory_limits_unknown']);
   }
 }
@@ -182,12 +196,15 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   if (opts.expectedRevision !== undefined && before.revision !== opts.expectedRevision) {
     throw new GrantError('grant_conflict', `Grant changed (expected revision ${opts.expectedRevision}, current ${before.revision}); review a fresh preview`);
   }
+  const wasWork = hasAnyWorkScope(before.scopes);
+  const held = await heldMemoryLimits(sql, before);
+  const current: ClientGrant = { ...before, ...held };
   // Repair only fills missing pieces; explicitly changing a populated field
   // is a regrant. This prevents a profile default from replacing an old cap.
   const changes = Object.fromEntries(Object.entries(patch).filter(([key, value]) => {
     if (value === undefined) return false;
     if (!opts.repair || key === 'repairReasons') return true;
-    const prior = before[key as keyof ClientGrant];
+    const prior = current[key as keyof ClientGrant];
     // Empty authority ceilings are deliberate deny-all, not missing data.
     // Only incomplete delegated tool/path bindings are fillable empty lists.
     return prior == null || ((key === 'boundTools' || key === 'delegatedSlugPrefixes') && Array.isArray(prior) && prior.length === 0);
@@ -197,13 +214,13 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   if (opts.repair && patch.scopes?.includes('agent') && before.repairReasons.length > 0) {
     changes.scopes = [...new Set([...before.scopes, 'agent'])];
   }
-  const wasWork = hasAnyWorkScope(before.scopes);
-  const held = wasWork ? await readMemoryLimits(sql, clientId) : memoryLimitsOf(before);
-  let after: ClientGrant = { ...before, ...held, ...changes, revision: before.revision + 1, repairReasons: [] };
+  let after: ClientGrant = { ...current, ...changes, revision: before.revision + 1, repairReasons: [] };
   if (changes.sourceId != null && changes.sourcesNone === undefined) after.sourcesNone = false;
   after.boundBrainId = normalizeGrantBrain(after.boundBrainId);
-  if (!held && !hasAnyWorkScope(after.scopes)) assertMemoryLimitsStated(before, changes, after);
-  const memoryLimits = held && hasAnyWorkScope(after.scopes) ? memoryLimitsOf(after) : null;
+  const isWork = hasAnyWorkScope(after.scopes);
+  const statesLimits = MEMORY_LIMITS.some(key => changes[key] !== undefined);
+  if (!held && (!isWork || statesLimits)) assertMemoryLimitsStated(before, changes);
+  const memoryLimits = isWork && (held || statesLimits) ? memoryLimitsOf(after) : null;
   after = storedClientGrant(after);
   if (after.sourcesNone === true && after.readShared === true && patch.readShared !== true) throw (await import('./read-shared.ts')).readSharedNoSourceRefusal('client', before.clientId);
   const { activeSourceIds, inactiveSources } = await readGrantSourceState(db, after, opts.includeInactiveSourceDiagnostics);
@@ -224,7 +241,7 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   }
   if (opts.dryRun) return { before, after, revision: before.revision, dryRun: true };
   await persistGrant(sql, before, after, opts.actor, opts.repair ? 'repair' : 'rescope', memoryLimits);
-  if (wasWork !== hasAnyWorkScope(after.scopes)) await dropClientAuthorizations(sql, clientId);
+  if (wasWork !== isWork) await dropClientAuthorizations(sql, clientId);
   return { before, after, revision: after.revision, dryRun: false };
 }
 
