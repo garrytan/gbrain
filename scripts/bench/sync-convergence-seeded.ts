@@ -47,7 +47,7 @@ import { ensureFixture, fixtureContent, fixturePath, resetFixture, seedSource, t
 /** `outside_domain`: the path is not in the pass's domain (v3.1 §2.3), so it gets no class. */
 export type ExpectedKey = ConvergenceClassKey | 'outside_domain';
 export interface Expected { key: ExpectedKey; action?: SyncPathAction; settled?: boolean; sub?: 'pending' | 'db_only' | 'unproven';
-  side?: 'both' | 'unknown' | 'deleted'; state?: 'tombstone_edited' | 'purged_differs' | 'file_gone'; keepDbWrite?: boolean; fullSkipped?: boolean }
+  side?: 'both' | 'unknown' | 'database' | 'deleted'; state?: 'tombstone_edited' | 'purged_differs' | 'file_gone'; keepDbWrite?: boolean; fullSkipped?: boolean }
 /**
  * A known disagreement, kept on the case so the report lists it: (a) the shadow differs from the design (the case's
  * expectation is the design's; the test pins the difference with test.failing), or (b) the shadow follows the design
