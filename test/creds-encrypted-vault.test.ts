@@ -7,8 +7,9 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { join } from 'node:path';
 import { executeCreds } from '../src/commands/creds.ts';
 import * as atomic from '../src/core/atomic-write.ts';
-import { savedKeysRevision, savedKeyStatuses, savedProviderKeys } from '../src/core/ai/saved-provider-keys.ts';
-import { isSealedVault } from '../src/core/creds/vault-seal.ts';
+import { savedKeyReason, savedKeysRevision, savedKeyStatuses, savedProviderKeys } from '../src/core/ai/saved-provider-keys.ts';
+import { atomicStagingPath } from '../src/core/atomic-write.ts';
+import { parseSealedVault } from '../src/core/creds/vault-seal.ts';
 import { FileVaultBackend, parseVaultFile } from '../src/core/creds/vault.ts';
 import { cleanMachines, machine, owner, piped, type Machine } from './helpers/custody-home.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -31,6 +32,7 @@ afterEach(cleanMachines);
 
 const file = (m: Machine) => join(m.gbrain, 'credentials.json');
 const raw = (m: Machine) => readFileSync(file(m), 'utf8');
+const encrypted = (m: Machine) => parseSealedVault(raw(m)) !== null;
 const vault = (m: Machine) => new FileVaultBackend(file(m));
 function withOldFile(): Machine {
   const m = machine();
@@ -87,9 +89,9 @@ describe('moving to the encrypted file and back', () => {
     await m.run(['recovery', 'confirm', '--recovery-key-stdin'], piped(key));
     await m.run(['machine-key', 'new', '--recovery-key-stdin'], piped(key));
     await vault(m).upsertGrant({ entry: { ...(await vault(m).get('openai:default'))!, id: 'exa:default', provider: 'exa' } });
-    expect(isSealedVault(raw(m))).toBe(false);
+    expect(encrypted(m)).toBe(false);
     expect((await creds(m, 'encrypt', '--json')).out).toContain('"status": "encrypted"');
-    expect(isSealedVault(raw(m))).toBe(true);
+    expect(encrypted(m)).toBe(true);
   });
 
   test('every kind of write keeps the file encrypted and its generations counting', async () => {
@@ -104,7 +106,7 @@ describe('moving to the encrypted file and back', () => {
     await v.setProviderKeyUse('openai:default', false);
     expect(await v.delete('exa:default')).toBe(true);
     await Promise.all(Array.from({ length: 8 }, (_, i) => vault(m).put({ ...entry, id: `extra-${i}:default`, provider: `extra-${i}` })));
-    expect(isSealedVault(raw(m))).toBe(true);
+    expect(encrypted(m)).toBe(true);
     expect(readable(m.gbrain)).toEqual([]);
     expect((await v.list()).length).toBe(10);
     expect((await v.get('google:alice@example.com'))!.secret).toEqual({ access_token: 'fake-access-444', refresh_token: REFRESH, expiry: at });
@@ -114,7 +116,7 @@ describe('moving to the encrypted file and back', () => {
     const m = machine();
     await confirmed(m);
     await vault(m).put({ id: 'exa:default', provider: 'exa', kind: 'api_key', client_ref: 'byo', secret: { token: KEY }, meta: { connected_at: at } });
-    expect(isSealedVault(raw(m))).toBe(true);
+    expect(encrypted(m)).toBe(true);
     expect((await vault(m).get('exa:default'))!.secret.token).toBe(KEY);
 
     const plain = machine();
@@ -140,28 +142,94 @@ describe('moving to the encrypted file and back', () => {
     } finally { stop.mockRestore(); }
     expect(raw(m)).toBe(OLD);
     expect((await creds(m, 'encrypt')).exit).toBe(0);
-    expect(isSealedVault(raw(m))).toBe(true);
+    expect(encrypted(m)).toBe(true);
     await creds(m, 'decrypt');
     expect(raw(m)).toBe(OLD);
   });
 });
 
-test('a file of another program with that name is left alone, and doctor names saved keys that are not encrypted yet', async () => {
+test('a sign-in to a remote brain with that name is neither encrypted nor written over', async () => {
   const m = withOldFile();
-  const theirs = JSON.stringify({ client_id: 'fake-remote-client', client_secret: 'fake-remote-secret' });
+  const theirs = JSON.stringify({ version: 1, mcp_url: 'https://brain.example.com/mcp', issuer_url: 'https://brain.example.com', client_id: 'fake-client', client_secret: 'fake-secret', clients: [], credentials: {} });
   writeFileSync(file(m), theirs);
   await confirmed(m);
-  expect(raw(m)).toBe(theirs);
   expect((await creds(m, 'encrypt')).exit).toBe(1);
+  await expect(vault(m).put({ id: 'exa:default', provider: 'exa', kind: 'api_key', client_ref: 'byo', secret: { token: KEY }, meta: { connected_at: at } })).rejects.toThrow('remote brain');
   expect(raw(m)).toBe(theirs);
+});
 
-  writeFileSync(file(m), OLD);
-  const codes = async () => (await m.run(['doctor'])).json.findings.map((item: { code: string }) => item.code);
-  expect(await codes()).toContain('custody_saved_keys_unencrypted');
-  await creds(m, 'encrypt');
-  expect(await codes()).not.toContain('custody_saved_keys_unencrypted');
+test('a stop after the key was stored is no choice for a readable file: the next save or confirmation finishes it', async () => {
+  for (const finish of ['save', 'confirm'] as const) {
+    const m = withOldFile();
+    const { key, keyFile } = await m.init();
+    rmSync(keyFile);
+    const real = atomic.atomicWriteFileSync;
+    const stop = spyOn(atomic, 'atomicWriteFileSync').mockImplementation(((path: string, ...rest: [string]) => {
+      if (path === file(m)) throw new Error('the computer stopped here');
+      return real(path, ...rest);
+    }) as typeof real);
+    try { await m.run(['recovery', 'confirm', '--recovery-key-stdin'], piped(key)); } finally { stop.mockRestore(); }
+    expect(m.state().credentials.map((c: { id: string }) => c.id)).toEqual(['saved-keys']);
+    expect(raw(m)).toBe(OLD);
+    const codes = async () => (await m.run(['doctor'])).json.findings.map((item: { code: string }) => item.code);
+    expect(await codes()).toContain('custody_saved_keys_unencrypted');
+    if (finish === 'save') await vault(m).setProviderKeyUse('openai:default', false);
+    else await m.run(['recovery', 'confirm', '--recovery-key-stdin'], piped(key));
+    expect(encrypted(m)).toBe(true);
+    expect(await codes()).not.toContain('custody_saved_keys_unencrypted');
+    await creds(m, 'decrypt');
+    expect(await codes()).not.toContain('custody_saved_keys_unencrypted');
+  }
+});
+
+test('readable copies that a killed write left are gone once the file is encrypted', async () => {
+  const m = withOldFile();
+  const own = atomicStagingPath(file(m)), moved = atomicStagingPath(join(m.root, 'elsewhere', 'credentials.json')).split('/').at(-1)!, other = atomicStagingPath(join(m.gbrain, 'config.json'));
+  writeFileSync(own, OLD.slice(0, 900));
+  writeFileSync(join(m.gbrain, moved), OLD);
+  writeFileSync(other, '{"engine":"pglite"}');
+  await confirmed(m);
+  expect(readable(m.gbrain)).toEqual([]);
+  expect(existsSync(other)).toBe(true);
+  writeFileSync(atomicStagingPath(file(m)), OLD);
+  await vault(m).setProviderKeyUse('openai:default', false);
+  expect(readable(m.gbrain)).toEqual([]);
+});
+
+test('decrypt never writes readable keys where Git would commit them', async () => {
+  const m = withOldFile();
+  await confirmed(m);
+  const sealed = raw(m);
+  for (const args of [['init', '-q'], ['add', '-f', '.gbrain/credentials.json']]) expect(Bun.spawnSync(['git', ...args], { cwd: m.home, env: { PATH: process.env.PATH!, HOME: m.home } }).exitCode).toBe(0);
+  const done = await creds(m, 'decrypt');
+  expect(done.exit).toBe(2);
+  expect(done.out).toContain('Git');
+  expect(raw(m)).toBe(sealed);
+  expect(readable(m.gbrain)).toEqual([]);
+});
+
+test('a damaged store of encrypted credentials does not stop saves into a readable file', async () => {
+  const m = withOldFile();
+  await confirmed(m);
   await creds(m, 'decrypt');
-  expect(await codes()).not.toContain('custody_saved_keys_unencrypted');
+  rmSync(`${file(m)}.readable`);
+  writeFileSync(join(m.custody, 'state.json'), '{');
+  await vault(m).casUpdateTokens('google:alice@example.com', 2, { secret: { access_token: 'fake-access-444' }, meta: {} });
+  expect((await vault(m).get('google:alice@example.com'))!.secret.access_token).toBe('fake-access-444');
+  expect(encrypted(m)).toBe(false);
+});
+
+test('a save that puts a new key into the store backs it up to the storage that is set up', async () => {
+  const m = machine();
+  mkdirSync(m.gbrain, { recursive: true, mode: 0o700 });
+  const storage = join(m.root, 'storage');
+  writeFileSync(join(m.gbrain, 'config.json'), JSON.stringify({ engine: 'pglite', storage: { backend: 'local', localPath: storage, bucket: 'fake' } }), { mode: 0o600 });
+  await confirmed(m);
+  const bundles = () => existsSync(storage) ? readdirSync(storage, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.age')).length : 0;
+  const before = bundles();
+  await withEnv(m.env, () => vault(m).put({ id: 'exa:default', provider: 'exa', kind: 'api_key', client_ref: 'byo', secret: { token: KEY }, meta: { connected_at: at } }));
+  expect(encrypted(m)).toBe(true);
+  expect(bundles()).toBe(before + 1);
 });
 
 describe('the keys that open it', () => {
@@ -234,7 +302,30 @@ describe('the keys that open it', () => {
     expect((await m.run(['put', 'saved-keys', '--type', 'secret_file', '--stdin', '--replace'], piped('another-value'))).exit).not.toBe(0);
     expect((await m.run(['remove', 'saved-keys', '--accept-loss'])).json.message).toContain('would lose them');
     await creds(m, 'decrypt');
-    expect((await m.run(['remove', 'saved-keys', '--accept-loss'])).json).toMatchObject({ ok: true, preview: true });
+    const preview = (await m.run(['remove', 'saved-keys', '--accept-loss'])).json;
+    expect(preview).toMatchObject({ ok: true, preview: true });
+    const apply = ['remove', 'saved-keys', '--accept-loss', '--apply', '--expect', preview.hash];
+    writeFileSync(file(m), '{"version": 4, "bo'); // cut off: it can't show that the key is unused
+    expect((await m.run(apply)).json.message).toContain('would lose them');
+    writeFileSync(file(m), OLD);
+    const [encrypting, removing] = await Promise.all([creds(m, 'encrypt'), m.run(apply)]);
+    const stored = m.state().credentials.length;
+    expect([encrypting.exit, removing.exit, encrypted(m), stored]).toEqual(removing.exit === 0 ? [encrypting.exit, 0, stored === 1, stored] : [0, 2, true, 1]);
+    await inEnv(m, () => { expect(savedProviderKeys()).toEqual({ OPENAI_API_KEY: KEY }); });
+  });
+
+  test('a machine key that changed without the file is named by doctor and repaired by encrypt', async () => {
+    const m = withOldFile();
+    const key = await confirmed(m);
+    const stale = raw(m);
+    await m.run(['machine-key', 'new', '--recovery-key-stdin'], piped(key));
+    writeFileSync(file(m), stale); // as after a stop between the two
+    for (const name of readdirSync(m.keys)) if (join(m.keys, name) !== m.state().machine_key.path) rmSync(join(m.keys, name));
+    await inEnv(m, () => { expect(savedProviderKeys()).toEqual({}); expect(savedKeyReason(savedKeyStatuses()[0]!)).toContain('gbrain creds encrypt'); });
+    expect((await m.run(['doctor'])).json.findings.map((item: { code: string }) => item.code)).toContain('custody_saved_keys_locked');
+    expect((await creds(m, 'encrypt')).exit).toBe(0);
+    await inEnv(m, () => { expect(savedProviderKeys()).toEqual({ OPENAI_API_KEY: KEY }); });
+    expect((await m.run(['doctor'])).json.findings.map((item: { code: string }) => item.code)).not.toContain('custody_saved_keys_locked');
   });
 
   test('starting the store over keeps the saved keys readable and stores their key again', async () => {

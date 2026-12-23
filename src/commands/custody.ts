@@ -40,9 +40,9 @@ import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
 import { requireUnnamed } from '../core/custody/unnamed.ts';
 import { CredentialError } from '../core/creds/errors.ts';
-import { waitsForEncryption } from '../core/creds/vault-custody.ts';
+import { mayNeedStoredKey, savedKeysProblem } from '../core/creds/vault-custody.ts';
 import { SAVED_KEYS_ID } from '../core/creds/vault-seal.ts';
-import { credentialsPath, FileVaultBackend } from '../core/creds/vault.ts';
+import { credentialsPath, FileVaultBackend, withVaultLockAsync } from '../core/creds/vault.ts';
 import { ownerWriteAgentMarker, promptLineStderr, readHidden, readStdinBounded } from '../core/interaction.ts';
 
 export interface CustodyDeps {
@@ -219,17 +219,18 @@ async function autoUpload(run: Run): Promise<Notice[]> {
 }
 
 /** Encrypts the saved keys once the recovery key is confirmed, or brings the key that opens them up to date. The command that changed the store has succeeded either way. */
-async function tendSavedKeys(when: 'first' | 'repair'): Promise<Notice[]> {
+async function tendSavedKeys(run: Run, when: 'first' | 'repair'): Promise<Notice[]> {
   try {
-    const status = await new FileVaultBackend().encrypt(when);
-    return status === 'encrypted' ? [{ code: 'custody_saved_keys_encrypted', message: 'The saved keys in credentials.json are now encrypted too. An older gbrain refuses that file; gbrain creds decrypt writes it back.' }] : [];
+    const { status, new_key } = await new FileVaultBackend().encrypt(when);
+    const uploaded = new_key ? [{ code: 'custody_saved_keys_new_key', message: 'The store now holds a key for the saved keys that no earlier backup has. Make a new backup with gbrain custody backup, unless storage is set up.' }, ...await autoUpload(run)] : [];
+    return status === 'encrypted' ? [{ code: 'custody_saved_keys_encrypted', message: 'The saved keys in credentials.json are now encrypted too. An older gbrain refuses that file; gbrain creds decrypt writes it back.' }, ...uploaded] : uploaded;
   } catch (error) {
     return [{ code: 'custody_saved_keys_not_encrypted', message: `The saved keys in credentials.json could not be encrypted or opened with the key in use now (${error instanceof CredentialError ? error.code : 'unexpected error'}). Nothing was lost. Run gbrain creds encrypt to try again.` }];
   }
 }
 /** The key of the saved keys belongs to gbrain creds. Replacing it, or removing it while the file needs it, would lose them all. */
 function refuseSavedKeysId(id: string | undefined, removing: boolean): void {
-  if (id !== SAVED_KEYS_ID || removing && !new FileVaultBackend().isEncrypted()) return;
+  if (id !== SAVED_KEYS_ID || removing && !mayNeedStoredKey(credentialsPath())) return;
   throw invalid(removing ? 'That key opens the encrypted saved keys in credentials.json, so removing it would lose them.' : 'That name is taken by the key of the saved keys.', removing
     ? { next: 'Run gbrain creds decrypt first. Then remove it.', detail: { field: 'name' } } : { next: 'Use another name.', detail: { field: 'name' } });
 }
@@ -295,7 +296,8 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
 
   async doctor(run) {
     const { storage, notices } = await placeNow(run), findings = await examineStore(custodyDirs(), storage);
-    if (await waitsForEncryption(credentialsPath())) notices.push({ code: 'custody_saved_keys_unencrypted', message: 'The saved keys in credentials.json are not encrypted yet. Run gbrain creds encrypt.' });
+    const saved = await savedKeysProblem(credentialsPath());
+    if (saved) notices.push(saved);
     for (const { code, message } of notices) findings.push({ code, id: null, path: null, line: null, fix: message, snippet: null });
     return { result: { ok: findings.length === 0, findings }, text: findings.length === 0 ? ['No problems found.'] : findings.flatMap(item => [`${item.code}${item.id ? ` (${item.id})` : ''}`, `  fix: ${item.fix}`]), exit: findings.length === 0 ? 0 : 1 };
   },
@@ -310,13 +312,13 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       if (out !== null) throw invalid('--use-existing makes no recovery key, so it takes no --recovery-out.', { detail: { field: 'use-existing' } });
       const again = { given: await run.requireKey(), machineKeyPath, rules };
       const done = parsed.has('start-over') ? await startOver(dirs, again) : await initWithExistingKey(dirs, again);
-      const saved = await tendSavedKeys('repair');
+      const saved = await tendSavedKeys(run, done.confirmed ? 'first' : 'repair');
       return { result: { ok: true, ...done, notices: saved }, text: [`Encrypted credentials are set up with recovery key ${done.recovery_id}.`, ...movedTo(done), `Machine key: ${done.machine_key.path}`, HOME_COPY, ...(done.confirmed ? [] : ['The recovery key is not confirmed yet. Pipe it from the saved copy into gbrain custody recovery confirm --recovery-key-stdin.']), ...say(saved)] };
     }
     if (out === null) throw invalid('init needs --recovery-out with a new file for the recovery key.', { detail: { field: 'recovery-out' } });
     if (parsed.has('recovery-key-file') || parsed.has('recovery-key-stdin')) throw invalid('init makes a new recovery key. To use one you already have, add --use-existing.', { detail: { field: 'recovery_key' } });
     const done = parsed.has('start-over') ? await startOver(dirs, { recoveryOut: out, machineKeyPath, rules }) : await initStore(dirs, { recoveryOut: out, machineKeyPath, rules });
-    const notices = [...unsafePlaces(done.recovery_out!), ...await tendSavedKeys('repair')];
+    const notices = [...unsafePlaces(done.recovery_out!), ...await tendSavedKeys(run, 'repair')];
     return {
       result: { ok: true, ...done, notices },
       text: [
@@ -331,8 +333,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const done = await confirmRecovery(custodyDirs(), given, await run.target(), await rulesFor(run, false));
     recordUse('recovery_confirm', []);
     if (done.restore_failed) throw custodyError('custody_restore_unproven', 'The key is right, but the newest backup in storage did not restore with it.', { changed: 'partial', detail: { ...done } });
-    const saved = done.confirmed ? await tendSavedKeys('first') : [];
-    if (saved.some(notice => notice.code === 'custody_saved_keys_encrypted')) saved.push(...await autoUpload(run));
+    const saved = done.confirmed ? await tendSavedKeys(run, 'first') : [];
     return { result: { ok: true, ...done, notices: [...done.notices, ...saved] }, text: [`The key matches ${done.recovery_id} and opened ${done.entries_opened} stored versions.`, done.confirmed ? 'The saved copy is confirmed.' : 'The saved copy is not confirmed yet.', ...(done.restore_proven ? ['A complete restore from storage succeeded with this key.'] : []), ...done.known_key_files.map(file => `  key file still here: ${file}`), ...say(done.notices), ...say(saved), `To restore on a new machine you need this key, its id ${done.recovery_id}, the storage location and its login.`] };
   },
 
@@ -350,7 +351,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
   async 'machine-key new'(run) {
     const done = await replaceMachineKey(custodyDirs(), { given: await run.requireKey(), machineKeyPath: run.parsed.value('machine-key'), rules: await rulesFor(run) });
     recordUse('machine_key_new', []);
-    const notices = await tendSavedKeys('repair');
+    const notices = await tendSavedKeys(run, 'repair');
     return { result: { ok: true, ...done, notices }, text: [...say(notices), `New machine key ${done.machine_key.id} at ${done.machine_key.path}. ${done.resealed} stored versions are sealed to it.`, ...(done.damaged.length ? [`Damaged and left as they are: ${done.damaged.join(', ')}. Keep the old key file for them.`] : []), 'If the old machine key leaked, run gbrain custody recovery rotate too, and replace the secrets themselves. Old copies of the files still open with the old key.'] };
   },
 
@@ -450,7 +451,14 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       const plan = previewRemove(dirs, id!, version, acceptLoss, await storageOf(run));
       return { result: { ok: true, preview: true, ...plan }, text: [`This would remove ${plan.versions.length} stored version${plan.versions.length === 1 ? '' : 's'} of ${id}. It never touches the program's own file.`, ...plan.versions.map(item => `  ${item.version_id}  ${item.role}  ${item.protected ? 'protected' : `not protected: ${EXPLAIN_UNPROTECTED[item.reason!]}`}`), ...(plan.protected ? applyHint(`remove ${id}${version ? ` --version ${version}` : ''}`, plan.hash) : ['Back up first. If the owner agrees to lose it, preview again with --accept-loss.'])] };
     }
-    const removed = await removeCredential(dirs, id!, version, { acceptLoss, expect, storage: await storageOf(run), heldElsewhere: heldElsewhere(run) });
+    const storage = await storageOf(run);
+    // Encrypting takes the vault lock first and this store's lock second, so removing the key of the saved keys does too, and looks at their file again right before.
+    const remove = () => removeCredential(dirs, id!, version, { acceptLoss, expect, storage, heldElsewhere: async (...held) => {
+      const found = await heldElsewhere(run)(...held);
+      refuseSavedKeysId(id, true);
+      return found;
+    } });
+    const removed = id === SAVED_KEYS_ID ? await withVaultLockAsync(credentialsPath(), () => { refuseSavedKeysId(id, true); return remove(); }) : await remove();
     const notices = await autoUpload(run);
     return { result: { ok: true, removed, notices }, text: [`Removed ${removed.length} stored version${removed.length === 1 ? '' : 's'} of ${id}. Backups that already hold it were not changed.`, ...say(notices)] };
   },
@@ -555,7 +563,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (!run.person) throw ownerAtTerminal();
     const done = await withKeyWhenNeeded(run, input, () => applyAccept(dirs, input, expect, async rows => activationYes(run, ['Put exactly these to use from now on?', ...rows.flatMap(row => rowLines(row))])));
     recordUse('accept', done.accepted.map(item => item.id));
-    const notices = [...(done.accepted.some(item => item.id === SAVED_KEYS_ID) ? await tendSavedKeys('repair') : []), ...await autoUpload(run), ...(done.accepted.some(item => item.proof === 'owner_checked') ? [{ code: 'custody_owner_checked', message: 'Accepted because the owner said it was checked. gbrain could not confirm that.' }] : [])];
+    const notices = [...(done.accepted.some(item => item.id === SAVED_KEYS_ID) ? await tendSavedKeys(run, 'repair') : []), ...await autoUpload(run), ...(done.accepted.some(item => item.proof === 'owner_checked') ? [{ code: 'custody_owner_checked', message: 'Accepted because the owner said it was checked. gbrain could not confirm that.' }] : [])];
     return { result: { ok: true, accepted: done.accepted.map(({ id, proof: how, version_id, becomes }) => ({ id, version_id, proof: how, becomes })), left_unverified: done.left_unverified, notices }, text: [...done.accepted.map(item => `Accepted ${item.id} (${item.proof}).${item.becomes === 'current' && item.described_path ? ` To put it in place: gbrain custody get ${item.id} --out ${shellPath(item.described_path)}` : ''}`), ...(done.accepted.some(item => item.becomes === 'current' && item.described_path) ? ['Programs read a file as soon as it is in place.'] : []), ...say(notices)] };
   },
 

@@ -3,9 +3,8 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { privateWrite } from '../src/core/agent-install/state.ts';
-import { readBackupArchive } from '../src/core/backup/archive.ts';
+import { readBackupArchive, writeBackupArchive } from '../src/core/backup/archive.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
-import { isSealedVault } from '../src/core/creds/vault-seal.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { cleanMachines, machine, owner, piped, type Machine } from './helpers/custody-home.ts';
@@ -54,9 +53,9 @@ test('encrypted saved keys come back on another computer with the recovery key a
   const b = machine();
   rmSync(b.home, { recursive: true });
   await restorePgliteBackup({ archive: output, into: b.home });
-  expect(readFileSync(file(b.home), 'utf8')).toBe(readFileSync(file(a.home), 'utf8'));
   expect(statSync(file(b.home)).mode & 0o777).toBe(0o600);
-  rmSync(a.keys, { recursive: true });
+  // The computer that made the backup still has its machine key, and the restored file stays closed all the same.
+  expect((await new FileVaultBackend(file(a.home)).get('openai:default'))!.secret.token).toBe(KEY);
   await expect(new FileVaultBackend(file(b.home)).list()).rejects.toMatchObject({ code: 'vault_key_unavailable' });
 
   const restore = ['restore', custody, '--recovery-key-stdin'];
@@ -68,10 +67,24 @@ test('encrypted saved keys come back on another computer with the recovery key a
   expect((await new FileVaultBackend(file(b.home)).get('openai:default'))!.secret.token).toBe(KEY);
 }, 180_000);
 
+test('an archive with changed saved keys is refused', async () => {
+  const work = join(a.root, 'changed');
+  mkdirSync(work);
+  const manifest = await readBackupArchive(join(a.root, 'brain.gbrain-backup'), work);
+  const { format_version: _version, entries, ...metadata } = manifest;
+  const saved = metadata.saved_keys as { file: string; sha256: string };
+  const changed = join(a.root, 'changed.gbrain-backup');
+  await writeBackupArchive(changed, { ...metadata, saved_keys: { ...saved, file: saved.file.replace('"body": "', '"body": "A') } }, entries.map(entry => ({ path: entry.path, file: join(work, entry.path) })));
+  await expect(restorePgliteBackup({ archive: changed, into: join(a.root, 'never') })).rejects.toThrow('Invalid saved keys');
+  expect(existsSync(join(a.root, 'never', '.gbrain'))).toBe(false);
+}, 120_000);
+
 test('a damaged saved-keys file is not passed on', async () => {
   const good = JSON.parse(readFileSync(file(a.home), 'utf8'));
-  writeFileSync(file(a.home), JSON.stringify({ ...good, body: '' }));
-  expect(isSealedVault(readFileSync(file(a.home), 'utf8'))).toBe(false);
-  const { manifest } = await createPgliteBackup({ output: join(a.root, 'damaged.gbrain-backup'), root: a.home });
-  expect(manifest).not.toHaveProperty('saved_keys');
+  for (const [index, body] of ['', good.body.slice(0, -8)].entries()) {
+    writeFileSync(file(a.home), JSON.stringify({ ...good, body }));
+    const { manifest } = await createPgliteBackup({ output: join(a.root, `damaged-${index}.gbrain-backup`), root: a.home });
+    expect(manifest).not.toHaveProperty('saved_keys');
+    expect((manifest as unknown as { omitted: string[] }).omitted.join('\n')).toContain('encrypted file is damaged');
+  }
 }, 120_000);

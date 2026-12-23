@@ -183,7 +183,7 @@ export function savedKeyReason(status: SavedKeyStatus): string | null {
       return `A saved ${status.name} key (${status.id}) exists, but it belongs to this computer's main brain and isn't used for a mounted brain. Set ${status.env} to use a key here.`;
     case 'brain_unclear':
       return `A saved ${status.name} key (${status.id}) exists, but GBrain can't tell which brain is meant here, so it isn't used. Run \`gbrain mounts list\`, or set ${status.env}.`;
-    case 'unreadable': return `The saved keys can't be read, so none of them is used. Check ${credentialsPath()} and used-provider-keys.json beside it, then run \`gbrain creds status\`, which names the problem.`;
+    case 'unreadable': return `The saved keys can't be read, so none of them is used. ${cached?.keyFile != null ? 'They are encrypted and don\'t open with this computer\'s machine key. Run `gbrain creds encrypt`; it repairs that or says what is missing.' : `Check ${credentialsPath()} and used-provider-keys.json beside it.`}`;
     default: { const never: never = status.state; return never; }
   }
 }

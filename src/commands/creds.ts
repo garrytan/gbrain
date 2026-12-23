@@ -42,6 +42,7 @@ import {
   splitCredentialId,
   validateSecretValue,
 } from '../core/creds/redact.ts';
+import { backUpNewKey } from '../core/creds/vault-custody.ts';
 import {
   FileVaultBackend,
   credentialId,
@@ -728,7 +729,8 @@ async function runEncryption(sub: 'encrypt' | 'decrypt', args: string[], rt: Res
     if (args.some(a => !a.startsWith('--'))) throw new CredentialError('creds_input_invalid', ` (usage: gbrain creds ${sub} [--json])`);
     if (!(rt.vault instanceof FileVaultBackend)) throw new CredentialError('creds_internal', ' (this vault has its own encryption)');
     const { path } = rt.vault;
-    const status = sub === 'encrypt' ? await rt.vault.encrypt('asked') : await rt.vault.decrypt();
+    const { status, new_key } = sub === 'encrypt' ? await rt.vault.encrypt('asked') : { status: await rt.vault.decrypt(), new_key: false };
+    if (new_key) await backUpNewKey(path);
     const text = {
       encrypted: `The saved keys in ${path} are encrypted. GBrain opens them by itself on this computer. An older GBrain refuses the file; run \`gbrain creds decrypt\` before you go back to one. Copies made before now can still be read.`,
       already_encrypted: `The saved keys in ${path} are encrypted, and this computer can open them.`,
@@ -737,7 +739,7 @@ async function runEncryption(sub: 'encrypt' | 'decrypt', args: string[], rt: Res
       decrypted: `The saved keys in ${path} are no longer encrypted. They stay that way until you run \`gbrain creds encrypt\`.`,
       not_encrypted: `The saved keys in ${path} aren't encrypted, so nothing changed.`,
     }[status];
-    rt.stdout(json ? JSON.stringify({ ok: true, status }, null, 2) + '\n' : text + '\n');
+    rt.stdout(json ? JSON.stringify({ ok: true, status, new_key }, null, 2) + '\n' : `${text}${new_key ? ' The key that opens them is new in the encrypted store. Unless storage is set up, make a new backup with `gbrain custody backup --out <file>`.' : ''}\n`);
     return 0;
   } catch (err) {
     return handleUnexpectedCredsError(err, { command: `creds ${sub}`, json, secrets: [], rt });

@@ -363,7 +363,7 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
   vault_key_unavailable: {
     problem: 'The saved keys are encrypted, and GBrain can\'t open them%s. Nothing was changed.',
     cause: 'The machine key is missing or changed, the encrypted file is damaged, or a restored key hasn\'t been accepted yet.',
-    fix: 'Run `gbrain custody doctor`; it names what is missing. With a lost machine key, run `gbrain custody machine-key new` and enter the recovery key. Then run `gbrain creds encrypt`.',
+    fix: 'Run `gbrain custody doctor`; it names what is missing. With a lost machine key, run `gbrain custody machine-key new` and enter the recovery key. On another computer, first restore the backup made with `gbrain custody backup`, then accept `saved-keys` from it.',
     doc_url: `${CREDS_DOC_BASE}#vault_key_unavailable`,
   },
   vault_recovery_unconfirmed: {

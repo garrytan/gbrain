@@ -23,7 +23,7 @@ export interface SealedVaultFile {
   /** Names the file's key, so another one is refused before anything is written with it. */
   key_id: string;
   machine_key: MachineKeyRef;
-  /** The file's key, locked with the machine key. */
+  /** The file's key, locked with the machine key. Empty in a backup: then only the stored key opens the file. */
   locked_key: string;
   /** The whole file as an unencrypted vault would be written. */
   body: string;
@@ -56,19 +56,26 @@ export function parseSealedVault(raw: string): SealedVaultFile | null {
   if (!value || typeof value !== 'object' || value.version !== SEALED_VERSION) return null;
   if (value.key_id === undefined && value.locked_key === undefined && value.body === undefined) return null; // not one of ours, and the reader of the unencrypted form refuses the version
   const text = (item: unknown): item is string => typeof item === 'string' && item !== '';
-  if (!text(value.key_id) || !text(value.locked_key) || !text(value.body) || !text(value.machine_key?.id) || !text(value.machine_key?.path)) throw damaged();
+  if (!text(value.key_id) || !text(value.body) || [value.locked_key, value.machine_key?.id, value.machine_key?.path].some(item => typeof item !== 'string')) throw damaged();
   return value as SealedVaultFile;
 }
 
-/** Whether this is an encrypted vault file, for callers that only pass it on. */
-export function isSealedVault(raw: string): boolean {
-  try { return parseSealedVault(raw) !== null; } catch { return false; } // silent-read-ok: a damaged one isn't passed on
+/**
+ * The encrypted file without the copy of its key that this computer's machine key opens. A restored one therefore stays
+ * closed until its owner accepts the restored key, also on the computer it came from. Throws for a damaged one.
+ */
+export function sealedForBackup(raw: string): string | null {
+  const file = parseSealedVault(raw);
+  if (!file) return null;
+  openHere(file); // refuses a changed body when the key is here
+  return JSON.stringify({ ...file, machine_key: { id: '', path: '' }, locked_key: '' }, null, 2) + '\n';
 }
 
 const damaged = (): CredentialError => new CredentialError('vault_key_unavailable', ' (the encrypted file is damaged)');
 
 /** The key that locks the file's key on this computer, or null when the machine key can't be read. */
 function machineLock(ref: MachineKeyRef): Buffer | null {
+  if (ref.path === '') return null;
   const read = readPrivateKeyFile(ref.path);
   if (!Buffer.isBuffer(read)) return null;
   const identity = read.toString('latin1').trim().toUpperCase();
