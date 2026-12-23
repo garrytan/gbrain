@@ -14,6 +14,7 @@ import type { Check } from '../../doctor.ts';
 import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { inspectManagedFactsBatchRefusals, type ManagedFactsDestinationRefusal } from '../../../core/persistence/facts-maintenance.ts';
 import { agentFix, checkError, doctorVerify } from '../check-fix.ts';
+import { untakenWaitingJobs } from '../../../core/minions/no-worker.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 
@@ -288,7 +289,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       const reasons = new Set(rows.map(r => r.reason));
       const notes = [
         reasons.has(WRITE_PENDING_ACCEPTED) ? `${WRITE_PENDING_ACCEPTED} rows are accepted facts writes still committing when the job stopped waiting; they are not failures.` : '',
-        reasons.has(WRITE_DEFERRED_UNADMITTED) ? `${WRITE_DEFERRED_UNADMITTED} rows found the canonical writer busy before anything was admitted; the job retries.` : '',
+        reasons.has(WRITE_DEFERRED_UNADMITTED) ? `${WRITE_DEFERRED_UNADMITTED} rows found the canonical writer busy before anything was admitted, or its checkout refreshing; the job retries.` : '',
       ].filter(Boolean).join(' ');
       check = {
         name: 'facts_extraction_health',
@@ -309,6 +310,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       await staleDeferredWriterJobs(engine, sourceIds),
     );
     if (check && contention.length) applyPersistentWriterContention(check, contention);
+    if (check && sourceIds === null && extractionAvailable && engine.capabilities?.has('postgres_admin')) await applyNoFactsWorker(check, engine);
     if (check && (rows.length > 0 || dead.total > 0 || dead.truncated)) {
       if (dead.total > 0 || dead.truncated) check.status = 'warn';
       if (deadSentence) check.message = `${check.message} ${deadSentence}`;
@@ -711,7 +713,7 @@ async function persistentWriterContention(engine: ReturnType<typeof connectedEng
 interface WriterContentionRow { source_id: string; n: number; oldest: string | Date }
 
 /**
- * GST-6991: live facts-absorb jobs still delayed on pre-extraction writer_lock_unavailable for >1h.
+ * GST-6991: live facts-absorb jobs still delayed before extraction for >1h, on a busy writer or a checkout refresh.
  * Keeps stale deferred waits visible even after ingest_log's 24h window ages out.
  */
 async function staleDeferredWriterJobs(engine: ReturnType<typeof connectedEngine>, sourceIds: string[] | null): Promise<WriterContentionRow[]> {
@@ -724,7 +726,7 @@ async function staleDeferredWriterJobs(engine: ReturnType<typeof connectedEngine
          FROM minion_jobs
         WHERE name = 'facts-absorb'
           AND status IN ('delayed', 'waiting', 'active')
-          AND error_text LIKE 'deferred (writer_lock_unavailable):%'
+          AND (error_text LIKE 'deferred (writer_lock_unavailable):%' OR error_text LIKE 'deferred (worktree_refreshing):%')
           AND created_at < now() - INTERVAL '1 hour'
           ${sourceIds !== null ? "AND COALESCE(data->>'sourceId', 'default') = ANY($1::text[])" : ''}
         GROUP BY COALESCE(data->>'sourceId', 'default')
@@ -776,6 +778,25 @@ function applyPersistentWriterContention(check: Check, contention: WriterContent
     `Read-only: names source ${contention[0]!.source_id}'s canonical owner, the write holding it and every write waiting behind it, so the contention can be traced to its holder.`,
     'facts_extraction_health',
   );
+}
+
+/** GST-6991: queued facts-absorb jobs on Postgres that no worker, on any host, has taken for over an hour. PGLite's are queue_health's. */
+async function applyNoFactsWorker(check: Check, engine: ReturnType<typeof connectedEngine>): Promise<void> {
+  const { isFactsExtractionEnabled } = await import('../../../core/facts/extract.ts');
+  if (!await isFactsExtractionEnabled(engine)) return;
+  const untaken = await untakenWaitingJobs(engine, 'facts-absorb').catch((err: unknown) => {
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'table', 'minion_jobs') || isMissingSchemaObject(err, 'column', 'submission_authority')) return null;
+    throw err;
+  });
+  if (!untaken) return;
+  const { fix, ...facts_no_worker } = untaken;
+  check.status = 'warn';
+  check.message = `${check.message} ${untaken.waiting} facts-absorb job(s) have waited up to ${Math.floor(untaken.oldest_age_seconds / 3600)} h on queue '${untaken.queue}' and no job worker ` +
+    `has run a job there in ${untaken.threshold_hours} h, so their facts are not being extracted. Start one: \`${fix.argv!.join(' ')}\`.`;
+  check.details = { ...(check.details ?? {}), facts_no_worker };
+  // Without a worker nothing else helps: a job that deferred on a refresh stays put after the refresh ends.
+  check.fix = { ...fix, verify: doctorVerify('facts_extraction_health') };
 }
 
 /**

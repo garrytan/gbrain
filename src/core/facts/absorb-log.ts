@@ -24,8 +24,8 @@
  *   - 'write_refused'   — the write path refused the facts write (an OperationError); the detail starts with its code.
  *   - 'write_pending_accepted' — the facts write was accepted and its durable receipt is still queued, running or
  *     recovering after the publish wait; it commits later. Information, not a failure.
- *   - 'write_deferred_unadmitted' — the canonical writer was busy before admission (writer_lock_unavailable, no
- *     receipt): nothing was accepted and the job retries.
+ *   - 'write_deferred_unadmitted' — the canonical writer was busy (writer_lock_unavailable) or its checkout was refreshing
+ *     (worktree_refreshing, refresh_recovery_required) before admission, with no receipt: nothing was accepted and the job retries.
  *   - eligibility_skip is intentionally NOT logged (high cardinality, low signal).
  *
  * The writer is best-effort — a failure to log SHOULDN'T blow up the
@@ -187,7 +187,7 @@ export async function writeFactsAbsorbFailure(
           `${refusal} (${errorType}) request_id ${pending.request_id} (${pending.state}): ${message}`, sourceId);
         return;
       }
-    } else if (refusal === 'writer_lock_unavailable' && (err as { writeRequest?: unknown }).writeRequest === undefined) {
+    } else if ((refusal === 'writer_lock_unavailable' || refusal === 'worktree_refreshing' || refusal === 'refresh_recovery_required') && (err as { writeRequest?: unknown }).writeRequest === undefined) {
       await writeFactsAbsorbLog(engine, ref, WRITE_DEFERRED_UNADMITTED, `${refusal} (${errorType}): ${message}`, sourceId);
       return;
     }
