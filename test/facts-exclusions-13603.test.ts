@@ -11,7 +11,7 @@
  * Runs on PGLite and, with DATABASE_URL, Postgres.
  */
 import { describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -197,6 +197,11 @@ for (const backend of testBackends()) {
         seenOn(now, now + full);
         collect(now + full - 1000);
         expect(existsSync(old)).toBe(true);
+        // A sweep refreshes the record in the same file, so one that overlaps with the switch writes into the removed file.
+        const marker = join(w.corpus, 'sourced', 'facts-on.json');
+        const before = statSync(marker).ino;
+        noteFactsSwitch(w.corpus, true, now + full);
+        expect(statSync(marker).ino).toBe(before);
         const blocked = ['facts-on', 'facts-switch'].map(name => join(w.corpus, 'sourced', `${name}.json.tmp-${process.pid}`));
         for (const path of blocked) mkdirSync(path); // no new record can be written, as on a full disk
         await runConfig(w.engine, ['set', 'facts.extraction_enabled', 'false']); // counts at once, before any sweep
