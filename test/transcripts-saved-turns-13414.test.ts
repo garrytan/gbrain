@@ -15,7 +15,7 @@ import { addGroup, addMember, removeGroup } from '../src/core/access/members.ts'
 import { setOwner } from '../src/core/access/owner.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { fenceLibraryExcerpt } from '../src/core/libraries/envelope.ts';
-import { LIBRARY_REPLY_WITHHELD, withholdReply } from '../src/core/libraries/session-mark.ts';
+import { carryWithheld, LIBRARY_REPLY_WITHHELD, withholdReply } from '../src/core/libraries/session-mark.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -133,7 +133,7 @@ describe('lining up a saved page with a shorter chat file', () => {
   test('a reply saved in full stays when the file now has a note in its place, and the note is not saved beside it', () => {
     const asked = [say(0, 'one'), say(1, 'Tents stood in the park.'), say(2, 'ok'), say(3, 'More tents came.'), say(4, 'yes'), say(4, 'And blankets.', 'assistant')];
     const omit = (list: TranscriptMessage[]) => list.map(m => (m.role === 'assistant' ? withholdReply(m) : m));
-    const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
+    const start = (m: TranscriptMessage) => carryWithheld(m, { ...m, timestamp: at(0) });
     for (const [stamp, meta] of [[(m: TranscriptMessage) => m, ['codex']], [start, ['grok', GROK]]] as const) {
       const as = (list: TranscriptMessage[]) => chat(list.map(stamp), ...(meta as unknown as ['grok', typeof GROK]));
       const page = bodies(as(asked));
@@ -155,8 +155,18 @@ describe('lining up a saved page with a shorter chat file', () => {
     const oneLeft = chat([twice[0]!, withholdReply(twice[1]!), twice[3]!]);
     setFilteredMessages(oneLeft, [twice[2]!]);
     const first = again(bodies(chat(twice)), oneLeft)!;
+    const chatOf = (from: ParsedSession, ...more: TranscriptMessage[]) => { const next = chat([...from.messages, ...more]); setFilteredMessages(next, filteredMessages(from)); return next; };
     expect(texts(first)).toEqual(['Run it.', 'Done.', 'Go on.']);
     expect(texts(again(bodies(first.redacted.session), oneLeft)) ?? []).not.toContain(LIBRARY_REPLY_WITHHELD);
+    // Also when the page has only the kept one left, and the file still names the other.
+    expect(texts(again(bodies(first.redacted.session), chatOf(oneLeft, say(9, 'What now?'))))).toEqual(['Run it.', 'Done.', 'Go on.', 'What now?']);
+    // A reply saved half-way stays as far as the page has it, and one with a secret is known by the words around it.
+    const half = [say(0, 'Look it up.'), say(1, 'The tents stood in the park until')];
+    expect(texts(again(bodies(chat(half)), chat([half[0]!, withholdReply(say(1, `${half[1]!.text} winter.`)), say(5, 'Thanks.', 'user')])))).toEqual([half[0]!.text, half[1]!.text, 'Thanks.']);
+    const key = [say(0, 'What is the login?'), say(1, 'DB_PASSWORD=hunter2horse9staple is the one.')];
+    const page = bodies(chat(key));
+    expect(page.flat().join('\n')).toContain('<REDACTED:');
+    expect(texts(again(page, chat([key[0]!, withholdReply(key[1]!), say(5, 'Thanks.', 'user')])))![1]).toContain('<REDACTED:');
     // A reply taken back is not kept because a note of the same minute stands for the next one.
     const retried = chat([asked[0]!, withholdReply(say(1, 'Another answer.'))]);
     setFilteredMessages(retried, [asked[1]!]);
