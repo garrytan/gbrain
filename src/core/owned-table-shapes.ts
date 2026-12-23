@@ -3,13 +3,13 @@
  * application created in the brain's schema was adopted silently; later migrations then added columns to it and an
  * upgrade stopped midway on the first statement that compared the wrong type, naming neither table nor column.
  * Before the schema blob replays (engine-sql/bootstrap.ts) and before a migration run (migrate.ts), every table here
- * that already exists must have every column gbrain has given it since it first created the table (v32), with the
- * same type. Otherwise schema setup refuses with `foreign_table` and changes nothing: the table is another
- * application's data, so moving it is the user's decision.
+ * that already exists must have every column gbrain has given it since it first created the table (v32 for OAuth,
+ * v360 for reference libraries), with the same type. Otherwise schema setup refuses with `foreign_table` and changes
+ * nothing: the table is another application's data, so moving it is the user's decision.
  */
 import { opError, type OperationError } from './ops/contract.ts';
 
-/** Columns and types each table has had since v32; every one must exist with its type. */
+/** Columns and types each table has had since gbrain first created it; every one must exist with its type. */
 const OWNED_TABLE_COLUMNS: Record<string, ReadonlyArray<readonly [column: string, type: string]>> = {
   oauth_clients: [
     ['client_id', 'text'], ['client_secret_hash', 'text'], ['client_name', 'text'], ['redirect_uris', 'text[]'],
@@ -24,6 +24,22 @@ const OWNED_TABLE_COLUMNS: Record<string, ReadonlyArray<readonly [column: string
     ['code_hash', 'text'], ['client_id', 'text'], ['scopes', 'text[]'], ['code_challenge', 'text'],
     ['code_challenge_method', 'text'], ['redirect_uri', 'text'], ['state', 'text'], ['resource', 'text'],
     ['expires_at', 'bigint'], ['created_at', 'timestamp with time zone'],
+  ],
+  libraries: [
+    ['library_id', 'text'], ['library_slug', 'text'], ['title', 'text'], ['backend', 'text'], ['endpoint', 'text'],
+    ['region', 'text'], ['bucket', 'text'], ['prefix', 'text'], ['local_path', 'text'], ['credential_ref', 'text'],
+    ['adapter_id', 'text'], ['manifest_path', 'text'], ['status', 'text'], ['access_epoch', 'bigint'],
+    ['disconnect_epoch', 'bigint'], ['active_snapshot_id', 'text'], ['metadata_json', 'jsonb'],
+    ['attached_at', 'timestamp with time zone'], ['updated_at', 'timestamp with time zone'],
+    ['disconnected_at', 'timestamp with time zone'],
+  ],
+  library_grants: [
+    ['library_id', 'text'], ['principal', 'text'], ['granted_by', 'text'], ['granted_at', 'timestamp with time zone'],
+    ['revoked_at', 'timestamp with time zone'], ['revoked_by', 'text'],
+  ],
+  library_session_taint: [
+    ['session_id', 'text'], ['library_slug', 'text'], ['tainted_from_ts', 'timestamp with time zone'],
+    ['updated_at', 'timestamp with time zone'],
   ],
 };
 
@@ -45,27 +61,31 @@ LIMIT 1`;
 
 interface ShapeMismatch { schema_name: string; table_name: string; column_name: string; expected_type: string; found_type: string | null }
 
-function foreignTableError(m: ShapeMismatch): OperationError {
+const APPLY = 'gbrain apply-migrations --force-schema --yes';
+
+/** `firstSetup`: no brain exists yet and nothing was saved, so only the command that stopped can finish the job. */
+function foreignTableError(m: ShapeMismatch, firstSetup: boolean): OperationError {
   const qualified = `${m.schema_name}.${m.table_name}`;
-  const command = 'gbrain apply-migrations --force-schema --yes';
+  const rerun = firstSetup ? `run the same gbrain command again (on a brain that already exists: ${APPLY})` : `run ${APPLY}`;
   return opError('foreign_table',
     `Schema setup stopped before changing anything: ${qualified}.${m.column_name} is ${m.found_type ?? 'missing'}, but gbrain's ${m.table_name} needs ${m.expected_type}. ` +
     `A table named ${m.table_name} that gbrain did not create (probably another application sharing this database) is in the way. ` +
     `Give gbrain its own database, or move that table to a schema of its own with ALTER TABLE ${qualified} SET SCHEMA <other_schema> ` +
-    `(its indexes and constraints move with it) and point that application there; then run ${command}.`,
+    `(its indexes and constraints move with it) and point that application there; then ${rerun}.`,
     'Ask the user before changing that table: it holds another application\'s data, and moving it affects that application.',
     { detail: qualified, fix: {
-      ask_user: true, argv: ['gbrain', 'apply-migrations', '--force-schema', '--yes'], consent: [], actor: 'user', requires_exclusive: false,
-      why: `Once ${qualified} has moved, this creates gbrain's own ${m.table_name} and applies the pending migrations.`,
+      ask_user: true, ...(firstSetup ? {} : { argv: APPLY.split(' ') }), consent: [], actor: 'user', requires_exclusive: false,
+      why: firstSetup ? `Once ${qualified} has moved, the same command creates gbrain's own ${m.table_name}.`
+        : `Once ${qualified} has moved, this creates gbrain's own ${m.table_name} and applies the pending migrations.`,
       user_message: `Your database already has a table named ${qualified} that gbrain did not create; it is probably another application's. ` +
         `gbrain stopped before changing anything. Either give gbrain its own database, or move that table with ALTER TABLE ${qualified} SET SCHEMA <other_schema> ` +
-        `and point its application at the new schema. Then run ${command}.`,
-      verify: { argv: ['gbrain', 'doctor', '--only', 'schema_version', '--json'] },
+        `and point its application at the new schema. Then ${rerun}.`,
+      ...(firstSetup ? {} : { verify: { argv: ['gbrain', 'doctor', '--only', 'schema_version', '--json'] } }),
     } });
 }
 
 /** Throws `foreign_table` when a table gbrain owns by name exists with a shape gbrain never gave it. */
-export async function assertOwnedTableShapes(queryOne: (sql: string) => Promise<Record<string, unknown> | undefined>): Promise<void> {
+export async function assertOwnedTableShapes(queryOne: (sql: string) => Promise<Record<string, unknown> | undefined>, opts: { firstSetup?: boolean } = {}): Promise<void> {
   const mismatch = await queryOne(SHAPE_PROBE_SQL);
-  if (mismatch?.table_name) throw foreignTableError(mismatch as unknown as ShapeMismatch);
+  if (mismatch?.table_name) throw foreignTableError(mismatch as unknown as ShapeMismatch, opts.firstSetup === true);
 }

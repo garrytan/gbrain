@@ -199,6 +199,8 @@ function prepareParent(file: Pick<PageMutationFile, 'path' | 'root' | 'publishMo
 function publishFile(file: PageMutationFile, stagingPath?: string, afterStagingFlush?: () => void, mode?: number | null): void {
   prepareParent(file);
   const openMode = mode ?? file.publishMode;
+  // #13398: a file that already holds these bytes is not replaced, so its inode, times and links stay its owner's.
+  if (openMode === undefined && file.content !== null && !isStreamedContent(file.content) && fileHash(file.path) === fileContentHash(file.content)) return;
   if (file.content === null) {
     try { unlinkSync(file.path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   } else if (isStreamedContent(file.content)) publishStagedContent(file.path, file.content, stagingPath, afterStagingFlush);
@@ -811,7 +813,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         }
         pageTargets.sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
       }
-      await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, { pushOnly: !!door, beforeSnapshot: snapshot, ...(pageTargets ? { pageTargets } : {}) }));
+      await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, { pushOnly: !!door, ...(pageTargets ? { pageTargets } : {}) }));
       if (prepared.afterEffects) await withCoordinatedWrite(tx, [row.source_id], () => prepared.afterEffects!(tx, outcome), publicationAttribution(row, prepared.trust));
       await hooks.boundary?.('before_commit', row);
       const committed = await completeWrite(tx, current, prepared.failure ? 'failed' : 'committed', outcome, prepared.failure, current);

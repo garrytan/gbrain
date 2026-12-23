@@ -65,8 +65,9 @@ export interface PageWriteCaller {
  * `--source` flag; locally it resolves through the ambient chain, on a thin
  * client it travels as `source_id` and the host's grant decides. `teardown:
  * false` leaves an engine `connect` shares with the caller to the caller.
+ * `newRequestId` says the first call's `request_id` was never sent before.
  */
-export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: string | null, opts: { teardown?: boolean } = {}): PageWriteCaller {
+export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: string | null, opts: { teardown?: boolean; newRequestId?: boolean } = {}): PageWriteCaller {
   const cfg = tryLoadConfig();
   const cli = getCliOptions();
   const writeWaitMs = currentCliWriteWait().waitMs;
@@ -85,13 +86,16 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
   let engine: BrainEngine | undefined;
   let resolvedSource: { sourceId: string; localSourceImplicit: boolean; localSourceFromCheckout: boolean } | undefined;
   let canonicalChecked = false;
+  let newRequestId = opts.newRequestId === true;
   let meta: Record<string, unknown> | undefined;
   return {
     thin: false,
     withNotices: (tool, doc, json) => withCommandNotices(tool, doc, json, meta),
     call: async (tool, args) => {
       const wire = { ...args };
-      const delegated = await maybeDelegateLocalOperation(tool, wire, cfg, { brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined, writeWaitMs });
+      const firstCall = newRequestId;
+      newRequestId = false;
+      const delegated = await maybeDelegateLocalOperation(tool, wire, cfg, { brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined, writeWaitMs, newRequestId: firstCall });
       if (delegated.handled) { meta = delegated.meta; return delegated.result as Record<string, unknown>; }
       engine ??= await connect();
       const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
@@ -319,7 +323,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   let caller: PageWriteCaller | undefined;
   try {
     if (!parsed.slug) throw usageError("Missing required parameter 'slug' for 'gbrain append'.", 'Usage: gbrain append <slug> [--file PATH] (see `gbrain append --help`).');
-    caller = pageWriteCaller(() => ctx.connectEngine(), parsed.source ?? null);
+    caller = pageWriteCaller(() => ctx.connectEngine(), parsed.source ?? null, { newRequestId: parsed.request_id === undefined });
     let cap = caller.thin ? DIRECT_FRAME_MAX_BYTES : LOCAL_FRAME_MAX_BYTES;
     const input = await readAppendInput(parsed, cap);
     if ('text' in input ? input.text.length === 0 : input.body.bytes === 0) throw usageError('Nothing to append: the text is empty.', 'Pass non-empty text with --file or on stdin.');
@@ -446,7 +450,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     if (params.force === true && typeof params.expected_revision !== 'string') {
       throw usageError('--force applies only to a page that fits one put_page request or streams locally.', `${path} goes through an upload session, which replaces a page only with --expected-revision. Pass the page's revision (gbrain get --json).`);
     }
-    caller = pageWriteCaller(connect, source, { teardown: false });
+    caller = pageWriteCaller(connect, source, { teardown: false, newRequestId: params.request_id === undefined });
     const result = await uploadPageBody(caller.call, {
       slug: params.slug, mode: typeof params.expected_revision === 'string' ? 'replace' : 'create',
       request_id: typeof params.request_id === 'string' ? params.request_id : (params.request_id = randomUUID()),

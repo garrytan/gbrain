@@ -18,6 +18,7 @@ import {
   ensureUnboundOwnerClaimed,
   FILES_OWNERSHIP_UPSERT_WHERE_SQL,
   inspectFileUploadOwnership,
+  isStoragePathUnrecorded,
   normalizeFileHash,
   readActivePageId,
   releaseUnboundOwnerClaim,
@@ -84,7 +85,7 @@ const file_upload: Operation = {
 
     const { statSync } = await import('fs');
     const { basename, extname, resolve } = await import('path');
-    const { hashStorageFile, isStorageAlreadyExistsError, uploadUnchangedFile } = await import('../storage.ts');
+    const { hashStorageFile, isStorageAlreadyExistsError, storedObjectMatchesHash, uploadUnchangedFile } = await import('../storage.ts');
 
     // A relative path means the session directory a launcher-started serve records, the same root it is confined to (#8426).
     const filePath = resolve(hookSessionCwd(), p.path as string);
@@ -119,6 +120,8 @@ const file_upload: Operation = {
     // Typed error BEFORE any insert; git-tracked small files have their own
     // lane (`gbrain files upload-raw --page <slug>`).
     const embedded = isEmbeddedEngine(ctx.engine) ? await embeddedFileStore(ctx, 'file_upload') : null;
+    const mountRefusal = embedded ? null : (await import('../brain-storage.ts')).mountStorageRefusal('file_upload', ctx.brainId);
+    if (mountRefusal) throw mountRefusal;
     if (!embedded && !ctx.config.storage) {
       const slugOk = pageSlug !== null && /^[a-z0-9][a-z0-9._/-]*$/i.test(pageSlug);
       // #5963: the git-tracked lane is refused on a managed worktree, so it is not offered there.
@@ -168,13 +171,19 @@ const file_upload: Operation = {
 
     const claimRollback = await ensureUnboundOwnerClaimed(ctx.engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
     const exclusive = ownership.kind === 'free';
+    let uploadedNewObject = false;
     try {
       await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
+      uploadedNewObject = exclusive;
     } catch (uploadErr) {
-      await releaseUnboundOwnerClaim(ctx.engine, claimRollback);
-      if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
-      throw opError('storage_error', `Upload failed: ${uploadErr instanceof Error ? uploadErr.message : String(uploadErr)}`,
-        'Nothing was recorded. Check the storage backend (credentials, bucket, disk) with `gbrain doctor --json`, then upload again; the upload is keyed by content hash, so repeating it is safe.');
+      if (exclusive && isStorageAlreadyExistsError(uploadErr) && await storedObjectMatchesHash(storage, storagePath, hash, stat.size)) {
+        // Pre-existing untracked object has identical bytes — adopt it without overwriting.
+      } else {
+        await releaseUnboundOwnerClaim(ctx.engine, claimRollback);
+        if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
+        throw opError('storage_error', `Upload failed: ${uploadErr instanceof Error ? uploadErr.message : String(uploadErr)}`,
+          'Nothing was recorded. Check the storage backend (credentials, bucket, disk) with `gbrain doctor --json`, then upload again; the upload is keyed by content hash, so repeating it is safe.');
+      }
     }
 
     let written: Record<string, unknown>[];
@@ -206,8 +215,8 @@ const file_upload: Operation = {
     } catch (dbErr) {
       await releaseUnboundOwnerClaim(ctx.engine, claimRollback);
       rethrowCapabilityRefusal(dbErr);
-      // Rollback only a brand-new exclusive object; never delete a pre-existing object we replaced.
-      if (exclusive) {
+      // Rollback only a brand-new exclusive object that no concurrent adopter recorded in files.
+      if (uploadedNewObject && await isStoragePathUnrecorded(ctx.engine, storagePath)) {
         try {
           await storage.delete(storagePath);
         } catch { /* best effort cleanup */ }
@@ -245,6 +254,8 @@ const file_url: Operation = {
     // is actually there — the old `gbrain:files/<path>` placeholder pointed
     // at nothing and hid rows whose bytes had vanished.
     const embedded = isEmbeddedEngine(ctx.engine);
+    const mountRefusal = embedded ? null : (await import('../brain-storage.ts')).mountStorageRefusal('file_url', ctx.brainId);
+    if (mountRefusal) throw mountRefusal;
     if (!embedded && !ctx.config.storage) {
       throw opError(
         'storage_error',

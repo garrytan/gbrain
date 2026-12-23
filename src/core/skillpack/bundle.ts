@@ -189,6 +189,8 @@ export interface EnumerateOptions {
    * chosen `universe` or enumeration fails loudly naming the missing ones.
    */
   skillSlugs?: readonly string[];
+  /** Absolute paths about to be written: a declared source among them may be missing. */
+  incoming?: ReadonlySet<string>;
   /**
    * Membership universe for slug resolution. 'openclaw' (default)
    * validates against openclaw.plugin.json#skills — today's behavior.
@@ -453,12 +455,12 @@ export interface SkillSources {
  * Fail-loud validation (throws `BundleError` with `manifest_malformed`):
  *   - every entry must be a string
  *   - relative path only (no leading `/`, no `../` traversal)
- *   - every referenced file must exist under `<gbrainRoot>`
+ *   - every referenced file must exist under `<gbrainRoot>`, or be `incoming`
  *
  * Skills without `sources:` declared, or with `sources: []`, return an
  * empty array (no validation work performed).
  */
-export function loadSkillSources(gbrainRoot: string, skillRel: string): SkillSources {
+export function loadSkillSources(gbrainRoot: string, skillRel: string, incoming?: ReadonlySet<string>): SkillSources {
   const slug = pathSlug(skillRel);
   const skillMd = join(gbrainRoot, skillRel, 'SKILL.md');
   if (!existsSync(skillMd)) {
@@ -521,7 +523,7 @@ export function loadSkillSources(gbrainRoot: string, skillRel: string): SkillSou
       );
     }
     const abs = join(gbrainRoot, entry);
-    if (!existsSync(abs)) {
+    if (!existsSync(abs) && !incoming?.has(abs)) {
       throw new BundleError(
         `${skillMd}: frontmatter \`sources:\` declares "${entry}" but the file is missing from ${gbrainRoot}`,
         'manifest_malformed',
@@ -581,7 +583,7 @@ export function enumerateScaffoldEntries(opts: EnumerateOptions): ScaffoldEntry[
   // 2. Paired sources — declared via each skill's frontmatter `sources:`.
   //    relWorkspaceTarget = `<source>` (already workspace-relative).
   for (const rel of skillsToIncludePaths) {
-    const { sources } = loadSkillSources(gbrainRoot, rel);
+    const { sources } = loadSkillSources(gbrainRoot, rel, opts.incoming);
     for (const src of sources) {
       entries.push({
         source: join(gbrainRoot, src),

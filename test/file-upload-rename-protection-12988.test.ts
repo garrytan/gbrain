@@ -1088,7 +1088,7 @@ describe('#12988 exclusive storage backend contracts (S3, Supabase, atomicCopyFi
     const sbServer = Bun.serve({
       port: 0,
       fetch: (req) => {
-        captured.sbUpsert = req.headers.get('x-upsert');
+        if (req.method === 'POST') captured.sbUpsert = req.headers.get('x-upsert');
         return new Response(JSON.stringify({ statusCode: '409', error: 'Duplicate', message: 'The resource already exists' }), { status: 409 });
       },
     });

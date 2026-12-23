@@ -80,6 +80,7 @@ Each change asks you to type a short code from the terminal, so you see what cha
 | `gbrain policy accept <revision>` | Approves a pending revision (see below). |
 | `gbrain policy enforce advisory\|enforced\|host` | Sets the [enforcement mode](#enforcement-modes). |
 | `gbrain policy approve <approval_id>` | Approves one action that enforcement held (see [Approving one action](#approving-one-action)). |
+| `gbrain policy release [<number>] [--json]` | The owner's command for [saved send rules](standing-rules.md#changing-a-saved-send-rule) while enforcement is on. Needs your own terminal. |
 | `gbrain policy status [--json]` | The enforcement mode, each scope's state, which MCP clients fetched the policy last, and which harness hooks on this machine enforce it (`enforced_by`). |
 | `gbrain policy setup --harness claude-code\|codex\|openclaw [--preset <name>] [--dry-run]` | Turns enforcement on for one harness; see [Setting it up](#setting-it-up). |
 | `gbrain policy test <tool> [--input <json>] [--harness <h>]` | What the harness hook answers for that call, with `gbrain serve` and from `served.json`. Reads only. |
@@ -111,7 +112,7 @@ Only you. An agent often has a shell on the same machine, so a local command is 
 - you type the confirmation code at a terminal prompt, in a process that carries no agent marker (such as `CLAUDECODE` or `CODEX_*`), or
 - you approve the exact revision in the owner session of `gbrain serve --http` (`POST /admin/api/policy/accept` with `{"scope":"owner","revision":"<revision>"}`).
 
-From an agent session, or with no terminal, the change is saved as a pending revision that changes nothing agents get, and the command prints the `gbrain policy accept <revision>` line for you to run in your own terminal. Remote callers (MCP, HTTP) can read the policy but never write its page. `gbrain config set` refuses `policy.approved.*`, `policy.enforcement` and `policy.approval.*`.
+From an agent session, or with no terminal, the change is saved as a pending revision that changes nothing agents get, and the command prints the `gbrain policy accept <revision>` line for you to run in your own terminal. Remote callers (MCP, HTTP) can read the policy but never write its page. `gbrain config set` refuses `policy.approved.*`, `policy.enforcement`, `policy.approval.*` and `policy.saved_rule.*`.
 
 A change made any other way, for example by editing the page file, shows as `changed_outside_gbrain`: agents keep getting the last approved revision, and `gbrain doctor` (check `policy_valid`) names the revision to review and accept.
 
@@ -162,6 +163,8 @@ A remote caller tried to write, move or retype the policy page. Change it with `
 ### policy_malformed
 
 The policy fence does not parse; the message names the line and column. While it is malformed, agents get the last approved revision, or ask for every verb when nothing was ever approved. `gbrain policy show --check` shows the problem and `gbrain policy edit` fixes it.
+
+A rule cannot hold an unprintable character (tabs and line breaks are fine). If a policy you approved in an earlier version holds one, its deny and ask rules and its budgets stay in force, and everything it allowed asks you first, until you remove the character with `gbrain policy edit` and approve the rules again.
 
 ### policy_denied
 

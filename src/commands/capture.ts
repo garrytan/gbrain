@@ -481,7 +481,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     } else {
       const cli = getCliOptions();
       const delegated = await maybeDelegateLocalOperation('capture', params, cfg, {
-        brain: cli.brain, source: parsed.source ?? null, timeoutMs: cli.timeoutMs ?? undefined,
+        brain: cli.brain, source: parsed.source ?? null, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: precondition.request_id === undefined,
       });
       if (delegated.handled) { result = delegated.result as Record<string, unknown>; meta = delegated.meta; }
       else {

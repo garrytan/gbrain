@@ -45,7 +45,7 @@ const REFUSED_OPS = [
   'questions_status', 'rank_entities', 'recall', 'request_tools', 'resolve_slugs', 'schema_explain_type', 'schema_graph',
   'schema_lint', 'schema_review_orphans', 'schema_stats', 'search_by_image', 'search_modes', 'sync_brain_skills',
   'synthesize', 'takes_calibration', 'takes_list', 'takes_scorecard', 'takes_search', 'volunteer_chronicle',
-  'volunteer_context', 'wanted_pages', 'storage_find', 'storage_get', 'storage_list',
+  'volunteer_context', 'wanted_pages', 'storage_find', 'storage_get', 'storage_list', 'library_list', 'library_cite',
   // GST-2988: originals of redacted secrets are the brain owner's, never an enforced member's
   'reveal_secret',
   // hidden operations: no CLI path reaches them (their CLI names are CLI-only commands or gbrain call)
@@ -105,6 +105,7 @@ export const CLI_COMMAND_CLASSES: Readonly<Record<string, EnforcedClass | Enforc
   sources: { default: 'refused', sub: { refresh: 'allowed' } },
   git: { default: 'refused', sub: { 'commit-push': 'write' } },
   works: 'refused',
+  library: 'refused',
   episodes: 'refused',
   recall: 'read',
   hook: 'silent',

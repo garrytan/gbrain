@@ -17,12 +17,12 @@ import { isWriteRequestId } from './types.ts';
 import {
   isPersistenceIpcMutation, isPersistenceIpcOperation, isPersistenceIpcRegistration,
   persistenceSocketPathForConfig, requestPersistenceCapabilities, requestPersistenceOperation,
-  PersistenceIpcTransportError, type PersistenceIpcCapabilities, type PersistenceIpcRegistration,
-  requestPersistenceAdministration, ownerAdministers, readUsesProvider, PERSISTENCE_IPC_READ_EXTENSIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, PERSISTENCE_ROOM_MAX_CHARS,
+  PersistenceIpcTransportError, type PersistenceIpcCapabilities, type PersistenceIpcRegistration, type PersistenceIpcRequest,
+  listenerCapacity, requestPersistenceAdministration, ownerAdministers, readUsesProvider, LOCAL_CLI_OWNER_OPERATIONS, PERSISTENCE_IPC_READ_EXTENSIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, PERSISTENCE_ROOM_MAX_CHARS,
 } from './ipc.ts';
 import type { PersistenceAdminOperation } from './admin-contract.ts';
 import type { BehaviorEnvDifference } from '../cli-socket/identity.ts';
-import { currentCliWriteWait, replayWhilePending, writeExchangeBudget } from './write-wait.ts';
+import { currentCliWriteWait, refusedAttempt, replayWhilePending, writeExchangeBudget } from './write-wait.ts';
 import { persistenceResidentOwner } from './resident-owner.ts';
 
 function noDiscoveryPath(message: string, holder: LockHolderInfo, brainId?: string): OperationError {
@@ -47,8 +47,14 @@ function readEnvRefusal(operation: string, holder: LockHolderInfo, differences: 
     ...(changed.length ? [`${list(changed)} ${changed.length > 1 ? 'have' : 'has'} a different value in each: use the serve's value here`] : []),
   ].join('. ');
   return opError('pglite_busy', `The running gbrain serve${holder.pid ? ` (PID ${holder.pid})` : ''} holds this brain, and ${operation} could answer differently there: ${list(differences.map(d => d.name))} differ${differences.length > 1 ? '' : 's'} between this shell and that server.`,
-    `${how}. Or call the ${operation} tool on the connected gbrain MCP server, which answers with the server's own settings. There is no need to stop the server.${operation === 'search' ? ' A keyword search (--match keyword) uses no provider, so provider keys may differ.' : ''}`,
+    `${how}. Or call the ${operation} tool on the connected gbrain MCP server, which answers with the server's own settings. There is no need to stop the server.${operation === 'search' ? ' A search with match set to keyword uses no provider, so provider keys may differ.' : ''}`,
     { reason: 'live_serve', detail: `read_env_differs=${differences.map(d => d.name).join(',')}`, retryable: false, docs: 'docs/ENGINES.md#pglite-live-serve' });
+}
+
+/** Whether the running serve's own published policy says enforcement is off. Read without opening the brain, for a serve too old to check a call itself; a missing, stale or unreadable copy says nothing, and neither does the host brain's copy about a mounted brain. */
+async function servedPolicyNotEnforced(): Promise<boolean> {
+  const served = (await import('../policy/served.ts')).readServedFile();
+  return served.state === 'ok' && !served.snapshot.enforcement.unverified && served.snapshot.enforcement.mode !== 'enforced';
 }
 
 /** The brain axis must be resolved before inspecting any host lock/socket. */
@@ -65,7 +71,7 @@ export function persistenceConfigForBrain(
       { fix: readFix('Lists mounted brains with their ids, aliases and enabled state.', { argv: ['gbrain', 'mounts', 'list', '--json'] }) });
   }
   const eng = mountToEngineConfig(mount);
-  return { engine: eng.engine, database_path: eng.database_path, database_url: eng.database_url } as GBrainConfig;
+  return { engine: eng.engine, database_path: eng.database_path, database_url: eng.database_url, mounted: true } as GBrainConfig;
 }
 
 /**
@@ -78,7 +84,7 @@ export function residentPersistenceConfig(hostConfig: GBrainConfig | null, cwd =
   const brainId = resolveBrainId(getCliOptions().brain, cwd);
   if (brainId === 'host') return hostConfig;
   const brain = persistenceConfigForBrain(hostConfig, brainId, loadMounts())!;
-  return { ...hostConfig, engine: brain.engine, database_path: brain.database_path, database_url: brain.database_url } as GBrainConfig;
+  return { ...hostConfig, engine: brain.engine, database_path: brain.database_path, database_url: brain.database_url, mounted: true } as GBrainConfig;
 }
 
 /** Reads an existing registration only. Revocation/missing credentials never create a new principal. */
@@ -151,6 +157,11 @@ export async function maybeDelegateLocalAdministration(
   operation: PersistenceAdminOperation, params: Record<string, unknown>, config: GBrainConfig,
   options: { timeoutMs?: number; startupWaitMs?: number } = {},
 ): Promise<LocalDelegationResult> {
+  return namingRequest(params.request_id, false, () => delegateAdministration(operation, params, config, options));
+}
+
+async function delegateAdministration(operation: PersistenceAdminOperation, params: Record<string, unknown>, config: GBrainConfig,
+  options: { timeoutMs?: number; startupWaitMs?: number }): Promise<LocalDelegationResult> {
   // A PGLite lock holder, or a Rust serve owner whose engine reports `persistence_journal` and answers its
   // persistence socket (resident-owner.ts); any other owner leaves the command to the engine path.
   const owner = await persistenceResidentOwner(config);
@@ -192,18 +203,33 @@ function pgliteDatabasePath(config: GBrainConfig | null): string | null {
   return config?.engine === 'pglite' && typeof config.database_path === 'string' && !config.database_url && inspectPgliteDatabasePath(config.database_path) === null ? config.database_path.trim() : null;
 }
 
+interface LocalOperationOptions { brain?: string | null; source?: string | null; cwd?: string; timeoutMs?: number; writeWaitMs?: number; startupWaitMs?: number; room?: string;
+    /** Throw the named refusal when a serve's settings differ from this shell's, instead of falling through to an engine open that must fail. */
+    refuseEnvMismatch?: boolean;
+    /** The caller has just made up `params.request_id`: nothing was sent under it yet, so a refusal proves the write was never admitted. */
+    newRequestId?: boolean }
+
 export async function maybeDelegateLocalOperation(
   operation: string,
   params: Record<string, unknown>,
   hostConfig: GBrainConfig | null,
-  options: { brain?: string | null; source?: string | null; cwd?: string; timeoutMs?: number; writeWaitMs?: number; startupWaitMs?: number; room?: string;
-    /** Throw the named refusal when a serve's settings differ from this shell's, instead of falling through to an engine open that must fail. */
-    refuseEnvMismatch?: boolean } = {},
+  options: LocalOperationOptions = {},
 ): Promise<LocalDelegationResult> {
   if (!isPersistenceIpcOperation(operation)) return { handled: false };
-  if (isPersistenceIpcMutation(operation)) {
-    params.request_id = parseWriteRequestId(params.request_id) ?? randomUUID();
-  }
+  const run = () => delegateOperation(operation, params, hostConfig, options);
+  if (!isPersistenceIpcMutation(operation)) return LOCAL_CLI_OWNER_OPERATIONS.has(operation) ? namingRequest(params.request_id, false, run) : run();
+  const neverSent = params.request_id === undefined || options.newRequestId === true;
+  const requestId = params.request_id = parseWriteRequestId(params.request_id) ?? randomUUID();
+  return namingRequest(requestId, neverSent, run);
+}
+
+/** #12507: a full listener's refusal says what it means for the request ID the caller sent, also when it came before the request was built. */
+async function namingRequest<T>(requestId: unknown, neverSent: boolean, run: () => Promise<T>): Promise<T> {
+  try { return await run(); }
+  catch (error) { throw refusedAttempt(error) && typeof requestId === 'string' ? listenerCapacity(requestId, neverSent) : error; }
+}
+
+async function delegateOperation(operation: PersistenceIpcRequest['operation'], params: Record<string, unknown>, hostConfig: GBrainConfig | null, options: LocalOperationOptions): Promise<LocalDelegationResult> {
   const cwd = options.cwd ?? process.cwd();
   const brainId = resolveBrainId(options.brain, cwd);
   let config: GBrainConfig | null;
@@ -290,6 +316,10 @@ export async function maybeDelegateLocalOperation(
       'Restart gbrain serve on this gbrain release, then retry the same call.');
   }
   const metaSent = !roomSent && capability.meta === true;
+  if (!capability.saved_rules && (operation === 'forget' || operation === 'purge_fact') && !(brainId === 'host' && await servedPolicyNotEnforced())) {
+    throw new OperationError('owner_unavailable', `The running persistence owner predates the owner check for saved rules, so it runs ${operation} only while its published policy says enforcement is off; nothing ran.`,
+      'Restart gbrain serve on this gbrain release, then retry the same call.');
+  }
   const request = { version: 1 as const, kind: 'operation' as const, brain_id: capability.brain_id,
     operation, params: wireParams, registration, routing: { source, cwd }, ...(roomSent ? { room: options.room } : {}),
     ...(marker && capability.agent_marker ? { agent_marker: marker } : {}), ...(metaSent ? { with_meta: true as const } : {}) };
