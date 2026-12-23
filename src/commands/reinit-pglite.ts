@@ -192,7 +192,7 @@ export async function runReinitPglite(args: string[]): Promise<void> {
 
   /** The one result of the command: always an error, because the user's notes are not back yet. */
   function report(stop: string | null): void {
-    const add = (id: string, path: string) => id === 'default' ? `gbrain sources set-path default ${path}` : `gbrain sources add ${id} --path ${path}`;
+    const add = (id: string, path: string) => id === 'default' ? `gbrain sources set-path default ${path}` : `gbrain sources add ${shellQuote(id)} --path ${path}`;
     const ready = old.folders.filter(f => !f.warning);
     const next = stop !== null ? [rollback]
       : [...(ready.length ? ready.map(f => add(f.source_id, shellQuote(f.path))) : [add('default', '<your main notes folder>'), add('<id>', '<folder>')]), 'gbrain sync --all'];
@@ -201,7 +201,8 @@ export async function runReinitPglite(args: string[]): Promise<void> {
       : `The new brain is empty. The old one could not be read (${old.damage}); it is at ${bakPath}, unchanged. Your notes are not imported yet.`;
     const warning = 'Before you import: the new brain does not know what you purged, withdrew or kept out. '
       + 'Pages you purged come back if their files are still in a folder, and files your old rules left out (sync.exclude, write_gate.external_mode) are read. '
-      + 'Members, access rules and private marks that were only in the database are gone too. Remove such files and set those rules again first.';
+      + 'Members, access rules and private marks that were only in the database are gone too. Remove such files and set those rules again first. '
+      + 'Never add a folder that has a brain, a backup of one or your gbrain config inside it: a sync commits the whole folder to Git.';
     if (opts.jsonOutput) {
       console.log(JSON.stringify({
         status: 'error',

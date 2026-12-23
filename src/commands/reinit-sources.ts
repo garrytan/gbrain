@@ -3,10 +3,10 @@
  * which note folders it knew. It carries nothing over. An import into a new brain would need every protection the old
  * one had (purges, exclude rules, access rules, private marks), and those are lost with the brain that cannot be read.
  */
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import { gbrainPath } from '../core/config.ts';
+import { configPath, gbrainPath } from '../core/config.ts';
 import { PGLiteEngine } from '../core/pglite-engine.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-kinds.ts';
 import type { HeldUnmanagedPglite } from '../core/persistence/maintenance.ts';
@@ -35,13 +35,17 @@ async function readWhole(engine: BrainEngine, table: string, key: string | null)
   if (await count(true) !== await count(false)) throw new Error('rows are missing');
 }
 
-async function foldersOf(engine: BrainEngine): Promise<OldFolder[]> {
+const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+const holds = (folder: string, path: string) => !relative(real(folder), real(path)).startsWith('..');
+
+async function foldersOf(engine: BrainEngine, dbPath: string): Promise<OldFolder[]> {
   const sources = await engine.executeRaw<{ id: string; local_path: string | null; last_commit: string | null; archived: boolean | null; config: unknown }>('SELECT id, local_path, last_commit, archived, config FROM sources ORDER BY id');
   const [repo] = await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key='sync.repo_path'");
   return sources.flatMap(s => {
     const path = s.local_path || (s.id === 'default' ? repo?.value : null);
     if (!path || !isAbsolute(path) || s.archived || isConnectorSourceKind(parseSourceConfig(s.config).kind)) return [];
     const warning = !existsSync(path) ? 'this folder no longer exists'
+      : [dirname(dbPath), dirname(configPath())].some(d => holds(path, d)) ? 'the brain, its backup or your gbrain config is inside this folder, and a sync would copy them into Git; move them out first'
       : s.last_commit && !belongsToGitCheckout(path) ? 'this folder was a Git checkout and no longer is, so files Git ignored would be read too; restore the checkout first' : undefined;
     return [{ source_id: s.id, path, ...(warning ? { warning } : {}) }];
   });
@@ -85,7 +89,7 @@ export async function readOldBrain(dbPath: string, held: HeldUnmanagedPglite): P
       if (!damage && !(await engine.executeRaw("SELECT 1 FROM sources WHERE id='default'")).length) damage = 'its source list is damaged';
       // capability-refusal-ok: a private PGLite copy; the message is the answer
     } catch (error) { damage ??= firstLine(error); }
-    if (damage) { try { folders = await foldersOf(engine); } catch { /* the list is damaged too: the user names the folders */ } }
+    if (damage) { try { folders = await foldersOf(engine, dbPath); } catch { /* the list is damaged too: the user names the folders */ } }
     return { damage, folders };
   } finally {
     if (repair === undefined) delete process.env.GBRAIN_PGLITE_WAL_REPAIR; else process.env.GBRAIN_PGLITE_WAL_REPAIR = repair;

@@ -262,6 +262,29 @@ describe('reinit-pglite replaces a brain that cannot be read with an empty one',
     expect((await withEnv(b.env, () => contents(b.brain))).pages).toEqual(['default:widget-plan', 'work:acme-plan']);
   }, 240_000);
 
+  test('a folder that holds the brain or the gbrain config is never in the steps, so following them puts neither into Git', async () => {
+    const damagedPages: Damage = async brain => {
+      const e = await openBrain(brain);
+      await e.executeRaw("INSERT INTO pages(source_id,slug,type,title,compiled_truth,timeline) VALUES('default','x','note','x','x','')");
+      await e.disconnect();
+      await emptied('pages')(brain);
+    };
+    const b = await oldBrain(async (old, home) => {
+      writeFileSync(join(home, 'notes', 'widget-plan.md'), '# Widget plan\n');
+      await setDefault(old, join(home, 'notes'));
+      await addSource(old, 'everything', home);
+      await addSource(old, 'work', repo(home, 'work', { 'acme-plan.md': 'Acme plan' }));
+    }, damagedPages, { dir: 'notes' });
+    const r = await approved(b);
+    const inside = expect.stringContaining('would copy them into Git');
+    expect(r.json.folders_found).toEqual([{ source_id: 'default', path: join(b.home, 'notes'), warning: inside }, { source_id: 'everything', path: b.home, warning: inside }, { source_id: 'work', path: join(b.home, 'work') }]);
+    expect(r.json.next).toEqual([expect.stringContaining('gbrain sources add work'), 'gbrain sync --all']);
+    expect(r.json.warning).toContain('a sync commits the whole folder to Git');
+    for (const command of r.json.next) expect((await cli(b, [...words(command), ...(command.includes('sync') ? ['--no-embed'] : [])])).exit).toBe(0);
+    expect(existsSync(join(b.home, 'notes', '.git'))).toBe(false);
+    expect(existsSync(join(b.home, '.git'))).toBe(false);
+  }, 240_000);
+
   test('a gbrain backup is offered before anything else, and the warning comes before the import steps', async () => {
     const b = await oldBrain(async (old, home) => { await setDefault(old, repo(home, 'notes', { 'widget-plan.md': 'Widget plan' })); writeFileSync(join(home, 'brain.gbrain-backup'), 'x'); }, noControlFile);
     const archive = join(b.home, 'brain.gbrain-backup');
