@@ -679,9 +679,9 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
   }, 60_000);
 
   test('a name that fits two pages in different ways names neither', async () => {
-    await page('people/contact-42', 'type: person\ntitle: Vic');
-    await page('people/vic-example', 'type: person\ntitle: Vic Example');
-    expect(await promise('Vic', '')).toMatchObject({ page: null, fact: null, edges: [] });
+    await page('people/contact-42', 'type: person\ntitle: Quim');
+    await page('people/quim-example', 'type: person\ntitle: Quim Example');
+    expect(await promise('Quim', '')).toMatchObject({ page: null, fact: null, edges: [] });
     for (const [first, second] of [['Zoe Example', 'Zoë Example'], ['D Arcy Example', "D'Arcy Example"]] as const) {
       const id = first.split(' ')[0]!.toLowerCase();
       await contactPage(contact(`${id}-1`, first, `${id}@acme.example.invalid`));
