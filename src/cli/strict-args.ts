@@ -52,6 +52,7 @@ export const STRICT_SUBCOMMANDS: Readonly<Record<string, StrictSpec>> = {
   'pages kept': {
     flags: ['--json', '--yes'],
     values: { '--source': null, '--to': null },
+    separateValues: true,
     maxPositionals: Infinity,
     fix: { argv: ['pages', 'kept', '--json'], why: 'Lists the kept copies of deleted pages; changes nothing.' },
   },

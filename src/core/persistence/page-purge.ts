@@ -34,6 +34,7 @@
 
 import { redactKeptClaims } from './kept-claims.ts';
 import { blobsNoCopyNeeds, closeKeptDerived, dropKeptPages, keepPages } from './kept-pages.ts';
+import { orderedPages } from './purge-orders.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
@@ -551,7 +552,8 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     if (owner) await recordOwedPurge(tx, Number(page.id), owner.requestId);
     return { status: 'soft_deleted', slug, source_id: sourceId, noop: !!page.deleted_at, ...(prepared.retention ? { retention: true } : {}), purge_held: midPurgeHold(owner) };
   }
-  if (prepared.keepCopy) await keepPages(tx, [Number(page.id)]);
+  const keepCopy = prepared.keepCopy && !(await orderedPages(tx, [Number(page.id)])).size;
+  if (keepCopy) await keepPages(tx, [Number(page.id)]);
   const actor = `${row.principal_kind}:${row.principal_id}`;
   const [stored] = await tx.executeRaw<{ content_hash: string | null; body_generation: number | string }>('SELECT content_hash,body_generation FROM pages WHERE id=$1', [page.id]);
   const storedHash = stored?.content_hash ?? null;
@@ -613,7 +615,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     await assertDerivedPurgeGitConsumers(tx, row.worktree_id);
   }
   prepared.scrubbedDerived = derivedScrub;
-  if (!prepared.keepCopy) await closeKeptDerived(tx, [...purgedInputs, ...derivedRows]);
+  if (!keepCopy) await closeKeptDerived(tx, [...purgedInputs, ...derivedRows]);
   if (!retention && derivedScrub.tombstonedFactIds.length) {
     noteBelief({ kind: 'purged', table: 'facts', ids: derivedScrub.tombstonedFactIds, request: row.id, markPurged: true });
   }
@@ -644,7 +646,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     derivedFactIds: derivedScrub.tombstonedFactIds,
     derivedTombstonedClaims: derivedScrub.tombstonedClaims,
     derivedTombstonedHashes: derivedScrub.tombstonedHashes,
-    derivedNeedlesTruncated, keepCopy: prepared.keepCopy,
+    derivedNeedlesTruncated, keepCopy,
     // #6511 [R2]: the preparation sweep's targets, plus the tail past its ceiling and the rows pending at scan time, re-tested here.
     // #12835: retention expiry redacts the page's own slug-indexed requests (matching unmanaged redactExpiredPageJournal) without a cross-page claim scan.
     census: async () => {

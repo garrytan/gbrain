@@ -2,6 +2,7 @@ import { normalizeSlug } from '../utils.ts';
 import { randomUUID } from 'node:crypto';
 import { pageQuarantinedNotice } from '../quarantine.ts';
 import { indexRestoredNotice } from './git-door.ts';
+import { recordPurgeOrder } from './purge-orders.ts';
 import { fenceNormalizedNotice, type FencesNormalized } from '../fence-repair/report.ts';
 import { parseFenceRepairReceipt } from '../fence-repair/receipt.ts';
 import { realpathSync } from 'node:fs';
@@ -351,6 +352,7 @@ export async function admitPageMutation(ctx: OperationContext, input: PageMutati
     }
     row = await admit(prepared.admission);
   }
+  if (row.operation === 'delete_page' && params.purge === true && params.retention !== true && !input.managedFileImport) await recordPurgeOrder(ctx.engine, { sourceId: row.source_id, slug: row.slug });
   return {
     row, prior: false, replayedAtAdmit, isInternalPut, arrived, arrivedEpochMs, wireWaitMs,
     typeWarning: prepared.typeWarning, slugAdvisory: prepared.slugAdvisory, secretsRedacted: prepared.secretsRedacted,

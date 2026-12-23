@@ -10,11 +10,14 @@
  *    executable; managed writing on and off, PGLite and Postgres.
  */
 import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { recordDerivationInputs, type DerivationRef } from '../src/core/facts/derivation-inputs.ts';
 import { SEGMENT_MAX_BYTES } from '../src/core/page-body/limits.ts';
 import { keepPages } from '../src/core/persistence/kept-pages.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
-import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { admitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
+import { deleteSourceRow } from '../src/core/source-delete.ts';
 import { beliefPage, withFileBeliefBrain } from './helpers/belief-ledger.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { CLAIM, fill, keptBrain, note, OTHER, PAGE, PERSON, type KeptBrain } from './helpers/kept-brain.ts';
@@ -130,16 +133,60 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(text).toBe(`${line.replace(CLAIM, '*'.repeat(CLAIM.length))}\nThe end.\n`);
   });
 
-  if (managed) it('an ordered purge that a nightly cleanup got ahead of leaves no copy', async at => {
+  for (const [name, order] of Object.entries({
+    'gbrain pages purge-deleted': (at: KeptBrain, first: () => void) => purgeDeletedPagesCoordinated(at.engine, 72, { byOrder: true, allowBulkPurge: true, only: () => { first(); return true; } }),
+    // Without a write owner a single purge is one transaction, so there is nothing to get ahead of.
+    ...(managed ? { 'gbrain delete --purge': (at: KeptBrain) => at.call('delete_page', { slug: PAGE, purge: true }).catch((error: { code?: string }) => { expect(error.code).toBe('revision_conflict'); }) } : {}),
+  })) it(`${name} leaves no copy when a nightly cleanup gets ahead of it, and nothing it made open`, async at => {
+    const { engine } = at, dependent = 'notes/made', id = await fill(at);
+    await at.put(dependent, note(`Made from the plan. ${CLAIM}.`));
+    await at.put(PERSON, beliefPage({ title: 'Alice', type: 'person', facts: [CLAIM] }));
+    const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact = $1 AND source_markdown_slug = $2', [CLAIM, PERSON]);
+    await made(at, { table: 'pages', id: await at.id(dependent) }, { table: 'pages', id });
+    await made(at, { table: 'facts', id: Number(fact!.id) }, { table: 'pages', id });
+    await at.remove(dependent);
+    await at.night();
+    expect(await at.copies(dependent)).toMatchObject([{ closed: false, limited: false }]);
+    await at.remove(PAGE);
+    let nightly: Promise<unknown> | undefined;
+    const run = async () => {
+      if (managed) {
+        const { revision } = (await engine.readPageSnapshot(PAGE, { sourceId: 'default', includeDeleted: true }))!;
+        await admitPageMutation(at.ctx, { operation: 'delete_page', waitMs: 1, params: { slug: PAGE, source_id: 'default', purge: true, retention: true, expected_revision: revision, request_id: randomUUID() } } as never);
+      }
+      await order(at, () => { if (!managed) nightly ??= purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true }); });
+      await nightly;
+    };
+    await (managed ? run() : at.raw(run));
+    expect((await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1', [PAGE])).length).toBe(0);
+    const copies = await at.copies();
+    expect(copies).toMatchObject([{ slug: dependent, closed: true, limited: true }]);
+    expect(JSON.stringify(copies)).not.toContain('7731');
+  });
+
+  it('a purge that stops before it purges anything leaves no order behind', async at => {
     await fill(at);
     await at.remove(PAGE);
-    const { revision } = (await at.engine.readPageSnapshot(PAGE, { sourceId: 'default', includeDeleted: true }))!;
-    let nightly: Promise<unknown> | undefined;
-    const only = () => { nightly ??= submitPageMutation(at.ctx, { operation: 'delete_page', params: { slug: PAGE, source_id: 'default', purge: true, retention: true, expected_revision: revision, request_id: crypto.randomUUID() } } as never); return true; };
-    await purgeDeletedPagesCoordinated(at.engine, 72, { byOrder: true, allowBulkPurge: true, only });
-    await nightly;
-    expect((await at.engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1', [PAGE])).length).toBe(0);
-    expect(await at.copies()).toEqual([]);
+    let asked = 0;
+    const only = () => { if (asked++) throw new Error('refused'); return true; };
+    await expect(at.raw(() => purgeDeletedPagesCoordinated(at.engine, 72, { byOrder: true, only }))).rejects.toThrow('refused');
+    await at.night();
+    expect(await at.copies(PAGE)).toHaveLength(1);
+  });
+
+  it('a source deleted for good takes its sentences out of the copies of other sources', async at => {
+    const { engine } = at, id = await fill(at);
+    await at.raw(async () => {
+      await engine.executeRaw("INSERT INTO sources (id, name, archived, archived_at) VALUES ('other', 'other', true, now())");
+      const [page] = await engine.executeRaw<{ id: number }>("INSERT INTO pages (source_id, slug, type, title, compiled_truth) VALUES ('other', 'notes/far', 'note', 'Far', 'Far.') RETURNING id");
+      await engine.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, context) VALUES ($1, $2, 'mentions', 'Canary sentence')", [page!.id, id]);
+    });
+    await at.remove(PAGE);
+    await at.night();
+    expect(JSON.stringify(await at.copies(PAGE))).toContain('Canary sentence');
+    await (managed ? runManagedSourceLifecycle(engine, { operation: 'purge', sourceId: 'other', confirmDestructive: true }) : at.raw(() => engine.transaction(tx => deleteSourceRow(tx, 'other'))));
+    expect(JSON.stringify(await at.copies(PAGE))).not.toContain('Canary sentence');
+    expect(JSON.stringify(await at.copies(PAGE))).toContain('See the plan');
   });
 
   it('a database role that some rows can be hidden from erases nothing', async at => {
@@ -150,18 +197,18 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
       await engine.executeRaw(`GRANT ALL ON ALL TABLES IN SCHEMA public TO ${role}`);
       await engine.executeRaw(`GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${role}`);
       const guarded = (await engine.executeRaw<{ name: string }>(`SELECT relname AS name FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relrowsecurity AND relname <> 'page_versions'`)).map(row => row.name);
-      const as = (setup: () => Promise<unknown>, hide: boolean) => engine.transaction(async tx => {
-        await setup();
+      const as = (hide: boolean, policy?: string) => engine.transaction(async tx => {
         for (const name of guarded) await tx.executeRaw(`ALTER TABLE ${name} DISABLE ROW LEVEL SECURITY`);
         await tx.executeRaw(`ALTER TABLE page_versions ${hide ? 'ENABLE' : 'DISABLE'} ROW LEVEL SECURITY`);
+        if (policy) await tx.executeRaw(`CREATE POLICY some_rows ON page_versions FOR SELECT TO ${role} USING (${policy})`);
         await tx.executeRaw(`SET LOCAL ROLE ${role}`);
         let said = 'copied';
         await keepPages(tx, [id]).catch((error: Error) => { said = error.message; });
         throw new Error(said);
       }).catch((error: Error) => error.message);
       try {
-        expect(await as(async () => {}, false)).toBe('copied');
-        expect(await as(async () => {}, true)).toContain('nothing was erased');
+        expect(await as(false)).toBe('copied');
+        for (const policy of [undefined, 'false', 'page_id = 0']) expect(await as(true, policy)).toContain('nothing was erased');
       } finally { await engine.executeRaw(`DROP OWNED BY ${role}`); await engine.executeRaw(`DROP ROLE ${role}`); }
     });
   });

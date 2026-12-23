@@ -161,10 +161,10 @@ Subcommands:
                                     erases a page some days after it was deleted and keeps a copy
                                     that only you can read.
   kept show <id> [--json]           Print a copy; --json shows everything in it.
-  kept restore <id> [--as <new slug>] [--json]
+  kept restore <id> [--to <new slug>] [--json]
                                     Bring the page back with its text, labels, tags and takes.
                                     Links, facts and older versions stay in the copy. If the name
-                                    is in use again, --as picks another one.
+                                    is in use again, --to picks another one.
   kept erase <id>... [--yes] [--json]
                                     Erase copies for good. Asks first, like purge-deleted.
   unsearchable --source <id> [--state <state>] [--limit N] [--json]

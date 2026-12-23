@@ -15,8 +15,8 @@ const USAGE = `Usage: gbrain pages kept [<slug>] [--source <id>] [--json]
        gbrain pages kept erase <id>... [--yes] [--json]`;
 
 const flag = (args: readonly string[], name: string): string | undefined => {
-  const at = args.findIndex(arg => arg === name || arg.startsWith(`${name}=`));
-  return at < 0 ? undefined : args[at]!.includes('=') ? args[at]!.slice(name.length + 1) : args[at + 1];
+  const at = args.indexOf(name);
+  return at < 0 ? undefined : args[at + 1];
 };
 const words = (args: readonly string[]) => args.filter((arg, i) => !arg.startsWith('--') && args[i - 1] !== '--source' && args[i - 1] !== '--to');
 const day = (at: string) => at.slice(0, 10);

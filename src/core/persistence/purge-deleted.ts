@@ -14,7 +14,8 @@ import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { redactKeptClaims } from './kept-claims.ts';
 import { closeKeptDerived, dropKeptPages, keepPages } from './kept-pages.ts';
-import { deleteStoredFiles, linkStreamSlugs, PURGE_SWEEP_BATCH_MEMBERS, redactExpiredPageJournal } from './page-purge.ts';
+import { clearPurgeOrder, orderedPages, recordPurgeOrder } from './purge-orders.ts';
+import { linkStreamSlugs, PURGE_SWEEP_BATCH_MEMBERS, redactExpiredPageJournal } from './page-purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef, type DerivedRow } from '../facts/derivation-inputs.ts';
 import { filterSameSourceDerivedFactRows, listDerivedFactTargetSlugs, listDerivedFactTargetSlugsFromRows, mirrorScrubbedDerivedPagesToDisk, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type RewrittenDerivedPage, type ScrubbedFactMarker } from '../facts/derived-page-purge.ts';
 import { identityDowngradePurgeHold } from '../engine-sql/identity-downgrade-purge-hold.ts';
@@ -342,7 +343,8 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) FOR UPDATE`,
               [row.id, hours, only ? row.deleted_us : null]);
             if (!eligible.length) return false;
-            if (!byOrder) await keepPages(tx, [row.id]);
+            const ordered = byOrder || (await orderedPages(tx, [row.id])).size > 0;
+            if (!ordered) await keepPages(tx, [row.id]);
             const refInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id, { includeUnfencedAbout: true });
             const purgedInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...refInputs.inputs];
             const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
@@ -357,7 +359,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               );
             }
             const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
-            if (byOrder) await closeKeptDerived(tx, [...purgedInputs, ...derivedRows]);
+            if (ordered) await closeKeptDerived(tx, [...purgedInputs, ...derivedRows]);
             const sameSourceFacts = await filterSameSourceDerivedFactRows(tx, row.source_id, derivedRows);
             if (sameSourceFacts.length) {
               await hideDerivedRows(tx, sameSourceFacts, { sourceId: row.source_id, requestId: null, reason: 'retention purge' });
@@ -376,7 +378,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
                 requireHeldPageKeys: true,
                 excludeUnfencedAbout: true,
               });
-              if (byOrder) await redactKeptClaims(tx, row.source_id, scrub.tombstonedClaims);
+              if (ordered) await redactKeptClaims(tx, row.source_id, scrub.tombstonedClaims);
               rebuiltTargets.slugs.push(...scrub.rewrittenSlugs);
               rebuiltTargets.unsealed.push(...scrub.unsealedSlugs);
               rebuiltTargets.pages.push(...scrub.rewrittenPages);
@@ -393,7 +395,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               await scrubPurgedSlugHolds(tx, row.source_id, [{ slug: row.slug, id: row.id, deletedAt: gone[0].deleted_at }]); // before the slug stores: their scrub removes the rename record the hold sweep reads
               await scrubPurgedSlugStores(tx, row.source_id, [row.slug], { secretOccurrences: secrets.map(o => o.id) });
               await redactExpiredPageJournal(tx, row.source_id, [row.slug]);
-              if (byOrder) await dropKeptPages(tx, row.source_id, { slugs: [row.slug], pageIds: [row.id] });
+              if (ordered) await dropKeptPages(tx, row.source_id, { slugs: [row.slug], pageIds: [row.id] });
             }
             return gone.length > 0;
           });
@@ -617,6 +619,12 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   // any other step runs: a negative or NaN age used to clamp to 0 there and hard-delete every recorded tombstone even
   // though the engine purge itself refuses it (engine-errors.ts PurgeAgeError).
   assertPurgeAge(olderThanHours);
+  const order = opts.byOrder ? await recordPurgeOrder(engine, { olderThanHours, covers: opts.only ?? (() => true) }) : [];
+  try { return await runPurge(engine, olderThanHours, opts); }
+  catch (error) { await clearPurgeOrder(engine, order); throw error; }
+}
+
+async function runPurge(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; release?: readonly number[]; allowBulkPurge?: boolean; byOrder?: boolean }): Promise<DeletedPagePurge> {
   const { release = [], allowBulkPurge = false, ...purge } = opts;
   let breakerAllowed: ReadonlySet<string> | undefined;
   if (!allowBulkPurge) {
@@ -656,27 +664,11 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   // GST-2689: a consented manual purge releases now the parked origins its preview counted, once their carry landed.
   await clearDerivedOriginParks(engine, carried.unparked.filter(origin => release.includes(origin.id)).map(origin => origin.id));
   await faultPoint('purge:after_carry');
-  const ordered = purge.byOrder ? await expiredPages(engine, olderThanHours, purge.only) : [];
   const result = await purgeExpired(engine, olderThanHours, { ...purge, ...(breakerAllowed ? { breakerAllowed } : {}), owed });
-  await dropCopiesOfGone(engine, ordered);
   const reparked = new Set(result.blocked.filter(b => b.code === DERIVED_ORIGIN_PARKED_CODE).map(b => `${b.source_id}/${b.slug}`));
   await clearDerivedOriginParks(engine, carried.unparked.filter(origin => !reparked.has(`${origin.source_id}/${origin.slug}`)).map(origin => origin.id));
   const parked = origins.length + (result.origin_parked ?? 0);
   return parked ? { ...result, blocked: [...origins, ...result.blocked], origin_parked: parked } : result;
-}
-
-const expiredPages = async (engine: BrainEngine, olderThanHours: number, only?: PurgeFilter) => (await engine.executeRaw<PurgePage & { id: number }>(`SELECT id, source_id, slug, deleted_at,
-  floor(extract(epoch FROM deleted_at)*1000000)::bigint::text AS deleted_us FROM pages WHERE deleted_at < now() - ($1 || ' hours')::interval`, [String(Math.floor(olderThanHours))])).filter(page => !only || only(page));
-
-/** A nightly cleanup already under way can erase, and copy, a page a person ordered purged before that purge gets to it. */
-async function dropCopiesOfGone(engine: BrainEngine, pages: ReadonlyArray<PurgePage & { id: number }>): Promise<void> {
-  if (!pages.length) return;
-  const left = new Set((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE id = ANY($1::int[])', [pages.map(page => page.id)])).map(row => row.id));
-  const bySource = Map.groupBy(pages.filter(page => !left.has(page.id)), page => page.source_id);
-  for (const [sourceId, gone] of bySource) {
-    const { blobs } = await engine.transaction(tx => dropKeptPages(tx, sourceId, { slugs: gone.map(page => page.slug), pageIds: gone.map(page => page.id) }));
-    await deleteStoredFiles({ engine, config: loadConfig() ?? { engine: engine.kind } }, blobs);
-  }
 }
 
 /** Cycle purge phase wrapper: turns a >50% bulk-purge abort into a warn result so sibling retention steps still run. */
@@ -1019,8 +1011,11 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
           FOR UPDATE`,
         [hoursStr, exclude, approved ?? null],
       );
+      // A page an ordered purge is about to take is left to that purge: it keeps no copy.
+      const ordered = opts.byOrder ? new Set<number>() : await orderedPages(tx, doomed.map(d => Number(d.id)));
       const doomedBySource = new Map<string, Array<{ id: number; slug: string }>>();
       for (const d of doomed) {
+        if (ordered.has(Number(d.id))) continue;
         const list = doomedBySource.get(d.source_id) ?? [];
         list.push({ id: Number(d.id), slug: d.slug });
         doomedBySource.set(d.source_id, list);

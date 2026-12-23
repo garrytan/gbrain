@@ -11,7 +11,7 @@ import { ownerOnlyTakeSql, ownerOnlyTimelineSql } from '../access/owner-only.ts'
 import type { BrainEngine } from '../engine.ts';
 import type { DerivationRef } from '../facts/derivation-inputs.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
-import { tablesReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
+import { rowSecurityTables } from '../repair/slug-spelling-guards.ts';
 import { folderRestrictedSql, originAllowedSql, privacyAliasSql, privacyPartSql } from '../search/private-visibility.ts';
 import { contentHash } from '../utils.ts';
 import { raisePageLabelGuard } from '../trust/page-write.ts';
@@ -74,8 +74,7 @@ const LIMITED_SQL = `(${folderRestrictedSql('p')} OR NOT ${originAllowedSql('p')
  */
 export async function keepPages(tx: BrainEngine, ids: readonly number[]): Promise<void> {
   if (!ids.length) return;
-  const [see] = await tx.executeRaw<{ every_row: boolean }>(`SELECT ${tablesReadableUnderRlsSql([...COPIED.map(([tbl]) => tbl), 'needs_rederive'], 'kp')} AS every_row`);
-  if (!see?.every_row) throw new Error('Row-level security can hide rows of this page from the database role gbrain runs as, so nothing was erased. Run gbrain as the role that owns its tables, or as one with BYPASSRLS.');
+  if ((await rowSecurityTables(tx, [...COPIED.map(([tbl]) => tbl), 'needs_rederive'])).length) throw new Error('Row-level security can hide rows of this page from the database role gbrain runs as, so nothing was erased. Run gbrain as the role that owns its tables, or as one with BYPASSRLS.');
   try {
     await copyPages(tx, ids);
   } catch (error) {
@@ -114,6 +113,11 @@ export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: 
   if (gone.length) await tx.executeRaw('DELETE FROM kept_pages WHERE id = ANY($1::bigint[])', [gone]);
   const rows = slugs.length || pageIds.length ? (await tx.executeRaw(`DELETE ${KEPT_FROM_PAGES_SQL} RETURNING 1`, keptFromPagesParams(sourceId, slugs, pageIds))).length : 0;
   return { copies: gone.length, rows, blobs };
+}
+
+/** A deleted source takes its sentences and events out of the copies of other sources; its own copies go with its row. */
+export async function dropKeptFromSource(tx: Sql, sourceId: string): Promise<void> {
+  await tx.executeRaw(`DELETE FROM kept_page_rows r WHERE ${Object.entries(OTHER_PAGES).map(([tbl, columns]) => `(r.tbl = '${tbl}' AND (${columns.map(column => `starts_with(r.data->'named'->>'${column}', $1)`).join(' OR ')}))`).join(' OR ')}`, [`${sourceId}/`]);
 }
 
 /** The stored files among `paths` that no copy still lists, so a purge may delete them. */
