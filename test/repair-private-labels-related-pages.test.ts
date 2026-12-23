@@ -191,6 +191,49 @@ for (const kind of testBackends()) {
       await expectExposed(source, [[source, 'atoms/a'], [other, 'concepts/c']], { atom: 1, concept: 1 });
     }, 60_000);
 
+    test('a listed page edited after the preview into one another listed page keeps closed refuses the apply', async () => {
+      const source = 'edited-listed';
+      await addSource(source);
+      await seed(source, 'notes/a', 'note', LABELS);
+      await seed(source, 'notes/b', 'note', LABELS);
+      const preview = await repair(['--source', source]);
+      expect(preview.listing).toHaveLength(2);
+      expect(preview.details.dependents).toEqual(NONE);
+      await seed(source, 'notes/b', 'note', { derived_from: 'notes/a' });
+      const refused = await refusal(() => repair(['--source', source, '--apply', '--expect', preview.preview_hash])).catch(() => null);
+      expect(await remoteReads(source, 'notes/b')).toBe(false);
+      expect(refused?.code).toBe('preview_changed');
+      await expectExposed(source, [[source, 'notes/b']], { derived_from: 1 });
+    }, 60_000);
+
+    test('a page tied to a listed page only through another one edited after the preview refuses the apply', async () => {
+      const source = 'edited-between';
+      await addSource(source);
+      await seed(source, 'notes/a', 'note', LABELS);
+      await seed(source, 'notes/b', 'note', LABELS);
+      const preview = await repair(['--source', source]);
+      expect(preview.details.dependents).toEqual(NONE);
+      await seed(source, 'notes/b', 'atom', { visibility: 'world', source_slug: 'notes/a' });
+      await seed(source, 'concepts/c', 'concept', { visibility: 'world', synthesized_by: 'test' });
+      await summarize(source, 'concepts/c', source, 'notes/b');
+      const refused = await refusal(() => repair(['--source', source, '--apply', '--expect', preview.preview_hash])).catch(() => null);
+      expect(await remoteReads(source, 'concepts/c')).toBe(false);
+      expect(refused?.code).toBe('preview_changed');
+      await expectExposed(source, [[source, 'notes/b'], [source, 'concepts/c']], { atom: 1, concept: 1 });
+    }, 60_000);
+
+    test('a listed page edited after the preview into one nothing keeps closed is skipped, and the rest applies', async () => {
+      const source = 'edited-plain';
+      await addSource(source);
+      await seed(source, 'notes/a', 'note', LABELS);
+      await seed(source, 'notes/b', 'note', LABELS);
+      const preview = await repair(['--source', source]);
+      await seed(source, 'notes/b', 'note', { ...LABELS, topic: 'edited' });
+      expect((await repair(['--source', source, '--apply', '--expect', preview.preview_hash])).applied).toBe(1);
+      expect(await remoteReads(source, 'notes/a')).toBe(true);
+      expect(await remoteReads(source, 'notes/b')).toBe(false);
+    }, 60_000);
+
     test('a page another rule keeps closed, and one tied by an alias that is not a rename, are not counted', async () => {
       const [source, other] = ['near-kept', 'far-kept'];
       for (const id of [source, other]) await addSource(id);
@@ -281,7 +324,7 @@ for (const kind of testBackends()) {
       await rename(source, ORIGIN, MOVED);
       const [origin] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [source, MOVED]);
       const window = [{ mode: 'clear', page_id: Number(origin!.id), source_id: source, slug: MOVED, labels: LABELS }] as never;
-      const tables = ['pages', 'links', 'slug_aliases', 'slug_rename_history'];
+      const tables = ['pages', 'links', 'slug_aliases', 'slug_rename_history', 'config'];
       await engine.executeRaw(`CREATE ROLE ${role} NOLOGIN`);
       try {
         await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);

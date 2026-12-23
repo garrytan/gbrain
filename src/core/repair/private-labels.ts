@@ -321,8 +321,8 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
       ORDER BY cand.id, cand.cleared_id`;
 }
 
-/** The tables the ties and the privacy rules read. */
-const TIE_TABLES = ['pages', 'links', 'slug_aliases', 'slug_rename_history'];
+/** The tables the ties and the privacy rules read (`config` holds visibility.honor_aliases). */
+const TIE_TABLES = ['pages', 'links', 'slug_aliases', 'slug_rename_history', 'config'];
 
 type Dependents = { derived_from: number; atom: number; concept: number; life_chronicle: number };
 
@@ -360,6 +360,18 @@ export async function windowDependents(engine: BrainEngine, window: Approved[]):
     exposes.set(Number(row.cleared_id), [...(exposes.get(Number(row.cleared_id)) ?? []), id]);
   }
   return { counts, exposes };
+}
+
+/**
+ * The approved entries whose page is still at its approved revision, the ones an apply can write (prepareWrite skips the
+ * rest). The apply judges its window by these alone: an edited page keeps the content it has now, so it is neither
+ * cleared in the postimage nor left out as a page the window lists.
+ */
+async function atApprovedRevision(engine: BrainEngine, entries: Approved[]): Promise<Approved[]> {
+  const rows = await engine.executeRaw<{ id: number; revision: string }>(`SELECT id, knowledge_revision::text AS revision FROM pages
+    WHERE id = ANY($1::integer[]) AND deleted_at IS NULL`, [entries.map(entry => entry.page_id)], bounded);
+  const live = new Map(rows.map(row => [Number(row.id), row.revision]));
+  return entries.filter(entry => live.get(entry.page_id) === entry.revision);
 }
 
 /** GBRA-443: lines this run appended to its ledger, by phase (the apply result's ledger_rows_written and ledger_rows), kept on the ledger it was handed. */
@@ -513,7 +525,7 @@ export const privateLabelsRepair: RepairHandler = {
         throw previewChangedError(opts.expect, command);
       }
       const approvedExposes = new Set(approved.items.flatMap(entry => entry.exposes ?? []));
-      if ([...(await windowDependents(engine, approved.items)).exposes.values()].flat().some(id => !approvedExposes.has(id))) throw previewChangedError(opts.expect, command);
+      if ([...(await windowDependents(engine, await atApprovedRevision(engine, approved.items))).exposes.values()].flat().some(id => !approvedExposes.has(id))) throw previewChangedError(opts.expect, command);
       (ledger as CountedLedger).rows = { intent: 0, committed: 0 };
       const items = toItems(approved.items).filter(item => afterCursor(item.cursor, after));
       return { items, preview_hash: opts.expect, residuals: {}, embedding_items: await reembedding(engine, items) };
