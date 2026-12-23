@@ -790,6 +790,26 @@ function matchesSourceName(sourceId: string, name: string, slugify: (s: string) 
   return srcLc === slug || srcLc.startsWith(`${slug}-`) || srcLc.endsWith(`-${slug}`) || srcLc.includes(`-${slug}-`);
 }
 
+/** The pages a name without a card could stand for, each once with its best rank and score; `shown` already has a card. */
+function fallbackCandidates(shown: ReadonlySet<string>) {
+  const candidates: Array<{ source_id: string; slug: string; rank: number; score: number }> = [];
+  const byKey = new Map<string, (typeof candidates)[number]>();
+  const pushCand = (source_id: string, slug: string, rank: number, score: number) => {
+    const k = pageKey({ source_id, slug });
+    if (shown.has(k)) return;
+    const prev = byKey.get(k);
+    if (!prev) {
+      const entry = { source_id, slug, rank, score };
+      byKey.set(k, entry);
+      candidates.push(entry);
+    } else if (rank < prev.rank || (rank === prev.rank && score > prev.score)) {
+      prev.rank = rank;
+      prev.score = score;
+    }
+  };
+  return { candidates, pushCand };
+}
+
 /**
  * pack mode — session-start / post-compaction bundle for a set of standing
  * entities: entity cards + open-threads + hot facts. World-only by default;
@@ -928,24 +948,7 @@ async function assemblePack(
           ...(policy.suppressFlagged ? { suppressFlagged: true } : {}),
         };
         const lexicalQuery = sanitizeLiteralWebsearchQuery(name);
-        const candidates: Array<{ source_id: string; slug: string; rank: number; score: number }> = [];
-        const candByKey = new Map<string, { source_id: string; slug: string; rank: number; score: number }>();
-        const existingCardKeys = new Set(acc.cards.map(keyOf));
-        const pushCand = (source_id: string, slug: string, rank: number, score: number) => {
-          const k = pageKey({ source_id, slug });
-          if (existingCardKeys.has(k)) return;
-          const prev = candByKey.get(k);
-          if (prev) {
-            if (rank < prev.rank || (rank === prev.rank && score > prev.score)) {
-              prev.rank = rank;
-              prev.score = score;
-            }
-            return;
-          }
-          const entry = { source_id, slug, rank, score };
-          candByKey.set(k, entry);
-          candidates.push(entry);
-        };
+        const { candidates, pushCand } = fallbackCandidates(new Set(acc.cards.map(keyOf)));
         if (lexicalQuery) {
           try {
             const titleHits = await engine.searchTitles(lexicalQuery, searchScope);
