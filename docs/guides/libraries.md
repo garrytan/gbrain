@@ -105,6 +105,8 @@ error such as `library_range_not_supported`.
   when its text quotes an excerpt from a library that is or was attached here. Notes in the assistant's
   own words with the `cit:v1` id are saved, and the lines that carry the id are left out when gbrain
   takes facts from a page.
+- **An excerpt you kept is your own fact:** its page can be edited like any other, conversations that find it
+  are saved whole, and it stays when the library is disconnected or your access to it ends.
 - **No questions kept for replay:** once a library was attached to a brain, `eval.capture` saves no
   more questions there, because a follow-up question can repeat what an excerpt said.
 - **Granting a token or an OAuth client:** `client:<id>` takes the id `gbrain auth list` shows for a
