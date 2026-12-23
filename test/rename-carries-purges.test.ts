@@ -231,33 +231,101 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     } finally { rmSync(root, { recursive: true, force: true }); }
   }), 120_000);
 
-  for (const table of ['take_purges', 'fact_purges']) test(`a Git rename that keeps failing is retried until it works, never skipped (${table} missing)`, () => plain(async engine => {
-    const root = mkdtempSync(join(tmpdir(), 'gbrain-rename-retried-'));
+  /** A classic Git source with the page `PAGE`, whose fact CLAIM was purged. `file(true)` is an old copy that still holds it. */
+  const classic = (run: (brain: { engine: BrainEngine; root: string; file: (old?: boolean) => string; move: (from: string, to: string) => void; sync: (opts?: object) => Promise<string>; stays: () => Promise<void> }) => Promise<void>) => plain(async engine => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-rename-classic-'));
     try {
       await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
       const body = Array.from({ length: 30 }, (_, i) => `Line ${i} of a synthetic note that keeps the rename detectable.`).join('\n');
-      const file = (facts = '') => `---\ntype: person\ntitle: Alice Example\n---\n\n${body}\n${facts}`;
+      const fence = `\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ${CLAIM} | fact | 1.0 | private | high | | | test | |\n| 2 | Likes tea | fact | 1.0 | private | high | | | test | |\n<!--- gbrain:facts:end -->\n`;
+      const file = (old = false) => `---\ntype: person\ntitle: Alice Example\n---\n\n${body}\n${old ? fence : ''}`;
       mkdirSync(join(root, 'people'), { recursive: true });
       writeFileSync(join(root, `${PAGE}.md`), file());
       durableGitRepo(root, ['.']);
-      const sync = (skipFailed = false) => performSync(engine, { sourceId: 'default', repoPath: root, noPull: true, noEmbed: true, concurrency: 1, skipFailed } as never);
+      const sync = async (opts: object = {}) => (await performSync(engine, { sourceId: 'default', repoPath: root, noPull: true, noEmbed: true, concurrency: 1, ...opts } as never)).status;
       await sync();
       await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', $1, gbrain_fact_fingerprint($2))`, [PAGE, CLAIM]);
-      git(root, 'mv', `${PAGE}.md`, `${RENAMED}.md`);
-      git(root, 'commit', '-qam', 'rename');
-      await engine.executeRaw(`ALTER TABLE ${table} RENAME TO ${table}_away`);
-      for (const skipFailed of [false, false, false, false, true]) expect((await sync(skipFailed)).status).toBe('blocked_by_failures');
-      await engine.executeRaw(`ALTER TABLE ${table}_away RENAME TO ${table}`);
-      expect((await sync()).status).toBe('synced');
-      expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE deleted_at IS NULL AND slug LIKE 'people/%'")).map(r => r.slug)).toEqual([RENAMED]);
-      const fence = `\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ${CLAIM} | fact | 1.0 | private | high | | | test | |\n| 2 | Likes tea | fact | 1.0 | private | high | | | test | |\n<!--- gbrain:facts:end -->\n`;
-      writeFileSync(join(root, `${RENAMED}.md`), file(fence));
-      git(root, 'commit', '-qam', 'an old copy of the facts');
-      await sync();
-      const [stored] = await engine.executeRaw<{ text: string }>('SELECT compiled_truth AS text FROM pages WHERE slug = $1', [RENAMED]);
-      expect(stored!.text).toContain('Likes tea');
-      expect(stored!.text).not.toContain(CLAIM);
+      /** An old copy at the new name is imported without the purged claim. */
+      const stays = async () => {
+        writeFileSync(join(root, `${RENAMED}.md`), file(true));
+        git(root, 'add', '-A');
+        git(root, 'commit', '-q', '--allow-empty', '-m', 'an old copy of the facts');
+        await sync();
+        const [stored] = await engine.executeRaw<{ text: string }>('SELECT compiled_truth AS text FROM pages WHERE slug = $1 AND deleted_at IS NULL', [RENAMED]);
+        expect(stored!.text).toContain('Likes tea');
+        expect(stored!.text).not.toContain(CLAIM);
+      };
+      await run({ engine, root, file, move: (from, to) => git(root, 'mv', `${from}.md`, `${to}.md`), sync, stays });
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  const failures = [['a missing table', 'ALTER TABLE take_purges RENAME TO take_purges_away', 'ALTER TABLE take_purges_away RENAME TO take_purges'],
+    ['a missing column', 'ALTER TABLE fact_purges RENAME COLUMN reason TO reason_away', 'ALTER TABLE fact_purges RENAME COLUMN reason_away TO reason']] as const;
+  for (const [what, breaks, repairs] of failures) test(`a sync that cannot carry a purge stops, however often it runs, and nothing is lost (${what})`, () => classic(async ({ engine, root, file, move, sync, stays }) => {
+    move(PAGE, RENAMED);
+    git(root, 'commit', '-qam', 'rename');
+    writeFileSync(join(root, `${RENAMED}.md`), file(true));
+    await engine.executeRaw(breaks);
+    for (const opts of [{}, {}, {}, {}, { skipFailed: true }, { workingTree: true }, { full: true }]) await expect(sync(opts)).rejects.toThrow();
+    expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE slug LIKE 'people/%'")).map(r => r.slug)).toEqual([PAGE]);
+    await engine.executeRaw(repairs);
+    expect(await sync()).toBe('synced');
+    expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE deleted_at IS NULL AND slug LIKE 'people/%'")).map(r => r.slug)).toEqual([RENAMED]);
+    await stays();
+  }), 240_000);
+
+  test('a rename whose facts cannot follow is retried until it works: never skipped, never imported as a second page', () => classic(async ({ engine, root, file, move, sync, stays }) => {
+    await unfiled(engine, 'kept back', PAGE);
+    move(PAGE, RENAMED);
+    git(root, 'commit', '-qam', 'rename');
+    writeFileSync(join(root, `${RENAMED}.md`), file(true));
+    await engine.executeRaw("CREATE FUNCTION keep_row() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'");
+    await engine.executeRaw('CREATE TRIGGER aaa_keep_row BEFORE UPDATE ON facts FOR EACH ROW EXECUTE FUNCTION keep_row()');
+    for (const opts of [{}, { workingTree: true }, {}, {}, { skipFailed: true }]) expect(await sync(opts)).toBe('blocked_by_failures');
+    expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE slug LIKE 'people/%'")).map(r => r.slug)).toEqual([PAGE]);
+    await engine.executeRaw('DROP TRIGGER aaa_keep_row ON facts');
+    expect(await sync()).toBe('synced');
+    expect(await contexts(engine)).toEqual({ 'kept back': RENAMED });
+    await stays();
+  }), 240_000);
+
+  test('a file moved in a commit and again in the working tree keeps its page and its purge', () => classic(async ({ engine, root, move, sync, stays }) => {
+    const [before] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [PAGE]);
+    move(PAGE, 'people/alice-between-example');
+    git(root, 'commit', '-qam', 'first move');
+    move('people/alice-between-example', RENAMED);
+    expect(await sync({ workingTree: true })).toBe('synced');
+    expect(await engine.executeRaw("SELECT id, slug FROM pages WHERE deleted_at IS NULL AND slug LIKE 'people/%'")).toEqual([{ id: before!.id, slug: RENAMED }]);
+    await stays();
+  }), 240_000);
+
+  test('a file moved in a commit and moved back in the working tree keeps its page', () => classic(async ({ engine, root, move, sync }) => {
+    move(PAGE, RENAMED);
+    git(root, 'commit', '-qam', 'move');
+    move(RENAMED, PAGE);
+    await sync({ workingTree: true });
+    expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE deleted_at IS NULL AND slug LIKE 'people/%'")).map(r => r.slug)).toEqual([PAGE]);
+  }), 240_000);
+
+  test('a full sync carries the purge of a file renamed since the last sync', () => classic(async ({ root, move, sync, stays }) => {
+    move(PAGE, RENAMED);
+    git(root, 'commit', '-qam', 'rename');
+    await sync({ full: true });
+    await stays();
+  }), 240_000);
+
+  for (const old of ['gone', 'live, with a page at the new name'] as const) test(`a full sync of a held rename carries the purge (old page ${old})`, () => classic(async ({ engine, root, file, move, sync, stays }) => {
+    move(PAGE, RENAMED);
+    writeFileSync(join(root, `${RENAMED}.md`), file().replace('---\n', `---\nslug: ${PAGE}\n`));
+    git(root, 'commit', '-qam', 'rename, with the old slug line');
+    await sync();
+    expect((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE slug = $1", [RENAMED]))[0]!.n).toBe(0);
+    if (old === 'gone') await engine.deletePage(PAGE, { sourceId: 'default' });
+    else await importPage(engine, RENAMED, 'A page that is already here.');
+    writeFileSync(join(root, `${RENAMED}.md`), file(true));
+    git(root, 'commit', '-qam', 'fixed, from an old copy');
+    await sync({ full: true });
+    await stays();
   }), 240_000);
 
   test('a fact the database keeps at the old name stops the rename', () => plain(async engine => {
@@ -282,7 +350,7 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     expect(await rename()).toBe(1);
     expect(await engine.executeRaw("SELECT 1 AS n FROM fact_purges WHERE subject = 'notes/plan-2026'")).toEqual([{ n: 1 }]);
     for (const table of ledgers) await engine.executeRaw(`ALTER TABLE ${table} RENAME TO ${table}_away`);
-    await engine.transaction(tx => carryPurgeRecords(tx, 'default', 'notes/plan', 'notes/plan-2027'));
+    await engine.transaction(tx => carryPurgeRecords(tx, 'default', [['notes/plan', 'notes/plan-2027']]));
   }), 120_000);
 
   if (backend === 'postgres') test('a login that cannot read every purge record, or read and change every fact, is refused, and nothing is renamed', () => plain(async engine => {

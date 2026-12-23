@@ -364,6 +364,12 @@ export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds,
 /** The rename the hold on `path` still owes its page, unless it is undone. */
 const owedRename = (holds: LegacyHolds, path: string): SyncRename | undefined => holds.undone.has(path) ? undefined : holds.existing.get(path)?.meta.rename_from;
 
+/** The renames held files still owe, each with the old page its hold recorded. */
+export const owedMoves = (holds: LegacyHolds | null) => [...(holds?.existing.keys() ?? [])].flatMap(to => {
+  const origin = owedRename(holds!, to);
+  return origin ? [{ from: origin.sourcePath, to, slug: origin.slug }] : [];
+});
+
 /** The id, title and text sync would import from the file at `path`; null when it is missing, too large or unreadable. */
 function pageFacts(root: string, path: string): { id: unknown; title: string; text: string } | null {
   const filePath = fileUnderRoot(root, path);
@@ -511,7 +517,6 @@ async function holdChangedRename(engine: BrainEngine, holds: LegacyHolds, to: st
  */
 export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | null, root: string, gitRoot: string = root): Promise<void> {
   if (!holds?.active) return;
-  await markUndoneRenames(engine, holds, root);
   for (const record of holds.existing.values()) {
     const origin = owedRename(holds, record.path);
     const filePath = fileUnderRoot(root, record.path);

@@ -71,14 +71,19 @@ function unique<T>(items: T[]): T[] {
   return [...new Set(items)];
 }
 
-/** Merges a working-tree manifest into a commit-range manifest (paths deduplicated; renames and #6729 downgrades appended). */
+/**
+ * Merges a working-tree manifest into a commit-range manifest (paths deduplicated; #6729 downgrades appended). A file moved
+ * again in the working tree (`a -> b`, then `b -> c`) is one move from its first path; moved back, it is an edit in place.
+ */
 export function mergeSyncManifests(into: SyncManifest, from: SyncManifest): SyncManifest {
   const downgradedRenames = [...(into.downgradedRenames ?? []), ...(from.downgradedRenames ?? [])];
+  const again = new Set(from.renamed.map(rename => rename.from));
+  const renamed = from.renamed.map(rename => ({ ...rename, from: into.renamed.find(first => first.to === rename.from)?.from ?? rename.from }));
   return {
     added: unique([...into.added, ...from.added]),
-    modified: unique([...into.modified, ...from.modified]),
+    modified: unique([...into.modified, ...from.modified, ...renamed.filter(rename => rename.from === rename.to).map(rename => rename.to)]),
     deleted: unique([...into.deleted, ...from.deleted]),
-    renamed: [...into.renamed, ...from.renamed],
+    renamed: [...into.renamed.filter(rename => !again.has(rename.to)), ...renamed.filter(rename => rename.from !== rename.to)],
     ...(downgradedRenames.length ? { downgradedRenames } : {}),
   };
 }

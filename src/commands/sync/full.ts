@@ -58,7 +58,8 @@ import { countMovedPages, readDeleteBaseline, type DeleteBaseline } from '../../
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
-import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
+import { carryPurgesBeforeFullSync } from './moved-purges.ts';
+import { heldRenameOrigins, holdClassicFile, holdRefusedImport, markUndoneRenames, moveHeldRenames, owedMoves, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
@@ -127,6 +128,8 @@ export async function performFullSync(
   const _fullImportT0 = Date.now();
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
+  if (holds?.active) await markUndoneRenames(engine, holds, holdRoot);
+  if (!company) await carryPurgesBeforeFullSync(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot, pathRoot: holdRoot, from: previousCommit, to: headCommit, owed: owedMoves(holds) });
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).

@@ -15,6 +15,9 @@ import { finishWithoutChanges, finalizeIncrementalSync } from './finalize.ts';
 import { legacyHoldFields, openLegacyHolds, type LegacyHolds } from './holds.ts';
 import { runImportsPhase } from './imports.ts';
 import { preflightIncrementalSync } from './preflight.ts';
+import { DEFAULT_SOURCE_ID } from '../../core/sync-failure-ledger.ts';
+import { carryPurgesOfMoves } from './moved-purges.ts';
+import { slugLivenessOf } from './rename-reconcile.ts';
 import { runRenamesPhase } from './renames.ts';
 import { readUpstreamDivergence, type UpstreamResultField } from '../../core/sync-upstream-rewrite.ts';
 import { createSyncRun, abortUnpersistedPin, registerCheckpointCleanup, type SyncPlan } from './sync-run.ts';
@@ -50,6 +53,8 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
 
   const unchanged = await finishWithoutChanges(engine, plan, swept);
   if (unchanged) return unchanged;
+
+  await carryPurgesOfMoves(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, plan.filtered.renamed, slugLivenessOf(plan.gitContextRoot, plan.lastCommit, plan.modePath));
 
   const combinedChanges = totalChanges + (plan.upgradeRechunk?.pagesAffected.length ?? 0);
   const noEmbed = opts.noEmbed || opts.embedDeferred === true || combinedChanges > 100;

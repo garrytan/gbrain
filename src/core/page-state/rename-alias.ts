@@ -127,7 +127,7 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
         EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND (f.entity_slug = $2 OR f.source_markdown_slug = $2 OR ${extractedFromPageSql('f', '$2::text')})) AS behind`, [sourceId, oldSlug]);
       if (facts?.readable === false || facts?.behind) throw factsStayBehind(sourceId, oldSlug, newSlug);
     },
-    savepoint => carryPurgeRecords(savepoint, sourceId, oldSlug, newSlug),
+    savepoint => carryPurgeRecords(savepoint, sourceId, [[oldSlug, newSlug]]),
     sql(`DELETE FROM page_aliases a WHERE a.source_id = $1 AND a.slug = $3
        AND EXISTS (SELECT 1 FROM page_aliases o WHERE o.source_id = $1 AND o.slug = $2 AND o.alias_norm = a.alias_norm AND o.origin = a.origin)`),
     sql(`UPDATE page_aliases SET slug = $3 WHERE source_id = $1 AND slug = $2`),
@@ -160,17 +160,19 @@ async function moveUnfiledFacts(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: s
 const PURGE_LEDGERS = ['fact_purges', 'take_purges', 'page_purges'];
 
 /**
- * Copies the purge records of `oldSlug` to `newSlug`; refused when this login cannot see or copy every one. A schema
+ * Copies the purge records of each old slug to its new one; refused when this login cannot see or copy every one. A schema
  * from before the ledgers has none of them and nothing to copy; one with only some of them is damaged, and is refused.
  */
-export async function carryPurgeRecords(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+export async function carryPurgeRecords(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, moves: ReadonlyArray<readonly [oldSlug: string, newSlug: string]>): Promise<void> {
+  let [oldSlug, newSlug] = moves[0]!;
   try {
     const [ledgers] = await tx.executeRaw<{ absent: boolean; readable: boolean }>(`SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['${PURGE_LEDGERS.join("','")}']::text[]) AS t(rel)
       WHERE pg_catalog.to_regclass('public.' || t.rel) IS NOT NULL) AS absent, ${readsCompleteSql(PURGE_LEDGERS, '$1::text')} AS readable`, [sourceId]);
     if (ledgers?.absent) return;
     if (ledgers?.readable === false) throw purgesStayBehind(sourceId, oldSlug, newSlug);
-    const held = await tx.executeRaw(`SELECT 1 FROM fact_purges WHERE source_id = $1 AND subject = $2 UNION ALL SELECT 1 FROM take_purges WHERE source_id = $1 AND subject = $2 LIMIT 1`, [sourceId, oldSlug]);
-    if (held.length) await carryGuards(tx, sourceId, oldSlug, newSlug);
+    const held = new Set((await tx.executeRaw<{ subject: string }>(`SELECT subject FROM fact_purges WHERE source_id = $1 AND subject = ANY($2::text[])
+      UNION SELECT subject FROM take_purges WHERE source_id = $1 AND subject = ANY($2::text[])`, [sourceId, moves.map(([slug]) => slug)])).map(row => row.subject));
+    for ([oldSlug, newSlug] of moves) if (held.has(oldSlug)) await carryGuards(tx, sourceId, oldSlug, newSlug);
   } catch (error) {
     throw (error as { code?: unknown } | null)?.code === '42501' ? purgesStayBehind(sourceId, oldSlug, newSlug) : error;
   }

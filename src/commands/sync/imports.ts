@@ -82,7 +82,9 @@ export async function runImportsPhase(
   // delete decompose path appends here too); kept as a comment-pin so
   // future maintainers know to thread additional failure surfaces through
   // the same array.
-  const addsAndMods = [...filtered.added, ...filtered.modified];
+  // A rename that failed moved nothing: importing its file here (it can be edited in the working tree too) would bank it as done, and the page would never move.
+  const unmoved = new Set(filtered.renamed.map(rename => rename.to).filter(to => run.failedFiles.some(failed => failed.path === to)));
+  const addsAndMods = [...filtered.added, ...filtered.modified].filter(path => !unmoved.has(path));
   // #5988: held files due for a re-screen join the drain though Git did not touch them.
   addsAndMods.push(...(holds?.rescreen ?? []));
 
