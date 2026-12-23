@@ -238,6 +238,7 @@ or a physical projection that leaves attribution untouched):
 
 <!-- write-attribution-covered:start -->
 - `src/commands/extract-timeline-db.ts` (2): `gbrain extract timeline --source db` commits one `maintenanceTransaction` per 100-row batch on unmanaged brains; managed brains publish per page through a maintenance request.
+- `src/commands/migrate-access.ts` (1): engine copy puts a page that is deleted on the source in the target's trash with the same deletion time, or takes it out, right after copying it on the unmanaged target.
 - `src/commands/migrate-engine.ts` (5): engine copy keeps the source rows' attribution values verbatim.
 - `src/commands/migrate-takes.ts`: engine copy keeps takes and their linked rows verbatim, apart from page and timeline ids, and only adds them to a target that has none.
 - `src/commands/migrate-needs-rederive.ts` (3): engine migration seeds marked `takes` rows the copy didn't bring, re-syncs plain `life-chronicle:event:*` rows, and copies event timeline rows preserving `event_page_id` on the unmanaged target.

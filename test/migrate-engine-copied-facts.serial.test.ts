@@ -293,6 +293,14 @@ test.each([['in one run', ''], ['after an interrupted run', 'notes/stops-here']]
   expect(await onTarget(pages)).toEqual(await pages(source));
 }, 180_000);
 
+test.each([['in one run', ''], ['after an interrupted run', 'notes/stops-here']])('pages named like something every JavaScript object has move like any other, %s', async (_when, stop) => {
+  for (const slug of ['__proto__', 'constructor', 'notes/stops-here']) await source.putPage(slug, note());
+  if (stop) await interruptedAt(stop);
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(output.join('\n')).toContain(stop ? 'Migrating 1 pages (3 total, 2 already done)' : 'Migrating 3 pages (3 total, 0 already done)');
+  expect(await onTarget(pagesOf)).toEqual(await pagesOf(source));
+}, 180_000);
+
 test('a brain with folder rules is refused before anything is copied', async () => {
   await source.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT DO NOTHING");
   await source.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('default', 'r1', 'partners/', ARRAY['member:bob-example'], 1)");

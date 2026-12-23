@@ -666,6 +666,8 @@ export async function filterRemainingMigrationPages(
 }
 
 /** Takes pages that are about to be copied again out of `completed_slugs`, so each counts as done only once all of it has landed. */
+/** Without a prototype, so that a page named `__proto__` is recorded like any other. */
+const byPage = (saved?: Record<string, string>): Record<string, string> => Object.assign(Object.create(null), saved);
 function forgetCopied(manifest: MigrateManifest, refs: readonly MigratePageRef[]): void {
   const again = new Set(refs.map(p => makeManifestKey(p.source_id, p.slug)));
   if (!manifest.completed_slugs.some(key => again.has(key))) return;
@@ -685,13 +687,14 @@ export async function copyMigrationPages(
   let migrated = 0;
   const failures: MigratePageFailure[] = [];
   const vanished: MigratePageRef[] = [];
+  const digests = manifest.page_digests = byPage(manifest.page_digests), states = manifest.source_states = byPage(manifest.source_states);
   for (const ref of refs) {
     try {
       const state = await pageDigest(sourceEngine, ref);
       const page = await sourceEngine.getPage(ref.slug, { sourceId: ref.source_id, includeDeleted: deleted });
       if (!page) vanished.push(ref);
       else {
-        const key = makeManifestKey(page.source_id, page.slug), digests = manifest.page_digests ??= {};
+        const key = makeManifestKey(page.source_id, page.slug);
         const { counts, digest } = await targetEngine.transaction(async tx => {
           await assertCopyUnchanged(sourceEngine, tx, page, digests[key]);
           const counts = await copyPageToTarget(sourceEngine, tx, page);
@@ -701,7 +704,7 @@ export async function copyMigrationPages(
         for (const kind of Object.keys(counts) as Array<keyof PageCopyCounts>) rowCounts[kind] += counts[kind];
         if (!deleted) manifest.completed_slugs.push(key);
         if (digest) digests[key] = digest;
-        if (state) (manifest.source_states ??= {})[key] = state;
+        if (state) states[key] = state;
         saveManifest(manifest);
         migrated++;
       }
