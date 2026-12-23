@@ -164,22 +164,36 @@ export function planReconcileDeletes(
  * Forward-slash-normalized to match `normalizeReconcilePath` membership tests.
  */
 export function listEverCommittedPaths(repoPath: string): Set<string> | null {
+  const versions = committedFileVersions(repoPath);
+  return versions && new Set(versions.keys());
+}
+
+/**
+ * Every path changed by a commit that a branch or one of `alsoFrom` leads to, with the blobs it held there. `-c` adds what a merge commit
+ * itself changed, which `git log` leaves out (#13778).
+ */
+export function committedFileVersions(repoPath: string, alsoFrom: readonly string[] = []): Map<string, Set<string>> | null {
   let stdout: string;
   try {
     stdout = execFileSync(
       'git',
-      ['-C', repoPath, '-c', 'core.quotepath=off', 'log', '--all', '--no-renames',
-        '--diff-filter=A', '--format=', '--name-only'],
+      ['-C', repoPath, 'log', '--all', ...alsoFrom, '--no-renames', '-c', '--raw', '--no-abbrev', '-z', '--format=', '--'],
       { env: gitChildEnv(), encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
     );
   } catch {
     return null;
   }
-  const set = new Set<string>();
-  for (const line of stdout.split('\n')) {
-    if (line) set.add(line.replace(/\\/g, '/'));
+  const versions = new Map<string, Set<string>>();
+  const fields = stdout.split('\0');
+  for (let i = 0; i + 1 < fields.length; i++) {
+    const change = fields[i]!.trimStart();
+    if (!change.startsWith(':')) continue;
+    const path = fields[++i]!.replace(/\\/g, '/');
+    const blobs = versions.get(path) ?? new Set<string>();
+    for (const blob of change.match(/\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/g) ?? []) if (!/^0+$/.test(blob)) blobs.add(blob);
+    versions.set(path, blobs);
   }
-  return set;
+  return versions;
 }
 
 /**

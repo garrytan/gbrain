@@ -46,7 +46,6 @@ import {
   MASS_RECONCILE_MIN_PAGES,
   MASS_RECONCILE_RATIO,
   planReconcileDeletes,
-  listEverCommittedPaths,
   listSkipWorktreePaths,
   massReconcileAllowed,
   readSyncDeleteCaps,
@@ -58,6 +57,9 @@ import type { SyncOpts, SyncResult } from '../sync.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
 import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
+import { hasCommit } from '../../core/sync-upstream-rewrite.ts';
+import { hasSyncedCommit, recordLostHistory } from '../../core/synced-history.ts';
+import { stalePageOrigins } from './stale-page-origins.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
 import { OperationError } from '../../core/ops/contract.ts';
@@ -587,10 +589,17 @@ async function reconcileFullSyncDeletes(
     // #5988 (E13): the old page of a held rename keeps its origin until the
     // renamed file imports; its file being gone does not make it stale.
     const heldOrigins = await heldRenameOrigins(engine, sid);
-    const rows = (await engine.executeRaw<{ slug: string; source_path: string | null }>(
-      `SELECT slug, source_path FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`,
+    const filePages = await engine.executeRaw<{ slug: string; source_path: string | null; created_at: Date | string }>(
+      `SELECT slug, source_path, created_at FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`,
       [sid],
-    )).filter(row => !heldOrigins.has(row.source_path!));
+    );
+    const rows = filePages.filter(row => !heldOrigins.has(row.source_path!));
+    // #13778: before the bookmark moves on, fetch the history the synced commit is in, or remember that it is lost.
+    let mayFetch = !opts.noPull;
+    if (!company && previousCommit && !hasCommit(gitContextRoot, previousCommit)) {
+      if (!mayFetch || !(await hasSyncedCommit(gitContextRoot, previousCommit, sid, opts.signal))) await recordLostHistory(engine, sid, previousCommit, filePages);
+      mayFetch = false;
+    }
     // #774: a scoped full sync is authoritative ONLY for its scope — pages
     // whose source_path lives outside the subpath (e.g. from an earlier
     // root-level sync of this source) are out of this walk's sight and must
@@ -669,21 +678,20 @@ async function reconcileFullSyncDeletes(
       // Keep those pages and re-export their markdown to the working tree so
       // they're file-backed again; only pages whose file once existed in git
       // history (i.e. was genuinely deleted) are reconcile-deleted.
-      const everCommitted = company ? null : listEverCommittedPaths(gitContextRoot);
       const pathBySlug = new Map(rows.map(r => [r.slug, r.source_path]));
       let deletableSlugs = plan.staleSlugs;
-      const dbOnlySlugs: string[] = [];
+      let dbOnlySlugs: string[] = [];
       const toGitPath = (p: string): string => {
         const norm = p.replace(/\\/g, '/');
         return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
       };
-      if (everCommitted) {
-        deletableSlugs = [];
-        for (const slug of plan.staleSlugs) {
-          const sp = pathBySlug.get(slug);
-          if (sp && !everCommitted.has(toGitPath(sp))) dbOnlySlugs.push(slug);
-          else deletableSlugs.push(slug);
-        }
+      const origins = company ? null : await stalePageOrigins(engine, {
+        sid, gitContextRoot, previousCommit, mayFetch, signal: opts.signal, pages: rows,
+        stale: plan.staleSlugs.map(slug => ({ slug, gitPath: toGitPath(pathBySlug.get(slug) ?? '') })),
+      });
+      if (origins) {
+        deletableSlugs = origins.committed;
+        dbOnlySlugs = origins.neverCommitted;
       } else if (!company) {
         // #7130: Git could not list the history (a dangling ref fails `git log --all`), so no stale page is proven
         // committed; deleting them would treat a never-committed page's absence as a deletion. Keep them all.

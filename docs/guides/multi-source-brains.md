@@ -703,6 +703,11 @@ hand. `gbrain sync` detects an unreachable or non-ancestor anchor
 automatically and recovers: either a full reimport (anchor object missing)
 or a direct tree-to-tree diff against the orphaned bookmark (anchor present
 but rewritten), advancing the anchor to the new HEAD when it completes.
+When the anchor is missing only because the clone was made again and holds
+just the newest commit, sync fetches the full history first, so notes deleted
+or renamed upstream are deleted and renamed here too. If the history can't be
+fetched, or upstream no longer has that commit, sync keeps the pages whose
+file is gone, names them and writes no file for them.
 
 ## Sources in a Git subfolder
 

@@ -67,6 +67,8 @@ export interface RemovedPathSlugResolution {
   slugs: Map<string, string>;
   /** Foreign-origin fallbacks the caller must skip (and should log). */
   refused: RefusedSlugResolution[];
+  /** Paths whose slug was only derived from the name, where the page there records no file or its record couldn't be read: it may not be that file's page. */
+  derived?: ReadonlySet<string>;
 }
 
 /** Separator-normalize for source_path comparisons (mirrors sync-reconcile.ts). */
@@ -185,7 +187,7 @@ export async function resolveSlugsForRemovedPaths(
   // soft-deleted rows from vetoing (or licensing) a delete, and the ORDER BY
   // makes the reported refusal origin deterministic. The scoped lane has at
   // most one live row per slug, so its behavior is unchanged.
-  const originsBySlug = new Map<string, Array<string | null>>();
+  const originsBySlug = new Map<string, Array<string | null>>(), unread = new Set<string>();
   for (let i = 0; i < fallbacks.length; i += DELETE_BATCH_SIZE) {
     const chunk = fallbacks.slice(i, i + DELETE_BATCH_SIZE).map(f => f.slug);
     try {
@@ -206,9 +208,11 @@ export async function resolveSlugsForRemovedPaths(
         else originsBySlug.set(r.slug, [r.source_path]);
       }
     } catch {
-      // Fail-open: without origin evidence, keep the legacy fallback.
+      // Fail-open: without origin evidence, keep the legacy fallback; the caller compares the page's text (#13778).
+      for (const slug of chunk) unread.add(slug);
     }
   }
+  const derived = new Set<string>();
   for (const f of fallbacks) {
     const origins = originsBySlug.get(f.slug) ?? [];
     // Allow when: no live row at the slug (harmless no-op delete), any legacy
@@ -225,9 +229,10 @@ export async function resolveSlugsForRemovedPaths(
       refused.push({ path: f.path, slug: f.slug, originPath: origins[0] as string });
     } else {
       slugs.set(f.path, f.slug);
+      if (anyNullOrigin && !anyMatch || unread.has(f.slug)) derived.add(f.path);
     }
   }
-  return { slugs, refused };
+  return { slugs, refused, derived };
 }
 
 /**

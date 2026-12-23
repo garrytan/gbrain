@@ -64,6 +64,7 @@ import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } 
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
 import { formatUpstreamNotice, readCheckoutUpstream, settleUpstreamAfterPull, type CheckoutUpstream } from '../../core/sync-upstream-rewrite.ts';
+import { hasSyncedCommit, isShallow } from '../../core/synced-history.ts';
 import { guardAgainstOtherHostBookmark, reportRefusedPullFailure } from './other-host-guard.ts';
 
 export type PreflightOutcome = { readonly done: SyncResult } | { readonly plan: SyncPlan };
@@ -140,14 +141,17 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     try {
       await gitAsync(gitContextRoot, ['cat-file', '-t', lastCommit]);
     } catch {
-      objectPresent = false;
+      // #13778: a clone made again after the old one was lost holds only the newest commit.
+      objectPresent = !company && !opts.dryRun && !opts.noPull &&
+        await hasSyncedCommit(gitContextRoot, lastCommit, opts.sourceId ?? DEFAULT_SOURCE_ID, opts.signal);
     }
     if (!objectPresent) {
       // Object gc'd after a history rewrite — nothing to diff against, so fall
       // back to the authoritative full reconcile (which now also purges stale
       // pages for deleted files; see performFullSync's delete-reconcile pass).
-      serr(`Sync anchor ${lastCommit.slice(0, 8)} object missing (gc'd after history rewrite). Running full reimport.`);
-      return { done: await performFullSync(engine, fullSyncRoots, headCommit, opts, holds) };
+      serr(`Sync anchor ${lastCommit.slice(0, 8)} object missing (${isShallow(gitContextRoot) ? 'this clone holds only part of the history' : "gc'd after history rewrite"}). Running full reimport.`);
+      // The history was asked for above; `noPull` keeps the full sync from waiting for it again.
+      return { done: await performFullSync(engine, fullSyncRoots, headCommit, { ...opts, noPull: true }, holds) };
     }
 
     // Observability only — NOT control flow. A non-ancestor bookmark is still
@@ -486,12 +490,12 @@ async function validateSourceRepoState(engine: BrainEngine, opts: SyncOpts, repo
   // v0.28: source-aware re-clone branch. When the source has a remote_url
   // recorded (i.e. it was registered via `sources add --url`), the on-disk
   // clone is auto-managed. validateRepoState classifies the on-disk state;
-  // we recover from missing/no-git/not-a-dir by re-cloning, refuse on
-  // url-drift or corruption with structured hints.
+  // we recover from missing/no-git/not-a-dir by re-cloning, and on url-drift
+  // or corruption refuse, keep the clone and name the repair.
   if (opts.sourceId) {
     serr(`[gbrain phase] sync.validate_repo_state`);
     const { validateRepoState } = await import('../../core/git-remote.ts');
-    const { recloneIfMissing, isOwnedClone, unownedHint } = await import(
+    const { recloneIfMissing, isOwnedClone, unownedHint, keptCloneHint } = await import(
       '../../core/sources-ops.ts'
     );
     const sourceRow = await engine.getSource(opts.sourceId);
@@ -543,25 +547,17 @@ async function validateSourceRepoState(engine: BrainEngine, opts: SyncOpts, repo
           if (!isOwnedClone(ownSrc)) {
             throw new Error(unownedHint(ownSrc, state));
           }
+          if (opts.dryRun) {
+            throw new Error(`Source "${opts.sourceId}" has no usable clone at ${repoPath} (state: ${state}), so there is nothing to preview. A sync without --dry-run clones it again.`);
+          }
           serr(
             `[gbrain] auto-recovery: re-cloning "${opts.sourceId}" (clone state: ${state}).`,
           );
           await recloneIfMissing(engine, opts.sourceId);
           break;
         case 'corrupted':
-          throw new Error(
-            `Source "${opts.sourceId}" clone at ${repoPath} is corrupted ` +
-              `(\`git remote get-url origin\` failed). Run: ` +
-              `gbrain sources remove ${opts.sourceId} --confirm-destructive && ` +
-              `gbrain sources add ${opts.sourceId} --url ${remoteUrl}`,
-          );
         case 'url-drift':
-          throw new Error(
-            `Source "${opts.sourceId}" clone at ${repoPath} has a remote ` +
-              `that differs from config.remote_url=${remoteUrl}. ` +
-              `Re-clone with: gbrain sources rebase-clone ${opts.sourceId} ` +
-              `(if available, else: sources remove + sources add).`,
-          );
+          throw new Error(keptCloneHint(ownSrc, repoPath, state, remoteUrl));
       }
     }
   }

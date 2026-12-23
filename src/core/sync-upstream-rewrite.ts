@@ -112,7 +112,7 @@ function parseConfig(raw: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-async function readSourceConfig(engine: BrainEngine, sourceId: string): Promise<Record<string, unknown>> {
+export async function readSourceConfig(engine: BrainEngine, sourceId: string): Promise<Record<string, unknown>> {
   const [row] = await engine.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id = $1', [sourceId]);
   return parseConfig(row?.config);
 }

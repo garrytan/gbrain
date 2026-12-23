@@ -317,9 +317,9 @@ export type RepoState =
 
 /**
  * Classify the on-disk state of a clone. Used by performSync to decide
- * whether to run pull (healthy), re-clone (missing/no-git/not-a-dir),
- * refuse with corruption error (corrupted), or refuse with rebase-clone
- * hint (url-drift).
+ * whether to run pull (healthy), re-clone (missing/no-git/not-a-dir), or
+ * refuse and keep the clone (corrupted, url-drift; `keptCloneHint` in
+ * sources-ops.ts names the repair).
  */
 export function validateRepoState(
   repoPath: string,
@@ -333,7 +333,16 @@ export function validateRepoState(
     return 'not-a-dir';
   }
   if (!stat.isDirectory()) return 'not-a-dir';
-  if (!existsSync(join(repoPath, '.git'))) return 'no-git';
+  try {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the second segment is the fixed name '.git'; this only stats it.
+    lstatSync(join(repoPath, '.git'));
+  } catch (e: any) {
+    // Only a `.git` that isn't there is `no-git`: one behind an offline link or no permission still belongs to a clone.
+    return e?.code === 'ENOENT' ? 'no-git' : 'corrupted';
+  }
+
+  // With an unreadable `.git`, Git would answer for a repository around the clone.
+  if (expectedRemoteUrl !== undefined && !isRepoTopLevel(repoPath)) return 'corrupted';
 
   let remoteUrl: string;
   try {
@@ -365,10 +374,57 @@ export function validateRepoState(
     return 'corrupted';
   }
 
-  if (expectedRemoteUrl !== undefined && remoteUrl !== expectedRemoteUrl) {
+  if (expectedRemoteUrl !== undefined && remoteUrl !== expectedRemoteUrl
+    && !(recordedOriginUrl(repoPath) === expectedRemoteUrl && isRewriteOfSameRepo(remoteUrl, expectedRemoteUrl))) {
     return 'url-drift';
   }
   return 'healthy';
+}
+
+/** `origin` as the clone records it: `git remote get-url` answers with the user's `url.<base>.insteadOf` rules applied (#13585). */
+export function recordedOriginUrl(repoPath: string): string | null {
+  try {
+    return execFileSync('git', ['-C', repoPath, 'config', '--get-all', 'remote.origin.url'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10_000,
+      env: gitChildEnv({ ...GIT_ENV }),
+    }).toString().split('\n')[0]!.trim();
+  } catch {
+    return null;
+  }
+}
+
+/** Whether Git reads `path` itself as a repository's top level. With an unreadable `.git` it answers for a repository above. */
+export function isRepoTopLevel(path: string): boolean {
+  try {
+    return !execFileSync('git', ['-C', path, 'rev-parse', '--show-prefix'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10_000,
+      env: gitChildEnv({ ...GIT_ENV }),
+    }).toString().trim().endsWith('/'); // below the top level the prefix is `<folder>/`
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the address an `insteadOf` rule produced still names the repository of `original`: the same path on the same host,
+ * over https with or without an account, or over SSH, where the host may also be `ssh.<host>` or an alias of the user's SSH
+ * config (`github-work`, `github.com-work`). A rule that leads to another repository, another host or plain http doesn't count.
+ */
+function isRewriteOfSameRepo(rewritten: string, original: string): boolean {
+  const repoPath = (path: string) => path.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
+  const { host, hostname, pathname } = new URL(original);
+  const sameSshHost = (name: string) => [hostname, `ssh.${hostname}`].includes(name.toLowerCase()) || !/[.:]/.test(name.startsWith(`${hostname}-`) ? name.slice(hostname.length) : name);
+  const scp = rewritten.includes('://') ? null : /^(?:[^@/:\s]+@)?([^@/:\s]+):(.+)$/.exec(rewritten);
+  if (scp) return sameSshHost(scp[1]!) && repoPath(scp[2]!) === repoPath(pathname);
+  try {
+    const url = new URL(rewritten);
+    const sameHost = url.protocol === 'https:' ? url.host === host : url.protocol === 'ssh:' && sameSshHost(url.hostname);
+    return sameHost && repoPath(url.pathname) === repoPath(pathname);
+  } catch {
+    return false;
+  }
 }
 
 /**

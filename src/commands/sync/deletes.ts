@@ -9,8 +9,6 @@ import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { resumeFilter } from '../../core/op-checkpoint.ts';
 import {
-  resolveRemovedPathSlug,
-  resolveSlugsForRemovedPaths,
   refusedRemovedPathMessage,
 } from '../../core/sync-git.ts';
 import { unsyncableReason, isPoisonedPath, DEFAULT_SOURCE_ID } from '../../core/sync.ts';
@@ -18,10 +16,11 @@ import type { SyncResult } from '../sync.ts';
 import { partial, markCompleted, maybeYield } from './sync-run.ts';
 import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
+import { resolveOwnPages } from './stale-page-origins.ts';
 
 export async function sweepUnsyncableModified(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath'>,
+  plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'lastCommit'>,
 ): Promise<number> {
   const { opts, manifest, inScope, isSelectedForRun, syncOpts, modePath } = plan;
   // Delete pages that became un-syncable (modified but filtered out).
@@ -75,7 +74,9 @@ export async function sweepUnsyncableModified(
     // a DIFFERENT file just because this path re-slugifies onto its slug.
     // #4342: resolve in the mode's namespace (source-relative under
     // 'source-root'; git-root-relative otherwise).
-    const slug = await resolveRemovedPathSlug(engine, modePath(path), opts.sourceId, serr);
+    const resolution = await resolveOwnPages(engine, plan, opts.sourceId, [modePath(path)], 'changed and isn\'t synced');
+    for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
+    const slug = resolution.slugs.get(modePath(path));
     if (slug === undefined) continue;
     try {
       const existing = await engine.getPage(slug, pageOpts);
@@ -102,7 +103,7 @@ export async function sweepUnsyncableModified(
 /** The removed-file drain. Returns a partial result when the run aborts mid-drain. */
 export async function runDeletesPhase(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin'>,
+  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'modePath'>,
   progress: SyncProgress,
 ): Promise<SyncResult | undefined> {
   const { engine, completed, pagesAffected, deletedSlugs, failedFiles } = run;
@@ -172,12 +173,14 @@ export async function runDeletesPhase(
 
         // Phase A: guarded batch slug resolution (#3942 — a re-slugified
         // fallback can name a DIFFERENT page; refusals are logged + skipped).
-        const resolution = await resolveSlugsForRemovedPaths(engine, batch, sid);
+        // #13778: a page that records no file is the removed file's page only when it holds the text of that file.
+        const resolution = await resolveOwnPages(engine, plan, sid, batch, 'was deleted');
         for (const r of resolution.refused) {
           serr(refusedRemovedPathMessage(r));
           // Deliberately handled — checkpoint so a resume doesn't re-refuse.
           await markCompleted(run, r.path);
         }
+        for (const p of resolution.kept) await markCompleted(run, p);
         const deletable = batch.filter(p => resolution.slugs.has(p));
         const slugs = deletable.map(p => resolution.slugs.get(p) as string);
 
@@ -235,7 +238,9 @@ export async function runDeletesPhase(
           return await partial(run, plan, 'timeout');
         }
         // #3942: same guarded resolver as the batched lane (single-path call).
-        const slug = await resolveRemovedPathSlug(engine, path, undefined, serr);
+        const resolution = await resolveOwnPages(engine, plan, undefined, [path], 'was deleted');
+        for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
+        const slug = resolution.slugs.get(path);
         if (slug === undefined) {
           await markCompleted(run, path);
           progress.tick(1, path);
