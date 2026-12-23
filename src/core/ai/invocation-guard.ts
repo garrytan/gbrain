@@ -70,6 +70,12 @@ export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => 
     return parent ? parent(call) : { settle: async () => {} };
   }, run);
 }
+const sendChecks = new AsyncLocalStorage<() => Promise<void>>();
+/**
+ * Run `check` right before every provider call inside `run`, fallback models included; its throw refuses the call.
+ * It takes no hold, so unlike a guard it leaves the SDK's own quick retries on.
+ */
+export function withAISendCheck<T>(check: () => Promise<void>, run: () => Promise<T>): Promise<T> { return sendChecks.run(check, run); }
 export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined; }
 
 /**
@@ -161,10 +167,10 @@ export async function invokeAI<T>(call: AIInvocation, run: () => Promise<T>, usa
 
 async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
   rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
-  const guard = guards.getStore();
-  if (!guard) return run();
+  const guard = guards.getStore(), check = sendChecks.getStore();
+  if (!guard && !check) return run();
   let permit: AIInvocationPermit;
-  try { permit = await guard(call); }
+  try { await check?.(); permit = guard ? await guard(call) : { settle: async () => {} }; }
   catch (error) {
     if (typeof error === 'object' && error !== null) refused.add(error);
     throw error;

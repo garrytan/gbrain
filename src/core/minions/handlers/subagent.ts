@@ -49,7 +49,7 @@ import {
   logSubagentSubmission,
   logSubagentHeartbeat,
 } from './subagent-audit.ts';
-import { isSynthesisChild, refuseExcludedSynthesis } from '../../cycle/conversation-exclusions.ts';
+import { isSynthesisChild, refuseExcludedSynthesis, withSynthesisExclusions } from '../../cycle/conversation-exclusions.ts';
 import { resolveModel, isAnthropicProvider, isOpenRouterSubagentFamily, TIER_DEFAULTS } from '../../model-config.ts';
 import { splitProviderModelId, normalizeModelId } from '../../model-id.ts';
 import { anthropicClientOptions } from '../../ai/anthropic-key.ts';
@@ -309,7 +309,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       oneshotTokens?: { in: number; out: number; cache_read: number; cache_create: number };
     } = {};
     const submitted = snapshotFromJob(ctx.data);
-    const inner = await withDelegatedSpend(engine, submitted, ctx.id, () => subagentHandlerInner(ctx, modeState));
+    const inner = await withDelegatedSpend(engine, submitted, ctx.id, () => submitted ? subagentHandlerInner(ctx, modeState) : withSynthesisExclusions(engine, dataForAccounting, () => subagentHandlerInner(ctx, modeState)));
     // #4216: stamp which execution path produced the result. Jobs with no
     // `mode` field keep the legacy result shape (REGRESSION pin).
     // Honesty rule: 'agentic_fallback' is stamped ONLY when the oneshot
