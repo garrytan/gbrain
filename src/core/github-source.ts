@@ -3,7 +3,6 @@ import { resolveGitHubAccount } from './persistence/connector-account.ts';
 import { isValidRepoName } from './github-source-config.ts';
 import { connectorRender } from './connectors/connector-text.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from './connectors/connector-hold-session.ts';
-import { isOwnerFileRefusal } from './connectors/item-holds.ts';
 import { connectorDryRunResult } from './connectors/api-source.ts';
 import { gitHubStateFile, parseGitHubState, SweepLedger, type GitHubState } from './github-sweep-state.ts';
 export { isValidRepoName, parseGitHubSourceConfig } from './github-source-config.ts';
@@ -56,6 +55,7 @@ import { assertInlineBody } from './page-body/page-shape.ts';
 import { OperationError } from './ops/contract.ts';
 import { isWriteThroughDisabled } from './write-through.ts';
 import { isSourceDbOnlySlug } from './persistence/source-storage.ts';
+import { keepDeletedPages } from './persistence/sync-delete-tombstones.ts';
 import { neutralizeOutsideText } from './outside-content.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -1043,7 +1043,7 @@ async function deleteStalePages(
   const batchSize = 500;
   for (let i = 0; i < plan.staleSlugs.length; i += batchSize) {
     const batch = plan.staleSlugs.slice(i, i + batchSize);
-    await deps.engine.deletePages(batch, { sourceId: deps.sourceId });
+    if (!await keepDeletedPages(deps.engine, deps.sourceId, batch)) await deps.engine.deletePages(batch, { sourceId: deps.sourceId });
     // We own these files (unlike git sources): remove them so a re-add of
     // the same number starts from a clean page.
     for (const slug of batch) {
@@ -1371,16 +1371,13 @@ async function runGitHubSyncInner(engine: BrainEngine, sourceId: string, cfg: Gi
 /** The repo card, refreshed once per repo: on a full sweep, or when the card page is missing. */
 async function refreshRepoCard(deps: GitHubSyncDeps, repo: string, summary: GitHubSyncSummary, activePack: Parameters<typeof importPage>[2]): Promise<void> {
   const { opts, client, managed } = deps, cardPath = repoCardPath(deps.cfg.dir, repo);
-  const preserveOwnerFile = (error: unknown) => managed !== null && isOwnerFileRefusal(error);
-  if (opts.signal?.aborted) return;
-  if (!opts.full && (await storedPage(deps, cardPath, '').catch((error) => { if (preserveOwnerFile(error)) return { exists: true }; throw error; })).exists) return;
+  if (opts.signal?.aborted || !opts.full && (await storedPage(deps, cardPath, '')).exists) return;
   try {
     const meta = await client.fetchJSON<RawRepo>(`/repos/${repo}`, { signal: opts.signal });
     const imported = await materializePage(deps, cardPath, renderRepoCard(repo, meta, managed ? null : undefined), activePack);
     if (!summary.pagesAffected.includes(imported.slug)) summary.pagesAffected.push(imported.slug);
     if (imported.status === 'imported') { if (imported.created) summary.added++; else summary.modified++; }
   } catch (error) {
-    if (preserveOwnerFile(error)) return;
     if (managed) { rethrowConnectorWriteError(error); summary.failedFiles++; summary.status = 'partial'; }
   }
 }
@@ -1426,7 +1423,7 @@ async function refreshSingleItem(
       return;
     }
     if (rows.length > 0) {
-      await deps.engine.deletePages([slug], { sourceId: deps.sourceId });
+      if (!await keepDeletedPages(deps.engine, deps.sourceId, [slug])) await deps.engine.deletePages([slug], { sourceId: deps.sourceId });
       summary.deleted += rows.length;
     }
     rmSync(filePath, { force: true });

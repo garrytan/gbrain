@@ -15,30 +15,25 @@
  * `src/core/operations.ts`. Without this gate, a malicious or careless
  * symlink could leak secrets into gbrain's source tree.
  *
- * Privacy (D4, T7): after copying but before declaring success, the
- * harvested files are scanned against a regex allowlist of "private
- * patterns" (defaults + user-maintained `~/.gbrain/harvest-private-patterns.txt`).
- * Any match → rollback (delete harvested files) and exit non-zero.
+ * Privacy (D4, T7): the host files are copied to a private temp folder and
+ * scanned there, before anything is written to gbrain, against a regex
+ * allowlist of "private patterns" (defaults + user-maintained
+ * `~/.gbrain/harvest-private-patterns.txt`). Any match → exit non-zero with
+ * gbrain unchanged. Harvest never deletes a file in gbrain (#12694). Files
+ * gbrain already has for this skill are scanned too, unless scaffold hands them
+ * out already. A write that fails part-way leaves only files that were scanned.
  * `--no-lint` bypasses the linter (used by the editorial workflow
  * skill after a manual scrub).
  */
 
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'fs';
-import { homedir } from 'os';
-import { dirname, join, relative, sep } from 'path';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { homedir, tmpdir } from 'os';
+import { dirname, join, sep } from 'path';
 import { resolvedPrefixContained } from '../path-confine.ts';
 
 import { copyArtifacts, walkSourceDir } from './copy.ts';
-import { loadSkillSources } from './bundle.ts';
+import { enumerateScaffoldEntries, loadBundleManifest, loadSkillSources } from './bundle.ts';
 import { runPrivacyLint, PrivacyLintError } from './harvest-lint.ts';
 
 export interface HarvestOptions {
@@ -64,7 +59,7 @@ export interface HarvestResult {
   status: HarvestStatus;
   slug: string;
   hostSkillDir: string;
-  /** Files written under gbrain/. */
+  /** Files this run wrote under gbrain/ (would write, on a dry run); existing files are skipped, not listed. */
   filesCopied: string[];
   /** Paired source files (from frontmatter) included. */
   pairedSources: string[];
@@ -147,33 +142,50 @@ export function runHarvest(opts: HarvestOptions): HarvestResult {
   const skillItems = items.filter(i => inSkillDir(i.source));
   const pairedItems = items.filter(i => !inSkillDir(i.source));
 
-  let filesCopied: string[] = [];
+  const stage = mkdtempSync(join(tmpdir(), 'gbrain-harvest-'));
+  const staged = new Map(items.map((item, i) => [item, `${stage}${sep}${i}`]));
+  const toStage = (batch: typeof items) => batch.map(i => ({ source: i.source, target: staged.get(i)! }));
+  let filesCopied: string[];
+  let manifestUpdated = false;
   try {
-    // Validate both batches before writing either, so a refused paired
-    // source cannot leave a half-copied skill dir behind. The real copies
-    // below re-run the same gates.
-    copyArtifacts(skillItems, {
-      rejectSymlinks: true,
-      confineRealpath: hostSkillDir,
-      dryRun: true,
-    });
-    copyArtifacts(pairedItems, {
-      rejectSymlinks: true,
-      confineRealpath: opts.hostRepoRoot,
-      dryRun: true,
-    });
-    if (!dryRun) {
-      copyArtifacts(skillItems, {
-        rejectSymlinks: true,
-        confineRealpath: hostSkillDir,
-      });
-      copyArtifacts(pairedItems, {
-        rejectSymlinks: true,
-        confineRealpath: opts.hostRepoRoot,
-      });
+    // A dry run validates every source and copies nothing.
+    copyArtifacts(toStage(skillItems), { rejectSymlinks: true, confineRealpath: hostSkillDir, dryRun });
+    copyArtifacts(toStage(pairedItems), { rejectSymlinks: true, confineRealpath: opts.hostRepoRoot, dryRun });
+
+    const missing = [...new Map(items.map(i => [i.target, i])).values()].filter(i => !existsSync(i.target));
+    for (const { target } of missing) refuseDanglingLink(target);
+    if (!opts.noLint && !dryRun) {
+      const existingSkill = existsSync(gbrainSkillDir) ? [`skills/${opts.slug}`] : [];
+      runPrivacyLint(
+        [...missing.map(i => staged.get(i)!), ...existingFilesToScan(opts.gbrainRoot, existingSkill, items.map(i => i.target))],
+        opts.privatePatternsPath ?? DEFAULT_PRIVATE_PATTERNS_PATH,
+      );
     }
-    filesCopied = items.map(i => i.target);
+
+    // Checked before the first write, and again before the skill is listed.
+    refuseUnscanned(missing.find(i => existsSync(i.target)));
+    const copied = copyArtifacts(missing.map(i => ({ source: dryRun ? i.source : staged.get(i)!, target: i.target })), { dryRun });
+    refuseUnscanned(copied.files.find(f => f.outcome === 'skipped_existing'));
+    filesCopied = copied.files.map(f => f.target);
+
+    // Update openclaw.plugin.json — add slug to "skills" array if missing.
+    if (!dryRun) manifestUpdated = addToBundleManifest(opts.gbrainRoot, opts.slug);
   } catch (err) {
+    if (err instanceof PrivacyLintError) {
+      return {
+        status: 'lint_failed',
+        slug: opts.slug,
+        hostSkillDir,
+        filesCopied: [],
+        pairedSources,
+        lintHits: err.hits.map(hit => {
+          const from = items.find(i => hit.startsWith(`${staged.get(i)}:`));
+          return from ? hit.replace(staged.get(from)!, () => from.source) : hit;
+        }),
+        manifestUpdated: false,
+        dryRun: false,
+      };
+    }
     const e = err as Error & { code?: string };
     if (e.code === 'symlink_rejected') {
       throw new HarvestError(e.message, 'symlink_rejected');
@@ -182,40 +194,8 @@ export function runHarvest(opts: HarvestOptions): HarvestResult {
       throw new HarvestError(e.message, 'path_traversal');
     }
     throw err;
-  }
-
-  // Privacy lint AFTER copy (lint scans the harvested files). On match,
-  // rollback (delete) and report.
-  const lintHits: string[] = [];
-  if (!opts.noLint && !dryRun) {
-    try {
-      runPrivacyLint(
-        filesCopied,
-        opts.privatePatternsPath ?? DEFAULT_PRIVATE_PATTERNS_PATH,
-      );
-    } catch (err) {
-      if (err instanceof PrivacyLintError) {
-        // Rollback: remove every file we just wrote.
-        rollbackHarvest(gbrainSkillDir, pairedItems.map(i => i.target));
-        return {
-          status: 'lint_failed',
-          slug: opts.slug,
-          hostSkillDir,
-          filesCopied: [],
-          pairedSources,
-          lintHits: err.hits,
-          manifestUpdated: false,
-          dryRun: false,
-        };
-      }
-      throw err;
-    }
-  }
-
-  // Update openclaw.plugin.json — add slug to "skills" array if missing.
-  let manifestUpdated = false;
-  if (!dryRun) {
-    manifestUpdated = addToBundleManifest(opts.gbrainRoot, opts.slug);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
   }
 
   return {
@@ -224,7 +204,7 @@ export function runHarvest(opts: HarvestOptions): HarvestResult {
     hostSkillDir,
     filesCopied,
     pairedSources,
-    lintHits,
+    lintHits: [],
     manifestUpdated,
     dryRun,
   };
@@ -243,19 +223,38 @@ function readHostSkillSources(hostRoot: string, slug: string): string[] {
   return result.sources;
 }
 
-/** Delete everything we just wrote. */
-function rollbackHarvest(gbrainSkillDir: string, pairedTargets: string[]): void {
-  for (const target of [gbrainSkillDir, ...pairedTargets]) assertLegacySkillFilesystemWrite(target);
-  try {
-    if (existsSync(gbrainSkillDir)) {
-      rmSync(gbrainSkillDir, { recursive: true, force: true });
+/** A write through a dangling link would land wherever the link points, or fail half-way. */
+function refuseDanglingLink(target: string): void {
+  for (let path = target; !existsSync(path); path = dirname(path)) {
+    if (lstatSync(path, { throwIfNoEntry: false })) {
+      throw new HarvestError(`${path} is a dangling link. Repair or remove it, then retry.`, 'symlink_rejected');
     }
-  } catch {}
-  for (const p of pairedTargets) {
-    try {
-      if (existsSync(p)) rmSync(p, { force: true });
-    } catch {}
   }
+}
+
+/** A file another writer saved after harvest looked is kept, but it was never scanned. */
+function refuseUnscanned(late: { target: string } | undefined): void {
+  if (!late) return;
+  throw new HarvestError(
+    `${late.target} was saved while harvest ran, so it was not scanned and the skill was not added. Rerun with --overwrite-local to scan it.`,
+    'slug_collision',
+  );
+}
+
+/**
+ * The files gbrain already has that this harvest may make scaffold hand out:
+ * the harvest's own existing targets, the existing skill folder and the sources
+ * its SKILL.md declares, minus what the bundle hands out today.
+ */
+function existingFilesToScan(gbrainRoot: string, existingSkill: string[], targets: string[]): string[] {
+  let handedOut = new Set<string>();
+  try {
+    handedOut = new Set(enumerateScaffoldEntries({ gbrainRoot, manifest: loadBundleManifest(gbrainRoot) }).map(e => e.source));
+    // silent-read-ok: with an unreadable bundle every existing file is scanned
+  } catch {}
+  const skill = { name: '', version: '', skills: existingSkill, shared_deps: [] };
+  const inSkill = enumerateScaffoldEntries({ gbrainRoot, manifest: skill, incoming: new Set(targets) }).map(e => e.source);
+  return [...new Set([...targets, ...inSkill])].filter(file => existsSync(file) && !handedOut.has(file));
 }
 
 /**

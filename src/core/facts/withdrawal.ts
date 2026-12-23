@@ -1,9 +1,8 @@
 import type { BrainEngine } from '../engine.ts';
 import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
-import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
-import { rewriteLossyFactsBlock, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
+import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
@@ -96,6 +95,18 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
     .map(r => r.slug).filter(slug => { try { validateSlug(slug); return true; } catch { return false; } });
   const slugs = [...new Set([...affected.map(page => page.slug), ...streams])].sort();
   return { visibility, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
+}
+
+/** Whether withdrawing fact `id` would expire another active fact with it, among the rows `expireFactsByWithdrawal` reaches. */
+export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourceId: string): Promise<boolean> {
+  const rows = await engine.executeRaw(
+    `SELECT 1
+       FROM (SELECT visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
+       JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1
+        AND (t.subject = '*' OR o.entity_slug = t.subject OR (${unbackedEntitySql('o')} AND NOT ${ownedMemorySubjectSql('t.subject')}) OR (${onOwnedMemoryPageSql('o')} AND o.source_markdown_slug = t.subject))
+        AND o.expired_at IS NULL AND (o.valid_until IS NULL OR o.valid_until > now()) AND NOT ${outcomeMarkerSql('o')}
+      LIMIT 1`, [id, sourceId]);
+  return rows.length > 0;
 }
 
 export async function recordFactWithdrawal(
@@ -290,18 +301,11 @@ export async function preserveWithdrawnFenceRows(engine: BrainEngine, sourceId: 
     if (block.parsed.warnings.length) continue;
     const dates = await withdrawalDates(engine, sourceId, block.parsed.facts, subject ?? null);
     if (!dates.size) continue;
-    const strikeRows = new Map<number, ParsedFact>();
     const facts = block.parsed.facts.map(f => {
       const date = dates.get(f.rowNum);
-      if (!date) return f;
-      const next = withdrawnFact(f, date);
-      strikeRows.set(f.rowNum, next);
-      return next;
+      return date ? withdrawnFact(f, date) : f;
     });
-    const replacement = fenceRewriteWarnings(block.parsed).length
-      ? rewriteLossyFactsBlock(body.slice(block.start, block.end), new Set(), strikeRows)
-      : renderFactsTable(facts);
-    body = body.slice(0, block.start) + replacement + body.slice(block.end);
+    body = body.slice(0, block.start) + renderFactsTable(facts) + body.slice(block.end);
   }
   return body;
 }
