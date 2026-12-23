@@ -333,7 +333,9 @@ near-duplicates may insert; dedup and supersession ride embedding similarity).
   never on `status_text`** (the human rendering). Supersession is
   implementation-defined; the reference rule: same entity + same kind +
   similarity above the dedup threshold + different text = the new fact
-  supersedes the old ("X at acme-example" → "X left acme-example").
+  supersedes the old ("X at acme-example" → "X left acme-example"). When gbrain
+  had only extracted the same fact from a page, the response is `superseded` too:
+  the caller's fact replaces that one, so a change of the page can't remove it.
 - Omitted optional inputs echo as `null`, never absent.
 
 A claim that was forgotten is refused with `invalid_params` and the message
@@ -403,6 +405,9 @@ text equal to the target is `status: duplicate` and changes nothing. On success
 `replaced_by_caller` is `true`; the replaced fact is expired with
 `superseded_by` and its `## Facts` row is struck with `superseded by #N` in
 the same publication. Every `superseded` response carries `superseded_fact_id`.
+Other active copies with exactly the target's words, about the same entity in the
+same source, end with it, except copies more trusted than the writer. A remote
+caller ends only copies it can read, and no response mentions the others.
 `replaces` is left out of the starter surface's schema, but a starter client
 that passes it (per call or per `items[]` entry) is honored under the same
 target checks, so the `remember {fact, replaces}` call that `correct`'s

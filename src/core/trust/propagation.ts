@@ -4,6 +4,8 @@
  * (trust/taint.ts derivedWriteTrust). When an input is later lowered, each
  * row derived from it, transitively through `derivation_inputs`, is lowered to
  * the least trusted of its current inputs when that is below its own tier.
+ * A fact a person confirmed keeps its tier (#13276): the confirmation is their
+ * own, whatever the page it was read from is worth now.
  * A raise never propagates: promoting a derivative needs its own
  * recomputation under the owner-promotion policy. Recorded tiers stay as they
  * were (page_versions snapshots, trust proposals); the lowered row's
@@ -19,7 +21,7 @@ import { derivedRowsFrom, KEEP_HIDDEN_AT, type DerivationRef } from '../facts/de
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { appendRetierEvents, retierInputCauses } from '../belief/retier.ts';
-import { compareTrust, storedTrustTier, trustRankSql, trustTierFromRankSql, type TrustTier } from './tier.ts';
+import { compareTrust, ownerHeldSql, storedTrustTier, trustRankSql, trustTierFromRankSql, type TrustTier } from './tier.ts';
 
 const TIERED = ['facts', 'takes', 'pages', 'timeline_entries'] as const;
 type Tiered = typeof TIERED[number];
@@ -41,7 +43,7 @@ async function lowerable(tx: BrainEngine, table: Tiered, ids: readonly string[],
       WHERE di.derived_table = $1 AND di.derived_id = ANY($2::text[]) AND ${INPUT_TIER} IS NOT NULL
       GROUP BY di.derived_id)
     SELECT x.id, ${sourceOf(table)} AS source_id, x.trust_tier AS from_tier, ${trustTierFromRankSql('low.r')} AS to_tier, ${WRITABLE(sourceOf(table))} AS writable
-      FROM low JOIN ${table} x ON x.id = ${numericId('low.derived_id')} WHERE low.r < ${trustRankSql('x.trust_tier')}
+      FROM low JOIN ${table} x ON x.id = ${numericId('low.derived_id')} WHERE low.r < ${trustRankSql('x.trust_tier')}${table === 'facts' ? ` AND NOT ${ownerHeldSql('x')}` : ''}
       ORDER BY x.id FOR UPDATE OF x`, [table, [...ids], managed]);
 }
 

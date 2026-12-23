@@ -298,6 +298,11 @@ impl FactRecord {
         TrustTier::stored(Some(&self.trust_tier))
     }
 
+    /// Whether a person confirmed the fact (`ownerHeldSql`): no new read of its page takes it away.
+    pub(crate) fn owner_held(&self) -> bool {
+        self.tier() == TrustTier::UserConfirmed
+    }
+
     /// Whether a [`TrustTable::Facts`] content column differs between `self` and `new` (the
     /// trigger's `IS DISTINCT FROM` chain): fact, entity_slug, kind, the four claim columns,
     /// value, event_type, dimension and context.
@@ -1613,6 +1618,7 @@ pub(crate) fn expire_gone_page_facts(
             new.value_hash = None;
             new.dim_status = None;
         } else if old.source_markdown_slug.is_none()
+            && !old.owner_held()
             && PAGE_EXTRACTION_SOURCES.contains(&old.source.as_str())
             && old
                 .context
@@ -1646,6 +1652,9 @@ pub(crate) fn hidden_by_deleted_page(read: &dyn KvRead, row: &FactRecord) -> Res
         if read_page(read, &row.source_id, slug)?.is_some_and(|p| p.deleted_at_us.is_some()) {
             return Ok(true);
         }
+    }
+    if row.owner_held() {
+        return Ok(false);
     }
     for slug in privacy::fact_provenance_slugs(read, row)? {
         if read_page(read, &row.source_id, &slug)?.is_some_and(|p| p.deleted_at_us.is_some()) {
@@ -3343,6 +3352,7 @@ mod tests {
                 None,
                 None,
             ),
+            row("confirmed", "sync:import", None, None, a, None, None),
         ];
         let out = store
             .insert_facts(&InsertFactsArgs {
@@ -3352,15 +3362,28 @@ mod tests {
             })
             .unwrap();
         let ids: Vec<u64> = serde_json::from_value(out["ids"].clone()).unwrap();
-        assert_eq!(ids.len(), 7);
+        assert_eq!(ids.len(), 8);
         let past = store.env.now_micros() - 2 * DAY_US;
+        let mut trust = store.write_trust().unwrap();
+        trust.promotion = Some(crate::trust::TrustTier::UserConfirmed);
         store
             .write(|tx| {
                 let mut page = read_page(&*tx, "default", "people/alice-example")?.unwrap();
                 page.deleted_at_us = Some(past);
-                crate::pages::write_page(tx, &page)
+                crate::pages::write_page(tx, &page)?;
+                let old = read_fact(&*tx, ids[7])?.unwrap();
+                let mut confirmed = old.clone();
+                confirmed.trust_tier = "user_confirmed".into();
+                write_fact(tx, &trust, Some(&old), &confirmed)
             })
             .unwrap();
+        // While the page is deleted it hides what was read from it, except a fact a person confirmed.
+        let read = store.read().unwrap();
+        let hidden = |i: usize| {
+            hidden_by_deleted_page(&*read, &read_fact(&*read, ids[i]).unwrap().unwrap()).unwrap()
+        };
+        assert_eq!((hidden(2), hidden(7)), (true, false));
+        drop(read);
         let purged = store
             .purge_deleted_pages(0.0, &crate::page_ops::PurgeOptions::default())
             .unwrap();
@@ -3383,6 +3406,7 @@ mod tests {
                 (true, None, None),
                 (true, None, None),
                 (false, None, Some("role".into())),
+                (false, None, None),
                 (false, None, None),
             ]
         );

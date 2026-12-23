@@ -15,6 +15,7 @@ import { markBeliefCommits } from '../belief/append.ts';
 import { linkStreamSlugs, PURGE_SWEEP_BATCH_MEMBERS, redactExpiredPageJournal } from './page-purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef, type DerivedRow } from '../facts/derivation-inputs.ts';
 import { filterSameSourceDerivedFactRows, listDerivedFactTargetSlugs, listDerivedFactTargetSlugsFromRows, mirrorScrubbedDerivedPagesToDisk, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type RewrittenDerivedPage, type ScrubbedFactMarker } from '../facts/derived-page-purge.ts';
+import { describeKeptFacts, keepOwnedFacts } from '../facts/owned-facts.ts';
 import { identityDowngradePurgeHold } from '../engine-sql/identity-downgrade-purge-hold.ts';
 import { isPhantomResidueTombstone, listLegacyPhantomRepointIds, lockDeletedPhantomPageRow, PHANTOM_RESIDUE_HELD_CODE, phantomResidueHeld, readPhantomResidueTombstones, readPhantomUnrepointableDerivedTargets, repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
 import { atomRetirementPurgeHold } from './atom-retirement-hold.ts';
@@ -96,6 +97,8 @@ export interface DeletedPagePurge {
    * `write_capacity_deferred`); the next run submits them. Never a failure and never a park.
    */
   capacity_deferred: number;
+  /** #13276: the facts a person confirmed that outlived a page purged here, by id (describeKeptFacts names them). */
+  kept_fact_ids?: number[];
   /** #7130: managed sync tombstones with no live twin an automatic purge kept (in `blocked`, code `sync_delete_unreviewed`). */
   held: number;
   /** #13009: phantom-redirect tombstones still carrying unmoved data an automatic purge kept (in `blocked`, code `phantom_redirect_residue_unreviewed`). */
@@ -156,7 +159,8 @@ export async function consentedPurgeDeletedPages(engine: BrainEngine, olderThanH
     }
     throw e;
   }
-  return { status: result.failed ? 'partial' : 'purged', count: result.count, slugs: result.slugs, ...(result.blocked.length ? { blocked: result.blocked } : {}),
+  const kept = await describeKeptFacts(engine, result.kept_fact_ids ?? [], guard?.ctx.remote ?? false);
+  return { status: result.failed ? 'partial' : 'purged', count: result.count, slugs: result.slugs, ...(kept.length ? { kept_facts: kept } : {}), ...(result.blocked.length ? { blocked: result.blocked } : {}),
     ...(approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {}) };
 }
 
@@ -298,7 +302,9 @@ async function recordedTombstones(engine: BrainEngine, hours: string, released: 
 const parkedReason = (park: PurgePark) =>
   `Parked after ${park.failures} failed purges (last: ${park.code ?? 'error'}: ${park.reason}); retry once with gbrain pages purge-deleted --retry-parked.`;
 
-interface RecordedExpiry { slugs: string[]; exclude: number[]; blocked: DeletedPagePurge['blocked']; failed: number; parked: number; phantomResidueHeld: number; reparked: DerivedOriginPark[] }
+interface RecordedExpiry { slugs: string[]; exclude: number[]; blocked: DeletedPagePurge['blocked']; failed: number; parked: number; phantomResidueHeld: number; reparked: DerivedOriginPark[]; keptFacts: number[] }
+
+const keptFactIds = (ids: readonly number[]) => ids.length ? { kept_fact_ids: [...new Set(ids)] } : {};
 
 /**
  * W1 (BELIEF_LEDGER.md 6.5): on an unmanaged brain, each expired tombstone of a source the belief ledger records is
@@ -316,7 +322,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
   const { parkUncarriedInPurge } = await import('../repair/origin-carry.ts');
   await prunePurgeParks(engine);
   const run = new ItemRun('purge.recorded_tombstones');
-  const out: RecordedExpiry = { slugs: [], exclude: [], blocked: [], failed: 0, parked: 0, phantomResidueHeld: 0, reparked: [] };
+  const out: RecordedExpiry = { slugs: [], exclude: [], blocked: [], failed: 0, parked: 0, phantomResidueHeld: 0, reparked: [], keptFacts: [] };
   const failures: Array<{ row: RecordedTombstone; failure: ItemFailure }> = [];
   for (const row of await recordedTombstones(engine, hours)) {
     if (held.has(row.id)) continue;
@@ -330,6 +336,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
     if (breakerAllowed && !breakerAllowed.has(`${row.source_id}/${row.slug}`)) { out.exclude.push(row.id); continue; }
     try {
       const publicationId = randomUUID(), report = { appended: 0 };
+      let keptHere: number[] = [];
       const rebuiltTargets: { slugs: string[]; unsealed: string[]; pages: RewrittenDerivedPage[]; scrubbedBySlug: Record<string, ScrubbedFactMarker[]> } = { slugs: [], unsealed: [], pages: [], scrubbedBySlug: {} };
       const deleted = await maintenanceTransaction(engine, async tx => {
         await declarePersistenceProtocol(tx);
@@ -366,7 +373,8 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
                 'Purge this page explicitly or reduce derived facts referencing it before retrying.',
               );
             }
-            const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
+            const { rows: derivedRows, kept } = await keepOwnedFacts(tx, row, walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`)), { retention: true });
+            keptHere = kept;
             const sameSourceFacts = await filterSameSourceDerivedFactRows(tx, row.source_id, derivedRows);
             if (sameSourceFacts.length) {
               await hideDerivedRows(tx, sameSourceFacts, { sourceId: row.source_id, requestId: null, reason: 'retention purge' });
@@ -413,7 +421,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
         await mirrorScrubbedDerivedPagesToDisk(engine, row.source_id, rebuiltTargets.pages, rebuiltTargets.scrubbedBySlug);
       }
       if (report.appended) await markBeliefCommits(engine, [publicationId]).catch(() => undefined);
-      if (deleted) out.slugs.push(row.slug);
+      if (deleted) { out.slugs.push(row.slug); out.keptFacts.push(...keptHere); }
       if (row.park) await clearPurgePark(engine, row.key);
     } catch (error) {
       const failure = run.fail(`${row.source_id}/${row.slug}`, error);
@@ -754,7 +762,7 @@ function originParked(parks: DerivedOriginPark[]): DeletedPagePurge['blocked'] {
  * bulk expiry does not. A failure is reported and retried by the next run.
  */
 async function purgeOwedPages(engine: BrainEngine, config: OperationContext['config'], olderThanHours: number, ids: readonly number[], only?: PurgeFilter) {
-  const out = { slugs: [] as string[], blocked: [] as DeletedPagePurge['blocked'], failed: 0, reparked: [] as DerivedOriginPark[] };
+  const out = { slugs: [] as string[], blocked: [] as DeletedPagePurge['blocked'], failed: 0, reparked: [] as DerivedOriginPark[], keptFacts: [] as number[] };
   if (!ids.length) return out;
   const rows = await engine.executeRaw<{ id: number; source_id: string; slug: string; deleted_us: string }>(`SELECT p.id, p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p WHERE p.id = ANY($1::int[])
     AND p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')}
@@ -772,7 +780,7 @@ async function purgeOwedPages(engine: BrainEngine, config: OperationContext['con
         out.reparked.push(...(await readDerivedOriginParks(engine)).filter(park => park.page_id === Number(row.id)));
         continue;
       }
-      if (purged.status === 'purged') out.slugs.push(row.slug);
+      if (purged.status === 'purged') { out.slugs.push(row.slug); out.keptFacts.push(...((purged.kept_facts ?? []) as Array<{ id: number }>).map(f => f.id), ...(purged.kept_fact_ids as number[] | undefined) ?? []); }
     } catch (error) {
       const pending = pendingRequestId(error);
       if (pending) {
@@ -794,7 +802,7 @@ async function runCoordinatedPurgeWaves(
   deferral: Awaited<ReturnType<typeof DreamWriteDeferralPass.start>>,
   reconciledFailures: ReadonlySet<string>,
   opts: { automatic?: boolean; olderThanHours: number; deleteOnly?: PurgeFilter; owed?: ReadonlySet<number> },
-  acc: { slugs: string[]; blocked: DeletedPagePurge['blocked']; reparked: DerivedOriginPark[]; deferred: number; failed: number; capacityDeferred: number; phantomResidueHeld: number },
+  acc: { slugs: string[]; keptFacts: number[]; blocked: DeletedPagePurge['blocked']; reparked: DerivedOriginPark[]; deferred: number; failed: number; capacityDeferred: number; phantomResidueHeld: number },
 ): Promise<void> {
   const share = resolveAdmissionOrigin() === 'background' ? await readBackgroundPauseShare(engine) : 1;
   let principal: Awaited<ReturnType<typeof requestPrincipalForContext>> | undefined;
@@ -917,6 +925,7 @@ async function runCoordinatedPurgeWaves(
           continue;
         }
         acc.slugs.push(item.row.slug);
+        acc.keptFacts.push(...(purged.kept_fact_ids as number[] | undefined) ?? []);
         if (item.row.park) await clearPurgePark(engine, item.row.key);
       } catch (error) {
         const trailing = wave.slice(wi + 1);
@@ -932,11 +941,12 @@ async function runCoordinatedPurgeWaves(
         for (const t of trailing) {
           const current = principal ? await getWriteRequest(engine, principal, t.admitted.row.request_id) : null;
           if (current?.state === 'committed') {
-            const outcome = current.outcome as { purge_held?: { code?: unknown } } | null;
+            const outcome = current.outcome as { purge_held?: { code?: unknown }; kept_fact_ids?: number[] } | null;
             if (outcome?.purge_held?.code === DERIVED_ORIGIN_PARKED_CODE) {
               acc.reparked.push(...await readDerivedOriginParks(engine).then(parks => parks.filter(park => park.page_id === t.pageId)));
             } else {
               acc.slugs.push(t.row.slug);
+              acc.keptFacts.push(...outcome?.kept_fact_ids ?? []);
               if (t.row.park) await clearPurgePark(engine, t.row.key);
             }
           } else if (current && isTerminal(current)) {
@@ -1017,6 +1027,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     const latePhantomHeld: Array<{ id: number; source_id: string; slug: string; liveTargets: string[] }> = [];
     let deferredConflicts = 0;
     let deferredFailed = 0;
+    const keptFacts = [...recorded.keptFacts];
     const result = await maintenanceTransaction(engine, async tx => {
       await declarePersistenceProtocol(tx);
       const hoursStr = String(Math.max(0, Math.floor(olderThanHours)));
@@ -1100,7 +1111,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       }
       const eligibleIds: number[] = [];
       for (const [sourceId, pagesInSource] of doomedBySource) {
-        let candidates: Array<{ page: { id: number; slug: string }; purgedInputs: DerivationRef[]; derivedRows: DerivedRow[]; rawTargetSlugs: string[] }> = [];
+        let candidates: Array<{ page: { id: number; slug: string }; purgedInputs: DerivationRef[]; derivedRows: DerivedRow[]; rawTargetSlugs: string[]; kept: number[] }> = [];
         const activeSlugs = new Set<string>();
         for (const p of pagesInSource) {
           const refInputs = await readReferencedPageDerivationInputs(tx, sourceId, p.slug, p.id, { includeUnfencedAbout: true });
@@ -1119,12 +1130,12 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
             deferredFailed++;
             continue;
           }
-          const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
+          const { rows: derivedRows, kept } = await keepOwnedFacts(tx, { ...p, source_id: sourceId }, walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`)), { retention: true });
           const purgedFactIds = new Set(refInputs.inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
           const rawTargetSlugs = derivedRows.length
             ? await listDerivedFactTargetSlugsFromRows(tx, sourceId, derivedRows, purgedFactIds, new Set([p.slug]))
             : [];
-          candidates.push({ page: p, purgedInputs, derivedRows, rawTargetSlugs });
+          candidates.push({ page: p, purgedInputs, derivedRows, rawTargetSlugs, kept });
           activeSlugs.add(p.slug);
         }
         // Iterate deferrals to a fixed point so deferring page B re-checks any earlier page A whose derived targets included B.
@@ -1150,6 +1161,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
           candidates = next;
         }
         const purgedPageIds = candidates.map(c => c.page.id);
+        keptFacts.push(...candidates.flatMap(c => c.kept));
         const allPurgedInputs = candidates.flatMap(c => c.purgedInputs);
         eligibleIds.push(...purgedPageIds);
         const allDerivedRows = [...new Map(
@@ -1206,7 +1218,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     const totalPhantomHeld = phantomHeld.length + latePhantomHeld.length + recorded.phantomResidueHeld;
     return { slugs: [...recorded.slugs, ...result.slugs, ...owner.slugs], count: recorded.slugs.length + result.count + owner.slugs.length,
       blocked: [...originParked(reparked), ...recorded.blocked, ...deferredWalk, ...owner.blocked, ...held.map(row => syncDeleteHeld(row, olderThanHours)), ...phantomHeld.map(row => phantomResidueHeld(row, olderThanHours, phantomHeldDerived.get(row.id) ?? [])), ...latePhantomHeld.map(row => phantomResidueHeld(row, olderThanHours, row.liveTargets))],
-      deferred: deferredConflicts, failed: recorded.failed + owner.failed + deferredFailed, inactive: 0, parked: recorded.parked, capacity_deferred: 0, held: held.length, ...(totalPhantomHeld ? { phantom_residue_held: totalPhantomHeld } : {}), ...(reparked.length ? { origin_parked: reparked.length } : {}) };
+      deferred: deferredConflicts, failed: recorded.failed + owner.failed + deferredFailed, inactive: 0, parked: recorded.parked, capacity_deferred: 0, held: held.length, ...(totalPhantomHeld ? { phantom_residue_held: totalPhantomHeld } : {}), ...(reparked.length ? { origin_parked: reparked.length } : {}), ...keptFactIds([...keptFacts, ...owner.keptFacts]) };
   }
   // W3 (#7587): a run reconciles the purges an earlier run left pending before it selects or submits anything; #9742: a
   // consented manual run defers a still-pending purge the same way instead of counting it failed.
@@ -1237,7 +1249,8 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     failed++;
     if (candidate) await recordPurgeFailure(engine, { source_id: candidate.source_id, slug: candidate.slug, deleted_us: candidate.deleted_us, code: entry.code, reason: entry.message });
   }
-  const acc = { slugs, blocked, reparked, deferred, failed, capacityDeferred, phantomResidueHeld: reconciledPhantomHeld };
+  const keptFacts: number[] = [];
+  const acc = { slugs, keptFacts, blocked, reparked, deferred, failed, capacityDeferred, phantomResidueHeld: reconciledPhantomHeld };
   await runCoordinatedPurgeWaves(engine, config, selection, deferral, reconciledFailures, { automatic: opts.automatic, olderThanHours, deleteOnly, owed: opts.owed }, acc);
   ({ deferred, failed, capacityDeferred } = acc);
   const failures = blocked.filter(b => !b.code || !DEFERRAL_CODES.has(b.code) && b.code !== 'writer_not_active' && b.code !== 'purge_parked' && b.code !== 'write_capacity_deferred' && b.code !== 'sync_delete_unreviewed' && b.code !== PHANTOM_RESIDUE_HELD_CODE && b.code !== DREAM_WRITE_DEFERRED_CODE && b.code !== 'write_pending');
@@ -1247,5 +1260,5 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
   const parked = selection.parked.filter(park => !park.retried).length;
   return { slugs, count: slugs.length, blocked: [...originParked(reparked), ...blocked], deferred, failed, inactive: selection.inactive, parked, capacity_deferred: capacityDeferred, held: selection.held,
     ...(acc.phantomResidueHeld ? { phantom_residue_held: acc.phantomResidueHeld } : {}),
-    ...(reparked.length ? { origin_parked: reparked.length } : {}), ...(deferral ? { write_deferred: deferral.skipped, deferral } : {}), ...(error ? { error } : {}) };
+    ...(reparked.length ? { origin_parked: reparked.length } : {}), ...keptFactIds(keptFacts), ...(deferral ? { write_deferred: deferral.skipped, deferral } : {}), ...(error ? { error } : {}) };
 }

@@ -106,9 +106,10 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
     }
     throw e;
   }
+  const kept = await (await import('../core/facts/owned-facts.ts')).describeKeptFacts(engine, result.kept_fact_ids ?? [], false);
   const unapproved = approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {};
   if (json) {
-    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...unapproved,
+    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...(kept.length ? { kept_facts: kept } : {}), ...unapproved,
       ...(result.capacity_deferred ? { capacity_deferred: result.capacity_deferred } : {}), ...(result.blocked.length ? { blocked: result.blocked } : {}) }, null, 2));
     if (result.error) setCliExitVerdict(1);
     return;
@@ -121,6 +122,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   } else {
     console.log(`Purged ${result.count} page(s) (older than ${olderThanHours}h):`);
     for (const slug of result.slugs) console.log(`  ${slug}`);
+    for (const f of kept) console.log(`Kept fact ${f.id}, which you confirmed${f.page ? ` (on ${f.page})` : ''}: ${f.fact}`);
   }
 }
 

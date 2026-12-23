@@ -40,6 +40,7 @@ import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { derivedRowsFrom, type DerivationRef, type DerivedRow } from './derivation-inputs.ts';
 import { extractedFromPageSql } from './gone-page-facts.ts';
+import { ownerHeldSql } from '../trust/tier.ts';
 import { replaceableFile } from './file-body-guard.ts';
 import { dropFactFenceRowsByNumber, dropPurgedFenceRows } from './purge-overlay.ts';
 import { assertNoPendingPublication, purgeSegmentStorage, redactPageVersions, rewritePageBodies, stagingsHoldingClaim } from './purge.ts';
@@ -180,13 +181,13 @@ async function readDerivedFactSummariesFromRows(
   sourceId: string,
   derivedRows: readonly DerivedRow[],
   purgedFactIds: ReadonlySet<string> = new Set(),
-): Promise<Array<{ id: string; slug: string | null; fact: string; has_page: boolean }>> {
+): Promise<Array<{ id: string; slug: string | null; fact: string; has_page: boolean; owned: boolean }>> {
   const factIds = derivedRows
     .filter(r => r.table === 'facts' && !purgedFactIds.has(r.id) && /^\d+$/.test(r.id))
     .map(r => Number(r.id));
   if (!factIds.length) return [];
-  return engine.executeRaw<{ id: string; slug: string | null; fact: string; has_page: boolean }>(
-    `SELECT f.id::text AS id, f.source_markdown_slug AS slug, f.fact, p.id IS NOT NULL AS has_page
+  return engine.executeRaw<{ id: string; slug: string | null; fact: string; has_page: boolean; owned: boolean }>(
+    `SELECT f.id::text AS id, f.source_markdown_slug AS slug, f.fact, p.id IS NOT NULL AS has_page, f.expired_at IS NULL AND ${ownerHeldSql('f')} AS owned
        FROM facts f
        LEFT JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug
       WHERE f.source_id = $1
@@ -274,7 +275,7 @@ export async function readDerivedPurgeClaims(
   const rows = await readDerivedFactSummariesFromRows(engine, sourceId, walk.rows, purgedFacts);
   const claims = new Set<string>();
   for (const r of rows) {
-    if (r.slug && excludeSlugs.has(r.slug)) continue;
+    if (r.owned || r.slug && excludeSlugs.has(r.slug)) continue;
     const trimmed = r.fact.trim();
     if (trimmed.length >= 8) claims.add(trimmed);
   }

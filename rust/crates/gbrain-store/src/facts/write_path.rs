@@ -207,7 +207,7 @@ impl Store {
     /// `listCaptureDuplicateCandidates(opts)`: `{ id, entity_slug, source, source_session, created_at }` of the facts
     /// of the source in `visibilities` whose fingerprint is the candidate's, unexpired and inside `valid_until`, spoken
     /// by nobody else (`attributed_to` null or `attributedTo`, any when `attributedTo` is null), not the
-    /// conversation-extractor rows of `replacingPage`, and not on an owned memory page; newest first (`created_at`
+    /// conversation-extractor rows of `replacingPage` unless a person confirmed them, and not on an owned memory page; newest first (`created_at`
     /// then id, descending), at most `scanLimit`.
     pub fn list_capture_duplicate_candidates(
         &self,
@@ -244,6 +244,7 @@ impl Store {
                 && a.replacing_page.as_ref().is_none_or(|page| {
                     r.source_markdown_slug.as_ref() != Some(page)
                         || !r.source.starts_with(CONVERSATION_SOURCE_PREFIX)
+                        || r.owner_held()
                 })
                 && !r.on_owned_memory_page()
                 && matcher.current(&r.fact) == print

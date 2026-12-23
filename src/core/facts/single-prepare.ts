@@ -20,6 +20,7 @@ import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { callerMember, factOriginAllowedOnTargetSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
+import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX } from './audit-sources.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
 export interface FactDecision { status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null; }
@@ -306,4 +307,23 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
       `Forget fact #${targetId} if it is no longer true; the existing fact #${exact.candidate!.id} already says the new claim.`);
   }
   return { status: 'superseded', candidate };
+}
+
+/**
+ * #13291: the other active facts that say exactly what `replaced` says about the same subject, which a write replacing it
+ * ends too; otherwise recall shows the old and the new fact together. The text itself is compared, because "-5ms" and
+ * "5ms" share a fingerprint. A write that repeats the same words ends only copies of its own visibility. A remote caller
+ * ends only copies it may read. A copy with a row on another page's fence stays: this write does not edit that page.
+ */
+export async function otherCopiesOf(engine: BrainEngine, sourceId: string, input: SingleFactIntent, replaced: FactCandidate,
+  opts: { pageSlug: string; fenced: boolean; remote: boolean; excludePrivate: boolean; slugPrefixes?: string[] | null; lock?: boolean }): Promise<FactCandidate[]> {
+  if (opts.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const run = () => engine.executeRaw<FactCandidate>(`SELECT id,fact,kind,visibility,entity_slug,source,valid_from,valid_until,trust_tier,write_origin,source_markdown_slug,row_num FROM facts WHERE source_id=$1 AND id<>$2 AND fact=$3 AND entity_slug IS NOT DISTINCT FROM $4::text AND expired_at IS NULL
+      AND (valid_until IS NULL OR valid_until>now()) AND NOT (source=ANY($5::text[])) AND (visibility=$6 OR $7::boolean)
+      AND (row_num IS NULL OR starts_with(source,$8) OR $9::boolean AND source_markdown_slug=$10) AND ${input.page_slug ? 'source_markdown_slug=$10' : `NOT ${onOwnedMemoryPageSql('facts')}`}
+      AND ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate)}
+    ORDER BY id${opts.lock ? ' FOR UPDATE' : ''}`, [sourceId, replaced.id, replaced.fact, replaced.entity_slug ?? null, [...AUDIT_ROW_SOURCES], replaced.visibility,
+    !opts.remote && replaced.fact !== input.fact, CONVERSATION_FACTS_SOURCE_PREFIX, opts.fenced, opts.pageSlug]);
+  const rows = await (opts.excludePrivate ? withEngineScope(engine, run) : run());
+  return rows.filter(f => !opts.slugPrefixes || [f.entity_slug, f.source_markdown_slug].every(slug => !slug || slugUnderBoundPrefixes(opts.slugPrefixes!, slug))).map(f => ({ ...f, id: Number(f.id) }));
 }

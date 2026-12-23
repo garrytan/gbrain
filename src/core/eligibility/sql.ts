@@ -15,7 +15,7 @@ import { rederiveRowIdSql } from '../facts/purge-schema.ts';
 import { FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPageMatchSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, factRenamedOriginPageArmsSql, ORIGIN_AUX_TABLES_READABLE_SQL, PAGES_READABLE_SQL, tableReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
 import { withdrawalCoversRowSplitSql } from '../facts/withdrawal-schema.ts';
 import { TrustFloorError } from '../engine-errors.ts';
-import { TRUST_TIER_RANK, isTrustTier, tiersAtOrAbove, trustRankSql, type TrustTier } from '../trust/tier.ts';
+import { TRUST_TIER_RANK, isTrustTier, ownerHeldSql, tiersAtOrAbove, trustRankSql, type TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from './policy.ts';
 
 /** Write-gate reason families that make an unconfirmed row ineligible for proactive injection (CEO-20). */
@@ -93,11 +93,11 @@ export function quarantinedProjectionHiddenSql(table: Exclude<EligibilityTable, 
 
 function factDeletedArmsSql(alias: string): string[] {
   const prov = factProvenanceSlugSql(alias);
-  const cond = 'elig_dp.deleted_at IS NOT NULL';
+  const cond = 'elig_dp.deleted_at IS NOT NULL', unowned = `NOT ${ownerHeldSql(alias)}`;
   return [
-    `SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id AND elig_dp.slug IN (${alias}.source_markdown_slug, ${alias}.entity_slug, ${prov}) AND ${cond}`,
-    `SELECT 1 ${factDerivationInputPageJoinSql(alias, 'elig_ddi', 'elig_dp')} AND ${factDerivationInputPagesExistSql('elig_ddi_any')} AND ${cond}`,
-    ...factRenamedOriginPageArmsSql(alias, 'elig_dp', cond, 'elig_drn', undefined, false),
+    `SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id AND elig_dp.slug IN (${alias}.source_markdown_slug, ${alias}.entity_slug, CASE WHEN ${unowned} THEN ${prov} END) AND ${cond}`,
+    `SELECT 1 ${factDerivationInputPageJoinSql(alias, 'elig_ddi', 'elig_dp')} AND ${unowned} AND ${factDerivationInputPagesExistSql('elig_ddi_any')} AND ${cond}`,
+    ...factRenamedOriginPageArmsSql(alias, 'elig_dp', cond, 'elig_drn', unowned, false),
   ];
 }
 
@@ -111,7 +111,8 @@ function factDeletedClauseSql(alias: string): string {
  * recorded page derivation input, or `entity_slug`, in the fact's own source),
  * and a take or timeline entry of a soft-deleted page, is hidden from every
  * reader until the page is restored. Nothing is changed, so a restore brings
- * every row back as it was.
+ * every row back as it was. A fact a person confirmed is theirs (#13276): only
+ * the page it is held on or about hides it, not one it was read from.
  */
 export function deletedPageProjectionHiddenSql(table: Exclude<EligibilityTable, 'pages'>, alias: string): string {
   if (table === 'facts') {

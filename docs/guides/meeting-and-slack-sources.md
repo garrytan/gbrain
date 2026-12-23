@@ -108,6 +108,16 @@ from the old version are retired (struck where they are fenced, and expired
 in the database). When a meeting inside the lookback window is deleted
 upstream, its page is deleted and its facts are retired the same way.
 
+A fact you confirmed with `gbrain trust confirm`, or saved with `remember`, is yours
+and is never retired this way, for meetings and for Slack. That also holds when you
+`remember` something gbrain had already extracted: your fact replaces the extracted
+one, with your provenance. One exception: when a channel or meeting becomes
+private, a public fact you confirmed ends with it, unless you saved it with `remember`.
+Deleting or purging the page a fact came from doesn't remove it either; only
+`gbrain forget`, or purging the page it is filed on, does.
+`gbrain extract-conversation-facts` also keeps the facts you confirmed when it reads
+a page again.
+
 ## Slack channels
 
 The `slack` source kind reads the channels you name through your own internal

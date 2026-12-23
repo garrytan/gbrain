@@ -33,6 +33,7 @@ import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetime
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
 import { readDerivedPurgeClaims, readReferencedPageDerivationInputs, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
+import { confirmKeptFacts, keepOwnedFactsInReplay, keptFactsOfDatabase, type KeptFactRecord } from '../facts/owned-facts.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
@@ -62,6 +63,8 @@ export interface PurgeMirrorFact { fact_hash: string; visibility: string; subjec
 export interface PurgeMirrorIntent {
   kind: 'intent'; request: string; request_id: string; source_id: string; source_incarnation: string; scope: 'fact' | 'page';
   recorded_at: string; purge_epoch: number; slug?: string; content_hashes?: string[]; facts: PurgeMirrorFact[]; takes: string[]; lifetimes: string[];
+  /** #13276: the facts a person confirmed that a page purge kept. Absent from a purge older than that. */
+  kept?: KeptFactRecord[];
 }
 export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed'; request: string; recorded_at: string };
 
@@ -329,6 +332,7 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
   if (intents.length && present.has('persistence_brain')) await declarePersistenceProtocol(tx);
   const groups = new Map<string, Array<{ key: string; claims: string[] }>>();
   const walkable = present.has('derivation_inputs');
+  if (walkable) await confirmKeptFacts(tx, intents.flatMap(intent => intent.scope === 'page' ? intent.kept ?? [] : []));
   for (const intent of intents) {
     if (intent.scope === 'page' && intent.slug) {
       const page = await replayedPage(tx, intent, ledger);
@@ -613,7 +617,9 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   const walk = walkable && inputs.length
     ? await derivedRowsFrom(tx, inputs, excludeOwnOf ? { excludeOwnOf } : {})
     : { rows: [], truncated: false };
-  const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
+  const walked = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
+  const own = intent.scope === 'page' && restoredPage ? await keepOwnedFactsInReplay(tx, { id: restoredPage.id, source_id: src, slug: restoredPage.slug }, walked, intent) : null;
+  const derivedRows = own ? own.rows : walked;
   const targets = ledger && derivedRows.length ? await derivedBeliefTargets(tx, src, derivedRows, { allSources: true }) : [];
   await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: 'restore replay' });
   if (intent.scope === 'page' && derivedRows.length) {
@@ -659,7 +665,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   if (derivedRows.length) await clearRebuildableCache(tx, 'query_cache');
   await removeRows();
   const truncated = inputsTruncated || walk.truncated;
-  const outcome: ReplayOutcome = (claims.length || replayFault === 'always_complete') && walkable && !truncated ? 'complete' : 'partial';
+  const outcome: ReplayOutcome = (claims.length || own?.kept || replayFault === 'always_complete') && walkable && !truncated ? 'complete' : 'partial';
   if (!ledger) return outcome;
   await redactPurgedKeys(tx, { sourceId: src, claimFps: fps, lifetimes });
   if (claims.length) {
@@ -942,7 +948,8 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
     intents.set(request, created);
     return created;
   };
-  for (const p of pages) { const i = intentFor(p.request, p.source_id, p.at); i.scope = 'page'; i.slug = p.slug; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash]; }
+  const kept = pages.length ? await keptFactsOfDatabase(preRestore) : undefined;
+  for (const p of pages) { const i = intentFor(p.request, p.source_id, p.at); i.scope = 'page'; i.slug = p.slug; if (kept) i.kept = kept; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash]; }
   for (const f of facts) { const i = intentFor(f.request, f.source_id, f.at); i.facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(i.scope === 'page' && f.has_surviving ? { partial: true as const } : {}) }); }
   for (const t of takes) intentFor(t.request, t.source_id, t.at).takes.push(t.claim_hash);
   return [...intents.values()].sort((a, b) => a.recorded_at < b.recorded_at ? -1 : 1)

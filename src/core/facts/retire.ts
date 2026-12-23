@@ -17,59 +17,48 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { keptFactSql } from '../trust/tier.ts';
+import { openToAll } from './owned-facts.ts';
 
 export interface RetireFactsResult { retired: number; pages: string[]; failed: number }
 
 /** The backstop session id a connector page's facts are extracted under. */
 export const connectorFactsSession = (sourceId: string, slug: string) => `connector:${sourceId}:${slug}`;
 
-interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string; source: string | null }
+/** The facts.source of what a sync extracts from a page. A fact saved with remember carries the person's own, also under the page's session. */
+const CONNECTOR_FACT_SOURCE = 'sync:import';
+
+interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; source: string }
 
 export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
   const pattern = `${input.slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
-  const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug,fact,source FROM facts
-    WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 OR context=$3 OR context LIKE $4)
+  // A public fact ends with a page that not everyone may read, as a new read would store it private (#13276).
+  const keep = await openToAll(engine, input.sourceId, input.slug) ? 'confirmed' : 'confirmed_private';
+  const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,source FROM facts
+    WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 AND source='${CONNECTOR_FACT_SOURCE}' OR context=$3 OR context LIKE $4) AND NOT ${keptFactSql(keep, 'facts')}
     ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern]);
   const result: RetireFactsResult = { retired: 0, pages: [], failed: 0 };
   if (!rows.length) return result;
   if (!input.managed) {
     const { forgetFactInFence } = await import('./forget.ts');
     for (const row of rows) {
-      const out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, retired: input.reason });
+      const out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, retired: input.reason, keep });
       if (out.ok) result.retired++;
       else if (out.path !== 'already_expired') result.failed++;
       if (out.ok && row.source_markdown_slug && !result.pages.includes(row.source_markdown_slug)) result.pages.push(row.source_markdown_slug);
     }
     return result;
   }
-  const byPage = new Map<string, Array<{ rowNum: number; fact: FactRow }>>();
-  for (const row of rows) {
-    if (row.row_num === null || !row.source_markdown_slug) { result.failed++; continue; }
-    byPage.set(row.source_markdown_slug, [...byPage.get(row.source_markdown_slug) ?? [], { rowNum: Number(row.row_num), fact: row }]);
-  }
-  const [{ retiredFact }, { endFactRow }, { serializePageToMarkdown }, { submitPageMutation }] = await Promise.all([
-    import('./forget.ts'), import('./fence-in-place.ts'), import('../markdown.ts'), import('../persistence/page-mutations.ts')]);
-  const today = new Date().toISOString().slice(0, 10);
-  const ctx = input.ctx ?? { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: input.sourceId,
-    logger: { info: () => {}, warn: () => {}, error: () => {} } } as unknown as OperationContext;
-  for (const [slug, targets] of byPage) {
-    const snapshot = await engine.readPageSnapshot(slug, { sourceId: input.sourceId });
-    if (!snapshot || isSegmentedPage(snapshot.page)) { result.failed += targets.length; continue; }
-    let body = snapshot.page.compiled_truth ?? '';
-    let struck = 0;
-    for (const { rowNum, fact } of targets) {
-      const next = endFactRow(body, rowNum, held => retiredFact(held, today, input.reason), { slug, fact });
-      if (next === null) continue;
-      body = next;
-      struck++;
-    }
-    result.failed += targets.length - struck;
-    if (!struck) continue;
-    await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: input.sourceId,
-      content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), expected_revision: snapshot.revision } });
-    result.retired += struck;
-    result.pages.push(slug);
+  const { retireConnectorFacts } = await import('../persistence/connector-fact-retirement.ts');
+  const filed = rows.filter(row => row.row_num !== null && row.source_markdown_slug);
+  result.failed += rows.length - filed.length;
+  for (const group of Map.groupBy(filed, row => JSON.stringify([row.source_markdown_slug, row.source])).values()) {
+    const page = group[0]!.source_markdown_slug!;
+    const out = await retireConnectorFacts(engine, input.sourceId, page, { factSource: group[0]!.source, factIds: group.map(row => Number(row.id)), note: `retired: ${input.reason}`, keep });
+    const retired = Number(out.facts_retired ?? 0);
+    result.retired += retired;
+    result.failed += group.length - retired;
+    if (retired && !result.pages.includes(page)) result.pages.push(page);
   }
   return result;
 }
