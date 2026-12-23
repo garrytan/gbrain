@@ -1068,6 +1068,7 @@ test/readers-noncanonical.test.ts
 test/reason-trailers-gbra217.test.ts
 test/recall-page-fill.test.ts
 test/receipt-compaction-newest-sync-gbra130.test.ts
+test/reclone-keeps-local-work.test.ts
 test/reconcile-clears-stalled-hold-7364.test.ts
 test/reconcile-publish-opt-out-gst2250.test.ts
 test/recorded-read-gate.test.ts

@@ -1354,6 +1354,7 @@ src/core/persistence/bounded-reads.ts#BoundedReadSession.run	capability_refusal_
 src/core/persistence/bounded-reads.ts#BoundedReadSession.run	promise_catch_empty	1
 src/core/persistence/bounded-reads.ts#boundedReads>get<anon@1>	capability_refusal_swallowed	1
 src/core/persistence/capacity-view.ts#readCapacityView	promise_catch_empty	1
+src/core/persistence/checkout-local-work.ts#otherWorkingCopies<anon@1>	catch_empty	1	#13737: a damaged worktree record is still named by Git's own folder, and the caller refuses
 src/core/persistence/checkpoint-validation.ts#findIncompleteSyncReceipt	capability_refusal_swallowed	1
 src/core/persistence/checkpoint-validation.ts#findOpenPassWork	capability_refusal_swallowed	1
 src/core/persistence/claim-phase.ts#readMaxClaimMs	promise_catch_empty	1
