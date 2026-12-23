@@ -13,7 +13,7 @@ import { retireAllPersonFacts } from '../src/core/apple-contacts/person-facts.ts
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
-import { FACTS_FENCE_BEGIN, parseFactsFence, upsertFactRow } from '../src/core/facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, upsertFactRow } from '../src/core/facts-fence.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
@@ -184,6 +184,33 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await b.stored(OLD)).toMatchObject([{ active: false }]);
     expect(await b.stored(CLAIM)).toMatchObject([{ row_num: null, active: true }]);
     expect(await b.stored(second)).toMatchObject([{ row_num: null, active: true }]);
+  }), 180_000);
+
+  for (const how of ['remember', 'a near-duplicate']) test(`a line the user typed inside the table stays when ${how} replaces a row of it`, brain(async b => {
+    configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'synthetic' } });
+    __setEmbedTransportForTests((async (o: { values: string[] }) => ({ embeddings: o.values.map(() => Array.from({ length: 1536 }, (_, i) => i === 0 ? 1 : 0)) })) as never);
+    try {
+      await b.engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 0.95 }));
+      await b.engine.setConfig('embedding_model', 'openai:text-embedding-3-small');
+      await b.engine.setConfig('embedding_dimensions', '1536');
+      const old = await b.tableRow(), typed = 'Ask her about the boat.', next = 'Alice prefers calls in the evening';
+      const withLine = (text: string) => text.replace(FACTS_FENCE_END, `\n${typed}\n${FACTS_FENCE_END}`);
+      writeFileSync(b.path, withLine(b.file()));
+      await b.unguarded(() => importFromContent(b.engine, SLUG, b.file(), { sourceId: SOURCE, sourcePath: `${SLUG}.md`, noEmbed: true }));
+      expect(await b.body()).toContain(typed);
+      if (how === 'remember') await b.call('remember', { fact: next, provenance: 'chat (synthetic)', entity: SLUG, replaces: String(old) });
+      else expect(await writeSingleFact(b.engine, SOURCE, { fact: next, kind: 'preference', entity: SLUG, visibility: 'private', provenance: 'chat (synthetic)', remote: false })).toMatchObject({ status: 'superseded' });
+      expect(await b.stored(OLD)).toMatchObject([{ active: false }]);
+      expect(await b.stored(next)).toMatchObject([{ row_num: null, active: true }]);
+      const body = await b.body();
+      expect(body).toContain(`\n${typed}\n${FACTS_FENCE_END}`);
+      expect(body).not.toContain('#null');
+      expect(body).not.toContain(next);
+      expect(b.file()).toContain(typed);
+      expect(parseFactsFence(body).facts).toMatchObject([{ claim: OLD, active: false }]);
+      await runExtractFacts(b.engine, { sourceId: SOURCE });
+      expect(await b.stored(OLD)).toMatchObject([{ active: false }]);
+    } finally { __setEmbedTransportForTests(null); resetGateway(); }
   }), 180_000);
 
   test('a table that cannot be read does not stop a new fact', brain(async b => {

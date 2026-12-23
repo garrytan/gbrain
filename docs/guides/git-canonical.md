@@ -234,7 +234,9 @@ Every write goes through the same door, whoever sends it:
   `gbrain git commit-push -m "<msg>" -- <paths>`
   ([shared checkout rules](shared-checkout-git.md#scripts-and-the-managed-checkout)).
   The next sync pass indexes the commit. An edit nobody commits is never
-  indexed.
+  indexed. `gbrain import` commits a new file for you, except when its text
+  looks like it holds a secret: that file is refused with `git_home_required`
+  until you remove the secret or commit the file yourself.
 
 Pushing is off the write path. A push conflict on a page path parks only the
 push; local commits and writes keep going.

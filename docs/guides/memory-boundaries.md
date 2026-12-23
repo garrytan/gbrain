@@ -88,8 +88,9 @@ removes its row, because the page is the system of record for timeline rows.
 A remote `put_page` never deletes a page's private Facts rows or rewords their claims, the brain owner's included:
 a stored private row its content leaves out comes back, a row it rewords is kept beside the new text, and a row written
 with the same number and claim takes the other cells it writes. So a writer that cannot see those rows cannot lose them,
-whichever view it read, unless either Facts fence fails to parse cleanly: then nothing is merged, rows the content leaves
-out can be lost, and the server logs a warning. The owner withdraws or replaces a claim by naming its row: `recall`
+whichever view it read. When gbrain cannot read the stored Facts table (one damaged row is enough), reads leave the whole
+table out, so a save that does not carry it is [refused](write-refusals.md#unreadable_facts_table) and changes nothing.
+A save whose own Facts table cannot be read is refused when it would drop a stored private row. The owner withdraws or replaces a claim by naming its row: `recall`
 with `entity: <slug>` and `source_id` looks up the facts filed under that entity with their ids,
 `forget_fact` withdraws one along with every row of that entity stating the same claim, and a `put_page` that
 adds a new `private` row with a different statement adds its replacement. `forget_fact` refuses a fact on or
@@ -568,8 +569,9 @@ What one purge does, in one transaction:
   visibility and entity (`--all-subjects`: every entity), and verbatim take
   copies (consolidated takes, takes with the same claim);
 - drops the row (not a strike) from the page's facts or takes fence, from the
-  stored page body and from every saved page version, then rebuilds that page's
-  chunks; the canonical file is rewritten by the owner and committed as
+  stored page body and from every saved page version, and leaves every other
+  line there as it is (a note that quotes the claim stays, and the receipt lists
+  the page), then rebuilds that page's chunks; the canonical file is rewritten by the owner and committed as
   `gbrain: purge fact <hash8>` (no claim text in the commit). A purge of a
   fact held on a holding page (`memory/unattributed`, or a folder's
   `<folder>/memory/unattributed`) for an entity with no page also drops every

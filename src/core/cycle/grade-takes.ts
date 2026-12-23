@@ -47,6 +47,7 @@ import { GRADE_TAKES_MAX_PARSE_ATTEMPTS, GradeParseBackoff, JudgeParseError, isJ
 import { QUARANTINE_KEY } from '../quarantine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { createGlobalLlmHaltTracker, haltedClassOf, type GlobalLlmErrorClass } from '../ai/errors.ts';
+import { isNativeAnthropicAdaptiveOnly } from '../ai/thinking-off.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { GBrainError } from '../types.ts';
 import type { OperationContext } from '../operations.ts';
@@ -67,10 +68,8 @@ import { isConfigTruthy } from '../config.ts';
 export const GRADE_TAKES_PROMPT_VERSION = 'hybrid-evidence-v2';
 /** Requested output cap for the single-JSON judge reply (with thinking: 'off' so reasoning cannot starve the verdict). */
 export const GRADE_TAKES_JUDGE_MAX_TOKENS = 800;
-/** Output cap for the native Anthropic models that always think (Opus 5.5, Fable 5.x); their reasoning bills against it. */
+/** Output cap for the native Anthropic models that always think (Opus 5.5, Opus and Sonnet 5.6, Fable 5.x); their reasoning bills against it. */
 const GRADE_TAKES_ADAPTIVE_MAX_TOKENS = 4096;
-/** Native Anthropic ids that reject thinking `disabled` and `enabled`: adaptive thinking only, steered by effort. */
-const NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE = /^claude-(?:opus-5-5|fable-5(?:-\d{1,2})?)(?:-\d{8})?$/;
 const TAKE_RECHECK_PAGE = 500;
 
 export interface GradeJudgeCallOptions {
@@ -82,14 +81,13 @@ export interface GradeJudgeCallOptions {
 
 /**
  * Resolve the gateway chat options and matching budget cap for the grade_takes judge.
- * Native Anthropic claude-opus-5-5 and claude-fable-5* always use adaptive thinking and reject
+ * Native Anthropic ids that `isNativeAnthropicAdaptiveOnly` names always use adaptive thinking and reject
  * `thinking: { type: 'disabled' }`, so they get no `thinking: 'off'`: the call pins adaptive
  * thinking at effort low (replacing any configured budget or effort) with explicit headroom,
  * and the budget prices that exact cap.
  */
 export function resolveGradeJudgeCallOptions(modelStr: string): GradeJudgeCallOptions {
-  const { provider, model } = splitProviderModelId(modelStr);
-  if (provider === 'anthropic' && NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE.test(model.trim().toLowerCase())) {
+  if (isNativeAnthropicAdaptiveOnly(modelStr)) {
     return {
       maxTokens: GRADE_TAKES_ADAPTIVE_MAX_TOKENS,
       providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
@@ -703,6 +701,16 @@ function verdictToResolution(verdict: JudgeVerdict, resolvedByLabel: string): Ta
  */
 const GRADE_TAKES_PHASE_DEADLINE_MS = 30 * 60 * 1000;
 
+/**
+ * A managed write of a verdict failed: drop the cached verdict so the next run grades the take again instead of skipping
+ * it as already applied. Where the next run would be refused too, keep the paid verdict for `gbrain takes grades`
+ * instead of buying it again every run (#13031).
+ */
+async function releaseUnappliedVerdict(engine: BrainEngine, refused: boolean, key: [takeId: number, promptVersion: string, judgeModelId: string, evidenceSignature: string]): Promise<void> {
+  await engine.executeRaw(`${refused ? 'UPDATE take_grade_cache SET applied=false' : 'DELETE FROM take_grade_cache'}
+    WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`, key);
+}
+
 class GradeTakesPhase extends BaseCyclePhase {
   readonly name = 'grade_takes' as CyclePhase;
   protected readonly budgetUsdKey = 'cycle.grade_takes.budget_usd';
@@ -1046,6 +1054,8 @@ class GradeTakesPhase extends BaseCyclePhase {
 
       // Apply to canonical takes if eligible.
       if (shouldApply && resolution) {
+        // A note, a row gbrain can't read or a grade already on the page refuses every write until someone changes it.
+        let refuses = false;
         try {
           if (managed) {
             // Resolve the judged take by page identity, not the cached slug: a
@@ -1057,10 +1067,12 @@ class GradeTakesPhase extends BaseCyclePhase {
             const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
             // The resolution publishes against this exact revision, so the judged
             // claim must be the row this revision's fence holds.
-            const fenced = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '').takes.find(t => t.rowNum === take.row_num) : undefined;
+            const table = snapshot ? parseTakesFence(`${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`) : undefined;
+            const fenced = table?.takes.find(t => t.rowNum === take.row_num);
             if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim) {
               throw new Error('the judged page changed during grading; it is graded again next run');
             }
+            refuses = table!.warnings.length > 0 || (table!.rewriteWarnings?.length ?? 0) > 0 || !!(fenced.resolvedAt || fenced.resolvedQuality);
             await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
               dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
               slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
@@ -1077,11 +1089,7 @@ class GradeTakesPhase extends BaseCyclePhase {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
-          // Managed: drop the cached verdict so the next run grades the take
-          // again instead of skipping it as already applied.
-          if (managed) await engine.executeRaw(`DELETE FROM take_grade_cache
-            WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`,
-          [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
+          if (managed) await releaseUnappliedVerdict(engine, refuses, [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
         }
       }
 

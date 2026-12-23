@@ -18,7 +18,7 @@ import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { reserveEffectRecovery, recoverEffectPublication } from '../src/core/persistence/effect-recovery.ts';
 import type { EffectRecovery, PersistenceEffect } from '../src/core/persistence/effect-model.ts';
-import { recoveryStagingFile } from '../src/core/persistence/staging.ts';
+import { publishStreamedStage, recoveryStagingFile } from '../src/core/persistence/staging.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -40,7 +40,7 @@ beforeAll(async () => {
     }
     for (const engine of engines) {
       const cases: Fixture[] = [];
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < 14; i++) {
         const sourceId = `staging-case-${i}`;
         const root = join(home, `${engine.kind}-${i}`); mkdirSync(root);
         const path = join(root, 'page.md'); writeFileSync(path, 'original');
@@ -247,22 +247,28 @@ test('legacy recovery gains durable restoration staging before rewriting the old
   }
 }));
 
+/** A committed page whose file still holds `original`, with its withdrawal mirror claimed and not yet run. */
+async function pendingMirror(f: Fixture) {
+  const { row } = await accepted(f);
+  await f.engine.transaction(tx => withCoordinatedWrite(tx, [f.sourceId], () => tx.putPage('page',
+    { type: 'note', title: 'Withdrawn example', compiled_truth: 'Current sanitized content.', frontmatter: {} }, { sourceId: f.sourceId }), TEST_WRITE_ATTRIBUTION));
+  const snapshot = (await f.engine.readPageSnapshot('page', { sourceId: f.sourceId }))!;
+  await f.engine.transaction(tx => completeWrite(tx, row, 'committed', { revision: snapshot.revision }));
+  const [effect] = await f.engine.executeRaw<PersistenceEffect>(`INSERT INTO persistence_effects
+    (request_id,kind,revision,data,source_id,source_incarnation,worktree_id,state,execution_token)
+    VALUES($1::uuid,'withdrawal-mirror',$2::uuid,'{"source_scan":true}',$3,$4::uuid,$5::uuid,'running',$6::uuid) RETURNING *`,
+  [row.id, snapshot.revision, f.sourceId, f.binding.source_incarnation, f.binding.worktree_id, randomUUID()]);
+  const after = serializePageToMarkdown(snapshot.page, snapshot.tags);
+  const record: EffectRecovery = { version: 1, kind: 'withdrawal-mirror', path: f.path, root: f.root,
+    beforeHash: sha256('original'), afterHash: sha256(after), after: Buffer.from(after).toString('base64'), mode: 0o600,
+    ownerEpoch: String(f.binding.owner_epoch), pageId: snapshot.page.id, sourceIncarnation: snapshot.sourceIncarnation,
+    slug: 'page', revision: snapshot.revision, staging: { publication: recoveryStagingFile(f.path, after) } };
+  return { row, snapshot, after, effect, record };
+}
+
 test('withdrawal mirror staging preserves unexpected bytes and only finishes forward', async () => withEnv({ GBRAIN_HOME: home }, async () => {
   for (const cases of fixtures) {
-    const f = cases[5]; const { row } = await accepted(f);
-    await f.engine.transaction(tx => withCoordinatedWrite(tx, [f.sourceId], () => tx.putPage('page',
-      { type: 'note', title: 'Withdrawn example', compiled_truth: 'Current sanitized content.', frontmatter: {} }, { sourceId: f.sourceId }), TEST_WRITE_ATTRIBUTION));
-    const snapshot = (await f.engine.readPageSnapshot('page', { sourceId: f.sourceId }))!;
-    await f.engine.transaction(tx => completeWrite(tx, row, 'committed', { revision: snapshot.revision }));
-    const [effect] = await f.engine.executeRaw<PersistenceEffect>(`INSERT INTO persistence_effects
-      (request_id,kind,revision,data,source_id,source_incarnation,worktree_id,state,execution_token)
-      VALUES($1::uuid,'withdrawal-mirror',$2::uuid,'{"source_scan":true}',$3,$4::uuid,$5::uuid,'running',$6::uuid) RETURNING *`,
-    [row.id, snapshot.revision, f.sourceId, f.binding.source_incarnation, f.binding.worktree_id, randomUUID()]);
-    const after = serializePageToMarkdown(snapshot.page, snapshot.tags);
-    const record: EffectRecovery = { version: 1, kind: 'withdrawal-mirror', path: f.path, root: f.root,
-      beforeHash: sha256('original'), afterHash: sha256(after), after: Buffer.from(after).toString('base64'), mode: 0o600,
-      ownerEpoch: String(f.binding.owner_epoch), pageId: snapshot.page.id, sourceIncarnation: snapshot.sourceIncarnation,
-      slug: 'page', revision: snapshot.revision, staging: { publication: recoveryStagingFile(f.path, after) } };
+    const f = cases[5]; const { row, snapshot, after, effect, record } = await pendingMirror(f);
     const lock = await acquireWorktree(f.binding); expect(lock).not.toBeNull();
     try {
       await reserveEffectRecovery(f.engine, effect, record, 8192, hostId);
@@ -277,6 +283,43 @@ test('withdrawal mirror staging preserves unexpected bytes and only finishes for
     } finally { await lock!.release(); }
   }
 }));
+
+test('a file saved while its replacement is staged is left alone, and the write says so (#13031)', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+  for (const cases of fixtures) {
+    const f = cases[12]; const { row, prepared } = await accepted(f);
+    const done = await publishMutation(f.engine, row, prepared, hostId, { stagingFlushed: () => writeFileSync(f.path, 'saved meanwhile') });
+    expect(readFileSync(f.path, 'utf8')).toBe('saved meanwhile');
+    expect(done.state).not.toBe('committed');
+    expect(await f.engine.readPageSnapshot('page', { sourceId: f.sourceId })).toBeNull();
+    expect({ state: done.state, code: done.error_code, stages: temporaryFiles(f) }).toEqual({ state: 'recovering', code: 'source_changed', stages: [] });
+  }
+}));
+
+test('a file saved while a withdrawal mirror is about to replace it is left alone, and the mirror says so (#13031)', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+  for (const cases of fixtures) {
+    const f = cases[13]; const { effect, record } = await pendingMirror(f);
+    const lock = await acquireWorktree(f.binding); expect(lock).not.toBeNull();
+    try {
+      await reserveEffectRecovery(f.engine, effect, record, 8192, hostId);
+      await expect(recoverEffectPublication(f.engine, effect, hostId, { boundary: async name => { if (name === 'before_mirror_file') writeFileSync(f.path, 'saved meanwhile'); } }))
+        .rejects.toMatchObject({ code: 'unexpected_file_bytes' });
+      expect(readFileSync(f.path, 'utf8')).toBe('saved meanwhile'); expect(temporaryFiles(f)).toEqual([]);
+    } finally { await lock!.release(); }
+  }
+}));
+
+test('a file saved while a streamed replacement is checked is left alone (#13031)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'streamed-stage-'));
+  try {
+    const path = join(root, 'page.md'), publication = recoveryStagingFile(path, 'replacement');
+    writeFileSync(path, 'original'); writeFileSync(publication.path, 'replacement');
+    const record = { path, root, staging: { publication } };
+    expect(() => publishStreamedStage(record, () => { throw new Error('saved meanwhile'); })).toThrow('saved meanwhile');
+    expect([readFileSync(path, 'utf8'), existsSync(publication.path)]).toEqual(['original', true]);
+    publishStreamedStage(record, () => { expect(existsSync(publication.path)).toBe(true); });
+    expect([readFileSync(path, 'utf8'), existsSync(publication.path)]).toEqual(['replacement', false]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test('journaled long target name commits file and page and releases recovery accounting (#5861)', async () => withEnv({ GBRAIN_HOME: home }, async () => {
   for (const cases of fixtures) {
