@@ -7,7 +7,7 @@
  * stood in for by the mark it leaves. Synthetic data only.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPgliteRepair } from '../src/commands/pglite-repair.ts';
@@ -43,12 +43,12 @@ describe('the mark of a failed repair is about one folder (#13387)', () => {
   const wal = (dir: string) => Object.fromEntries(readdirSync(join(dir, 'pg_wal')).filter(n => /^[0-9A-F]{24}$/.test(n)).sort()
     .map(n => [n, Bun.hash(readFileSync(join(dir, 'pg_wal', n))).toString()]));
   /** `gbrain pglite-repair`, approved by the user. */
-  const repair = () => withEnv({ GBRAIN_HOME: home }, async () => {
+  const repair = (path = brain) => withEnv({ GBRAIN_HOME: home }, async () => {
     const lines: string[] = [];
     const log = spyOn(console, 'log').mockImplementation((line: unknown) => { lines.push(String(line)); });
     try {
-      const hash = walRepairPlan(brain, inspectPgliteDataDir(brain)).plan_hash;
-      expect(await runPgliteRepair(['--path', brain, '--yes', '--expect', hash, '--json'])).toBe(0);
+      const hash = walRepairPlan(path, inspectPgliteDataDir(path)).plan_hash;
+      expect(await runPgliteRepair(['--path', path, '--yes', '--expect', hash, '--json'])).toBe(0);
     } finally { log.mockRestore(); }
     return JSON.parse(lines.join('\n')) as { backup_path: string; backed_up: string[] };
   });
@@ -80,11 +80,13 @@ describe('the mark of a failed repair is about one folder (#13387)', () => {
   }, 60_000);
 
   for (const [name, mark] of [['this version', () => writeRepairFailedMarker(brain, FAILED)], ['an older version', () => siblingMark()]] as const) {
-    test(`with the damaged folder moved away, a new brain is created and opens again (mark from ${name})`, async () => {
+    test(`with the damaged folder moved away, a new brain is created and opens again; put back, the damaged one is refused (mark from ${name})`, async () => {
       mark();
       renameSync(brain, aside);
       await create('new');
       expect(await notes()).toEqual([{ body: 'new' }]);
+      putDamagedBack();
+      await expect(notes()).rejects.toMatchObject(REFUSED);
     }, 60_000);
   }
 
@@ -139,12 +141,21 @@ describe('the mark of a failed repair is about one folder (#13387)', () => {
     await expect(notes()).rejects.toMatchObject(REFUSED);
   }, 60_000);
 
-  for (const attempts of ['this version', 'an older version'] as const) {
-    test(`a repair of the restored backup keeps its WAL and leaves the damaged brain's backup alone (attempts recorded by ${attempts})`, async () => {
+  const attemptsFile = () => join(brain, '.wal-repair-attempt.json');
+  const olderAttemptsFile = () => `${brain}.wal-repair-attempt.json`;
+  const openWithoutCooldown = (path?: string) => withEnv({ GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS: '0' }, () => notes(path));
+  /** What an older version leaves after a repair: its attempts file beside the folder, and no `.unresolved` in the backup. */
+  const asOlderVersion = (backupPath: string) => {
+    renameSync(attemptsFile(), olderAttemptsFile());
+    rmSync(join(backupPath, '.unresolved'));
+  };
+
+  for (const version of ['this version', 'an older version'] as const) {
+    test(`a repair of the restored backup keeps its WAL and leaves the damaged brain's backup alone (damaged brain repaired by ${version})`, async () => {
       tearWal();
       const damaged = await repair();
       const damagedWal = wal(damaged.backup_path);
-      if (attempts === 'an older version') renameSync(join(brain, '.wal-repair-attempt.json'), `${brain}.wal-repair-attempt.json`);
+      if (version === 'an older version') asOlderVersion(damaged.backup_path);
       restoreBackup();
       tearWal();
       truncateSync(join(brain, 'pg_wal', Object.keys(wal(brain))[0]!), 2048);
@@ -155,28 +166,73 @@ describe('the mark of a failed repair is about one folder (#13387)', () => {
       expect(restored.backup_path).not.toBe(damaged.backup_path);
       expect(wal(restored.backup_path)).toEqual(restoredWal);
       expect(wal(damaged.backup_path)).toEqual(damagedWal);
-      // A second repair of the same folder reuses that folder's own backup.
-      expect((await repair()).backup_path).toBe(restored.backup_path);
       expect(await notes()).toEqual([{ body: 'from the backup' }]);
       expect(wal(damaged.backup_path)).toEqual(damagedWal);
     }, 60_000);
-
-    test(`cleaning up old repair backups keeps the damaged brain's (attempts recorded by ${attempts})`, async () => {
-      const backups = [1, 2, 3, 4, 5].map(n => `${brain}.wal-repair-backup-${1_700_000_000_000 + n}`);
-      for (const dir of backups) mkdirSync(join(dir, 'pg_wal'), { recursive: true });
-      recordRepairAttempt(brain, 'failed', backups[0]!);
-      if (attempts === 'an older version') {
-        renameSync(join(brain, '.wal-repair-attempt.json'), `${brain}.wal-repair-attempt.json`);
-        rmSync(join(backups[0]!, '.unresolved'));
-      }
-      restoreBackup();
-      await notes();
-      tearWal();
-      await withEnv({ GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS: '0' }, () => notes());
-      expect(existsSync(backups[0]!)).toBe(true);
-      expect(listRepairBackups(brain)).not.toContain(backups[1]!);
-    }, 60_000);
   }
+
+  test('a repair keeps the WAL written since the last repair, also when an older version opened the brain in between', async () => {
+    tearWal();
+    const first = await repair();
+    const attempts = readFileSync(attemptsFile());
+    await notes();
+    writeFileSync(attemptsFile(), attempts); // an older version closes the episode in its own file only
+    tearWal();
+    truncateSync(join(brain, 'pg_wal', Object.keys(wal(brain))[0]!), 2048);
+    const newer = wal(brain);
+    const second = await repair();
+    expect(second.backup_path).not.toBe(first.backup_path);
+    expect(wal(second.backup_path)).toEqual(newer);
+  }, 60_000);
+
+  /** Four later repairs of the folder now at the path, each followed by an open: more than the number of old backups kept. */
+  const repairFourTimes = async () => {
+    for (let i = 0; i < 4; i++) { tearWal(); await openWithoutCooldown(); }
+  };
+  const cases: Array<[string, () => Promise<{ backup_path: string }>]> = [
+    ['repaired by this version', () => repair()],
+    ['repaired by this version with a relative path', async () => {
+      const cwd = process.cwd();
+      process.chdir(home);
+      try { return { backup_path: join(home, (await repair('./brain.pglite')).backup_path.split('/').at(-1)!) }; } finally { process.chdir(cwd); }
+    }],
+    ['repaired by an older version', async () => { const done = await repair(); asOlderVersion(done.backup_path); return done; }],
+    ['repaired by an older version through a linked parent folder', async () => {
+      const done = await repair();
+      asOlderVersion(done.backup_path);
+      symlinkSync(home, `${home}-link`);
+      writeFileSync(olderAttemptsFile(), readFileSync(olderAttemptsFile(), 'utf8').replaceAll(home, `${home}-link`));
+      return done;
+    }],
+  ];
+  for (const [name, repaired] of cases) {
+    test(`cleaning up old repair backups keeps the damaged brain's (${name})`, async () => {
+      tearWal();
+      const damaged = await repaired();
+      const damagedWal = wal(damaged.backup_path);
+      try {
+        restoreBackup();
+        await openWithoutCooldown();
+        await repairFourTimes();
+        expect(wal(damaged.backup_path)).toEqual(damagedWal);
+        expect(listRepairBackups(brain).length).toBe(4); // the newest three and the damaged brain's
+      } finally { rmSync(`${home}-link`, { force: true }); }
+    }, 90_000);
+  }
+
+  test('the restored folder\'s own repair history does not hide an older version\'s unresolved backup from the cleanup', async () => {
+    tearWal();
+    await notes();
+    const history = readFileSync(attemptsFile());
+    rmSync(attemptsFile());
+    tearWal();
+    const damaged = await repair();
+    asOlderVersion(damaged.backup_path);
+    restoreBackup();
+    writeFileSync(attemptsFile(), history);
+    await repairFourTimes();
+    expect(existsSync(join(damaged.backup_path, 'pg_wal'))).toBe(true);
+  }, 90_000);
 
   test('a folder that cannot be written gets the mark beside it', () => {
     chmodSync(brain, 0o555);

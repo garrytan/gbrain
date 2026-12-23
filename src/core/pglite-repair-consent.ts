@@ -14,7 +14,7 @@ export const WAL_REPAIR_BACKUP_SUFFIX = '.wal-repair-backup-';
 
 export const WAL_REPAIR_RISK = 'Data files are preserved; transactions not checkpointed before the corruption may be lost, and indexes are '
   + 'not rebuilt (run gbrain reindex --vectors afterwards). Before the reset the current pg_wal and postmaster.pid are moved, '
-  + `and pg_control copied, into a sibling <data-dir>${WAL_REPAIR_BACKUP_SUFFIX}<timestamp> folder (or this incident's existing backup); nothing is deleted.`;
+  + `and pg_control copied, into a sibling <data-dir>${WAL_REPAIR_BACKUP_SUFFIX}<timestamp> folder; nothing is deleted.`;
 
 export { HANDS_OFF_BRAIN_FILES } from './pglite-repair.ts';
 
