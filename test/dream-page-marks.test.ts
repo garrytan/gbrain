@@ -254,13 +254,24 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
       writeFileSync(join(f.corpus, `${session}.txt`), `${header({ access: 'private' })}${talk('zebrasession')}`);
       await putPage(f, 'notes/customer-support', `${header({ title: 'Support', type: 'note', visibility: 'private' })}Another subject.`);
       writeFileSync(join(f.corpus, 'customer-support.txt'), talk('zebrasupport'));
+      for (const [name, word] of [['01jqzx3k8v9w2m4n6p7r8s9tva', 'zebraulid'], ['board-12-23-2026', 'zebradaylast'], ['circleback-1234567890', 'zebralongid']] as const) {
+        await putPage(f, `calls/${name}`, `${header({ title: 'Call', type: 'note', visibility: 'private' })}Only a summary.`);
+        writeFileSync(join(f.corpus, `${name}.txt`), talk(word));
+      }
+      await putPage(f, 'calls/board-kickoff', `${header({ title: 'Kickoff', type: 'meeting', visibility: 'private', raw_transcript: 'corpus/kickoff-words.txt' })}Only a summary.`);
+      writeFileSync(join(f.corpus, 'kickoff-words.txt'), talk('zebranamed'));
+      await page('board-call', {});
+      expect(await f.engine.executeRaw(`SELECT source_path FROM pages WHERE source_id=$1 AND slug='meetings/board-call'`, [f.sourceId])).toEqual([{ source_path: 'meetings/board-call.md' }]);
+      minutes('Board Call', 'zebraotherfile', { access: 'private' });
+      await putPage(f, 'notes/standup', `${header({ title: 'Standup', type: 'note', transcript_import: { harness: 'claude-code', session_id: 'standup', version: 1, part: 1, of: 1 } })}Another subject.`);
+      writeFileSync(join(f.corpus, 'standup.txt'), `${header({ access: 'private' })}${talk('zebrastandup')}`);
       freezeCorpusSessions(f.corpus, f.sourceId);
       await f.engine.setConfig('dream.synthesize.meeting_transcripts_dir', join(f.root, 'meetings'));
     }, async f => {
       stubSynthesis();
       expect((await synthesize(f)).status).toBe('ok');
       for (const word of ['zebraalias', 'zebravisible', 'zebrasession', 'zebrasupport']) await expectMark(f, word, false);
-      for (const word of ['zebralater', 'zebraboth', 'zebratwo', 'zebranopage']) await expectMark(f, word, true);
+      for (const word of ['zebralater', 'zebraboth', 'zebratwo', 'zebranopage', 'zebraulid', 'zebradaylast', 'zebralongid', 'zebranamed', 'zebraotherfile', 'zebrastandup']) await expectMark(f, word, true);
     }, { 'dream.synthesize.conversation_pages': 'false', 'dream.synthesize.meeting_transcripts_dir': '' });
   }, 240_000);
 
