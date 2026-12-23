@@ -85,6 +85,11 @@ export function noStorageBackendMessage(op: string): string {
   );
 }
 
+async function refuseForMount(op: string): Promise<void> {
+  const refusal = (await import('../core/brain-storage.ts')).mountStorageRefusal(`gbrain files ${op}`);
+  if (refusal) throw refusal;
+}
+
 /**
  * Single precondition for every storage-dependent `files` subcommand (#4022).
  *
@@ -98,6 +103,7 @@ export function noStorageBackendMessage(op: string): string {
 async function requireStorageBackend(
   op: string,
 ): Promise<{ storage: StorageBackend; storageConfig: StorageConfig }> {
+  await refuseForMount(op);
   const { loadConfig } = await import('../core/config.ts');
   const config = loadConfig();
   if (!config?.storage) {
@@ -534,6 +540,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   }
 
   // Upload to cloud storage
+  await refuseForMount('upload-raw');
   const { loadConfig } = await import('../core/config.ts');
   const config = loadConfig();
   if (!config?.storage) {
@@ -621,6 +628,7 @@ async function signedUrl(args: string[]) {
     process.exit(1);
   }
 
+  await refuseForMount('signed-url');
   const { loadConfig } = await import('../core/config.ts');
   const config = loadConfig();
   if (!config?.storage) {
@@ -796,7 +804,7 @@ async function verifyFiles(engine: BrainEngine) {
   // small-file lane) are checked against the brain repo on disk.
   const { loadConfig } = await import('../core/config.ts');
   const config = loadConfig();
-  const storage = config?.storage
+  const storage = config?.storage && !(await import('../core/brain-storage.ts')).mountStorageRefusal('gbrain files verify')
     ? await (await import('../core/storage.ts')).createStorage(config.storage as any).catch(() => null)
     : null;
   const repoPath = await engine.getConfig('sync.repo_path').catch(() => null);
@@ -1432,7 +1440,7 @@ async function filesStatus(args: string[]) {
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) scan(full);
       else if (entry.endsWith('.redirect.yaml') || entry.endsWith('.redirect')) redirected++;
-      else if (!entry.endsWith('.md')) local++;
+      else if (!MARKDOWN_NOTE_RE.test(entry)) local++;
     }
   }
   scan(dir);
@@ -1448,6 +1456,9 @@ async function filesStatus(args: string[]) {
     console.log(`\n${redirected} files redirected to storage. Run: gbrain files clean <dir> --yes to remove breadcrumbs.`);
   }
 }
+
+/** A Markdown note, never an attachment: `files redirect` deletes the local copy of what `collectFiles` returns. */
+const MARKDOWN_NOTE_RE = /\.mdx?$/i;
 
 export function collectFiles(dir: string): string[] {
   const files: string[] = [];
@@ -1468,7 +1479,7 @@ export function collectFiles(dir: string): string[] {
 
       if (stat.isDirectory()) {
         walk(full);
-      } else if (!entry.endsWith('.md')) {
+      } else if (!MARKDOWN_NOTE_RE.test(entry)) {
         // Non-markdown files are candidates for storage
         files.push(full);
       }
