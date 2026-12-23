@@ -11,7 +11,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -25,6 +25,7 @@ import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
+import { inspectLockHolder } from '../src/core/pglite-lock.ts';
 import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { fileUploadBody, runPutFile, streamLocalCapture } from '../src/cli/commands/append.ts';
@@ -272,5 +273,87 @@ for (const kind of testBackends()) {
         rmSync(dir, { recursive: true, force: true });
       }
     }, 120_000);
+
+    test('a streamed file replaced by one of the same size and time is refused: the check covers the bytes and the head that are saved', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'gbrain-13374-same-size-'));
+      const file = join(dir, 'big.md');
+      const text = (head: string, line: string) => `# ${head}\n\n` + `${line} of the big page.\n`.repeat(Math.ceil(PAGE_MAX_BYTES / 24) + 10);
+      const whole = text('Big one', 'A line'), other = text('Big two', 'B line');
+      const flags = { bytes: Buffer.byteLength(whole), sha256: createHash('sha256').update(whole).digest('hex') };
+      expect(Buffer.byteLength(other)).toBe(flags.bytes);
+      const write = (content: string) => { writeFileSync(file, content); utimesSync(file, 1_700_000_000, 1_700_000_000); };
+      const priorExitCode = process.exitCode;
+      const { disconnect, readPageSnapshot } = engine;
+      engine.disconnect = async () => {}; // put closes the engine it was given; this one is read below
+      let replacement: string | undefined;
+      // The last read before the reader opens the file.
+      engine.readPageSnapshot = async (...args) => { if (replacement !== undefined) write(replacement); replacement = undefined; return readPageSnapshot.apply(engine, args); };
+      try {
+        await withEnv({ GBRAIN_HOME: dir, HOME: dir }, async () => {
+          write(whole); replacement = other;
+          _resetCliExitVerdictForTests();
+          expect(await runPutFile({ name: 'put_page' }, ['notes/same-put', '--file', file], { parse: () => ({ slug: 'notes/same-put', source: 'default' }), connect: async () => engine, format: () => '', expect: flags })).toBe(true);
+          expect({ exit: currentExitCode(), replaced: replacement === undefined }).toEqual({ exit: 2, replaced: true });
+          // capture reads the head first: another file's head must not be saved on top of the body the caller named.
+          write(other);
+          await expect(streamLocalCapture(file, { slug: 'notes/same-capture', source: 'default', expect: flags }, async () => { write(whole); return engine; })).rejects.toMatchObject({ code: 'input_mismatch' });
+          write(whole);
+          expect(await streamLocalCapture(file, { slug: 'notes/same-whole', source: 'default', expect: flags }, async () => engine)).toMatchObject({ slug: 'notes/same-whole' });
+        });
+        for (const slug of ['notes/same-put', 'notes/same-capture']) expect(await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true })).toBeNull();
+      } finally {
+        Object.assign(engine, { disconnect, readPageSnapshot });
+        _resetCliExitVerdictForTests();
+        process.exitCode = priorExitCode ?? 0;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 180_000);
   });
 }
+
+test('with gbrain serve holding a mounted brain, the printed command names that brain and never writes to the host brain', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-13374-mount-'));
+  const env: Record<string, string | undefined> = { ...process.env, HOME: home, GBRAIN_HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}`, GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_SWEEP: '0', NO_COLOR: '1',
+    DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_TEST_BACKEND: undefined, GBRAIN_BRAIN_ID: undefined, GBRAIN_MOUNTS_PATH: undefined };
+  const run = async (command: string[], stdin = '', over: Record<string, string> = {}) => {
+    const proc = Bun.spawn(command, { cwd: home, env: { ...env, ...over }, stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+    const [stdout, stderr, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    return { exit, stdout, stderr };
+  };
+  const gbrain = (args: string[], stdin?: string, over?: Record<string, string>) => run([process.execPath, '--no-env-file', CLI, ...args], stdin, over);
+  const init = ['init', '--pglite', '--no-embedding', '--non-interactive', '--json'];
+  const mounted = join(home, 'mounted-home');
+  let serve: ReturnType<typeof Bun.spawn> | undefined;
+  try {
+    mkdirSync(join(home, 'bin'));
+    mkdirSync(mounted);
+    writeFileSync(join(home, 'bin', 'gbrain'), `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${CLI}" "$@"\n`);
+    chmodSync(join(home, 'bin', 'gbrain'), 0o755);
+    expect((await gbrain(init)).exit).toBe(0);
+    expect((await gbrain(init, '', { HOME: mounted, GBRAIN_HOME: mounted })).exit).toBe(0);
+    const { database_path } = JSON.parse(readFileSync(join(mounted, '.gbrain', 'config.json'), 'utf8')) as { database_path: string };
+    writeFileSync(join(home, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'mounted-example', engine: 'pglite', path: mounted, database_path, enabled: true }] }), { mode: 0o600 });
+    serve = Bun.spawn([process.execPath, '--no-env-file', CLI, 'serve', '--brain', 'mounted-example'], { cwd: home, env, stdin: 'pipe', stdout: 'ignore', stderr: 'ignore' });
+    const deadline = Date.now() + 60_000;
+    while (!inspectLockHolder(database_path).held && Date.now() < deadline) await Bun.sleep(100);
+
+    for (const command of ['put', 'capture']) {
+      const slug = `notes/mounted-${command}`;
+      const args = [...(command === 'put' ? ['put', slug] : ['capture', '--stdin', '--slug', slug]), '--brain', 'mounted-example', '--request-id', randomUUID()];
+      const first = await gbrain(args, PART);
+      expect({ exit: first.exit, failure: first.exit ? first.stdout + first.stderr : '' }).toEqual({ exit: 0, failure: '' });
+      const conflict = await gbrain(args, WHOLE);
+      const printed = new RegExp(`gbrain ${command} .*--expected-revision .*`).exec(conflict.stderr)?.[0];
+      expect(printed).toContain('--brain mounted-example');
+      expect(inspectLockHolder(database_path).pid).toBe(serve.pid);
+      const repaired = await run(['bash', '-c', printed!], WHOLE);
+      expect({ exit: repaired.exit, failure: repaired.exit ? repaired.stdout + repaired.stderr : '' }).toEqual({ exit: 0, failure: '' });
+      expect((await gbrain(['get', slug, '--brain', 'mounted-example', '--include-content', '--json'])).stdout).toContain('The last line.');
+      expect((await gbrain(['get', slug, '--json'])).exit).not.toBe(0);
+    }
+  } finally {
+    serve?.kill();
+    await serve?.exited;
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 300_000);
