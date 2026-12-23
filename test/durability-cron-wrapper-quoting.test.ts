@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { fakeAccountHome } from './helpers/fake-account.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { installDurabilityCron, removeDurabilityCron, renderCronWrapper } from '../src/core/brain-repo-durability.ts';
 
@@ -44,12 +45,13 @@ describe('durability pull cron line quoting (#12581)', () => {
         mkdirSync(shim);
         writeFileSync(join(shim, 'crontab'), `#!/bin/sh
 case "$1" in
-  -l) [ -f '${table}' ] || exit 1; cat '${table}' ;;
+  -l) [ -f '${table}' ] || { echo 'no crontab for alice-example' >&2; exit 1; }; cat '${table}' ;;
   -) cat > '${table}' ;;
 esac
 `, { mode: 0o755 });
         const home = join(root, 'Brains', dirName);
         mkdirSync(home, { recursive: true });
+        fakeAccountHome(shim, root);
         const notARepo = mkdtempSync(join(root, 'checkout-'));
         await withEnv({ PATH: `${shim}:${process.env.PATH ?? ''}`, HOME: home, GBRAIN_HOME: home }, async () => {
           expect(installDurabilityCron('notes', notARepo, 'main', 1800, false, 'linux').status).toBe('fixed');

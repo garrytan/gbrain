@@ -21,6 +21,8 @@
  * and signal-injected so tests never depend on the machine running them.
  */
 import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import { spawnSync } from './spawn.ts';
 
 export type ExecutionEnvironment = 'local' | 'cloud-sandbox' | 'ephemeral-container';
 
@@ -90,4 +92,14 @@ export function binaryOnPath(name: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The home folder in this OS user's account record, which is the user a crontab belongs to. HOME, which Bun's
+ * `homedir()` and `userInfo()` follow, can name any other folder. Linux and macOS print the record with different tools. */
+export function accountHome(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
+  const [tool, args] = platform === 'darwin' ? ['id', ['-P']] as const : ['getent', ['passwd', String(process.getuid?.())]] as const;
+  const { status, stdout } = spawnSync(tool, args, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, env });
+  const home = status === 0 ? stdout.trim().split(':').at(-2) : undefined;
+  if (!home || !isAbsolute(home)) throw new Error(`the crontab was left unchanged: "${tool} ${args.join(' ')}" names no home folder to lock it in`);
+  return home;
 }

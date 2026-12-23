@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { accountHome } from '../src/core/execution-env.ts';
 import { acquireNativeLock, nativeLockCapability, NativeLockUnavailableError, tryAcquireNativeLock, type NativeLockHandle } from '../src/core/persistence/native-lock.ts';
 import { waitFor } from './helpers/wait-for.ts';
 
@@ -41,6 +42,13 @@ afterEach(async () => {
   }
   for (const lock of locks.splice(0)) await lock.release();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+// Here because this file runs on real macOS too, where the account record comes from another tool than on Linux.
+test.skipIf(process.platform === 'win32')('the home folder in the account record, where the crontab lock goes, does not follow HOME', () => {
+  const home = accountHome(process.env);
+  expect(existsSync(home)).toBe(true);
+  for (const HOME of [temporary(), undefined]) expect(accountHome({ ...process.env, HOME })).toBe(home);
 });
 
 describe('native writer locks', () => {

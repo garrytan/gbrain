@@ -908,6 +908,22 @@ cron, `--json` emits a machine report, `--all` hardens every source with a
 remote (same-account only).
 `--no-harden` on `sources add` opts out of auto-harden.
 
+Hardening replaces only its own crontab line. It reads the whole table first
+or creates one if `crontab -l` explicitly reports that you have none.
+If the read fails, you edited the line, or the line belongs to a source with
+the same id in another `GBRAIN_HOME`, the crontab stays unchanged.
+`gbrain sources harden` explains why and exits non-zero. Automatic hardening
+during `sources add` prints a warning instead of failing the add. Two brains under one
+`GBRAIN_HOME` share the pull script of a source id, so give their sources different
+ids. It recognizes a line by GBrain's
+comment or by the full path of the pull script; a line without either, such as
+one that uses `$HOME` and has no comment, gets a second schedule beside it. If you
+changed only the interval, for example `*/30` to `*/10`, hardening sets it back.
+Commands that harden at the same time take turns: they lock
+`.gbrain/crontab.lock` in the home folder of your system account, whatever
+`HOME` and `GBRAIN_HOME` say. If that folder can't be written, nothing is
+scheduled and hardening says so.
+
 After upgrading GBrain, run `gbrain sources harden <source-id>` on each machine
 with an already-hardened source to refresh its local hook and
 `scripts/brain-commit-push.sh`. Upgrading the CLI alone does not update those
