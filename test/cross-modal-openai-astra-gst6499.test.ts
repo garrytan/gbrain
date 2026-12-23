@@ -543,7 +543,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
     expect(CANONICAL_PRICING['openai:gpt-6-astra']).toEqual({ input: 10.00, output: 50.00 });
     expect(CANONICAL_PRICING['openai:gpt-6.2-sol']).toEqual({ input: 2.00, output: 10.00, cache_read: 0.10 });
     expect(CANONICAL_PRICING['openai:gpt-5.2']).toEqual({ input: 1.75, output: 14.00, cache_read: 0.175 });
-    expect(CANONICAL_PRICING['google:gemini-4-carbon']).toEqual({ input: 4.00, output: 20.00, cache_read: 0.20 });
+    expect(CANONICAL_PRICING['google:gemini-4-carbon']).toEqual({ input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 5.00 });
 
     // Non-OpenAI DEFAULT_SLOTS unchanged even when OpenAI is also keyed alongside DeepSeek.
     configureGateway({

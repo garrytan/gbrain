@@ -96,6 +96,12 @@ describe('GST-4681 — Dec 1 frontier canonical pricing & normalization', () => 
     }
   });
 
+  test('every Gemini 4 model prices written cache tokens at 1.25x its input rate', () => {
+    const rows = Object.entries(CANONICAL_PRICING).filter(([key]) => key.startsWith('google:gemini-4-'));
+    expect(rows.length).toBe(4);
+    for (const [key, p] of rows) expect(p.cache_write, key).toBeCloseTo(p.input * 1.25, 10);
+  });
+
   test('canonicalLookup resolves every Dec 1 frontier model across colon, slash, bare, and cased/trimmed forms', () => {
     for (const row of DEC_1_FRONTIER_MODELS) {
       const variants = [
