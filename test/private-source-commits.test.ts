@@ -19,7 +19,10 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { privateSourceOwner } from '../src/core/access/private-source.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { isSourceFederated } from '../src/core/sources-load.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { applyGitConversion, planGitConversion } from '../src/core/persistence/git-conversion.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { completeBaselineSweep, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
@@ -130,6 +133,49 @@ for (const backend of testBackends()) describe(`[${backend}] a private source co
     expect(await row(engine, 'notes/new')).toMatchObject({ live: true, visibility: 'private', source_path: 'notes/new.md' });
   }, { databaseUrl, setup }), 180_000);
 
+  test('switched off while a conversion runs, no private page reaches Git', () => managedBrain(async ({ engine, ctx, root }) => {
+    await patch(engine, { canonical: 'git' });
+    await put(ctx, 'notes/secret', page('Secret', 'The marigold plan.', 'visibility: private\n'));
+    await settleManagedGitEffects(engine);
+    await performManagedSync(engine, OPTS);
+    const { preview: before } = await planGitConversion(engine, 'default');
+    await patch(engine, { private_to: 'owner' });
+    const { preview } = await planGitConversion(engine, 'default');
+    expect([before.adopt.count, preview.adopt.count]).toEqual([0, 1]);
+    const base = head(root);
+    installFaultHook(async point => { if (point === 'conversion:adopt_group') await patch(engine, { private_to: null }); });
+    try { await expect(applyGitConversion(engine, 'default', preview.preview_hash, { noEmbed: true, noExtract: true })).rejects.toMatchObject({ code: 'preview_changed' }); }
+    finally { installFaultHook(undefined); }
+    expect({ head: head(root), file: existsSync(join(root, 'notes/secret.md')), row: await row(engine, 'notes/secret') })
+      .toEqual({ head: base, file: false, row: { live: true, reason: 'private', source_path: null, visibility: 'private' } });
+    // The preview names whose source it was: an approval for the owner does not carry over to someone else.
+    await engine.executeRaw("INSERT INTO access_members(id) VALUES ('alice-example')");
+    await patch(engine, { private_to: 'alice-example' });
+    await expect(applyGitConversion(engine, 'default', preview.preview_hash, { noEmbed: true, noExtract: true })).rejects.toMatchObject({ code: 'preview_changed' });
+    expect(head(root)).toBe(base);
+  }, { databaseUrl, setup }), 120_000);
+
+  test('a conversion that stopped after its commit is finished by the next one; a turned page gets its own path back', () => managedBrain(async ({ engine, ctx, root }) => {
+    await patch(engine, { canonical: 'git' });
+    const first = await put(ctx, 'notes/turned', page('Turned', 'Open first.'));
+    await put(ctx, 'notes/turned', page('Turned', 'Private since.', 'visibility: private\n'), first.revision);
+    await settleManagedGitEffects(engine);
+    await performManagedSync(engine, OPTS);
+    const stamp = async () => (await engine.executeRaw("SELECT database_only_reason AS reason, source_path, withheld_source_path AS withheld FROM pages WHERE source_id='default' AND slug='notes/turned'"))[0];
+    expect(await stamp()).toEqual({ reason: 'private', source_path: null, withheld: 'notes/turned.md' });
+    await patch(engine, { private_to: 'owner' });
+    const { preview } = await planGitConversion(engine, 'default');
+    await applyGitConversion(engine, 'default', preview.preview_hash, { noEmbed: true, noExtract: true });
+    expect(await stamp()).toEqual({ reason: null, source_path: 'notes/turned.md', withheld: null });
+    // As a process that died between the group's commit and its database transaction leaves the row.
+    await engine.executeRaw("UPDATE pages SET database_only_reason='private', withheld_source_path=source_path, source_path=NULL WHERE source_id='default' AND slug='notes/turned'");
+    const again = (await planGitConversion(engine, 'default')).preview;
+    expect(again).toMatchObject({ adopt: { count: 0 }, discard: { count: 0 } });
+    await applyGitConversion(engine, 'default', again.preview_hash, { noEmbed: true, noExtract: true });
+    expect(await stamp()).toEqual({ reason: null, source_path: 'notes/turned.md', withheld: null });
+    expect(atHead(root, 'notes/turned')).toContain('Private since.');
+  }, { databaseUrl, setup }), 180_000);
+
   test('a private calendar entry is committed in a private source', () => withEnv({ CONNECTOR_TEST_TOKEN: 'synthetic-local-fixture' }, () => managedBrain(async ({ engine, root }) => {
     const run = () => runGoogleSync(engine, 'default', parseGoogleSourceConfig(CALENDAR, root), options, calendarFetch);
     await completeBaselineSweep(engine, 'default', run);
@@ -196,6 +242,23 @@ for (const backend of testBackends()) describe(`[${backend}] a private source co
     }
   }, { databaseUrl, setup }), 180_000);
 
+  test('a private source stays unfederated when it is archived and restored', () => managedBrain(async ({ engine }) => {
+    const config = async () => (await engine.readSourceState('private-notes'))!.config;
+    for (const managed of [true, false]) {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [managed]);
+      await cli(() => runSources(engine, ['archive', 'private-notes']));
+      const { out } = await cli(() => runSources(engine, ['restore', 'private-notes']));
+      expect({ managed, out }).toEqual({ managed, out: expect.not.stringContaining('Re-federated') });
+      expect({ managed, config: await config() }).toMatchObject({ managed, config: { federated: false, private_to: 'owner' } });
+    }
+    // A row that says both, from an older version or a hand edit, is read as unfederated.
+    await engine.updateSourceConfig('private-notes', { federated: true });
+    expect(isSourceFederated(await config())).toBe(false);
+  }, { databaseUrl, setup: async brain => {
+    setup(brain);
+    await brain.engine.executeRaw(`INSERT INTO sources(id, name, config) VALUES ('private-notes', 'private-notes', '{"private_to":"owner"}')`);
+  } }), 120_000);
+
   test('sources set-private previews, sets, refuses what does not fit, and turns off', () => managedBrain(async ({ engine }) => {
     const run = (...args: string[]) => cli(() => runSources(engine, args));
     const setPrivate = (...args: string[]) => run('set-private', ...args, '--json').then(({ out, verdict }) => ({ ...JSON.parse(out), verdict }));
@@ -216,9 +279,20 @@ for (const backend of testBackends()) describe(`[${backend}] a private source co
     expect(await setPrivate('private-notes', '--off')).toMatchObject({ before: 'owner', private_to: null, changed: true, verdict: null });
     expect(await owner('private-notes')).toBeNull();
     expect((await run('federate', 'private-notes')).out).toContain('is now federated');
+    // A federation that is not committed yet is waited for, so the two settings never land together.
+    let locked!: () => void, release!: () => void;
+    const holds = new Promise<void>(resolve => { locked = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
+    const federating = engine.transaction(async tx => { await tx.updateSourceConfig('late', { federated: true }); locked(); await gate; });
+    await holds;
+    const waiting = setPrivate('late', '--to', 'owner');
+    await Bun.sleep(300);
+    release();
+    await federating;
+    expect(await waiting).toMatchObject({ error: 'invalid_params', verdict: 2 });
+    expect(await owner('late')).toBeNull();
     expect((await run('set-private', 'second', '--off')).out).toContain("is no longer alice-example's private source");
   }, { databaseUrl, setup: async brain => {
     setup(brain);
-    await brain.engine.executeRaw(`INSERT INTO sources(id, name, config) VALUES ('private-notes', 'private-notes', '{"strategy":"markdown","canonical":"git"}'), ('second', 'second', '{}'), ('open', 'open', '{"federated":true}'), ('copy', 'copy', '{"mirror_read_only":true}')`);
+    await brain.engine.executeRaw(`INSERT INTO sources(id, name, config) VALUES ('private-notes', 'private-notes', '{"strategy":"markdown","canonical":"git"}'), ('second', 'second', '{}'), ('late', 'late', '{}'), ('open', 'open', '{"federated":true}'), ('copy', 'copy', '{"mirror_read_only":true}')`);
   } }), 120_000);
 });

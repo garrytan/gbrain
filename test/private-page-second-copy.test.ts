@@ -62,6 +62,41 @@ for (const backend of testBackends()) describe(`[${backend}] a private page save
     }
   }, 180_000);
 
+  test('a renamed page saved back under its old name is refused with its real name', async () => {
+    const seeded = await dispatchToolCall(engine, 'put_page', { slug: 'notes/old-name', content: page('Renamed', 'The lupin plan.', 'visibility: private\n'), source_id: PRIVATE }, { remote: false, sourceId: PRIVATE });
+    expect(seeded.isError ?? false).toBe(false);
+    await engine.updateSlug('notes/old-name', 'notes/new-name', { sourceId: PRIVATE });
+    expect((await call('owner', 'get_page', { slug: 'notes/old-name' })).body).toMatchObject({ slug: 'notes/new-name', source_id: PRIVATE });
+    const content = page('Renamed', 'The lupin plan, changed.');
+    for (const params of [{ slug: 'notes/old-name', content }, { slug: 'notes/old-name', content, dry_run: true }]) {
+      expect(await call('owner', 'put_page', params)).toMatchObject({ isError: true, body: { detail: 'slug_in_other_source', message: expect.stringContaining(`notes/new-name lives in source ${PRIVATE}`) } });
+    }
+    expect(await inMain('notes/old-name')).toBeNull();
+    // A colleague learns nothing from the old name either.
+    expect(await call('colleague', 'put_page', { slug: 'notes/old-name', content: page('Mine', 'My own page.') })).toMatchObject({ isError: false, body: { source_id: 'default' } });
+  }, 120_000);
+
+  test('a deleted page of that name in the main source, or a capture without a name, does not get round it', async () => {
+    const slug = 'notes/once-in-main', content = page('Once', 'The clover plan, changed.');
+    const seed = async (sourceId: string, params: Record<string, unknown>, tool = 'put_page') => {
+      const out = await dispatchToolCall(engine, tool, params, { remote: false, sourceId });
+      expect(out.isError ?? false).toBe(false);
+      return JSON.parse(out.content.map(part => part.text).join('')) as { slug: string };
+    };
+    await seed('default', { slug, content: page('Once', 'An older open page.') });
+    await seed('default', { slug, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision }, 'delete_page');
+    await seed(PRIVATE, { slug, content: page('Once', 'The clover plan.', 'visibility: private\n') });
+    const deleted = (await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))!;
+    for (const extra of [{}, { expected_revision: deleted.revision }]) {
+      expect((await call('owner', 'put_page', { slug, content, ...extra })).body).toMatchObject({ detail: 'slug_in_other_source' });
+    }
+    expect(await inMain(slug)).toContain('An older open page.');
+    const text = 'A thought about the foxglove plan.';
+    const captured = await seed(PRIVATE, { content: text }, 'capture');
+    expect((await call('owner', 'capture', { content: text })).body).toMatchObject({ detail: 'slug_in_other_source' });
+    expect(await inMain(captured.slug)).toBeNull();
+  }, 120_000);
+
   test('the same save with the source named works, there and as a separate page', async () => {
     const { revision } = await inPrivate(MARKED);
     // A key saves into one source, so the owner's page there is saved with the key that writes to it.
