@@ -50,7 +50,7 @@ gbrain creds set exa --account work --replace --from-env EXA_WORK_API_KEY --json
 
 ### Keys GBrain itself uses
 
-GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved for each. Saving one, on the Connections page or with `creds set`, switches it on for every call, background jobs included. The usual spending limits and approvals still apply. Other providers and accounts in the vault are stored for you and not used for AI calls.
+GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved for each. Saving one, on the Connections page or with `creds set`, switches it on for every call, background jobs included. The usual spending limits and approvals still apply. Other providers and accounts in the vault are stored for you and not used for AI calls. Saved Exa and GitHub keys are stored but not used yet.
 
 - **An environment variable or `config.json` wins.** The save says so, for example `Saved, but OPENAI_API_KEY is in use.`
 - **Changes apply at once.** A running server or worker uses a saved, replaced, switched-off or removed key from its next call, with no restart.
