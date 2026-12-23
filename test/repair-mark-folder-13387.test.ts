@@ -7,9 +7,9 @@
  * stood in for by the mark it leaves. Synthetic data only.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { runPgliteRepair } from '../src/commands/pglite-repair.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { walRepairPlan } from '../src/core/pglite-repair-consent.ts';
@@ -225,6 +225,24 @@ describe('the mark of a failed repair is about one folder (#13387)', () => {
       } finally { rmSync(`${home}-link`, { force: true }); }
     }, 90_000);
   }
+
+  test('a brain moved here from another folder does not release a backup that only has the same name as its own', async () => {
+    tearWal();
+    const damaged = await repair();
+    const other = join(home, 'other');
+    mkdirSync(other);
+    cpSync(brain, join(other, 'brain.pglite'), { recursive: true });
+    cpSync(damaged.backup_path, join(other, basename(damaged.backup_path)), { recursive: true });
+    const attempts = join(other, 'brain.pglite', '.wal-repair-attempt.json');
+    writeFileSync(attempts, readFileSync(attempts, 'utf8').replaceAll(home, other));
+
+    renameSync(brain, aside);
+    renameSync(join(other, 'brain.pglite'), brain);
+    await notes();
+    expect(existsSync(join(damaged.backup_path, '.unresolved'))).toBe(true);
+    await repairFourTimes();
+    expect(existsSync(join(damaged.backup_path, 'pg_wal'))).toBe(true);
+  }, 90_000);
 
   test('the restored folder\'s own repair history does not hide an older version\'s unresolved backup from the cleanup', async () => {
     tearWal();

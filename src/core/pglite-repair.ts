@@ -303,14 +303,16 @@ function writeRepairSidecar(dataDir: string, { sibling: _, ...sidecar }: RepairS
 /** In every repair backup until the repaired folder has opened, so that cleaning up for another folder at its path keeps it. */
 const UNRESOLVED_BACKUP = '.unresolved';
 
-/** The backups are all beside the brain folder, so a recorded one is known by its name: the path may be relative or go through a link. */
+/** For keeping a backup its name is enough: the backups are all beside the brain folder, and the recorded path may be relative or go through a link. */
 const backupNames = (paths: Array<string | null | undefined>): Set<string> => new Set(paths.flatMap(p => typeof p === 'string' ? [basename(p)] : []));
 
-/** The folder has opened: its backups count as ordinary old ones again. */
+const realPath = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } }; // silent-read-ok: a path that is gone matches nothing on disk
+
+/** The folder has opened: its backups count as ordinary old ones again. By full path: after a move, another folder's backup may have the same name. */
 function resolveBackups(dataDir: string, sidecar: RepairSidecar): void {
-  const resolved = backupNames([sidecar.episodeBackupPath, ...sidecar.attempts.map(a => a.backupPath)]);
+  const resolved = new Set([sidecar.episodeBackupPath, ...sidecar.attempts.map(a => a.backupPath)].flatMap(p => typeof p === 'string' ? [realPath(p)] : []));
   for (const dir of listRepairBackups(dataDir)) {
-    try { if (resolved.has(basename(dir))) rmSync(join(dir, UNRESOLVED_BACKUP), { force: true }); } catch { /* best-effort: it stays longer */ }
+    try { if (resolved.has(realPath(dir))) rmSync(join(dir, UNRESOLVED_BACKUP), { force: true }); } catch { /* best-effort: it stays longer */ }
   }
 }
 
