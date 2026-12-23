@@ -20,7 +20,7 @@ import { LIBRARY_REPLY_WITHHELD } from '../libraries/session-mark.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
-import { pageTurns, readSavedParts, withoutAddedText, type PageFile, type SavedTurn } from './saved-page.ts';
+import { pageTurns, readOwnText, readSavedParts, withoutAddedText, type SavedTurn } from './saved-page.ts';
 import { fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
 
 export interface SavedTurns {
@@ -56,13 +56,13 @@ export const parseSavedTurns = (pages: ReadonlyArray<readonly string[]>): SavedT
  * The saved turns of the session or day whose part pages are `baseSlug`, `baseSlug-p2`, ... and carry the ids
  * `${idPrefix}1`, ..., without what someone added under them; null when none is live. `now`: the messages the file has.
  */
-export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, now: readonly TranscriptMessage[], onDisk?: PageFile): Promise<SavedTurns | null> {
-  const parts = await readSavedParts(engine, sourceId, baseSlug, idPrefix, onDisk);
+export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, now: readonly TranscriptMessage[]): Promise<SavedTurns | null> {
+  const parts = await readSavedParts(engine, sourceId, baseSlug, idPrefix);
   const [first] = parts;
   if (!first) return null;
   const said = now.map((m): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(m.text) }));
-  const pages: SavedTurn[][] = [];
-  for (const part of parts) pages.push(await withoutAddedText(engine, sourceId, part, said));
+  const own = await readOwnText(engine, sourceId, baseSlug);
+  const pages = parts.map(part => withoutAddedText(part, said, own));
   return {
     turns: joinParts(pages), ownerKnown: parts.every(part => part.ownerKnown), parts: parts[parts.length - 1]!.part,
     ...(first.lastTime ? { lastTime: first.lastTime } : {}), ...(first.readableBy ? { readableBy: first.readableBy } : {}),
@@ -323,9 +323,8 @@ function align(saved: readonly Line[], now: readonly Line[], texts: { saved: (i:
     to = from + 1;
     while (to < found.length && found[to]![0] === found[to - 1]![0] + 1 && found[to]![1] === found[to - 1]![1] + 1) to++;
     const run = found.slice(from, to);
-    // A note proves nothing by itself; at the same time it is the reply's.
     if (run.reduce((n, [i, j]) => n + Math.min(saved[i]!.chars, now[j]!.chars), 0) >= TELLING_CHARS
-      || (dated && run.some(([i, j]) => saved[i]!.minute === now[j]!.minute))) pairs.push(...run);
+      || (dated && run.some(([i, j]) => likeness(saved[i]!, now[j]!, dated) === 11))) pairs.push(...run);
   }
   const sameTime = (i: number, j: number) => !dated || now[j]!.free || saved[i]!.minute === now[j]!.minute;
   // Between two turns both sides have, as many turns on each side with the same words are the same turns, also when their
@@ -336,7 +335,7 @@ function align(saved: readonly Line[], now: readonly Line[], texts: { saved: (i:
     const one = (k: number) => {
       const [was, is] = [saved[i + k]!, now[j + k]!];
       if (was.label !== is.label) return false;
-      if (was.key === is.key) return true;
+      if (was.key === is.key || (standsFor(was, is) && sameTime(i + k, j + k))) return true;
       // The user may have removed the pattern since; it can have matched several words.
       const text = texts.now(j + k);
       if (!was.chars || !sameTime(i + k, j + k) || !texts.saved(i + k).includes('<REDACTED:user-pattern>')) return false;
@@ -368,7 +367,8 @@ function merge(saved: readonly SavedTurn[], messages: readonly TranscriptMessage
   const gone = filtered.map(({ message: m, onPage }) => ({ ...lineOf(speakerLabel(m), m.timestamp, m.text), onPage }));
   // One without a time names a saved turn for certain only when the ledger has it.
   const names = (g: typeof gone[number], line: Line) => g.label === line.label && g.key === line.key && (g.minute === line.minute || (Number.isNaN(g.minute) && g.onPage));
-  const old = saved.map((turn): Line => { const line = lineOf(turn.label, turn.timestamp, turn.text); return gone.some(g => names(g, line)) ? { ...line, removed: true } : line; });
+  const old = saved.map(turn => lineOf(turn.label, turn.timestamp, turn.text));
+  for (const g of gone) { const line = old.findLast(one => !one.removed && names(g, one)); if (line) line.removed = true; }
   const now = messages.map((m, i) => lineOf(speakerLabel(m), times[i]!, m.text, !m.timestamp));
   const pairs = align(old, now, { saved: i => pageText(saved[i]!.text), now: j => pageText(messages[j]!.text) }, dated);
   const out: Merge = { entries: [], kept: 0, restored: 0, removed: 0, added: messages.length - pairs.length, grown: 0 };

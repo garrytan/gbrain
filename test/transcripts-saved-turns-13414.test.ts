@@ -147,6 +147,16 @@ describe('lining up a saved page with a shorter chat file', () => {
     }
     // At another time the note stands for a reply the page does not have; it proves nothing about the turns around it.
     expect(texts(again(bodies(chat(asked)), chat([say(300, 'ok'), withholdReply(say(301, 'x'))])))).toEqual([...asked.map(m => m.text), 'ok', LIBRARY_REPLY_WITHHELD]);
+    // In the same minute too: with nothing else in common, the note is another reply's.
+    const same = [say(0, 'What is 2 + 2?'), { ...say(0, '4.'), role: 'assistant' as const }];
+    expect(texts(again(bodies(chat(same)), chat([say(0, 'Look at the old reports.'), withholdReply({ ...say(0, 'x'), role: 'assistant' as const })])))).toEqual(['What is 2 + 2?', '4.', 'Look at the old reports.', LIBRARY_REPLY_WITHHELD]);
+    // Of two equal replies in one minute one was taken back; the note stands for the other, run after run.
+    const twice = [say(0, 'Run it.'), say(1, 'Done.'), say(1, 'Done.'), say(2, 'Go on.')];
+    const oneLeft = chat([twice[0]!, withholdReply(twice[1]!), twice[3]!]);
+    setFilteredMessages(oneLeft, [twice[2]!]);
+    const first = again(bodies(chat(twice)), oneLeft)!;
+    expect(texts(first)).toEqual(['Run it.', 'Done.', 'Go on.']);
+    expect(texts(again(bodies(first.redacted.session), oneLeft)) ?? []).not.toContain(LIBRARY_REPLY_WITHHELD);
     // A reply taken back is not kept because a note of the same minute stands for the next one.
     const retried = chat([asked[0]!, withholdReply(say(1, 'Another answer.'))]);
     setFilteredMessages(retried, [asked[1]!]);

@@ -341,7 +341,9 @@ prints `kept: N saved turn(s) that the chat files no longer hold`.
 - When you edit a message or ask for a new answer inside a chat, the page can show both versions, the older one first.
 - What you or an agent added to the page stays too: a note, a dated timeline entry, tags, links, facts and takes. A note
   written under a message moves above the chat, so that it is never read as something a speaker said. Text written into a
-  message itself is replaced by the chat's words, and a line you add in the form of a chat message counts as a turn.
+  message itself is replaced by the chat's words, and a line you add in the form of a chat message counts as a turn. To
+  tell the two apart, gbrain records the length and a hash of each message it writes. On a page an older version wrote,
+  a note under a message that the chat file no longer holds stays where it is.
 - A reply that an earlier version saved in full stays when gbrain now leaves out replies that follow text from a
   [reference library](libraries.md).
 - When gbrain cannot tell whether two turns are the same one, it keeps both. A turn can then appear twice, for example

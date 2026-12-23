@@ -39,9 +39,9 @@ const MORE: Said[] = [...FIRST, [10, 'user', 'How deep?'], [11, 'assistant', 'On
 const NOTE = 'My own note: ask Alice about the lettuce.';
 const SUMMARY = 'Bought the seeds';
 
-function write(turns: readonly Said[]) {
+function write(turns: readonly Said[], startedAt = at(0)) {
   writeFileSync(file, [
-    { timestamp: at(0), type: 'session_meta', payload: { id: '019a0000-0000-7000-8000-000000013821', timestamp: at(0), cwd: '/w', originator: 'codex_cli_rs', cli_version: '1', source: 'cli' } },
+    { timestamp: startedAt, type: 'session_meta', payload: { id: '019a0000-0000-7000-8000-000000013821', timestamp: startedAt, cwd: '/w', originator: 'codex_cli_rs', cli_version: '1', source: 'cli' } },
     ...turns.map(([minute, role, text]) => (role === 'user' ? { timestamp: at(minute), type: 'event_msg', payload: { type: 'user_message', message: text } }
       : { timestamp: at(minute), type: 'response_item', payload: { type: 'message', role, content: [{ type: 'output_text', text }] } })),
   ].map(row => JSON.stringify(row)).join('\n') + '\n');
@@ -83,8 +83,8 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
 
   const local = <T>(run: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, run);
   const context = (source: string) => makeContext(engine, { source, dry_run: false });
-  const ingest = (turns: readonly Said[]) => local(async () => {
-    write(turns);
+  const ingest = (turns: readonly Said[], startedAt?: string) => local(async () => {
+    write(turns, startedAt);
     const { pages, sessionsErrored } = await runTranscriptsIngest(engine, { paths: [file], sourceId: 'default', userPatternsPath: '/nonexistent-patterns.txt', ...(managed ? { context: await context('default') } : {}) });
     expect(sessionsErrored).toBe(0);
     return pages;
@@ -195,6 +195,21 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     for (let i = 0; i < long.length; i++) expect(pages.some(body => body.includes(`: Part ${i}. word${i} `))).toBe(true);
   }, 180_000);
 
+  test('a note on the second page of a split chat goes along when the first was deleted and the chat gets a new name', async () => {
+    const long: Said[] = Array.from({ length: 30 }, (_, i): Said => [i, i % 2 ? 'assistant' : 'user', `Part ${i}. ${`word${i} `.repeat(9_000)}`.trim()]);
+    await engine.setConfig('pages.max_bytes', '1048576');
+    await ingest(long);
+    const [first] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'default' AND type = 'conversation' ORDER BY slug LIMIT 1");
+    await call('default', 'append_page', { slug: `${first!.slug}-p2`, text: `\n${NOTE}`, region: 'truth', request_id: randomUUID() });
+    const revision = (await engine.executeRaw<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE slug = $1', [first!.slug]))[0]!.revision;
+    await call('default', 'delete_page', { slug: first!.slug, expected_revision: revision, request_id: randomUUID() });
+    await ingest(long, '2026-12-07T11:00:00.000Z');
+    const renamed = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'default' AND type = 'conversation' AND deleted_at IS NULL AND slug LIKE '%2026-12-07%'");
+    const bodies = await Promise.all(renamed.map(async ({ slug }) => (await materializedPage(engine, (await engine.getPage(slug, { sourceId: 'default' }))!)).compiled_truth ?? ''));
+    expect(bodies.length).toBeGreaterThan(1);
+    expect(bodies.filter(body => body.includes(NOTE))).toHaveLength(1);
+  }, 180_000);
+
   test('a note written while an import runs is not overwritten on a brain with a writer', async () => {
     if (!managed) return;
     await ingest(FIRST);
@@ -205,5 +220,47 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await call('default', 'append_page', { slug, text: `\n${NOTE}`, region: 'truth', request_id: randomUUID() });
     await expect(local(async () => submitTranscriptPart(await context('default'), engine, 'default', { ...parts[0]!, slug }, { source_kind: 'transcript:codex', source_uri: file, ingested_via: 'cli:transcripts-ingest' }))).rejects.toMatchObject({ code: 'revision_conflict' });
     expect((await page('default')).text).toContain(NOTE);
+  }, 180_000);
+
+  test('a reply that grew between two runs stays whole when someone wrote under it and the chat was shortened', async () => {
+    const start: Said[] = [[0, 'user', 'Check the build pipeline.'], [1, 'assistant', 'I am checking the logs now.']];
+    const grown: Said[] = [start[0]!, [1, 'assistant', 'I am checking the logs now.\nAll tests passed.'], [2, 'user', 'Great.'], [3, 'assistant', 'Ready for the release.']];
+    const after: Said[] = [grown[3]!, [10, 'user', 'What is next?']];
+    await ingest(start);
+    await ingest(grown);
+    await annotate('default');
+    await ingest(after);
+    await holds('default', [...grown, after[1]!]);
+    await archive(12, start);
+    await archive(13, grown);
+    await annotate('conversations');
+    expect(await archive(14, after)).toMatchObject({ written: 1, errors: [] });
+    await holds('conversations', [...grown, after[1]!]);
+  }, 180_000);
+
+  test('a note under the last message of a chat over 1 MiB is no one\'s words after the chat was shortened', async () => {
+    const long: Said[] = Array.from({ length: 30 }, (_, i): Said => [i, i % 2 ? 'assistant' : 'user', `Part ${i}. ${`word${i} `.repeat(7_000)}`.trim()]);
+    const after: Said[] = [...long.slice(0, 29), [40, 'user', 'And then?']];
+    await ingest(long);
+    await annotate('default');
+    await ingest(after);
+    await holds('default', [...long, after[29]!]);
+  }, 180_000);
+
+  test('on a page of an older version nothing is lost, also when the chat was shortened before the first import', async () => {
+    await ingest(FIRST);
+    await annotate('default');
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.~own.%'");
+    await ingest(MORE.slice(4));
+    const { text, timeline } = await page('default');
+    for (const words of [...MORE.map(turn => turn[2]), NOTE]) expect(text.split(words)).toHaveLength(2);
+    expect(timeline).toContain(SUMMARY);
+  }, 180_000);
+
+  test('what gbrain records of a page holds none of its words', async () => {
+    await ingest(FIRST);
+    const rows = await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key LIKE 'transcripts.archive.ledger.~own.%'");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.value).toMatch(/^\{("[0-9a-f]{10}":\["\d+\.[0-9a-f]{10}"\],?)+\}$/);
   }, 180_000);
 });
