@@ -467,7 +467,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
   const savedId = Number(response.id);
   const effectiveVisibility: 'world' | 'private' = response.held || intent?.visibility === 'private' ? 'private' : 'world';
   let similar: SimilarFact[] = [];
-  if (!opts.replay && !response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string' && callerCanReadWriteSource(ctx, row.source_id)) {
+  if (!response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string' && callerCanReadWriteSource(ctx, row.source_id)) {
     const savedEntity = typeof response.entity_slug === 'string' ? response.entity_slug : null;
     const signal = AbortSignal.timeout(DUPLICATE_LOOKUP_MS + CANCEL_GRACE_MS);
     const clock = startClaimPhase(Date.now(), signal, DUPLICATE_LOOKUP_MS);
@@ -481,7 +481,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
         { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote).catch(() => true), minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged },
         { slugPrefixes: ctx.auth?.boundSlugPrefixes ?? row.authority.slugPrefixes ?? null, memberPage: intent.member_page === true ? row.slug : null, untrusted: appliesRemoteReadPolicy(ctx.remote) }, clock);
     }
-    const dupes = eligibility === null || !ctx.emitNotice ? [] : await findCrossEntityDuplicates(ctx.engine, {
+    const dupes = opts.replay || eligibility === null || !ctx.emitNotice ? [] : await findCrossEntityDuplicates(ctx.engine, {
       sourceId: row.source_id,
       savedId,
       fact: intent.fact,

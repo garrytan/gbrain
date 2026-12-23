@@ -985,7 +985,7 @@
             },
             "expand": {
               "type": "boolean",
-              "description": "Default off."
+              "description": "Default off; one LLM call, rarely helps."
             },
             "detail": {
               "type": "string",

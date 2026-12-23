@@ -1779,7 +1779,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "expand": {
         "type": "boolean",
-        "description": "Default off."
+        "description": "Default off; one LLM call, rarely helps."
       },
       "detail": {
         "type": "string",
@@ -2837,7 +2837,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "slug": {
         "type": "string",
         "required": true,
-        "description": "Entity page slug, e.g. companies/acme-example."
+        "description": "Slug, e.g. companies/acme-example."
       },
       "source_id": {
         "type": "string",
@@ -2875,7 +2875,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "slug": {
         "type": "string",
         "required": true,
-        "description": "Entity page slug, e.g. people/alice-example."
+        "description": "Slug, e.g. people/alice-example."
       },
       "after": {
         "type": "string",

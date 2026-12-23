@@ -43,7 +43,7 @@ export async function findSimilarFacts(sourceEngine: BrainEngine, saved: { id: n
       filters: { entities: [{ sourceId: saved.sourceId, slug: saved.entitySlug }] }, resolvedEntity: { source_id: saved.sourceId, slug: saved.entitySlug },
     });
     const close = scoreFactCandidates(claim, found.candidates, found.terms, found.stems, found.literal)
-      .filter(s => (s.matched > 0 || s.cosine >= FACTS_ARM_COSINE_MIN) && s.candidate.id !== saved.id
+      .filter(s => (s.matched > 0 || s.cosine >= FACTS_ARM_COSINE_MIN) && Number(s.candidate.id) < saved.id // saved before this one, so a repeated request names the same
         // A member's save replaces facts on its own member page only, so it hears of no other.
         && (!opts.memberPage || s.candidate.source_markdown_slug === opts.memberPage)
         && (!opts.slugPrefixes || !s.candidate.source_markdown_slug || slugUnderBoundPrefixes(opts.slugPrefixes, s.candidate.source_markdown_slug)))
