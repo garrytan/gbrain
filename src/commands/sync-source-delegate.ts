@@ -102,7 +102,8 @@ async function follow(args: string[], owner: ResidentOwner, send: (params: Recor
         let yes = false;
         asking = true;
         try { yes = await promptYesNo(poll.question); } finally { asking = false; clearInterval(beat); }
-        await send({ action: 'answer', yes });
+        // A yes still waiting for room when Ctrl-C comes is not sent: the stop goes first.
+        try { await send({ action: 'answer', yes }, interrupt.signal); } catch (error) { if (!interrupted) throw error; }
       }
       if (!poll.done) continue;
       if (!interrupted && (poll.done.failure || poll.done.exit_code)) {
