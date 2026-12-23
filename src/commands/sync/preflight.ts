@@ -38,7 +38,8 @@ import {
   unique,
 } from '../../core/sync-git.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
-import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTrip, syncDeleteTripText } from '../../core/sync-reconcile.ts';
+import { readDeleteBaseline } from '../../core/sync-delete-baseline.ts';
+import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTripOf, syncDeleteTripText } from '../../core/sync-reconcile.ts';
 import {
   DEFAULT_SOURCE_ID,
   resolveSlugForPath,
@@ -1326,7 +1327,10 @@ async function computeFilteredDelta(
   // ratio + same env escape hatch. Deletes are skipped loudly; adds and
   // modifies still import, and committing the deletions (or
   // GBRAIN_ALLOW_MASS_RECONCILE=1) re-enables them.
-  if (importWorkingTree && filtered.deleted.length > 0 && !massReconcileAllowed()) {
+  // #13107: files that came in since the deletions were first withheld do not make them look few.
+  const baseline = importWorkingTree ? await readDeleteBaseline(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, 'working-tree', `${opts.strategy ?? 'markdown'}:${syncScopeRelPath}`) : null;
+  let withheld: boolean | null = false;
+  if (baseline && filtered.deleted.length > 0 && !massReconcileAllowed()) {
     // #7130: the ratio is of the source's file-backed pages (the pages a missing file can delete). A failed read of the
     // count or the caps withholds every deletion: the brake cannot be checked, so nothing is deleted.
     const sid = opts.sourceId ?? DEFAULT_SOURCE_ID;
@@ -1334,41 +1338,51 @@ async function computeFilteredDelta(
     // shrinking filtered.deleted never dilutes the working-tree delete ratio valve.
     const filterDbOnlyDenominator = !company && hasClassicDbOnlyConfig(dbOnlyScope);
     const pageCountQuery = filterDbOnlyDenominator
-      ? `SELECT slug, source_path FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`
-      : `SELECT count(*)::int AS count FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`;
+      ? `SELECT id, slug, source_path FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`
+      : `SELECT count(*)::int AS count, (count(*) FILTER (WHERE id <= $2))::int AS before, (count(*) FILTER (WHERE id <= $2 AND source_path = ANY($3::text[])))::int AS gone
+        FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`;
+    const queryParams = filterDbOnlyDenominator ? [sid] : [sid, baseline.newestPage, filtered.deleted];
     const read = await Promise.all([
-      engine.executeRaw<{ count?: number; slug?: string; source_path?: string | null }>(pageCountQuery, [sid]).then(rows =>
-        filterDbOnlyDenominator
-          ? {
-            rawPageCount: rows.length,
-            pageCount: rows.filter(r => typeof r.slug === 'string' && classicDbOnlyVerdict(dbOnlyScope, r.slug, { recordedPath: r.source_path }) === false).length,
-          }
-          : { rawPageCount: Number(rows[0]?.count ?? 0), pageCount: Number(rows[0]?.count ?? 0) },
-      ),
+      engine.executeRaw<{ id?: number | string; slug?: string; source_path?: string | null; count?: number; before?: number; gone?: number }>(pageCountQuery, queryParams).then(rows => {
+        if (!filterDbOnlyDenominator) {
+          const row = rows[0];
+          const count = Number(row?.count ?? 0);
+          return { rawPageCount: count, all: { deletes: filtered.deleted.length, pages: count }, old: { deletes: Number(row?.gone ?? 0), pages: Math.min(baseline.pages, Number(row?.before ?? 0)) } };
+        }
+        const delSet = new Set(filtered.deleted);
+        const deletable = rows.filter(r => typeof r.slug === 'string' && classicDbOnlyVerdict(dbOnlyScope, r.slug, { recordedPath: r.source_path }) === false);
+        const before = deletable.filter(r => Number(r.id) <= baseline.newestPage).length;
+        const gone = deletable.filter(r => Number(r.id) <= baseline.newestPage && typeof r.source_path === 'string' && delSet.has(r.source_path)).length;
+        return { rawPageCount: rows.length, all: { deletes: filtered.deleted.length, pages: deletable.length }, old: { deletes: gone, pages: Math.min(baseline.pages, before) } };
+      }),
       readSyncDeleteCaps(engine, sid),
     ]).then(([counts, caps]) => ({ ...counts, caps }), (error: unknown) => ({ error }));
     if ('error' in read) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync: the delete limits could not be read (${read.error instanceof Error ? read.error.message : String(read.error)}). Adds/modifies still import; sync again once the database answers.\n`);
       filtered.deleted = [];
+      withheld = null;
     }
-    const { rawPageCount, pageCount, caps } = 'error' in read ? { rawPageCount: 0, pageCount: 0, caps: null } : read;
-    const rawFloorMassRatio = rawPageCount > MASS_RECONCILE_MIN_PAGES && pageCount > 0 && filtered.deleted.length > pageCount * MASS_RECONCILE_RATIO;
+    const none = { deletes: 0, pages: 0 }, { rawPageCount, all, old, caps } = 'error' in read ? { rawPageCount: 0, all: none, old: none, caps: null } : read;
+    const rawFloorMassRatio = rawPageCount > MASS_RECONCILE_MIN_PAGES && all.pages > 0 && all.deletes > all.pages * MASS_RECONCILE_RATIO;
     // The absolute caps and raw-floor mass ratio apply on a detached HEAD too.
-    const trip = caps ? (syncDeleteTrip(filtered.deleted.length, pageCount, caps) ?? (rawFloorMassRatio ? 'mass_ratio' : null)) : null;
+    const trip = caps ? (syncDeleteTripOf(all, old, caps) ?? (rawFloorMassRatio ? 'mass_ratio' : null)) : null;
     if (trip && caps) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync (${syncDeleteTripText(trip, caps)}). ` +
         `Commit the deletions and sync again, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>), or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1. Adds/modifies still import.\n`);
       filtered.deleted = [];
-    } else if (!detachedHead && filtered.deleted.length >= 10 && pageCount > 0 && filtered.deleted.length > pageCount * MASS_RECONCILE_RATIO) {
+      withheld = true;
+    } else if (!detachedHead && [all, old].some(({ deletes, pages }) => deletes >= 10 && pages > 0 && deletes > pages * MASS_RECONCILE_RATIO)) {
       serr(
         `\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree ` +
-        `sync (> ${Math.round(MASS_RECONCILE_RATIO * 100)}% of ${pageCount} file-backed page(s)). An uncommitted ` +
+        `sync (> ${Math.round(MASS_RECONCILE_RATIO * 100)}% of ${old.pages} file-backed page(s)). An uncommitted ` +
         `tree deleting this much is almost always transient (mid-rebase, accidental rm) — commit the ` +
         `deletions to apply them, or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1. Adds/modifies still import.\n`,
       );
       filtered.deleted = [];
+      withheld = true;
     }
   }
+  if (!opts.dryRun && withheld !== null) await (withheld ? baseline?.keep(true) : baseline?.clear());
 
   // NAV-4: warn when --exclude filtered out every candidate change — almost
   // always a mistyped pattern, and otherwise indistinguishable from
