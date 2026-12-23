@@ -104,8 +104,10 @@ own on both (not `team@` or `support@`) and nothing that contradicts it. Pages
 you recorded as different people (`gbrain dedupe reject`), also before a rename
 or a merge, never do. When it is unclear, the promise goes to nobody. A
 contact you marked as not a person (`ignore` in `gbrain dedupe decide`) gets
-no promises. The name is used only when no
-address was given and only one person has it, so of two contacts called Alex
+no promises. A shared mailbox such as `home@` on one person's page doesn't take
+the promises of someone who has a page of their own. The name is used only when no
+address was given and only one person has it, however it is accented or
+punctuated, so of two contacts called Alex
 Example each gets their own promises, and a stranger who signs "Robin" never
 lands on the card of the Robin you know. A promise that matches nobody keeps
 the address or the name it was given, and `gbrain waiting` shows it. When a

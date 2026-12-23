@@ -60,23 +60,32 @@ async function canonicalTwin(engine: BrainEngine, sourceId: string, slug: string
   }
 }
 
+/** One address and nothing else; a list, or text we do not parse, is no page's address. */
+const ONE_ADDRESS = /^[^\s<>()",;:]+@[^\s<>()",;:]+$/;
+
 /** The address as an alias key, or null when the key drops part of it (a leading apostrophe) and would be another address. */
-const addressAliasKey = (email: string): string | null => normalizeAlias(email) === email ? email : null;
+const addressAliasKey = (email: string): string | null => ONE_ADDRESS.test(email) && normalizeAlias(email) === email ? email : null;
+
+/** False when the page has the alias key only because the key drops part of the address the page declares. */
+function declaresAddress(aliases: unknown, email: string): boolean {
+  const written = (Array.isArray(aliases) ? aliases : [aliases]).filter((alias) => typeof alias === 'string' && normalizeAlias(alias) === email);
+  return !written.length || written.some((alias) => alias.trim().toLowerCase() === email);
+}
 
 /** A live page in exactly one other source that declares the exact email as an alias. */
 async function emailAliasElsewhere(engine: BrainEngine, sourceId: string, email: string): Promise<{ slug: string; sourceId: string } | null> {
   const norm = addressAliasKey(email);
-  if (!norm?.includes('@')) return null;
+  if (!norm) return null;
   try {
-    const rows = await engine.executeRaw<{ slug: string; source_id: string }>(
-      `SELECT DISTINCT pa.slug, pa.source_id
+    const rows = await engine.executeRaw<{ slug: string; source_id: string; aliases: unknown }>(
+      `SELECT DISTINCT pa.slug, pa.source_id, p.frontmatter->'aliases' AS aliases
          FROM page_aliases pa
          JOIN pages p ON p.slug = pa.slug AND p.source_id = pa.source_id AND p.deleted_at IS NULL
         WHERE pa.alias_norm = $1 AND pa.source_id <> $2
         LIMIT 2`,
       [norm, sourceId],
     );
-    return rows.length === 1 ? { slug: rows[0]!.slug, sourceId: rows[0]!.source_id } : null;
+    return rows.length === 1 && declaresAddress(rows[0]!.aliases, norm) ? { slug: rows[0]!.slug, sourceId: rows[0]!.source_id } : null;
   } catch (err) {
     if (isMissingSchemaObject(err, 'table', 'page_aliases')) return null;
     throw err;
@@ -123,15 +132,14 @@ function sameContact(a: EntityPage, b: EntityPage, isRoleAddress: (email: string
   });
 }
 
-/** Whether the owner marked the page as not a person (`gbrain dedupe decide`, action ignore), a decision about that one page. */
-async function notAPerson(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
-  const { decisionId } = await import('../entities/identity-decisions.ts');
-  try {
-    return (await engine.executeRaw(`SELECT 1 FROM entity_identity_reviews WHERE decision_id = $1 AND verdict = 'different'`, [decisionId([{ source_id: sourceId, slug }])])).length > 0;
-  } catch (err) {
-    if (isMissingSchemaObject(err, 'table', 'entity_identity_reviews')) return false;
-    throw err;
-  }
+/** Whether the owner marked one of the pages as not a person (`gbrain dedupe decide`, action ignore: a decision about that page alone), under its path of today or an earlier one. */
+async function notAPerson(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<boolean> {
+  return (await engine.executeRaw(
+    `SELECT 1 FROM entity_identity_reviews r
+       LEFT JOIN slug_aliases a ON a.source_id = $1 AND a.alias_slug = r.members->0->>'slug'
+      WHERE r.verdict = 'different' AND jsonb_array_length(r.members) = 1 AND r.members->0->>'source_id' = $1
+        AND (r.members->0->>'slug' = ANY($2::text[]) OR a.canonical_slug = ANY($2::text[]))
+      LIMIT 1`, [sourceId, slugs])).length > 0;
 }
 
 /**
@@ -141,15 +149,18 @@ async function notAPerson(engine: BrainEngine, sourceId: string, slug: string): 
  * proves nothing here, so every page of its group has to match too. Pages in
  * two groups, a page the owner marked as not a person, and pages recorded as
  * different people, also through a page their group holds, a merged page or a
- * renamed one, stay apart. `merged`: matching pages that were merged into these.
+ * renamed one, stay apart. Pages that are no people keep the sibling rule
+ * (mentions/siblings.ts), after the same decisions.
  */
-async function onePerson(engine: BrainEngine, sourceId: string, slugs: string[], merged: string[]): Promise<string | null> {
+async function onePerson(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<string | null> {
   const { CROWDED_LIMIT, decidedChecks, entityPagesOf, isRoleAddress } = await import('../entities/duplicates.ts');
   const { decidedSets, memberKey } = await import('../entities/identity-decisions.ts');
   const { AUTO_DECIDED_BY } = await import('../entities/evidence/auto.ts');
-  const { followRetirement } = await import('../entities/resolve.ts');
+  const { MAX_RETIREMENT_HOPS, redirectSlug } = await import('../entities/resolve.ts');
+  const { siblingCanonical } = await import('../mentions/siblings.ts');
   if (slugs.length > CROWDED_LIMIT) return null;
   const pages = [...(await entityPagesOf(engine, slugs.map((slug) => ({ source_id: sourceId, slug })))).values()];
+  if (!pages.length) return siblingCanonical(engine, sourceId, slugs);
   const entityIds = [...new Set(pages.flatMap((page) => page.identity?.entity_id ?? []))];
   const group = entityIds.length ? await listEntityIdentities(engine, { entityId: entityIds[0]! }) : [];
   const others = group.filter((m) => m.source_id !== sourceId || !slugs.includes(m.slug));
@@ -158,9 +169,11 @@ async function onePerson(engine: BrainEngine, sourceId: string, slugs: string[],
 
   const read = await engine.listIdentityDecisions();
   const { apart, confirmed, apartEvidence } = decidedSets(read);
-  const written = everyone.map(({ source_id, slug, distinctFrom }) => ({ source_id, slug, distinct: [...distinctFrom] }));
-  for (const slug of merged) written.push({ source_id: sourceId, slug, distinct: [(await engine.getPage(slug, { sourceId }))?.frontmatter?.distinct_from].flat().filter((other) => typeof other === 'string') });
-  const recorded = [...apart, ...written.flatMap(({ source_id, slug, distinct }) => distinct.map((other) => [{ source_id, slug }, { source_id, slug: other.trim() }]))];
+  const marked = await engine.executeRaw<{ source_id: string; slug: string; others: unknown }>(
+    `SELECT source_id, slug, frontmatter->'distinct_from' AS others FROM pages WHERE source_id = ANY($1::text[]) AND frontmatter ? 'distinct_from' AND deleted_at IS NULL`,
+    [[...new Set(everyone.map((page) => page.source_id))]]);
+  const recorded = [...apart, ...marked.flatMap(({ source_id, slug, others }) => [others].flat().filter((other) => typeof other === 'string')
+    .map((other) => [{ source_id, slug }, { source_id, slug: redirectSlug(other) ?? other }]))];
   const live = await entityPagesOf(engine, recorded.flat());
   const renames = new Map<string, Map<string, string>>();
   const now = new Map<string, IdentityMemberRef>();
@@ -169,9 +182,12 @@ async function onePerson(engine: BrainEngine, sourceId: string, slugs: string[],
     const key = memberKey(member);
     if (now.has(key)) continue;
     let slug = member.slug;
-    if (!live.has(key)) {
-      if (!renames.has(source_id)) renames.set(source_id, new Map((await engine.listSlugAliases(source_id)).map((row) => [row.alias_slug, row.canonical_slug])));
-      slug = (await followRetirement(engine, source_id, slug) ?? await followRetirement(engine, source_id, renames.get(source_id)!.get(slug) ?? slug))?.slug ?? slug;
+    for (let hop = 0; !live.has(key) && hop <= 2 * MAX_RETIREMENT_HOPS; hop++) {
+      const page = await engine.readRetirementHop(source_id, slug, 'none');
+      if (!page && !renames.has(source_id)) renames.set(source_id, new Map((await engine.listSlugAliases(source_id)).map((row) => [row.alias_slug, row.canonical_slug])));
+      const next = page ? page.retired && page.target && redirectSlug(page.target) : renames.get(source_id)!.get(slug);
+      if (!next) break;
+      slug = next;
     }
     now.set(key, { source_id, slug });
   }
@@ -182,6 +198,8 @@ async function onePerson(engine: BrainEngine, sourceId: string, slugs: string[],
 
   const byOwner = new Set(read.decisions.filter((d) => d.verdict === 'same' && d.entity_id === entityIds[0] && !d.decided_by.startsWith(AUTO_DECIDED_BY)).flatMap((d) => d.members.map(memberKey)));
   const linked = pages.every((page) => page.identity?.established_by === 'manual' || byOwner.has(memberKey(page)));
+  const sibling = linked ? null : await siblingCanonical(engine, sourceId, slugs);
+  if (sibling) return sibling;
   if (!linked && !everyone.every((a, i) => everyone.slice(i + 1).every((b) => sameContact(a, b, isRoleAddress)))) return null;
   const own = group.filter((m) => m.source_id === sourceId && slugs.includes(m.slug));
   return (own.find((m) => m.canonical) ?? own[0])?.slug ?? slugs[0]!;
@@ -192,7 +210,7 @@ async function onePerson(engine: BrainEngine, sourceId: string, slugs: string[],
  * are a tie, unless they are one person's. A page of an entity type or in an entity folder is taken over a
  * note with the same key; with neither, any page counts.
  */
-async function exactPage(engine: BrainEngine, sourceId: string, probes: Partial<ExactIdentityProbes>): Promise<OwnSourceMatch> {
+async function exactPage(engine: BrainEngine, sourceId: string, probes: Partial<ExactIdentityProbes>, titled: string[] = []): Promise<OwnSourceMatch> {
   const { resolveEntityTypes } = await import('../schema-pack/entity-types.ts');
   const { followRetirement } = await import('../entities/resolve.ts');
   const { text, params } = exactIdentityStatement({
@@ -200,45 +218,64 @@ async function exactPage(engine: BrainEngine, sourceId: string, probes: Partial<
     sourceIds: [sourceId], anyCaseEmails: true, includeMarked: true, limit: EXACT_CANDIDATES + 1,
   });
   const rows = await engine.executeRaw<ExactIdentityRow>(text, params);
-  if (rows.length > EXACT_CANDIDATES) return { slug: null, tied: true };
+  const [email] = probes.emails ?? [];
+  const matched = [...new Set([...rows.filter((row) => !email || declaresAddress(row.aliases, email) || [row.email, row.emails].flat().some((own) => typeof own === 'string' && own.trim().toLowerCase() === email)).map((row) => row.slug), ...titled])];
+  if (rows.length > EXACT_CANDIDATES || matched.length > EXACT_CANDIDATES) return { slug: null, tied: true };
   const live = new Map<string, string | null>();
-  for (const row of rows) {
-    const page = await followRetirement(engine, sourceId, row.slug);
-    if (page) live.set(page.slug, page.type);
+  const paths = new Map<string, string[]>();
+  for (const slug of matched) {
+    const page = await followRetirement(engine, sourceId, slug);
+    if (!page) continue;
+    live.set(page.slug, page.type);
+    paths.set(page.slug, [...paths.get(page.slug) ?? [page.slug], slug]);
   }
   const { types } = (await resolveEntityTypes(engine, [sourceId])).filter;
   const entities = [...live].filter(([slug, type]) => (type !== null && types.includes(type)) || ENTITY_DIRS.has(slug.split('/')[0]!)).map(([slug]) => slug);
   const slugs = entities.length ? entities : [...live.keys()];
-  if (slugs.length === 1 && await notAPerson(engine, sourceId, slugs[0]!)) return { slug: null, tied: true };
+  if (slugs.length === 1 && await notAPerson(engine, sourceId, paths.get(slugs[0]!)!)) return { slug: null, tied: true };
   if (slugs.length < 2) return { slug: slugs[0] ?? null };
-  const { siblingCanonical } = await import('../mentions/siblings.ts');
-  const one = await siblingCanonical(engine, sourceId, slugs) ?? await onePerson(engine, sourceId, slugs, rows.map((row) => row.slug).filter((slug) => !live.has(slug)));
+  const one = await onePerson(engine, sourceId, slugs);
   return one ? { slug: one, several: true } : { slug: null, tied: true };
 }
+
+/** Entity pages whose title has the same letters and digits as the name, whatever the accents and punctuation of either. */
+async function titledAlike(engine: BrainEngine, sourceId: string, name: string): Promise<string[]> {
+  const { resolveEntityTypes } = await import('../schema-pack/entity-types.ts');
+  const { identityNameKey } = await import('../ops/whois.ts');
+  const letters = (text: string): string => identityNameKey(text).replace(/[^\p{L}\p{N}]+/gu, '');
+  const wanted = letters(name);
+  if (!wanted) return [];
+  const rows = await engine.executeRaw<{ slug: string; title: string }>(
+    `SELECT slug, title FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND title IS NOT NULL AND (type = ANY($2::text[]) OR split_part(slug, '/', 1) = ANY($3::text[]))`,
+    [sourceId, (await resolveEntityTypes(engine, [sourceId])).filter.types, [...ENTITY_DIRS]]);
+  return rows.filter((row) => letters(row.title) === wanted).map((row) => row.slug);
+}
+
+const exactName = async (engine: BrainEngine, sourceId: string, name: string): Promise<OwnSourceMatch> =>
+  exactPage(engine, sourceId, await nameProbes(name), await titledAlike(engine, sourceId, name));
 
 /** The counterparty's page in the loop's own source: by address when there is one, else by a name only one person here has. */
 export async function ownSourceCounterparty(engine: BrainEngine, sourceId: string, ref: CounterpartyRef): Promise<OwnSourceMatch> {
   const email = givenAddress(ref.email);
-  if (email) {
-    const alias = addressAliasKey(email);
-    return exactPage(engine, sourceId, { aliasKeys: alias ? [alias] : [], emails: [email] });
-  }
   const name = ref.name?.trim();
-  if (!name) return { slug: null };
-  const exact = await exactPage(engine, sourceId, await nameProbes(name));
-  if (exact.tied) return exact;
-  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
-  const resolved = exact.several ? { slug: exact.slug!, source: 'exact' as const } : await resolveEntitySlugWithSource(engine, sourceId, name);
-  if (!resolved || resolved.source === 'fallback_slugify') return { slug: null };
-  // A name spelled without the title's punctuation or accents reaches the page by its slug; two people can still share that title.
-  const title = (await engine.getPage(resolved.slug, { sourceId }))?.title?.trim();
-  const { identityNameKey } = await import('../ops/whois.ts');
-  const letters = (text: string): string => identityNameKey(text).replace(/[^\p{L}\p{N}]+/gu, '');
-  if (title && title !== name && letters(title) === letters(name)) {
-    const titled = await exactPage(engine, sourceId, await nameProbes(title));
-    if (titled.several || titled.tied) return titled;
+  if (email) {
+    if (!ONE_ADDRESS.test(email)) return { slug: null };
+    const alias = addressAliasKey(email);
+    const found = await exactPage(engine, sourceId, { aliasKeys: alias ? [alias] : [], emails: [email] });
+    const { isRoleAddress } = await import('../entities/duplicates.ts');
+    if (!found.slug || !name || !isRoleAddress(email, [name])) return found;
+    // A shared mailbox on one person's page, used by someone who has a page of their own.
+    const named = await exactName(engine, sourceId, name);
+    return named.slug && named.slug !== found.slug ? { slug: null, tied: true } : found;
   }
-  return await notAPerson(engine, sourceId, resolved.slug) ? { slug: null, tied: true } : { slug: resolved.slug };
+  if (!name) return { slug: null };
+  const exact = await exactName(engine, sourceId, name);
+  if (exact.tied || exact.several) return exact;
+  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  const resolved = await resolveEntitySlugWithSource(engine, sourceId, name);
+  if (!resolved || resolved.source === 'fallback_slugify') return { slug: null };
+  const unclear = (exact.slug && exact.slug !== resolved.slug) || await notAPerson(engine, sourceId, [resolved.slug]);
+  return unclear ? { slug: null, tied: true } : { slug: resolved.slug };
 }
 
 /**
@@ -259,7 +296,7 @@ export async function resolveCounterparty(
   }
   const email = givenAddress(ref.email);
   const elsewhere = email ? await emailAliasElsewhere(engine, sourceId, email) : null;
-  if (!elsewhere || await notAPerson(engine, elsewhere.sourceId, elsewhere.slug)) return null;
+  if (!elsewhere || await notAPerson(engine, elsewhere.sourceId, [elsewhere.slug])) return null;
   const canonical = await canonicalTwin(engine, elsewhere.sourceId, elsewhere.slug);
   return canonical ? { ...canonical, via: 'identity_canonical' } : { ...elsewhere, via: 'email_alias' };
 }

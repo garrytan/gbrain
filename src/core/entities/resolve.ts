@@ -434,7 +434,7 @@ export function retiredPageSql(p: string): string {
 export const MAX_RETIREMENT_HOPS = 5;
 
 /** A frontmatter redirect value as a slug: `[[people/x|X]]`, `people/x.md` and `/people/x` are `people/x`. */
-function redirectSlug(value: string): string | null {
+export function redirectSlug(value: string): string | null {
   const slug = value.trim().replace(/^\[\[/, '').replace(/\]\]$/, '').split('|')[0].trim().replace(/\.md$/i, '').replace(/^\/+/, '');
   return slug || null;
 }
