@@ -982,8 +982,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   t = timer();
   if (await reclassifyByOrigin(gitRoot, [head, baselineCommit], paths, step, strict, input.pass)) timings.origin = t();
 
-  // Adoption by hash needs the level's bytes: committed mode reads the blobs of the candidates that could adopt.
-  // #13712: a strict source reads them for a `matched` page too when its attestation was read: its file is not the one its record adopted.
+  // Adoption by hash needs the level's bytes: committed mode reads the blobs of the candidates that could adopt, a strict source also those of a `matched` page whose attestation was read, since its file is not the one its record adopted (#13712).
   const needBytes = await filterYielding(paths, entry => !(strict ? ['held', 'dirty'] : ['matched', 'held', 'dirty']).includes(entry.result.cls) && entry.state.levelSha256 === null && entry.state.level !== null
     && entry.state.attested?.hash && entry.state.page?.live, step);
   if (needBytes.length) {
