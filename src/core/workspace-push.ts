@@ -960,6 +960,25 @@ function pushScannedHead(root: string, branch: string, log: (line: string) => vo
   }
 }
 
+/** Step 5 of {@link workspacePush}. A refusal by the user's own hook leaves nothing staged for a later commit to sweep in, as a blocked secret does; the files keep their bytes. */
+function commitStaged(root: string, message: string): { committed: boolean; failed?: Pick<WorkspacePushResult, 'reason' | 'code' | 'suggestion' | 'detail'> } {
+  if (tryGit(root, ['diff', '--cached', '--quiet']) !== null) return { committed: false };
+  const tree = tryGit(root, ['write-tree']) ?? '';
+  let refusal = unattendedRefusal(root, tree);
+  if (!refusal) {
+    try {
+      commitRecorded(root, message);
+      return { committed: true };
+    } catch (e) {
+      const { status, stdout, stderr } = e as { status?: number | null; stdout?: unknown; stderr?: unknown };
+      refusal = commitHookRefusal(root, { code: status ?? null, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }, tree);
+      if (!refusal) return { committed: false, failed: { reason: `stage/commit failed: ${(e as Error).message.slice(0, 200)}` } };
+    }
+  }
+  tryGit(root, ['reset', '-q']);
+  return { committed: false, failed: hookFailure(root, refusal) };
+}
+
 export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspacePushResult> {
   const log = (line: string) => opts.logger?.(line);
 
@@ -1163,32 +1182,9 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     }
 
     // 5. commit (COMMIT FIRST, then pull — see step 6) [CX2-7].
-    let committed = false, tree = '';
-    try {
-      const clean = tryGit(root, ['diff', '--cached', '--quiet']) !== null;
-      if (!clean) {
-        tree = tryGit(root, ['write-tree']) ?? '';
-        const held = unattendedRefusal(root, tree);
-        if (held) {
-          tryGit(root, ['reset', '-q']);
-          return finish({ ok: false, status: 'error', repoRoot: root, branch, ...hookFailure(root, held) });
-        }
-        commitRecorded(root, opts.commitMessage ?? 'gbrain: workspace push');
-        committed = true;
-      }
-    } catch (e) {
-      const { status, stdout, stderr } = e as { status?: number | null; stdout?: unknown; stderr?: unknown };
-      const refusal = commitHookRefusal(root, { code: status ?? null, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }, tree);
-      if (refusal) {
-        // As for a blocked secret: nothing stays staged for a later commit to sweep in, and the files keep their bytes.
-        tryGit(root, ['reset', '-q']);
-        return finish({ ok: false, status: 'error', repoRoot: root, branch, ...hookFailure(root, refusal) });
-      }
-      return finish({
-        ok: false, status: 'error', repoRoot: root, branch,
-        reason: `stage/commit failed: ${(e as Error).message.slice(0, 200)}`,
-      });
-    }
+    const commit = commitStaged(root, opts.commitMessage ?? 'gbrain: workspace push');
+    if (commit.failed) return finish({ ok: false, status: 'error', repoRoot: root, branch, ...commit.failed });
+    const { committed } = commit;
 
     // Remote-privacy gate [G8] — after the local commit (committing is safe
     // and preserves the work either way), before anything touches the remote.

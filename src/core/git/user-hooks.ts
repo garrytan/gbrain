@@ -50,7 +50,7 @@ function pick(root: string, listed: string, name: string, own = false): Hook | n
     throw lookupFailed(root, name);
   }
   // Git runs a file it may execute and passes over anything else.
-  try { accessSync(path, constants.X_OK); } catch { return null; }
+  try { accessSync(path, constants.X_OK); } catch { return null; } // silent-read-ok: git skips a hook it may not execute
   if (!own && name === 'pre-commit' && size <= GENERATED_MAX_BYTES) {
     try { if (isGeneratedFrontmatterHook(readFileSync(path, 'utf8'))) return null; } catch { /* a hook gbrain can't read isn't gbrain's own */ }
   }
@@ -218,7 +218,7 @@ export function commitHookRefusal(root: string, commit: { code: number | null; s
     const listed = listSync(root, 'pre-commit'), there = COMMIT_HOOKS.flatMap(name => pick(root, listed, name, true) ?? []);
     if (!there.length) return null;
     return noted(there[0]!, tree, hookRefusal(root, there.map(h => h.name).join(' or '), there.map(h => h.path).join(', '), `${commit.stderr}\n${commit.stdout}`));
-  } catch { return null; }
+  } catch { return null; } // silent-read-ok: the caller then reports the failed commit itself
 }
 
 function noted(hook: Hook, asked: string | undefined, refusal: OperationError): OperationError {
@@ -233,7 +233,7 @@ export function refusedBefore(root: string, asked: string): OperationError | nul
     const last = JSON.parse(readFileSync(resolve(root, listed.split('\n')[2] ?? ''), 'utf8')) as { hook: string; asked: string; message: string; suggestion?: string; detail?: string };
     if (last.asked !== asked || !pick(root, listed, last.hook, true)) return null;
     return opError('git_hook_refused', last.message, last.suggestion ?? '', last.detail ? { detail: last.detail } : {});
-  } catch { return null; }
+  } catch { return null; } // silent-read-ok: without a readable note the hook is asked once more
 }
 
 /** Whether a `git_hook_refused` came from the push, so every later push of the same commits would be refused too. */
