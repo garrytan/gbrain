@@ -454,6 +454,9 @@ another folder and rewritten keeps its page, while a new note that reuses a
 deleted note's template id starts a fresh page, even when no live page holds
 that id.
 
+A new file that a sync imported and you move before its first commit keeps its page the same way (classic sources). There
+the same bytes are enough, without an `id:`. Until a sync imports the new path, the page waits under its old name.
+
 With `--working-tree`, the decision reads the files on disk and holds only for
 the bytes it read. A renamed file edited before its page moves keeps nothing:
 classic sync fails that file and the next sync decides again, and a managed

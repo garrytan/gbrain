@@ -125,7 +125,8 @@ const fileDigest = (bytes: Buffer): string => createHash('sha256').update(bytes)
 
 /**
  * Which of `gone` were moved: a file without a page holds the same bytes, or carries the page's `id:` and its file name or
- * title, the continuity an import asks of a moved note (import-identity.ts). `files` are the source's files now.
+ * title, the continuity an import asks of a moved note (import-identity.ts). `files` are the source's files now, without the
+ * recorded ones: those have a page of their own to restore.
  */
 async function movedFiles(engine: BrainEngine, at: { sourceId: string; gitRoot: string; pagePath: (path: string) => string },
   gone: ReadonlyArray<{ path: string; receipt: Receipt; page: PageRow }>, files: Iterable<string>): Promise<Map<string, string>> {
@@ -180,7 +181,7 @@ export async function openWorkingTreePaths(engine: BrainEngine, input: {
         else if (only !== 'unknown') kept.push(path);
       }
     }
-    moved = await movedFiles(engine, { sourceId, gitRoot, pagePath }, removed, new Set([...dirty, ...inHead].filter(selected)));
+    moved = await movedFiles(engine, { sourceId, gitRoot, pagePath }, removed, new Set([...dirty, ...inHead].filter(path => selected(path) && !record[checkout]?.[path])));
   }
   const waiting = new Set(moved.values()), gone = removed.map(({ path }) => path).filter(path => !waiting.has(path));
   return { sourceId, gitRoot, present, gone, moved, kept, uncommitted: [...dirty].filter(selected), renamed: new Set(manifest?.renamed.flatMap(rename => [rename.from, rename.to])),
