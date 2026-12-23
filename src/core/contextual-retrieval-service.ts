@@ -80,6 +80,7 @@ import { currentEmbeddingSignature } from './embedding.ts';
 import { estimatePageEmbedUsd, meterPaidCall, pageEmbeddingOnHold } from './page-embedding-budget.ts';
 import { derivationSweepCoversPage } from './page-body/segment-derive.ts';
 import { segmentSynopsisLead } from './page-body/segment-synopsis.ts';
+import { readSegmentChunkTexts } from './engine-sql/segmented-writes.ts';
 
 /**
  * v3 = chunks embed with optional contextual retrieval wrapper. The
@@ -661,8 +662,9 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
       const estimateUsd = todo.reduce((usd, c) => usd
         + (c.chunk_source === 'fenced_code' ? 0 : estimateSynopsisCallUsd(synopsisModel, window.document, c.chunk_text, synopsisMaxTokens)), 0)
         + estimatePageEmbedUsd(todo.reduce((n, c) => n + wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source).length + SYNOPSIS_WRAPPER_CHARS, 0), embedSignature);
-      sending.refused = pageSendCheck(args, page, resolution.mode, async () =>
-        segmentSynopsisWindows(await listSegmentChunkRows(engine, page.id, segment.occurrenceId), await segmentSynopsisLead(engine, page)).some(w => w.document === window.document));
+      // Only the window's own rows are read again: an edit elsewhere on the page keeps their numbers.
+      sending.refused = pageSendCheck(args, page, resolution.mode, async () => await segmentSynopsisLead(engine, page) === lead
+        && digest((await readSegmentChunkTexts(engine, page.id, window.chunks.map(c => c.chunk_index))).map(r => r.chunk_text)) === digest(window.chunks.map(c => c.chunk_text)));
       const metered = await meterPaidCall(engine, page, `synopsis:${synopsisModel}`, estimateUsd, async () => {
         const synopsized = await synopsisWrappedTexts({ chunks: todo, sourceText: window.document, title: page.title, args, sending, synopsisModel, synopsisMaxTokens });
         if (!Array.isArray(synopsized) && synopsized.kind !== 'page_level_fallback_requested') return synopsized;
