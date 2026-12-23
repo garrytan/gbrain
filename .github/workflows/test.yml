@@ -228,8 +228,8 @@ jobs:
           echo "native=$scope" >> "$GITHUB_OUTPUT"
       # Named exception (docs/ci-event-parity.md#macos-runners): the macOS cells (native-locks' darwin-arm64 and
       # darwin-x64, security-regressions' macos-26) wait on GitHub's five shared macOS runners. A pull request's
-      # cheap tier never runs them. A master push runs them unless it reuses a full run whose macOS cells all passed;
-      # the merge queue and the nightly Test schedule always run them. A full-ci dispatch is judged by the macos-scope
+      # cheap tier never runs them. A master push runs them unless it reuses a full run whose macOS cells all passed, or
+      # whose macos-scope job found that the change can't affect macOS (the nightly covers those); the merge queue and the nightly Test schedule always run them. A full-ci dispatch is judged by the macos-scope
       # job below (its own gate job, so a dispatch's skip depends only on the few files that job reads); this step
       # says run for a dispatch. A failed macos-scope job starts no job that waits on it, so the run fails instead
       # of passing on a narrowed set.
@@ -251,8 +251,9 @@ jobs:
                 $1 ~ /^security-regressions \(macos-26, / { k["security"] = 1; if ($2 != "success") bad = 1 }
                 $1 ~ /^native-locks \/ darwin-arm64 \// { k["arm64"] = 1; if ($2 != "success") bad = 1 }
                 $1 ~ /^native-locks \/ darwin-x64 \// { k["x64"] = 1; if ($2 != "success") bad = 1 }
-                END { print (length(k) == 3 && !bad) ? "yes" : "no" }')
-              if [ "$passed" = yes ]; then macos=skip; fi
+                $1 == "macos-scope" && $2 == "success" { scoped = 1 }
+                END { print (length(k) == 3 && !bad) ? "yes" : (length(k) == 0 && scoped) ? "not needed" : "no" }')
+              if [ "$passed" != no ]; then macos=skip; fi
               echo "reused run $SOURCE: macOS cells all passed: $passed"
             fi
           fi
@@ -428,8 +429,26 @@ jobs:
                 && [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
                 && head_sha=$(git rev-parse --verify --quiet HEAD) \
                 && [ "$head_sha" = "$GITHUB_SHA" ]; then
+                # A train tests its own pull requests on top of the ones in front, which have runs of their own, so only its own
+                # files decide: gbrain-train/u<place>-<pull request>[-<pull request>...]-<tree>. When a named pull request can't
+                # be read or its head isn't in this commit, the whole diff against master decides.
+                own_files() {
+                  local n head changed base list
+                  [[ "$REF_NAME" =~ ^gbrain-train/u[0-9]+((-[0-9]{4,6})+)-[0-9a-f]{8}$ ]] || return 1
+                  for n in ${BASH_REMATCH[1]//-/ }; do
+                    read -r head changed base <<< "$(gh api "repos/$REPO/pulls/$n" --jq "$fields")" || return 1
+                    [ "$base" = master ] && [[ "$changed" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$changed" -lt 3000 ] || return 1
+                    [ "$(gh api "repos/$REPO/compare/$head...$GITHUB_SHA?per_page=1" --jq .behind_by)" = 0 ] || return 1
+                    list=$(gh api --paginate "repos/$REPO/pulls/$n/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') || return 1
+                    [ "$(printf '%s\n' "$list" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] || return 1
+                    printf '%s\n' "$list"
+                  done
+                }
+                if files=$(own_files); then
+                  macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || macos=run
+                  echo "train $REF_NAME at $GITHUB_SHA: judged by its own pull requests' files"
                 # PR-less ephemeral merge-train shadow branch: diff master...$GITHUB_SHA via compare API; fail closed on error or >=300-file truncation.
-                if files=$(gh api "repos/$REPO/compare/master...$GITHUB_SHA?per_page=1" --jq 'if (.status != "ahead" and .status != "diverged") or (.ahead_by | type) != "number" or (.ahead_by <= 0) or (.files | type) != "array" or (.files | length) == 0 or (.files | length) >= 300 or any(.files[]; ((.filename // "") | type) != "string" or (.filename // "") == "" or (.previous_filename != null and (.previous_filename | type) != "string")) then error("unusable compare") else .files[] | [.filename, .previous_filename // ""] | @tsv end'); then
+                elif files=$(gh api "repos/$REPO/compare/master...$GITHUB_SHA?per_page=1" --jq 'if (.status != "ahead" and .status != "diverged") or (.ahead_by | type) != "number" or (.ahead_by <= 0) or (.files | type) != "array" or (.files | length) == 0 or (.files | length) >= 300 or any(.files[]; ((.filename // "") | type) != "string" or (.filename // "") == "" or (.previous_filename != null and (.previous_filename | type) != "string")) then error("unusable compare") else .files[] | [.filename, .previous_filename // ""] | @tsv end'); then
                   changed=$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')
                   if [ "$changed" -gt 0 ] && [ "$changed" -lt 300 ]; then
                     macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || macos=run
@@ -471,10 +490,10 @@ jobs:
             fi
           fi
           echo "macOS cells: $macos"
-          # The native-locks.yml/native pregate profile counts a dispatch's left-out darwin cell only with its line from this
+          # The native-locks.yml/native pregate profile counts a dispatch's left-out darwin or win32-arm64 cell only with its line from this
           # job (skippable.dispatch); the names are the cells' exact job names.
           if [ "$macos" = skip ]; then
-            for target in darwin-arm64 darwin-x64; do echo "GSTACK_SKIP native-locks / $target / Bun 1.4.4"; done
+            for target in darwin-arm64 darwin-x64 win32-arm64; do echo "GSTACK_SKIP native-locks / $target / Bun 1.4.4"; done
           fi
           echo "macos=$macos" >> "$GITHUB_OUTPUT"
 
