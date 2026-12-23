@@ -2,7 +2,8 @@
  * Post-save environment override notice (#12594), init --path guard (#12625/#12589/#12597),
  * and config-set database_path guard seam (keeps init.ts and config.ts within size ratchets).
  */
-import { effectiveEnvDatabaseUrl, gbrainPath } from '../core/config.ts';
+import { configDir, effectiveEnvDatabaseUrl, gbrainPath } from '../core/config.ts';
+import { findStaticDirectUrlMismatch } from './direct-env-check.ts';
 import { assertSafePgliteDir, resolvePgliteDatabasePath } from '../core/pglite-path-guard.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
@@ -18,33 +19,63 @@ export function warnEnvDatabaseOverride(
   saved: { engine?: 'postgres' | 'pglite' | 'rust'; database_path?: string; database_url?: string },
   opts: { source?: 'init' | 'config'; dir?: string } = {},
 ): void {
+  const prefix = opts.source === 'config' ? '[config]' : '[init]';
   const envUrl = effectiveEnvDatabaseUrl(opts.dir);
-  if (!envUrl) return;
-  let target: string;
-  const kind = saved.engine ?? 'pglite';
-  switch (kind) {
-    case 'postgres':
-      if (saved.database_url && saved.database_url === envUrl) return;
-      target = 'the Postgres database saved in config.json';
-      break;
-    case 'pglite':
-      target = `the PGLite brain at ${saved.database_path ?? gbrainPath('brain.pglite')}`;
-      break;
-    case 'rust':
-      target = 'the local brain saved in config.json';
-      break;
-    default: {
-      const unreachable: never = kind;
-      target = String(unreachable);
+  if (envUrl) {
+    let target: string | null = null;
+    const kind = saved.engine ?? 'pglite';
+    switch (kind) {
+      case 'postgres':
+        if (!saved.database_url || saved.database_url !== envUrl) {
+          target = 'the Postgres database saved in config.json';
+        }
+        break;
+      case 'pglite':
+        target = `the PGLite brain at ${saved.database_path ?? gbrainPath('brain.pglite')}`;
+        break;
+      case 'rust':
+        target = 'the local brain saved in config.json';
+        break;
+      default: {
+        const unreachable: never = kind;
+        target = String(unreachable);
+      }
+    }
+    if (target) {
+      const envVar = process.env.GBRAIN_DATABASE_URL ? 'GBRAIN_DATABASE_URL' : 'DATABASE_URL';
+      console.error(
+        `${prefix} Note: ${envVar} is set in this environment and overrides config.json, so commands in this shell will not use ${target}. ` +
+        `To use it, run \`unset ${envVar}\` (or remove ${envVar} from your shell profile or ~/.gbrain/.env).`,
+      );
     }
   }
 
-  const envVar = process.env.GBRAIN_DATABASE_URL ? 'GBRAIN_DATABASE_URL' : 'DATABASE_URL';
-  const prefix = opts.source === 'config' ? '[config]' : '[init]';
-  console.error(
-    `${prefix} Note: ${envVar} is set in this environment and overrides config.json, so commands in this shell will not use ${target}. ` +
-    `To use it, run \`unset ${envVar}\` (or remove ${envVar} from your shell profile or ~/.gbrain/.env).`,
-  );
+  // #13130: warn when a leftover GBRAIN_DIRECT_DATABASE_URL (in env, ~/.gbrain/env, or ~/.gbrain/.env)
+  // still targets another host or database than the newly saved database_url.
+  const savedKind = saved.engine ?? 'pglite';
+  switch (savedKind) {
+    case 'postgres': {
+      if (!saved.database_url) break;
+      let gbrainDir: string | undefined;
+      try { gbrainDir = configDir(); } catch { /* invalid GBRAIN_HOME handled elsewhere */ }
+      const mismatch = findStaticDirectUrlMismatch(saved.database_url, { gbrainDir });
+      if (mismatch) {
+        console.error(
+          `${prefix} Warning: GBRAIN_DIRECT_DATABASE_URL in ${mismatch.source} points to ${mismatch.directTarget}, ` +
+          `which differs from database_url (${mismatch.mainTarget}). ` +
+          `Update or remove GBRAIN_DIRECT_DATABASE_URL (shell, ~/.gbrain/env, ~/.gbrain/.env) and restart gbrain serve / autopilot so DDL and persistence writes do not target the old database.`,
+        );
+      }
+      break;
+    }
+    case 'pglite':
+    case 'rust':
+      break;
+    default: {
+      const unreachable: never = savedKind;
+      void unreachable;
+    }
+  }
 }
 
 /**
