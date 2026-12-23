@@ -93,7 +93,7 @@ export async function countMovedPages(engine: BrainEngine, sourceId: string, gon
   let moved = taken.size;
   for (let at = 0; at < pairs.length; at += 200) {
     const batch = pairs.slice(at, at + 200);
-    const texts = new Map((await engine.executeRaw<{ id: number | string; text: string }>('SELECT id, compiled_truth AS text FROM pages WHERE id = ANY($1::bigint[])', [batch.flatMap(({ from, to }) => [from, to])]))
+    const texts = new Map((await engine.executeRaw<{ id: number | string; text: string }>(`SELECT id, COALESCE(compiled_truth, '') AS text FROM pages WHERE id = ANY($1::bigint[])`, [batch.flatMap(({ from, to }) => [from, to])]))
       .map(row => [Number(row.id), row.text.split('\n').map(line => line.trim()).filter(Boolean)]));
     moved += batch.filter(({ from, to, title }) => {
       const before = (texts.get(from) ?? []).filter(line => line.replace(/^#+\s*/, '').toLowerCase() !== title), after = new Set(texts.get(to));

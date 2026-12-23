@@ -242,6 +242,14 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
     expect((await pages(engine)).length).toBe(50);
   }, true), 240_000);
 
+  test('without managed writes, a missing page kept in segments counts as deleted and does not stop the sync', () => withoutManagedWrites(async ({ engine, root }) => {
+    await engine.executeRaw(`UPDATE pages SET body_storage = 'segmented', body_bytes = octet_length(compiled_truth), compiled_truth = NULL, timeline = NULL WHERE lower(slug) LIKE '%note0'`);
+    for (let i = 0; i < 20; i++) move(root, `Note${i}.md`, `moved-${i}.md`);
+    commit(root);
+    await sync(engine, root, { full: true });
+    expect((await pages(engine)).length).toBe(30);
+  }), 240_000);
+
   test.each(['unchanged', 'with an edit', 'unchanged into a folder of another type', 'unchanged with no title of their own'])('without managed writes, sync --full takes files renamed %s for renames, and leaves no copies', how => withoutManagedWrites(async ({ engine, root }) => {
     const untitled = (i: number) => `Only file ${i} says this about acme-example. ${'Some text. '.repeat(30)}\n`;
     if (how.endsWith('of their own')) {
