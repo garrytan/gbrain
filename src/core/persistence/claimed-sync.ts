@@ -24,26 +24,29 @@ import { keepingDeletions } from './sync-delete-tombstones.ts';
 /** How long sync waits for a save that is publishing in the folder. */
 const FOLDER_WAIT_MS = 10_000;
 
-type ClaimedFolder = WorktreeBinding & { local_path: string; inferred: boolean };
+type ClaimedFolder = WorktreeBinding & { local_path: string };
 class ClaimedMeanwhile extends Error {}
 
 /**
- * Every folder a save claimed that a classic sync of `path` touches: the source's own, and any that contains `path` or
- * lies inside it. None when the source's own claim still refuses, so the legacy filesystem guard refuses the sync.
+ * `folders`: every folder a save claimed that a classic sync of `path` touches: the source's own, and any that contains
+ * `path` or lies inside it. None when the source's own claim still refuses, so the legacy filesystem guard refuses the
+ * sync. `inferred`: no record says who made one of those claims. Its folder may be gone (the source points elsewhere
+ * now), which leaves nothing to lock but doesn't settle whose claim it was.
  */
-async function claimedFolders(engine: BrainEngine, sourceId: string, path: string): Promise<ClaimedFolder[]> {
+async function claimedFolders(engine: BrainEngine, sourceId: string, path: string): Promise<{ folders: ClaimedFolder[]; inferred: boolean }> {
   const target = canonicalFilesystemPath(resolve(path));
   const folders = new Map<string, ClaimedFolder>();
-  const claims = await classicSyncClaims(engine);
-  if (claims.some(claim => claim.sourceId === sourceId && claim.refusal)) return [];
-  for (const { sourceId: id, binding, refusal, inferred } of claims) {
-    if (refusal || !binding?.local_path || !existsSync(binding.local_path)) continue;
-    const root = canonicalFilesystemPath(binding.local_path);
-    if (id === sourceId || containsPath(root, target) || containsPath(target, root)) {
-      folders.set(binding.worktree_id, { ...binding, local_path: binding.local_path, inferred: inferred || folders.get(binding.worktree_id)?.inferred === true });
-    }
+  const touched = (await classicSyncClaims(engine)).filter(({ sourceId: id, binding }) => {
+    if (id === sourceId) return true;
+    const root = binding?.local_path && canonicalFilesystemPath(binding.local_path);
+    return !!root && (containsPath(root, target) || containsPath(target, root));
+  });
+  const inferred = touched.some(claim => claim.inferred);
+  if (touched.some(claim => claim.sourceId === sourceId && claim.refusal)) return { folders: [], inferred };
+  for (const { binding, refusal } of touched) {
+    if (!refusal && binding?.local_path && existsSync(binding.local_path)) folders.set(binding.worktree_id, { ...binding, local_path: binding.local_path });
   }
-  return [...folders.values()].sort((a, b) => a.worktree_id < b.worktree_id ? -1 : 1);
+  return { folders: [...folders.values()].sort((a, b) => a.worktree_id < b.worktree_id ? -1 : 1), inferred };
 }
 
 /**
@@ -52,13 +55,13 @@ async function claimedFolders(engine: BrainEngine, sourceId: string, path: strin
  * filesystem lock: a first save claims its folder under that lock (ownership.ts `claimWorktree`), so a folder claimed
  * since the look here starts over with its writer lock, and no save can claim one before `fn` ends. A person's claim
  * (`gbrain sources writer claim`) doesn't wait for a running sync. Under a claim no record explains, the automatic purge
- * keeps what the sync deletes (sync-delete-tombstones.ts `keepingDeletions`).
+ * keeps what the sync deletes (sync-delete-tombstones.ts `keepingDeletions`), also when the claimed folder is gone.
  */
 export async function withClaimedFolders<T>(engine: BrainEngine, sourceId: string, path: string, signal: AbortSignal | undefined, fn: (confirm: () => Promise<void>) => Promise<T>): Promise<T> {
   for (;;) {
-    const folders = await claimedFolders(engine, sourceId, path);
+    const { folders, inferred } = await claimedFolders(engine, sourceId, path);
     const confirm = async () => {
-      if ((await claimedFolders(engine, sourceId, path)).some(folder => !folders.some(held => held.worktree_id === folder.worktree_id))) throw new ClaimedMeanwhile();
+      if ((await claimedFolders(engine, sourceId, path)).folders.some(folder => !folders.some(held => held.worktree_id === folder.worktree_id))) throw new ClaimedMeanwhile();
     };
     const locks: NativeLockHandle[] = [];
     try {
@@ -69,8 +72,8 @@ export async function withClaimedFolders<T>(engine: BrainEngine, sourceId: strin
         if (!lock) throw new SyncLockBusyError(`Another gbrain write is still saving in ${folder.local_path}, so nothing was synced. Run gbrain sync again in a moment.`, `gbrain-folder:${folder.worktree_id}`);
         await finishInterruptedSaves(engine, folder);
       }
-      return folders.length ? await withFilesystemPublication(folders.map(folder => folder.local_path),
-        () => keepingDeletions(folders.some(folder => folder.inferred), () => fn(confirm))) : await fn(confirm);
+      const run = () => keepingDeletions(inferred, () => fn(confirm));
+      return folders.length ? await withFilesystemPublication(folders.map(folder => folder.local_path), run) : await run();
     } catch (error) {
       if (!(error instanceof ClaimedMeanwhile)) throw error;
     } finally { for (const lock of locks.reverse()) await lock.release(); }

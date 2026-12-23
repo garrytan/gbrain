@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkClaimedFolderSync } from '../src/commands/doctor/checks/claimed-folder-sync.ts';
+import { runSetPath } from '../src/commands/sources-set-path.ts';
 import { performSync } from '../src/commands/sync.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
@@ -423,16 +424,18 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     await sync(b);
   }), TIMEOUT);
 
+  const purgeAfter73Hours = async (engine: BrainEngine) => {
+    await engine.executeRaw("UPDATE pages SET deleted_at = deleted_at - interval '73 hours' WHERE deleted_at IS NOT NULL");
+    await engine.executeRaw(`UPDATE op_checkpoints c SET completed_keys = jsonb_set(c.completed_keys, '{0,deleted_at}', to_jsonb(p.deleted_at)) FROM pages p
+      WHERE c.op=$1 AND p.id::text = c.fingerprint AND p.deleted_at IS NOT NULL`, [SYNC_DELETE_TOMBSTONE_OP]);
+    return purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+  };
+
   test('the automatic purge keeps what sync deleted under a claim no record explains, with its saved versions', () => brain({ git: true }, async b => {
     const { engine, dir } = b;
     await sync(b);
     const deleteFiles = async (...names: string[]) => { for (const name of names) rmSync(join(dir, 'people', `${name}-example.md`)); commit(b); await sync(b); };
-    const purge = async () => {
-      await engine.executeRaw("UPDATE pages SET deleted_at = deleted_at - interval '73 hours' WHERE deleted_at IS NOT NULL");
-      await engine.executeRaw(`UPDATE op_checkpoints c SET completed_keys = jsonb_set(c.completed_keys, '{0,deleted_at}', to_jsonb(p.deleted_at)) FROM pages p
-        WHERE c.op=$1 AND p.id::text = c.fingerprint AND p.deleted_at IS NOT NULL`, [SYNC_DELETE_TOMBSTONE_OP]);
-      return purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
-    };
+    const purge = () => purgeAfter73Hours(engine);
     await put(engine, 'people/bob-example', page('bob Example', 'Text that was saved but never committed.'));
     await put(engine, 'people/bob-example', page('bob Example', 'Later text.'));
     // An older gbrain kept no trace of this claim: the save above had already claimed the folder.
@@ -450,6 +453,46 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     await engine.setConfig(CLAIM_ORIGINS_KEY, JSON.stringify({ [(await getWorktreeBinding(engine, 'default'))!.source_incarnation]: 'save' }));
     await deleteFiles('dan');
     expect((await purge()).slugs).toEqual(['people/dan-example']);
+  }), TIMEOUT);
+
+  test('the automatic purge keeps what sync deleted under a claim no record explains after its folder is gone and the source points elsewhere', () => brain({ git: true }, async b => {
+    const { engine, dir, home } = b;
+    await sync(b);
+    await put(engine, 'people/bob-example', page('bob Example', 'Saved text.'));
+    await claimByPerson(engine, dir);
+    await engine.unsetConfig(CLAIM_ORIGINS_KEY);
+    await disposePersistenceConsumer(engine);
+    const moved = join(home, 'moved');
+    execFileSync('git', ['clone', '-q', dir, moved], { stdio: 'pipe' });
+    rmSync(dir, { recursive: true });
+    await runSetPath(engine, ['default', moved]);
+    rmSync(join(moved, 'people', 'carol-example.md'));
+    execFileSync('git', ['-C', moved, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qam', 'edit'], { stdio: 'pipe' });
+    await sync({ engine, dir: moved });
+    expect(await engine.getPage('people/carol-example', { sourceId: 'default' })).toBeNull();
+    const kept = await purgeAfter73Hours(engine);
+    expect(kept.slugs).toEqual([]);
+    expect(kept.blocked.map(row => [row.slug, row.code])).toContainEqual(['people/carol-example', 'sync_delete_unreviewed']);
+    await engine.restorePage('people/carol-example', { sourceId: 'default' });
+    expect(await text(engine, 'people/carol-example')).toContain('carol notes.');
+  }), TIMEOUT);
+
+  test('the automatic purge keeps what sync deleted when a claimed folder no record explains inside the synced one is gone', () => brain({ git: true }, async b => {
+    const { engine, dir } = b;
+    await sync(b);
+    const people = join(dir, 'people');
+    execFileSync('git', ['init', '-q', '-b', 'main', people], { stdio: 'pipe' });
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path) VALUES ('people', 'people', $1)", [people]);
+    await put(engine, 'saved', page('Saved', 'Saved text.'), 'people');
+    await claimByPerson(engine, people, 'people');
+    await engine.unsetConfig(CLAIM_ORIGINS_KEY);
+    await disposePersistenceConsumer(engine);
+    rmSync(people, { recursive: true });
+    mkdirSync(join(dir, 'notes')); writeFileSync(join(dir, 'notes', 'kept.md'), page('Kept', 'Kept.'));
+    b.git('add', '-A'); b.git('commit', '-qm', 'edit');
+    await sync(b);
+    expect(await engine.getPage('people/carol-example', { sourceId: 'default' })).toBeNull();
+    expect((await purgeAfter73Hours(engine)).slugs).toEqual([]);
   }), TIMEOUT);
 
   test('a release reviewed before a person claimed the folder does not undo that claim', () => brain({ git: true }, async b => {
