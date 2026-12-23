@@ -3,6 +3,8 @@
  * without waiting, the text is marked as a stranger's in the JSON and in front of the text, a missing or cut page is never
  * complete, and nothing touches the brain. Every id, name and text here is made up; nothing talks to a real Mac.
  */
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { runImessageAttachment } from '../src/commands/imessage-attachment.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
@@ -157,6 +159,26 @@ describe('reading', () => {
     expect((await read('--max-pages', '1')).body).toMatchObject({ status: 'partial', error: { code: 'page_limit' }, resume: { page: 2 } });
     answers = [text([page(1, 'one')], 3, 2), problem(410, 'attachment_missing')];
     expect((await run(['text', ...IDS])).out).toContain('INCOMPLETE. attachment_missing');
+  });
+
+  test('a helper that stops answering partway keeps the pages already read, and one that comes back finishes', async () => {
+    for (const [drops, expected] of [[1, { status: 'ok', page_count: 2 }], [3, { status: 'partial', error: { code: 'apple_helper_not_running', retryable: true }, resume: { page: 2, sha256: SHA } }]] as const) {
+      waits = [];
+      let asked = 0;
+      const restarting = createServer((req, res) => {
+        asked++;
+        if (asked > 1 && asked <= 1 + drops) { req.socket.destroy(); return; }
+        res.end(JSON.stringify((asked === 1 ? text([page(1, 'one')], 2, 2) : text([page(2, 'two')], 2)).body));
+      });
+      await new Promise<void>(done => restarting.listen(0, '127.0.0.1', done));
+      try {
+        const { out } = await run(['text', ...IDS, '--json'], (restarting.address() as AddressInfo).port);
+        const body = JSON.parse(out);
+        expect(body).toMatchObject(expected);
+        expect(body.text).toContain('one');
+        expect(waits).toEqual(drops === 1 ? [5_000] : [5_000, 10_000]);
+      } finally { restarting.close(); }
+    }
   });
 
   test('stops after five minutes with what it read', async () => {

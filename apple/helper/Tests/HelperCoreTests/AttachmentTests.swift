@@ -226,6 +226,20 @@ let group = "chat900001"
         #expect(ask(attachmentRouter(fixture), attachmentTarget(friend, 1, 1, "&max_pages=21")).code == "bad_param")
     }
 
+    @Test func aPageThatCannotBeReadKeepsThePagesBeforeIt() {
+        let fixture = Fixture.withAttachments()
+        fixture.attach(1, to: 1, path: fixture.file("fax.tiff", SelfTest.encode([SelfTest.picture(["Fax one"])!, SelfTest.picture(["Fax two"], height: 1800)!], as: .tiff)!))
+        var limits = patientLimits()
+        limits.maxPixels = 1_500_000
+        let r = attachmentRouter(fixture, limits: limits)
+        let answer = ask(r, attachmentTarget(friend, 1, 1))
+        #expect(answer.status == 200)
+        #expect(answer.texts == ["Fax one"])
+        #expect(answer.data["next_page"] as? Int == 2)
+        #expect((answer.body["meta"] as? [String: Any])?["complete"] as? Bool == false)
+        #expect(ask(r, attachmentTarget(friend, 1, 1, "&page=2")).code == "attachment_too_large")
+    }
+
     @Test func timeoutsStopTheWorkerAndKeepFinishedPages() {
         let fixture = Fixture.withAttachments()
         fixture.attach(1, to: 1, path: fixture.file("image.png", png(["Slow"])))

@@ -26,7 +26,7 @@ const LIST_TIMEOUT_MS = 30_000;
 /** The helper stops reading after 60 seconds. */
 const TEXT_TIMEOUT_MS = 75_000;
 const RETRY_DELAYS_MS: readonly number[] = [5_000, 10_000];
-const RETRY_CODES = new Set(['attachment_timeout', 'attachment_busy', 'attachment_extract_failed', 'overloaded', 'db_busy', 'internal']);
+const RETRY_CODES = new Set(['attachment_timeout', 'attachment_busy', 'attachment_extract_failed', 'overloaded', 'db_busy', 'internal', 'apple_helper_not_running']);
 const SETUP = '"$HOME/Applications/GBrain Helper.app/Contents/MacOS/gbrain-apple-helper" attachments-setup --token <the token\'s name>';
 
 export interface AttachmentRef { id: string; name: string | null; mime_type: string | null; uti: string | null; bytes: number | null }
@@ -112,7 +112,8 @@ export function attachmentHelper(opts: AttachmentHelperOpts) {
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
 
-  async function once(path: string, params: Record<string, string>, timeoutMs: number): Promise<Answer> {
+  /** Once some pages were read, a helper that stops answering is a problem to report with them, not a refusal that drops them. */
+  async function once(path: string, params: Record<string, string>, timeoutMs: number, partway: boolean): Promise<Answer> {
     let res: Response;
     let raw: string;
     const signal = AbortSignal.timeout(timeoutMs);
@@ -122,7 +123,10 @@ export function attachmentHelper(opts: AttachmentHelperOpts) {
       raw = await readBounded(res, path);
     } catch (error) {
       if (signal.aborted) return { status: 504, body: { code: 'attachment_timeout', detail: 'GBrain Helper did not answer in time.' } };
-      throw notRunning(port, !(error instanceof HelperNotOursError));
+      const refusal = notRunning(port, !(error instanceof HelperNotOursError));
+      if (!partway) throw refusal;
+      return { status: 503, body: { code: refusal.code, detail: `GBrain Helper stopped answering on 127.0.0.1:${port}, so the other pages were not read.`,
+        fix: 'Start GBrain Helper on this Mac as the user who runs gbrain, then run the same command again with --page and --sha256 from resume.' } };
     }
     let body: unknown;
     try { body = JSON.parse(raw); } catch { body = null; }
@@ -130,9 +134,9 @@ export function attachmentHelper(opts: AttachmentHelperOpts) {
       : { status: 502, body: { code: 'bad_answer', detail: 'GBrain Helper gave an answer gbrain does not understand.' } };
   }
 
-  async function get(path: string, params: Record<string, string>, timeoutMs: number): Promise<{ ok: Record<string, unknown> } | { problem: AttachmentProblem }> {
+  async function get(path: string, params: Record<string, string>, timeoutMs: number, partway = false): Promise<{ ok: Record<string, unknown> } | { problem: AttachmentProblem }> {
     for (let attempt = 0; ; attempt++) {
-      const answer = await once(path, params, timeoutMs);
+      const answer = await once(path, params, timeoutMs, partway);
       if (answer.status === 200) return { ok: answer.body };
       const code = typeof answer.body.code === 'string' && /^[a-z0-9_]{1,64}$/.test(answer.body.code) ? answer.body.code : `http_${answer.status}`;
       const setup = setupError(code, port!);
@@ -176,7 +180,7 @@ export function attachmentHelper(opts: AttachmentHelperOpts) {
         if (left <= 0) return finish({ code: 'page_limit', detail: `Stopped after ${maxPages} pages; there are more.`, fix: 'Run the same command again with --page and --sha256 from resume.', retryable: true });
         if (now() - started >= TOTAL_MS) return finish({ code: 'time_limit', detail: 'Stopped after 5 minutes; there are more pages.', fix: 'Run the same command again with --page and --sha256 from resume.', retryable: true });
         const answer = await get('/v1/imessage/attachment-text', { thread_id: target.threadId, message_id: target.messageId, attachment_id: target.attachmentId,
-          page: String(next), max_pages: String(Math.min(PAGES_PER_REQUEST, left)), ...(digest ? { sha256: digest } : {}) }, TEXT_TIMEOUT_MS);
+          page: String(next), max_pages: String(Math.min(PAGES_PER_REQUEST, left)), ...(digest ? { sha256: digest } : {}) }, TEXT_TIMEOUT_MS, texts.length > 0);
         if ('problem' in answer) return finish(answer.problem);
         const data = (answer.ok.data ?? {}) as Record<string, unknown>;
         const fresh = Array.isArray(data.pages) ? data.pages as Array<Record<string, unknown>> : [];

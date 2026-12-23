@@ -71,10 +71,9 @@ public final class Extractor {
         }
         let run = try runWorker(data, page: page, maxPages: maxPages)
         let lines = run.output.split(separator: UInt8(ascii: "\n")).compactMap { try? JSONDecoder().decode(WorkerLine.self, from: Data($0)) }
-        if let failure = lines.lazy.compactMap(\.failure).first { throw Self.problem(failure, limits: limits) }
         let pages = Array(zip(lines.compactMap(\.page), page...).prefix { $0.page == $1 }.map(\.0))
         guard let header = lines.first, let type = header.type, let pageCount = header.pageCount, !pages.isEmpty else {
-            throw run.stopped ?? Problem.attachmentExtractFailed
+            throw lines.lazy.compactMap(\.failure).first.map { Self.problem($0, limits: limits) } ?? run.stopped ?? Problem.attachmentExtractFailed
         }
         return Extraction(type: type, pageCount: pageCount, pages: pages)
     }
