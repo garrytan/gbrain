@@ -4,7 +4,7 @@
  * move a classic sync knows (Git's confirmed renames and the renames a held file still owes), whatever becomes of the page
  * itself. A failure stops the sync before it imports or records anything, so the next sync starts from the same moves.
  */
-import { join, relative } from 'node:path';
+import { relative } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
 import { serr } from '../../core/console-prefix.ts';
 import { carryPurgeRecords, purgedSlugs } from '../../core/page-state/rename-alias.ts';
@@ -13,7 +13,7 @@ import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncMa
 import { resolveSlugsForRemovedPaths } from '../../core/sync-git.ts';
 import { confirmRenameIdentities } from '../../core/sync-rename-identity.ts';
 import { resolveSlugForPath } from '../../core/sync.ts';
-import { holdRenameDestination, importTarget, owedMoves, type LegacyHolds } from './holds.ts';
+import { importTarget, owedMoves, type LegacyHolds } from './holds.ts';
 import { activeSlugsBySourcePath, slugLivenessOf, type SlugLiveness } from './rename-reconcile.ts';
 
 /** One file that moved, in the paths pages record. */
@@ -27,12 +27,6 @@ export async function carryPurgesOfMoves(engine: BrainEngine, input: { sourceId:
   const paths = [...new Set([...moves, ...owed].map(move => move.from))];
   const { slugs } = await resolveSlugsForRemovedPaths(engine, paths, sourceId);
   const recorded = await activeSlugsBySourcePath(engine, paths, sourceId);
-  // A full sync's walk doesn't see what moved, so a file it would hold is held here, with its move, as an incremental sync holds it.
-  if (input.full) for (const { from, to } of moves) {
-    if (owed.some(move => move.to === to) || importTarget(root, to).imports) continue;
-    const first = owed.find(move => move.to === from);
-    await holdRenameDestination(engine, holds, { from: first?.from ?? from, to, filePath: join(root, to), oldSlug: first?.slug ?? slugs.get(from) });
-  }
   // The page of the old path, any other page recorded there that no file of its own keeps, and the page a hold named for this path or for the one before it.
   const oldNames = (from: string, seen: string[] = []): Array<string | undefined> => seen.includes(from) ? [] : [slugs.get(from),
     ...(recorded.get(from) ?? []).filter(name => name !== slugs.get(from) && (owed.some(move => move.slug === name) || liveness(name, from) !== 'live')),
@@ -44,8 +38,9 @@ export async function carryPurgesOfMoves(engine: BrainEngine, input: { sourceId:
     const carried: Array<readonly [string, string]> = [];
     for (const { name, to } of pairs.filter(pair => purged.has(pair.name))) {
       const target = importTarget(root, to);
-      // A file this sync will hold keeps its move in the hold, and carries the purge once it imports.
-      if (!target.imports && holds?.active && (owed.some(move => move.to === to) || await tx.getPage(name, { sourceId }))) continue;
+      // A file this sync will hold imports nothing now, and may be another page by the time it does. An incremental sync's hold
+      // keeps the move and carries the purge then; the hold of a full sync does not know the move.
+      if (!target.imports && holds?.active && (input.full || owed.some(move => move.to === to) || await tx.getPage(name, { sourceId }))) continue;
       if (target.slug && target.slug !== name) carried.push([name, target.slug]);
     }
     if (carried.length) await carryPurgeRecords(tx, sourceId, carried);

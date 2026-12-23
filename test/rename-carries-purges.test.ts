@@ -349,21 +349,27 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
       if (mode.full || path === '💡') expect(await storedText(engine, slug)).toMatch(/Likes tea[\s\S]*One more line\./);
     }), 240_000);
 
-  test('a file a full sync holds keeps its page, and takes the page and its purge along once it is fixed', () => classic(async ({ engine, root, file, move, sync }) => {
-    const [before] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [PAGE]);
-    move(PAGE, RENAMED);
-    writeFileSync(join(root, `${RENAMED}.md`), file().replace('---\n', `---\nslug: ${PAGE}\n`));
-    git(root, 'commit', '-qam', 'rename, with the old slug line');
-    await sync({ full: true });
-    writeFileSync(join(root, `${RENAMED}.md`), file(true));
-    git(root, 'commit', '-qam', 'fixed, from an old copy');
+  for (const mode of MODES) test(`a page keeps its facts when a full sync held its move and another page then takes the new name (${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
+    const alice = (more = '') => `${file().replace('---\n', `---\nid: alice-example\nslug: ${PAGE}\n`)}${more}`;
+    writeFileSync(join(root, `${PAGE}.md`), alice());
+    git(root, 'commit', '-qam', 'an id and a slug line');
     await sync();
-    expect(await engine.executeRaw("SELECT id, slug FROM pages WHERE deleted_at IS NULL AND slug LIKE 'people/%'")).toEqual([{ id: before!.id, slug: RENAMED }]);
-    expect(await storedText(engine, RENAMED)).toContain('Likes tea');
-    expect(await storedText(engine, RENAMED)).not.toContain(CLAIM);
+    await unfiled(engine, 'Alice keeps bees', PAGE);
+    move(PAGE, RENAMED);
+    git(root, 'commit', '-qam', 'move');
+    await sync({ full: true });
+    writeFileSync(join(root, `${PAGE}.md`), alice('\nOne more line.\n'));
+    writeFileSync(join(root, `${RENAMED}.md`), '---\ntype: person\nid: carol-example\ntitle: Carol Example\n---\n\nA different page.\n');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'move undone, and another page');
+    await sync(mode);
+    expect(await storedText(engine, PAGE)).toContain('One more line.');
+    expect(await storedText(engine, RENAMED)).toContain('A different page.');
+    expect(await contexts(engine)).toEqual({ 'Alice keeps bees': PAGE });
+    expect(await guarded(engine)).toEqual([PAGE]);
   }), 240_000);
 
-  for (const mode of MODES) test(`a purge made while a renamed file is held follows its next move (${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
+  test('a purge made while a renamed file is held follows its next move', () => classic(async ({ engine, root, file, move, sync }) => {
     await engine.executeRaw('DELETE FROM fact_purges');
     move(PAGE, 'people/alice-between-example');
     writeFileSync(join(root, 'people/alice-between-example.md'), file().replace('---\n', `---\nslug: ${PAGE}\n`));
@@ -372,10 +378,10 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', $1, gbrain_fact_fingerprint($2))`, [PAGE, CLAIM]);
     move('people/alice-between-example', RENAMED);
     git(root, 'commit', '-qam', 'second move');
-    await sync(mode);
+    await sync();
     writeFileSync(join(root, `${RENAMED}.md`), file(true));
     git(root, 'commit', '-qam', 'fixed, from an old copy');
-    await sync(mode);
+    await sync();
     expect(await storedText(engine, RENAMED)).toContain('Likes tea');
     expect(await storedText(engine, RENAMED)).not.toContain(CLAIM);
   }), 240_000);
@@ -442,7 +448,6 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     git(root, 'commit', '-qam', 'rename, with the old slug line');
     await sync(first);
     expect(await guarded(engine)).toEqual([PAGE]);
-    expect(await storedText(engine, PAGE)).toContain('Line 1 of');
     writeFileSync(join(root, `${PAGE}.md`), file());
     writeFileSync(join(root, `${RENAMED}.md`), file(true).replace('Alice Example', 'Carol Example').replaceAll('synthetic note', 'different page'));
     git(root, 'add', '-A');
