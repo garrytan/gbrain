@@ -66,7 +66,8 @@ interface GuardedLivePageRef {
  * A table's live columns resolved across the active search_path via pg_catalog
  * (matching unqualified table resolution everywhere else in migrate-engine and
  * never silently hiding unprivileged tables as information_schema does).
- * Returns [] when the table is absent; a failed probe throws.
+ * Returns [] when the table is absent; a failed probe throws. Generated columns
+ * are left out: the target computes them, and Postgres refuses a value for one.
  */
 export async function tableColumns(engine: BrainEngine, table: string): Promise<string[]> {
   const rows = await engine.executeRaw<{ column_name: string }>(
@@ -75,6 +76,7 @@ export async function tableColumns(engine: BrainEngine, table: string): Promise<
       WHERE a.attrelid = pg_catalog.to_regclass($1)
         AND a.attnum > 0
         AND NOT a.attisdropped
+        AND a.attgenerated = ''
       ORDER BY a.attnum`,
     [table],
   );

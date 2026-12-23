@@ -179,7 +179,7 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al
   const factIds = facts.map(f => Number(f.id));
   const takes = (await engine.executeRaw<{ id: number; page_id: number }>(`SELECT DISTINCT k.id,k.page_id FROM takes k JOIN pages p ON p.id=k.page_id
     WHERE p.source_id=$1 AND (k.id IN (SELECT consolidated_into FROM facts WHERE id=ANY($2::bigint[]) AND consolidated_into IS NOT NULL)
-      OR (gbrain_fact_fingerprint(k.claim)=$3 AND gbrain_fact_marks(k.claim)=$5 AND ($4='*' OR p.slug=$4))) ORDER BY k.id`,
+      OR (gbrain_fact_fingerprint(k.claim)=$3 AND gbrain_fact_marks_cover($5, gbrain_fact_marks(k.claim)) AND ($4='*' OR p.slug=$4))) ORDER BY k.id`,
   [target.source_id, factIds, target.fact_hash, subject, target.marks])).map(t => ({ id: Number(t.id), page_id: Number(t.page_id) }));
   const discovered = await discoverWithdrawalTargets(engine, target.source_id,
     [{ visibility: target.visibility, fact_hash: target.fact_hash, marks: target.marks, subject, claim: target.fact }]).catch(withdrawalDiscoveryFailure);
@@ -310,7 +310,7 @@ export async function rewritePageBodies(
     if (preimage) await createPageVersion(tx, page.slug, sourceId, preimage);
     const hash = contentHash({ ...page, compiled_truth: compiled, timeline, tags: row.purge_tags as string[] });
     // #5575 ENG-1: dropping a fence row is a gbrain-managed fence edit, not authorship: the page keeps its tier and origin.
-    await withPageTierKept(tx, { sourceId, slug: page.slug }, () => tx.executeRaw(`UPDATE pages SET compiled_truth=$3,timeline=$4,content_hash=$5,updated_at=now(),text_projection_revision=NULL,embedding_signature=NULL
+    await withPageTierKept(tx, { sourceId, slug: page.slug }, () => tx.executeRaw(`UPDATE pages SET compiled_truth=$3,timeline=$4,content_hash=$5,updated_at=CASE WHEN set_config('gbrain.ledger_marks','1',true)='1' THEN now() END,text_projection_revision=NULL,embedding_signature=NULL
       WHERE source_id=$1 AND id=$2`, [sourceId, page.id, compiled, timeline, hash]));
     out.rewritten.push(page.slug);
   }
@@ -630,11 +630,11 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const loops = (await tx.executeRaw('DELETE FROM open_loops WHERE source_id=$1 AND fact_id=ANY($2::bigint[]) RETURNING 1', [p.sourceId, ids])).length;
       // #5575: held writes carrying the claim (fact text or take claim) and the gate receipts naming purged rows or those holds.
       const holdIds = (await tx.executeRaw<{ id: string }>(`DELETE FROM write_gate_holds WHERE source_id=$1
-          AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', ''))=$2 AND gbrain_fact_marks(COALESCE(payload->>'fact', payload->>'claim', ''))=$3 RETURNING id::text AS id`, [p.sourceId, current.fact_hash, current.marks])).map(r => r.id);
+          AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', ''))=$2 AND gbrain_fact_marks_cover($3, gbrain_fact_marks(COALESCE(payload->>'fact', payload->>'claim', ''))) RETURNING id::text AS id`, [p.sourceId, current.fact_hash, current.marks])).map(r => r.id);
       const gateReceipts = (await tx.executeRaw(`DELETE FROM write_gate_receipts WHERE (target_table='facts' AND target_id=ANY($1::text[]))
           OR (target_table='takes' AND target_id=ANY($2::text[])) OR (target_table='write_gate_holds' AND target_id=ANY($3::text[])) RETURNING 1`,
         [ids.map(String), plan.takes.map(t => String(t.id)), holdIds])).length;
-      const proposals = (await tx.executeRaw('DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 AND gbrain_fact_marks(claim_text)=$3 RETURNING 1', [p.sourceId, current.fact_hash, current.marks])).length;
+      const proposals = (await tx.executeRaw('DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 AND gbrain_fact_marks_cover($3, gbrain_fact_marks(claim_text)) RETURNING 1', [p.sourceId, current.fact_hash, current.marks])).length;
       const notices = (await tx.executeRaw(`UPDATE core_edit_notices SET base_text=NULL WHERE source_id=$1 AND strpos(lower(base_text),$2)>0 RETURNING 1`,
         [p.sourceId, current.fact.toLowerCase()])).length;
       const facts = (await tx.executeRaw('DELETE FROM facts WHERE id=ANY($1::bigint[]) AND source_id=$2 RETURNING id', [ids, p.sourceId])).length;

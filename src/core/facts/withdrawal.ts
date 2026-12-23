@@ -91,7 +91,7 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   const affected = existing ? [] : await discoverWithdrawalTargets(engine, sourceId, [{ visibility, fact_hash, marks, subject, claim: fact }]).catch(withdrawalDiscoveryFailure);
   // The belief ledger's streams of the facts this withdrawal expires (fence pages and database-only subjects), locked with the pages.
   const streams = (await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
-    WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND gbrain_fact_marks(fact)=$5 AND ($4='*' OR entity_slug=$4 OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')}) OR (${onOwnedMemoryPageSql('facts')} AND source_markdown_slug=$4)) AND expired_at IS NULL
+    WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND gbrain_fact_marks_cover($5, gbrain_fact_marks(fact)) AND ($4='*' OR entity_slug=$4 OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')}) OR (${onOwnedMemoryPageSql('facts')} AND source_markdown_slug=$4)) AND expired_at IS NULL
       AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL`, [sourceId, visibility, fact_hash, subject, marks]))
     .map(r => r.slug).filter(slug => { try { validateSlug(slug); return true; } catch { return false; } });
   const slugs = [...new Set([...affected.map(page => page.slug), ...streams])].sort();
@@ -128,7 +128,7 @@ export async function otherWithdrawnFacts(engine: BrainEngine, id: number, sourc
     `SELECT o.id, o.fact, t.fact AS target, o.trust_tier, (o.valid_until IS NULL OR o.valid_until > now()) AS current,
         CASE WHEN ${deletedPageFactSql('o')} THEN o.source_markdown_slug END AS deleted_page
        FROM (SELECT fact, visibility, gbrain_fact_fingerprint(fact) AS fact_hash, gbrain_fact_marks(fact) AS marks, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
-       JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND gbrain_fact_marks(o.fact) = t.marks AND o.id <> $1
+       JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND gbrain_fact_marks_cover(t.marks, gbrain_fact_marks(o.fact)) AND o.id <> $1
         AND (t.subject = '*' OR o.entity_slug = t.subject OR (${unbackedEntitySql('o')} AND NOT ${ownedMemorySubjectSql('t.subject')}) OR (${onOwnedMemoryPageSql('o')} AND o.source_markdown_slug = t.subject))
         AND ${keepableFactSql('o')} AND NOT ${outcomeMarkerSql('o')}
       ORDER BY o.id`, [id, sourceId])).map(row => ({ ...row, id: Number(row.id) }));

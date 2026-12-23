@@ -201,7 +201,7 @@ Response — an additive SUPERSET of the plain facts envelope on EVERY call
 | `results[]` | array | search arm only: `slug`, `title`, `chunk`, `evidence`, `create_safety`, `provenance` (origin page slug), `source_id` (additive since #4830: the source the hit came from; on a federated read each hit names its own source, and a hit that carries none is labeled only when the read's scope is a single source, never a blind `default`) |
 | `search_degraded` | string? | present when keyword-only fallback fired |
 | `facts_order` | string | `relevance` (question passed, or query with no fact selector) or `newest` |
-| `facts[].relevance` | number? | question calls only: the ranking score (about 0 to 2.1); not a probability and not comparable across calls |
+| `facts[].relevance` | number? | question calls only: the ranking score (about 0 to 2.1); not a probability and not comparable across calls. When two facts about the same entity answer the same question (two jobs, two cities), the newer one is placed directly ahead of the older one even if its score is lower or below the admission rule, so the list is not strictly in score order; `valid_from` tells them apart |
 | `facts_degraded` | object? | question calls only: `reason` (`keyword_only_no_embedding_provider`, `keyword_only_embedding_disabled`, `embed_timeout`, `embed_unavailable`, `no_query_terms`, `facts_embedding_column_missing`) and `unembedded` (facts in scope without a comparable embedding; the `facts_unembedded` notice carries the `gbrain embed --stale --facts` preview) |
 | `facts_calibration` | object? | question calls only, informational (additive since #6590): present when semantic matching ranked the facts on an embedding model whose fact admission floors were never measured; `status` (`unmeasured`) and `model_key` (`provider:model@dims`, the key doctor `fact_admission_floors` reports). A short or empty `facts[]` is then weaker evidence of "nothing matched". It never replaces `facts_degraded`; one `facts_calibration_unmeasured` notice (kind `info`) per brain per session explains it |
 | `budget_tokens` / `budget_used` / `dropped_count` | int? | present for a positive finite numeric budget, including when its floor is zero |
@@ -826,8 +826,8 @@ says to keep them, or to forget them first to withdraw the claim everywhere.
 A forget never withdraws an active fact the caller cannot read; when one
 would be reached, the refusal keeps the `claim_linked:` prefix and names no fact.
 A withdrawal matches a claim without regard to capitals and to punctuation other
-than signs (a minus before a number, `<`, `>`, `$`, `%`, the mark between two
-numbers): forgetting "is -5 degrees" keeps "is 5 degrees", and forgetting "said no,
+than signs (a minus that touches the number after it, `<` or `>` before a number,
+`$`, `%`): forgetting "is -5 degrees" keeps "is 5 degrees", and forgetting "said no,
 more tests" would also end "said no more tests". When a forget would
 end another fact with different text, also one that a newer fact already closed,
 it is refused with `invalid_params`, message prefix `claim_similar:`, naming

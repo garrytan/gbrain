@@ -378,7 +378,7 @@ export async function flipBodyGeneration(exec: SqlExecutor, input: BodyFlipInput
         content_hash = ${b.content_hash}, body_bytes = ${b.body_bytes}::bigint, truth_bytes = ${b.truth_bytes}::bigint,
         body_lines = ${b.body_lines}::bigint, segment_count = ${b.segment_count}::int, segmenter_version = ${b.segmenter_version}::int,
         truth_lead = ${sanitizeText(b.truth_lead)}, timeline_lead = ${sanitizeText(b.timeline_lead)}, body_flags = ${jsonbParam(b.body_flags)},
-        type = ${input.meta.type}, page_kind = ${m.pageKind}, title = ${m.title}, frontmatter = ${m.frontmatter}, updated_at = now(), deleted_at = NULL,
+        type = ${input.meta.type}, page_kind = ${m.pageKind}, title = ${m.title}, frontmatter = ${m.frontmatter}, updated_at = CASE WHEN set_config('gbrain.ledger_marks','1',true)='1' THEN now() END, deleted_at = NULL,
         effective_date = COALESCE(${m.effectiveDate}::timestamptz, effective_date),
         effective_date_source = COALESCE(${m.effectiveDateSource}::text, effective_date_source),
         import_filename = COALESCE(${m.importFilename}::text, import_filename),

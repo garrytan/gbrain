@@ -29,7 +29,7 @@ import { escapeClaimCell } from '../fence-shared.ts';
 import { parseFactsFenceFor } from '../facts-fence.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
-import { claimKey, claimMarks } from '../facts/claim-marks.ts';
+import { claimKey, ledgerMarks } from '../facts/claim-marks.ts';
 import { purgedClaimSql } from './legacy-fingerprint.ts';
 import type { DerivedRow } from '../facts/derivation-inputs.ts';
 import { CARRYING_FIELDS, REDACTION_MARKER, canonicalJson, fieldHash, pageKey, valueHash } from './keys.ts';
@@ -270,7 +270,7 @@ export async function pagePurgeClaims(tx: Pick<BrainEngine, 'executeRaw'>, input
       FROM belief_events WHERE page_lifetime = ANY($1::uuid[]) AND subject_kind IN ('fact','take') AND id > $2 ORDER BY id LIMIT ${SCAN_BATCH}`, [[...input.lifetimes], after]);
     if (!events.length) break;
     after = Number(events[events.length - 1]!.id);
-    for (const e of events) { if (e.claim) claims.add(e.claim); if (e.claim_fp) fps.add(claimKey({ fact_hash: e.claim_fp, marks: e.claim ? claimMarks(e.claim) : undefined })); }
+    for (const e of events) { if (e.claim) claims.add(e.claim); if (e.claim_fp) fps.add(claimKey({ fact_hash: e.claim_fp, marks: e.claim ? ledgerMarks(e.claim) : undefined })); }
     if (events.length < SCAN_BATCH) break;
   }
   if (redactionFault === 'bounded_inventory') return { claims: [...new Set([...live.map(r => r.claim)].map(c => c.trim()).filter(c => c.length >= 8))].slice(0, 32), fps: [...fps] };

@@ -37,7 +37,7 @@ import { declarePersistenceProtocol, DERIVED_PURGE_GIT_CAPABILITY } from '../per
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { assertHeldPageKeys } from '../page-state/guards.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
-import { claimKey, claimKeysMatchSql } from './claim-marks.ts';
+import { claimKey, claimKeysMatchSql, ClaimSet } from './claim-marks.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { derivedRowsFrom, type DerivationRef, type DerivedRow } from './derivation-inputs.ts';
 import { extractedFromPageSql } from './gone-page-facts.ts';
@@ -449,7 +449,7 @@ async function findCollidingClaimFactIds(
         ON other.source_id = $1
        AND other.visibility = c.visibility
        AND gbrain_fact_fingerprint(other.fact) = c.fact_hash
-       AND gbrain_fact_marks(other.fact) = c.marks
+       AND gbrain_fact_marks_cover(c.marks, gbrain_fact_marks(other.fact))
        AND other.expired_at IS NULL
        AND NOT (other.id = ANY($3::bigint[]))
        AND (${notExcludedSlugSql('other', '$4', '$5')})
@@ -567,29 +567,37 @@ async function findSurvivingFactHashes(
   excludeUnfencedAbout: boolean,
 ): Promise<Set<string>> {
   const surviving = new Set<string>();
-  const candidates = new Set<string>();
+  const held = new ClaimSet();
+  const candidates = new Map<string, DerivedFactRow>();
   for (const f of facts) {
     const id = Number(f.id);
     if (hasSurvivingInput.has(id) || collidingIds.has(id)) {
       if (!f.source_markdown_slug || (!excludeSlugs.has(f.source_markdown_slug) && !deletedTargetSlugs.has(f.source_markdown_slug))) {
         surviving.add(claimKey(f));
+        held.add('', f);
       }
     } else {
-      candidates.add(claimKey(f));
+      candidates.set(claimKey(f), f);
     }
   }
-  const toCheck = [...candidates].filter(h => !surviving.has(h));
+  const toCheck: string[] = [];
+  for (const [key, f] of candidates) {
+    if (held.has('', f)) surviving.add(key);
+    else toCheck.push(key);
+  }
   if (!toCheck.length) return surviving;
   const excludeSlugList = [...excludeSlugs].sort(byCodepoint);
   const rows = await tx.executeRaw<{ claim_key: string }>(
-    `SELECT DISTINCT gbrain_fact_fingerprint(other.fact) || '|' || gbrain_fact_marks(other.fact) AS claim_key
-       FROM facts other
+    `SELECT DISTINCT k.claim_key
+       FROM unnest($2::text[]) AS k(claim_key)
+       JOIN facts other
+         ON gbrain_fact_fingerprint(other.fact) = left(k.claim_key, 64)
+        AND (length(k.claim_key) = 64 OR gbrain_fact_marks_cover(substr(k.claim_key, 66), gbrain_fact_marks(other.fact)))
        LEFT JOIN pages op
          ON other.source_markdown_slug IS NOT NULL
         AND op.source_id = other.source_id
         AND op.slug = other.source_markdown_slug
       WHERE other.source_id = $1
-        AND ${claimKeysMatchSql('other.fact', '$2')}
         AND other.expired_at IS NULL
         AND NOT (other.id = ANY($3::bigint[]))
         AND (${notExcludedSlugSql('other', '$4', '$5')})
@@ -628,21 +636,21 @@ function planDerivedFactTombstones(
   deletedTargetSlugs: ReadonlySet<string>,
   survivingFactHashes: ReadonlySet<string>,
 ) {
-  const survivingSupportKeys = new Set<string>();
-  const survivingWildcardKeys = new Set<string>();
+  const survivingSupport = new ClaimSet();
+  const survivingAnySubject = new ClaimSet();
   for (const f of facts) {
     const id = Number(f.id);
     if (!hasSurvivingInput.has(id) && !collidingIds.has(id)) continue;
     if (f.source_markdown_slug && (excludeSlugs.has(f.source_markdown_slug) || deletedTargetSlugs.has(f.source_markdown_slug))) continue;
-    survivingWildcardKeys.add(`${f.visibility}\u0000${claimKey(f)}`);
+    survivingAnySubject.add(f.visibility, f);
     for (const subject of subjectsForDerivedFact(f)) {
-      survivingSupportKeys.add(`${f.visibility}\u0000${subject}\u0000${claimKey(f)}`);
+      survivingSupport.add(`${f.visibility}\u0000${subject}`, f);
     }
   }
-  const hasSurvivingSupport = (visibility: string, subject: string, key: string): boolean =>
-    survivingSupportKeys.has(`${visibility}\u0000${subject}\u0000${key}`)
-    || survivingSupportKeys.has(`${visibility}\u0000*\u0000${key}`)
-    || (subject === '*' && survivingWildcardKeys.has(`${visibility}\u0000${key}`));
+  const hasSurvivingSupport = (visibility: string, subject: string, f: DerivedFactRow): boolean =>
+    survivingSupport.has(`${visibility}\u0000${subject}`, f)
+    || survivingSupport.has(`${visibility}\u0000*`, f)
+    || (subject === '*' && survivingAnySubject.has(visibility, f));
 
   const tombstonedKeySet = new Set<string>();
   const tombstonedFacts: DerivedTombstoneEntry[] = [];
@@ -657,7 +665,7 @@ function planDerivedFactTombstones(
     if (hasSurvivingInput.has(id) || collidingIds.has(id)) continue;
     const subjects = subjectsForDerivedFact(f);
     const unsuppressedSubjects = subjects.filter(
-      subject => !hasSurvivingSupport(f.visibility, subject, claimKey(f)),
+      subject => !hasSurvivingSupport(f.visibility, subject, f),
     );
     const pageSubjectSuppressed = !!f.source_markdown_slug && !unsuppressedSubjects.includes(f.source_markdown_slug);
     if (!unsuppressedSubjects.length || pageSubjectSuppressed) {
@@ -889,7 +897,7 @@ export async function scrubDerivedPageFacts(
       if (widenedColliding.has(id)) continue;
       for (const visibility of visibilities) {
         for (const subject of subjectsForDerivedFact(df)) {
-          if (hasSurvivingSupport(visibility, subject, claimKey(df))) continue;
+          if (hasSurvivingSupport(visibility, subject, df)) continue;
           const k = `${visibility}\u0000${subject}\u0000${claimKey(df)}`;
           if (tombstonedKeySet.has(k)) continue;
           tombstonedKeySet.add(k);

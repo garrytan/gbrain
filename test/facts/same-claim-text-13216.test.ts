@@ -49,6 +49,7 @@ const DIFFERENT: ReadonlyArray<readonly [string, readonly string[]]> = [
 const SAME: ReadonlyArray<readonly [string, string, string]> = [
   ['English', 'Alice Example runs the “Berlin” office.', 'Alice Example runs the “Berlin” office.'],
   ['German', 'Alice Beispiel arbeitet zu Hause.', ' Alice Beispiel arbeitet zu Hause.\u00a0'],
+  ['a sentence without its capital, and an extra space', 'Meets Bob Example on Mondays.', 'meets  Bob Example on Mondays.'],
 ];
 
 describe('sameClaimText', () => {
@@ -71,6 +72,9 @@ describe('sameClaimText', () => {
       ['No, more tests are needed.', 'No more tests are needed.'],
       ['The model accepts x².', 'The model accepts x2.'],
       ['Alice Example wants to polish the table.', 'Alice Example wants to Polish the table.'],
+      ['Mg levels rose.', 'mg levels rose.'],
+      ['US staff left early.', 'Us staff left early.'],
+      ['The Berlin office closed.', 'The berlin office closed.'],
       ['Alice Example is a re-former.', 'Alice Example is a reformer.'],
       ['', '.'],
     ] as const) expect([a, sameClaimText(a, b), sameClaimText(b, a)]).toEqual([a, false, false]);

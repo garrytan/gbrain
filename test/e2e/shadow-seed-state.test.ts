@@ -122,7 +122,9 @@ d('shadow seed of the identity, link, purge and token relations from Postgres', 
       await store.close();
     }
     expect(record.relations.entity_identities?.unmapped_columns).toEqual(['id']);
-    for (const relation of STATE_RELATIONS.filter(r => r !== 'entity_identities')) expect(record.relations[relation]?.unmapped_columns, relation).toEqual([]);
+    // The store keeps no signs: it treats a purge as covering every spelling of the claim.
+    expect(record.relations.fact_purges?.unmapped_columns).toEqual(['marks']);
+    for (const relation of STATE_RELATIONS.filter(r => r !== 'entity_identities' && r !== 'fact_purges')) expect(record.relations[relation]?.unmapped_columns, relation).toEqual([]);
   }, 60_000);
 
   withAddon('a Rust brain shows page_write_guards as a not-copied lock anchor, never a gap', async () => {

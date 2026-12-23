@@ -39,8 +39,7 @@ import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
-import { claimMarks } from './claim-marks.ts';
-import { sameClaimText } from '../facts-fence.ts';
+import { claimMarks, sameClaimText } from '../facts-fence.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { NAME_BREAK_RE } from '../word-pattern.ts';
@@ -509,7 +508,7 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
   for (const r of active) {
     const key = `${r.source_id}\u0000${r.visibility}`;
     partitions.set(key, [...(partitions.get(key) ?? []), { id: r.id, fact: r.fact, entity_slug: r.entity_slug, attributed_to: r.attributed_to,
-      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint ?? fingerprints.get(r.id) ?? null }]);
+      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint || fingerprints.get(r.id) || null }]);
   }
   const members = new Map<number, number>();
   for (const [key, part] of partitions) await collapseHotFacts(engine, key.slice(0, key.indexOf('\u0000')), part, members, scope);

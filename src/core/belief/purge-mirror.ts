@@ -39,7 +39,7 @@ import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons, redactGitEffectReasons } from '../facts/purge-reasons.ts';
 import { reasonNeedle } from '../facts/purge-verify.ts';
 import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from '../facts/withdrawal-discovery.ts';
-import { claimKey, FACT_LEDGER_MARKS_SQL, readClaimKey } from '../facts/claim-marks.ts';
+import { claimKey, ClaimSet, FACT_LEDGER_MARKS_SQL, readClaimKey } from '../facts/claim-marks.ts';
 import { ledgerMarksSql, ownedMemoryPageRowSql, ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { escapeClaimCell } from '../fence-shared.ts';
 import { scrubGenerationLedger } from '../generations/ledger-scrub.ts';
@@ -269,7 +269,7 @@ async function findFactReplayRows(tx: BrainEngine, intent: PurgeMirrorIntent): P
   for (const scope of scopes) {
     const rows = await tx.executeRaw<{ id: number; fact: string; slug: string | null; entity_slug: string | null }>(
       `SELECT id, fact, source_markdown_slug AS slug, entity_slug FROM facts WHERE source_id = $1
-        AND gbrain_fact_fingerprint(fact) = $2 AND ($5 = '*' OR gbrain_fact_marks(fact) = $5) AND visibility = $3
+        AND gbrain_fact_fingerprint(fact) = $2 AND ($5 = '*' OR gbrain_fact_marks_cover($5, gbrain_fact_marks(fact))) AND visibility = $3
         AND ($4 = '*' OR entity_slug = $4
           OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')})
           OR ((${holdingSlugSql('facts.source_markdown_slug')} OR ${ownedMemoryPageRowSql('facts')}) AND facts.source_markdown_slug = $4))
@@ -288,7 +288,7 @@ async function findFactReplayRows(tx: BrainEngine, intent: PurgeMirrorIntent): P
       `SELECT DISTINCT k.id, k.claim, k.page_id FROM takes k JOIN pages p ON p.id = k.page_id
         WHERE p.source_id = $1 AND (
           k.id IN (SELECT consolidated_into FROM facts WHERE id = ANY($4::bigint[]) AND consolidated_into IS NOT NULL)
-          OR (gbrain_fact_fingerprint(k.claim) = $2 AND ($5 = '*' OR gbrain_fact_marks(k.claim) = $5) AND ($3 = '*' OR p.slug = $3))
+          OR (gbrain_fact_fingerprint(k.claim) = $2 AND ($5 = '*' OR gbrain_fact_marks_cover($5, gbrain_fact_marks(k.claim))) AND ($3 = '*' OR p.slug = $3))
         )`,
       [intent.source_id, scope.fact_hash, scope.subject, scopeIds, scope.marks ?? '*'],
     );
@@ -654,10 +654,9 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       }
     }
     if (scrub.survivingFactHashes.length) {
-      const survivingSet = new Set(scrub.survivingFactHashes);
-      for (let i = fps.length - 1; i >= 0; i--) {
-        if (survivingSet.has(fps[i]!) || (fps[i]!.length === 64 && scrub.survivingFactHashes.some(key => key.startsWith(fps[i]!)))) fps.splice(i, 1);
-      }
+      const surviving = new ClaimSet();
+      for (const key of scrub.survivingFactHashes) surviving.add('', readClaimKey(key));
+      for (let i = fps.length - 1; i >= 0; i--) if (surviving.has('', readClaimKey(fps[i]!))) fps.splice(i, 1);
     }
     for (const hash of scrub.tombstonedHashes) if (!fps.includes(hash)) fps.push(hash);
   }

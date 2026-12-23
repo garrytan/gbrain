@@ -28,7 +28,7 @@ import type { LegacyUnscopedRead } from './brands.ts';
 /** Whether a purge tombstone of the source at `visibility` names the fingerprint of `claim` for subject '*' or `entitySlug`. */
 export async function isFactPurged(exec: LegacyUnscopedRead, sourceId: string, visibility: string, claim: string, entitySlug: string | null): Promise<boolean> {
   const rows = await exec.executeRaw(`SELECT 1 FROM fact_purges WHERE source_id=$1 AND visibility=$2 AND fact_hash=gbrain_fact_fingerprint($3)
-    AND (subject = '*' OR subject = $4::text) AND (fact_purges.marks = '*' OR fact_purges.marks = gbrain_fact_marks($3)) LIMIT 1`, [sourceId, visibility, claim, entitySlug]);
+    AND (subject = '*' OR subject = $4::text) AND (fact_purges.marks = '*' OR gbrain_fact_marks_cover(fact_purges.marks, gbrain_fact_marks($3))) LIMIT 1`, [sourceId, visibility, claim, entitySlug]);
   return rows.length > 0;
 }
 
@@ -52,7 +52,7 @@ export interface TakeClaimRow { row_num: number; claim: string }
 export async function listPurgedTakeRows(exec: LegacyUnscopedRead, sourceId: string, takes: readonly TakeClaimRow[], subject: string | null): Promise<number[]> {
   const rows = await exec.executeRaw<{ row_num: number }>(`SELECT DISTINCT i.row_num
       FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer, claim text)
-      JOIN take_purges p ON p.source_id=$1 AND p.claim_hash=gbrain_fact_fingerprint(i.claim) AND (p.marks = '*' OR p.marks = gbrain_fact_marks(i.claim))
+      JOIN take_purges p ON p.source_id=$1 AND p.claim_hash=gbrain_fact_fingerprint(i.claim) AND (p.marks = '*' OR gbrain_fact_marks_cover(p.marks, gbrain_fact_marks(i.claim)))
         AND ($3::text IS NULL OR p.subject='*' OR p.subject=$3::text)`,
     [sourceId, JSON.stringify(takes.map(t => ({ row_num: t.row_num, claim: t.claim }))), subject]);
   return rows.map(r => Number(r.row_num));
@@ -60,7 +60,7 @@ export async function listPurgedTakeRows(exec: LegacyUnscopedRead, sourceId: str
 
 export async function hasCoveringFactWithdrawal(exec: LegacyUnscopedRead, sourceId: string, visibility: string, factHash: string, claim: string, subject: string): Promise<boolean> {
   const rows = await exec.executeRaw(`SELECT 1 FROM fact_withdrawals
-    WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint($5),gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) AND (fact_withdrawals.marks = '*' OR fact_withdrawals.marks = gbrain_fact_marks($5)) LIMIT 1`,
+    WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint($5),gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) AND (fact_withdrawals.marks = '*' OR gbrain_fact_marks_cover(fact_withdrawals.marks, gbrain_fact_marks($5))) LIMIT 1`,
   [sourceId, visibility, factHash, subject, claim]);
   return rows.length > 0;
 }
@@ -68,9 +68,9 @@ export async function hasCoveringFactWithdrawal(exec: LegacyUnscopedRead, source
 export async function isFactWithdrawn(exec: LegacyUnscopedRead, sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null): Promise<boolean> {
   const rows = await exec.executeRaw(`SELECT 1 FROM fact_withdrawals
     WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
-      AND (subject = '*' OR subject = $4::text OR subject = $5::text) AND (fact_withdrawals.marks = '*' OR fact_withdrawals.marks = gbrain_fact_marks($3))
+      AND (subject = '*' OR subject = $4::text OR subject = $5::text) AND (fact_withdrawals.marks = '*' OR gbrain_fact_marks_cover(fact_withdrawals.marks, gbrain_fact_marks($3)))
     UNION ALL SELECT 1 FROM fact_purges WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3))
-      AND (subject = '*' OR subject = $4::text) AND (fact_purges.marks = '*' OR fact_purges.marks = gbrain_fact_marks($3)) LIMIT 1`, [sourceId, visibility, claim, entitySlug, memberPage]);
+      AND (subject = '*' OR subject = $4::text) AND (fact_purges.marks = '*' OR gbrain_fact_marks_cover(fact_purges.marks, gbrain_fact_marks($3))) LIMIT 1`, [sourceId, visibility, claim, entitySlug, memberPage]);
   return rows.length > 0;
 }
 

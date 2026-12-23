@@ -9,7 +9,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { applyCaptureDedup } from '../../src/core/facts/capture-dedup.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../../src/core/facts/audit-sources.ts';
 import { replaceConversationFacts } from '../../src/core/facts/conversation-publication.ts';
-import { claimMarks } from '../../src/core/facts/claim-marks.ts';
+import { claimMarks } from '../../src/core/facts-fence.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';

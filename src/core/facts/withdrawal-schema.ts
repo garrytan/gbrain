@@ -1,5 +1,5 @@
 import { requireLedgerPoliciesSql } from '../derived-state-maintainers.ts';
-import { FACT_MARKS_FUNCTION_SQL } from './claim-marks.ts';
+import { FACT_MARKS_FUNCTION_SQL, FACT_MARKS_FUNCTION_STATEMENTS, FACT_WITHDRAWALS_KEY_SQL, LEDGER_ID_FUNCTION_SQL, ledgerIdColumnSql } from './claim-marks.ts';
 
 /**
  * Characters folded to a space before hashing, so punctuation variants of one
@@ -86,7 +86,7 @@ export function ownedMemoryPageRowSql(r: string): string {
  * was forgotten or purged. '*' covers every spelling: rows from before the column (v361) and from a gbrain that does not know it.
  */
 export function ledgerMarksSql(l: string, text: string): string {
-  return `(${l}.marks = '*' OR ${l}.marks = gbrain_fact_marks(${text}))`;
+  return `(${l}.marks = '*' OR gbrain_fact_marks_cover(${l}.marks, gbrain_fact_marks(${text})))`;
 }
 
 /** `alias.marks`, or '*' on a brain whose schema predates the column (v361), for a read that may run before the migration. */
@@ -115,9 +115,9 @@ export function withdrawalCoversRowSql(w: string, f: string, unbacked = unbacked
 }
 
 /**
- * withdrawalCoversRowSql in two parts that each keep a fact_withdrawals_pkey probe: the rule holds exactly when `keyed`
+ * withdrawalCoversRowSql in two parts that each keep a fact_withdrawals_claim_idx probe: the rule holds exactly when `keyed`
  * holds, or `rowUnbacked` holds for `f` and `subjectReachesUnbacked` for `w` and `f`. `keyed` is every arm but the
- * unbacked-entity one, behind a subject list the primary key can probe. The unbacked-entity test reads `pages`, so it
+ * unbacked-entity one, behind a subject list that index can probe. The unbacked-entity test reads `pages`, so it
  * gates the second probe from outside: inside the withdrawal subquery it would cost the probe its (visibility, fact_hash)
  * Index Cond. `subjectReachesUnbacked` leaves out what `keyed` covers, which also keeps Postgres from hashing that probe
  * over every withdrawal of the source.
@@ -162,6 +162,7 @@ export const FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION
     $fn$`;
 
 export const FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
+  LEDGER_ID_FUNCTION_SQL,
   `CREATE TABLE IF NOT EXISTS fact_withdrawals (
     source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
     visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
@@ -169,15 +170,19 @@ export const FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
     fact_hash TEXT NOT NULL,
     marks TEXT NOT NULL DEFAULT '*',
     withdrawn_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (source_id, visibility, subject, fact_hash, marks)
+    ${ledgerIdColumnSql('fact_withdrawals')},
+    PRIMARY KEY (claim_id)
   )`,
   ...FACT_FINGERPRINT_FUNCTION_STATEMENTS,
-  FACT_MARKS_FUNCTION_SQL,
+  ...FACT_MARKS_FUNCTION_STATEMENTS,
   FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL,
   `DROP TRIGGER IF EXISTS facts_preserve_withdrawal ON facts`,
   `CREATE TRIGGER facts_preserve_withdrawal BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON facts
     FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`,
 ] as const;
+
+/** The ledger and the function its key is computed with, for the schema files. */
+export const FACT_WITHDRAWALS_TABLE_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.slice(0, 2).join(';\n') + ';';
 
 export const FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(';\n') + ';\n';
 
@@ -186,15 +191,13 @@ export const FACT_WITHDRAWAL_BACKFILL_SQL = `INSERT INTO fact_withdrawals(source
   SELECT source_id, visibility, gbrain_fact_fingerprint(fact), '*', min(expired_at)
   FROM facts f WHERE expired_at IS NOT NULL AND context LIKE '%forgotten:%'
     AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility
-      AND w.fact_hash = gbrain_fact_fingerprint(f.fact) AND w.marks = gbrain_fact_marks(f.fact))
+      AND w.fact_hash = gbrain_fact_fingerprint(f.fact) AND gbrain_fact_marks_cover(w.marks, gbrain_fact_marks(f.fact)))
   GROUP BY source_id, visibility, gbrain_fact_fingerprint(fact)
   ON CONFLICT DO NOTHING`;
 
 /** Subject-scoped withdrawal keys; existing rows keep the source-wide '*' subject. */
 export const FACT_WITHDRAWAL_SUBJECT_SQL = `ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT '*';
-ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
-ALTER TABLE fact_withdrawals DROP CONSTRAINT IF EXISTS fact_withdrawals_pkey;
-ALTER TABLE fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash, marks);
+${FACT_MARKS_FUNCTION_SQL};${FACT_WITHDRAWALS_KEY_SQL}
 ` + FACT_WITHDRAWAL_SCHEMA_SQL;
 
 /**

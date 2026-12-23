@@ -15,7 +15,7 @@
  *    `(source_id, visibility)`-only Merge Anti Join impossible on an unanalyzed
  *    `fact_withdrawals` table. Point lookups and correlated SubPlans pass
  *    `keyMatch: 'equal'` (also the default for `isWithdrawnFactSql`) to keep
- *    the leading `(source_id, visibility)` prefix in `fact_withdrawals_pkey`
+ *    the leading `(source_id, visibility)` prefix in `fact_withdrawals_claim_idx`
  *    Index Cond.
  */
 
@@ -41,7 +41,7 @@ export interface FactWithdrawalMatchOpts {
   /**
    * Optional constant source_id SQL expression (e.g. '$1') when the outer query
    * already pins `f.source_id = $1`. Emits `w.source_id = <sourceIdExpr>` so
-   * Postgres narrows fact_withdrawals to that single source via its PK prefix
+   * Postgres narrows fact_withdrawals to that single source via that index's prefix
    * without making source_id a join key against `f`.
    */
   sourceIdExpr?: string;
@@ -50,7 +50,7 @@ export interface FactWithdrawalMatchOpts {
    * with IS NOT DISTINCT FROM so w.fact_hash is the sole hash-/merge-joinable
    * equality in multi-row anti-joins.
    * 'equal' (default for isWithdrawnFactSql; explicit opt-in for point UPDATEs
-   * and correlated SubPlans): compares with = so fact_withdrawals_pkey keeps
+   * and correlated SubPlans): compares with = so fact_withdrawals_claim_idx keeps
    * its leading (source_id, visibility) Index Cond.
    */
   keyMatch?: 'distinct' | 'equal';

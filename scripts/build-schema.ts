@@ -30,7 +30,7 @@ import { dirname, join, resolve } from 'node:path';
 import { SOURCE_INGESTION_RECEIPTS_SCHEMA_PG_SQL, SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL } from '../src/core/company-brain/receipt-schema.ts';
 import { FTS_INPUT_FUNCTION_SQL } from '../src/core/fts-language.ts';
 import { PAGE_RETRIEVALS_FORGET_FUNCTION_SQL } from '../src/core/derived-state-maintainers.ts';
-import { FACT_WITHDRAWAL_SCHEMA_STATEMENTS } from '../src/core/facts/withdrawal-schema.ts';
+import { FACT_WITHDRAWALS_TABLE_SQL } from '../src/core/facts/withdrawal-schema.ts';
 import { GRANT_AUDIT_SCHEMA_SQL } from '../src/core/grants/schema.ts';
 import { LEASE_TOKEN_SCHEMA_SQL } from '../src/core/lease-schema.ts';
 import { LINK_TEMPORAL_SCHEMA_SQL } from '../src/core/link-temporal-schema.ts';
@@ -90,9 +90,9 @@ export const FRAGMENTS: readonly Fragment[] = [
   { source: 'src/core/grants/schema.ts', expr: 'GRANT_AUDIT_SCHEMA_SQL', postgres: GRANT_AUDIT_SCHEMA_SQL, pglite: GRANT_AUDIT_SCHEMA_SQL },
   {
     source: 'src/core/facts/withdrawal-schema.ts',
-    expr: 'FACT_WITHDRAWAL_SCHEMA_STATEMENTS[0]',
-    postgres: `${FACT_WITHDRAWAL_SCHEMA_STATEMENTS[0]};`,
-    pglite: `${FACT_WITHDRAWAL_SCHEMA_STATEMENTS[0]};`,
+    expr: 'FACT_WITHDRAWALS_TABLE_SQL',
+    postgres: FACT_WITHDRAWALS_TABLE_SQL,
+    pglite: FACT_WITHDRAWALS_TABLE_SQL,
   },
   { source: 'src/core/lease-schema.ts', expr: 'LEASE_TOKEN_SCHEMA_SQL', postgres: LEASE_TOKEN_SCHEMA_SQL, pglite: LEASE_TOKEN_SCHEMA_SQL },
   { source: 'src/core/page-body/schema.ts', expr: 'PAGE_BODY_SCHEMA_SQL', postgres: PAGE_BODY_SCHEMA_SQL, pglite: PAGE_BODY_SCHEMA_SQL },

@@ -418,7 +418,7 @@ async function filterRederiveHiddenInserts(
         ON f.source_id = $1
        AND f.source_markdown_slug = $2
        AND gbrain_fact_fingerprint(f.fact) = incoming.fp
-       AND gbrain_fact_marks(f.fact) = incoming.marks
+       AND gbrain_fact_marks_cover(incoming.marks, gbrain_fact_marks(f.fact))
       LEFT JOIN pages p
         ON p.source_id = $1
        AND p.slug = $2
