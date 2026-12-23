@@ -190,13 +190,12 @@ export function unionExtractableTypes(packExtractable: Iterable<string>, packExc
  * gbrain-base via the legacy-floor union. Fail-soft: any pack-load error falls
  * back to the legacy floor.
  */
-async function resolveExtractableTypes(): Promise<string[]> {
+async function resolveExtractableTypes(engine: BrainEngine, sourceId: string): Promise<string[]> {
   let packExtractable: Iterable<string> = [], packExcluded: Iterable<string> = [];
   try {
-    const { loadConfig } = await import('../config.ts');
-    const { loadActivePack } = await import('../schema-pack/load-active.ts');
+    const { loadActivePackForEngine } = await import('../schema-pack/engine-resolution.ts');
     const { extractableTypesFromPack, nonExtractableTypesFromPack } = await import('../schema-pack/extractable.ts');
-    const resolved = await loadActivePack({ cfg: loadConfig(), remote: false });
+    const resolved = await loadActivePackForEngine(engine, { remote: false, sourceId });
     packExtractable = extractableTypesFromPack(resolved.manifest); packExcluded = nonExtractableTypesFromPack(resolved.manifest);
   } catch {
     // Pack unavailable (test seams, bootstrap) — legacy floor only.
@@ -436,7 +435,7 @@ export async function discoverExtractablePages(
     UNION ALL
     (SELECT ${cols}, 1 AS side FROM pages p WHERE ${where} ORDER BY p.updated_at ASC, p.id ASC LIMIT ($4::int / 2))) u LIMIT $4`;
   try {
-    const params: unknown[] = [sourceId, await resolveExtractableTypes(), MIN_PAGE_CHARS_FOR_EXTRACTION, limit, await currentHoldIds(engine, 'atom')];
+    const params: unknown[] = [sourceId, await resolveExtractableTypes(engine, sourceId), MIN_PAGE_CHARS_FOR_EXTRACTION, limit, await currentHoldIds(engine, 'atom')];
     if (hasFilter) params.push(affectedSlugs);
     const raw = await engine.executeRaw<{ id: number; knowledge_revision: string; source_incarnation: string; slug: string; content_hash: string; updated_ms: number; side: number }>(sql, params);
     const newest = raw.filter(r => Number(r.side) === 0).sort((a, b) => Number(b.updated_ms) - Number(a.updated_ms) || Number(b.id) - Number(a.id));
@@ -482,17 +481,21 @@ export async function countExtractAtomsBacklog(
   opts: { signal?: AbortSignal; sourcePolicy?: 'apply' | 'excluded' } = {},
 ): Promise<number | null> {
   try {
-    // Two modes: scoped (the phase's per-source `remaining`) vs brain-wide
-    // (doctor — matches the conversation-facts check's cross-source posture).
-    // The atom must live in the SAME source as the page either way, so the
-    // brain-wide form keys the NOT EXISTS on `atom.source_id = p.source_id`.
-    const scoped = sourceId !== undefined;
+    // Each source can select a different pack, including for doctor's brain-wide count.
+    if (sourceId === undefined) {
+      let total = 0;
+      for (const id of await engine.listSourceIds()) {
+        const count = await countExtractAtomsBacklog(engine, id, opts);
+        if (count === null) return null;
+        total += count;
+      }
+      return total;
+    }
     const connectorExclusion = await connectorAtomExclusionSql(engine);
     const holdIds = await currentHoldIds(engine, 'atom');
     const sourcePolicy = opts.sourcePolicy === 'excluded' ? SOURCE_ATOM_OPTED_OUT_SQL : SOURCE_ATOM_OPT_OUT_SQL;
     const renamed = renamedPrivateReofferSql();
-    const sql = scoped
-      ? `SELECT COUNT(*) AS cnt FROM pages p
+    const sql = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.source_id = $1
            AND p.type = ANY($2::text[])
            AND p.deleted_at IS NULL
@@ -506,26 +509,10 @@ export async function countExtractAtomsBacklog(
            ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamed})
            ${connectorExclusion}
            ${sourcePolicy}
-           ${heldAtomInputExclusionSql('$5')}`
-      : `SELECT COUNT(*) AS cnt FROM pages p
-         WHERE p.type = ANY($1::text[])
-           AND p.deleted_at IS NULL
-           AND p.content_hash IS NOT NULL
-           AND COALESCE(p.frontmatter->>'imported_from',   '') <> 'markdown-greenfield'
-           AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
-           ${RAW_SOURCE_HOLDER_EXCLUSION_SQL}
-           AND ${minCompiledTruthChars('$2')}
-           AND ((TRUE ${managedAtomDiscoverySql('$3::integer')}
-           ${pageScanStateExclusionSql('$3::integer')}
-           ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamed})
-           ${connectorExclusion}
-           ${sourcePolicy}
-           ${heldAtomInputExclusionSql('$4')}`;
-    const extractableTypes = await resolveExtractableTypes();
+           ${heldAtomInputExclusionSql('$5')}`;
+    const extractableTypes = await resolveExtractableTypes(engine, sourceId);
     const maxInputChars = await resolveExtractAtomsInputCap(engine);
-    const params = scoped
-      ? [sourceId, extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds]
-      : [extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds];
+    const params = [sourceId, extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds];
     const rows = await engine.executeRaw<{ cnt: string | number }>(sql, params, { signal: opts.signal });
     return Number(rows[0]?.cnt ?? 0);
   } catch (err) {

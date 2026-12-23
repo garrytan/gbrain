@@ -322,7 +322,6 @@ src/core/cycle/derived-write-through.ts	process_env	1	W7: the commit-lock marker
 src/core/cycle/derived-write-through.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/cycle/edge-contradictions.ts	process_env	1	W6: settings plane out of the core
 src/core/cycle/extract-atoms-generation.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/cycle/extract-atoms.ts	load_config	1	W6: settings plane out of the core
 src/core/cycle/extract-facts.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/cycle/extract-takes.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/cycle/filing-rules.ts	fs_import	1	W7: filesystem boundary moves to the local app
