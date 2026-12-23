@@ -84,7 +84,7 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
   const refuseLocalWork=():void=>{
     const only=input.operation==='reclone'&&existsSync(target)?workOnlyInCheckout(target,url,hooks.remoteTips):[];
     if(only.length)throw opError('writer_manifest_mismatch','The checkout holds work that a fresh clone would not have, so it was not replaced.',
-      `Nothing was recloned. Only ${target} has: ${only.slice(0,10).join(', ')}${only.length>10?` and ${only.length-10} more`:''}. Ask the user: commit and push what should stay or move it elsewhere, remove the rest, then run gbrain sources reclone ${input.sourceId} again. For a branch or tag the remote already has, run git fetch there first.`,
+      `Nothing was recloned. Only ${target} has: ${only.slice(0,10).join(', ')}${only.length>10?` and ${only.length-10} more`:''}. Ask the user: commit and push what should stay or move it elsewhere, remove the rest, then run gbrain sources reclone ${input.sourceId} again. For a branch or tag the remote already has, run git fetch there first (git fetch --prune drops the copies of branches the remote deleted).`,
       {fix:writerStatusFix(input.sourceId)});
   };
   if(input.dryRun)refuseLocalWork();

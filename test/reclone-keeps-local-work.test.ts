@@ -76,12 +76,16 @@ for (const flavor of ['pglite', ...(databaseUrl ? ['postgres'] : [])]) describe(
   const only: Array<[string, string, (checkout: string, remote: string) => void]> = [
     ['a page gbrain saved and nobody committed', 'notes/beta.md', c => save(c, 'notes/beta.md')],
     ['a file in a folder named like a gbrain marker', 'notes/.gbrain-managed/note.md', c => save(c, 'notes/.gbrain-managed/note.md')],
+    ['the same file after git add', 'notes/.gbrain-managed/note.md', c => { save(c, 'notes/.gbrain-managed/note.md'); git(c, 'add', '.'); }],
+    ['an edit of such a file that was pushed before', 'notes/.gbrain-managed/note.md', c => { commit(c, 'notes/.gbrain-managed/note.md'); git(c, 'push', '-q'); save(c, 'notes/.gbrain-managed/note.md', 'edited\n'); }],
     ['a staged edit that is no longer on disk', 'the staged version of alpha.md', c => { save(c, 'alpha.md', '# Alpha\ndraft\n'); git(c, 'add', 'alpha.md'); save(c, 'alpha.md', '# Alpha\n'); }],
     ['a staged new file that is no longer on disk', 'the staged version of new.md', c => { save(c, 'new.md'); git(c, 'add', 'new.md'); rmSync(join(c, 'new.md')); }],
     ['a stash', 'a Git stash', c => stash(c, 'stashed\n')],
     ['an older stash behind one that was pushed', 'a Git stash', c => { stash(c, 'first\n'); stash(c, 'second\n'); git(c, 'push', '-q', 'origin', 'refs/stash:refs/heads/saved'); }],
     ['a commit on another branch', 'commits on branch draft', c => onBranch(c, 'draft')],
     ['a branch the remote has deleted since', 'commits on branch draft', (c, remote) => { onBranch(c, 'draft'); git(c, 'push', '-q', 'origin', 'draft'); git(remote, 'branch', '-qD', 'draft'); }],
+    ['a branch only fetched, which the remote has deleted since', 'commits of origin/draft', (c, remote) => {
+      onBranch(c, 'draft'); git(c, 'push', '-q', 'origin', 'draft'); git(c, 'branch', '-qD', 'draft'); git(remote, 'branch', '-qD', 'draft'); }],
     ['a branch that was merged and taken back without a push', 'commits on branch draft', c => { onBranch(c, 'draft'); git(c, 'merge', '-q', '--no-ff', '-m', 'merge', 'draft'); git(c, 'revert', '-m', '1', '--no-edit', 'HEAD'); }],
     ['a commit under a tag', 'the tag kept', c => { git(c, 'checkout', '-q', '--detach'); commit(c, 'tagged.md'); git(c, 'tag', 'kept'); git(c, 'checkout', '-q', 'main'); }],
     ['a note in a tag on a pushed commit', 'the tag kept', c => { git(c, 'tag', '-a', 'kept', '-m', 'a note'); }],
@@ -165,6 +169,17 @@ for (const flavor of ['pglite', ...(databaseUrl ? ['postgres'] : [])]) describe(
       if (at === 'prepared') [{ version }] = await engine.executeRaw<{ version: string }>("SELECT recovery->>'version' AS version FROM persistence_topology_changes WHERE recovery IS NOT NULL") as [{ version: string }];
     } });
     expect(version).toBe('2'); // it accepts 1 only
+  }), T);
+
+  test('a note saved while the remote is asked about branches is seen', () => fixture(async ({ checkout, remote, reclone }) => {
+    git(checkout, 'branch', 'old');
+    let asked = 0;
+    const remoteTips = () => {
+      if (++asked === 3) save(join(dirname(checkout), beside(checkout).find(name => name.includes('.gbrain-old-'))!), 'late.md');
+      return new Set(git(remote, 'for-each-ref', '--format=%(objectname)').split('\n'));
+    };
+    await expect(reclone({ remoteTips })).rejects.toMatchObject({ code: 'recovery_required', suggestion: expect.stringContaining('late.md') });
+    expect(asked).toBeGreaterThanOrEqual(3);
   }), T);
 
   test('a branch is not taken as pushed when the remote cannot be read', () => fixture(async ({ checkout, reclone }) => {

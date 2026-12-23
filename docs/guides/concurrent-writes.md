@@ -860,7 +860,8 @@ in Git, staged content, stashes, branches and tags the remote doesn't have, and
 linked working copies. If there are other branches or tags, it asks the remote.
 It checks again right before the swap and before it deletes a folder. Files Git
 ignores, such as `.env`, are deleted without a question; copy them first. So are
-commits that only `git reflog` still shows. Don't save into the checkout while
+commits that only `git reflog` still shows, and commits of the checked-out branch
+when its files are the same as the remote's. Don't save into the checkout while
 the command runs: a file saved in the instant of the deletion is lost.
 Incomplete directory
 replacement blocks that root until its recorded recovery finishes. Neither

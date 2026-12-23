@@ -12,7 +12,7 @@ import { GIT_ENV, durableSsrfFlags } from '../git-transport.ts';
 import { hardenedGitSync, unbornHead } from '../hardened-git.ts';
 import { opError } from '../ops/contract.ts';
 import { isPhysicalRootMetadata } from './root-metadata.ts';
-import { GIT_LIMITS, detectManifestScope } from './worktree-manifest.ts';
+import { GIT_LIMITS, detectManifestScope, manifestSkips } from './worktree-manifest.ts';
 
 /** Reads the object ids of the branches and tags a remote has now; null when it can't be read. */
 export type RemoteTips = (url: string) => ReadonlySet<string> | null;
@@ -32,7 +32,8 @@ export function readRemoteTips(url: string): ReadonlySet<string> | null {
 /**
  * One name for each thing only `root` holds; empty when there is none, and for a directory without Git, whose manifest
  * covers every file. `url` is the repository the fresh clone comes from. It is asked only when the checkout has a branch
- * or tag besides the checked-out one, because a tracking ref here can name a branch the remote has since lost.
+ * or tag besides the checked-out one, because a tracking ref here can name a branch the remote has since lost. The files
+ * are listed last, so that a slow remote doesn't leave time for a save nobody sees.
  */
 export function workOnlyInCheckout(root: string, url: string | null, remoteTips: RemoteTips = readRemoteTips): string[] {
   const canonical = realpathSync(root);
@@ -42,10 +43,14 @@ export function workOnlyInCheckout(root: string, url: string | null, remoteTips:
     if (!run.ok) throw unreadable(canonical);
     return run.stdout.toString('utf8');
   };
+  const history = [...localRefs(read, () => (url ? remoteTips(url) : null) ?? new Set()), ...otherWorkingCopies(read)];
+  const staged = stagedOnly(canonical, read);
+  const notGbrains = (rel: string) => rel !== '' && rel !== '.gbrain-managed' && !isPhysicalRootMetadata(basename(rel));
+  // The manifest can't compare a file in a folder named like one of gbrain's markers, so one in Git is named too.
+  const uncompared = read(['ls-files', '-z', '--cached']).split('\0').filter(rel => notGbrains(rel) && manifestSkips(rel));
   const caseSensitive = !existsSync(join(canonical, '.GIT'));
-  const files = read(['ls-files', '-z', '--others', '--exclude-standard'], caseSensitive).split('\0')
-    .filter(rel => rel && rel !== '.gbrain-managed' && !isPhysicalRootMetadata(basename(rel)));
-  return [...files, ...stagedOnly(canonical, read), ...otherWorkingCopies(read), ...localRefs(read, () => (url ? remoteTips(url) : null) ?? new Set())];
+  const files = read(['ls-files', '-z', '--others', '--exclude-standard'], caseSensitive).split('\0').filter(notGbrains);
+  return [...files, ...uncompared, ...staged, ...history];
 }
 
 /** Files whose staged content is neither the last commit's nor the one on disk. */
@@ -72,13 +77,17 @@ function otherWorkingCopies(read: (args: string[]) => string): string[] {
   });
 }
 
-/** Stashes, and branches, tags and other refs the remote doesn't have now. */
+/**
+ * Stashes, and branches, tags and other refs the remote doesn't have now. A remote-tracking ref counts too: once the remote
+ * lost that branch, it can be the last copy. Not the one the checked-out branch follows, which is left with that branch.
+ */
 function localRefs(read: (args: string[]) => string, remote: () => ReadonlySet<string>): string[] {
-  const refs = read(['for-each-ref', '--format', '%(HEAD)%(objectname) %(objecttype) %(refname)']).split('\n').filter(Boolean).map(line => {
-    const [oid, type, ref] = line.slice(1).split(' ') as [string, string, string];
-    return { checkedOut: line[0] === '*', oid, type, ref };
+  const refs = read(['for-each-ref', '--format', '%(HEAD)%(objectname) %(objecttype) %(refname) %(upstream) %(symref)']).split('\n').filter(Boolean).map(line => {
+    const [oid, type, ref, upstream, symref] = line.slice(1).split(' ') as [string, string, string, string, string];
+    return { checkedOut: line[0] === '*', oid, type, ref, upstream, symref };
   });
-  const ours = refs.filter(r => !r.checkedOut && !r.ref.startsWith('refs/remotes/') && !r.ref.startsWith(REDACT_BACKUP_REFS));
+  const followed = refs.find(r => r.checkedOut)?.upstream;
+  const ours = refs.filter(r => !r.checkedOut && !r.symref && r.ref !== followed && !r.ref.startsWith(REDACT_BACKUP_REFS));
   const stash = ours.some(r => r.ref === 'refs/stash') ? ['a Git stash'] : [];
   const named = ours.filter(r => r.ref !== 'refs/stash');
   if (!named.length) return stash;
@@ -86,7 +95,8 @@ function localRefs(read: (args: string[]) => string, remote: () => ReadonlySet<s
   const pushed = [...new Set(refs.filter(r => r.type === 'commit' && tips.has(r.oid)).map(r => r.oid))];
   // A tag object or a tagged file is only on the remote when the remote names it; commits may also be inside a branch it has.
   const only = named.filter(r => !tips.has(r.oid) && (r.type !== 'commit' || !pushed.length || read(['rev-list', '-1', '--stdin', r.oid, '--not', ...pushed]).trim() !== ''));
-  return [...stash, ...only.map(({ ref }) => ref.startsWith('refs/heads/') ? `commits on branch ${ref.slice('refs/heads/'.length)}` : ref.startsWith('refs/tags/') ? `the tag ${ref.slice('refs/tags/'.length)}` : ref)];
+  return [...stash, ...only.map(({ ref }) => ref.startsWith('refs/heads/') ? `commits on branch ${ref.slice('refs/heads/'.length)}` : ref.startsWith('refs/tags/') ? `the tag ${ref.slice('refs/tags/'.length)}`
+    : ref.startsWith('refs/remotes/') ? `commits of ${ref.slice('refs/remotes/'.length)}, which the remote no longer has` : ref)];
 }
 
 const unreadable = (canonical: string) => opError('writer_manifest_unsafe', 'Git could not list what only this checkout holds.',
