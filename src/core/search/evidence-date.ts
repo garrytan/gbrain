@@ -33,6 +33,8 @@
  * said, never the event date think shows as content date.
  */
 import { computeEffectiveDate, formatBrainDay } from '../effective-date.ts';
+import { loadDateReading } from '../date-reading.ts';
+import type { DateOrder } from '../written-date.ts';
 import type { PageReadScope } from '../types.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 
@@ -49,6 +51,7 @@ export function pageObservationDate(page: {
   frontmatter?: Record<string, unknown> | null;
   filename?: string | null;
   timeZone?: string | null;
+  dateOrder?: DateOrder;
 }): Date | null {
   const { event_date: _eventDate, ...frontmatter } = page.frontmatter ?? {};
   const invalid = new Date(Number.NaN);
@@ -57,6 +60,7 @@ export function pageObservationDate(page: {
     frontmatter,
     filename: page.filename ?? page.slug.split('/').pop() ?? null,
     timeZone: page.timeZone ?? undefined,
+    dateOrder: page.dateOrder,
     createdAt: invalid,
     updatedAt: invalid,
   });
@@ -128,7 +132,7 @@ export async function loadPageDateHeaders(
   const out = new Map<number, string>();
   const ids = [...new Set(pageIds.filter(id => Number.isInteger(id) && id > 0))];
   if (ids.length === 0) return out;
-  const timeZone = (await engine.getConfig('brain.timezone').catch(() => null))?.trim() || null;
+  const { timeZone = null, dateOrder } = await loadDateReading(engine);
   const missingIds = prefetched ? ids.filter(id => !prefetched.has(id)) : ids;
   const queried = missingIds.length > 0
     ? await engine.executeRaw<PageDateRow>('SELECT id, slug, frontmatter, import_filename FROM pages WHERE id = ANY($1::int[])', [missingIds])
@@ -143,7 +147,7 @@ export async function loadPageDateHeaders(
   rows.push(...queried);
   for (const r of rows) {
     const fm = parseFrontmatterObject(r.frontmatter);
-    const observed = pageObservationDate({ slug: String(r.slug), frontmatter: fm, filename: r.import_filename, timeZone });
+    const observed = pageObservationDate({ slug: String(r.slug), frontmatter: fm, filename: r.import_filename, timeZone, dateOrder });
     out.set(Number(r.id), pageDateHeader(formatBrainDay(observed, timeZone)));
   }
   return out;
@@ -160,8 +164,8 @@ export async function withFactDateHeaders<T extends { id: number; valid_from: st
   onUnavailable: () => void,
 ): Promise<Array<T & { date_header?: string }>> {
   if (!await evidenceDateHeaderEnabled(engine)) return facts;
-  const timeZone = (await engine.getConfig('brain.timezone').catch(() => null))?.trim() || null;
-  const observed = await factObservationDates(engine, facts, timeZone, scope).catch(() => { onUnavailable(); return new Map<number, string>(); });
+  const { timeZone = null, dateOrder } = await loadDateReading(engine);
+  const observed = await factObservationDates(engine, facts, timeZone, scope, dateOrder).catch(() => { onUnavailable(); return new Map<number, string>(); });
   return facts.map(f => ({ ...f, date_header: factDateHeader(f, timeZone, observed.get(f.id)) }));
 }
 
@@ -179,6 +183,7 @@ export async function factObservationDates(
   facts: Array<{ id: number; entity_slug?: string | null; source_id?: string; source_markdown_slug?: string | null }>,
   timeZone: string | null,
   scope: PageReadScope | undefined,
+  dateOrder?: DateOrder,
 ): Promise<Map<number, string>> {
   const out = new Map<number, string>();
   const valid = facts.filter(f => Number.isInteger(f.id) && f.id > 0);
@@ -199,7 +204,7 @@ export async function factObservationDates(
      JOIN unnest($1::text[], $2::text[]) AS w(source_id, slug) ON p.source_id = w.source_id AND p.slug = w.slug WHERE ${policy}`, params);
   const byKey = new Map(pages.map(p => {
     const fm = parseFrontmatterObject(p.frontmatter);
-    const day = formatBrainDay(pageObservationDate({ slug: p.slug, frontmatter: fm, filename: p.import_filename, timeZone }), timeZone);
+    const day = formatBrainDay(pageObservationDate({ slug: p.slug, frontmatter: fm, filename: p.import_filename, timeZone, dateOrder }), timeZone);
     return [`${p.source_id}\u0000${p.slug}`, day] as const;
   }));
   for (const r of wanted) {

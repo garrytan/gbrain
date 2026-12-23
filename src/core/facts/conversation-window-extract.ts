@@ -8,6 +8,8 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine, NewFact } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
+import { loadDateReading } from '../date-reading.ts';
+import type { DateReading } from '../written-date.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import { deriveDateContext } from '../conversation-parser/parse.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
@@ -62,12 +64,12 @@ function segmentValidFrom(extracted: Date | null | undefined, startIso: string |
  * timestamp the parser derived from effective_date (which may be an event
  * date). Otherwise the page's observation date, or null (unknown).
  */
-export function segmentObservationDate(page: Pick<Page, 'slug' | 'frontmatter' | 'effective_date'>, startIso: string | undefined): ObservationDate | null {
+export function segmentObservationDate(page: Pick<Page, 'slug' | 'frontmatter' | 'effective_date'>, startIso: string | undefined, dates: DateReading = {}): ObservationDate | null {
   const day = startIso?.slice(0, 10);
   const context = deriveDateContext({ page: page as Page });
   const explicit = !!day && !day.startsWith('1970-')
     && (context.source === 'explicit' || context.source === 'frontmatter_date' || day !== context.fallbackDate);
-  return explicit ? observationDateFrom(startIso) : resolveObservationDate({ slug: page.slug, frontmatter: page.frontmatter });
+  return explicit ? observationDateFrom(startIso) : resolveObservationDate({ slug: page.slug, frontmatter: page.frontmatter, ...dates });
 }
 
 /**
@@ -96,7 +98,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   if (run.extractor) {
     extracted = await run.extractor(input);
   } else {
-    const extraction = await extractFactsFromTurnWithOutcome({ ...input, observationDate: segmentObservationDate(page, seg.startIso) });
+    const extraction = await extractFactsFromTurnWithOutcome({ ...input, observationDate: segmentObservationDate(page, seg.startIso, await loadDateReading(run.engine)) });
     if (!extraction.ok) {
       if (extraction.error instanceof BudgetExhausted) throw extraction.error;
       const detail = extraction.error instanceof Error ? `: ${extraction.error.message}` : '';

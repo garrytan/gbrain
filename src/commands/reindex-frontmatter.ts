@@ -63,27 +63,39 @@ export interface ReindexFrontmatterResult {
   slug_prefix?: string;
   /** Dry run: the hash an approved apply names with `--yes --expect <plan_hash>`. */
   plan_hash?: string;
+  /** Dry run: the first `LISTED_CHANGES` pages of `updated`, with the stored day and the one that replaces it. */
+  changes?: DateChange[];
 }
+
+interface DateChange { slug: string; from: string | null; to: string | null }
+
+const LISTED_CHANGES = 50;
+const day = (date: string | Date | null) => date === null ? null : new Date(date).toISOString().slice(0, 10);
+const describeChange = (c: DateChange) => `${c.slug}: ${c.from ?? 'no date'} -> ${c.to ?? 'no date'}`;
 
 /** The rows one invocation would change: the selection its preview, plan hash and apply share. */
 async function previewSelection(engine: BrainEngine, opts: ReindexFrontmatterOpts) {
-  const changes: Array<{ id: string; revision: string }> = [];
+  const records: Array<{ id: string; revision: string }> = [];
+  const changes: DateChange[] = [];
   const r = await backfillEffectiveDate(engine, {
     slugPrefix: opts.slugPrefix,
     sourceId: opts.sourceId,
     dryRun: true,
     force: opts.force,
-    onChange: row => changes.push({ id: String(row.id), revision: `${row.effective_date ?? ''}|${row.effective_date_source ?? ''}` }),
+    onChange: (row, date) => {
+      records.push({ id: String(row.id), revision: `${row.effective_date ?? ''}|${row.effective_date_source ?? ''}|${date?.toISOString() ?? ''}` });
+      if (changes.length < LISTED_CHANGES) changes.push({ slug: row.slug, from: day(row.effective_date), to: day(date) });
+    },
   });
   const selection: PlanSelection = {
     brain: 'host',
     source: opts.sourceId ?? null,
     operation: 'reindex-frontmatter',
-    records: changes,
+    records,
     parameters: { slug_prefix: opts.slugPrefix ?? null, force: opts.force === true },
     effects: ['destructive'],
   };
-  return { result: r, selection, plan_hash: computePlanHash(selection) };
+  return { result: r, selection, changes, plan_hash: computePlanHash(selection) };
 }
 
 /** The scope flags an approved or preview command repeats. */
@@ -113,7 +125,7 @@ export async function runReindexFrontmatter(
   if (opts.dryRun) {
     const r = preview.result;
     return { status: 'dry_run', examined: r.examined, updated: r.updated, fallback: r.fallback, durationSec: r.durationSec, ...scope,
-      plan_hash: preview.plan_hash };
+      plan_hash: preview.plan_hash, changes: preview.changes };
   }
   const n = preview.selection.records.length;
   if (n === 0) {
@@ -129,7 +141,7 @@ export async function runReindexFrontmatter(
     why: 'Re-derives pages.effective_date from each page\'s frontmatter, filename and timestamps with the current precedence rules.',
     risk: `Overwrites the stored effective_date and effective_date_source of ${n} page(s); the previous values are not kept, `
       + 'and date-ordered recall and timelines change accordingly. Pages, chunks and frontmatter are not touched.',
-    user_message: `Recompute the effective date of ${n} page(s)${where}? Their current stored dates are replaced.`,
+    user_message: `Recompute the effective date of ${n} page(s)${where}? Their current stored dates are replaced (${preview.changes.slice(0, 3).map(describeChange).join('; ')}${n > 3 ? '; …' : ''}).`,
     argv: ['gbrain', 'reindex-frontmatter', ...scopeArgv(opts), ...(opts.json ? ['--json'] : [])],
     preview_argv: ['gbrain', 'reindex-frontmatter', ...scopeArgv(opts), '--dry-run', '--json'],
     plan_hash: preview.plan_hash,
@@ -191,6 +203,8 @@ export async function reindexFrontmatterCli(engine: BrainEngine, args: string[])
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {
+    for (const change of result.changes ?? []) console.error(`  ${describeChange(change)}`);
+    if (result.changes && result.updated > result.changes.length) console.error(`  and ${result.updated - result.changes.length} more`);
     const noun = result.status === 'dry_run' ? 'would update' : 'updated';
     console.error(
       `\nReindex ${result.status}: examined=${result.examined} ${noun}=${result.updated} ` +

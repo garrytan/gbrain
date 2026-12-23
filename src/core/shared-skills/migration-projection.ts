@@ -4,6 +4,7 @@ import { OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { compileCanonicalProjections } from '../persistence/canonical-projections.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
+import { loadDateReading } from '../date-reading.ts';
 import { parseFactsFence } from '../facts-fence.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { takesPreparation } from '../takes-write.ts';
@@ -47,7 +48,7 @@ function compileForExport(page: ParsedMarkdown, sourceId: string): void {
 export async function assertExportProjectionRoundtrip(engine: BrainEngine, page: ParsedMarkdown, pageId: number, sourceId: string): Promise<void> {
   compileForExport(page, sourceId);
   const fields = [page.compiled_truth, page.timeline];
-  const facts = extractFactsFromFenceText(fields.flatMap(field => parseFactsFence(field).facts), page.slug, sourceId);
+  const facts = extractFactsFromFenceText(fields.flatMap(field => parseFactsFence(field).facts), page.slug, sourceId, { dates: await loadDateReading(engine) });
   const takes = fields.flatMap(field => parseTakesFence(field).takes);
   const storedFacts = await engine.executeRaw<Row>(`SELECT *,
     to_char(valid_from AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS valid_from,

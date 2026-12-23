@@ -27,6 +27,7 @@
 
 import type { BrainEngine } from './engine.ts';
 import { computeEffectiveDate, fallbackCreatedAt } from './effective-date.ts';
+import { loadDateReading } from './date-reading.ts';
 import type { EffectiveDateSource } from './types.ts';
 
 const BATCH_SIZE = 1000;
@@ -57,8 +58,8 @@ export interface BackfillOpts {
    * preview is not touched without a new approval.
    */
   onlyIds?: ReadonlySet<number>;
-  /** Called for every row the walk would change (dry run) or changed (apply), with its prior value. */
-  onChange?: (row: { id: number; slug: string; effective_date: string | null; effective_date_source: string | null }) => void;
+  /** Called for every row the walk would change (dry run) or changed (apply), with its prior value and the new date. */
+  onChange?: (row: { id: number; slug: string; effective_date: string | null; effective_date_source: string | null }, date: Date | null) => void;
   /**
    * When true, recompute even if existing effective_date matches what
    * the chain would produce. Default false (no-op-on-equal saves writes).
@@ -163,8 +164,8 @@ export async function backfillEffectiveDate(
   // batch otherwise; PGLite ignores SET LOCAL outside transactions but
   // doesn't have the timeout problem in the first place (single writer).
   const isPostgres = engine.kind === 'postgres';
-  // Same zone the importer reads offset-less datetimes in (brain.timezone).
-  const timeZone = (await engine.getConfig('brain.timezone').catch(() => null))?.trim() || undefined;
+  // Dates are read as the importer reads them (brain.timezone, brain.date_order).
+  const dateReading = await loadDateReading(engine);
 
   while (true) {
     if (opts.maxRows && examined >= opts.maxRows) break;
@@ -221,7 +222,7 @@ export async function backfillEffectiveDate(
             slug: r.slug,
             frontmatter: fm,
             filename,
-            timeZone,
+            ...dateReading,
             updatedAt: new Date(r.updated_at),
             createdAt: fallbackCreatedAt({ existing: r, now: new Date(r.created_at) }),
           });
@@ -241,7 +242,7 @@ export async function backfillEffectiveDate(
             [computed.date ? computed.date.toISOString() : null, computed.source, r.id],
           );
           touched++;
-          opts.onChange?.(r);
+          opts.onChange?.(r, computed.date);
           if (computed.source === 'fallback') fallback++;
         }
       });
@@ -255,7 +256,7 @@ export async function backfillEffectiveDate(
           slug: r.slug,
           frontmatter: fm,
           filename,
-          timeZone,
+          ...dateReading,
           updatedAt: new Date(r.updated_at),
           createdAt: fallbackCreatedAt({ existing: r, now: new Date(r.created_at) }),
         });
@@ -263,7 +264,7 @@ export async function backfillEffectiveDate(
         const computedMs = computed.date ? computed.date.getTime() : null;
         if (opts.force || existingMs !== computedMs || (r.effective_date_source ?? null) !== (computed.source ?? null)) {
           touched++;
-          opts.onChange?.(r);
+          opts.onChange?.(r, computed.date);
         }
         if (computed.source === 'fallback') fallback++;
       }

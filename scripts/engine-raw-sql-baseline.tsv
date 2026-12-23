@@ -1321,3 +1321,4 @@ src/libraries/indexer.ts	driver_call	6	GBLIB-289767: local disposable bun:sqlite
 src/libraries/search-child.ts	driver_call	5	GBLIB-289767: isolated readonly bun:sqlite FTS5 query subprocess over local derived library snapshot (not brain DB)
 src/libraries/staging-index.ts	driver_call	5	GBLIB-289767: local disposable bun:sqlite staging FTS5 builder & atomic snapshot publisher (not brain DB)
 src/libraries/unsplit-script.ts	driver_call	1	#13906: reads the word list of a readonly local library snapshot in the search subprocess (not brain DB)
+src/core/written-date-report.ts	execute_raw	4	#13158: the read-only scan behind sync's and doctor's written-date notice (date fields, facts tables and dated lines cut out in SQL so no whole body is read, and the stored dates of the facts found); no typed engine method exists yet

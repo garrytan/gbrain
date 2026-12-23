@@ -42,6 +42,7 @@ import { createFrontmatterBackup, makeFrontmatterBackupRunId } from '../brain-wr
 import { parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
+import { loadDateReading } from '../date-reading.ts';
 import { importFromContent } from '../import-file.ts';
 import { screenImportContent, type ContentRefusal } from '../import-screen.ts';
 import { assertSourceFilesystemActive, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
@@ -163,6 +164,7 @@ const toItem = (file: ClonedFile, index: number, hash?: string, last?: boolean):
 
 /** One transaction: the appended rows become database-only rows (a row the database lost is inserted database-only). */
 async function keepRowsDatabaseOnly(engine: BrainEngine, file: ClonedFile, added: ParsedFact[]): Promise<{ moved: number; inserted: number }> {
+  const dates = await loadDateReading(engine);
   return maintenanceTransaction(engine, async tx => {
     let moved = 0;
     let inserted = 0;
@@ -173,7 +175,7 @@ async function keepRowsDatabaseOnly(engine: BrainEngine, file: ClonedFile, added
       const kept = await tx.executeRaw<{ id: number }>(
         'SELECT id FROM facts WHERE source_id = $1 AND entity_slug = $2 AND row_num IS NULL AND fact = $3 LIMIT 1', [file.source_id, file.slug, row.claim]);
       if (kept.length) continue;
-      const { row_num: _row, source_markdown_slug: _slug, superseded_by_row: _superseded, ...fact } = extractFactsFromFenceText([row], file.slug, file.source_id)[0]!;
+      const { row_num: _row, source_markdown_slug: _slug, superseded_by_row: _superseded, ...fact } = extractFactsFromFenceText([row], file.slug, file.source_id, { dates })[0]!;
       await tx.insertFact(fact, { source_id: file.source_id }); // gbrain-allow-direct-insert: url-clone-fences keeps a fence row the database lost as a database-only row before its file is restored
       inserted++;
     }

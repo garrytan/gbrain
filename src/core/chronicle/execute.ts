@@ -292,7 +292,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     dreamGenerated: page.frontmatter?.dream_generated === true,
     effectiveDate: page.effective_date ?? null, effectiveDateSource: page.effective_date_source ?? null,
     frontmatter: page.frontmatter ?? null, changedAt: row.decided_at,
-  }, { now, recentDays: auto ? settings.recentDays : null, settleSeconds: auto ? settings.settleSeconds : null });
+  }, { now, recentDays: auto ? settings.recentDays : null, settleSeconds: auto ? settings.settleSeconds : null, dateOrder: settings.dateOrder });
   if (!eligible.ok) {
     if ('wait' in eligible) {
       await setNextAttempt(engine, row, eligible.until);

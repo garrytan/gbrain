@@ -5008,11 +5008,21 @@ var init_js_yaml = __esm(() => {
   } = yaml);
 });
 
+// src/core/written-date.ts
+var FILLERS;
+var init_written_date = __esm(() => {
+  FILLERS = new Set(["st", "nd", "rd", "th", "er", "º", "ª", "de", "do", "del", "di", "of", "the", "den", "le", "el", "r", "g", "roku", "года", "г", "року", "р"]);
+});
+
 // src/core/effective-date.ts
-var MIN_DATE_MS, NAIVE_DATETIME;
+var CREATED_KEYS, MIN_DATE_MS, NAIVE_DATETIME, CONTENT_DATE_KEYS, DATE_KEYS;
 var init_effective_date = __esm(() => {
+  init_written_date();
+  CREATED_KEYS = ["created", "created_at", "date_created", "date created"];
   MIN_DATE_MS = Date.UTC(1990, 0, 1);
   NAIVE_DATETIME = Symbol.for("gbrain.naive-datetime");
+  CONTENT_DATE_KEYS = ["event_date", "date", "published"];
+  DATE_KEYS = [...CONTENT_DATE_KEYS, ...CREATED_KEYS];
 });
 
 // src/core/data-frontmatter.ts
@@ -7819,6 +7829,7 @@ var init_config = __esm(() => {
     "cycle.consolidate.enabled",
     "cycle.consolidate.cluster_threshold",
     "brain.timezone",
+    "brain.date_order",
     "rules.session_start",
     "context.at_risk",
     "sync.git_first_commit_dates",

@@ -30,6 +30,7 @@
  */
 
 import { computeEffectiveDate, parseDateLoose } from '../effective-date.ts';
+import type { DateOrder } from '../written-date.ts';
 
 /** Prompt-text identity for the grounding rule (provenance; bump on rule edits). */
 export const DATE_GROUNDING_RULE_VERSION = 'date-grounding-v2';
@@ -54,15 +55,16 @@ function isoDay(d: Date): string {
  * Observation date of a page: its filename/slug date, frontmatter `date`,
  * `published`, or a created key — whichever `computeEffectiveDate`'s
  * precedence picks once `event_date` is removed. Null when none exists; never
- * the row timestamps and never now().
+ * the row timestamps and never now(). It takes no time zone: a time without an
+ * offset (`date: 2026-10-01 18:30`) keeps the day its author wrote.
  */
 export function resolveObservationDate(page: {
   slug: string;
   frontmatter?: Record<string, unknown> | null;
   /** Import basename without extension, when known. Defaults to the slug's last segment. */
   filename?: string | null;
-  /** `brain.timezone` for offset-less datetimes. */
-  timeZone?: string;
+  /** `brain.date_order`. */
+  dateOrder?: DateOrder;
 }): ObservationDate | null {
   const { event_date: _eventDate, ...frontmatter } = page.frontmatter ?? {};
   const invalid = new Date(Number.NaN);
@@ -70,7 +72,7 @@ export function resolveObservationDate(page: {
     slug: page.slug,
     frontmatter,
     filename: page.filename ?? page.slug.split('/').pop() ?? null,
-    timeZone: page.timeZone,
+    dateOrder: page.dateOrder,
     createdAt: invalid,
     updatedAt: invalid,
   });

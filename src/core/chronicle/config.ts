@@ -1,5 +1,7 @@
 // Life Chronicle (#2390, #5876) config: the auto_chronicle switch and the chronicle.* knobs.
+import { loadDateReading } from '../date-reading.ts';
 import type { BrainEngine } from '../engine.ts';
+import type { DateOrder } from '../written-date.ts';
 
 export const AUTO_CHRONICLE_KEY = 'auto_chronicle';
 /** The one documented opt-out. Unsetting the key restores the default, which is on. */
@@ -118,6 +120,8 @@ export interface ChronicleSettings {
   dailyLimit: number;
   recentDays: number;
   settleSeconds: number;
+  /** `brain.date_order`. */
+  dateOrder?: DateOrder;
   judgeMaxTokens: number;
   /** #5329: events published from one page extraction; the rest of the judge's proposals are counted `over_cap`. */
   maxEventsPerPage: number;
@@ -152,6 +156,7 @@ export async function chronicleSettings(engine: BrainEngine): Promise<ChronicleS
     judgeMaxTokens: values['chronicle.judge_max_tokens'],
     maxEventsPerPage: values['chronicle.max_events_per_page'],
     activatedAt: activatedAt && !Number.isNaN(activatedAt.getTime()) ? activatedAt : null,
+    dateOrder: (await loadDateReading(engine)).dateOrder,
     invalid,
   };
 }
