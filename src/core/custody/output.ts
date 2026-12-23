@@ -193,24 +193,25 @@ function requireNoRowsBeside(path: string): void {
   const beside = rowsBeside(path);
   if (beside) throw custodyError('custody_destination_unsafe', `${shellPath(beside)} holds rows of a database at the output path, which would be mixed into this file. Nothing was written.`, { reason: 'database_in_use', next: 'Close the program that uses the database. If that file is still there then, move it away with the old database that it belongs to, or write to a new path instead.', detail: { field: 'out' } });
 }
+function requireStill(file: Written[number], secret = ''): void {
+  const at = shellPath(file.path);
+  if (!isAsWritten(file)) throw custodyError('custody_storage_error', `The file was written, but what is at ${at} now is something else. Another program changed, moved or replaced it at the same time. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: `Look at ${at} and move it to another folder.${secret} Then run the same command again.` });
+}
 /** Rows that arrived since the first look are no success. They are looked for first, because a reader that merges them into the file deletes them. */
 function requireAsWritten(file: Written[number]): void {
   const beside = rowsBeside(file.path), at = shellPath(file.path);
   if (beside) throw custodyError('custody_storage_error', `${at} was written, but ${shellPath(beside)} arrived beside it at the same time. That file holds rows of another database, and SQLite would mix them into this one when a program opens it.`, { changed: 'partial', next: `Do not open ${at} yet. Close the program that uses that database, and move ${shellPath(beside)} to another folder first.` });
-  if (!isAsWritten(file)) throw custodyError('custody_storage_error', `The file was written, but what is at ${at} now is something else. Another program changed or replaced it at the same time. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: `Look at ${at} and move it to another folder. It can hold a part of the secret. Then run the same command again.` });
+  requireStill(file, ' It can hold a part of the secret.');
 }
 type Written = ReadonlyArray<{ path: string; bytes: Uint8Array }>;
-function isAsWritten({ path, bytes }: Written[number]): boolean {
+/** Whether the file at a path is one with exactly these bytes. */
+export function isAsWritten({ path, bytes }: Written[number]): boolean {
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return false; } // silent-read-ok: it is named then
   try { const now = fstatSync(fd); return now.isFile() && now.size === bytes.length && readFileSync(fd).equals(bytes); } catch { return false; } finally { closeSync(fd); } // silent-read-ok: it is named then
 }
-/** What is in the folder of `--write-files` besides the files that were written, each exactly as it was written. */
-export function othersIn(folder: string, written: Written): string[] {
-  const own = new Map(written.map(file => [file.path, file]));
-  try { return readdirSync(folder).map(name => join(folder, name)).filter(path => { const file = own.get(path); return !file || !isAsWritten(file); }); }
-  catch { return [folder]; } // silent-read-ok: it is named then
-}
+/** Names what gbrain did not make in a folder that the owner is told to delete. */
+export const othersText = (paths: readonly string[]): string => paths.length === 0 ? '' : ` This is there too, or is not what gbrain wrote any more: ${paths.map(shellPath).join(' ')}. It can belong to another program and be its only copy, so move it to another folder before you delete or open anything there.`;
 
 /**
  * Writes new private files. All of them are written and checked first, without a name, and then named one right after
@@ -274,6 +275,7 @@ export async function writeSealed(dirs: CustodyDirs, path: string, bytes: Uint8A
     if (way === 'link' && held) held.links = 2n;
   }, folderLeft(folder), path);
   flushDirectory(dirname(path));
+  requireStill({ path, bytes });
 }
 export async function writeOutput(path: string, bytes: Uint8Array, mode: number): Promise<void> {
   const named = new Set<string>();

@@ -137,6 +137,23 @@ export class Made {
     if (!names || !isHere()) throw new Error('The folder is not where it was.');
     return names.flatMap(name => { const item = this.#look({ folder, name, path: join(path, name) }); return item.held.bytes === null ? [...this.#inside(item.path, item.held.fd), item] : [item]; });
   }
+  /** What is in the folder that this command did not make, or not like that. */
+  others(): string[] { return this.#compare().others; }
+  /** Whether the folder holds exactly what this command made, and all of it. */
+  isWhole(): boolean { const { others, seen } = this.#compare(); return others.length === 0 && seen === this.#all.size; }
+  #compare(): { others: string[]; seen: number } {
+    const others: string[] = [];
+    let seen = 0;
+    const visit = (item: Omit<Item, 'held'>): void => {
+      try {
+        const { held } = this.#look(item);
+        seen++;
+        if (held.bytes === null) for (const name of readdirSync(item.path)) visit({ folder: held.fd, name, path: join(item.path, name) });
+      } catch { others.push(item.path); } // silent-read-ok: it is named then
+    };
+    visit({ folder: this.#parent, name: basename(this.path), path: this.path });
+    return { others, seen };
+  }
   /** Deletes the folder with all of it. False when anything stays. */
   drop(): boolean {
     try {

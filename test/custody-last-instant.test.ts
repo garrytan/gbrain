@@ -159,6 +159,12 @@ describe('backup --out', () => {
     expect((await m.run(['status'])).json.leftovers).toEqual([]);
   });
 
+  test('a backup that is replaced before the command has finished is no success, and the other file stays', async () => {
+    const { m } = await stored(), file = join(m.root, 'o', 'b.age');
+    const done = await at(/^delete .*\.gbrain-custody-[0-9a-f]+$/, () => { expect(existsSync(file)).toBe(true); theirs(file); }, () => m.run(['backup', '--out', file]));
+    expect([done.exit, done.json.code, done.json.changed, done.out.includes(file), readFileSync(file, 'utf8'), (await m.run(['status', '--require-protected'])).exit]).toEqual([1, 'custody_storage_error', 'partial', true, THEIRS, 1]);
+  });
+
   test('on a disk that can do neither, a write that fails says that the file is not whole, and after a kill every command names it', async () => {
     const { m } = await stored(), out = join(m.root, 'usb', 'b.age'); __setUnnamedForTest(false, false);
     const done = await at(`sync ${out}`, () => { throw Object.assign(new Error('stub'), { code: 'EIO' }); }, () => m.run(['backup', '--out', out]));
@@ -554,12 +560,35 @@ describe('a database whose newest rows are in a file beside it', () => {
   });
 
   test('a restore in whose folder a file arrives or changes is no success, and the answer names that file', async () => {
-    for (const step of [/^sync .*files$/, 'exported']) for (const [second, what, change] of [['two', 'one-journal', 'arrives'], ['one-wal', 'one-journal', 'arrives'], ['one-wal', 'one-wal', 'is replaced'], ['two', 'notes', 'arrives'], ['two', 'two', 'is written to']] as const) {
-      const { m, key, apply, folder } = await ready(second), file = join(folder, 'files', what);
+    const cases = [['two', 'files/one-journal', 'arrives'], ['one-wal', 'files/one-journal', 'arrives'], ['one-wal', 'files/one-wal', 'is replaced'], ['two', 'files/notes', 'arrives'], ['two', 'notes', 'arrives'], ['two', 'files/two', 'is written to']] as const;
+    for (const step of [/^sync .*files$/, 'exported']) for (const [second, what, change] of cases) {
+      const { m, key, apply, folder } = await ready(second), file = join(folder, what);
       const done = await at(step, () => { if (change === 'is replaced') theirs(file); else writeFileSync(file, THEIRS); }, () => m.run(apply, piped(key)));
-      expect([what, change, done.exit, done.json.readable_export, done.json.readable_others, readFileSync(file, 'utf8')]).toEqual([what, change, 1, 'failed', [file], THEIRS]);
+      expect([what, change, done.exit, done.json.readable_export, done.json.written, done.json.readable_others, readFileSync(file, 'utf8')]).toEqual([what, change, 1, 'failed', [], [file], THEIRS]);
       expect(done.json.message).toContain(`${file}. It can belong to another program`); await says(m, folder); cleanMachines();
     }
+  }, 60_000);
+
+  test('a restore of which a file was moved away is no success, and the answer says so', async () => {
+    const { m, key, apply, folder } = await ready(), file = join(folder, 'files', 'one'), away = join(m.root, 'away');
+    const done = await at('exported', () => renameSync(file, away), () => m.run(apply, piped(key)));
+    expect([done.exit, done.json.readable_export, done.json.written, done.json.readable_gone, readFileSync(away, 'utf8')]).toEqual([1, 'failed', [], [file], 'readable text of one']);
+    expect(done.json.message).toContain(`moved or deleted ${file}`);
+  });
+
+  test('a restore whose files changed their names is no success either', async () => {
+    for (const [from, to] of [['one', 'three'], ['one', 'two']] as const) {
+      const { m, key, apply, folder } = await ready(), at1 = join(folder, 'files', from), at2 = join(folder, 'files', to);
+      const done = await at('exported', () => { renameSync(at1, `${at1}.new`); if (existsSync(at2)) renameSync(at2, at1); renameSync(`${at1}.new`, at2); }, () => m.run(apply, piped(key)));
+      expect([to, done.exit, done.json.readable_export, done.json.written, existsSync(folder)]).toEqual([to, 1, 'failed', [], false]);
+    }
+  });
+
+  test('a restore of a backup with no credentials notices a file in its folder too', async () => {
+    const a = machine(), { key } = await a.init(), pack = join(a.root, 'o', 'b.age'); await a.run(['backup', '--out', pack]);
+    const m = machine(), folder = join(m.root, 'opened'), args = ['restore', pack, '--recovery-key-stdin', '--write-files', folder], apply = [...args, '--apply', '--expect', (await m.run(args, piped(key))).json.hash], file = join(folder, 'files', 'notes');
+    const done = await at('exported', () => writeFileSync(file, THEIRS), () => m.run(apply, piped(key)));
+    expect([done.exit, done.json.readable_export, done.json.readable_others, readFileSync(file, 'utf8')]).toEqual([1, 'failed', [file], THEIRS]);
   });
 });
 
