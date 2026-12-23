@@ -190,7 +190,7 @@ export interface FactsBackstopCtx {
    */
   reAdmitFileRefusals?: boolean;
   /** Invoked immediately before calling the external LLM extractor (Cut C dispatch stamp). */
-  onBeforeLlmDispatch?: () => Promise<void>;
+  onBeforeLlmDispatch?: (managed: boolean) => Promise<void>;
   /** Snapshot revision read by the caller (used for CAS-fenced empty-tail no-op advancement). */
   readRevision?: string;
   /** Durable coverage attempt lease id held by the caller, if any. */
@@ -1155,7 +1155,7 @@ async function runPipelineBodyInner(
   let dispatchSignaled = false;
   const outcome = (managed || ctx.onBeforeLlmDispatch) ? await withAIInvocationGuard(async call => {
     if (call.kind === 'chat' && ctx.onBeforeLlmDispatch && !dispatchSignaled) {
-      await ctx.onBeforeLlmDispatch();
+      await ctx.onBeforeLlmDispatch(managed !== null);
       dispatchSignaled = true;
     }
     if (managed && call.kind === 'embedding') {
