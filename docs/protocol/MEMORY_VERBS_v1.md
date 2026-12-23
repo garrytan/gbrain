@@ -1046,12 +1046,12 @@ Response: `{ protocol_version, entities, cards[], open_threads[], facts[], entit
 degraded_reason?, budget_tokens?, budget_used?, dropped_count?, core?, pinned_questions?, withheld?, brief? }`. `text` is the
 envelope-wrapped injectable block, rendered from the packed sets within `budget_tokens`.
 
-When a read failed or ran out of time, or more than 8 entities were named, one line
-right after the envelope says what is missing from `text` and which call gets it, for
-example
-`## Not loaded: saved facts (call \`recall\`); 2 entity cards (call \`entity\` with a name). GBrain may still hold them.`
-Cards are counted, never named, because a name can be a page the caller may not
-see. What was read but did not fit `budget_tokens` is counted in `dropped_count`. A
+When a read failed or ran out of time, or a name got no card, one line right after
+the envelope says what is missing from `text` and which call gets it, for example
+`## Not loaded: saved facts (call \`recall\`); cards for 2 of 5 names (call \`entity\` with a name). GBrain may still hold them.`
+Names are counted, never given, and the count doesn't say why: a page that doesn't
+exist, one the caller may not see, one past the limit of 8 and one that failed to load
+count the same. With `include_private`, names that have no page aren't counted. What was read but did not fit `budget_tokens` is counted in `dropped_count`. A
 budget too small for the line itself gets none.
 
 `entities` scopes cards, threads and `entity_facts`, not the hot facts (the session's recent

@@ -47,7 +47,7 @@ import { filterRuleMetaCardFacts, isRuleMetaFact, shouldSuppressRuleMetaInHotMem
 import { mergeDraftOnlyCorrectionsIntoTurnText, reserveDraftOnlyCorrectionBytes, resolveDraftOnlyCorrectionLines, type OwnerTurnSessionContext } from '../memory-moment/draft-only-citation.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import { toMicroIso, type ArmStatus, type RawFactRef } from './delta-cursor.ts';
-import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread, type LookupTrace } from '../verbs/entity-card.ts';
+import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identity.ts';
 import { isQuarantined } from '../quarantine.ts';
@@ -853,10 +853,8 @@ async function assemblePack(
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'context_pack').catch(() => ({ suppressFlagged: true }));
   let packSuppressRuleMeta = false;
   let factsRead = 'pending' as 'pending' | 'ok' | 'incomplete';
-  let mentionsDone = false;
+  let mentionsRead = 'pending' as 'pending' | 'done' | 'failed';
   const unreadCards = new Set(requested);
-  let lastLookup: { entity: (typeof requested)[number]; trace: LookupTrace } | null = null;
-  let partialCards = 0;
   const readFacts = async () => {
     const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack, packSuppressRuleMeta);
     acc.facts = hot.facts;
@@ -887,30 +885,27 @@ async function assemblePack(
     const modeMs = deadlineAt !== null ? Math.max(10, Math.min(500, deadlineAt - Date.now())) : 500;
     packSuppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine, { timeoutMs: modeMs });
     if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-    const mentionsEnabled = isNewerMentionsEnabled(engine).then((on) => { mentionsDone = !on; return on; });
+    const mentionsEnabled = isNewerMentionsEnabled(engine).then((on) => { if (!on) mentionsRead = 'done'; return on; });
     const facts = readFacts();
     if (engine.capabilities?.has('single_owner')) await facts;
     const missed: typeof entities = [];
     for (const entity of entities) {
       const { name, sources: nameSources, isRef } = entity;
-      const trace: LookupTrace = {};
-      lastLookup = entity === entities[entities.length - 1] ? { entity, trace } : null;
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
-        const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, trace, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
+        const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
         const res = isStrictPushPack ? await withStrictWorldAccess(readCard) : await readCard();
         if (res.degraded?.length) packDegradedStages.push(...res.degraded);
         const admitted = res.found && res.card ? await admitCard(res) : false;
         if (!res.found && !isRef && !res.withheld && !res.degraded?.length && opts.fallbackToKeyword === true) missed.push(entity);
-        // A name with no card reads the same whether its page is missing or withheld from this caller, so a failure that needs a page to exist is not told.
-        if (!trace.failed && !(admitted && res.incomplete) && (remote || !res.degraded?.length)) unreadCards.delete(entity);
+        // Every name without a card counts the same for a reader who may not see every page: a hidden one, a missing one, and one that failed.
+        const shown = res.card !== undefined && acc.cards.some((c) => keyOf(c) === keyOf(res.card!));
+        if (!(admitted && res.incomplete) && (remote ? shown : !res.degraded?.length)) unreadCards.delete(entity);
       } catch (err) { // silent-read-ok: skip a single failing entity lookup unless an engine capability refusal fires
         rethrowCapabilityRefusal(err);
         packArmFailures.push(mapErrorToCoverageFailure(err, 'entity_card_lookup'));
-        if (remote && (trace.matched || trace.later) && !trace.failed) unreadCards.delete(entity);
       }
     }
-    lastLookup = null;
     // GST-6367: explicit context_pack calls naming repos/projects/topics on a code/PR/conversation brain
     // miss exact alias/title/slug lookup. Fall back to zero-LLM scoped title+keyword search (and matching
     // authorized source names) within the caller's readable sources so cards are non-empty while keeping
@@ -998,7 +993,7 @@ async function assemblePack(
           }
         }
         candidates.sort((a, b) => a.rank - b.rank || b.score - a.score);
-        let added = 0;
+        let added = 0, whole = true;
         for (const cand of candidates) {
           if (added >= perEntityCap || acc.cards.length >= maxEntities) break;
           if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
@@ -1012,7 +1007,8 @@ async function assemblePack(
             if (res.degraded?.length) packDegradedStages.push(...res.degraded);
             if (await admitCard(res)) {
               added++;
-              if (res.incomplete) partialCards++;
+              whole &&= !res.incomplete;
+              if (whole) unreadCards.delete(missed[i]!); else unreadCards.add(missed[i]!);
             }
           } catch (err) { // silent-read-ok: best-effort context_pack fallback skips one unreadable candidate card
             rethrowCapabilityRefusal(err);
@@ -1034,7 +1030,7 @@ async function assemblePack(
       cost: (card) => renderNewerMentionLines(card, sources[0], opts.untrusted === true).join('\n').length + 1,
     });
     if (read === 'deadline') cooperativeCutoff = true;
-    mentionsDone = read === 'complete';
+    if (read !== 'deadline') mentionsRead = read === 'complete' ? 'done' : 'failed';
   })();
 
   const remainingMs = deadlineAt !== null ? Math.max(1, deadlineAt - Date.now()) : undefined;
@@ -1045,13 +1041,13 @@ async function assemblePack(
   // response could diverge from the rendered text after the first await
   // downstream. Copies freeze the delivered view.
   const mentions = new Map(acc.mentions);
-  // When only the last lookup outlasted the budget, it is told while every name gets the same reads, and once its page is
-  // known to be readable. In between, saying so would tell a slow hidden page from a name that does not exist.
-  const last = lastLookup as { entity: (typeof requested)[number]; trace: LookupTrace } | null;
-  if (remote && last?.trace.checked && !(last.trace.matched && !policy.floor && !policy.suppressFlagged)) unreadCards.delete(last.entity);
   const cards = acc.cards.map((c) => (mentions.has(keyOf(c)) ? copyRecordVisibility(c, { ...c, newer_mentions: mentions.get(keyOf(c)) }) : c));
   const facts = [...acc.facts];
-  const unread: PackGaps = { facts: factsRead !== 'ok', cards: new Set([...unreadCards].map((e) => JSON.stringify([e.name.trim().toLowerCase(), e.sources]))).size + partialCards, mentions: cards.length > 0 && !mentionsDone, ...(opts.entitiesUnread ? { someEntities: true } : {}) };
+  const distinct = (names: Iterable<(typeof requested)[number]>) => new Set([...names].map((e) => JSON.stringify([e.name.trim().toLowerCase(), e.sources]))).size;
+  const unread: PackGaps = { facts: factsRead !== 'ok', cards: distinct(unreadCards), names: distinct(requested),
+    // A slow lookup of a hidden page can be why the mentions were never read, so with a name left over that is not told.
+    mentions: cards.length > 0 && (mentionsRead === 'failed' || (mentionsRead === 'pending' && !(remote && unreadCards.size > 0))),
+    ...(opts.entitiesUnread ? { someEntities: true } : {}) };
   // GST-687: an entity fact reaches an untrusted reader as hot memory does (quoteFacts); a failed lookup withholds them,
   // counted in `suppressed` as recall counts its own (#8377).
   let unquotable = 0;
