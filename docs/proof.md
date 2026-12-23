@@ -17,8 +17,7 @@ conflicting long documents (+9.58 to +10.0 points via section delivery), and dat
 chunks (~9x faster median p50 across the 69 cells that sped up out of 180 flipped, all untrusted callers, while
 restoring 1%-date top-20 recall to 100%).
 You should give your agent gbrain's interactive read tools (`query`, `search`, `get_page`, `recall`) and keep
-permissions, trust labels, and section delivery on when answers span multi-session notes, restricted records, large
-corpora, or untrusted external inputs.
+permissions and section delivery on when answers span multi-session notes, restricted records, or large corpora.
 
 We also learned six concrete places where gbrain still loses or where simpler setups beat it. On 24 synthetic
 workplace histories (Bitter Lesson eval, `v0.60.799.0`), shipped `gbrain-f6` trailed plain `L2-hybrid` by 6.2 points
@@ -530,7 +529,8 @@ scenarios, four repeats, two settings and three models make 456 answers.
   day; the code that picks the notes is the same in Stable `v0.60.881.0`.
 - **In the product:** on by default in `turn_context` and `context_pack` since
   [#11268](https://github.com/garrytan/gbrain/pull/11268); set `context.hot_memory.ranking` to `recent` for 24 hours. The
-  notes that can come along with ordinary MCP answers go back 24 hours at most, whatever you set.
+  notes that can come along with ordinary MCP answers are the current session's own, or else other notes from the last 24
+  hours at most, whatever you set.
 - **Limits:** a regression check on fixed scenarios that earlier runs used, not unseen ones. With 10 scenarios the interval
   is wide. One scenario of the December set was left out, as planned. The models and the judge are new, so don't compare
   these numbers with the [December 7 result](https://github.com/garrytan/gbrain-evals/blob/a2c1ac826d045f2e6f761b13e6321e9634c9e050/docs/benchmarks/2026-12-07-session-start-memory-confirmation.md)
@@ -558,7 +558,8 @@ OpenClaw.
 - **Against the previous release:** `v0.60.881.0` cost `$0.161` a session and got 80 of 90 right, no measurable difference.
 - **Opus 5.6 loses some of its earlier thinking:** it ties its thinking to the exact text before it, so taking the pointer
   out invalidates it. By default the API then refuses the request. The test sent `prefix_mismatch_behavior: "drop_block"`,
-  which makes the API drop those blocks instead: 60 in 10 sessions. It still answered all 30 questions exactly. These sessions are
+  which makes the API drop those blocks instead: 60 in 10 sessions. OpenClaw sends the same setting when it uses an
+  Anthropic API key; other ways of signing in weren't tested. It still answered all 30 questions exactly. These sessions are
   short; in long work where one step builds on the last, the loss may matter more.
 - **`particle-1` often used wrong field names** when it handed in its list. The table scores what it handed in, a rule set
   before the first counted answer. By the tool's own field names it has 14 of 30 with pointers and 10 of 30 without.
