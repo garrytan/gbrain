@@ -315,6 +315,25 @@ describe('#13111 backup that stays on', () => {
     expect(backup).toMatchObject({ still_pushing: true, also_used_by: [{ source: 'side-13111', folder: join(side, 'wiki') }], commands: [] });
   }), T);
 
+  test('a linked worktree with a push root of its own keeps its backup after the printed command', () => withDurabilityEnv('own-root', async () => {
+    const { work, bare } = makeWorkspaceRepo('own-root', ['wiki', 'notes']);
+    const side = `${work}-side`;
+    await hardenLocal(join(work, 'wiki'), 'wiki-13111');
+    publish(work);
+    runGit(work, 'config', 'extensions.worktreeConfig', 'true');
+    runGit(work, 'worktree', 'add', '-q', '-b', 'side', side);
+    runGit(side, 'push', '-q', '-u', 'origin', 'side');
+    runGit(side, 'config', '--worktree', '--add', 'gbrain.sourceRoot', 'notes');
+    const known = [{ id: 'wiki-13111', local_path: join(work, 'wiki') }, { id: 'side-13111', local_path: join(side, 'notes') }];
+    const backup = backupStillOn(join(work, 'wiki'), 'wiki-13111', { knownSources: known });
+    expect(backup).toMatchObject({ still_pushing: true, also_used_by: [{ source: 'side-13111', folder: join(side, 'notes') }] });
+    for (const { command } of backup!.commands) execFileSync('sh', ['-c', command]);
+    expect(hardeningState(work)).toMatchObject({ hook: true, managedCredential: true });
+    const pushed = commitIn(side, 'notes', 'after the printed command');
+    expect(await waitForOrigin(bare, pushed, 30_000, 'side')).toBe(true);
+    await notPushed(bare, commitIn(work, 'wiki', 'after the printed command'));
+  }), T);
+
   test('a folder replaced by a link out of the repository, and a repository that moved, are still reported', () => onEachEngine('moved', ['wiki-13111'], async (engine) => {
     const linked = makeWorkspaceRepo('linked', ['wiki']).work;
     await hardenLocal(join(linked, 'wiki'), 'wiki-13111');

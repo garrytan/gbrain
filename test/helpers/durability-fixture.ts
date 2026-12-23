@@ -110,11 +110,11 @@ export function durabilityFixture(prefix: string) {
     return { exit, out: lines.out.join('\n'), err: lines.err.join('\n') };
   }
 
-  async function waitForOrigin(bare: string, expectedSha: string, ms = 25_000): Promise<boolean> {
+  async function waitForOrigin(bare: string, expectedSha: string, ms = 25_000, branch = 'main'): Promise<boolean> {
     const deadline = Date.now() + ms;
     while (Date.now() < deadline) {
       try {
-        if (runGit(bare, 'rev-parse', 'refs/heads/main') === expectedSha) return true;
+        if (runGit(bare, 'rev-parse', `refs/heads/${branch}`) === expectedSha) return true;
       } catch { /* retry */ }
       await new Promise((r) => setTimeout(r, 150));
     }
