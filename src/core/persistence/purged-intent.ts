@@ -29,6 +29,29 @@ export function intentCarriesContent(intent: unknown): boolean {
 export const PURGE_PRESENCE_COLUMNS = `EXISTS (SELECT 1 FROM fact_purges WHERE source_id=done.source_id) AS purge_has_facts,
     EXISTS (SELECT 1 FROM page_purges WHERE source_id=done.source_id) AS purge_has_pages`;
 
+/** Every hash page_purges can hold for this page: as parsed, and as the write paths store it. */
+export function purgeableContentHashes(parsed: ReturnType<typeof parseMarkdown>, slug: string, activePack?: ParseOpts['activePack']): string[] {
+  const hashes = new Set<string>([contentHash(parsed)]);
+  const sanitized = {
+    ...parsed,
+    title: sanitizeText(parsed.title),
+    compiled_truth: sanitizeText(parsed.compiled_truth),
+    timeline: sanitizeText(parsed.timeline),
+    frontmatter: { ...parsed.frontmatter },
+    tags: [...parsed.tags].sort(),
+  };
+  hashes.add(contentHash(sanitized));
+  resolveParsedSubtype(sanitized, null);
+  hashes.add(contentHash(sanitized));
+  if (activePack && !Object.prototype.hasOwnProperty.call(parsed.frontmatter, 'subtype')) {
+    const slugInferred = inferTypeAndSubtypeFromPack(slug, activePack, parsed.frontmatter);
+    if (slugInferred.type === parsed.type && slugInferred.subtype && slugInferred.subtype !== sanitized.frontmatter.subtype) {
+      hashes.add(contentHash({ ...sanitized, frontmatter: { ...parsed.frontmatter, subtype: slugInferred.subtype } }));
+    }
+  }
+  return [...hashes];
+}
+
 export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'slug' | 'intent'>,
   has: { facts: boolean; pages: boolean; activePack?: ParseOpts['activePack'] }): Promise<boolean> {
   const intent = row.intent as Record<string, unknown> | null;
@@ -54,25 +77,7 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
     if (hit.length) return true;
   }
   if (has.pages && parsed) {
-    const hashes = new Set<string>([contentHash(parsed)]);
-    const sanitized = {
-      ...parsed,
-      title: sanitizeText(parsed.title),
-      compiled_truth: sanitizeText(parsed.compiled_truth),
-      timeline: sanitizeText(parsed.timeline),
-      frontmatter: { ...parsed.frontmatter },
-      tags: [...parsed.tags].sort(),
-    };
-    hashes.add(contentHash(sanitized));
-    resolveParsedSubtype(sanitized, null);
-    hashes.add(contentHash(sanitized));
-    if (has.activePack && !Object.prototype.hasOwnProperty.call(parsed.frontmatter, 'subtype')) {
-      const slugInferred = inferTypeAndSubtypeFromPack(row.slug, has.activePack, parsed.frontmatter);
-      if (slugInferred.type === parsed.type && slugInferred.subtype && slugInferred.subtype !== sanitized.frontmatter.subtype) {
-        hashes.add(contentHash({ ...sanitized, frontmatter: { ...parsed.frontmatter, subtype: slugInferred.subtype } }));
-      }
-    }
-    const hit = await tx.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash = ANY($2::text[]) LIMIT 1', [row.source_id, [...hashes]]);
+    const hit = await tx.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash = ANY($2::text[]) LIMIT 1', [row.source_id, purgeableContentHashes(parsed, row.slug, has.activePack)]);
     if (hit.length) return true;
   }
   return false;

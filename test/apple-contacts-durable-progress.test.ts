@@ -16,6 +16,7 @@ import { runAppleContactsSync } from '../src/core/apple-contacts/apple-contacts-
 import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/source-config.ts';
 import { appleContactsHelper } from '../src/core/apple/contacts-client.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { decisionId } from '../src/core/entities/identity-decisions.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
@@ -402,11 +403,12 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(await activeOn(`people/${other}-example`)).toEqual(FACTS);
   }, 60_000);
 
-  /** Everything a remote caller can read about one person page, and every stored copy of its text. */
-  const readable = async (slug: string, words: string) => {
+  /** Everything a remote caller can read about one person page (with words, also what finds it), and every stored copy of its text. */
+  const readable = async (slug: string, words?: string) => {
     const remote = { ...(ctxOf() as object), remote: true } as never;
     const out: unknown[] = [];
     for (const [op, params] of [['get_page', { slug }], ['search', { query: words }], ['recall', { entity: slug }], ['recall', { query: words }], ['get_versions', { slug }], ['get_timeline', { slug }]] as const) {
+      if ('query' in params && !words) continue;
       out.push(await operationsByName[op]!.handler(remote, { ...params, ...(op === 'get_versions' ? {} : { source_id: 'default' }) }));
     }
     out.push(await engine.executeRaw("SELECT p.compiled_truth, p.timeline, v.compiled_truth AS old FROM pages p LEFT JOIN page_versions v ON v.page_id=p.id WHERE p.slug=$1", [slug]),
@@ -703,6 +705,27 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(await factsOf(id)).toEqual(['Company: Quarry Example', ...FACTS.slice(1)]);
   }, 60_000);
 
+  for (const how of ['ends', 'stops first'] as const) test(`what changes in Contacts just before the first run after an upgrade reaches the person pages (the run ${how})`, async () => {
+    const old = `yara-${how[0]}`, late = `yoko-${how[0]}`;
+    for (const name of [old, late]) await person(name, `${name}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${old}`, worker(old));
+    stub.upsert(`c-${late}`, { ...worker(late), emails: [{ label: null, value: `${late}-before@example.invalid` }] });
+    await run();
+    await asBefore(id, `c-${old}`, { [`default\tpeople/${old}-example`]: `c-${old}` });
+    stub.upsert(`c-${old}`, { ...worker(old), groups: ['Harbor Club', 'Reef Club'] });
+    stub.upsert(`c-${late}`, worker(late));
+    stub.upsert('c7', plain(7));
+    if (how === 'stops first') {
+      stub.queue = [null, null, DOWN, DOWN, DOWN, DOWN];
+      await expect(run()).rejects.toMatchObject({ code: 'apple_contacts_unreachable' });
+      stub.queue = [];
+    }
+    await run();
+    expect(await activeOn(`people/${old}-example`)).toEqual([FACTS[0]!, FACTS[1]!, 'Contacts group: Reef Club', FACTS[2]!]);
+    expect(await activeOn(`people/${late}-example`)).toEqual(FACTS);
+  }, 60_000);
+
   for (const record of ['kept', 'none', 'holder'] as const) test(`a contact page the user deleted leaves the facts on the person page while the contact exists (record: ${record})`, async () => {
     const name = `xena-${record}`;
     await person(name, `${name}@example.invalid`);
@@ -783,6 +806,178 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     await engine.executeRaw("DELETE FROM pages WHERE slug='people/riley-example' AND source_id='people-b'");
     await run();
     expect(await factsOf(id)).toEqual(FACTS);
+  }, 60_000);
+
+  /** The three moments between reading who a person page is and saving a fact on it, by a statement each runs. */
+  const moments: Array<[string, string]> = [
+    ['right after the pages were read', 'gbrain_fact_fingerprint(c)'],
+    ['after the page was looked at again', "config->>'role' AS role FROM sources WHERE id=$1"],
+    ['while the fact is being saved', "key IN ('embedding_model','embedding_dimensions')"],
+  ];
+  for (const [i, [when, statement]] of moments.entries()) for (const changed of [false, true]) test(`a person whose email is corrected ${when} never gets the facts of the contact it no longer is (${changed ? 'contact changed' : 'nothing changed'})`, async () => {
+    const quin = `quin-${i}-${changed}`, actual = `actual-${i}-${changed}`, slug = `people/${quin}-example`;
+    await person(quin, `${quin}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    const contact = { ...worker('shared'), emails: [{ label: null, value: `shared-${i}-${changed}@example.invalid` }] };
+    stub.upsert('c-shared', contact);
+    await run();
+    await person(quin, contact.emails[0]!.value);
+    if (changed) stub.upsert('c-shared', { ...contact, nickname: 'Shared' });
+    let corrected = false, reading = false;
+    const correcting = new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
+      return async (sql: string, params?: unknown[]) => {
+        reading ||= sql.includes('gbrain_fact_fingerprint(c)');
+        if (reading && !corrected && sql.includes(statement)) {
+          corrected = true;
+          await person(quin, `${quin}@example.invalid`);
+          await person(actual, contact.emails[0]!.value);
+        }
+        return target.executeRaw(sql, params);
+      };
+    } });
+    await run({}, correcting);
+    expect(corrected).toBe(true);
+    expect(await activeOn(slug)).toEqual([]);
+    await run();
+    expect(await activeOn(`people/${actual}-example`)).toEqual(FACTS);
+    expect(await readable(slug)).not.toContain('Orchard Example');
+    expect(await factsOf(id)).toEqual(FACTS);
+  }, 60_000);
+
+  for (const [i, act] of ['says the contact is someone else', 'purges the contact page'].entries()) test(`a person page gets nothing when the owner ${act} while its facts are worked out`, async () => {
+    const name = `ines-${i}`, slug = `people/${name}-example`;
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    await person(name, `${name}@example.invalid`);
+    const [card] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND frontmatter->>'apple_contact_id'=$2", [id, `c-${name}`]);
+    let acted = false;
+    const acting = new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
+      return async (sql: string, params?: unknown[]) => {
+        if (!acted && sql.includes('gbrain_fact_fingerprint(c)')) {
+          acted = true;
+          const members = [{ source_id: 'default', slug }, { source_id: id, slug: card!.slug }];
+          if (i === 0) await engine.applyIdentityDecisions({ upsert: [{ decision_id: decisionId(members), verdict: 'different', members, group_id: null, entity_id: null, canonical: null, decided_by: 'owner', origin: 'database', home_source_id: null, git_blob: null }] });
+          else await operationsByName.delete_page!.handler({ ...(ctxOf() as object), sourceId: id } as never, { slug: card!.slug, source_id: id, purge: true, expected_revision: (await engine.readPageSnapshot(card!.slug, { sourceId: id }))!.revision });
+        }
+        return target.executeRaw(sql, params);
+      };
+    } });
+    await run({}, acting);
+    expect(acted).toBe(true);
+    for (let again = 0; again < 2; again++) {
+      expect(await readable(slug)).not.toContain('Orchard Example');
+      await run();
+    }
+  }, 60_000);
+
+  test('a run that saved the first of a person\'s facts before the page changed finishes them next time, or takes them off', async () => {
+    for (const leaves of [false, true]) {
+      const name = `half-${leaves}`, slug = `people/${name}-example`;
+      await person(name, `${name}@example.invalid`);
+      const { run } = await syncedSource(6);
+      stub.upsert(`c-${name}`, worker(name));
+      let saved = false;
+      const changing = new Proxy(engine, { get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (key !== 'readPageSnapshot') return typeof value === 'function' ? value.bind(target) : value;
+        return async (...args: Parameters<BrainEngine['readPageSnapshot']>) => {
+          if (args[0] === slug && !saved && (await activeOn(slug)).length === 1) {
+            saved = true;
+            if (leaves) await engine.executeRaw("UPDATE pages SET frontmatter=jsonb_set(frontmatter,'{email}','\"moved@example.invalid\"') WHERE slug=$1", [slug]);
+            else await engine.executeRaw("UPDATE pages SET frontmatter=jsonb_set(frontmatter,'{phone}','\"+1 415 555 0199\"') WHERE slug=$1", [slug]);
+          }
+          return target.readPageSnapshot(...args);
+        };
+      } });
+      await run({}, changing);
+      expect(saved).toBe(true);
+      expect((await activeOn(slug)).length).toBe(1);
+      await run();
+      expect(await activeOn(slug)).toEqual(leaves ? [] : FACTS);
+    }
+  }, 60_000);
+
+  test('the record an earlier gbrain keeps of who filled a page is gone after each run', async () => {
+    await person('yael', 'yael@example.invalid');
+    const { id, run } = await syncedSource(6);
+    const left = () => engine.executeRaw("SELECT 1 FROM op_checkpoints WHERE op='apple-contacts-person-facts' AND fingerprint=$1", [id]);
+    stub.upsert('c-yael', worker('yael'));
+    await run();
+    await asBefore(id, 'c-yael', { 'default\tpeople/yael-example': 'c-yael' });
+    // The contact becomes someone else and another one takes its place: by the old record that gbrain would take off the other's facts.
+    stub.upsert('c-yael', { ...worker('yael'), emails: [{ label: null, value: 'yael-elsewhere@example.invalid' }] });
+    stub.upsert('c-yael-2', { ...worker('yael'), organization: 'Quarry Example' });
+    await run();
+    expect(await factsOf(id)).toEqual(['Company: Quarry Example', ...FACTS.slice(1)]);
+    expect(await left()).toEqual([]);
+    await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('apple-contacts-person-facts',$1,'[{"default\\tpeople/yael-example":"c-yael"}]'::jsonb)`, [id]);
+    await run();
+    expect(await left()).toEqual([]);
+  }, 60_000);
+
+  test('a purged fact holds back no other fact of that person in a full read', async () => {
+    await person('zora', 'zora@example.invalid');
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-zora', worker('zora'));
+    await run();
+    await ended[2]![1]('people/zora-example');
+    stub.upsert('c-zora', { ...worker('zora'), job_title: 'Buyer', groups: [] });
+    expect((await run({ full: true })).failedFiles ?? 0).toBe(0);
+    expect(await factsOf(id)).toEqual(['Job title: Buyer']);
+  }, 60_000);
+
+  for (const [i, taken] of [false, true].entries()) test(`a fact the user replaced stays replaced when the person stops matching for a while (${taken ? 'another contact matches meanwhile' : 'nobody matches meanwhile'})`, async () => {
+    const name = `amos-${i}`, slug = `people/${name}-example`;
+    await person(name, `${name}@example.invalid`);
+    const { run } = await syncedSource(6);
+    stub.upsert(`c-${name}`, worker(name));
+    if (taken) stub.upsert('c-other', { ...worker('other'), organization: 'Quarry Example', emails: [{ label: null, value: `${name}-away@example.invalid` }] });
+    await run();
+    await operationsByName.remember!.handler(ctxOf(), { fact: 'Company: Bakery Example', entity: slug, source_id: 'default', provenance: 'user: said on the phone', infer_entity: false, replaces: await factId(slug, FACTS[0]!) });
+    const email = (value: string) => engine.executeRaw("UPDATE pages SET frontmatter=jsonb_set(frontmatter,'{email}',to_jsonb($2::text)) WHERE slug=$1", [slug, value]);
+    for (let round = 0; round < 2; round++) {
+      await email(`${name}-away@example.invalid`);
+      await run();
+      await run();
+      expect(await activeOn(slug)).toEqual(taken ? ['Company: Bakery Example', 'Company: Quarry Example', ...FACTS.slice(1)] : ['Company: Bakery Example']);
+      await email(`${name}@example.invalid`);
+      await run();
+      expect(await activeOn(slug)).toEqual(['Company: Bakery Example', ...FACTS.slice(1)]);
+    }
+    // Once the contact has stopped saying it, it may be said anew.
+    await email(`${name}-away@example.invalid`);
+    stub.upsert(`c-${name}`, { ...worker(name), organization: undefined });
+    await run();
+    await email(`${name}@example.invalid`);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    expect(await activeOn(slug)).toEqual(['Company: Bakery Example', ...FACTS]);
+  }, 60_000);
+
+  test('a read of every contact the delete floor refused leaves the place in the change history where it was', async () => {
+    const { run } = await syncedSource(5);
+    stub.upsert('c6', plain(6));
+    const before = stub.seq;
+    const answer = stub.answer.bind(stub);
+    let halved = false;
+    stub.answer = req => {
+      if (!halved && !new URL(req.url).searchParams.has('cursor')) {
+        halved = true;
+        for (const c of ['c1', 'c2', 'c3']) stub.contacts.delete(c);
+        stub.upsert('c7', plain(7));
+      }
+      return answer(req);
+    };
+    await expect(run()).rejects.toMatchObject({ code: 'apple_contacts_delete_floor' });
+    for (const n of [1, 2, 3]) stub.contacts.set(`c${n}`, plain(n));
+    stub.requests = [];
+    await run();
+    expect(new URL(stub.requests[0]!.path, 'http://x').searchParams.get('cursor')).toBe(`seq:${before}`);
   }, 60_000);
 
   test('deletions the floor holds survive an idle week and apply when allowed', async () => {
@@ -867,6 +1062,49 @@ describe('apple-contacts durable progress on a managed brain', () => {
         await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
         await completeBaselineSweep(engine, id, run);
         expect((await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source=$1 AND expired_at IS NULL', [`apple-contacts:${id}`])).map(r => r.fact)).toEqual(['Contacts group: Harbor Club']);
+      });
+    } finally { stub.stop(); }
+  }, 120_000);
+
+  for (const [i, backend] of fixture.backends.entries()) for (const between of ['a tag added by hand', 'another group'] as const) test(`a version of a contact the owner purged gives no person page anything once another version is there with ${between} (${backend})`, async () => {
+    const engine = fixture.engines[i]!, name = between === 'another group' ? 'opal' : 'otis';
+    const stub = new ContactsStub().start();
+    try {
+      await withEnv(fixture.env, async () => {
+        const tokenFile = join(fixture.home, `contacts-token-${backend}-${name}.json`);
+        writeFileSync(tokenFile, JSON.stringify({ accessToken: STUB_TOKEN }), { mode: 0o600 });
+        const config = { kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_helper_port: stub.port, ac_token_file: tokenFile, owner_only: true, federated: false };
+        const { id } = await fixture.boundSource(engine, config);
+        const cfg = parseAppleContactsSourceConfig(config);
+        const run = () => runAppleContactsSync(engine, id, cfg, { ...options } as SyncOpts,
+          { helper: appleContactsHelper({ sourceId: id, cfg, token: STUB_TOKEN, sleep: async () => {} }), log: () => {} });
+        const ctx = { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: id, logger: { info: () => {}, warn: () => {}, error: () => {} } } as never;
+        const card = async () => (await engine.executeRaw<{ slug: string; company: string; tags: number }>(`SELECT slug, frontmatter->>'company' AS company, (SELECT count(*)::int FROM tags t WHERE t.page_id=p.id AND t.tag='Harbor Club') AS tags
+          FROM pages p WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'apple_contact_id'=$2`, [id, `c-${name}`]))[0];
+        const first: StubContact = { given_name: name, family_name: 'Example', organization: 'Orchard Example', job_title: 'Grower', groups: ['Harbor Club'], emails: [{ label: null, value: `${name}@example.invalid` }] };
+        for (const n of [1, 2, 3]) stub.upsert(`c${n}`, plain(n));
+        stub.upsert(`c-${name}`, first);
+        await completeBaselineSweep(engine, id, run);
+        const page = (await card())!.slug;
+        await operationsByName.delete_page!.handler(ctx, { slug: page, source_id: id, purge: true, expected_revision: (await engine.readPageSnapshot(page, { sourceId: id }))!.revision });
+        stub.upsert(`c-${name}`, { ...first, nickname: 'Again', groups: between === 'another group' ? ['Harbor Club', 'Reef Club'] : [] });
+        await completeBaselineSweep(engine, id, run);
+        if (between === 'a tag added by hand') await operationsByName.add_tag!.handler(ctx, { slug: (await card())!.slug, tag: 'Harbor Club', source_id: id });
+        stub.upsert(`c-${name}`, first);
+        await completeBaselineSweep(engine, id, run);
+        expect(await card()).toMatchObject({ company: 'Orchard Example', tags: 1 });
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.putPage(`people/${name}-example`, { type: 'person', title: `${name} Example`, compiled_truth: 'Keeps notes here.', timeline: '', frontmatter: { email: `${name}@example.invalid` } } as never, { sourceId: 'default' } as never);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const facts = () => engine.executeRaw('SELECT fact FROM facts WHERE source=$1', [`apple-contacts:${id}`]);
+        for (let again = 0; again < 2; again++) {
+          await completeBaselineSweep(engine, id, run);
+          expect(await facts()).toEqual([]);
+        }
+        // What the contact says after that is its own again.
+        stub.upsert(`c-${name}`, { ...first, organization: 'Quarry Example', groups: [] });
+        await completeBaselineSweep(engine, id, run);
+        expect((await facts() as Array<{ fact: string }>).map(r => r.fact).sort()).toEqual(['Company: Quarry Example', 'Job title: Grower']);
       });
     } finally { stub.stop(); }
   }, 120_000);

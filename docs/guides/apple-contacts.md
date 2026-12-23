@@ -84,12 +84,13 @@ Phone numbers written without a country code are read as `identity.phone_country
 - **How person pages keep up.** Each run reads every contact, compares them with the person pages as they are now, and
   writes only what differs, so a run that stopped partway (the Mac went to sleep) is made good by the next one. If the
   contacts or `identity.phone_country_code` can't be read to the end, or a contact can't be saved, that run changes no
-  person page. A contact whose page was purged, or doesn't match what Contacts says yet, changes nothing either.
+  person page. A contact whose page was purged, or doesn't match what Contacts says yet, changes nothing either, and a person page
+  you edit while a run works it out waits for the next run.
   Contacts waiting for you are listed as soon as they are read, and they and held deletions stay however long the source is idle.
 - **A second person page with the same email or phone.** The facts already on the first page stay, and the contact is
   listed under identity reviews until you decide.
 - **Your own changes stay.** A row you replaced, withdrew, purged or deleted from the page isn't written again while the
-  contact says the same. A new company, job title or group in Contacts is written as usual. One exception: `--full` writes
+  contact says the same, also when the person stops matching for a while. A new company, job title or group in Contacts is written as usual. One exception: `--full` writes
   a line you deleted by hand from the page again.
 - **A contact you linked yourself** (`gbrain dedupe confirm`) gives the person page facts only while the two share an email
   or phone. When that ends, the rows come off and your link stays.
