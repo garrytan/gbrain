@@ -218,6 +218,12 @@ export function maskLinksFence(body: string): string {
   return body.slice(0, at.start) + body.slice(at.start, at.end).replace(/[^\n]/g, ' ') + body.slice(at.end);
 }
 
+/** The body without its `## Links` section: the fence and the heading right above it. */
+export function stripLinksSection(body: string): string {
+  const at = locateLinksFence(body);
+  return at ? body.slice(0, at.start).replace(/(^|\n)##[ \t]+Links[ \t]*\r?\n\s*$/i, '$1') + body.slice(at.end) : body;
+}
+
 /** The page section that holds the fence: compiled_truth, unless only the timeline has one. */
 export function linksFenceSection(page: { compiled_truth: string; timeline?: string | null }): 'compiled_truth' | 'timeline' {
   return parseLinksFence(page.compiled_truth).state === 'absent' && page.timeline && parseLinksFence(page.timeline).state !== 'absent'

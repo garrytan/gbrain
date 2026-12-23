@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { fetchWithSSRFGuard, SSRFError, type GuardedHttpResponse } from '../ssrf-validate.ts';
 import { ConnectorRunLimitError } from '../connectors/client.ts';
+import { decodeResponseText } from './decode-text.ts';
 import {
   PW_DEFAULT_REQUEST_TIMEOUT_MS,
   PW_MAX_FEED_BYTES,
@@ -432,7 +433,7 @@ export async function resolvePodcastFeed(input: string, http?: HttpFetchFn, budg
   }
   // Direct RSS/Atom feed or HTML page with <link rel="alternate">
   const res = await guardedFetch(parsed.toString(), { maxBytes: PW_MAX_FEED_BYTES }, http, budget);
-  const text = res.body.toString('utf8');
+  const text = decodeResponseText(res);
   const ct = res.headers.get('content-type') ?? '';
   if (looksLikeXmlFeed(text, ct)) {
     const clean = normalizePublicDisplayUrl(parsed.toString());
@@ -453,7 +454,7 @@ export async function resolvePodcastFeed(input: string, http?: HttpFetchFn, budg
 export async function resolveBlogFeed(input: string, http?: HttpFetchFn, budget?: RunBudget): Promise<ResolvedFeed> {
   const parsed = assertSafePublicUrl(input);
   const res = await guardedFetch(parsed.toString(), { maxBytes: PW_MAX_FEED_BYTES }, http, budget);
-  const text = res.body.toString('utf8');
+  const text = decodeResponseText(res);
   const ct = res.headers.get('content-type') ?? '';
   if (looksLikeXmlFeed(text, ct)) {
     const clean = normalizePublicDisplayUrl(parsed.toString());

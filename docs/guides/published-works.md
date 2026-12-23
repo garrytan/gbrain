@@ -55,6 +55,14 @@ gbrain works add https://acme-example.com/essays/shipping-fast --source my-works
 gbrain works refresh media/essay/2026-03-14-shipping-fast-abcd1234 --source my-works
 ```
 
+### What a later sync or refresh changes on a saved page
+
+- **Text you edited stays.** Once the words of a page differ from what GBrain saved there, no sync, `works add`, `works import` or `works refresh` replaces them. Frontmatter, spacing, facts and takes, links added with `gbrain link`, the timeline and an attached transcript don't count as edits: the page keeps following its feed, and facts, takes, links, timeline and transcript are carried over. (Frontmatter such as the title comes from the feed.) When a newer version arrives for an edited page, the sync names the page once for that version (`keptEdited` in `--json`). To take GBrain's version instead, run `gbrain works refresh <slug> --source my-works --replace-edited`. `gbrain history <slug>` keeps the edited text, and text you bring back with `gbrain revert` stays. On a page an earlier GBrain saved, nothing may show whether somebody edited it: GBrain then takes the newer version, keeps the earlier text in the history and names the page in the output.
+- **An article keeps its full text.** A feed entry with no text, or only the first part of it, updates the title and description and leaves the saved `## Content`. Text fetched from the article's own page is also kept over any shorter feed text. If the author really cut the post, run `gbrain works refresh <slug>`.
+- **Guests, topics and tags from an import file stay**, joined with the feed's own, until the next import of that row.
+- **Captions that arrive late are picked up.** A video saved without captions is asked for them again 1, 6, 24, 72 and 168 hours after the previous request, at most 10 videos per sync, and then left alone. Captions start no AI work.
+- **Character sets:** feeds and article pages in ISO-8859-1, Windows-1252 and other declared character sets are read as such. Pages saved with `�` in place of accented letters are corrected by the next sync or refresh that fetches them.
+
 Batch-import historical archives (`urls`, `jsonl`, or `csv`) with resumable SHA-256 checkpoints:
 
 ```bash

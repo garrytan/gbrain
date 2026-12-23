@@ -46,9 +46,10 @@ import {
   type EntityMatcherIndex,
   type ValidatedOwner,
 } from './linker.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { extractProviderTranscript } from './transcript-fence.ts';
-import { assignPinnedSlug, renderPublishedWorkPage } from './render.ts';
+import { shellQuote } from '../shell-quote.ts';
+import { decodeResponseText } from './decode-text.ts';
+import { assignPinnedSlug, renderedItemText, renderPublishedWorkPage } from './render.ts';
+import { captionsDue, captionStatusOf, keptArticle, readSavedWorkPage, renderedTextHash, textOwner, unknownTextHash, withSupplied } from './saved-text.ts';
 import { feedAuthorMismatch, rateLimitWaitMs } from './errors.ts';
 import {
   PUBLISHED_WORKS_KIND,
@@ -57,6 +58,7 @@ import {
   PW_DEFAULT_MAX_ITEMS,
   PW_DEFAULT_MAX_TOTAL_BYTES,
   PW_DEFAULT_WALL_CLOCK_MS,
+  PW_MAX_CAPTION_REPEATS,
   PW_MAX_FEED_BYTES,
   emptyPublishedWorksState,
   normalizePublishedWorksState,
@@ -365,23 +367,27 @@ export interface PublishSingleWorkOpts {
   confirmedRole?: PublishedWorkRole | null;
   transcriptText?: string | null;
   explicitAliasOf?: string | null;
+  /** The guests, topics and tags an import row names; they replace the ones an earlier row named. */
+  supplied?: NonNullable<WorkRecord['supplied']>;
+  /** The provider was asked for this item's captions in this run. */
+  askedCaptions?: boolean;
+  /** Take the item's version although somebody edited the page. */
+  replaceEdited?: boolean;
   nowIso: string;
 }
 
-/** The provider captions already stored on a work's page, or null. Fence rows on the page are never part of them. */
-async function storedProviderTranscript(
-  engine: Pick<BrainEngine, 'getPage'>,
-  sourceId: string,
-  work: { slug: string; transcript_status: string | null } | null | undefined,
-): Promise<string | null> {
-  if (!work || work.transcript_status !== 'available') return null;
-  const page = await engine.getPage(work.slug, { sourceId });
-  return page && !isSegmentedPage(page) ? extractProviderTranscript(page.compiled_truth) : null;
-}
+/** The command that takes gbrain's version of a page somebody edited. */
+export const replaceEditedCommand = (sourceId: string, slug: string): string =>
+  `gbrain works refresh ${shellQuote(slug)} --source ${shellQuote(sourceId)} --replace-edited`;
 
-export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promise<'added' | 'modified' | 'unchanged' | 'skipped_existing'> {
-  const { ctx, state, item, origin, ownerRole, owner, entityIndex, onExisting, nowIso } = opts;
-  const existingRecord = state.works[item.work_key];
+export type WorkPublishOutcome = 'added' | 'modified' | 'unchanged' | 'skipped_existing' | 'kept_edited';
+
+/** #13360: saves an item, or returns `kept_edited` when somebody edited its page and the item brings something new. */
+export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promise<WorkPublishOutcome> {
+  const { ctx, state, origin, ownerRole, owner, entityIndex, onExisting, nowIso } = opts;
+  const existingRecord = state.works[opts.item.work_key];
+  const supplied = opts.supplied ?? existingRecord?.supplied;
+  const item = withSupplied(opts.item, supplied);
   const recoveredPage = !existingRecord ? await findSameSourceExistingWorkPage(ctx.engine, ctx.sourceId, item.work_key) : null;
   const pinnedSlug = existingRecord?.slug ?? recoveredPage?.slug ?? null;
   // An explicit, already validated adoption target is the alias: URL collision discovery never replaces it or skips the work.
@@ -427,24 +433,33 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
       : assignPinnedSlug(item.work_key, item.subtype, item.published_at, item.title);
 
   const links = linkPublishedWork(item, { origin, ownerRole, owner, index: entityIndex });
+  const saved = await readSavedWorkPage(ctx.engine, ctx.sourceId, pinned.slug);
+  const newTranscript = opts.transcriptText ?? item.transcript_text ?? null;
+  const render = (transcriptText: string | null, savedArticle: string | null = null) => {
+    const page = renderPublishedWorkPage({ item, slug: pinned.slug, origin, ownerRole, links, transcriptText, savedArticle, aliasOf, savedLinks: saved?.links,
+      savedTimeline: ctx.managed ? null : saved?.snapshot.page.timeline }); // the managed writer carries it by itself
+    return { ...page, hash: renderedTextHash(page.markdown, pinned.relPath, saved?.ownerAttached === true) };
+  };
+  // What the item brings by itself, before anything of the saved page is carried into it.
+  const offered = render(newTranscript).hash;
+  const textFrom = !saved || saved.hash === offered ? 'gbrain' : await textOwner(ctx.engine, saved, existingRecord);
+  // Somebody who asks for gbrain's version gets it whole: the saved article may hold their words.
+  const replacing = textFrom !== 'gbrain' && Boolean(opts.replaceEdited || existingRecord?.replace_edited);
+  const savedArticle = replacing ? null : keptArticle(saved, item, renderedItemText(item), existingRecord, Boolean(opts.feedId));
   // A publish with no replacement captions (a refresh whose provider fetch failed, a snapshot re-add) keeps the ones already indexed.
-  const transcriptText = opts.transcriptText ?? item.transcript_text
-    ?? await storedProviderTranscript(ctx.engine, ctx.sourceId, existingRecord ?? recoveredPage);
-  const rendered = renderPublishedWorkPage({
-    item,
-    slug: pinned.slug,
-    origin,
-    ownerRole,
-    links,
-    transcriptText,
-    aliasOf,
-  });
+  const savedCaptions = newTranscript === null ? saved?.transcript ?? null : null;
+  const rendered = render(newTranscript ?? savedCaptions, savedArticle);
+  // Words carried over from a text that is not known to be gbrain's do not become gbrain's.
+  const ownWords = textFrom === 'gbrain' || (savedArticle === null && savedCaptions === null);
 
   const memberships = new Set(existingRecord?.memberships ?? []);
   if (opts.feedId) memberships.add(opts.feedId);
   const effectiveTranscriptStatus = (existingRecord?.transcript_status === 'owner_attached' || recoveredPage?.transcript_status === 'owner_attached')
     ? 'owner_attached'
     : rendered.transcriptStatus;
+  const captions = opts.askedCaptions ? { asked: (existingRecord?.captions?.asked ?? 0) + 1, at: nowIso } : existingRecord?.captions;
+  const seen = existingRecord?.offered ?? [];
+  const textChanged = saved !== null && saved.hash !== rendered.hash;
 
   const nextRecord: WorkRecord = {
     work_key: item.work_key,
@@ -466,7 +481,24 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
     ...(opts.snapshotOnly !== undefined ? { snapshot_only: opts.snapshotOnly } : existingRecord?.snapshot_only ? { snapshot_only: true } : {}),
     ...(existingRecord?.adopted_from ? { adopted_from: existingRecord.adopted_from } : {}),
     ...(aliasOf ? { alias_of: aliasOf } : {}),
+    text_hash: ownWords ? rendered.hash : unknownTextHash(rendered.hash),
+    // Only a text of gbrain's own: one replaced on request is still somebody's when they bring it back from the history.
+    ...(textChanged && textFrom === 'gbrain' ? { prev_text_hash: saved.hash } : {}),
+    offered: [...seen.filter((hash) => hash !== offered), offered].slice(-4),
+    ...(savedArticle === null && item.body_text ? { article_from: opts.feedId ? 'feed' as const : 'page' as const } : existingRecord?.article_from ? { article_from: existingRecord.article_from } : {}),
+    ...(supplied ? { supplied } : {}),
+    ...(captions && effectiveTranscriptStatus === 'unavailable' ? { captions } : {}),
   };
+
+  if (textFrom === 'somebody' && !replacing) {
+    // The page stays as its editor left it; the record keeps what it says about that text.
+    const kept = existingRecord ?? { ...nextRecord, text_hash: undefined, prev_text_hash: undefined,
+      transcript_status: captionStatusOf(saved!.snapshot.page.frontmatter?.transcript_status) ?? 'unavailable' };
+    state.works[item.work_key] = { ...kept, memberships: nextRecord.memberships, offered: nextRecord.offered, ...(supplied ? { supplied } : {}), ...(captions ? { captions } : {}) };
+    // A sync names the page once for each new version; a command about this work always answers for it.
+    const nothingNew = !textChanged || kept.text_hash?.endsWith(offered) || (Boolean(opts.feedId) && seen.includes(offered));
+    return nothingNew ? 'unchanged' : 'kept_edited';
+  }
 
   const outcome = await publishConnectorPage(ctx, {
     relPath: pinned.relPath,
@@ -480,6 +512,9 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
     },
   });
 
+  if (textFrom === 'unknown' && textChanged && outcome === 'modified') {
+    process.stderr.write(`[published-works] ${ctx.sourceId}: ${pinned.slug} got a newer version. Nothing shows whether somebody had edited its text. The text it had is in the page's history: gbrain history ${shellQuote(pinned.slug)} --source-id ${shellQuote(ctx.sourceId)} --include-body\n`);
+  }
   // A page that changed is not link-reconciled until the run reconciles it; the record says so in every checkpoint.
   if (outcome !== 'unchanged') nextRecord.stage = 'imported';
   state.works[item.work_key] = nextRecord;
@@ -603,36 +638,51 @@ interface SingleFeedSyncArgs {
   uncommittedStagedKeys: Set<string>;
   checkpointSnapshot: () => PublishedWorksState;
   assertLease?: () => Promise<void>;
-  acc: { failedItems: number; partial: boolean; stopped: boolean; sinceSave: number; newestPublishedAt: string | null };
+  acc: { failedItems: number; partial: boolean; stopped: boolean; sinceSave: number; newestPublishedAt: string | null; captionRepeats: number; keptEdited: string[] };
 }
 
 
 /**
  * The captions one feed item brings to its publish, and whether the run must stop before it. An owner-attached
- * transcript and a transcript the feed carries are left alone. A known work is refetched only on `--full`. A fetch
+ * transcript and a transcript the feed carries are left alone. A known work is refetched on `--full`, and a few times
+ * after it was first seen without captions (#13360, `captionsDue`): such a repeat uses at most half the run's budget,
+ * and one that fails costs the item nothing. A fetch
  * runs only when the budget covers every request it makes (a YouTube watch page, then its caption track): without
  * that budget a new work stops the run (`stop`), so the next run fetches its captions instead of publishing it
  * without them for good. Whenever this returns no text for a known work (no refetch, no budget, a provider error, a
  * timeout, no track), stageOrPublishWorkItem keeps the captions already indexed.
  */
 async function resolveItemTranscript(
-  args: Pick<SingleFeedSyncArgs, 'opts' | 'deps' | 'budget' | 'nowFn'>,
+  args: Pick<SingleFeedSyncArgs, 'opts' | 'deps' | 'budget' | 'nowFn' | 'acc'>,
   item: NormalizedWorkItem,
   existingWork: WorkRecord | undefined,
-): Promise<{ text: string | null; stop: boolean }> {
-  const { opts, deps, budget, nowFn } = args;
+): Promise<{ text: string | null; stop: boolean; asked?: boolean }> {
+  const { opts, deps, budget, nowFn, acc } = args;
   const carried = item.transcript_text ?? null;
   if (existingWork?.transcript_status === 'owner_attached' || carried) return { text: carried, stop: false };
-  if (existingWork && !opts.full) return { text: null, stop: false };
   if (!item.transcript_url && !item.youtube_video_id) return { text: null, stop: false };
+  const fetchCaptions = () => item.transcript_url
+    ? fetchBestEffortCaptionText(item.transcript_url, deps.http, budget)
+    : fetchYouTubePublicCaptions(item.youtube_video_id!, deps.http, budget);
+  if (existingWork && !opts.full) {
+    if (!captionsDue(existingWork, nowFn()) || acc.captionRepeats >= PW_MAX_CAPTION_REPEATS || nowFn() >= budget.deadlineAtMs
+      || budget.httpRequests + 2 > budget.maxHttpRequests / 2 || budget.totalBytes + PW_MAX_FEED_BYTES > budget.maxTotalBytes / 2) return { text: null, stop: false };
+    acc.captionRepeats++;
+    try {
+      return { text: await fetchCaptions(), stop: false, asked: true };
+    } catch (err) {
+      if (isLeaseLoss(err) || isRunBudgetStop(err, opts.signal)) throw err;
+      // A provider that refuses now is not asked again in this run, and the refusal is not counted against the video.
+      const refused = rateLimitWaitMs(err) !== null;
+      if (refused) acc.captionRepeats = PW_MAX_CAPTION_REPEATS;
+      return { text: null, stop: false, asked: !refused };
+    }
+  }
   const affordable = item.transcript_url
     ? hasBudgetFor(budget, nowFn(), 1, 0)
     : hasBudgetFor(budget, nowFn(), 2, PW_MAX_FEED_BYTES);
   if (!affordable) return { text: null, stop: !existingWork };
-  const text = item.transcript_url
-    ? await fetchBestEffortCaptionText(item.transcript_url, deps.http, budget)
-    : await fetchYouTubePublicCaptions(item.youtube_video_id!, deps.http, budget);
-  return { text, stop: false };
+  return { text: await fetchCaptions(), stop: false, asked: true };
 }
 
 async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<void> {
@@ -653,7 +703,7 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
       throw fetchErr;
     });
     if (!res.ok) throw new Error(`HTTP ${res.status} fetching feed ${feed.feed_id}`);
-    const parsed = parseFeedXml(res.body.toString('utf8'), res.headers.get('content-type') ?? '', feed);
+    const parsed = parseFeedXml(decodeResponseText(res), res.headers.get('content-type') ?? '', feed);
     for (const rejected of parsed.rejectedItems ?? []) {
       await holds.fail(rejected.rawKey, rejected.error, { meta: { title: rejected.title } });
       acc.failedItems++;
@@ -734,9 +784,10 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
         const transcriptText = transcript.text;
         const outcome = await stageOrPublishWorkItem({
           ctx, state, item, origin: decision.origin, ownerRole: decision.ownerRole,
-          owner, entityIndex, onExisting: 'skip', feedId: feed.feed_id, transcriptText, nowIso: nowIso(),
+          owner, entityIndex, onExisting: 'skip', feedId: feed.feed_id, transcriptText, askedCaptions: transcript.asked, nowIso: nowIso(),
         });
         holds.succeed(item.work_key);
+        if (outcome === 'kept_edited') acc.keptEdited.push(state.works[item.work_key]!.slug);
         if (stagedGit && (outcome === 'added' || outcome === 'modified')) uncommittedStagedKeys.add(item.work_key);
         if (outcome === 'added' || outcome === 'modified') {
           budget.itemsProcessed++;
@@ -888,7 +939,7 @@ async function executePublishedWorksSweep(
   const startIdx = feeds.length > 0 ? ((state.last_feed_index ?? -1) + 1) % feeds.length : 0;
   const orderedFeeds = feeds.length > 0 ? [...feeds.slice(startIdx), ...feeds.slice(0, startIdx)] : [];
 
-  const sweepAcc = { failedItems: 0, partial: false, stopped: false, sinceSave: 0, newestPublishedAt: null as string | null };
+  const sweepAcc: SingleFeedSyncArgs['acc'] = { failedItems: 0, partial: false, stopped: false, sinceSave: 0, newestPublishedAt: null, captionRepeats: 0, keptEdited: [] };
   // Flush staged unmanaged-Git batch in ONE lease-verified commit, then reconcile outgoing frontmatter links (skipBodyLinks=true).
   const landStaged = async (): Promise<void> => {
     if (stagedGit) {
@@ -932,7 +983,7 @@ async function executePublishedWorksSweep(
     }
     throw fatal;
   }
-  const { failedItems, partial, newestPublishedAt } = sweepAcc;
+  const { failedItems, partial, newestPublishedAt, keptEdited } = sweepAcc;
 
   await landStaged();
 
@@ -956,6 +1007,9 @@ async function executePublishedWorksSweep(
     );
   }
 
+  for (const slug of keptEdited) {
+    process.stderr.write(`[published-works] ${sourceId}: ${slug} has a newer version, and was left as it is because somebody edited it. To replace the edited text (page history keeps it), ask the user, then run: ${replaceEditedCommand(sourceId, slug)}\n`);
+  }
   const holdSummary = holds.summary();
   return {
     status: partial || failedItems > 0 ? 'partial' : 'synced',
@@ -968,6 +1022,7 @@ async function executePublishedWorksSweep(
     chunksCreated: summary.chunksCreated,
     embedded: summary.embedded,
     pagesAffected: summary.pagesAffected,
+    ...(keptEdited.length > 0 ? { keptEdited } : {}),
     ...(failedItems > 0 ? { failedFiles: failedItems } : {}),
     ...connectorHoldsResult(sourceId, holdSummary),
   };
