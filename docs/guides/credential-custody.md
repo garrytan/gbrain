@@ -162,11 +162,12 @@ brain is needed.
    gbrain custody get deploy-key --previous --recovery-key-file /path/to/gbrain-recovery.key --out <new file>
    ```
 
-   The file is private (0600), and an existing file is never replaced unless you add `--replace`. A file with a
-   private key of gbrain or `age` anywhere in it is never replaced, because it may be your last copy. `--replace` needs a disk
-   that can swap two files in one step. Elsewhere, write to a new path and replace the file yourself. **For a database of SQLite,**
-   such as `credentials.db`, close the program that uses it first. gbrain replaces nothing while another program has the file
-   open, or while a file like `credentials.db-wal` still holds rows beside it, because SQLite would mix them into the new file. When there is more than one older version, choose with `--version <version_id>`.
+   The file is private (0600). When there is more than one older version, choose with `--version <version_id>`.
+
+   **gbrain never replaces an existing file.** To put a credential where an old file is, close the programs that use that
+   file and move it to another folder. For a database such as `credentials.db`, also move the files beside it whose names
+   begin with its name, for example `credentials.db-wal`. Then run the command again. gbrain writes nothing while such a file
+   still holds rows, because SQLite would mix them into the new one.
 
 4. **Delete the readable folder** when you have copied what you need. Any program that runs as you can read it.
 
@@ -208,7 +209,7 @@ an error and says on the error output where the readable files are. `status` nam
 
 **`gbrain custody status` names everything that a killed command left, and changes nothing.** Only your own account can read
 any of it. It can be the new folder of `--write-files`, the folder of a trial restore, a private folder `.gbrain-custody-…`
-beside the output of `get --out --replace` or `backup --out`, or a new key file. **No later command deletes any of these.**
+beside the output of `backup --out`, or a new key file. **No later command deletes any of these.**
 For each, `status` gives the exact line that does. Look at it, make sure that no gbrain command is running, and run that line.
 
 **Encrypted files of a stopped command** can stay in `.gbrain` too, when gbrain can't open the same version in the store. In a
@@ -232,18 +233,21 @@ random name and looks at it there. If another program had put its own file there
 back. When the name is taken again by then, the file stays beside it under a name like `.gbrain-checking-…-deploy-key`, whose
 end is what it was called. A kill at that moment can leave one too. `status` names it either way, with what it was called.
 
-**A file that another program still has open for writing stays too.** Otherwise what that program writes next would be gone
-with the file. `get --out --replace` looks at the start and then changes nothing. When a program opens the old file, or a
-database writes new rows beside it, only after that, the old file can be in a private folder beside the new one. gbrain ends
-with an error and says where. Close the program, look at the file, and delete it yourself.
+**A file that another program still has open stays too.** Otherwise what that program writes next would be gone with the file.
+A program that only reads can cause this as well, for example one that makes backups or a search index. So **after a restore that
+failed or was stopped, readable files can still be there.** gbrain then ends with an error and names each one. Close the program,
+look at the file, and delete it yourself.
 
 **An encrypted file that a stopped command left goes only when gbrain knows its contents** and can open the same version in the
 store. A name alone never decides that.
 
-- **On Linux** the system itself answers this, and it holds up every program that opens the file until gbrain is done. A
-  program that was in the middle of opening the file when gbrain moved it can still lose what it writes.
-- **On macOS** gbrain asks which processes have the file open, also for reading. It can't see processes of other users, such
-  as root.
+- **On Linux** the system itself answers this, and it holds up every program that opens the file until gbrain is done. One
+  case is left: a program is just opening the file in the instant when gbrain deletes it. **What that program then writes is
+  lost, and gbrain doesn't notice.**
+- **On macOS** gbrain asks which processes have the file open. The same case is left there. gbrain also can't see processes
+  of other users, such as root. **When one of those has the file open, what it writes later is lost without gbrain noticing.**
+- **Which files this is about:** new readable files of a restore that failed, the copies of a trial restore, and old encrypted
+  files of the store. gbrain never deletes a file that you had before outside `.gbrain`. No stored credential is lost.
 - **On a network disk** gbrain can't see whether another computer has a file open. So it makes no store and no readable file
   there. The same holds for a disk that a program provides, such as sshfs or a cloud drive, and for the few disks that can't
   answer at all. It is enough that one folder of the store is on such a disk. An encrypted backup can go there. The script for a computer without gbrain works there too, but when it fails
@@ -397,7 +401,7 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`101aa2f852ae48b24f97ebbd9d9fbe4d129929aeb65ca3f5bf3eb1c0fbd76056`. **Save the script and this page with
+`a1aeb55bba60204f7019459d2fcd1a4a4ac166992675144959b56a66750092cb`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
@@ -419,7 +423,7 @@ why. It never replaces an existing file. If the backup was made without somethin
 
 **While it writes, the folder is called `opened.unfinished`.** It gets its real name when every file is complete. If you stop
 the script or it fails, it deletes only what it wrote itself, and nothing at all when something in that folder looks
-different. Then it says so. **If the script says that `opened.unfinished` is still there, look into it and delete it yourself:**
+different, or while another program has one of the files open, also one that only reads it. Then it says so. **If the script says that `opened.unfinished` is still there, look into it and delete it yourself:**
 it can hold readable secrets. A file in it whose name starts with `.checking-` can belong to another program. The end of that
 name is what the file was called.
 

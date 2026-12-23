@@ -24,7 +24,7 @@ import { authKeyOf, EnvelopeError, MAX_BUNDLE_BYTES, newId, openEnvelope, sealEn
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import type { Missing, Unreadable } from './folder.ts';
 import { machineKeyFolder, type OpenKey } from './keys.ts';
-import { Made } from './made.ts';
+import { calledBefore, Made } from './made.ts';
 import { isThere, recordReadable, withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { requireNoReadable } from './readable.ts';
@@ -99,7 +99,8 @@ export async function buildBundle(session: Session, signIns: number): Promise<Bu
 export function keptBundles(dirs: CustodyDirs): Array<{ bundle_id: string; path: string }> {
   const folder = join(dirs.home, 'custody-pending');
   if (!existsSync(folder)) return [];
-  return readdirSync(folder).filter(name => /^cb_[0-9a-f]{16}\.age$/.test(name)).sort().map(name => ({ bundle_id: name.slice(0, -4), path: join(folder, name) }));
+  // One that was moved aside when a removal was cut off is still a kept backup.
+  return readdirSync(folder).map(name => ({ name: calledBefore(name) ?? name, path: join(folder, name) })).filter(({ name }) => /^cb_[0-9a-f]{16}\.age$/.test(name)).sort((a, b) => a.name < b.name ? -1 : 1).map(({ name, path }) => ({ bundle_id: name.slice(0, -4), path }));
 }
 
 /** `note` says what gbrain couldn't check about where this is. */
@@ -596,7 +597,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       if (folder) {
         const path = (id: string): string => join(folder.path, 'files', id);
         try {
-          await writeOutputs(dirs, readable.map(item => ({ path: path(item.id), bytes: item.value })), { made: made! });
+          await writeOutputs(readable.map(item => ({ path: path(item.id), bytes: item.value })), { made: made! });
           for (const { id, document } of readable) written.push({ id, path: path(id), described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
         } catch { drop(); }
       }
@@ -631,11 +632,11 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     if (folderPath && !(made as unknown as Made).drop() && isThere(folderPath)) throw custodyError('custody_storage_error', `${isCustodyError(error) ? error.message : 'The restore failed.'} gbrain also could not delete the new folder that it had made, ${shellPath(folderPath)}, because something in it is not what gbrain put there, or could not be checked.`, { changed: 'partial', next: `Look at that folder. To delete it: rm -r -- ${shellPath(folderPath)}` });
     throw error;
   } finally { (made as Made | null)?.close(); }
-  const kept = join(dirs.home, 'custody-pending', `${input.bundle.body.bundle_id}.age`);
-  if (!input.bundle.folder && existsSync(kept) && sealedDigest(readFileSync(kept)) === input.bundle.sha256) {
+  const kept = input.bundle.folder ? [] : keptBundles(dirs).filter(item => item.bundle_id === input.bundle.body.bundle_id && sealedDigest(readFileSync(item.path)) === input.bundle.sha256);
+  if (kept.length > 0) {
     const cover = await allStoredHere(await openStore(dirs), input.bundle.entries, input.bundle.sha256);
     // The restore is done. A kept backup that can't be deleted now stays, and status names it.
-    if (cover) try { discard(kept, cover, input.bundle.sha256); } catch (error) { if (!isCustodyError(error)) throw error; }
+    if (cover) for (const { path } of kept) try { discard(path, cover, input.bundle.sha256); } catch (error) { if (!isCustodyError(error)) throw error; }
   }
   return result;
 }

@@ -83,9 +83,10 @@ const eachPath = (state: CustodyState, turn: (path: string) => string): CustodyS
 export const fromRecord = (dirs: CustodyDirs, state: CustodyState): CustodyState => eachPath(state, path => path.startsWith('creds/') ? join(dirs.creds, path.slice(6)) : join(dirs.custody, path.slice(8)));
 export const STORED_PATH = /^(?:creds\/(?:[a-z0-9][a-z0-9._-]{0,63}\.yaml\.age|\.staged-[0-9a-f]{16}\/[a-z0-9._-]+\.age)|custody\/(?:versions\/cu_[0-9a-f]{16}\.age|staged\/[0-9a-f]{16}\/[a-z0-9._-]+\.age))$/;
 
+/** The exact text of a record. It doesn't say where the store is. */
+export const recordText = (dirs: CustodyDirs, state: CustodyState): string => `${JSON.stringify(eachPath(state, path => path.startsWith(`${dirs.creds}${sep}`) ? `creds/${relative(dirs.creds, path)}` : `custody/${relative(dirs.custody, path)}`), null, 1)}\n`;
 export function writeState(dirs: CustodyDirs, state: CustodyState): void {
-  const stored = eachPath(state, path => path.startsWith(`${dirs.creds}${sep}`) ? `creds/${relative(dirs.creds, path)}` : `custody/${relative(dirs.custody, path)}`);
-  const text = `${JSON.stringify(stored, null, 1)}\n`, path = statePath(dirs);
+  const text = recordText(dirs, state), path = statePath(dirs);
   if (!isHolding()) return atomicWriteFileSync(path, text, { mode: 0o600, durable: true });
   writeNewPrivateFile(`${path}.new`, Buffer.from(text));
   renameSync(`${path}.new`, path);
@@ -111,8 +112,15 @@ export function dropFrom(folder: string, isOurs: IsOurs): void {
   }
   removeEmpty(folder);
 }
-/** What was written of these bytes so far. */
-export const beginsAny = (all: Iterable<Uint8Array>): IsOurs => { const list = [...all]; return bytes => list.some(item => bytes.length <= item.length && bytes.equals(item.subarray(0, bytes.length))); };
+/** Files that one change writes, for the case that it fails. Only the one that was being written then can be a part. One that was whole and is shorter now was changed by somebody else. */
+export function newFiles(): { write(path: string, bytes: Uint8Array): void; isOurs: IsOurs } {
+  const whole: Uint8Array[] = [];
+  let part: Uint8Array | null = null;
+  return {
+    write(path, bytes) { part = bytes; writeNewPrivateFile(path, bytes); whole.push(bytes); part = null; },
+    isOurs: bytes => whole.some(item => bytes.equals(item)) || part !== null && bytes.length <= part.length && bytes.equals(part.subarray(0, bytes.length)),
+  };
+}
 const namesIn = (folder: string): string[] => existsSync(folder) ? readdirSync(folder) : [];
 export function removeEmpty(folder: string): void { try { rmdirSync(folder); } catch { /* silent-read-ok: absent, or something is still in it */ } }
 
@@ -203,8 +211,13 @@ export function finishChange(dirs: CustodyDirs, state: CustodyState): CustodySta
   onStep('sync placed');
   for (const folder of touched) flushDirectory(folder);
   // The old files that were moved out of the way go while the record still knows them. One that changed since isn't the old one any more.
+  // Each is looked at again right before its own turn, because dropping the ones before it took time.
   for (const { path, was } of leftAside(dirs, state)) throw giveBack(path, was);
-  for (const file of pending.files) for (const path of movedAside(dirs, file.target, pending.op)) if (file.old_sha256 !== null && isSealedAs(path, file.old_sha256)) { onStep(`drop ${path}`); dropAside(path, file.target, isSealed(file.old_sha256)); }
+  for (const file of pending.files) for (const path of movedAside(dirs, file.target, pending.op)) {
+    if (!isSealedAs(path, file.old_sha256)) { if (lstatSync(path, { throwIfNoEntry: false })) throw giveBack(path, file.target); continue; }
+    onStep(`drop ${path}`);
+    dropAside(path, file.target, isSealed(file.old_sha256!));
+  }
   const done: CustodyState = { ...state, applying: null };
   onStep('clear');
   writeState(dirs, done);
@@ -225,7 +238,7 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
   }
   const op = randomBytes(8).toString('hex');
   const files: ChangeFile[] = [];
-  const folders = new Set<string>(), written: Uint8Array[] = [];
+  const folders = new Set<string>(), made = newFiles();
   // The name says which version it is and its digest, so that after a kill it goes only when it is still that file and that version is stored here.
   const versions = new Map([...next.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...next.unverified].map(record => [record.sealed_sha256, record.version_id]));
   const stage = (target: string, bytes: Buffer): string => {
@@ -233,8 +246,7 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
     if (!existsSync(folder)) { mkdirSync(folder, { recursive: true, mode: 0o700 }); folders.add(dirname(folder)); }
     const version = versions.get(sealedDigest(bytes)), staged = join(folder, `${files.length}${version ? `-${version}-${sealedDigest(bytes)}` : ''}.age`);
     onStep(`stage ${target}`);
-    written.push(bytes);
-    writeNewPrivateFile(staged, bytes);
+    made.write(staged, bytes);
     folders.add(folder);
     return staged;
   };
@@ -255,7 +267,7 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
     onStep('sync staged');
     for (const folder of folders) flushDirectory(folder);
   } catch (error) {
-    removeStaging(dirs, op, beginsAny(written));
+    removeStaging(dirs, op, made.isOurs);
     throw error;
   }
   const applying: PendingChange | null = files.length ? { op, kind, files } : null;

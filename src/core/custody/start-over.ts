@@ -18,7 +18,7 @@ import { withNewKey } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { settleReadable } from './readable.ts';
 import { turnMatchKeys, type MatchList } from './recognition.ts';
-import { finishOrExplain, finishSwitch, movedCredentials, readState, recordAt, sealedFilesIn, stagedFoldersIn, stampedName, storeStatus, sweepStaged, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
+import { buildingName, finishOrExplain, finishSwitch, movedCredentials, readState, recordAt, sealedFilesIn, stagedFoldersIn, storeStatus, sweepStaged, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
 import type { CustodyState } from './types.ts';
 
 /** A copied folder can lack a file that its unfinished change had staged. Then the change stays as it is and moves aside with the rest. */
@@ -52,7 +52,7 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     };
     const confirmed = input.given !== undefined && confirmation(state = recordKeyFile(state, input.given), input.given).confirmed;
     if (confirmed) state = { ...state, recovery: { ...state.recovery, confirmed_at: new Date().toISOString() } };
-    const building = `custody.new-${stampedName(dirs)}`;
+    const building = buildingName(dirs, state);
     const stamp = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
     mkdirSync(join(dirs.home, building, 'versions'), { recursive: true, mode: 0o700 });
     writeState({ ...dirs, custody: join(dirs.home, building) }, state);

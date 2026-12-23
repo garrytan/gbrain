@@ -307,7 +307,6 @@ describe('custody accept', () => {
     expect((await c.run([...mine, '--apply', '--expect', (await c.run(mine)).json.hash], owner)).json.accepted).toMatchObject([{ id: 'mine', proof: 'bundle_hash' }]);
     expect((await c.run(['accept', 'one', '--bundle-sha256', json.bundle_sha256])).json.reason).toBe('origin_mismatch');
     expect((await b.run(['status', '--require-protected'])).json.code).toBe('custody_not_protected');
-    expect((await b.run(['get', 'one', '--recovery-key-stdin', '--out', packed, '--replace'], piped(key))).json.code).toBe('custody_restore_conflict');
   });
 
   test('a crash after the proof is finished by the next command, and a changed place stays inactive', async () => {

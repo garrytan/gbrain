@@ -63,10 +63,16 @@ export function waysToPlace(folder: string): 'move' | 'link' | 'write' {
   } finally { closeSync(fd); }
 }
 
+/** An open empty file without a name in a folder. Null where the disk or the system has none. */
+export function namelessFile(folder: string): number | null {
+  if (process.platform !== 'linux' || off) return null;
+  try { return openNameless(folder); } catch { return null; } // silent-read-ok: the caller has another way
+}
 const openNameless = (folder: string): number => openSync(folder, LINUX_TMPFILE | constants.O_DIRECTORY | constants.O_RDWR, 0o600);
 /** An open empty file in a folder, to see what the disk does with one. It has no name, or on a disk or system without such files it had one for a moment. */
 export function emptyFile(folder: string): number {
-  if (process.platform === 'linux' && !off) try { return openNameless(folder); } catch { /* silent-read-ok: then one with a name */ }
+  const nameless = namelessFile(folder);
+  if (nameless !== null) return nameless;
   const at = join(folder, `.gbrain-custody-${randomBytes(8).toString('hex')}.tmp`), fd = openSync(at, 'wx+', 0o600);
   reachedStep(`empty ${at}`);
   if (!dropEmpty(at, fd)) { closeSync(fd); throw emptyLeft(at); }

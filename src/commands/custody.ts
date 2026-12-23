@@ -73,7 +73,7 @@ Set up
 Store and use
   gbrain custody put <name> --type ssh_private_key|secret_file|rclone_config
     (--from-file <path> | --stdin) [--remote <name>] [--filename <n>] [--mode <octal>] [--replace [--accept-loss]]
-  gbrain custody get <name> [<KEY>] --out <path> [--previous | --version <id>] [--exact-mode] [--replace]
+  gbrain custody get <name> [<KEY>] --out <path> [--previous | --version <id>] [--exact-mode]
   gbrain custody remove (<name> [--version <id>] | --pending <bundle_id> | --old-set <name>) [--accept-loss] [--apply --expect <hash>]
   gbrain custody remove --leftover-notices  stop naming what a killed command left
 
@@ -107,7 +107,7 @@ export const CUSTODY_COMMANDS: Record<string, { options: Record<string, Kind>; p
   'recovery rotate': { options: { ...KEY, ...OUTPUT, 'recovery-out': 'value' }, positionals: [0, 0] },
   'machine-key new': { options: { ...KEY, ...OUTPUT, 'machine-key': 'value' }, positionals: [0, 0] },
   put: { options: { type: 'value', 'from-file': 'value', stdin: 'flag', remote: 'value', filename: 'value', mode: 'value', replace: 'flag', 'accept-loss': 'flag' }, positionals: [1, 1] },
-  get: { options: { ...KEY, ...OUTPUT, out: 'value', previous: 'flag', version: 'value', 'exact-mode': 'flag', replace: 'flag' }, positionals: [1, 1] },
+  get: { options: { ...KEY, ...OUTPUT, out: 'value', previous: 'flag', version: 'value', 'exact-mode': 'flag' }, positionals: [1, 1] },
   remove: { options: { ...PREVIEW, version: 'value', pending: 'value', 'old-set': 'value', 'leftover-notices': 'flag', 'accept-loss': 'flag' }, positionals: [0, 1] },
   backup: { options: { out: 'value', 'to-storage': 'flag', list: 'flag' }, positionals: [0, 0] },
   restore: { options: { ...KEY, ...OUTPUT, ...PREVIEW, 'from-storage': 'value', 'bundle-sha256': 'value', only: 'value', 'write-files': 'value', 'machine-key': 'value' }, positionals: [0, 1] },
@@ -367,14 +367,13 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const given = await run.key();
     if (!given) await requireOwnerOrKey(run, `Write the secret ${id} to a file?`);
     const target = checkDestination(resolve(out), 'secret', await rulesFor(run));
-    if (target.existing && !parsed.has('replace')) throw custodyError('custody_destination_exists', 'A file already exists at the output path.');
+    if (target.existing) throw custodyError('custody_destination_exists', 'A file already exists at the output path. gbrain never replaces one.', { next: 'Name a new path. To put it in place of the old file, close the programs that use that file, and move it to another folder. If it is a database, move the files beside it whose names begin with its name too. Then run the same command again.' });
     requireOwnerOnly(target.path, 'out');
     requireUnnamed(dirname(target.path), 1);
     const read = await readCredential(dirs, id, { version: parsed.value('version'), previous: parsed.has('previous') }, given?.key ?? null);
-    if (read.unverified && parsed.has('replace')) throw custodyError('custody_restore_conflict', 'This copy was restored and is not accepted yet, so it can never replace a file.', { next: `Write it to a new path to check it, then run gbrain custody accept ${id}.` });
     const mode = parsed.has('exact-mode') ? read.mode : read.mode & 0o700;
     recordUse('get', [id]);
-    await writeOutput(dirs, target.path, read.value, { ...(parsed.has('replace') ? { replace: target.existing } : {}), mode });
+    await writeOutput(target.path, read.value, mode);
     const notices: Notice[] = read.unverified ? [{ code: 'custody_unverified', message: 'This copy was restored and is not accepted yet. Check it before you use it.', ids: [id] }] : [];
     return { result: { ok: true, id, version_id: read.record.version_id, out: target.path, bytes: read.value.length, mode: modeText(mode), ...(read.unverified ? { origin: 'unverified' } : {}), notices }, text: [`Wrote ${read.value.length} bytes to ${target.path} (mode ${modeText(mode)}).`, ...say(notices)] };
   },
@@ -390,14 +389,20 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const acceptLoss = parsed.has('accept-loss');
     const expect = expected(parsed);
     if (pending !== null) {
-      const kept = keptBundles(dirs).find(item => item.bundle_id === pending);
-      if (!kept) throw custodyError('custody_not_found', 'No kept backup has that id.', { next: 'Run gbrain custody status to see the kept backups.' });
-      const digest = sealedDigest(readFileSync(kept.path));
-      const hash = previewHash({ pending, acceptLoss, digest });
+      const look = () => {
+        const kept = keptBundles(dirs).find(item => item.bundle_id === pending);
+        if (!kept) throw custodyError('custody_not_found', 'No kept backup has that id.', { next: 'Run gbrain custody status to see the kept backups.' });
+        const digest = sealedDigest(readFileSync(kept.path));
+        return { path: kept.path, digest, hash: previewHash({ pending, acceptLoss, digest }) };
+      };
+      const { hash } = look();
       if (expect === null) return { result: { ok: true, preview: true, hash, protected: false }, text: [`This would delete the kept backup ${pending}, which may be the only copy.`, ...(acceptLoss ? applyHint(`remove --pending ${pending} --accept-loss`, hash) : LOSS_HINT)] };
       if (!acceptLoss) throw custodyError('custody_unprotected_loss', 'This kept backup may be the only copy.', { detail: { bundle_id: pending } });
-      if (hash !== expect) throw custodyError('custody_preview_changed', 'The kept backup is not what the preview showed.');
-      discard(kept.path, ownerAcceptsLoss(), digest);
+      await withStoreLock(dirs, async () => {
+        const now = look();
+        if (now.hash !== expect) throw custodyError('custody_preview_changed', 'The kept backup is not what the preview showed.');
+        discard(now.path, ownerAcceptsLoss(), now.digest);
+      });
       return { result: { ok: true, removed: [pending] }, text: [`Removed the kept backup ${pending}.`] };
     }
     if (oldSet !== null) {

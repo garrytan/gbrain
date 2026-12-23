@@ -31,7 +31,7 @@ async function accept(m: Machine, args: string[], deps: CustodyDeps = owner): Pr
   return plan.exit === 0 ? m.run(['accept', ...args, '--apply', '--expect', plan.json.hash], deps) : plan;
 }
 
-describe('get --replace', () => {
+describe('get --out', () => {
   test('never replaces a file that holds a key, wherever it is and whichever copy was given', async () => {
     const m = machine(), other = machine(); const { key, keyFile } = await m.init(), { keyFile: foreign } = await other.init();
     await put(m, 'one', 'a synthetic value');
@@ -40,38 +40,11 @@ describe('get --replace', () => {
     writeFileSync(noted, `my gbrain key, keep this\r\n  ${key.toLowerCase()}  \r\n`, { mode: 0o644 });
     for (const [given, out] of [[copy, moved], [moved, moved], [copy, noted], [copy, machineKey], [copy, foreign]] as const) {
       const before = readFileSync(out);
-      const done = await m.run(['get', 'one', '--replace', '--out', out, '--recovery-key-file', given]);
-      expect([out, done.exit, done.json.code, done.json.rule, readFileSync(out).equals(before)]).toEqual([out, 2, 'custody_destination_unsafe', 'key_file', true]);
+      const done = await m.run(['get', 'one', '--out', out, '--recovery-key-file', given]);
+      expect([out, done.exit, done.json.code, readFileSync(out).equals(before)]).toEqual([out, 2, expect.stringMatching(/^custody_destination_(?:unsafe|exists)$/), true]);
     }
-    const typed = await m.run(['get', 'one', '--replace', '--out', moved, '--recovery-key-stdin'], piped(key));
-    expect([typed.json.code, readFileSync(moved, 'latin1').trim()]).toEqual(['custody_destination_unsafe', key]);
-    const plain = join(m.root, 'plain'); writeFileSync(plain, 'an older value', { mode: 0o600 });
-    expect((await m.run(['get', 'one', '--replace', '--out', plain, '--recovery-key-file', copy])).exit).toBe(0);
-    expect(readFileSync(plain, 'latin1')).toBe('a synthetic value');
-  });
-
-  test('finds a key of any program anywhere in a file, and refuses one that is too large to search', async () => {
-    const m = machine(); const { key } = await m.init(); await put(m, 'one', 'one');
-    const note = join(m.root, 'note'), block = 1024 * 1024, foreign = `AGE-SECRET-KEY-1${'Q'.repeat(58)}`;
-    for (const [name, bytes] of [
-      ['behind a word', Buffer.from(`recovery: ${key}`)], ['far down', Buffer.from(`${'text\n'.repeat(40_000)}${key}\n`)], ['another program', Buffer.from(`x="${foreign.toLowerCase()}"`)],
-      ['between two reads', Buffer.concat([Buffer.alloc(block - 9, 'x'), Buffer.from(key)])], ['two bytes per character', Buffer.from(`\ufeffkey ${key}`, 'utf16le')],
-    ] as const) {
-      writeFileSync(note, bytes, { mode: 0o600 });
-      const done = await m.run(['get', 'one', '--replace', '--out', note, '--recovery-key-stdin'], piped(key));
-      expect([name, done.json.code, done.json.rule, readFileSync(note).equals(bytes)]).toEqual([name, 'custody_destination_unsafe', 'key_file', true]);
-    }
-    writeFileSync(note, 'x'); truncateSync(note, 64 * block + 1);
-    expect((await m.run(['get', 'one', '--replace', '--out', note, '--recovery-key-stdin'], piped(key))).json.rule).toBe('key_file');
-    truncateSync(note, 64 * block);
-    expect((await m.run(['get', 'one', '--replace', '--out', note, '--recovery-key-stdin'], piped(key))).exit).toBe(0);
-  });
-
-  test.skipIf(process.getuid?.() === 0)('refuses a file that it cannot read, because that may be a key', async () => {
-    const m = machine(); const { key } = await m.init(); await put(m, 'one', 'one');
-    const closed = join(m.root, 'closed'); writeFileSync(closed, 'unknown', { mode: 0o200 });
-    expect((await m.run(['get', 'one', '--replace', '--out', closed, '--recovery-key-stdin'], piped(key))).json).toMatchObject({ code: 'custody_destination_unsafe', rule: 'key_file' });
-    chmodSync(closed, 0o600); expect(readFileSync(closed, 'latin1')).toBe('unknown');
+    const typed = await m.run(['get', 'one', '--out', moved, '--recovery-key-stdin'], piped(key));
+    expect([typed.json.code, readFileSync(moved, 'latin1').trim()]).toEqual(['custody_destination_exists', key]);
   });
 });
 
