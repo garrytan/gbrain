@@ -49,11 +49,14 @@ async function closeMadeFrom(engine: BrainEngine, page: Deletion, lineage: Depen
   const before = parsed<ClosedRecord>(await engine.getConfig(`${CLOSED_PREFIX}${page.id}`), { hash: page.hash, pages: [] }).pages.filter(entry => !entry.pending);
   const once = new Set(before.map(entry => entry.id));
   const ids = [...new Set([...made.filter(row => row.table === 'pages').map(row => Number(row.id)), ...named.keys()])].filter(id => !once.has(id));
-  const open = ids.length ? await engine.executeRaw<{ id: number; source_id: string; slug: string; deleted: boolean; visibility: unknown; readable_by: unknown }>(`SELECT p.id, p.source_id, p.slug,
+  const readers = (id: number) => page.limited || named.get(id)?.closes_readers === true;
+  const open = (ids.length ? await engine.executeRaw<{ id: number; source_id: string; slug: string; deleted: boolean; visibility: unknown; readable_by: unknown }>(`SELECT p.id, p.source_id, p.slug,
       p.deleted_at IS NOT NULL AS deleted, p.frontmatter->'visibility' AS visibility, p.frontmatter->'readable_by' AS readable_by FROM pages p WHERE p.id = ANY($1::int[])
       AND (p.id = ANY($3::int[]) OR ${privacyPartSql('p')} OR ($2::boolean AND ${originAllowedSql('p')} AND gbrain_access_readers(p.frontmatter) IS DISTINCT FROM ARRAY['!nobody'])) ORDER BY p.id`,
-  [ids, page.limited, [...named.keys()]], bounded) : [];
-  const entries = open.map((row): ClosedPage => ({ id: Number(row.id), readers: page.limited || named.get(Number(row.id))?.closes_readers === true, pending: true,
+  [ids, page.limited, [...named.keys()]], bounded) : [])
+    // Another deletion closed it already in this run: it is that one's to open again, and the run after that closes it for this one.
+    .filter(row => row.visibility !== 'private' || (readers(Number(row.id)) && !(Array.isArray(row.readable_by) && row.readable_by.length === 0)));
+  const entries = open.map((row): ClosedPage => ({ id: Number(row.id), readers: readers(Number(row.id)), pending: true,
     ...(row.visibility != null ? { visibility: row.visibility } : {}), ...(row.readable_by != null ? { readable_by: row.readable_by } : {}) }));
   await save([...before, ...entries]);
   for (const table of new Set(made.map(row => row.table))) if (table !== 'pages') {

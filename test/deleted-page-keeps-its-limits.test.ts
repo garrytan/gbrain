@@ -201,4 +201,25 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await night(at, managed);
     expect(await at.reads(REPORT)).toBe(false);
   }), 240_000);
+
+  test(`${on}: a page that names two deleted ones stays closed until both are restored`, () => brainWith(async at => {
+    const { engine } = at, OTHER = 'meetings/other';
+    await call(at, 'put_page', { slug: OTHER, content: note('Other', 'private', 'The other board.') });
+    await call(at, 'put_page', { slug: REPORT, content: `---\ntitle: One\ntype: note\nderived_from: [${BOARD}, ${OTHER}]\n---\ncanaryreport` });
+    await gone(at, 'private');
+    await unmanagedWhile(engine, true, () => engine.softDeletePages([OTHER], { sourceId: 'default' }));
+    await at.age();
+    await age(engine, OTHER, 100);
+    await night(at, managed);
+    expect((await at.labels(REPORT)).visibility).toBe('private');
+    await unmanagedWhile(engine, !managed, () => call(at, 'restore_page', { slug: BOARD }));
+    await call(at, 'put_page', { slug: BOARD, content: note('Board', 'open', 'The board met.') });
+    await night(at, managed);
+    expect((await at.labels(REPORT)).visibility).toBe('private');
+    expect(await at.reads(REPORT)).toBe(false);
+    await unmanagedWhile(engine, !managed, () => call(at, 'restore_page', { slug: OTHER }));
+    await night(at, managed);
+    expect((await at.labels(REPORT)).visibility).toBeUndefined();
+    expect(await at.reads(REPORT)).toBe(false);
+  }), 240_000);
 }

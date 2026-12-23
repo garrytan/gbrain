@@ -562,6 +562,16 @@ async function validateCaptureContent(ctx: OperationContext, content: unknown, e
 }
 
 /**
+ * Nobody but the owner's machine reads a page deleted longer ago than the window, so a new page under its name needs no
+ * revision from its writer: the write is pinned to the deletion read here.
+ */
+async function pinExpiredDeletion(engine: BrainEngine, operation: string, intent: Record<string, unknown>, snapshot: Awaited<ReturnType<BrainEngine['readPageSnapshot']>>): Promise<void> {
+  if (!snapshot?.page.deleted_at || (operation !== 'put_page' && operation !== 'capture') || intent.expected_revision !== undefined || intent.force !== undefined) return;
+  const { readPurgeRetentionHours } = await import('../sync-reconcile.ts');
+  if (new Date(snapshot.page.deleted_at).getTime() < Date.now() - await readPurgeRetentionHours(engine) * 3_600_000) intent.expected_revision = snapshot.revision;
+}
+
+/**
  * Every check a page mutation passes before it is journaled, without admitting
  * it: either the authorized prior request with this request_id (a replay), or
  * the admission to submit. `put_pages` admits several of these together.
@@ -805,10 +815,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   if (input.operation === 'append_page' && (!snapshot || snapshot.page.deleted_at)) {
     throw new OperationError('page_not_found', `Page not found: ${slug}`, 'append_page adds to an existing page; create it with put_page.');
   }
-  // Nobody but the owner's machine reads a page deleted longer ago than the window, so a new page under its name needs no
-  // revision from its writer: the write is pinned to the deletion read here.
-  if ((input.operation === 'put_page' || input.operation === 'capture') && snapshot?.page.deleted_at && intent.expected_revision === undefined && intent.force === undefined
-    && new Date(snapshot.page.deleted_at).getTime() < Date.now() - await (await import('../sync-reconcile.ts')).readPurgeRetentionHours(ctx.engine) * 3_600_000) intent.expected_revision = snapshot.revision;
+  if (input.managedFileImport !== true) await pinExpiredDeletion(ctx.engine, input.operation, intent, snapshot);
   let binding = boundAtStart;
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   const configuredWriteThrough = !/^(false|0|off|no)$/i.test(writeThroughSetting ?? 'true');
