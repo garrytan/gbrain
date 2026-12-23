@@ -241,6 +241,46 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     expect((await holds()).filter(hold => hold.meta.rename_from)).toEqual([]);
   }, 180_000);
 
+  /** What an older sync left: the note's page deleted by sync, and another page at the note's new name. */
+  const damaged = async () => {
+    const { old } = await arrange({ stored: null });
+    rename();
+    await engine.setConfig('sync.admission', 'imports_only');
+    try { await sync(); } finally { await engine.unsetConfig('sync.admission'); }
+    await sync({ full: true });
+    const [{ id: other }] = await engine.executeRaw<{ id: number }>("SELECT id::int AS id FROM pages WHERE source_id=$1 AND slug='people/new'", [source]) as [{ id: number }];
+    expect([await page(old), await page(other)]).toMatchObject([{ live: false, ...ROWS }, { live: true }]);
+    return { old, other };
+  };
+  test('a note whose page an older sync deleted: the file moved back brings the page back with its records', async () => {
+    const { old, other } = await damaged();
+    git('mv', 'people/new.md', 'people/old.md');
+    commit();
+    expect((await sync({ dryRun: true })).would_hold_count ?? 0).toBe(0);
+    await sync();
+    expect(await page(other)).toMatchObject({ live: false });
+    await everyStep(async step => {
+      expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, ...ROWS } });
+      expect({ step, held: await holds() }).toEqual({ step, held: [] });
+    });
+  }, 180_000);
+
+  test('a note whose page an older sync deleted, edited and moved back: held, and deleting the other page brings its page back', async () => {
+    const { old } = await damaged();
+    git('mv', 'people/new.md', 'people/old.md');
+    write('people/old.md', person('Alice Example', `${LONG}\nAn added line.`));
+    commit();
+    await sync();
+    await sync({ full: true });
+    expect(await page(old)).toMatchObject({ slug: 'people/old', live: false, ...ROWS });
+    expect((await holds()).map(hold => [hold.path, hold.code])).toEqual([['people/old.md', 'file_drift']]);
+    await removeStored();
+    await everyStep(async step => {
+      expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, body: `${LONG}\nAn added line.`, ...ROWS } });
+      expect({ step, held: await holds() }).toEqual({ step, held: [] });
+    });
+  }, 180_000);
+
   for (const deleted of [false, true]) test(`sync.holds=fail with a ${deleted ? 'deleted' : 'live'} stored page: sync stops and says why, and the note's page stays`, async () => {
     const { old, stored } = await arrange();
     if (deleted) await removeStored();

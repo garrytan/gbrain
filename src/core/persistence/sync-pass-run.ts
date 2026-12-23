@@ -16,6 +16,7 @@
 import { randomUUID } from 'node:crypto';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto } from '../sync-rename-identity.ts';
 import { buildDetachedWorkingTreeManifest } from '../sync-delta.ts';
+import { undoesRename } from '../sync-git.ts';
 import type { DowngradedRename, SyncManifest } from '../sync.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -337,6 +338,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const moveOwed = async (entry: ShadowPath, from?: string): Promise<{ renameHeld: SyncRename; drift: 'unknown' } | null> => {
     const held = await matchHeldRename(entry), matched = held ? null : await matchLiveRename(entry, await pausedDeletes());
     if (from !== undefined && matched && matched.gone.path !== from) return null;
+    // The file is back at the name its page had when sync deleted it: that page returns, as after a revert.
+    if (matched && entry.state.page?.syncDeleted && level.baselineCommit && await undoesRename(level.gitRoot, level.baselineCommit, entry.path, matched.gone.path)) return null;
     if (matched) { deleteEntries.delete(matched.gone.path); renamed.add(matched.gone.path); }
     const owed = held?.renameFrom ?? held?.renameHeld ?? matched?.rename;
     return owed ? { renameHeld: owed, drift: 'unknown' } : null;

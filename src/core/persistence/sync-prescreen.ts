@@ -99,16 +99,19 @@ export async function prescreenSyncEntries(engine: BrainEngine, discovered: Sync
 
 /**
  * `file_drift` holds whose page moved since the hold recorded it (another database write, a reconcile, a repair): each
- * is re-screened like a hold whose file changed. One read for the source's drift holds.
+ * is re-screened like a hold whose file changed. #13388: so is one that waits for a renamed page someone deleted since, which
+ * owes that page nothing anymore. One read for the source's drift holds.
  */
 export async function movedDriftHolds(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string,
-  holds: ReadonlyArray<{ path: string; code: string; page_id: number | null; meta: { page_revision?: string } }>): Promise<Set<string>> {
+  holds: ReadonlyArray<{ path: string; code: string; page_id: number | null; meta: { page_revision?: string; rename_from?: { pageId: number } } }>): Promise<Set<string>> {
   const drift = holds.filter(hold => hold.code === 'file_drift' && hold.page_id !== null);
   if (!drift.length) return new Set();
-  const rows = await engine.executeRaw<{ id: number | string; revision: string | null }>('SELECT id, knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::bigint[])',
-    [sourceId, drift.map(hold => hold.page_id)]);
+  const rows = await engine.executeRaw<{ id: number | string; revision: string | null; live: boolean }>('SELECT id, knowledge_revision::text AS revision, deleted_at IS NULL AS live FROM pages WHERE source_id=$1 AND id=ANY($2::bigint[])',
+    [sourceId, drift.flatMap(hold => [hold.page_id, ...(hold.meta.rename_from ? [hold.meta.rename_from.pageId] : [])])]);
   const revisions = new Map(rows.map(row => [Number(row.id), row.revision]));
-  return new Set(drift.filter(hold => (revisions.get(Number(hold.page_id)) ?? null) !== (hold.meta.page_revision ?? null)).map(hold => hold.path));
+  const live = new Set(rows.filter(row => row.live).map(row => Number(row.id)));
+  return new Set(drift.filter(hold => (revisions.get(Number(hold.page_id)) ?? null) !== (hold.meta.page_revision ?? null)
+    || !!hold.meta.rename_from && !live.has(Number(hold.meta.rename_from.pageId))).map(hold => hold.path));
 }
 
 /**

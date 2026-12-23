@@ -359,6 +359,20 @@ export async function gitAsync(
 }
 
 /**
+ * #13388: whether the commit that last removed `path`, as of `base`, renamed it unchanged to `to`, so that a rename from `to`
+ * to `path` puts the file back. False when Git can't say.
+ */
+export async function undoesRename(repoPath: string, base: string, path: string, to: string): Promise<boolean> {
+  try {
+    const removal = await gitAsync(repoPath, ['rev-list', '-1', base, '--', `:(top,literal)${path}`], { silenceStderr: true });
+    if (!removal) return false;
+    const fields = (await gitAsync(repoPath, ['diff-tree', '-r', '-z', '-M100%', '--diff-filter=R', '--name-status', `${removal}^`, removal], { raw: true, silenceStderr: true })).split('\0');
+    for (let i = 0; i + 2 < fields.length; i += 3) if (fields[i] === 'R100' && fields[i + 1] === path && fields[i + 2] === to) return true;
+  } catch { return false; } // silent-read-ok: a history Git can't read proves no undo, so the file stays held and both pages stay
+  return false;
+}
+
+/**
  * git() minus the trim — REQUIRED for NUL-delimited listings (`ls-files -z`,
  * `ls-tree -z`): a filename that begins with a space is the FIRST entry of
  * the listing, and trim() silently rewrites it into a different path (#3583

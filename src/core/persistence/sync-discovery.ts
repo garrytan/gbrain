@@ -20,6 +20,7 @@ import { databaseOnlyPageSql } from './unbound-pages.ts';
 import { validateSlug } from '../utils.ts';
 import { resolveSlugRootMode } from '../sync-anchor.ts';
 import { assertManagedRepoPathApplicable, syncContentDirectory, syncNotApplicableError } from '../sync-applicability.ts';
+import { undoesRename } from '../sync-git.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { unboundBindCommand } from './unbound-source.ts';
@@ -757,7 +758,8 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const collisions: SyncSlugCollision[] = [];
   const gitPath = (entry: SyncEntry) => relative(nativeGitRoot, join(nativeRoot, entry.path)).split(sep).join('/');
   const moveOf = (entry: SyncEntry) => pageMovedBy(entry, { discovered, identities, deleted, deletions, renamedFrom, holdByPath, scope: originScope, gitPath });
-  if (!company && (renamedFrom.size || holdByPath.size)) holdRenamesOntoOwnPath(selected, entry => deleted.has(entry.pageId!) || (holdByPath.get(entry.path)?.meta.rename_from?.pageId ?? entry.pageId) !== entry.pageId, moveOf, retired);
+  if (!company && (renamedFrom.size || holdByPath.size)) await holdRenamesOntoOwnPath(selected, entry => deleted.has(entry.pageId!) || (holdByPath.get(entry.path)?.meta.rename_from?.pageId ?? entry.pageId) !== entry.pageId, moveOf, retired,
+    async (entry, deletion) => deleted.has(entry.pageId!) && source.last_commit !== null && await undoesRename(gitRoot, source.last_commit, gitPath(entry), gitPath(deletion)));
   for (const [slug, candidates] of claims) {
     const holder = bySlug.get(slug);
     // A legacy Git-root spelling of a source-root origin (#5610) is matched against this sync's deletions by its source-relative form.
@@ -834,10 +836,11 @@ function pageMovedBy(entry: SyncEntry, at: { discovered: SyncDiscovery; identiti
  * #13388: a deleted page of the file's own path (or one restored while the file was held) has the name a note was renamed to.
  * The file is held and the note's own page stays, as at a stored page without a file or a deleted page of another file (discoverManagedSync's claims, batchEntries).
  */
-function holdRenamesOntoOwnPath(selected: SyncEntry[], taken: (entry: SyncEntry) => boolean, moveOf: (entry: SyncEntry) => ReturnType<typeof pageMovedBy>, retired: Set<SyncEntry>): void {
+async function holdRenamesOntoOwnPath(selected: SyncEntry[], taken: (entry: SyncEntry) => boolean, moveOf: (entry: SyncEntry) => ReturnType<typeof pageMovedBy>, retired: Set<SyncEntry>,
+  undone: (entry: SyncEntry, deletion: SyncEntry) => Promise<boolean>): Promise<void> {
   for (const entry of selected) if (entry.action === 'import' && entry.pageId != null && taken(entry)) {
     const { deletion, held, rename, owes } = moveOf(entry);
-    if (!owes && !rename) continue;
+    if (!owes && (!rename || deletion && await undone(entry, deletion))) continue;
     entry.renameHeld = owes ? held! : rename;
     if (deletion) retired.add(deletion);
   }
