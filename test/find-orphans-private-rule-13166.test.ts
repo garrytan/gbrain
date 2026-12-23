@@ -14,9 +14,11 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { unscopedExecutor } from '../src/core/engine-sql/brands.ts';
 import type { SqlExecutor } from '../src/core/engine-sql/executor.ts';
+import { rederiveHiddenSql } from '../src/core/eligibility/sql.ts';
 import { renderFragment } from '../src/core/engine-sql/fragment.ts';
 import { findOrphanPages } from '../src/core/engine-sql/links.ts';
-import { type CallerAccess, privatePagesFilterForCaller, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { QUARANTINE_FILTER_FRAGMENT } from '../src/core/quarantine.ts';
+import { type CallerAccess, privateLinkOriginFilterForCaller, privatePagesFilterForCaller, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -33,6 +35,17 @@ const SCOPES = [['default'], ['default', 'team'], ['team'], SOURCES];
 type Plan = { 'Rows Removed by Join Filter'?: number; 'Rows Removed by Filter'?: number; 'Actual Loops'?: number; Plans?: Plan[] };
 const comparedAndDropped = (n: Plan): number =>
   (n['Rows Removed by Join Filter'] ?? 0) * (n['Actual Loops'] ?? 1) + (n.Plans ?? []).reduce((sum, p) => sum + comparedAndDropped(p), 0);
+
+/** The statement a remote find_orphans sent before #13166: the rule on the candidate, on each link's other end and on its origin. */
+function statementBefore(mode: 'inbound' | 'islanded'): string {
+  const linked = (own: string, other: string) => `AND NOT EXISTS (SELECT 1 FROM links l JOIN pages o ON o.id = l.${other} WHERE l.${own} = p.id
+    AND o.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'o')} AND o.source_id = ANY($1::text[])
+    AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'lo')} AND lo.source_id = ANY($1::text[])))
+    AND ${privatePagesFilterForCaller('o')} AND ${privateLinkOriginFilterForCaller('l')})`;
+  return `SELECT p.slug, COALESCE(p.title, p.slug) AS title, p.frontmatter->>'domain' AS domain, p.type, (NOT ${QUARANTINE_FILTER_FRAGMENT}) AS quarantined, p.source_id
+    FROM pages p WHERE p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND ${privatePagesFilterForCaller('p')} AND p.source_id = ANY($1::text[])
+    ${linked('to_page_id', 'from_page_id')} ${mode === 'islanded' ? linked('from_page_id', 'to_page_id') : ''} ORDER BY p.slug`;
+}
 
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
@@ -78,6 +91,17 @@ for (const backend of testBackends()) {
           if (scope === SOURCES) { expect(islanded.length).toBeGreaterThan(0); expect(inbound.length).toBeGreaterThan(islanded.length); expect(inbound.length).toBeLessThan(readable.length); }
         }
       }, 60_000);
+    }
+
+    for (const [caller, access] of Object.entries(CALLERS)) {
+      test(`${caller}: gets the rows of the statement it replaces, in the same order`, async () => {
+        for (const scope of SCOPES) for (const mode of ['inbound', 'islanded'] as const) {
+          const [before, now] = await withCallerAccess({ hidePrivate: true, ...access }, async () => [
+            await engine.executeRaw<Record<string, unknown>>(statementBefore(mode), [scope]), await engine.findOrphanPages(remote(scope, mode))]);
+          expect(before.length, `${scope} ${mode}`).toBeGreaterThan(0);
+          expect(now.map(r => ({ ...r })), `${scope} ${mode}`).toEqual(before.map(r => ({ ...r })) as never);
+        }
+      }, 120_000);
     }
 
     test('a private page is neither listed nor counted as a link, and an unreadable page only for the member it names', async () => {

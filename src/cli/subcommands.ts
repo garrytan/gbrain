@@ -27,7 +27,7 @@ export const MEMORY_PROPOSALS_SUBCOMMANDS = ['list', 'show', 'approve', 'deny'] 
 export const CONFIG_SUBCOMMANDS = ['show', 'get', 'set', 'unset'] as const;
 export const QUARANTINE_SUBCOMMANDS = ['list', 'clear', 'scan', 'release', 'drop'] as const;
 export const CORE_SUBCOMMANDS = ['list', 'show', 'status', 'add', 'remove', 'diff', 'ack', 'init', 'suggest'] as const;
-export const LOOPS_SUBCOMMANDS = ['list', 'show', 'done', 'drop', 'mute', 'unmute'] as const;
+export const LOOPS_SUBCOMMANDS = ['list', 'show', 'done', 'drop', 'mute', 'unmute', 'hide', 'share'] as const;
 export const BATCH_SUBCOMMANDS = ['status', 'cancel', 'release', 'pickup', 'allow', 'revoke'] as const;
 export const HOUSEHOLD_SUBCOMMANDS = ['due', 'add', 'mark', 'list', 'replace', 'template'] as const;
 export const CORRECT_SUBCOMMANDS = ['status', 'resume', 'explain'] as const;
@@ -37,6 +37,7 @@ export const PEOPLE_SUBCOMMANDS = ['candidates', 'promote', 'reject', 'hold', 'u
 export const CLAIMS_SUBCOMMANDS = ['check'] as const;
 export const EPISODE_SUBCOMMANDS = ['preview', 'enable', 'status', 'sync', 'disable', 'revoke', 'import', 'report', 'query', 'export', 'purge'] as const;
 export const WORKS_SUBCOMMANDS = ['feeds', 'add', 'refresh', 'import', 'attach-transcript', 'transcript', 'confirm-role', 'adopt', 'remove', 'restore', 'list', 'status'] as const;
+export const LIBRARY_SUBCOMMANDS = ['inspect', 'attach', 'index', 'list', 'status', 'cite', 'grant', 'revoke', 'grants', 'disconnect', 'cache', 'adapters'] as const;
 export const SCHEMA_SUBCOMMANDS = [
   'active', 'list', 'show', 'validate', 'use', 'detect', 'suggest', 'review-candidates', 'init', 'fork', 'edit',
   'diff', 'graph', 'lint', 'explain', 'review-orphans', 'downgrade', 'usage', 'stats', 'cardinality-preview',
@@ -56,6 +57,7 @@ export interface RouterInventory {
 /** Every router command with an inventory, keyed by command name. */
 export const ROUTERS: Readonly<Record<string, RouterInventory>> = {
   episodes: { subcommands: EPISODE_SUBCOMMANDS, bareHelpFirst: true },
+  library: { subcommands: LIBRARY_SUBCOMMANDS, bareHelpFirst: true },
   pages: { subcommands: PAGES_SUBCOMMANDS, bareHelpFirst: true },
   cache: { subcommands: CACHE_SUBCOMMANDS, bareHelpFirst: true },
   integrity: { subcommands: INTEGRITY_SUBCOMMANDS, bareHelpFirst: true },

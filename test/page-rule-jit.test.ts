@@ -12,6 +12,8 @@
  *    (test/postgres-unit-arms.txt lane) and behind PgBouncer when GBRAIN_PGBOUNCER_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { bindCredential } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { sqlFragment, trustedSql } from '../src/core/engine-sql/fragment.ts';
 import type { SqlExecutor } from '../src/core/engine-sql/executor.ts';
@@ -19,11 +21,15 @@ import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { carriesPageRule } from '../src/core/postgres-engine/page-rule-jit.ts';
 import { type CallerAccess, privatePagesFilterFastForCaller, privatePagesFilterForCaller, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { withReadDeadline } from '../src/core/read-deadline.ts';
 import { parseFindPattern } from '../src/core/page-find.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -114,6 +120,47 @@ if (testBackends().includes('postgres')) describe('postgres: the setting', () =>
     });
     expect(await plainJit(engine)).toBe('on');
   });
+
+  test('changes no answer: the owner, another member and a caller without a member get the same from every read, with it and without it', async () => {
+    const pages: Array<[string, Record<string, unknown>]> = [
+      ['notes/a', {}], ['notes/b', {}], ['notes/marked-private', { visibility: 'private' }], ['notes/marked-for-alice', { readable_by: ['member:alice-example'] }],
+      ['notes/marked-for-bob', { readable_by: ['member:bob-example'] }], ['people/carol-example', {}], ['people/marked-private-person', { visibility: 'private' }],
+    ];
+    for (const [slug, frontmatter] of pages) await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter) VALUES ('default', $1, $2, $1, 'Body.', '', $3::text::jsonb)`,
+      [slug, slug.startsWith('people/') ? 'person' : 'note', JSON.stringify(frontmatter)]);
+    await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) SELECT f.id, t.id, 'mentions', '', 'markdown' FROM pages f, pages t WHERE f.slug = 'notes/a' AND t.slug LIKE 'notes/marked-%'`);
+    const tokens: Record<string, string> = {};
+    for (const who of ['alice-example', 'bob-example', 'unbound']) {
+      const minted = await mintLegacyToken(engine, { name: who, scopes: ['read', 'admin'], takesHolders: ['world'], sourceGrant: ['default'] });
+      tokens[who] = minted.token;
+      if (who === 'unbound') { await readsUnscopedOnPurpose(engine, minted.id); continue; }
+      await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [who]);
+      await bindCredential(engine, { kind: 'token', id: minted.id }, { member: who });
+    }
+    await setOwner(engine, 'alice-example');
+    const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+    const marked: Record<string, string[]> = {};
+    for (const [who, token] of Object.entries(tokens)) {
+      const auth = await provider.verifyAccessToken(token);
+      const seen = new Set<string>();
+      for (const [name, args] of READS) {
+        const read = async (on: BrainEngine) => {
+          const out = await dispatchToolCall(on, name, args, { remote: true, transport: 'http', sourceId: 'default', auth } as never);
+          expect(out.isError, `${who} ${name}: ${out.content[0]?.text}`).toBeFalsy();
+          // The recency score falls with every millisecond between two calls.
+          return out.content.map(c => c.text).join('\n').replace(/"score":([\d.]+)/g, (_, score) => `"score":${Number(score).toFixed(3)}`);
+        };
+        const withSetting = await read(engine);
+        // A read inside a caller's transaction keeps the server's setting, as every read did before.
+        expect(withSetting, `${who} ${name}`).toEqual(await engine.transaction(tx => read(tx)));
+        for (const [slug] of pages) if (slug.includes('marked') && withSetting.includes(slug)) seen.add(slug);
+      }
+      marked[who] = [...seen].sort();
+    }
+    expect(marked).toEqual({
+      'alice-example': ['notes/marked-for-alice', 'notes/marked-private', 'people/marked-private-person'], 'bob-example': ['notes/marked-for-bob'], unbound: [],
+    });
+  }, 180_000);
 
   test('is off in the read transaction of a source-scope binding (RLS), and back on after it', async () => {
     const seen: string[] = [];

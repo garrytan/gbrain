@@ -370,7 +370,7 @@ const HTTP_DROP_KEYS = new Set(['pid', 'lock_owner', 'path', 'data_dir', 'databa
 const ABS_PATH_RE = /(?:^|(?<=[\s'"`(=]))(?:\/(?:home|Users|root|tmp|var|private|opt|srv|mnt|etc)\/[^\s'"`)]*|[A-Za-z]:\\[^\s'"`)]*|~\/[^\s'"`)]*)/g;
 // No letter or digit before it, so `owner_pid=123` in a detail is redacted too (`\b` does not break after `_`).
 const PID_RE = /(?<![A-Za-z0-9])(PID|pid)\s*[:=]?\s*\d+/g;
-const KEY_NAME_RE = /\b[A-Z][A-Z0-9]*_(?:API_KEY|TOKEN|SECRET)\b/g;
+const KEY_NAME_RE = /\b[A-Z][A-Z0-9_]*_(?:API_KEY|TOKEN|SECRET|ACCESS_KEY_ID|SECRET_ACCESS_KEY)\b/g;
 
 function redactString(s: string): string {
   return s.replace(ABS_PATH_RE, '<path>').replace(PID_RE, '$1 <redacted>').replace(KEY_NAME_RE, '<provider key>');

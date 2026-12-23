@@ -62,28 +62,46 @@ enforced structurally by actionlint on every workflow change.
 ## Environment variables and cwd `.env` files
 
 gbrain is usually a globally installed CLI (or a compiled binary) that runs
-with an arbitrary working directory — the repo you happen to be in, the
-workspace an agent hook fires from. Bun auto-loads `.env`, `.env.local` and
-the `.env.<NODE_ENV>[.local]` variants from that working directory into the
-process environment before any gbrain code runs, for `bun run` and for
-compiled binaries alike, and it expands `${VAR}` references inside those
-files. A `.env` committed into a cloned repository is therefore **untrusted
-input** — it was written by whoever authored the repo, not by you.
-Compiled `gbrain` binaries are built with `--no-compile-autoload-bunfig`, so a
-`bunfig.toml` in the working directory is inert — it cannot preload code into
-the binary before gbrain starts (a CI guard keeps every build invocation
-flagged). The development runtime `bun src/cli.ts` stays bun-native; a
-contributor's own working directory is trusted. Script-mode installs
-(`bun install -g github:garrytan/gbrain`, `git clone` + `bun link`) run
-`src/cli.ts` as an ordinary Bun script, and Bun applies the current
-directory's `bunfig.toml` before any gbrain code runs — gbrain prints a
-one-line warning when it finds a top-level `preload` there, but it cannot
-undo it. Only the compiled binary ignores a cwd `bunfig.toml`; run script-mode
-gbrain from directories you control, or use the release binary in untrusted
-checkouts.
+with an arbitrary working directory: the repo you happen to be in, or the
+workspace an agent hook fires from. Files in that directory were written by
+whoever made it, so they are **untrusted input**. Bun, which gbrain runs on,
+would read four of them before a program starts: `.env` (with `.env.local` and
+the `.env.<NODE_ENV>[.local]` variants), `bunfig.toml`, `tsconfig.json` and
+`jsconfig.json`, the last two also from any directory above.
 
-Hooks are the exception gbrain closes itself, because a harness runs them in
-the session's directory with nothing for you to approve. Every hook that
+gbrain starts Bun so that none of them count:
+
+- The `gbrain` link from `bun install -g` or `bun link` runs `src/cli.ts`,
+  whose first line passes `--no-env-file`, `--config=/dev/null` and
+  `--tsconfig-override=/dev/null` through `env -S`. gbrain adds the same flags
+  (`src/core/bun-start-flags.ts`) when it starts itself and in the launchers,
+  services and hooks it writes.
+- Release binaries are compiled with `--no-compile-autoload-bunfig` and
+  `--no-compile-autoload-dotenv`, and Bun ignores `tsconfig.json` in a compiled
+  program. A CI guard keeps every build invocation flagged.
+- On Windows, the `gbrain` command from `bun install -g` ignores `.env` but
+  still reads `bunfig.toml` and `tsconfig.json`, because Windows has no path
+  that is always an empty file. There, run gbrain in directories you control or
+  use the hook launcher that `gbrain setup` installs.
+- `env -S` needs GNU coreutils, macOS or a BSD. On Alpine Linux, install it once
+  with `apk add coreutils`.
+
+Working on gbrain itself, `bun src/cli.ts` is an ordinary Bun start: Bun reads
+the files of the directory you are in, and the checks below still drop what a
+`.env` may not set. To load your checkout's `.env` in full, name it:
+`bun --env-file=.env src/cli.ts`.
+
+In your own scripts, start gbrain with the `gbrain` command. If a script has to
+name Bun and the file, give Bun the same flags, so it starts the same way in
+every folder and keeps every setting you made before the start (on Windows, only
+the first):
+
+```bash
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null /path/to/gbrain/src/cli.ts stats
+```
+
+Hooks get a second layer, because a harness runs them in the session's
+directory with nothing for you to approve. Every hook that
 `gbrain setup claude-code|codex` writes (the read-context and capture hooks,
 and the per-turn rule hook that `--instructions-only`, `gbrain connect
 --install` and `gbrain bootstrap harness` add) starts gbrain through
@@ -121,17 +139,33 @@ runs.
 **The trust boundary.** Security-relevant variables are honored from your
 shell environment, from a service `EnvironmentFile`, and from
 `~/.gbrain/.env` (the operator-owned secrets file). They are **never** honored
-from a `.env` file in the current directory. At startup every gbrain process
-checks the working directory's `.env` family and, for each protected variable
-that one of those files *assigns* (whatever the value — an expanded
-`${PWD}/…` looks like an ordinary absolute path by the time it reaches the
-process), drops the variable and prints one line to stderr:
+from a `.env` file in the current directory. gbrain reads that file itself and
+takes only the names on its list (`isCwdDotenvAcceptedKey` in
+`src/core/env-trust.ts`):
+
+- `GBRAIN_SOURCE` and `GBRAIN_BRAIN_ID`, which route like a `.gbrain-source`
+  file does;
+- `GBRAIN_*` names that only set output, a time limit or a size
+  (`CWD_DOTENV_ACCEPTED_NAMES`).
+
+It takes no provider key, sign-in or token from that file: a key decides whose
+account receives your notes and questions. What you exported and what
+`~/.gbrain/.env` holds always wins and is never dropped. A value with a `$NAME`
+placeholder isn't taken. Everything else in the file is left alone. When the file
+assigns a name gbrain knows and refuses, gbrain prints one line to stderr, and
+`gbrain doctor --only folder_env_names` lists the names for the current folder
+and for the folders cron starts gbrain in:
 
 ```
 [env] Ignoring GBRAIN_PLUGIN_PATH because a .env file in the current directory assigns it — cwd .env files are untrusted for security settings. Export it from your shell or set it in ~/.gbrain/.env.
 ```
 
-When a `.env` file in the current directory assigns any protected variable
+**When Bun has already loaded the file.** A plain `bun src/cli.ts` gives gbrain
+no chance to read the file first, so an exported value and one from the file look
+the same. gbrain then drops each protected variable that the file *assigns*,
+whatever the value.
+
+In that case, when a `.env` file in the current directory assigns any protected variable
 (`GBRAIN_GUARDRAILS_MODULE` is the one exception — it refuses to run instead,
 see below), gbrain drops it, prints one `[env] Ignoring …` line, and then re-runs itself
 once from an empty temporary directory with the sanitized environment, switches
@@ -158,8 +192,9 @@ that directory (a supervised worker, a background push) repeat the step once
 for their own subtree. This costs nothing when the working directory has no
 `.env`, or when nothing protected is assigned there.
 
-**Protected variables.** Two groups, one predicate
-(`isCwdDotenvProtectedKey` in `src/core/env-trust.ts`):
+**Protected variables.** One predicate (`isCwdDotenvProtectedKey` in
+`src/core/env-trust.ts`): every `GBRAIN_*` name that is not on the accepted list,
+every `AZURE_*` name except the key, and two named groups:
 
 - The security-relevant `GBRAIN_*` keys (`CWD_DOTENV_PROTECTED_KEYS`):
   code-loading `GBRAIN_GUARDRAILS_MODULE`, `GBRAIN_PLUGIN_PATH`; exec-target
@@ -207,8 +242,7 @@ for their own subtree. This costs nothing when the working directory has no
   `LMSTUDIO_BASE_URL`, `LLAMA_SERVER_BASE_URL`, `LLAMA_SERVER_RERANKER_BASE_URL`).
   The endpoint-redirect `GBRAIN_*` keys (`GBRAIN_REMOTE_MCP_URL`,
   `GBRAIN_REMOTE_ISSUER_URL`, `GBRAIN_DIRECT_DATABASE_URL`) and the re-run
-  marker itself are in the first group. This is a denylist of known hijack
-  families; it grows as new families are identified.
+  marker itself are in the first group.
 
 `GBRAIN_GUARDRAILS_MODULE` additionally accepts only an absolute path or a
 `~/` path: cwd-relative specs and bare package names are refused (a package
@@ -229,14 +263,13 @@ assigns this gbrain-specific key; your own setting belongs in your shell or in
   git, the agent CLI and workers. The supervisor passes the shell-job opt-in to
   workers — and workers to per-job child processes — as the
   `--allow-shell-jobs` flag so the quarantine cannot silently disable it.
-- *Key presence, not value.* If a cwd `.env` assigns a protected key, a value
-  you exported from the shell is dropped too while you stay in that directory —
+- *Key presence, not value.* After a plain `bun src/cli.ts`, if a cwd `.env`
+  assigns a protected key, a value you exported from the shell is dropped too while you stay in that directory —
   the warning tells you so. Move the setting to `~/.gbrain/.env` or run from
   another directory. A family member you exported (say `GIT_AUTHOR_NAME`) is
   untouched unless the cwd `.env` assigns that same name.
-- *Everything else still loads.* Routing and tuning `GBRAIN_*` variables and
-  every variable not listed above still load from a cwd `.env` as before.
-  `DATABASE_URL` keeps its own, value-matching guard (see `docs/ENGINES.md`).
+- *`DATABASE_URL`* never comes from a cwd `.env`, and one you exported with the
+  same value as the file's is treated as the file's (see `docs/ENGINES.md`).
   `GBRAIN_DATABASE_URL` exported from your shell is always honored, but a
   `GBRAIN_DATABASE_URL` *assigned by a cwd `.env`* is dropped like any other
   protected key — a project directory never gets to choose which brain you
@@ -246,18 +279,16 @@ assigns this gbrain-specific key; your own setting belongs in your shell or in
   yours, so it is honored without a warning — unless a cwd `.env` assigns
   any key the config directory is derived from (`GBRAIN_HOME`, `HOME`,
   `USERPROFILE`); a planted home is never treated as your config directory.
-- *Server deployments.* `GBRAIN_ADMIN_BOOTSTRAP_TOKEN`, `GBRAIN_HTTP_CORS_ORIGIN`
-  and `GBRAIN_HTTP_TRUST_PROXY` are deliberately not on the list so documented
-  container deployments that co-locate them keep working — launch
-  `gbrain serve --http` from a directory you control. `GBRAIN_ADMIN_TOKEN` IS
-  quarantined from cwd `.env` (supply it from your shell or `~/.gbrain/.env`),
-  is rejected on `/mcp` and OAuth endpoints, and cookie-authenticated mutations
+- *Server deployments.* Supply `GBRAIN_ADMIN_TOKEN`, `GBRAIN_ADMIN_BOOTSTRAP_TOKEN`,
+  `GBRAIN_HTTP_CORS_ORIGIN` and `GBRAIN_HTTP_TRUST_PROXY` from the container's or
+  service's own environment or from `~/.gbrain/.env`; a cwd `.env` can't set them.
+  `GBRAIN_ADMIN_TOKEN` is rejected on `/mcp` and OAuth endpoints, and cookie-authenticated mutations
   on `/admin/grants*` and `/admin/handoff*` enforce same-origin CSRF checks
   (`Origin`/`Sec-Fetch-Site` and `application/json`).
-- *Compiled binaries included.* The check and the sanitized re-run behave
-  identically in `bun run src/cli.ts` and in the compiled `gbrain` binary.
+- *Compiled binaries included.* The release binary accepts the same names as the
+  `gbrain` command from `bun install -g`.
 
-If you kept one of the protected variables in a project's `.env` on purpose,
+If you kept a variable gbrain no longer takes in a project's `.env` on purpose,
 move it to `~/.gbrain/.env` (loaded before anything else, never overriding a
 shell export) or export it from your shell profile.
 
