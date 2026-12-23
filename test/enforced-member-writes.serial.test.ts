@@ -3,7 +3,7 @@
  * disk (PGLite, and Postgres when DATABASE_URL is set): writes, and git commit-push and sync on a repo brain. Reads and
  * refusals live in test/enforced-member.serial.test.ts; each file seeds its own brain.
  *
- * 1. Protects: writes refuse a page the member cannot read and every label change, and an allowed write lands exactly
+ * 1. Protects: writes refuse a page or source the member cannot read and every label change, and an allowed write lands exactly
  *    as a trusted local write (an owner-bound key reads it); write-request shows only the member's own receipts;
  *    timeline-add refuses a gbrain fence; --source reads carry the scope; entity mentions leave a hidden page out;
  *    commit-push refuses a hidden file, a label change and a policy file.
@@ -66,6 +66,23 @@ for (const kind of testBackends()) {
       const control = await cli(['get', PAGES.other.slug], { member: null });
       expect(control.stdout).toContain(PAGES.other.canary);
     }, 600_000);
+
+    test('sources outside the member\'s scope refuse alike', async () => {
+      const page = '---\ntype: note\ntitle: New example\n---\n# New example\n\nBody.\n';
+      await withBrain(engine => engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('owner-notes', 'owner-notes', '{"owner_only": true}'::jsonb)`));
+      for (const source of ['owner-notes', 'nosuch-example']) {
+        const refused: Array<[string[], string, string | undefined]> = [
+          [['put', 'notes/new-example', '--source', source], 'put', page], [['get', 'notes/new-example', '--source', source], 'get', undefined], [['sync', '--source', source, '--no-pull'], 'sync', undefined]];
+        for (const [args, command, stdin] of refused) {
+          const r = await cli(args, { stdin });
+          expect({ args: args.join(' '), exit: r.exitCode, first: r.stderr.split('\n')[0], out: r.stdout }).toEqual({ args: args.join(' '), exit: 3, first: FIRST(MEMBER, command), out: '' });
+        }
+      }
+      const rows = () => withBrain(engine => engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'owner-notes'"));
+      expect(await rows()).toEqual([]);
+      const control = await cli(['put', 'notes/new-example', '--source', 'owner-notes'], { member: null, stdin: page });
+      expect({ exit: control.exitCode, rows: (await rows()).map(r => r.slug) }).toEqual({ exit: 0, rows: ['notes/new-example'] });
+    }, 300_000);
 
     test('an allowed write lands as a trusted local write, readable by an owner-bound key', async () => {
       const put = await cli(['put', 'notes/alice-example-draft'], { stdin: '---\ntype: note\ntitle: Alice draft\n---\n# Alice draft\n\nDraft canaryemdraft.\n' });

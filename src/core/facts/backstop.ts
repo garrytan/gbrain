@@ -54,6 +54,7 @@ import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
 import { decideSingleFact } from './single-prepare.ts';
+import { dedupReader } from './dedup-reader.ts';
 import { cosineVerdict, dedupCapturedFacts, isCaptureLane, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
 import { warnSamePageShadow } from './same-page-shadow.ts';
 import { readDedupVetoMode, type DedupVetoMode } from './idf-veto.ts';
@@ -1224,6 +1225,7 @@ async function runPipelineBodyInner(
   const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
   let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
   const originalDedup = await resolveBackstopOriginalDedup(ctx, dedupVetoMode);
+  const reader = await dedupReader(ctx.engine, originalDedup.remote);
   const writer = await derivedFactWriter(ctx, input, derivation, counts, originalDedup);
   const { insertDerivedFact, write_gate } = writer;
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.
@@ -1260,15 +1262,15 @@ async function runPipelineBodyInner(
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
     // at write time). cosineVerdict: the model's calibrated threshold for explicit lanes; capture lanes never drop by cosine (#5888).
-    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility, attributed_to: f.attributed_to ?? null }, null);
+    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility, attributed_to: f.attributed_to ?? null }, null, undefined, undefined, { reader });
     let matchedExistingId: number | null = exact?.candidate?.id ?? null;
-    if (matchedExistingId === null && resolvedSlug && f.embedding && !f.entity_inferred) {
-      const candidates = await ctx.engine.findCandidateDuplicates(
+    if (matchedExistingId === null && resolvedSlug && f.embedding && !f.entity_inferred && reader.compares(visibility)) {
+      const candidates = await reader.readable(ctx.engine, ctx.sourceId, await ctx.engine.findCandidateDuplicates(
         ctx.sourceId,
         resolvedSlug,
         f.fact,
         { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
-      );
+      ));
       const threshold = (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold;
       const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility, dedupVetoMode }, cosineSimilarity);
       if (match.vetoed) dedupVetoedCount++;

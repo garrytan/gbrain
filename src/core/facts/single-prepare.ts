@@ -10,6 +10,7 @@ import { interleaveFusion } from '../search/fusion-lists.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
+import type { DedupReader } from './dedup-reader.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { callerAccessRecord, privateEntityFilterForCaller, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { folderAccessForAll } from '../access/caller.ts';
@@ -161,9 +162,12 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
   return ` AND ${remoteProvenanceFloorSql(alias)} AND ${callerAccessRecord() !== null ? privateEntityFilterForCaller(alias, true) : remoteEntityFloorSql(alias, true)}`;
 }
 
-export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
-  if (opts.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
-  const runScoped = <T>(fn: () => Promise<T>) => (opts.excludePrivate ? withEngineScope(engine, fn) : fn());
+export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; reader?: DedupReader; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
+  if (opts.reader && !opts.reader.compares(input.visibility)) return { status: 'inserted', candidate: null };
+  const scoped = opts.excludePrivate || !!opts.reader?.sql;
+  const readable = opts.reader?.sql ? ` AND ${opts.reader.sql('facts')}` : factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true);
+  if (scoped && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const runScoped = <T>(fn: () => Promise<T>) => (scoped ? withEngineScope(engine, fn) : fn());
   const [exact] = await runScoped(() => engine.executeRaw<FactCandidate>(`WITH cand AS MATERIALIZED (
     SELECT * FROM facts WHERE source_id=$1
       AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
@@ -172,7 +176,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)
       AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
   )
-  SELECT * FROM cand facts WHERE ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}
+  SELECT * FROM cand facts WHERE ${projectionEligibleSql('facts', 'facts', undefined)}${readable}
   ORDER BY id LIMIT 1`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
   if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
   if (embedding && input.entity_slug) {
@@ -180,7 +184,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       input.page_slug ? { onlyPage: input.page_slug } : { excludeMemberPages: true });
     const metadata = await runScoped(() => engine.executeRaw<{ id: number; source_markdown_slug: string | null; row_num: number | null; trust_tier: FactRow['trust_tier'];
       claim_metric: string | null; claim_unit: string | null; claim_period: string | null }>(
-      `SELECT id,source_markdown_slug,row_num,trust_tier,claim_metric,claim_unit,claim_period FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}`,
+      `SELECT id,source_markdown_slug,row_num,trust_tier,claim_metric,claim_unit,claim_period FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND ${projectionEligibleSql('facts', 'facts', undefined)}${readable}`,
       [sourceId, candidates.map(c => c.id)]));
     const scored: Array<{ candidate: FactCandidate; score: number }> = [];
     for (const found of candidates) {

@@ -7,6 +7,7 @@
  * The counter measures; it never drops a fact (see capture-dedup.ts).
  */
 import type { BrainEngine, FactAttribution, FactVisibility } from '../engine.ts';
+import type { DedupReader } from './dedup-reader.ts';
 import { cosineSimilarity } from './classify.ts';
 import { listSupersessionCandidates } from './single-prepare.ts';
 import { wouldDedupSamePage } from './capture-dedup.ts';
@@ -34,10 +35,11 @@ export async function samePageRewording(
   sourceId: string,
   fact: SamePageShadowFact,
   embedding: Float32Array | null,
-  opts?: { vetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void },
+  opts?: { reader?: DedupReader; vetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void },
 ): Promise<{ id: number; score: number } | null> {
-  if (!embedding || !fact.entity_slug || !fact.source_session) return null;
-  const candidates = await listSupersessionCandidates(engine, sourceId, fact.entity_slug, fact.fact, embedding, fact.embedding_model, undefined, fact.attributed_to ?? null, { excludeMemberPages: true });
+  if (!embedding || !fact.entity_slug || !fact.source_session || opts?.reader?.compares(fact.visibility) === false) return null;
+  const found = await listSupersessionCandidates(engine, sourceId, fact.entity_slug, fact.fact, embedding, fact.embedding_model, undefined, fact.attributed_to ?? null, { excludeMemberPages: true });
+  const candidates = opts?.reader ? await opts.reader.readable(engine, sourceId, found) : found;
   let top: { row: typeof candidates[number]; score: number } | null = null;
   for (const row of candidates) {
     if (!row.embedding || row.expired_at || row.visibility !== fact.visibility) continue;
