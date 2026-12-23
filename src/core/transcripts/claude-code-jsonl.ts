@@ -38,6 +38,8 @@ import { stripPastedContent } from './pasted-content.ts';
 import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
+import { carryWithheld, LibraryMarkTracker, withholdInput } from '../libraries/session-mark.ts';
+import { observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
 
@@ -292,6 +294,8 @@ export interface ParsedTranscript {
    * Session-end reads it as an empty session instead of parser drift.
    */
   recognizedOnly?: boolean;
+  /** Set when library text reached the assistant in this session; its later replies are withheld from `turns`. */
+  libraryMarked?: true;
   /**
    * Opt-in (#12828 write-promise diagnostic): session metadata, per-turn line
    * numbers & timestamps, sidechain/truncation markers, and bounded (<=64 KB)
@@ -348,6 +352,8 @@ export function parseTranscript(
     collectToolCalls?: boolean;
     collectWriteResultMeta?: boolean;
     writeResultMetaMaxBytes?: number;
+    /** Memory-writing lanes only: also look for library excerpts in the beginning a bounded read skips, and blank tool arguments after one. */
+    checkSkippedForLibraries?: boolean;
   } = {},
 ): ParsedTranscript {
   // Tool calls exist only for the memorable receipt, so collection is OPT-IN:
@@ -381,6 +387,8 @@ export function parseTranscript(
     }
   }
 
+  const library = new LibraryMarkTracker(sessionSideFileReader(path));
+  if (opts.checkSkippedForLibraries === true) observeSkippedRange(path, 0, size - bytesRead, library);
   const lines = raw.split('\n');
   const turns: WindowTurn[] = [];
   const genuineUserTurnIndexes: number[] = [];
@@ -423,6 +431,7 @@ export function parseTranscript(
       continue;
     }
     parsedLines++;
+    library.observe(entry);
     if (collectWriteResultMeta && typeof entry === 'object' && entry !== null) {
       const e = entry as Record<string, unknown>;
       if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
@@ -448,7 +457,7 @@ export function parseTranscript(
     if (collectToolCalls) {
       for (const c of entryToToolCalls(entry)) {
         const callIndex = toolCalls.length;
-        toolCalls.push(c);
+        toolCalls.push(library.marked && opts.checkSkippedForLibraries === true ? withholdInput({ ...c, input: capToolCallInput(c.input) }) : c);
         toolCallTurnIndexes.push(turns.length);
         if (collectWriteResultMeta && isCandidateWriteToolCall(c.name, c.input)) {
           candidateWriteCalls.push({ callIndex, toolUseId: c.id, toolName: c.name, lineNumber: lineIdx + 1 });
@@ -466,7 +475,7 @@ export function parseTranscript(
     if (parsedTurn) {
       if (parsedTurn.genuineUser) genuineUserTurnIndexes.push(turns.length);
       // To the hooks a teammate's words are an agent's, like the assistant's: never a prompt, never the owner's.
-      turns.push(parsedTurn.fromAgent ? { role: 'assistant', text: parsedTurn.turn.text } : parsedTurn.turn);
+      turns.push(parsedTurn.fromAgent ? { role: 'assistant', text: parsedTurn.turn.text } : library.keep(parsedTurn.turn));
       if (collectWriteResultMeta) {
         const e = entry as Record<string, unknown>;
         turnLineNumbers.push(lineIdx + 1);
@@ -479,7 +488,7 @@ export function parseTranscript(
   // stays free of transcript-internal identifiers.
   const joinedToolCalls: ToolCallRecord[] = toolCalls.map((c) => {
     const ok = c.id !== undefined ? toolResults.get(c.id) : undefined;
-    return { name: c.name, input: capToolCallInput(c.input), ...(ok !== undefined ? { result: { ok } } : {}) };
+    return carryWithheld(c, { name: c.name, input: capToolCallInput(c.input), ...(ok !== undefined ? { result: { ok } } : {}) });
   });
   const recognizedOnly = size <= maxBytes && parsedLines > 0 && skippedLines === 0 && turns.length === 0 && messageRecords === 0 && scaffoldRecords > 0;
   const writeMeta: TranscriptWriteMeta | undefined = collectWriteResultMeta
@@ -519,6 +528,7 @@ export function parseTranscript(
     boundaryTurnIndexes,
     toolCalls: joinedToolCalls,
     toolCallTurnIndexes,
+    ...(library.marked ? { libraryMarked: true as const } : {}),
     ...(recognizedOnly ? { recognizedOnly } : {}),
     ...(writeMeta ? { writeMeta } : {}),
   };
@@ -912,6 +922,7 @@ export function parseClaudeSessionFile(
     throw new Error(`transcript too large for import: ${size} bytes (cap ${cap})`);
   }
   const raw = readFileSync(path, 'utf8');
+  const library = new LibraryMarkTracker(sessionSideFileReader(path));
   const turns: TimedTurn[] = [];
   let sessionId = '';
   let cwd: string | undefined;
@@ -930,6 +941,7 @@ export function parseClaudeSessionFile(
       skippedLines++;
       continue;
     }
+    library.observe(entry);
     const e = entry as Record<string, unknown>;
     if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
@@ -945,7 +957,7 @@ export function parseClaudeSessionFile(
     if (turn.turn.role === 'user') userEntrypoints.add(e.entrypoint);
     if (turn.genuineUser || (turn.turn.role === 'user' && !turn.fromAgent && turn.turn.text.includes('<command-name>'))) typedTurns++; // a slash command is typed too
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
-    turns.push({ role: turn.turn.role, text: turn.turn.text, timestamp, ...(turn.fromAgent ? { fromAgent: true as const } : {}) });
+    turns.push(library.keep({ role: turn.turn.role, text: turn.turn.text, timestamp, ...(turn.fromAgent ? { fromAgent: true as const } : {}) }));
   }
   return {
     sessionId,
