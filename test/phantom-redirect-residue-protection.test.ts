@@ -31,12 +31,14 @@ import { operationsByName } from '../src/core/operations.ts';
 import { linkEntityIdentity } from '../src/core/entity-identity.ts';
 import { deletePagePurgeHooks } from '../src/core/persistence/page-purge.ts';
 import {
+  FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL,
   IS_PHANTOM_RESIDUE_TOMBSTONE_SQL,
   PHANTOM_PAGE_REF_TABLES,
   PHANTOM_RESIDUE_TOMBSTONES_SQL,
   PHANTOM_UNMOVED_ROWS_SQL,
   isPhantomResidueTombstone,
   phantomHasUnmovedRows,
+  preservePhantomTombstoneMarkersForCanonicalSlugs,
   readPhantomResidueTombstones,
   readPhantomUnrepointableDerivedTargets,
 } from '../src/core/engine-sql/phantom-residue.ts';
@@ -181,14 +183,16 @@ describe('schema-coverage guard for phantom residue queries', () => {
           expect(PHANTOM_UNMOVED_ROWS_SQL).toMatch(rx);
           expect(PHANTOM_RESIDUE_TOMBSTONES_SQL).toMatch(rx);
           expect(IS_PHANTOM_RESIDUE_TOMBSTONE_SQL).toMatch(rx);
+          expect(FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL).toMatch(rx);
         }
       }
-      // links.from_page_id/to_page_id are migrated, while links.origin_page_id must remain blocked in all three SQL statements
+      // links.from_page_id/to_page_id are migrated, while links.origin_page_id must remain blocked in all four SQL statements
       expect(PHANTOM_UNMOVED_ROWS_SQL).toContain('l.origin_page_id = $1::int');
       expect(PHANTOM_RESIDUE_TOMBSTONES_SQL).toContain('l.origin_page_id = p.id');
       expect(IS_PHANTOM_RESIDUE_TOMBSTONE_SQL).toContain('l.origin_page_id = p.id');
+      expect(FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL).toContain('l.origin_page_id = p.id');
       // v322/v328 non-owner contract: never plan a static FROM owner_only_marks scan; always use PL/pgSQL gbrain_owner_only_lineage + gbrain_owner_only_marks_denied
-      for (const sql of [PHANTOM_UNMOVED_ROWS_SQL, PHANTOM_RESIDUE_TOMBSTONES_SQL, IS_PHANTOM_RESIDUE_TOMBSTONE_SQL]) {
+      for (const sql of [PHANTOM_UNMOVED_ROWS_SQL, PHANTOM_RESIDUE_TOMBSTONES_SQL, IS_PHANTOM_RESIDUE_TOMBSTONE_SQL, FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL]) {
         expect(sql).not.toMatch(/\bFROM\s+owner_only_marks\b/);
         expect(sql).toContain('gbrain_owner_only_lineage');
         expect(sql).toContain("gbrain_owner_only_marks_denied('r')");
@@ -2033,6 +2037,44 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       expect(e3bPurge.blocked.some(b => b.source_id === sourceId && b.slug === 'e3canon' && b.code === 'phantom_redirect_residue_unreviewed')).toBe(true);
       const [e3bRaw] = await engine.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM raw_data WHERE page_id = $1', [e3bStub.id]);
       expect(Number(e3bRaw?.n ?? 0)).toBe(1);
+    }
+
+    // Older backup restore replay (ifPresent: true): succeeds and saves marker even when newer residue tables are absent.
+    const oldBackup = new PGLiteEngine();
+    await oldBackup.connect({});
+    await oldBackup.setupSchema();
+    try {
+      const sourceId = 'default';
+      const canonSlug = 'people/oldbackup-example';
+      const claim = 'Old backup repeated stub marker survives missing newer residue tables';
+      await oldBackup.putPage(canonSlug, {
+        title: 'Oldbackup Example', type: 'person' as never, compiled_truth: '# Oldbackup Example\n\n' + fenceBlock(claim), frontmatter: {}, timeline: '',
+      }, { sourceId });
+      await recordRenameAlias(oldBackup, sourceId, 'oldbackup', canonSlug);
+      await oldBackup.executeRaw("UPDATE slug_aliases SET created_at = now() - interval '10 days' WHERE source_id = $1 AND alias_slug = 'oldbackup'", [sourceId]);
+      await oldBackup.executeRaw("UPDATE slug_rename_history SET created_at = now() - interval '10 days' WHERE source_id = $1 AND old_slug = 'oldbackup'", [sourceId]);
+      await oldBackup.putPage('oldbackup', {
+        title: 'oldbackup', type: 'person' as never, compiled_truth: '# oldbackup\n\n' + fenceBlock(claim), frontmatter: {}, timeline: '',
+      }, { sourceId });
+      const stub = (await oldBackup.getPage('oldbackup', { sourceId }))!;
+      await oldBackup.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
+         VALUES ($1, $2, $3, $2, 1, 0.9, 'private', 'manual')`,
+        [sourceId, canonSlug, claim],
+      );
+      await oldBackup.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '96 hours', updated_at = now() - interval '96 hours', deleted_at = now() - interval '80 hours' WHERE id = $1",
+        [stub.id],
+      );
+      await oldBackup.executeRaw('DROP TABLE page_label_guards, trust_proposals');
+      await preservePhantomTombstoneMarkersForCanonicalSlugs(oldBackup, sourceId, [canonSlug], { ifPresent: true });
+      const [mk] = await oldBackup.executeRaw<{ n: string }>(
+        "SELECT count(*)::text AS n FROM op_checkpoints WHERE op = 'phantom-redirect-tombstone' AND fingerprint = $1::text",
+        [String(stub.id)],
+      );
+      expect(Number(mk?.n ?? 0)).toBe(1);
+    } finally {
+      await oldBackup.close();
     }
   }, 180_000);
 

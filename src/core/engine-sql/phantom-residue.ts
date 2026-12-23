@@ -571,7 +571,7 @@ export async function preservePhantomTombstoneMarkersForCanonicalSlugs(
     );
     if (!hasFacts?.ok) return;
   }
-  const repeated = await findRepeatedLegacyPhantomHoldPages(exec, { kind: 'canonicals', sourceId, canonicalSlugs });
+  const repeated = await findRepeatedLegacyPhantomHoldPages(exec, { kind: 'canonicals', sourceId, canonicalSlugs, skipResidueFilter: Boolean(opts.ifPresent) });
   for (const row of repeated) {
     await recordPhantomRedirectTombstone(exec, row.id, row.source_id, row.slug);
   }
@@ -959,7 +959,7 @@ ORDER BY p.id ASC, f.id ASC`);
   return out;
 }
 
-const FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL = `
+export const FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL = `
 SELECT p.id
 FROM pages p
 WHERE p.id = ANY($1::int[])
@@ -1014,7 +1014,7 @@ WHERE p.id = ANY($1::int[])
 type RepeatedHoldScope =
   | { kind: 'page'; pageId: number }
   | { kind: 'all'; hours: string }
-  | { kind: 'canonicals'; sourceId: string; canonicalSlugs: readonly string[] };
+  | { kind: 'canonicals'; sourceId: string; canonicalSlugs: readonly string[]; skipResidueFilter?: boolean };
 
 async function findRepeatedLegacyPhantomHoldPages(
   exec: Raw,
@@ -1090,6 +1090,7 @@ ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`);
     matched.push({ id: pid, source_id: row.source_id, slug: row.slug, expired: Boolean(row.expired) });
   }
   if (!matched.length) return [];
+  if (scope.kind === 'canonicals' && scope.skipResidueFilter) return matched;
   const residueRows = await exec.executeRaw<{ id: number | string }>(
     FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL,
     [matched.map(r => r.id)],
