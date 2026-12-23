@@ -78,7 +78,7 @@ function flagValidationExempt(command: string, subArgs: string[]): boolean {
 function ignoredCostCap(command: string, subArgs: string[]): boolean {
   const end = subArgs.indexOf('--');
   const args = end < 0 ? subArgs : subArgs.slice(0, end);
-  return args.some(a => a === '--max-cost-usd' || a.startsWith('--max-cost-usd='))
+  return args.some(a => a.split('=', 1)[0] === '--max-cost-usd')
     && (command === 'embed' && !args.includes('--facts') || command === 'jobs' && args[0] === 'submit');
 }
 
