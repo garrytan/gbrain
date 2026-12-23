@@ -11,11 +11,10 @@ import { parseMarkdown } from '../markdown.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
-import type { PreparedMutation } from './coordinator.ts';
 import { sourceCanonicalGit } from './git-door.ts';
 
-export async function orKeepUnreadableFile(engine: BrainEngine, row: { source_id: string; slug: string }, snapshot: PageSnapshot | null,
-  content: string | null | undefined, sourcePath: string | null, root: string | null, file: Promise<PreparedMutation['file']>): Promise<PreparedMutation['file']> {
+export async function orKeepUnreadableFile<T>(engine: BrainEngine, row: { source_id: string; slug: string }, snapshot: PageSnapshot | null,
+  content: string | null | undefined, sourcePath: string | null, root: string | null, file: Promise<T | undefined>): Promise<T | undefined> {
   return file.catch(async (error: unknown) => {
     const path = snapshot?.page.source_path ?? sourcePath;
     const encoding = error instanceof OperationError && error.code === 'source_changed' && (error.reason === FILE_NOT_UTF8 || error.detail === 'file_database_drift');

@@ -943,7 +943,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
           const actual = isBundleRecovery(current.recovery) ? bundleFileHash(record) : fileHash(record.path);
           if (actual !== record.beforeHash && actual !== record.afterHash) throw unexpectedRecoveryBytes('Canonical recovery bytes changed during restoration.', current, 'changed while recovery was restoring it and');
           // Checked again right before the file is replaced: preparing the restored copy takes time an editor can save in.
-          const assertUnedited = () => { if ((isBundleRecovery(current.recovery) ? bundleFileHash(record) : fileHash(record.path)) !== actual) throw unexpectedRecoveryBytes('Canonical recovery bytes changed during restoration.', current, 'changed while recovery was restoring it and'); };
+          const assertUnedited = () => { if ((isBundleRecovery(current.recovery!) ? bundleFileHash(record) : fileHash(record.path)) !== actual) throw unexpectedRecoveryBytes('Canonical recovery bytes changed during restoration.', current, 'changed while recovery was restoring it and'); };
           // G2: a strict publication whose commit landed keeps the committed file; Git holds it.
           if (!isBundleRecovery(current.recovery) && await doorCommitLanded(record)) {
             landed = await landedCommit(record.door!.root, record.door!.head, record.path);
