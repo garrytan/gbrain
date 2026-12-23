@@ -449,6 +449,7 @@ async function filterRederiveHiddenInserts(
            AND live.visibility = incoming.visibility
            AND live.expired_at IS NULL
            AND gbrain_fact_fingerprint(live.fact) = incoming.fp
+           AND gbrain_fact_marks(live.fact) = incoming.marks
            AND ${REDERIVE_READABLE_SQL}
            AND NOT EXISTS (
              SELECT 1 FROM needs_rederive nr2

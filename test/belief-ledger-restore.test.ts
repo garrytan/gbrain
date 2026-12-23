@@ -22,6 +22,8 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { localHostId } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { __setPurgeRedactionFaultForTests } from '../src/core/belief/purge.ts';
 import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
@@ -29,6 +31,7 @@ import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { beliefBrain, beliefEngineCase, beliefPage, openFileBeliefBrain, withFileBeliefBrain, type BeliefBrain, type FileBeliefBrain } from './helpers/belief-ledger.ts';
+import { rewindLedgerMarks } from './helpers/ledger-marks.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -295,6 +298,35 @@ describe('belief ledger restore (pglite archive)', () => {
       } finally { await close(); }
     }));
     expect(r).toEqual({ purge_replay: { state: 'complete', replays: ['complete'], ledger: 'absent' }, left: [], tombstones: 1 });
+  }, 300_000);
+
+  test('an archive from before the ledgers kept signs (v360) restores, and a later purge replays for the claim it named', async () => {
+    const [negative, positive] = ['Acme margin was -12% in 2026', 'Acme margin was 12% in 2026'];
+    const texts = async (b: BeliefBrain) => (await b.engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_id = $1 AND expired_at IS NULL ORDER BY row_num', [SOURCE])).map(r => r.fact);
+    for (const purged of [[negative], [positive], [negative, positive]]) {
+      const r = await collect<Record<string, unknown>>(resolve => withFileBeliefBrain(SOURCE, async fb => {
+        await fb.open(async b => {
+          await b.put('companies/acme-example', beliefPage({ prose: 'Acme.' }));
+          await b.put('companies/acme-example', beliefPage({ facts: [negative, positive, 'Acme sells widgets'] }));
+          await rewindLedgerMarks(b.engine, 360);
+        });
+        const archive = join(fb.home, 'old.gbrain-backup');
+        await createPgliteBackup({ root: fb.home, output: archive });
+        await fb.open(async b => { await b.engine.initSchema(); for (const claim of purged) { await purgeFact(b, claim); while (await runPersistenceEffects(b.engine, { engine: 'pglite', embedding_disabled: true }, { hostId: localHostId(), limit: 32 }) > 0); } });
+        const into = join(fb.home, 'restored-old');
+        const result = await restorePgliteBackup({ archive, into });
+        const { brain, close } = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
+        try {
+          const restored = await texts(brain);
+          await brain.engine.initSchema();
+          const again: string[] = [];
+          for (const claim of [negative, positive]) await brain.engine.executeRaw(`INSERT INTO facts(source_id, fact, kind, visibility, source, entity_slug) VALUES ($1, $2, 'fact', 'world', 'test', 'companies/acme-example')`, [SOURCE, claim])
+            .catch((error: unknown) => { if (String(error).includes('purged_content')) again.push(claim); else throw error; });
+          resolve({ outcomes: result.purge_replay.replays.map(x => x.outcome), restored, again });
+        } finally { await close(); }
+      }));
+      expect(r).toEqual({ outcomes: purged.map(() => 'complete'), restored: [negative, positive, 'Acme sells widgets'].filter(claim => !purged.includes(claim)), again: purged });
+    }
   }, 300_000);
 
   /** #9469: one page's text in each store a live page purge sweeps, for a replay parity probe. */

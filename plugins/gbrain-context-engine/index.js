@@ -1067,6 +1067,19 @@ function claimMarks(claim) {
   }
   return marks;
 }
+function keyWithMarksSql(table, columns) {
+  return `
+DO $key$
+DECLARE old_key TEXT;
+BEGIN
+  SELECT c.conname INTO old_key FROM pg_constraint c WHERE c.conrelid = '${table}'::regclass AND c.contype = 'p';
+  IF old_key IS NULL OR NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+    WHERE c.conrelid = '${table}'::regclass AND c.contype = 'p' AND a.attname = 'marks') THEN
+    IF old_key IS NOT NULL THEN EXECUTE format('ALTER TABLE ${table} DROP CONSTRAINT %I', old_key); END IF;
+    ALTER TABLE ${table} ADD CONSTRAINT ${table}_pkey PRIMARY KEY (${columns}, marks);
+  END IF;
+END $key$;`;
+}
 var OTHER_BMP = "\\u0001-/:-@\\[-`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6", SPACES = "\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff", CURRENCY = "[$\\u00a2-\\u00a5\\u0e3f\\u20a0-\\u20cf\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]", marksPattern = (other) => {
   const after = `(?<![^${other}])`, before = `(?![^${other}])`;
   return [
@@ -1080,7 +1093,24 @@ var OTHER_BMP = "\\u0001-/:-@\\[-`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8
     `\\((?= ?(${CURRENCY} ?[0-9.,]{1,30} ?[^${other}]{0,3}|[0-9.,]{1,30} ?%) ?\\))`,
     `(?<=[0-9])['"\\u2019\\u201d]`
   ].join("|");
-}, JS_OTHER, SQL_OTHER, MARKS, OTHER, SPACE_RUN, MARK_ALIAS, sqlText = (value) => `'${value.replace(/'/g, "''")}'`, FACT_MARKS_FUNCTION_SQL;
+}, JS_OTHER, SQL_OTHER, MARKS, OTHER, SPACE_RUN, MARK_ALIAS, sqlText = (value) => `'${value.replace(/'/g, "''")}'`, FACT_MARKS_FUNCTION_SQL, UNMARKED_WITHDRAWAL_SQL = `
+CREATE OR REPLACE FUNCTION gbrain_mark_unmarked_withdrawal() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility
+        AND w.fact_hash = NEW.fact_hash AND w.subject IN ('*', NEW.subject) AND w.marks <> '*')
+      AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility
+        AND w.fact_hash = NEW.fact_hash AND w.subject IN ('*', NEW.subject) AND w.marks = '*') THEN
+      RAISE EXCEPTION 'writer_upgrade_required: a claim that differs only in its signs is already forgotten here, and this gbrain cannot tell the two apart; upgrade it, then forget the claim again' USING ERRCODE = '42501';
+    END IF;
+    NEW.marks := '*';
+    RETURN NEW;
+  END
+  $fn$;
+ALTER TABLE fact_withdrawals ALTER COLUMN marks DROP DEFAULT;
+DROP TRIGGER IF EXISTS fact_withdrawals_mark_unmarked ON fact_withdrawals;
+CREATE TRIGGER fact_withdrawals_mark_unmarked BEFORE INSERT ON fact_withdrawals
+  FOR EACH ROW WHEN (NEW.marks IS NULL) EXECUTE FUNCTION gbrain_mark_unmarked_withdrawal();`, FACT_LEDGER_MARKS_SQL;
 var init_claim_marks = __esm(() => {
   JS_OTHER = `${OTHER_BMP}\\u{1f000}-\\u{1faff}`;
   SQL_OTHER = `${OTHER_BMP}\\U0001f000-\\U0001faff`;
@@ -1098,6 +1128,16 @@ var init_claim_marks = __esm(() => {
           ${sqlText(`[${SPACES}]+`)}, ' ', 'g'), ${sqlText(marksPattern(SQL_OTHER))}, pg_catalog.chr(1) || '\\&' || pg_catalog.chr(2), 'g'), pg_catalog.chr(1))) WITH ORDINALITY AS part(text, ord)
       ) m WHERE m.ord > 1
     $fn$`;
+  FACT_LEDGER_MARKS_SQL = `
+${FACT_MARKS_FUNCTION_SQL};
+ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+ALTER TABLE fact_purges ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+ALTER TABLE take_purges ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+${keyWithMarksSql("fact_withdrawals", "source_id, visibility, subject, fact_hash")}
+${keyWithMarksSql("fact_purges", "source_id, visibility, subject, fact_hash")}
+${keyWithMarksSql("take_purges", "source_id, subject, claim_hash")}
+${UNMARKED_WITHDRAWAL_SQL}
+`;
 });
 
 // src/core/facts/withdrawal-schema.ts

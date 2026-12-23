@@ -39,7 +39,7 @@ import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons, redactGitEffectReasons } from '../facts/purge-reasons.ts';
 import { reasonNeedle } from '../facts/purge-verify.ts';
 import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from '../facts/withdrawal-discovery.ts';
-import { claimKey, readClaimKey } from '../facts/claim-marks.ts';
+import { claimKey, FACT_LEDGER_MARKS_SQL, readClaimKey } from '../facts/claim-marks.ts';
 import { ledgerMarksSql, ownedMemoryPageRowSql, ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { scrubGenerationLedger } from '../generations/ledger-scrub.ts';
@@ -698,6 +698,13 @@ async function replayDraft(tx: BrainEngine, intent: PurgeMirrorIntent, lifetimes
 
 export interface PurgeReplayResult { state: PurgeReplayState; replays: ReplayRecord[]; ledger?: 'absent' }
 
+/** A restore runs no migration, and an archive from before v361 has ledgers that cannot say which sign a purge named. The migration still runs on the next start. */
+async function addLedgerMarks(tx: BrainEngine): Promise<void> {
+  const [older] = await tx.executeRaw(`SELECT 1 FROM unnest(ARRAY['fact_purges', 'take_purges']) t WHERE to_regclass(t) IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass(t) AND a.attname = 'marks' AND NOT a.attisdropped)`);
+  if (older) await tx.runMigration(361, FACT_LEDGER_MARKS_SQL);
+}
+
 /**
  * Replays the purges newer than `archivedAt` for the restored database's sources (matching incarnation), in
  * recorded order, then appends `coverage.restored` naming the archive time and the outcome on every source with
@@ -736,6 +743,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
       if (replayFault === 'skip_replay') continue;
       pending.push({ intent, replay: committed.has(intent.request) || replayFault === 'replay_uncommitted' });
     }
+    if (pending.some(p => p.replay)) await addLedgerMarks(tx);
     const run = await replayRun(tx, pending.filter(p => p.replay).map(p => p.intent), ledger);
     const hasConfig = run.present.has('config');
     const priorMarkers = new Map<string, PendingPurgeReplayMarker>();
