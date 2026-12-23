@@ -1614,7 +1614,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack: gbrain-base-v2 v1.8.0 (29 types, 19 link verbs)",
+            "message": "Active pack: gbrain-base-v2 v1.9.0 (32 types, 19 link verbs)",
             "name": "schema_pack_active",
             "priority": "hygiene",
             "status": "ok"
@@ -5780,7 +5780,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.8.0+10d9451c is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.9.0+7871036a is current (no successor declared)",
             "name": "pack_upgrade_available",
             "priority": "hygiene",
             "status": "ok"
@@ -7747,7 +7747,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack: gbrain-base-v2 v1.8.0 (29 types, 19 link verbs)",
+            "message": "Active pack: gbrain-base-v2 v1.9.0 (32 types, 19 link verbs)",
             "name": "schema_pack_active",
             "priority": "hygiene",
             "status": "ok"
@@ -11925,7 +11925,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.8.0+10d9451c is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.9.0+7871036a is current (no successor declared)",
             "name": "pack_upgrade_available",
             "priority": "hygiene",
             "status": "ok"
