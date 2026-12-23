@@ -4898,7 +4898,7 @@
         {
           "category": "brain",
           "elapsed_ms": "<volatile>",
-          "message": "4 retrieval-affecting file(s) changed since HEAD: src/core/ai/recipes/anthropic.ts, src/core/search/fact-relevance.ts, src/core/search/saved-facts-match.ts, …. Re-run `gbrain eval run-all` after committing these changes.",
+          "message": "No retrieval-affecting files changed in working tree.",
           "name": "eval_drift",
           "priority": "hygiene",
           "status": "ok"
