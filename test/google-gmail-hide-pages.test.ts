@@ -1827,33 +1827,18 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     }
   }), 120_000);
 
-  test('pages a sync gave up already do not stop it from hiding the next one', () => each(mode, async (engine) => {
-    const many = (from: number, count: number) => Array.from({ length: count }, (_, i) => String(from + i).padStart(4, '0')).map((n) =>
-      m1({ to: OWNER, tid: `17ffc0000000${n}`, id: `18ffc0000000${n}`, ms: NOW - 6 * DAY, subject: `Garden plan ${n}` }));
-    const [first, second] = [many(0, 101), many(101, 101)];
-    const box = await mailbox(engine, mode, [...first, ...second, m1({ to: OWNER }), PEER]);
-    await box.sync(undefined, true);
-    const count = async (where: string) => (await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND type='email' AND ${where}`, [box.id]))[0]!.n;
-    expect(await count('deleted_at IS NULL')).toBe(204);
-    if (mode === 'unmanaged') await engine.executeRaw("INSERT INTO tags (page_id, tag, tag_source) SELECT id, 'keep-me', 'added' FROM pages WHERE source_id=$1 AND type='email'", [box.id]);
-    await box.sync([...second, m1({ to: OWNER }), PEER], true);
-    await box.sync([m1({ to: OWNER }), PEER], true);
-    expect(await count('deleted_at IS NOT NULL')).toBe(202);
+  for (const gone of [true, false]) test(`${gone ? 'pages a sync gave up already do not stop it from hiding the next one' : 'a sync still refuses to hide more than 200 pages at once, hidden ones whose mail was there included'}`, () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    const slugs = Array.from({ length: 201 }, (_, i) => `emails/2026/12/earlier-${i}`);
+    await direct(engine, () => engine.transaction(async (tx) => {
+      await tx.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, content_hash, source_path)
+        SELECT $1, s, 'email', 'Earlier', 'Earlier mail.', '', jsonb_build_object('thread_id', 'thread-' || s, 'first_message_date', $3::text), md5(s), s || '.md' FROM unnest($2::text[]) AS s`, [box.id, slugs, new Date(NOW - 5 * DAY).toISOString()]);
+      await tx.softDeletePages(slugs, { sourceId: box.id });
+      await recordHiddenGooglePages(tx, box.id, slugs, !gone);
+    }));
     await box.sync([PEER], true);
-    expect(await box.live()).toEqual([]);
-    expect(await count('deleted_at IS NULL')).toBe(1);
-  }), 900_000);
-
-  test('a sync still refuses to hide more than 200 pages at once, hidden ones whose mail was there included', () => each(mode, async (engine) => {
-    const many = Array.from({ length: 202 }, (_, i) => String(i).padStart(4, '0')).map((n) => m1({ to: OWNER, tid: `17ffc0000000${n}`, id: `18ffc0000000${n}`, subject: `Garden plan ${n}` }));
-    const box = await mailbox(engine, mode, [...many, PEER]);
-    await box.sync(undefined, true);
-    const hidden = (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND type='email' AND frontmatter->>'thread_id' BETWEEN '17ffc' AND '17ffc00000000100'", [box.id])).map((row) => row.slug);
-    expect(hidden).toHaveLength(101);
-    await direct(engine, () => engine.transaction(async (tx) => { await tx.softDeletePages(hidden, { sourceId: box.id }); await recordHiddenGooglePages(tx, box.id, hidden, true); }));
-    const live = async () => (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND type='email' AND deleted_at IS NULL", [box.id]))[0]!.n;
-    expect(await live()).toBe(102);
-    await box.sync([PEER], true);
-    expect(await live()).toBe(102);
-  }), 900_000);
+    expect((await box.live()).map((row) => row.slug)).toEqual(gone ? [] : [slug]);
+  }), 120_000);
 });
