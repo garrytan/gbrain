@@ -2042,7 +2042,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
     // Older backup restore replay (ifPresent: true): succeeds and saves marker even when newer residue tables are absent.
     const oldBackup = new PGLiteEngine();
     await oldBackup.connect({});
-    await oldBackup.setupSchema();
+    await oldBackup.initSchema();
     try {
       const sourceId = 'default';
       const canonSlug = 'people/oldbackup-example';
@@ -2074,7 +2074,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       );
       expect(Number(mk?.n ?? 0)).toBe(1);
     } finally {
-      await oldBackup.close();
+      await oldBackup.disconnect();
     }
   }, 180_000);
 
