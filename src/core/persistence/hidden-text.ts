@@ -266,9 +266,10 @@ export async function keepHiddenText(engine: BrainEngine, row: WriterRow, snapsh
   const unchanged = compared && !deleted && (row.operation === 'put_page' || row.operation === 'capture')
     ? await readUnchanged(engine, row, snapshot!, texts) : [false, false];
   // Once one section changes, preserveProtectedTakes checks both: a code fence in one can change how the takes fence of the other is read.
+  // A stored facts table that does not parse is not put back then: the import's refusal of the save says nothing about the table.
   const kept = (unchanged.every(Boolean) ? before : texts.map((text, i) => {
     const next = preserveProtectedTakes(text, before[i]!);
-    return unchanged[i] ? before[i]! : next;
+    return unchanged[i] && parseFactsFenceFor(before[i]!, { slug: row.slug }).warnings.length === 0 ? before[i]! : next;
   })) as Sections;
   const result = { compiled_truth: kept[0], timeline: kept[1] };
   if (!compared || unchanged.every(Boolean)) return result;

@@ -564,6 +564,27 @@ for (const backend of testBackends()) {
         }
       }, 120_000);
 
+      test('a page with a facts table gbrain cannot read: sent back as read it is saved, and a change is refused without a word about the table', async () => {
+        const table = facts(factRow(1, 'Public row'), factRow(2, 'Hidden row', 'private'), factRow(3, 'Likes tea').replace('1.0', 'very'));
+        const entries = paragraphs('<!-- timeline -->', '- **2026-01-10** | note — First.');
+        for (const [slug, body, changed, to] of [
+          ['notes/unreadable-timeline-example', paragraphs('Intro.', entries, '## Facts', table), 'Intro.', 'Edited.'],
+          ['notes/unreadable-body-example', paragraphs('Intro.', '## Facts', table, entries), 'First.', 'Second.'],
+        ] as const) for (const op of ['put_page', 'commit_page_upload']) {
+          await importFromContent(engine, slug, doc(body), { sourceId: 'default', noEmbed: true });
+          const save = async (change: (text: string) => string) => {
+            const { content, revision } = await read(slug);
+            return op === 'put_page' ? call(op, { slug, content: change(content), expected_revision: revision, wait_ms: 25_000 }) : upload(slug, change(content));
+          };
+          const before = await stored(slug);
+          expect({ op, slug, ok: (await save(text => text)).ok }).toEqual({ op, slug, ok: true });
+          expect(await stored(slug)).toEqual(before);
+          const out = await refused(slug, () => save(text => text.replace(changed, to)), 'invalid_params');
+          expect(out.text).toContain('gbrain cannot read the Facts table');
+          expect(out.text).not.toMatch(/Hidden row|Likes tea|row 3|confidence|line \d/);
+        }
+      }, 120_000);
+
       test('edit_page changes text above the quoted marker and nothing below it', async () => {
         const slug = 'people/edit-above-example';
         const tail = paragraphs(`Facts open with ${BEGIN}.`, 'Hidden terms.', takes('Acme Example launches in May'), '## Facts',
