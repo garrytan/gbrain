@@ -5985,8 +5985,8 @@ var CURRENCY_BMP = "\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u
 }, JS, SQL, SURE, DOUBTFUL, OTHER, SPACE_RUN, sqlText = (value) => `'${value.replace(/'/g, "''")}'`, signsSql = (marks) => `ARRAY(SELECT CASE WHEN mark ~ '[$%]$' THEN pg_catalog.right(mark, 1) ELSE mark END AS sign FROM pg_catalog.unnest(pg_catalog.string_to_array(${marks}, ' ')) mark
         WHERE mark <> '' AND mark !~ '[?]$' AND NOT (mark ~ '[-~]$' AND pg_catalog.rtrim(mark, '-~') || '?' = ANY(pg_catalog.string_to_array(a || b, ' '))) ORDER BY sign)`, MARKS_FUNCTION_SQL, COVER_FUNCTION_SQL, LEDGER_ID_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_ledger_claim_id(source_id TEXT, visibility TEXT, subject TEXT, claim_hash TEXT, marks TEXT) RETURNS TEXT
     LANGUAGE SQL IMMUTABLE STRICT AS $fn$
-      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(visibility || ' ' || claim_hash || ' ' || marks || pg_catalog.chr(10) || source_id || pg_catalog.chr(10) || subject, 'UTF8')), 'hex')
-    $fn$`, FACT_MARKS_FUNCTION_SQL, LEDGERS, ledgerIdColumnSql = (table) => `claim_id TEXT NOT NULL GENERATED ALWAYS AS (gbrain_ledger_claim_id(source_id, ${table === "take_purges" ? "'', subject, claim_hash" : "visibility, subject, fact_hash"}, marks)) STORED`, keyWithMarksSql = ([table, columns]) => `
+      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(visibility || ' ' || claim_hash || ' ' || marks || pg_catalog.chr(10) || source_id || pg_catalog.chr(10) || subject, pg_catalog.getdatabaseencoding())), 'hex')
+    $fn$`, FACT_MARKS_FUNCTION_STATEMENTS, FACT_MARKS_FUNCTION_SQL, LEDGERS, ledgerIdColumnSql = (table) => `claim_id TEXT NOT NULL GENERATED ALWAYS AS (gbrain_ledger_claim_id(source_id, ${table === "take_purges" ? "'', subject, claim_hash" : "visibility, subject, fact_hash"}, marks)) STORED`, keyWithMarksSql = ([table, columns]) => `
 ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
 ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${ledgerIdColumnSql(table)};
 DO $key$
@@ -6061,9 +6061,9 @@ var init_claim_marks = __esm(() => {
       SELECT a = '*' OR b = '*' OR a = b OR ${signsSql("a")}
         = ${signsSql("b")}
     $fn$`;
-  FACT_MARKS_FUNCTION_SQL = `${LEDGER_ID_FUNCTION_SQL};
-${MARKS_FUNCTION_SQL};
-${COVER_FUNCTION_SQL}`;
+  FACT_MARKS_FUNCTION_STATEMENTS = [LEDGER_ID_FUNCTION_SQL, MARKS_FUNCTION_SQL, COVER_FUNCTION_SQL];
+  FACT_MARKS_FUNCTION_SQL = FACT_MARKS_FUNCTION_STATEMENTS.join(`;
+`);
   LEDGERS = [["fact_withdrawals", "visibility, subject, fact_hash"], ["fact_purges", "visibility, subject, fact_hash"], ["take_purges", "subject, claim_hash"]];
   FACT_WITHDRAWALS_KEY_SQL = keyWithMarksSql(LEDGERS[0]);
   FACT_LEDGER_MARKS_SQL = `
@@ -6112,7 +6112,7 @@ function withdrawalCoversRowSplitSql(w, f, marks = ledgerMarksSql(w, `${f}.fact`
     subjectReachesUnbacked: `(${marks} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`
   };
 }
-var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
+var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, FACT_WITHDRAWALS_TABLE_SQL, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
 var init_withdrawal_schema = __esm(() => {
   init_derived_state_maintainers();
   init_claim_marks();
@@ -6148,8 +6148,8 @@ var init_withdrawal_schema = __esm(() => {
     END
     $fn$`;
   FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
-    `${LEDGER_ID_FUNCTION_SQL};
-  CREATE TABLE IF NOT EXISTS fact_withdrawals (
+    LEDGER_ID_FUNCTION_SQL,
+    `CREATE TABLE IF NOT EXISTS fact_withdrawals (
     source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
     visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
     subject TEXT NOT NULL DEFAULT '*',
@@ -6160,12 +6160,14 @@ var init_withdrawal_schema = __esm(() => {
     PRIMARY KEY (claim_id)
   )`,
     ...FACT_FINGERPRINT_FUNCTION_STATEMENTS,
-    FACT_MARKS_FUNCTION_SQL,
+    ...FACT_MARKS_FUNCTION_STATEMENTS,
     FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL,
     `DROP TRIGGER IF EXISTS facts_preserve_withdrawal ON facts`,
     `CREATE TRIGGER facts_preserve_withdrawal BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON facts
     FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`
   ];
+  FACT_WITHDRAWALS_TABLE_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.slice(0, 2).join(`;
+`) + ";";
   FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(`;
 `) + `;
 `;

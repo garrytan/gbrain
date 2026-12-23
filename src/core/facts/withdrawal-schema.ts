@@ -1,5 +1,5 @@
 import { requireLedgerPoliciesSql } from '../derived-state-maintainers.ts';
-import { FACT_MARKS_FUNCTION_SQL, FACT_WITHDRAWALS_KEY_SQL, LEDGER_ID_FUNCTION_SQL, ledgerIdColumnSql } from './claim-marks.ts';
+import { FACT_MARKS_FUNCTION_SQL, FACT_MARKS_FUNCTION_STATEMENTS, FACT_WITHDRAWALS_KEY_SQL, LEDGER_ID_FUNCTION_SQL, ledgerIdColumnSql } from './claim-marks.ts';
 
 /**
  * Characters folded to a space before hashing, so punctuation variants of one
@@ -162,8 +162,8 @@ export const FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION
     $fn$`;
 
 export const FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
-  `${LEDGER_ID_FUNCTION_SQL};
-  CREATE TABLE IF NOT EXISTS fact_withdrawals (
+  LEDGER_ID_FUNCTION_SQL,
+  `CREATE TABLE IF NOT EXISTS fact_withdrawals (
     source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
     visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
     subject TEXT NOT NULL DEFAULT '*',
@@ -174,12 +174,15 @@ export const FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
     PRIMARY KEY (claim_id)
   )`,
   ...FACT_FINGERPRINT_FUNCTION_STATEMENTS,
-  FACT_MARKS_FUNCTION_SQL,
+  ...FACT_MARKS_FUNCTION_STATEMENTS,
   FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL,
   `DROP TRIGGER IF EXISTS facts_preserve_withdrawal ON facts`,
   `CREATE TRIGGER facts_preserve_withdrawal BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON facts
     FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`,
 ] as const;
+
+/** The ledger and the function its key is computed with, for the schema files. */
+export const FACT_WITHDRAWALS_TABLE_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.slice(0, 2).join(';\n') + ';';
 
 export const FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(';\n') + ';\n';
 

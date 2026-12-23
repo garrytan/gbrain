@@ -91,11 +91,10 @@ const COVER_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks_cover(a
 /** A ledger row's identity at a fixed length: its subject and its signs can be longer than an index entry. It is the whole primary key, so a lookup keeps the index that names the claim. */
 export const LEDGER_ID_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_ledger_claim_id(source_id TEXT, visibility TEXT, subject TEXT, claim_hash TEXT, marks TEXT) RETURNS TEXT
     LANGUAGE SQL IMMUTABLE STRICT AS $fn$
-      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(visibility || ' ' || claim_hash || ' ' || marks || pg_catalog.chr(10) || source_id || pg_catalog.chr(10) || subject, 'UTF8')), 'hex')
+      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(visibility || ' ' || claim_hash || ' ' || marks || pg_catalog.chr(10) || source_id || pg_catalog.chr(10) || subject, pg_catalog.getdatabaseencoding())), 'hex')
     $fn$`;
-export const FACT_MARKS_FUNCTION_SQL = `${LEDGER_ID_FUNCTION_SQL};
-${MARKS_FUNCTION_SQL};
-${COVER_FUNCTION_SQL}`;
+export const FACT_MARKS_FUNCTION_STATEMENTS = [LEDGER_ID_FUNCTION_SQL, MARKS_FUNCTION_SQL, COVER_FUNCTION_SQL] as const;
+export const FACT_MARKS_FUNCTION_SQL = FACT_MARKS_FUNCTION_STATEMENTS.join(';\n');
 
 /** A claim as one string: its fingerprint, then its signs. The fingerprint alone names every spelling, as marks '*' does in the ledgers. */
 export const claimKey = (claim: { fact_hash: string; marks?: string }): string =>

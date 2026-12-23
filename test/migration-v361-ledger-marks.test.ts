@@ -12,7 +12,7 @@ import { ledgerMarks, marksCover } from '../src/core/facts/claim-marks.ts';
 import { MIGRATIONS } from '../src/core/migrate.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { v321 } from '../src/core/schema-migrations/v321-unbacked-entity-keys-guards.ts';
-import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { encodedPostgres, isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { LEDGERS, rewindLedgerMarks } from './helpers/ledger-marks.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -91,6 +91,19 @@ for (const backend of testBackends()) describe(`v361 fact ledger marks (${backen
     expect(ledgerMarks(long).length).toBeGreaterThan(4_000);
     await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, marks) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1), gbrain_fact_marks($1))`, [long]);
     expect((await insertFact(long))[0]!.expired).toBe(true);
+  }, 180_000);
+
+  // Such a database checks no bytes, so an old name in it can be text that UTF-8 can't hold.
+  if (backend === 'postgres') test('a SQL_ASCII database with such a name upgrades and keeps the forget for both spellings', async () => {
+    const ascii = await encodedPostgres(process.env.DATABASE_URL!, 'SQL_ASCII');
+    try {
+      await ascii.engine.initSchema();
+      await rewindLedgerMarks(ascii.engine, 360);
+      await ascii.engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', 'people/ren' || chr(233), gbrain_fact_fingerprint($1))`, [NEGATIVE]);
+      await ascii.engine.initSchema();
+      expect(await ascii.engine.executeRaw('SELECT marks, length(claim_id) AS id FROM fact_withdrawals')).toEqual([{ marks: '*', id: 64 }]);
+      for (const claim of [NEGATIVE, POSITIVE]) expect(await ascii.engine.executeRaw(`INSERT INTO facts(source_id, fact, kind, visibility, source, entity_slug) VALUES ('default', $1, 'fact', 'world', 'test', 'people/ren' || chr(233)) RETURNING expired_at IS NOT NULL AS expired`, [claim])).toEqual([{ expired: true }]);
+    } finally { await ascii.close(); }
   }, 180_000);
 
   test('the database reads the signs of a claim as gbrain does', async () => {

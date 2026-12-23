@@ -990,7 +990,7 @@ CREATE OR REPLACE FUNCTION public.gbrain_ledger_claim_id(source_id text, visibil
  LANGUAGE sql
  IMMUTABLE STRICT
 AS \$function\$
-      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(visibility || ' ' || claim_hash || ' ' || marks || pg_catalog.chr(10) || source_id || pg_catalog.chr(10) || subject, 'UTF8')), 'hex')
+      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(visibility || ' ' || claim_hash || ' ' || marks || pg_catalog.chr(10) || source_id || pg_catalog.chr(10) || subject, pg_catalog.getdatabaseencoding())), 'hex')
     \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_mark_derivation_scope_entry()
