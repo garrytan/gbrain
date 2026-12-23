@@ -422,12 +422,13 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     const holds = (await openLegacyHolds(engine, 'default'))!;
     await recordLegacyHold(engine, holds, { path: 'people/carol-example.md', upstreamVersion: null, renameFrom: { sourcePath: `${PAGE}.md`, slug: PAGE, pageId: Number(page!.id), revision: page!.revision },
       refusal: { code: 'rename_identity_unreadable', message: 'the database refused to compare the two files' } });
-    writeFileSync(join(root, 'people/carol-example.md'), file(true).replace('title: Alice Example', 'id: carol-example\ntitle: Carol Example'));
+    rmSync(join(root, `${PAGE}.md`));
+    writeFileSync(join(root, 'people/carol-example.md'), file(true).replace('title: Alice Example', 'id: carol-example\ntitle: Carol Example').replaceAll('synthetic note', 'different page'));
     git(root, 'add', '-A');
-    git(root, 'commit', '-qm', 'another page');
+    git(root, 'commit', '-qm', 'one page gone, and another page');
     await sync({ full: true });
     expect(await storedText(engine, 'people/carol-example')).toContain(CLAIM);
-    expect(await storedText(engine, PAGE)).toContain('Line 1 of');
+    expect((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', ['people/carol-example']))[0]!.id).not.toBe(page!.id);
     expect(await guarded(engine)).toEqual([PAGE]);
   }), 240_000);
 
