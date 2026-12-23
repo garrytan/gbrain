@@ -70,7 +70,7 @@ export interface GrantClientMetadata {
   grantTypes: string[];
   authMethod: string;
   issuedAt: number;
-  /** The profile, list and holders a new work client gets when it moves to memory. None unless stated. */
+  /** The profile, list and holders a new work client gets when it moves to memory. Left out, they are the ones it is created with. */
   onMemory?: Pick<HeldLimits, typeof MOVED_LIMITS[number]>;
 }
 
@@ -152,7 +152,7 @@ export async function readClientCatalogProvenance(db: GrantDatabase, clientId: s
 
 /** Called after validation. Never exposes the credential in the audit document. */
 export async function insertClientGrant(sql: SqlQuery, grant: ClientGrant, metadata: GrantClientMetadata, actor = 'operator'): Promise<void> {
-  const memoryLimits = hasAnyWorkScope(grant.scopes) ? { ...memoryLimitsOf(grant), ...(metadata.onMemory ?? { profile: null, allowedOperations: null, takesHolders: null }) } : null;
+  const memoryLimits = hasAnyWorkScope(grant.scopes) ? { ...memoryLimitsOf(grant), ...(metadata.onMemory ?? { ...movedLimitsOf(grant), allowedOperations: memoryOperationsOf(grant.allowedOperations) }) } : null;
   grant = storedClientGrant(grant);
   const { assertScopeSourceGrant, clientGrantReads } = await import('../access/attest-sources.ts');
   await assertScopeSourceGrant(sql, null, clientGrantReads(grant));
@@ -181,6 +181,7 @@ export async function insertClientGrant(sql: SqlQuery, grant: ClientGrant, metad
       SELECT client_id, ${actor}, 'register', ${grant.revision}, NULL, ${auditDocument(grant, null, memoryLimits)}::text::jsonb FROM created
   `;
   if (grant.sourcesNone === true) await sql`UPDATE oauth_clients SET source_grant = 'none' WHERE client_id = ${grant.clientId}`;
+  if (grant.takesHolders != null) await sql`UPDATE oauth_clients SET takes_holders = ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(grant.takesHolders)}::text::jsonb)) WHERE client_id = ${grant.clientId}`;
   await stampReadShared(sql, grant.clientId, grant.readShared === true, grant.revision, false);
 }
 

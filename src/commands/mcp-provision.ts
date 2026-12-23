@@ -84,8 +84,10 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
     }) : {};
     // The default profile lists memory tools only, so it would block every work tool of a new work client.
     const plainWork = !existing && input.profile === undefined && hasAnyWorkScope(patch.scopes ?? []);
-    // It is kept for a later move to memory, so that the client then gets what a new memory client gets.
-    const onMemory = plainWork ? movedLimitsOf({ profile: resolved.profile ?? null, allowedOperations: resolved.allowedOperations ?? null, takesHolders: null }) : undefined;
+    // What a new memory client would get is kept for a later move to memory. A list of only work tools says nothing about that.
+    const stated = patch.allowedOperations && memoryOperationsOf(patch.allowedOperations) === null ? undefined : patch.allowedOperations;
+    const onMemory = !existing && hasAnyWorkScope(patch.scopes ?? []) ? movedLimitsOf({ profile: resolved.profile ?? null,
+      allowedOperations: stated === undefined ? resolved.allowedOperations ?? null : memoryOperationsOf(stated), takesHolders: patch.takesHolders ?? null }) : undefined;
     if (plainWork) Object.assign(resolved, { profile: null, allowedOperations: null });
     Object.assign(resolved, patch, input.sourceId === undefined ? {} : { sourceId });
     const follow = input.sharedSkills ?? (patch.allowedOperations !== undefined || patch.scopes !== undefined ? undefined
@@ -101,7 +103,7 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
       resolved.scopes = [...new Set([...scopes, 'skills_member_self'])];
       const withFollow = (list: string[]) => [...new Set([...list, ...FOLLOW_OPERATIONS])].sort();
       if (allowed != null) resolved.allowedOperations = withFollow(allowed);
-      if (onMemory?.allowedOperations) onMemory.allowedOperations = withFollow(onMemory.allowedOperations);
+      if (onMemory?.allowedOperations && stated === undefined) onMemory.allowedOperations = withFollow(onMemory.allowedOperations);
     } else if (follow === 'memory-only') {
       resolved.scopes = (resolved.scopes ?? existing?.scopes ?? []).filter(scope => scope !== 'skills_member_self');
       const withoutFollow = (list: string[]) => list.filter(name => !['join_brain', 'sync_brain_skills', 'leave_brain'].includes(name));

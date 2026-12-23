@@ -599,6 +599,33 @@ for (const kind of testBackends()) {
         });
       }
 
+      const STATED: Array<[string, 'memory-reader' | undefined, GrantPatch]> = [
+        ['a profile', 'memory-reader', {}],
+        ['a list', undefined, { allowedOperations: ['search'] }],
+        ['an empty list', undefined, { allowedOperations: [] }],
+        ['a profile, a list and holders', 'memory-reader', { allowedOperations: ['search', 'get_page'], takesHolders: [] }],
+      ];
+      for (const [what, profile, stated] of STATED) {
+        for (const [how, create] of [
+          ['mcp grant', async (scopes: string[]) => { n++; return (await provision({ sourceId: 'default', profile, patch: { scopes, federatedRead: ['default'], ...stated } })).grant.clientId; }],
+          ['registration', async (scopes: string[]) => (await provider.registerClientManual(`client-${++n}`, ['client_credentials'], scopes.join(' '), [], 'default', ['default'], undefined, undefined,
+            { ...profile ? resolveGrantProfile({ profile, sourceId: 'default' }) : {}, scopes, ...stated })).clientId],
+        ] as const) {
+          test(`${how}: created for work with ${what}, a client that moves to memory has it there, whatever its list on work was`, async () => {
+            const direct = await readClientGrant(engine, await create(['read', 'write']));
+            for (const onWork of [[], [['work_get_status']], [null, ['work_get_status']]]) {
+              const id = await create(['work_read']);
+              for (const allowedOperations of onWork) await rescopeClientGrant(engine, id, { allowedOperations, ...allowedOperations ? {} : { profile: null } }, { actor: 'operator:cli' });
+              await rescopeClientGrant(engine, id, { scopes: ['read', 'write'], sourceId: 'default', federatedRead: ['default'] }, { actor: 'operator:cli' });
+              const got = await readClientGrant(engine, id);
+              expect([onWork, got.profile, got.allowedOperations, got.takesHolders]).toEqual([onWork, direct.profile, direct.allowedOperations, direct.takesHolders]);
+            }
+            expect(direct.allowedOperations).toEqual(stated.allowedOperations ?? expect.arrayContaining(['search', 'get_page']));
+            expect(direct.takesHolders).toEqual(stated.takesHolders ?? null);
+          });
+        }
+      }
+
       test('shared skills change no list on the way to work, and add to the memory list on the way back', async () => {
         const move = (clientId: string, scopes: string[], sharedSkills?: 'follow' | 'memory-only') => provision({ clientId, sourceId: 'default', sharedSkills, patch: { scopes, federatedRead: ['default'] } });
         for (const sharedSkills of ['follow', 'memory-only'] as const) {
