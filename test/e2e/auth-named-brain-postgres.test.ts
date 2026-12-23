@@ -39,9 +39,11 @@ describeDb('gbrain auth on a mounted PostgreSQL brain', () => {
   test("an address in the environment that replaces this computer's own database is named", async () => {
     const url = process.env.DATABASE_URL!;
     for (const name of ['DATABASE_URL', 'GBRAIN_DATABASE_URL']) {
-      const r = await authWith({ [name]: url }, '--brain', 'host', 'auth', 'list');
-      expect(r.exitCode, r.stderr).toBe(0);
-      expect(r.stderr).toContain(`Brain: host (database from ${name})`);
+      for (const args of [['auth', 'list'], ['auth', 'local-writer', 'list'], ['connect', 'https://brain.example/mcp', '--agent', 'perplexity', '--oauth', '--register', '--name', 'example-agent']]) {
+        const r = await authWith({ [name]: url }, '--brain', 'host', ...args);
+        expect(r.exitCode, args.join(' ') + r.stderr).toBe(0);
+        expect(r.stderr, args.join(' ')).toContain(`Brain: host (database from ${name})`);
+      }
       expect((await authWith({ [name]: url }, '--brain', 'example-team', 'auth', 'list')).stderr).toMatch(/^Brain: example-team$/m);
     }
     expect((await auth('auth', 'list')).stderr).toMatch(/^Brain: host$/m);

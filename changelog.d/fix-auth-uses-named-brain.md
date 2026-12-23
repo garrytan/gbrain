@@ -8,5 +8,5 @@
 - `gbrain mcp expose` and `gbrain skills personal-source`, `follow-dir` and `share` also work only on this computer's own brain, and say so when you name another one.
 - In a folder set to a brain that can't be used, `gbrain auth`, `gbrain access`, `gbrain guests` and `gbrain google` now stop and ask you to name one with `--brain`.
 - On a computer that uses a brain on another machine, `gbrain auth` now tells you to run it on that machine.
-- `gbrain setup --template team` in a folder set to another brain now stops before it changes anything and asks you to name the brain with `--brain`.
+- When this computer's own brain is new or on PGLite, `gbrain setup --template team` in a folder set to another brain now stops before it changes anything and asks you to name the brain with `--brain`.
 - `gbrain skills follow-dir` and `share` with `--brain host` no longer ask the server of the folder's brain.

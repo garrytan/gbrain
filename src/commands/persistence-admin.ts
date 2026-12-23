@@ -4,7 +4,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
-import { resolveBrainId, selectedBrainId } from '../core/brain-resolver.ts';
+import { brainLabel, resolveBrainId, selectedBrainId } from '../core/brain-resolver.ts';
 import { loadMounts } from '../core/brain-registry.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readFix } from '../core/ops/op-fix.ts';
@@ -256,7 +256,7 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
     const brainId = group === 'local-writer' ? selectedBrainId(named) : resolveBrainId(named);
     const config = adminHostConfig(persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts()), brainId,
       'Writer administration', GROUP_ARGV[group].slice(1).join(' '));
-    if (group === 'local-writer') console.error(`Brain: ${brainId}`);
+    if (group === 'local-writer') console.error(brainLabel(brainId));
     const delegated = connected ? { handled: false as const } : await maybeDelegateLocalAdministration(parsed.operation, parsed.params, config,
       { timeoutMs: getCliOptions().timeoutMs ?? undefined });
     let result: unknown;

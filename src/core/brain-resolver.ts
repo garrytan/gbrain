@@ -25,6 +25,7 @@ import { HOST_BRAIN_ID, loadMounts, validateMountId, type MountEntry } from './b
 import { checkMountPathBoundary, isPathUnderMount, unsafeDotfileRoutingError, unsafeMountRoutingError } from './mount-boundary-guard.ts';
 import { isTrustedDotfile, realpathOrResolve } from './path-confine.ts';
 import { getCliOptions } from './cli-options.ts';
+import { getDbUrlSource } from './config.ts';
 import { hookSessionCwd } from './session-cwd.ts';
 import { GBrainError } from './types.ts';
 
@@ -186,6 +187,12 @@ export function hostOnlyRefusal(command: string): string | null {
   const brainId = selectedBrainId();
   return brainId === HOST_BRAIN_ID ? null
     : `${command} works only on this computer's own brain (host), and this command selects brain ${brainId}. Nothing was changed.`;
+}
+
+/** How a command that changes access names the brain it opened: its id, and for host the variable that picked its database, if one did. */
+export function brainLabel(brainId: string): string {
+  const source = brainId === HOST_BRAIN_ID ? getDbUrlSource() : null;
+  return `Brain: ${brainId}${source?.startsWith('env:') ? ` (database from ${source.slice(4)})` : ''}`;
 }
 
 /**

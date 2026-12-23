@@ -150,6 +150,12 @@ describe('gbrain auth acts on the named brain', () => {
     rmSync(pin);
     symlinkSync(join(project, '.gbrain-mount'), pin);
     await refuses(odd, 'is a link', commands.slice(0, 1));
+    const atHome = join(b.home, '.gbrain-mount');
+    writeFileSync(atHome, 'example-team\n');
+    const unsafe = await auth(['google', 'attachments', 'backfill', '--source', 'example-mail'], {}, b.home);
+    rmSync(atHome);
+    expect(unsafe.exitCode).toBe(2);
+    expect(unsafe.stderr).toContain('unsafe .gbrain-mount file');
     expect([await keys(hostDb), await keys(teamDb)]).toEqual(before);
     expect((await auth(['--brain', 'host', 'auth', 'list'], {}, odd)).exitCode).toBe(0);
   }, 600_000);

@@ -19,8 +19,8 @@
  * postgres.js singleton. `test` only hits a remote URL and doesn't need
  * a local DB.
  */
-import { getDbUrlSource, isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
-import { brainFlagText, selectedBrainId } from '../core/brain-resolver.ts';
+import { isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
+import { brainFlagText, brainLabel, selectedBrainId } from '../core/brain-resolver.ts';
 import { HOST_BRAIN_ID, loadRegistry } from '../core/brain-registry.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -88,12 +88,11 @@ async function withConfiguredSql<T>(
   // (create/list/revoke/register-client/revoke-client) crashes with the
   // misleading "No database connection" error.
   await engine.connect(engineConfig);
-  const source = getDbUrlSource();
-  return runOnBrain(brainId, engine, fn, source?.startsWith('env:') ? ` (database from ${source.slice(4)})` : '');
+  return runOnBrain(brainId, engine, fn);
 }
 
-async function runOnBrain<T>(brainId: string, engine: BrainEngine, fn: (sql: SqlQuery, engine: BrainEngine) => Promise<T>, database = ''): Promise<T> {
-  console.error(`Brain: ${brainId}${database}`);
+async function runOnBrain<T>(brainId: string, engine: BrainEngine, fn: (sql: SqlQuery, engine: BrainEngine) => Promise<T>): Promise<T> {
+  console.error(brainLabel(brainId));
   try {
     return await fn(sqlQueryForEngine(engine), engine);
   } finally {

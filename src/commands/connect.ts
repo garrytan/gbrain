@@ -47,7 +47,7 @@ import { acquireBootstrapLock } from '../core/bootstrap/lock.ts';
 import { brainFirstTarget, describeBrainFirstOutcome, installerBrainFirst, isBrainFirstHarness, priorBrainFirst } from '../core/setup/brain-first.ts';
 import { describeTurnHookOutcome } from '../core/setup/turn-hook.ts';
 import { installerTurnHook, TURN_HOOK_NATIVE_INSPECT, turnHookFix } from '../core/setup/turn-hook-check.ts';
-import { selectedBrainId } from '../core/brain-resolver.ts';
+import { brainLabel, selectedBrainId } from '../core/brain-resolver.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { describeSkillsBlockOutcome, indexLauncher, installerSkillsBlock, isSkillLoading, skillsOutcomeFailed, skillsOutcomeShown, type SkillLoading } from '../core/setup/skills-block.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -504,7 +504,7 @@ function defaultRegisterOAuthClient(name: string, scopes: string): RegisterResul
   if (!clientId || !clientSecret) {
     return { ok: false, message: 'could not parse client_id/client_secret from register-client output' };
   }
-  console.error(`Brain: ${brain}`);
+  console.error(brainLabel(brain));
   return { ok: true, clientId, clientSecret };
 }
 
