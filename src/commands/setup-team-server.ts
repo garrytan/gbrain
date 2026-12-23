@@ -51,7 +51,7 @@ export const hostBrainChosen = (): boolean => { const b = getCliOptions().brain 
 export function folderBrainRefusal(): OperationError | null {
   let brain: string;
   try { brain = selectedBrainId(); } catch (e) {
-    if (e instanceof GBrainError) return opError('invalid_params', `${e.problem}: ${e.cause_description}.`, `${e.fix}.`);
+    if (e instanceof GBrainError) return opError('invalid_params', `${e.problem}: ${e.cause_description}.`, "Use --brain host for this computer's own brain, or --brain with the name of another one (`gbrain mounts list` shows them).");
     throw e;
   }
   return brain === HOST_BRAIN_ID ? null

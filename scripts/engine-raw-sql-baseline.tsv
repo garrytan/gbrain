@@ -18,7 +18,7 @@ src/commands/agent.ts	execute_raw	1
 src/commands/auth-client-rows.ts	execute_raw	6
 src/commands/auth-read-shared.ts	execute_raw	2	reads sources (ids that exist and are not archived) and oauth_clients.member_id for the auth CLI read-set lines (GST-2898 read-shared switch, #9590, open before this ratchet landed); no typed engine method exists yet
 src/commands/auth.ts	execute_raw	1
-src/commands/auth.ts	sql_template	5
+src/commands/auth.ts	sql_template	8	+3: revoke and revoke-client read the credential back before they report success; the auth area is still raw SQL
 src/commands/autopilot-daemon.ts	execute_raw	1
 src/commands/autopilot-dispatch.ts	execute_raw	4
 src/commands/autopilot-fanout.ts	execute_raw	2
@@ -846,7 +846,7 @@ src/core/persistence/head-blocker.ts	execute_raw	2
 src/core/persistence/held-reads.ts	execute_raw	3
 src/core/persistence/hosted-repo.ts	execute_raw	4
 src/core/persistence/housekeeping-turn.ts	execute_raw	2
-src/core/persistence/identity.ts	execute_raw	4
+src/core/persistence/identity.ts	execute_raw	5	+1: a local writer revoke reads the row back before it reports success, beside the UPDATE it checks
 src/core/persistence/import-deferral.ts	execute_raw	1
 src/core/persistence/import-mutations.ts	execute_raw	3
 src/core/persistence/import-prepare.ts	execute_raw	1

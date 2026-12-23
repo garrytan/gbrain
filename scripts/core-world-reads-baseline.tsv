@@ -169,7 +169,7 @@ src/core/brain-repo-durability.ts	fs_import	1	W7: filesystem boundary moves to t
 src/core/brain-repo-durability.ts	process_env	7	W6: settings plane out of the core
 src/core/brain-repo-durability.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/brain-resolver.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/brain-resolver.ts	process_env	1	W6: settings plane out of the core
+src/core/brain-resolver.ts	process_env	2	W6: settings plane out of the core; +1: selectedBrainId checks whether GBRAIN_BRAIN_ID names the brain, beside resolveBrainId's own read
 src/core/brain-score-recommendations.ts	process_env	1	W6: settings plane out of the core
 src/core/brain-writer.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/brainstorm/checkpoint.ts	fs_import	1	W7: filesystem boundary moves to the local app

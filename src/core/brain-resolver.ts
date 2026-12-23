@@ -148,7 +148,9 @@ export function resolveBrainId(
  * mount and falls through to host, which is wrong for a command that changes access or stores private data.
  */
 export function unusableFolderBrain(cwd: string = hookSessionCwd(), mountsLoader: () => MountEntry[] = loadMounts): string | null {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- cwd is this session's own directory; the walk only goes up from it.
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is that directory or a parent of it, and DOTFILE is a constant.
     const candidate = join(dir, DOTFILE);
     let st: Stats | null = null;
     try { st = lstatSync(candidate); } catch (error) {
@@ -201,7 +203,7 @@ export function brainLabel(brainId: string): string {
  */
 export function brainFlagText(brainId: string): string {
   if (brainId === HOST_BRAIN_ID) {
-    try { if (loadMounts().length === 0) return ''; } catch { /* unreadable: name the brain */ }
+    try { if (loadMounts().length === 0) return ''; } catch { /* silent-read-ok: an unreadable mounts file counts as more than one brain, so the flag is printed */ }
   }
   return ` --brain ${brainId}`;
 }
