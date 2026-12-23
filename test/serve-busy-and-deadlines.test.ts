@@ -61,10 +61,14 @@ test('reads, a write and a hosted command wait for a serve that is busy', async 
   expect((await cli(['get', 'notes/during'])).out).toContain('# During');
 }, 120_000);
 
-test('a deadline that passes while the serve is busy: a read timed out, a write was not sent', async () => {
+test('a deadline that passes while the serve is busy: reads timed out, writes were not sent', async () => {
   serve.kill('SIGSTOP');
-  const [read, write] = await Promise.all([cli(['get', 'notes/hub', '--timeout', '3s']), cli(['put', 'notes/never', '--timeout', '3s'], page('Never'))]);
+  const [read, write, recall, config] = await Promise.all([cli(['get', 'notes/hub', '--timeout', '3s']), cli(['put', 'notes/never', '--timeout', '3s'], page('Never')),
+    cli(['recall', 'alpha', '--timeout', '3s']), cli(['config', 'set', 'memory.example', 'on', '--timeout', '3s'])]);
   serve.kill('SIGCONT');
+  expect({ code: recall!.code, err: recall!.err.trim() }).toEqual({ code: 124, err: 'gbrain recall timed out.' });
+  expect(config!.code).toBe(1);
+  expect(config!.err).toContain('The command was not sent to it, so it changed nothing.');
   expect({ code: read!.code, err: read!.err.trim() }).toEqual({ code: 124, err: 'gbrain get timed out.' });
   expect(write!.code).toBe(1);
   expect(write!.err).toContain('is busy and did not answer in time. The command was not sent to it, so it changed nothing.');

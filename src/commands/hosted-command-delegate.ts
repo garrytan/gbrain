@@ -14,10 +14,12 @@ import { callerSettings, processTimeZone } from '../core/hosted-command.ts';
 import { promptLineStderr } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
 import { isHostedCommand } from '../core/persistence/hosted-commands.ts';
+import { PersistenceIpcTransportError } from '../core/persistence/ipc.ts';
 import { persistenceConfigForBrain } from '../core/persistence/local-client.ts';
 import { persistenceResidentOwner } from '../core/persistence/resident-owner.ts';
 import { slowReadStartedAt } from '../core/read-heartbeat.ts';
 import { followHostedRun, hostedRunSender, hostedStart, ownerHosts } from './hosted-run-client.ts';
+import { reportPersistenceCliError } from './persistence-delegate.ts';
 
 export async function maybeHostCommand(hostConfig: GBrainConfig | null, command: string, args: string[]): Promise<boolean> {
   const cli = getCliOptions();
@@ -26,7 +28,14 @@ export async function maybeHostCommand(hostConfig: GBrainConfig | null, command:
   const brainId = resolveBrainId(cli.brain, process.cwd());
   const config = persistenceConfigForBrain(hostConfig, brainId, brainId === HOST_BRAIN_ID ? [] : loadMounts());
   const owner = config ? await persistenceResidentOwner(config) : null;
-  if (!config || owner?.holder.serve !== true || !await ownerHosts(owner, 'writer_command')) return false;
+  if (!config || owner?.holder.serve !== true) return false;
+  try {
+    if (!await ownerHosts(owner, 'writer_command', cli.timeoutMs ?? undefined)) return false;
+  } catch (error) {
+    if (command === 'recall' && cli.timeoutMs && error instanceof PersistenceIpcTransportError) error.readDeadlineMs = cli.timeoutMs;
+    if (await reportPersistenceCliError(error, args.includes('--json'))) return true;
+    throw error;
+  }
   const argv = [command, ...args];
   const ownerGone = () => opError('owner_unavailable', 'The process that holds this brain stopped before the command finished.',
     'Run the same command again. What it had written is saved.',

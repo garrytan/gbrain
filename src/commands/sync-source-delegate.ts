@@ -11,9 +11,15 @@ import { promptYesNo } from '../core/confirm-prompt.ts';
 import { opError } from '../core/ops/contract.ts';
 import { engineLabel, type ResidentOwner } from '../core/persistence/resident-owner.ts';
 import { followHostedRun, hostedRunSender, hostedStart, ownerHosts } from './hosted-run-client.ts';
+import { reportPersistenceCliError } from './persistence-delegate.ts';
 
 export async function maybeHostSourceSync(args: string[], config: GBrainConfig, owner: ResidentOwner, brainId: string): Promise<boolean> {
-  if (!await ownerHosts(owner, 'writer_source_sync')) return false;
+  try {
+    if (!await ownerHosts(owner, 'writer_source_sync')) return false;
+  } catch (error) {
+    if (await reportPersistenceCliError(error, args.includes('--json'))) return true;
+    throw error;
+  }
   const ownerGone = () => opError('owner_unavailable', 'The process that holds this brain stopped before the sync finished.',
     'What it had imported is saved. Run the same command again: it continues from there.',
     { fix: { argv: ['gbrain', 'sync', ...args], consent: [], actor: 'agent', requires_exclusive: false, why: 'The same options resume the sync from what was saved.' } });

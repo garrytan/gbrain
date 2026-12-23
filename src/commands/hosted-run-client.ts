@@ -38,11 +38,16 @@ export const hostedStart = (args: string[], brain: string | null, brainId: strin
   brain, brain_id: brainId, pid: process.pid, interactive, ...(args.includes('--dry-run') ? { dry_run: true } : {}),
 });
 
-/** Whether the owner runs `operation`; an older owner, or any failure to reach it, leaves the command to its own path. */
-export async function ownerHosts(owner: ResidentOwner, operation: PersistenceAdminExtension): Promise<boolean> {
+/**
+ * Whether the owner runs `operation`; an older owner, or a failure to reach it, leaves the command to its own path. An owner
+ * too busy to answer within `timeoutMs` throws: it still holds the brain, so that path could only refuse.
+ */
+export async function ownerHosts(owner: ResidentOwner, operation: PersistenceAdminExtension, timeoutMs?: number): Promise<boolean> {
   if (!owner.hostsRuns || !owner.socketPath) return false;
-  // silent-read-ok: the command's own path then says who holds the brain.
-  try { return ownerAdministers(await residentOwnerCapabilities(owner.socketPath, owner.inspect, owner.holder), operation); } catch { return false; }
+  try { return ownerAdministers(await residentOwnerCapabilities(owner.socketPath, owner.inspect, owner.holder, undefined, timeoutMs), operation); } catch (error) {
+    if (error instanceof PersistenceIpcTransportError && error.timedOut) throw error;
+    return false;
+  }
 }
 
 export async function followHostedRun(owner: ResidentOwner, send: HostedSend, client: {
