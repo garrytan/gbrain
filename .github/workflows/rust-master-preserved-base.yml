@@ -10,13 +10,16 @@ on:
 permissions:
   contents: read
 
+# A title or description edit starts no job, cancels no running one and reports
+# under another name (docs/ci-event-parity.md#description-edits).
 concurrency:
-  group: rust-master-preserved-base-${{ github.event.pull_request.number }}
+  group: rust-master-preserved-base-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && format('-edit-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   master-preserved:
-    name: Rust master preserved (base)
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'Rust master preserved (text edit, not run)' || 'Rust master preserved (base)' }}
+    if: ${{ github.event.action != 'edited' || github.event.changes.base.ref.from }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

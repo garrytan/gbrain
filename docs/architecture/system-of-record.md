@@ -26,7 +26,7 @@ This means:
   corrupts, if Postgres eats itself, if PGLite's WASM lock wedges — you
   first verify your backups and which state exists only in the database.
   After preserving that state, you can wipe derived tables (on PGLite,
-  `gbrain reinit-pglite` wipes the whole embedded DB), re-import from
+  `gbrain reinit-pglite` moves an unreadable DB aside and starts an empty one), re-import from
   your brain repo with `gbrain sync`, and `gbrain extract all`
   regenerates the derived state. See "Disaster recovery" below for the
   exact commands.
@@ -239,7 +239,8 @@ or a physical projection that leaves attribution untouched):
 <!-- write-attribution-covered:start -->
 - `src/commands/extract-timeline-db.ts` (2): `gbrain extract timeline --source db` commits one `maintenanceTransaction` per 100-row batch on unmanaged brains; managed brains publish per page through a maintenance request.
 - `src/commands/migrate-engine.ts` (5): engine copy keeps the source rows' attribution values verbatim.
-- `src/commands/migrate-needs-rederive.ts` (3): engine migration seeds marked `takes` rows, re-syncs plain `life-chronicle:event:*` rows, and copies event timeline rows preserving `event_page_id` on the unmanaged target.
+- `src/commands/migrate-takes.ts`: engine copy keeps takes and their linked rows verbatim, apart from page and timeline ids, and only adds them to a target that has none.
+- `src/commands/migrate-needs-rederive.ts` (3): engine migration seeds marked `takes` rows the copy didn't bring, re-syncs plain `life-chronicle:event:*` rows, and copies event timeline rows preserving `event_page_id` on the unmanaged target.
 - `src/commands/sync/holds.ts` (1): a full sync's move of a held rename (`updateSlug` and its `source_path`) runs in one `maintenanceTransaction`; managed sources publish renames through the sync request preparer.
 - `src/commands/sync/rename-collision.ts` (2): the legacy sync rename (`updateSlug`, and the tombstone re-key when the destination slug is a soft-deleted row, #5431) runs with its `source_path` repair in one `maintenanceTransaction`; managed sources publish renames through the sync request preparer.
 - `src/core/calibration/undo-wave.ts` (1): the calibration wave undo of take resolutions runs in `maintenanceTransaction`.
@@ -306,6 +307,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/page-purge.ts` (2): the purge's in-transaction recheck (GST-2689) versions and soft-deletes a live page whose derived page was written mid-purge; it runs inside the `delete_page` request's coordinated publication (`page-prepare.ts` apply) and carries that request.
 - `src/core/persistence/prepared-maintenance.ts` (6): managed maintenance request preparer (consolidation closes an unfenced fact in the database and a fenced one from its published fence cell; a held move clears the row number of the struck held rows it removes from their holding page). A held fact about a page a connector writes gets that page's name and no row position, in the held-move publication.
 - `src/core/persistence/semantic-pages.ts` (1): `add_timeline_entry` request preparer.
+- `src/core/persistence/sync-delete-tombstones.ts` (1): `keepDeletedPages`, a connector's deletions kept for review during a classic sync under a claim (#13375); the soft delete and its records run in one `maintenanceTransaction`.
 - `src/core/persistence/sync-image.ts` (2): managed sync image request preparer; a Git rename retires the old page inside the same publication.
 - `src/core/persistence/sync-prepare.ts` (4): managed sync request preparer.
 - `src/core/persistence/sync-streamed.ts` (1): the streamed sync of a file over the single-string ceiling moves a renamed page (`updateSlug`) in its request's apply, inside the coordinated publication.
@@ -425,7 +427,7 @@ gbrain stats > /tmp/before.txt
 
 # Wipe and rebuild — delete the derived tables (pages + content_chunks
 # survive the CASCADE-safe design), then re-derive from the repo.
-# On PGLite, `gbrain reinit-pglite` wipes the whole embedded DB instead.
+# On PGLite, `gbrain reinit-pglite` moves an unreadable DB aside and starts an empty one; add the folders again yourself.
 psql -c 'DELETE FROM facts; DELETE FROM takes; DELETE FROM links; DELETE FROM timeline_entries;'
 gbrain sync
 gbrain extract all

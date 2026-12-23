@@ -425,8 +425,6 @@ src/commands/migrate-engine.ts#markerRelease<anon@1>	catch_empty	1
 src/commands/migrate-engine.ts#quiesceAutopilot	capability_refusal_swallowed	1
 src/commands/migrate-engine.ts#quiesceAutopilot	catch_empty	3
 src/commands/migrate-engine.ts#runMigrateEngine	catch_empty	1
-src/commands/migrate-engine.ts#targetHasFactRows	capability_refusal_swallowed	1
-src/commands/migrate-engine.ts#targetHasFactRows	catch_empty	1
 src/commands/migrations/v0_11_0-install.ts#autopilotInstalledForBrain	catch_empty	1
 src/commands/migrations/v0_11_0-install.ts#clearRepoPathWedge	promise_catch_empty	1
 src/commands/migrations/v0_11_0.ts#rewriteCronManifest	catch_empty	1
@@ -583,7 +581,6 @@ src/core/access/caller.ts#appliedAccessSummary	catch_empty	1
 src/core/access/caller.ts#resolveAudienceIdentities	catch_empty	1
 src/core/access/handover.ts#previewHandover	capability_refusal_swallowed	2
 src/core/access/lineage.ts#membersReadLineageOn	catch_empty	1
-src/core/access/member-sources.ts#hiddenPersonalSources	capability_refusal_swallowed	1
 src/core/access/members.ts#addMember	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/access/members.ts#audienceMemberIds	capability_refusal_swallowed	1
 src/core/access/members.ts#audienceMemberIds	catch_empty	1
@@ -1902,7 +1899,6 @@ src/core/sync-metafile-pages.ts#metafileBackfillDue	catch_empty	1
 src/core/sync-pending.ts#readFirstDue	capability_refusal_swallowed	1
 src/core/sync-pending.ts#readPendingCommits<anon@2>	promise_catch_empty	1
 src/core/sync-pending.ts#readTail	catch_empty	1
-src/core/sync-policy.ts#loadActivationPendingSourceIds	capability_refusal_swallowed	1
 src/core/sync-policy.ts#loadActivationPendingSourceIds	catch_empty	1
 src/core/sync-rename-identity.ts#redecideHeldRename	capability_refusal_swallowed	1
 src/core/sync-rename-identity.ts#workingTreeHead	catch_empty	1
