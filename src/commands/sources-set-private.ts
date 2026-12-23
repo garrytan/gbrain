@@ -44,12 +44,12 @@ async function setPrivate(engine: BrainEngine, opts: ReturnType<typeof parseArgs
   }
   const before = privateSourceOwner(source.config);
   if (owner !== null) {
-    if (sourceId === 'default') throw opError('invalid_params', 'The default source holds the pages everyone shares, so it can\'t be a private source.', 'Add a source of its own for the private pages: gbrain sources add <id> --path <repository> --no-federated.');
+    if (sourceId === 'default') throw opError('invalid_params', 'The default source holds the pages everyone shares, so it can\'t be a private source.', 'Register a separate source for the private pages with gbrain sources add, then name that one here.');
     if (source.config.federated === true) {
       throw opError('invalid_params', `Source ${sourceId} is federated, so every connection without a source grant searches it.`, `Run gbrain sources unfederate ${sourceId} first, then this command again.`);
     }
     const readOnly = await readOnlyCheckout(engine, sourceId);
-    if (readOnly) throw opError('invalid_params', `Source ${sourceId} is a read-only copy of its repository, so gbrain writes no page file there.`, readOnly === 'url_clone' ? 'Register a checkout of your own with gbrain sources add <id> --path <repository>.' : `Run gbrain sources mirror-writable ${sourceId} first, then this command again.`);
+    if (readOnly) throw opError('invalid_params', `Source ${sourceId} is a read-only copy of its repository, so gbrain writes no page file there.`, readOnly === 'url_clone' ? 'Register a checkout of your own with gbrain sources add, then name that one here.' : `Run gbrain sources mirror-writable ${sourceId} first, then this command again.`);
     if (owner !== PRIVATE_TO_OWNER) await existingMember(engine, owner, 'given a private source');
     const other = sources.find(row => row.id !== sourceId && privateSourceOwner(row.config) === owner);
     if (other) throw opError('invalid_params', `${owner === PRIVATE_TO_OWNER ? 'The owner' : `Member ${owner}`} already has the private source ${other.id}.`, `One person has one private source. Turn that one off first with gbrain sources set-private ${other.id} --off.`);
