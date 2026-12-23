@@ -104,6 +104,11 @@ for (const kind of testBackends()) {
       return error as OperationError;
     };
     const check = (engine: BrainEngine) => assertTableNamesFree(kind, q => engine.executeRaw(q));
+    /** `initSchema` on a new Postgres connection whose database has this search path. */
+    const initOver = async (where: string, path: string) => {
+      await admin!.unsafe(`ALTER DATABASE ${where} SET search_path TO ${path}`);
+      return (await connect(where)).initSchema();
+    };
     const contents = async (engine: BrainEngine, table: string) => ({
       columns: await engine.executeRaw(COLUMNS_SQL), rows: await engine.executeRaw(`SELECT * FROM public.${table}`),
     });
@@ -284,6 +289,40 @@ for (const kind of testBackends()) {
       expect(await triggers()).toEqual([]);
     }, 300_000);
 
+    test('a brain in one schema does not vouch for another application\'s table in the schema setup would use', async () => {
+      const where = await create();
+      const engine = await connect(where);
+      await engine.executeRaw('CREATE SCHEMA archive_example');
+      await engine.executeRaw('CREATE TABLE archive_example.gbrain_cycle_locks (holder_pid int, ttl_expires_at timestamptz)');
+      await engine.executeRaw('CREATE TABLE files (id int PRIMARY KEY, source_id text, page_id int, page_slug text, content_hash text, storage_url text)');
+      await engine.executeRaw("INSERT INTO files VALUES (1, 'a', 1, 'about', 'abc', 'https://files.example/a.txt')");
+      const before = await contents(engine, 'files');
+      await engine.executeRaw('SET search_path TO public, archive_example');
+      expect((await refusal(kind === 'postgres' ? initOver(where, 'public, archive_example') : engine.initSchema())).detail).toBe('public.files');
+      expect(await contents(engine, 'files')).toEqual(before);
+    }, 300_000);
+
+    test('an intact brain in public does not vouch for a table in the schema ahead of it, nor is it refused over an empty one', async () => {
+      const engine = await connect(await create(template));
+      await engine.executeRaw('CREATE SCHEMA other_app_example');
+      await engine.transaction(async tx => {
+        await tx.executeRaw('SET LOCAL search_path TO other_app_example, public');
+        expect(await assertTableNamesFree(kind, q => tx.executeRaw(q))).toEqual({ holdsBrain: true });
+        await tx.executeRaw('CREATE TABLE other_app_example.facts (id int)');
+        expect((await refusal(assertTableNamesFree(kind, q => tx.executeRaw(q)))).detail).toBe('other_app_example.facts');
+        await tx.executeRaw('SET LOCAL search_path TO public, other_app_example');
+        expect(await assertTableNamesFree(kind, q => tx.executeRaw(q))).toEqual({ holdsBrain: true });
+      });
+    }, 300_000);
+
+    test('what is left of a brain without any core table is told to restore, not to move', async () => {
+      const engine = await connect(await create(template));
+      for (const gone of EVIDENCE_TABLES) await engine.executeRaw(`DROP TABLE ${gone} CASCADE`);
+      const error = await refusal(engine.initSchema());
+      expect(error.message).toContain('move nothing: check the database URL, or restore the tables it lost');
+      expect(error.fix?.user_message).toContain('move nothing: check the database URL, or restore the tables it lost');
+    }, 300_000);
+
     test.if(kind === 'postgres')('a table another application creates while setup waits for the schema lock is refused', async () => {
       const where = await create();
       const engine = await connect(where);
@@ -315,6 +354,7 @@ for (const kind of testBackends()) {
       const cases: ReadonlyArray<readonly string[]> = [
         ['CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('version', '7'), ('search.mode', 'theirs')"],
         ['CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('version', '2024'), ('search.mode', 'theirs')"],
+        ['CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('version', 'v7'), ('search.mode', 'theirs')"],
         ['CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('search.mode', 'theirs')"],
         ['CREATE TABLE config (id int PRIMARY KEY, data jsonb)', "INSERT INTO config VALUES (1, '{}')"],
       ];

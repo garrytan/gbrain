@@ -1,13 +1,13 @@
 /**
  * #13352: a first setup in a database another application already uses. gbrain creates its tables with CREATE TABLE IF
  * NOT EXISTS, so it adopted that application's `config`, `pages` or `files`, wrote gbrain rows and columns into it, or
- * stopped on a raw SQL error. Before `gbrain init` or `initSchema` changes anything, a search path that shows no
- * brain must not already show a relation under one of gbrain's names; otherwise setup refuses with `foreign_table`.
- * The whole search path counts, and `public` always, because setup's unqualified ALTER TABLE and CREATE TRIGGER and
- * some migrations reach them.
+ * stopped on a raw SQL error. Before `gbrain init` or `initSchema` changes anything, a database without a brain
+ * must not already have a relation under one of gbrain's names; otherwise setup refuses with `foreign_table`. The whole
+ * search path counts, and `public` always, because setup's unqualified ALTER TABLE and CREATE TRIGGER and some
+ * migrations reach them.
  *
  * The names come from the graduation inventory, which test/graduation-inventory.test.ts pins to a freshly built schema on
- * each engine, so a migration that adds a table cannot leave it out. A database with a recognisable core gbrain table is
+ * each engine, so a migration that adds a table cannot leave it out. A schema with a recognisable core gbrain table is
  * never refused here, however old or damaged: refusing it would lock its owner out. There a new gbrain table that
  * another application already has is owned-table-shapes.ts's check.
  */
@@ -39,20 +39,21 @@ const BRAIN_EVIDENCE: ReadonlyArray<readonly [table: string, ...columns: string[
 
 const quoted = (names: readonly string[]) => names.map(name => `'${name}'`).join(', ');
 
-/** Setup reaches what the search path resolves, and `public` even when it isn't there: some migrations name it. */
-const reached = (rel: string) => `(pg_table_is_visible(${rel}.oid) OR ${rel}.relnamespace = to_regnamespace('public'))`;
-
-/** Relations in reach under this engine's gbrain names, each saying whether one of them shows a brain. */
+/**
+ * Relations setup would reach under this engine's gbrain names: what the search path resolves, and `public` even when it
+ * isn't there, because some migrations name it. Each says whether its own schema holds a brain and whether that schema is
+ * the one gbrain creates its tables in; a brain in one schema says nothing about the tables in another.
+ */
 const takenNamesSql = (kind: SqlEngineKind) => `WITH evidence(table_name, columns) AS (VALUES ${
   BRAIN_EVIDENCE.map(([table, ...columns]) => `('${table}', ARRAY[${quoted(columns)}])`).join(', ')})
-SELECT quote_ident(n.nspname) || '.' || c.relname AS name,
-  EXISTS (SELECT FROM evidence e JOIN pg_class t ON t.relname = e.table_name AND ${reached('t')} AND t.relkind IN ('r', 'p')
+SELECT quote_ident(n.nspname) || '.' || c.relname AS name, n.nspname IS NOT DISTINCT FROM current_schema() AS home,
+  EXISTS (SELECT FROM evidence e JOIN pg_class t ON t.relname = e.table_name AND t.relnamespace = n.oid AND t.relkind IN ('r', 'p')
     WHERE NOT EXISTS (SELECT FROM unnest(e.columns) AS needed(col) WHERE NOT EXISTS (SELECT FROM pg_attribute a
       WHERE a.attrelid = t.oid AND a.attname = needed.col AND a.attnum > 0 AND NOT a.attisdropped))) AS holds_brain
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE ${reached('c')} AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+WHERE (pg_table_is_visible(c.oid) OR n.nspname = 'public') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
   AND c.relname IN (${quoted(expectedRelations(kind))})
-ORDER BY c.relname`;
+ORDER BY n.nspname, c.relname`;
 
 function takenNamesError(names: readonly string[]): OperationError {
   const one = names.length === 1;
@@ -72,20 +73,25 @@ function takenNamesError(names: readonly string[]): OperationError {
     } });
 }
 
-/** Throws `foreign_table` when the search path shows no brain and something on it already has one of gbrain's names. Says whether it shows one. */
+/**
+ * Throws `foreign_table` when the schema gbrain creates its tables in holds no brain, and any schema in reach without one
+ * already has one of gbrain's names. `holdsBrain` says whether a brain is why nothing was refused.
+ */
 export async function assertTableNamesFree(kind: SqlEngineKind, query: Query): Promise<{ holdsBrain: boolean }> {
-  const taken = await query(takenNamesSql(kind));
-  if (taken.length === 0) return { holdsBrain: false };
-  if (taken[0]!.holds_brain) return { holdsBrain: true };
+  const reached = await query(takenNamesSql(kind));
+  if (reached.some(row => row.home && row.holds_brain)) return { holdsBrain: true };
+  const taken = reached.filter(row => !row.holds_brain);
+  if (taken.length === 0) return { holdsBrain: reached.length > 0 };
   if (taken.length === 1) await assertOwnedTableShapes(async sql => (await query(sql))[0], { firstSetup: true }); // names the column that differs
   throw takenNamesError(taken.map(row => String(row.name)));
 }
 
 /**
- * For a command whose startup could not bring the schema up to date, or read a version newer than any gbrain has: stop when
+ * For a command whose startup could not bring the schema up to date, or read a version no gbrain writes: stop when
  * another application's tables are why, so the command does not write into them. Anything else stays the caller's notice.
  */
 export async function refuseForeignTables(engine: Pick<BrainEngine, 'kind' | 'executeRaw'>): Promise<void> {
+  if (engine.kind === 'rust') return;
   try {
     await assertTableNamesFree(engine.kind, q => engine.executeRaw(q));
   } catch (error) {

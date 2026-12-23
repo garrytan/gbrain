@@ -2771,7 +2771,7 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
     const result = await hasPendingMigrations(engine)
       ? await withoutRequestConfigSnapshot(async () => (await import('../core/migrate.ts')).tryRunPendingMigrations(engine))
       : { status: 'not_needed' as const };
-    schemaUnclear = result.status === 'persistent' || result.status === 'error' || (schemaVersionSeen(engine) ?? 0) > LATEST_SCHEMA_VERSION;
+    schemaUnclear = result.status === 'persistent' || result.status === 'error' || !(schemaVersionSeen(engine)! <= LATEST_SCHEMA_VERSION); // unset when `version` isn't a number
     if (result.status === 'persistent') {
       writeCliNotice(migrationsNotice('Schema migrations are pending: another process attempted them but they did not complete within the retry window (usually transient). If it persists, check `gbrain doctor` for stale advisory locks and `gbrain jobs supervisor status` for crashed migration workers.'));
     } else if (result.status === 'error' && !(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(result.error)) {
