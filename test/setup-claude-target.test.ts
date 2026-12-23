@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
-import { CLI, claudeJson, createSetupFixture, launcher, readJson, receipt, setup } from './helpers/setup-fixture.ts';
+import { CLI, claudeJson, createSetupFixture, launcher, readJson, receipt, setup, TIED } from './helpers/setup-fixture.ts';
 
 const { box, cleanup } = createSetupFixture();
 afterAll(cleanup);
@@ -13,7 +13,7 @@ describe('gbrain setup claude-code: target first', () => {
     const first = await setup(b, ['claude-code', '--surface', 'full', '--json']);
     expect(first.exitCode).toBe(0);
     expect(first.doc.target.advertise).toBeUndefined();
-    const listedFull = { type: 'stdio', command: launcher(b), args: [b.bin, 'serve', '--surface', 'full'], env: { GBRAIN_HOME: b.gbrainHome } };
+    const listedFull = { type: 'stdio', command: launcher(b), args: [b.bin, 'serve', '--surface', 'full', ...TIED], env: { GBRAIN_HOME: b.gbrainHome } };
     expect(readJson(claudeJson(b)).mcpServers.gbrain).toEqual(listedFull);
     const again = await setup(b, ['claude-code', '--json']);
     expect(again.exitCode).toBe(0);

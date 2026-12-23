@@ -20,7 +20,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Box, claudeJson, createSetupFixture, entries, launcher, readJson, receipt, settings, setup } from './helpers/setup-fixture.ts';
+import { type Box, claudeJson, createSetupFixture, entries, launcher, readJson, receipt, settings, setup, TIED } from './helpers/setup-fixture.ts';
 
 const { box, cleanup } = createSetupFixture();
 afterAll(cleanup);
@@ -38,7 +38,7 @@ describe('gbrain setup claude-code: install lifecycle', () => {
     expect(first.doc.consent.providers).toMatchObject({ value: 'declined', source: 'default' });
     expect(readJson(join(b.gbrainHome, '.gbrain', 'config.json')).embedding_disabled).toBe(true);
     const entry = readJson(claudeJson(b)).mcpServers.gbrain;
-    expect(entry).toEqual({ type: 'stdio', command: launcher(b), args: [b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs'], env: { GBRAIN_HOME: b.gbrainHome } });
+    expect(entry).toEqual({ type: 'stdio', command: launcher(b), args: [b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs', ...TIED], env: { GBRAIN_HOME: b.gbrainHome } });
     expect(Object.keys(readJson(settings(b)).hooks).sort()).toEqual(['SessionStart', 'UserPromptSubmit']);
     expect(readJson(receipt(b)).status).toBe('installed');
     const [bundle] = first.doc.notices;
@@ -58,10 +58,10 @@ describe('gbrain setup claude-code: install lifecycle', () => {
   test('starter is the default surface; --surface full is the opt-in, and a re-run keeps the surface already registered', async () => {
     const b = box();
     expect((await setup(b, ['claude-code', '--surface', 'full', '--json'])).exitCode).toBe(0);
-    expect(readJson(claudeJson(b)).mcpServers.gbrain.args).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(readJson(claudeJson(b)).mcpServers.gbrain.args).toEqual([b.bin, 'serve', '--surface', 'full', ...TIED]);
     const rerun = await setup(b, ['claude-code', '--json']);
     expect(rerun.exitCode).toBe(0);
-    expect(readJson(claudeJson(b)).mcpServers.gbrain.args).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(readJson(claudeJson(b)).mcpServers.gbrain.args).toEqual([b.bin, 'serve', '--surface', 'full', ...TIED]);
     expect(rerun.doc.steps.map((s: any) => s.action)).toEqual(['keep', 'keep', 'keep']);
   });
 

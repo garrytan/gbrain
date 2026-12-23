@@ -29,7 +29,7 @@ const owner = async (b: Box) => JSON.parse((await gbrain(b, ['access', 'serves',
 const init = async (b: Box) => expect((await gbrain(b, ['init', '--pglite', '--no-embedding', '--json'])).exitCode).toBe(0);
 
 /** get_page through the MCP entry setup wrote, as the harness starts it. */
-async function readThroughEntry(b: Box, slug: string, e = entry(b)): Promise<string> {
+async function readThroughEntry(b: Box, slug: string, e: { command: string; args: string[] } = entry(b)): Promise<string> {
   const client = new Client({ name: 'test', version: '1' });
   await client.connect(new StdioClientTransport({ command: e.command, args: e.args, stderr: 'ignore',
     env: { PATH: process.env.PATH!, HOME: b.home, GBRAIN_HOME: b.home, OPENCLAW_STATE_DIR: join(b.root, 'openclaw-state'), HERMES_HOME: join(b.root, 'hermes') } }));
@@ -43,6 +43,7 @@ describe('gbrain setup on a brain one person uses', () => {
     const first = await setup(b, ['claude-code', '--json']);
     expect({ code: first.exitCode, notices: first.doc?.notices?.map((n: { code: string }) => n.code).includes('setup_private_unread') }).toEqual({ code: 0, notices: false });
     expect(entryArgs(b).slice(-2)).toEqual(TIED);
+    expect(entry(b).env?.GBRAIN_BRAIN_ID).toBeUndefined();
     expect(await owner(b)).toBe(me);
     await put(b, 'notes/health', 'private');
     expect(await readThroughEntry(b, 'notes/health')).toContain('Harbor notes.');
@@ -138,6 +139,31 @@ describe('gbrain setup on a brain one person uses', () => {
     writeFileSync(join(project, '.claude', 'settings.json'), '{"enabledPlugins":{"slack@official":true}}');
     expect(claudeCodeMayBeShared(join(b.root, 'none'), project)).toBe(true);
     expect(claudeCodeMayBeShared(join(b.root, 'none'), join(b.root, 'none'))).toBe(false);
+  }, 360_000);
+
+  test('an entry somebody wrote by hand stays as it is; with other brains mounted, a folder keeps choosing its brain until --as-owner', async () => {
+    const b = box();
+    await init(b);
+    const config = join(b.home, '.claude.json');
+    writeFileSync(config, JSON.stringify({ mcpServers: { gbrain: { type: 'stdio', command: b.bin, args: ['serve'], env: { GBRAIN_HOME: b.home } } } }));
+    for (let i = 0; i < 2; i++) {
+      expect((await setup(b, ['claude-code', '--json'])).exitCode).toBe(0);
+      expect(entryArgs(b)).not.toContain('--stdio-member');
+    }
+    expect((await setup(b, ['claude-code', '--as-owner', '--json'])).doc.code).toBe('invalid_params');
+    expect(await owner(b)).toBeNull();
+
+    const c = box();
+    await init(c);
+    const other = box();
+    await init(other);
+    writeFileSync(join(c.home, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'example-mount', path: other.home, engine: 'pglite', database_path: join(other.home, '.gbrain', 'brain.pglite') }] }), { mode: 0o600 });
+    expect((await setup(c, ['claude-code', '--json'])).exitCode).toBe(0);
+    expect(entryArgs(c)).not.toContain('--stdio-member');
+    expect(entry(c).env?.GBRAIN_BRAIN_ID).toBeUndefined();
+    expect((await setup(c, ['claude-code', '--as-owner', '--json'])).exitCode).toBe(0);
+    expect(entryArgs(c).slice(-2)).toEqual(TIED);
+    expect(entry(c).env?.GBRAIN_BRAIN_ID).toBe('host');
   }, 360_000);
 
   test('config.json gone but the brain still there: setup stops before it names an owner, and the next run finds the real one', async () => {

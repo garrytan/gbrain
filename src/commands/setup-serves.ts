@@ -28,6 +28,7 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { ACCESS_ID_RE } from '../core/access/principals.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
 import { isThinClient, loadConfig, loadConfigFileOnly } from '../core/config.ts';
+import { loadMounts } from '../core/brain-registry.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { companyRuleLines, readRoster, readsLines, rosterEmpty, type ServesReceipt, type ServesStatus, receiptLines, receiptOk } from './access-serves.ts';
 
@@ -81,13 +82,13 @@ function isScript(path: string | null): boolean {
  * A one-person brain's own agent: the owner this run ties the harness entry to, so the agent reads what is marked private.
  * `name`: the brain has no owner yet, so setup names this one. `ask`: why the user says yes first (--as-owner): what the
  * entry would read from now on and doesn't today, an owner who isn't this login, or other live connections. Null leaves
- * the entry as it is: other people on the brain, a harness here that several people talk to, a plugin's entry, a user who
- * said no (--no-stdio-member, now or in an earlier run), or a brain that couldn't be read.
+ * the entry as it is: other people on the brain, a company brain (--shape), a harness here that several people talk to, an entry
+ * setup didn't write, a user who said no (--no-stdio-member, now or in an earlier run), or a brain that couldn't be read.
  */
 export interface SoloAsk { pages: number; facts: number; keys: number; owner: string | null }
 export interface SoloOwner { member: string; name: boolean; ask: SoloAsk | null }
-export function soloOwner(flags: ServesFlags & { asOwner?: boolean; noStdioMember?: boolean }, status: ServesStatus | null, hasBrain: boolean, entry: EntryBinding, shared: boolean): SoloOwner | null {
-  if (flags.serves === 'several' || flags.noStdioMember || entry.member || shared || (hasBrain && !status)) return null;
+export function soloOwner(flags: ServesFlags & { asOwner?: boolean; noStdioMember?: boolean }, status: ServesStatus | null, hasBrain: boolean, entry: EntryBinding, notOurs: boolean): SoloOwner | null {
+  if (flags.serves === 'several' || flags.brain === 'company' || flags.brain === 'both' || flags.noStdioMember || entry.member || notOurs || (hasBrain && !status)) return null;
   const login = loginOwnerId();
   const member = status?.owner ?? login;
   if (!member) return null;
@@ -96,6 +97,14 @@ export function soloOwner(flags: ServesFlags & { asOwner?: boolean; noStdioMembe
   if (!only || only.shared || (only.declined && !flags.asOwner) || status.serves !== 'one' || status.enabled_members.some(m => m !== member)) return null;
   const owner = status.owner && status.owner !== login ? status.owner : null;
   return { member, name: !status.owner, ask: !flags.asOwner && (owner || only.keys + only.pages + only.facts > 0) ? { pages: only.pages, facts: only.facts, keys: only.keys, owner } : null };
+}
+
+/**
+ * Other brains are mounted here, so the folder a session starts in picks its brain. An entry tied to a member has to stay
+ * with that member's brain; setup doesn't take the folder's choice away by itself, only with --as-owner.
+ */
+export function otherBrains(): boolean {
+  try { return loadMounts().length > 0; } catch { return true; } // capability-refusal-ok: an unreadable mounts.json ties nothing
 }
 
 /** Nothing and nobody in the brain yet: what `gbrain init` leaves on a new install. */

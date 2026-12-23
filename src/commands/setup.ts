@@ -70,7 +70,8 @@ import { finishFreshSetupMigrations } from './setup-migrations.ts';
 import { memoryLine, type MemoryCheck } from './init-first-value.ts';
 import { parseTeamRoster, teamBlocked, teamPreflight, teamRules } from './access-team.ts';
 import { hostBrainChosen, runTeamServerSetup } from './setup-team-server.ts';
-import { ensureSoloSetupAudience, isMultiUserSetup, loginOwnerId, nameSoloOwner, readServesStatus, soloOwner, blankBrain, saveTieAnswer, soloOwnerAsk, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
+import { ensureSoloSetupAudience, isMultiUserSetup, loginOwnerId, nameSoloOwner, otherBrains, readServesStatus, soloOwner, blankBrain, saveTieAnswer, soloOwnerAsk, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
+import type { ServesStatus } from './access-serves.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import {
   SETUP_CAPABILITIES,
@@ -616,14 +617,17 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     };
     let found = inspectClaudeSetup(plan);
     // An entry identical to setup's own except that it lists everything (the form before the verbs listing default) is kept as it is.
-    if (found.mcp.state === 'unowned' && !prior && chosenSurface === undefined && plan.advertise) {
-      const listed: ClaudeSetupPlan = { ...plan, advertise: null };
-      const again = inspectClaudeSetup(listed);
-      if (again.mcp.state === 'current') { plan = listed; found = again; }
+    // So is one setup tied to this login, when only its receipt is gone.
+    if (found.mcp.state === 'unowned' && !prior && chosenSurface === undefined) {
+      for (const listed of [...(plan.advertise ? [{ ...plan, advertise: null }] : []), ...ownerTied(plan), ...(plan.advertise ? ownerTied({ ...plan, advertise: null }) : [])]) {
+        const again = inspectClaudeSetup(listed);
+        if (again.mcp.state === 'current') { plan = listed; found = again; break; }
+      }
     } else if (found.mcp.state === 'adoptable' && chosenSurface === undefined) { surface = isRegistrationSurface(cfg?.mcp_surface) ? cfg.mcp_surface : 'full'; plan = { ...plan, surface, advertise: null }; }
     let binding = entryBinding(flags, found.mcp.stdioMember);
-    const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, binding));
-    if (binding.member || brainId) { plan = { ...plan, ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectClaudeSetup(plan); }
+    const soloEntry = (!!prior?.owner_tie || !!plan.ownerTie) && flags.stdioMember === undefined && !!binding.member;
+    const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, soloEntry ? { member: null, previous: null } : binding));
+    if (binding.member || brainId) { plan = { ...plan, ...(soloEntry && !brainId ? { ownerTie: true } : { ownerTie: false }), ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectClaudeSetup(plan); }
     if (found.mcp.state === 'remote') return refuse(hostedConnection(found.mcp.url ?? 'a hosted brain', true, flags), out);
 
     const pluginOwner = flags.name === 'gbrain' ? claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') : null;
@@ -662,14 +666,16 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     const unbound = householdTieRefusal(flags, servesPlan, binding, !!pluginOwner, tie, 'claude-code');
     if (unbound) return refuse(unbound, out);
     if (tie) { binding = { member: tie, previous: binding.previous }; plan = { ...plan, stdioMember: tie }; found = inspectClaudeSetup(plan); target.stdio_member = tie; say(out, `note: ${tieNote(tie)}`); }
-    const solo = tie ? null : soloOwner(flags, servesPlan.status, !!cfg, binding, !!pluginOwner || !!sharedStdioHarness() || claudeCodeMayBeShared());
-    if (flags.asOwner && !solo && !binding.member) return refuse(asOwnerRefusal('claude-code', !!pluginOwner || !!sharedStdioHarness() || claudeCodeMayBeShared()), out);
+    const notOurs = !!pluginOwner || handWritten(found.mcp.state, prior) || !!sharedStdioHarness() || claudeCodeMayBeShared();
+    const severalBrains = !brainId && otherBrains();
+    const solo = tie || (severalBrains && !flags.asOwner) ? null : soloOwner(flags, servesPlan.status, !!cfg, binding, notOurs);
+    if (flags.asOwner && !solo && !binding.member) return refuse(asOwnerRefusal('claude-code', notOurs), out);
     const soloTied = !!solo && !solo.ask && (!cfg || flags.dryRun || !solo.name || soloNamed(launcher, solo.member, servesPlan.status, out));
     if (cfg && !flags.dryRun && (flags.noStdioMember || flags.asOwner || flags.stdioMember !== undefined)) rememberTieAnswer(launcher, flags.noStdioMember ? 'declined' : 'clear', out);
     if (solo && soloTied) {
-      const pin = brainId ?? pinSetupBrain(prior?.brain_id, true);
+      const pin = brainId ?? (severalBrains ? pinSetupBrain(prior?.brain_id, true) : null);
       binding = { member: solo.member, previous: binding.previous };
-      plan = { ...plan, stdioMember: solo.member, ...(pin ? { brainId: pin } : {}) };
+      plan = { ...plan, stdioMember: solo.member, ...(pin ? { brainId: pin } : { ownerTie: true }) };
       found = inspectClaudeSetup(plan);
       target.stdio_member = solo.member;
       if (servesPlan.status) servesPlan.status = { ...servesPlan.status, owner: solo.member, enabled_members: [...new Set([...servesPlan.status.enabled_members, solo.member])] };
@@ -901,18 +907,18 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     let found = inspectCodexSetup(plan);
     // An entry identical to one setup writes in an earlier profile (starter or full) is adopted as it is.
     if (found.mcp.state === 'unowned' && !prior && chosenSurface === undefined) {
-      for (const candidate of [STARTER_PROFILE, { surface: 'starter' as const, advertise: null }, { surface: 'full' as const, advertise: null }]) {
-        if (sameProfile(candidate, picked.profile)) continue;
+      for (const candidate of [picked.profile, STARTER_PROFILE, { surface: 'starter' as const, advertise: null }, { surface: 'full' as const, advertise: null }]) {
         const listed: CodexSetupPlan = { ...plan, surface: candidate.surface, advertise: candidate.advertise };
-        const again = inspectCodexSetup(listed);
-        if (again.mcp.state === 'current') { plan = listed; found = again; break; }
+        const again = [...(sameProfile(candidate, picked.profile) ? [] : [listed]), ...ownerTied(listed)].find(p => inspectCodexSetup(p).mcp.state === 'current');
+        if (again) { plan = again; found = inspectCodexSetup(again); break; }
       }
     } else if (found.mcp.state === 'adoptable' && chosenSurface === undefined) plan = { ...plan, surface: isRegistrationSurface(cfg?.mcp_surface) ? cfg.mcp_surface : 'full', advertise: null, surfaceOrigin: 'explicit' };
     // An entry setup did not write but adopts (identical to its own) was chosen by whoever wrote it: it stays as it is.
     if (found.mcp.state === 'current' && !prior?.entry_hash && !prior?.pending_entry_hash) plan = { ...plan, surfaceOrigin: 'explicit' };
     let binding = entryBinding(flags, found.mcp.stdioMember);
-    const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, binding));
-    if (binding.member || brainId) { plan = { ...plan, ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectCodexSetup(plan); }
+    const soloEntry = (!!prior?.owner_tie || !!plan.ownerTie) && flags.stdioMember === undefined && !!binding.member;
+    const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, soloEntry ? { member: null, previous: null } : binding));
+    if (binding.member || brainId) { plan = { ...plan, ...(soloEntry && !brainId ? { ownerTie: true } : { ownerTie: false }), ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectCodexSetup(plan); }
     if (found.mcp.state === 'remote') return refuse(hostedConnection(found.mcp.url ?? 'a hosted brain', true, flags, 'codex'), out);
 
     const pluginOwner = codexPluginProvidesName(paths.configPath, flags.name);
@@ -956,14 +962,16 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const unbound = householdTieRefusal(flags, servesPlan, binding, !!pluginOwner, tie, 'codex');
     if (unbound) return refuse(unbound, out);
     if (tie) { binding = { member: tie, previous: binding.previous }; plan = { ...plan, stdioMember: tie }; found = inspectCodexSetup(plan); target.stdio_member = tie; say(out, `note: ${tieNote(tie)}`); }
-    const solo = tie ? null : soloOwner(flags, servesPlan.status, !!cfg, binding, !!pluginOwner || !!sharedStdioHarness());
-    if (flags.asOwner && !solo && !binding.member) return refuse(asOwnerRefusal('codex', !!pluginOwner || !!sharedStdioHarness()), out);
+    const notOurs = !!pluginOwner || handWritten(found.mcp.state, prior) || !!sharedStdioHarness();
+    const severalBrains = !brainId && otherBrains();
+    const solo = tie || (severalBrains && !flags.asOwner) ? null : soloOwner(flags, servesPlan.status, !!cfg, binding, notOurs);
+    if (flags.asOwner && !solo && !binding.member) return refuse(asOwnerRefusal('codex', notOurs), out);
     const soloTied = !!solo && !solo.ask && (!cfg || flags.dryRun || !solo.name || soloNamed(launcher, solo.member, servesPlan.status, out));
     if (cfg && !flags.dryRun && (flags.noStdioMember || flags.asOwner || flags.stdioMember !== undefined)) rememberTieAnswer(launcher, flags.noStdioMember ? 'declined' : 'clear', out);
     if (solo && soloTied) {
-      const pin = brainId ?? pinSetupBrain(prior?.brain_id, true);
+      const pin = brainId ?? (severalBrains ? pinSetupBrain(prior?.brain_id, true) : null);
       binding = { member: solo.member, previous: binding.previous };
-      plan = { ...plan, stdioMember: solo.member, ...(pin ? { brainId: pin } : {}) };
+      plan = { ...plan, stdioMember: solo.member, ...(pin ? { brainId: pin } : { ownerTie: true }) };
       found = inspectCodexSetup(plan);
       target.stdio_member = solo.member;
       if (servesPlan.status) servesPlan.status = { ...servesPlan.status, owner: solo.member, enabled_members: [...new Set([...servesPlan.status.enabled_members, solo.member])] };
@@ -1132,10 +1140,20 @@ function householdTieRefusal(flags: SetupFlags, plan: ServesPlan, entry: EntryBi
       : `Drop --no-stdio-member, or run gbrain setup ${harness} --shape household --household-members none for the owner alone.`);
 }
 
+/** The entry setup writes on a one-person brain, for this login: how an entry whose receipt is gone is known again. */
+const ownerTied = <P extends { stdioMember?: string; ownerTie?: boolean }>(plan: P): P[] => {
+  const member = loginOwnerId();
+  return member ? [{ ...plan, stdioMember: member, ownerTie: true }] : [];
+};
+
+/** The entry was there before setup: it stays as its author wrote it, so setup ties nothing by itself. */
+const handWritten = (state: string, prior: { entry_hash?: string | null; mcp_adopted?: boolean } | null | undefined): boolean =>
+  state !== 'absent' && state !== 'remote' && (!prior?.entry_hash || !!prior.mcp_adopted);
+
 /** --as-owner where setup ties nothing by itself: say why instead of leaving the entry as it was without a word. */
 function asOwnerRefusal(harness: SetupHarnessId, shared: boolean): OperationError {
   return shared
-    ? opError('invalid_params', `--as-owner refused: OpenClaw, Hermes, a chat channel or a gbrain plugin runs here, so other people may talk to this ${harness} connection, or setup doesn't write it; nothing was written.`,
+    ? opError('invalid_params', `--as-owner refused: other people may talk to this ${harness} connection (OpenClaw, Hermes or a chat channel runs here), or setup didn't write its entry (a gbrain plugin or you did); nothing was written.`,
       `Run gbrain setup ${harness} without --as-owner. Private pages stay readable with the gbrain command on this computer.`)
     : opError('invalid_params', `--as-owner refused: this brain has other members, no owner setup could name, or couldn't be read; nothing was written.`,
       `Name the owner and tie this connection to them: gbrain access owner set <you>, then gbrain setup ${harness} --stdio-member <you>. gbrain access serves shows who is on this brain.`);

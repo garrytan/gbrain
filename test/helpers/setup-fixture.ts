@@ -1,3 +1,4 @@
+import { loginOwnerId } from '../../src/commands/setup-serves.ts';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -33,6 +34,8 @@ export function createSetupFixture() {
   return { box, tempDir, cleanup };
 }
 
+/** What setup adds to the entry it writes on a brain one person uses: its owner, this login. */
+export const TIED = ['--stdio-member', loginOwnerId()!];
 export const CLEAN = { CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined, GBRAIN_SOURCE: undefined, GBRAIN_SURFACE: undefined, GBRAIN_HOOKS: undefined, GBRAIN_SETUP_ABORT_AFTER: undefined };
 
 export async function setup(b: Box, args: string[], env: Record<string, string | undefined> = {}): Promise<CliResult & { doc: any }> {

@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runCli, type CliResult } from './helpers/cli-spawn.ts';
 import { CODEX_FORWARDED_PROVIDER_ENV } from '../src/core/setup/codex.ts';
+import { TIED } from './helpers/setup-fixture.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
 const roots: string[] = [];
@@ -77,7 +78,7 @@ describe('gbrain setup codex: the core surface by default (<5K tokens)', () => {
     expect(r.exitCode, r.stderr).toBe(0);
     expect(r.doc.target).toMatchObject({ surface: 'core', surface_origin: 'default' });
     expect(r.doc.target.advertise).toBeUndefined();
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core', ...TIED]);
     expect(toml(b).mcp_servers.gbrain.env_vars).toEqual([...CODEX_FORWARDED_PROVIDER_ENV]);
     expect(receipt(b)).toMatchObject({ surface: 'core', surface_origin: 'default' });
     expect(receipt(b).advertise).toBeUndefined();
@@ -88,7 +89,7 @@ describe('gbrain setup codex: the core surface by default (<5K tokens)', () => {
     const b = box();
     const first = await setup(b, ['--surface', 'starter', '--advertise', 'verbs']);
     expect(first.exitCode, first.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs', ...TIED]);
     expect(receipt(b)).toMatchObject({ surface: 'starter', advertise: 'verbs', surface_origin: 'explicit' });
     const files = () => [tomlPath(b), receiptPath(b)].map((p) => readFileSync(p, 'utf8'));
     const before = files();
@@ -109,7 +110,7 @@ describe('gbrain setup codex: the core surface by default (<5K tokens)', () => {
     setKnob(b, 'starter');
     const r = await setup(b, []);
     expect(r.exitCode, r.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full', ...TIED]);
     expect(receipt(b).surface_origin).toBe('explicit');
   }, 240_000);
 
@@ -118,13 +119,13 @@ describe('gbrain setup codex: the core surface by default (<5K tokens)', () => {
     expect((await setup(b, ['--source', 'default'])).exitCode).toBe(0);
     setKnob(b, 'full');
     expect((await setup(b, ['--source', 'default'])).exitCode).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full', ...TIED]);
     expect(receipt(b)).toMatchObject({ surface: 'full', surface_origin: 'default', source_id: 'default' });
 
     setKnob(b, null);
     const moved = await setup(b, []);
     expect(moved.exitCode, moved.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core', ...TIED]);
     expect(toml(b).mcp_servers.gbrain.env).toMatchObject({ GBRAIN_SOURCE: 'default' });
     expect(receipt(b)).toMatchObject({ surface: 'core', surface_origin: 'default' });
     const n = note(moved, 'moves from serve --surface full to serve --surface core');
@@ -135,7 +136,7 @@ describe('gbrain setup codex: the core surface by default (<5K tokens)', () => {
 
     const restored = await runLine(b, line);
     expect(restored.exitCode, restored.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full', ...TIED]);
     expect(toml(b).mcp_servers.gbrain.env).toMatchObject({ GBRAIN_SOURCE: 'default' });
     expect(receipt(b)).toMatchObject({ surface: 'full', surface_origin: 'explicit', source_id: 'default' });
     const once = readFileSync(tomlPath(b), 'utf8');
@@ -149,16 +150,16 @@ describe('gbrain setup codex: the core surface by default (<5K tokens)', () => {
     setKnob(b, 'full');
     const wide = await setup(b, []);
     expect(wide.exitCode, wide.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full', ...TIED]);
     expect(note(wide, 'moves from serve --surface core to serve --surface full')).toBeDefined();
     setKnob(b, 'starter');
     const back = await setup(b, []);
     expect(back.exitCode, back.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs', ...TIED]);
     expect(note(back, 'moves from serve --surface full to serve --surface starter --advertise verbs')).toBeDefined();
     setKnob(b, null);
     expect((await setup(b, [])).exitCode).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core', ...TIED]);
   }, 300_000);
 
   test('mcp.allow_session_widen off keeps default-origin Codex on core (strict subset of starter, no request_tools)', async () => {
@@ -168,7 +169,7 @@ describe('gbrain setup codex: the core surface by default (<5K tokens)', () => {
     expect(set.exitCode, set.stderr).toBe(0);
     const kept = await setup(b, []);
     expect(kept.exitCode, kept.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core', ...TIED]);
   }, 120_000);
 
   test('a receipt from before surface_origin keeps its entry and prints the exact line that would move it', async () => {
@@ -193,7 +194,7 @@ describe('gbrain setup codex: the core surface by default (<5K tokens)', () => {
 
     const moved = await runLine(b, line);
     expect(moved.exitCode, moved.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core', ...TIED]);
     expect(receipt(b).surface_origin).toBe('explicit');
   }, 300_000);
 
