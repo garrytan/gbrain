@@ -2,10 +2,9 @@
 
 On the newest models (December 23, 2026), we learned that every duplicate gbrain linked by itself was right (77 of
 77), but it found only 77 of 436. Its 90-day startup list put an older note in front of the model in half of the cases
-that needed one, where a 24-hour list never did. On OpenClaw, pointing the agent to the right page first cut the cost
-of a session from $0.423 to $0.163, without measurably better answers. You should keep the startup list and proactive
-loading on (on OpenClaw, with the permission it needs), let the agent search for older notes too, and review
-duplicates yourself. The planted-claims result is withdrawn until it's rerun (section 5).
+that needed one, where a 24-hour list never did. You should keep the startup list on, let the agent search for older
+notes too, and review duplicates yourself. The planted-claims result is withdrawn until it's rerun (section 5), and
+proactive loading on OpenClaw has only been measured with keyword search so far (section 12).
 
 On earlier models, not yet rerun, we learned that gbrain wins across seven more capabilities: personal-notes Q&A (+54.1 to +72.4 percentage
 points over no retrieval, and +9.3 to +16.3 points over same-day `grep`+`read` on both primary models at lower
@@ -52,7 +51,7 @@ that answers; it was only the judge.
 |---|---|---|---|---|---|
 | 7 | **Automatic person & company dedupe** *(2 synthetic worlds)* | All **77 of 77** links were right, **0 of 676** lookalike pairs merged, **0 of 2,106** files changed on disk in brains imported with `--db-only` | `v0.60.883.0` (`d3c2ea076ef3`); no model | Finds only 77 of 436 planted duplicates (17.7%) by itself; in a source with a Git repository, `--apply` commits frontmatter changes; one known way to a false merge is in section 7; preview before `--apply` | [Dedupe](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-dedupe-v060883.md) ([#884](https://github.com/garrytan/gbrain-evals/pull/884)) |
 | 11 | **Startup memory** *(19 scenarios, 3 models, 456 answers)* | When the note an answer needs is older than a day, answers follow it in **60 of 120** cases with gbrain's 90-day startup list and **0 of 120** with a 24-hour list (50 points more, 95% interval 20 to 80) | `v0.60.884.0` (`8fca33937cf8`); Opus 5.6, Gemini 4 Neon, `particle-1` | **The list still misses 5 of the 10 older notes.** 20 vs 0 of 40 on each model; fresh notes 58 vs 55 of 60. The 24-hour list models gbrain's older setting, not another product; judge checked by a model panel, not people | [Startup memory](https://github.com/garrytan/gbrain-evals/blob/bb909baa3453a194475cc9dcb5effcfcb6f31db2/docs/benchmarks/2026-12-23-newest-models-session-start.md) ([#889](https://github.com/garrytan/gbrain-evals/pull/889)) |
-| 12 | **Proactive loading on OpenClaw** *(3 models, 30 sessions and 90 questions with each setting)* | A session of three questions costs **$0.163** with gbrain's page pointers and **$0.423** without them (26.0 cents less, 95% interval 19.4 to 32.9) | `v0.60.884.0` (`8fca33937cf8`); Opus 5.6, Gemini 4 Neon, `particle-1` | **It saves searching, not mistakes:** 83 vs 77 of 90 answers exact, no measurable difference. On Opus 5.6 it drops some of the model's earlier thinking. One page holds each whole answer, the best case for pointers. Without the OpenClaw permission it needs, gbrain falls back to an older mode that cost more than no pointers in its last test | [Proactive loading](https://github.com/garrytan/gbrain-evals/blob/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c/docs/benchmarks/2026-12-23-newest-models-proactive.md) ([#896](https://github.com/garrytan/gbrain-evals/pull/896)) |
+| 12 | **Proactive loading on OpenClaw** *(3 models, 30 sessions and 90 questions with each setting)* | A session of three questions costs **$0.163** with gbrain's page pointers and **$0.423** without them (26.0 cents less, 95% interval 19.4 to 32.9), **measured with keyword search only; with embeddings not measured yet** | `v0.60.884.0` (`8fca33937cf8`); Opus 5.6, Gemini 4 Neon, `particle-1` | **It saves searching, not mistakes:** 83 vs 77 of 90 answers exact, no measurable difference. On Opus 5.6 it drops some of the model's earlier thinking. One page holds each whole answer, the best case for pointers. Without the OpenClaw permission it needs, gbrain falls back to an older mode that cost more than no pointers in its last test | [Proactive loading](https://github.com/garrytan/gbrain-evals/blob/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c/docs/benchmarks/2026-12-23-newest-models-proactive.md) ([#896](https://github.com/garrytan/gbrain-evals/pull/896)) |
 
 ### On earlier models, until each is rerun
 
@@ -548,6 +547,9 @@ models ran 10 sessions of three questions each with pointers, without them, and 
 and 270 questions in all. The sessions ran in the test's own runner, which calls gbrain's context code, not inside
 OpenClaw.
 
+**All numbers in this section: measured with keyword search only; with embeddings not measured yet.** With embeddings the saving may be smaller, so don't
+quote it as a general one.
+
 | Model | Cost per session: on | Off | Exact answers: on | Off | Tool calls per question: on | Off |
 |---|---:|---:|---:|---:|---:|---:|
 | Claude Opus 5.6 | `$0.187` | `$0.503` | 30 of 30 | 30 of 30 | 1.0 | 5.1 |
@@ -555,9 +557,10 @@ OpenClaw.
 | `particle-1` | `$0.008` | `$0.041` | 23 of 30 | 17 of 30 | 1.8 | 15.7 |
 | **All three** | **`$0.163`** | **`$0.423`** | **83 of 90** | **77 of 90** | **1.7** | **10.3** |
 
-- **Cost, the primary result:** 26.0 cents less per session (95% interval 19.4 to 32.9, Holm-corrected `p = 0.0002`).
-- **Accuracy:** no difference we could measure (6.7 points, 95% interval −3.3 to 17.8). Expect a smaller bill, not better
-  answers.
+- **Cost, the primary result:** 26.0 cents less per session (95% interval 19.4 to 32.9, Holm-corrected `p = 0.0002`),
+  measured with keyword search only; with embeddings not measured yet.
+- **Accuracy:** no difference we could measure (6.7 points, 95% interval −3.3 to 17.8). With keyword search, expect
+  a smaller bill, not better answers.
 - **Against the previous release:** `v0.60.881.0` cost `$0.161` a session and got 80 of 90 right, no measurable difference.
 - **Opus 5.6 loses some of its earlier thinking:** it ties its thinking to the exact text before it, so taking the pointer
   out invalidates it. By default the API then refuses the request. The test sent `prefix_mismatch_behavior: "drop_block"`,
