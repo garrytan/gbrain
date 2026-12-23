@@ -22,7 +22,7 @@ First, you should be able to **inspect** and **correct** what the system holds. 
 
 Second, you should be free to **switch** and **leave**. When a stronger model ships next quarter, point it at the same archive with no migration or lock-in. If you ever stop using GBrain completely, your file-backed notes won't disappear with the tool; they remain ordinary text files on your machine.
 
-Two boundaries are worth stating plainly. Markdown files on disk can rebuild your search index at any time, while database-only records (private pages with no file, standalone facts, and revision history) still require a database backup ([where your memory lives](../guides/where-your-memory-lives.md)). Local keyless search stays on your machine without calling a model, whereas using a connected agent or a configured embedding or chat service can send retrieved or indexed text to that provider ([memory boundaries](../guides/memory-boundaries.md)).
+Two boundaries are worth stating plainly. Markdown files on disk can rebuild your search index at any time, while database-only records (private pages with no file, facts from conversations, life events, access tokens, and revision history) still require a database backup ([where your memory lives](../guides/where-your-memory-lives.md)). Local keyless search stays on your machine without calling a model, whereas using a connected agent or a configured embedding or chat service can send retrieved or indexed text to that provider ([memory boundaries](../guides/memory-boundaries.md)).
 
 ## The standard for personal AI
 

@@ -4,9 +4,9 @@
 frontmatter, in a folder you own and normally version in Git. Those files are
 the record. gbrain indexes them into Postgres (embedded PGLite by default, or
 Postgres with pgvector) with embeddings and keyword search for recall, and that
-index can be rebuilt from the files at any time. What lives only in the
-database, such as private pages, saved facts with no page, revision history and
-write receipts, needs a database backup.
+index can be rebuilt from the files. The database also holds things no file
+has, such as facts taken from conversations, private pages, revision history
+and who may sign in, so it always needs its own backup.
 
 That is the paragraph to quote. The rest of this page says where each part is
 and what follows from it.
@@ -17,12 +17,41 @@ and what follows from it.
 |---|---|---|
 | Markdown files in a source folder | Every file-backed page: frontmatter, compiled truth, timeline, and the facts and takes tables ([anatomy of a page](page-anatomy.md)). | It is the record. Git, when the folder is a repository, holds its history. |
 | The index in Postgres | Pages, chunks with embeddings, the keyword (full-text) index, links, timeline rows, and facts and takes parsed from the files. | Yes, from the files: `gbrain sync`, then `gbrain extract all`. Embeddings cost a provider call again. |
-| Database-only records | Pages that have no file on purpose (private pages on a strict source, `storage.db_only` folders, a brain or source with write-through off), facts saved with no page to hold them, page revision history, receipts and other operational state. | No. Back up the database. |
+| Database-only records | Pages that have no file on purpose (private pages on a strict source, `storage.db_only` folders, a brain or source with write-through off), facts with no line in a file, page revision history, receipts and other operational state ([the list](#only-in-the-database)). | No. Back up the database. |
 
 Recall reads the index: hybrid search ranks keyword and vector matches
 together, optionally reranked, and `recall` reads saved facts. Nothing is
 "just a vector store": the vectors and the keyword index both point back at
 pages whose text is in the files.
+
+<a id="only-in-the-database"></a>
+## What lives only in the database
+
+Without a database backup, deleting the database loses these for good, also
+when every file is in Git:
+
+- **Facts taken from conversations** that have no line in a page's Facts
+  table, and the record of facts you withdrew.
+- **Life events and concepts** that the nightly run made. It saves them as
+  pages without a file.
+- **Private pages** on a strict source, pages in `storage.db_only` folders,
+  and pages of a source with write-through off.
+- **Answers saved with `gbrain think --save`.**
+- **Who may sign in:** members, access tokens and connected apps, plus the
+  settings saved with `gbrain config set` that live in the database.
+- **History:** page revisions, write receipts and the job history.
+
+The drift report has no file either, and the nightly summary has none when its
+source has no checkout or `dream.synthesize.summary_file_write` is off. Losing
+them does no harm, because gbrain writes new ones.
+
+**A third place needs a copy of its own: `~/.gbrain` on the machine that runs
+gbrain.** It holds `config.json` with provider keys and local settings, the
+logins of connected accounts (`connectors/`) and the keys of the
+[secret store](secret-store.md) (`secret-store/keys/`). Git has none of these,
+a `pg_dump` has none, and `gbrain backup create` leaves credentials and key
+files out on purpose. Keep the keys somewhere safe, for example with
+`gbrain secrets key export`; accounts can be connected again.
 
 ## Where the folder is
 
@@ -51,14 +80,17 @@ Each source with a Git checkout runs in one of two modes:
   files only, and Git wins any disagreement; the declared database-only
   classes above are the exception. See the [git-canonical design](../designs/GIT_CANONICAL_MEMORY.md).
 
-Either way, a page with a file can be recovered from Git. The difference is
+Either way, a page with a file can be recovered from Git, and the database
+still needs its backup. The difference is
 whether the database can ever be briefly ahead of it.
 
 ## What to back up
 
 - **The folder, through Git.** Push it somewhere you control. That covers every
   file-backed page and its history.
-- **The database.** It holds the database-only records above. On PGLite that
+- **Your keys,** from `~/.gbrain`, as described above.
+- **The database, always.** It holds what
+  [lives only there](#only-in-the-database), and Git replaces none of it. On PGLite that
   is `gbrain backup create --output <absolute path>`; on Postgres, your
   provider's backups or `pg_dump`. Markdown export is
   not a database backup.

@@ -2,8 +2,14 @@
 
 A source in git-canonical mode, also called strict mode, keeps its pages in Git
 first. Every page write is committed to the source's checkout before the
-database records it, and the database is an index that gbrain can rebuild from
-the commits. When Git and the database disagree, Git wins.
+database records it. When Git and the database disagree, Git wins.
+
+**The database still needs its own backup.** gbrain can rebuild the pages that
+have a file from the commits, but not everything in the database has one:
+facts taken from conversations, life events, private pages and access tokens
+are only there. Don't delete the database because the files are in
+Git. The full list is in
+[what lives only in the database](where-your-memory-lives.md#only-in-the-database).
 
 Strict mode is chosen per source and is **off by default**. Nothing turns it on
 during an upgrade: a source becomes strict only when you convert it with
@@ -34,7 +40,7 @@ makes several commits. Independent writes each make their own.
 
 Turn it on for a source when you want its Markdown in Git to be the record:
 people and other clones read, review and edit the files, and you want to be
-able to rebuild the index from them. It also removes the class of problems
+able to rebuild the pages that have a file from them. It also removes the class of problems
 where the database and the checkout drift apart on a busy source (drift holds,
 held deletions, parked per-write commits), because the database is never ahead
 of Git.
@@ -279,8 +285,11 @@ next write and sync pass.
 
 ## Rebuilding a strict source's database from a clone
 
-A strict source's Git history holds every page outside the database-only
-classes above, so a lost or damaged database can be rebuilt from a clean clone.
+Restore a database backup when you have one. A clean clone is the way back for
+the pages only: a strict source's Git history holds every page outside the
+database-only classes above, and nothing of what
+[lives only in the database](where-your-memory-lives.md#only-in-the-database).
+
 Don't sync the clone into a source that is already marked `canonical: git` on
 a brain without managed persistence: every file is refused with
 `strict_requires_managed`, nothing is imported, and the sync stops with that
@@ -301,8 +310,9 @@ gbrain sources reindex <source-id> --from-git --apply --expect <hash>
 
 Facts that were held on `memory/unattributed` or on a folder's holding page
 (`<folder>/memory/unattributed`) come back from its file with the entity they
-were saved for. Back up the database as well: Git does not hold the
-database-only classes, the write receipts or the other operational records.
+were saved for. Facts that never had a line in a file, the database-only
+classes, members and access tokens, write receipts and job history don't come
+back this way.
 
 ## What doctor and status show
 

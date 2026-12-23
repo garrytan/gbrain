@@ -140,7 +140,9 @@ until a worker rebuilds them. See [concurrent writes](../guides/concurrent-write
 for receipts, capacity, activation and transfer commands.
 
 The rebuild contract above applies only to knowledge actually preserved in
-canonical files. DB-only pages, unresolved facts not written to a fence, audit
+canonical files. The plain list of what a rebuild loses is
+[what lives only in the database](../guides/where-your-memory-lives.md#only-in-the-database).
+DB-only pages, unresolved facts not written to a fence, audit
 history, and site-local credentials are not recoverable from Markdown alone.
 Keep an appropriate database backup before any destructive recovery, and do
 not delete historical unmatched facts or generate empty pages to make them
