@@ -11,7 +11,7 @@ import { parsePastedRedirect, startLoopback } from '../core/creds/redirect.ts';
 import { credentialId, grantGeneration, type CredentialEntry, type FileVaultBackend, type ServiceLogin } from '../core/creds/vault.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { neverSent, resolveServiceAddress, serviceFetch } from './address.ts';
-import { assertAccount } from './grants.ts';
+import { assertAccount, readRules } from './grants.ts';
 import { ownerRefusal } from './refusal.ts';
 import { clientInformation, tokenFields, type ServiceAccount } from './tokens.ts';
 
@@ -25,13 +25,14 @@ export interface LoginOptions {
 const loginRefused = (service: ServiceAccount, why: string, ask: string) => ownerRefusal('service_login_failed', `Could not log in to ${service.name}: ${why}. Nothing was saved.`, ask);
 
 /**
- * Real logins wait for the owners of this project to switch them on. Until then
- * only a made-up service on this computer can be used, and only by the tests:
- * the variable alone opens nothing else.
+ * Logins and keys wait until the vault can encrypt them, unless the owner of
+ * this computer agreed to save them without encryption. The variable is for the
+ * tests and opens only a made-up service on this computer.
  */
 export function assertSwitchedOn(service: ServiceAccount): void {
   if (process.env.GBRAIN_TEST_SERVICE_LOGINS === 'made-up-services-only' && new URL(service.url).protocol === 'http:') return;
-  throw ownerRefusal('service_login_not_enabled', "Connecting to a service with a login or a key isn't switched on in this version of GBrain yet. Nothing was sent or saved.", 'Wait for a GBrain release that says it is switched on.');
+  if (readRules().unencrypted_logins_allowed_at) return;
+  throw ownerRefusal('service_login_not_enabled', "Connecting to a service with a login or a key isn't switched on in this version of GBrain yet. Nothing was saved.", 'Wait for a GBrain release that says it is switched on.');
 }
 
 /** Says what went wrong without repeating a server's text, which could hold a code or a token. */
@@ -110,6 +111,7 @@ async function signInAndSave(vault: FileVaultBackend, service: ServiceAccount, o
       metadata: server, clientInformation: client, redirectUrl: redirect, state, ...(opts.scope ? { scope: opts.scope } : {}), ...(resource ? { resource } : {}),
     });
     const code = await opts.signIn(authorizationUrl, { code: listener.codePromise, pasted, codeGoesTo: new URL(server.token_endpoint).host });
+    assertSwitchedOn(service);
     const tokens = await exchangeAuthorization(info.authorizationServerUrl, {
       metadata: server, clientInformation: client, authorizationCode: code, codeVerifier, redirectUri: redirect, fetchFn, ...(resource ? { resource } : {}),
     });
@@ -121,6 +123,7 @@ async function signInAndSave(vault: FileVaultBackend, service: ServiceAccount, o
       ...(revocation ? { revocation_endpoint: revocation } : {}), ...(resource ? { resource: resource.href } : {}),
     };
     const granted = tokens.scope ?? opts.scope;
+    assertSwitchedOn(service);
     return await vault.commitGrant({
       expectedGeneration: grantGeneration(existing),
       client: { provider: service.name, account: service.account, client_id: client.client_id, client_secret: ('client_secret' in client ? client.client_secret : undefined) ?? '', created_at: now },

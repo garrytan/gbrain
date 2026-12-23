@@ -4,7 +4,9 @@ Connect a service such as an issue tracker once, then choose which of your agent
 
 **Say to your agent:** *"Connect our issue tracker at https://tracker.example/mcp and let Codex read issues"* (it runs the commands below and asks you before each one that gives access)
 
-> **Not switched on yet.** In this version `gbrain services login` always refuses, so you can't connect a service. This page describes how it works once a release switches it on.
+> **Not switched on yet.** In this version `gbrain services login` refuses, because GBrain can't encrypt what it saves yet. This page describes how it works once a release switches it on.
+>
+> You can accept that risk for your own computer or server: run `gbrain services allow-unencrypted` there, in a terminal. It asks you once. There is no `--yes`, and an agent or a remote connection can't answer for you. Anyone who can read your account's files, a disk snapshot or a backup of them can then use the services you connect. `gbrain services allow-unencrypted --off` takes it back: GBrain saves nothing new and names the logins that are still there.
 
 ## Connect a service
 
@@ -80,7 +82,7 @@ Each one works at the agent's next call. You don't have to restart anything.
 - **GBrain never repeats a call by itself.** If an answer is lost, the agent is told that the result is unknown.
 - **Renewing:** when a login is about to run out, one agent renews it and the others wait. If GBrain is stopped in the middle of that, some services require a new login.
 
-**What it doesn't protect against:** `--client` is a label from the agent's own configuration. It stops an agent from getting another agent's access by mistake. It doesn't stop a hostile program that runs under your account, because that program can use another label, answer the questions above with `--yes`, clear a note, or read the vault file itself. Use a separate account on the computer for that.
+**What it doesn't protect against:** `--client` is a label from the agent's own configuration. It stops an agent from getting another agent's access by mistake. It doesn't stop a hostile program that runs under your account, because that program can use another label, answer the questions above with `--yes`, clear a note, change the rules file, or read the vault file itself. Use a separate account on the computer for that.
 
 Only `add`, `login`, `allow` and `clear-write` ask first, because they give access. The first login changes the vault file to a format that GBrain versions without per-account logins refuse to open.
 

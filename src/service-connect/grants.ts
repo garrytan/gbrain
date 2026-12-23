@@ -12,7 +12,13 @@ import { ownerRefusal } from './refusal.ts';
 
 export interface Principal { user: string; brain: string; client: string }
 export interface ServiceGrant extends Principal { service: string; account: string; tools: string[]; /** Tools that may change data. */ writes?: string[] }
-export interface ServiceRules { version: 1; services: Array<{ name: string; url: string }>; grants: ServiceGrant[] }
+export interface ServiceRules {
+  version: 1;
+  /** When the owner agreed that logins and keys are saved on this computer without encryption. Goes away once the vault encrypts them. */
+  unencrypted_logins_allowed_at?: string;
+  services: Array<{ name: string; url: string }>;
+  grants: ServiceGrant[];
+}
 export interface GrantedService { name: string; url: string; account: string; tools: ReadonlySet<string>; writes: ReadonlySet<string> }
 
 const MAX_BYTES = 256 * 1024;
@@ -21,6 +27,7 @@ const SERVICE_NAME = /^[a-z][a-z0-9-]{0,47}$/;
 const ACCOUNT = /^[^\s,:\p{C}]{1,128}$/u;
 /** What the owner is asked about has to look like what it is, so no spaces and no characters that hide or reorder text. */
 const NAME = /^[^\s,\p{C}]{1,256}$/u;
+const DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const ADDRESS = /^[\x21-\x7e]{1,256}$/;
 /** What the owner gave can't become a rule. */
 export class InputError extends Error {}
@@ -30,8 +37,10 @@ const isName = (v: unknown): v is string => typeof v === 'string' && NAME.test(v
 export const servicesPath = () => gbrainPath('services.json');
 
 /** Throws on anything it doesn't fully understand, so nothing is granted from half a rule. */
-function checked(raw: { version?: unknown; services?: unknown; grants?: unknown } | null): ServiceRules {
+function checked(raw: { version?: unknown; unencrypted_logins_allowed_at?: unknown; services?: unknown; grants?: unknown } | null): ServiceRules {
   if (raw?.version !== 1 || !Array.isArray(raw.services) || !Array.isArray(raw.grants)) throw new InputError('expected version 1 with services and grants lists');
+  const allowed = raw.unencrypted_logins_allowed_at;
+  if (allowed !== undefined && (typeof allowed !== 'string' || !DATE.test(allowed) || Number.isNaN(Date.parse(allowed)))) throw new InputError('unencrypted_logins_allowed_at must be a date that gbrain services allow-unencrypted wrote');
   const names = new Set<string>();
   for (const s of raw.services as Array<Record<string, unknown>>) {
     if (typeof s?.name !== 'string' || !SERVICE_NAME.test(s.name) || typeof s.url !== 'string' || !ADDRESS.test(s.url)) throw new InputError('every service needs a lowercase name and a url in plain characters');
@@ -82,13 +91,13 @@ export function checkChange(change: (rules: ServiceRules) => void): void {
 
 /** Change the rules under a lock. The result is checked before it replaces the file, and a broken file is never overwritten. */
 export function editRules(change: (rules: ServiceRules) => void, path = servicesPath()): Promise<ServiceRules> {
-  return withVaultLockAsync(path, () => {
+  return withVaultLockAsync(path, assertHeld => {
     const rules = readRules(path);
     change(rules);
     checked(rules);
     const text = `${JSON.stringify(rules, null, 2)}\n`;
     if (Buffer.byteLength(text) > MAX_BYTES) throw new InputError('the rules file would become too large');
-    atomicWriteFileSync(path, text, { mode: 0o600 });
+    atomicWriteFileSync(path, text, { mode: 0o600, afterStagingFlush: assertHeld });
     return rules;
   });
 }

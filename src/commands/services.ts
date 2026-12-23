@@ -12,7 +12,7 @@ import { gbrainPath } from '../core/config.ts';
 import { openBrowser, sniffHeadless } from '../core/creds/redirect.ts';
 import { OAUTH_MANAGED_PROVIDERS } from '../core/creds/redact.ts';
 import { FileVaultBackend } from '../core/creds/vault.ts';
-import { promptLineStderr, promptYesNo } from '../core/interaction.ts';
+import { ownerWriteAgentMarker, promptLineStderr, promptYesNo } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
 import { assertAccount, checkChange, editRules, InputError, readRules, slotOf, type Principal, type ServiceRules } from '../service-connect/grants.ts';
@@ -39,7 +39,9 @@ const HELP = `gbrain services: connect a service once, then choose which agents 
   gbrain services clear-write <id>                          Allow that tool again, after you checked the service
   gbrain services serve --client <agent>                    The MCP server an agent starts for itself
 
-Not switched on yet: this version refuses login, so no service can be used for now.
+Not switched on yet: this version refuses login until GBrain can encrypt what it saves. The owner of
+this computer can accept saving it without encryption, and take that back with --off:
+  gbrain services allow-unencrypted [--off]                 Asks in a terminal only; --yes doesn't work
 
 For a service that uses a key instead of a login, pipe the key in:
   gbrain services login <service> --account <name> --key-stdin --yes
@@ -58,7 +60,7 @@ hostile program that runs under your account.
 
 const OPTIONS = {
   url: { type: 'string' }, account: { type: 'string' }, client: { type: 'string' }, tools: { type: 'string' }, writes: { type: 'string' }, user: { type: 'string' },
-  scope: { type: 'string' }, 'client-id': { type: 'string' }, paste: { type: 'boolean' }, 'key-stdin': { type: 'boolean' }, yes: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+  scope: { type: 'string' }, 'client-id': { type: 'string' }, paste: { type: 'boolean' }, 'key-stdin': { type: 'boolean' }, yes: { type: 'boolean' }, off: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
 } as const;
 type Values = ReturnType<typeof parse>['values'];
 const parse = (args: string[]) => parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: true });
@@ -74,6 +76,7 @@ const ALLOWED: Record<string, { usage: string; needs: Array<keyof Values>; may: 
   list: { usage: '', needs: [], may: [] },
   writes: { usage: '', needs: [], may: [] },
   'clear-write': { usage: '<id>', needs: [], may: ['yes'] },
+  'allow-unencrypted': { usage: '[--off]', needs: [], may: ['off'] },
   serve: { usage: '--client <agent>', needs: ['client'], may: ['user'] },
 };
 
@@ -106,6 +109,15 @@ async function confirmed(question: string, v: Values): Promise<void> {
   });
 }
 
+/** Only a person at this computer's terminal can accept this: there is no --yes, and no variable makes up for an agent's marker. */
+async function acceptedByOwner(): Promise<boolean> {
+  if (ownerWriteAgentMarker() || !process.stdin.isTTY || !process.stderr.isTTY) {
+    throw ownerRefusal('confirmation_required', 'Nothing was changed. Only the owner of this computer can allow this, by answering in a terminal here.',
+      'Ask the owner to run this in a terminal on this computer, not through an agent.', ['gbrain', 'services', 'allow-unencrypted']);
+  }
+  return promptYesNo("GBrain will save logins and keys for services on this computer without encryption, so anyone who can read this account's files or a copy of them can use those services. Allow that? [y/N] ", { output: process.stderr });
+}
+
 /** A key arrives through a pipe only, so it is never in a command line or on the screen. */
 async function pipedKey(): Promise<string> {
   const how = 'printf \'%s\' "$SERVICE_KEY" | gbrain services login <service> --account <name> --key-stdin --yes';
@@ -133,10 +145,16 @@ async function signIn(url: URL, answer: Parameters<LoginOptions['signIn']>[1], p
 /** Text from a service, without characters that hide or reorder what the owner reads. */
 const visible = (text: string) => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '\ufffd');
 
+async function savedLogins(vault: FileVaultBackend): Promise<string[]> {
+  const entries = await Promise.all((await vault.list()).map(c => vault.get(c.id)));
+  return entries.flatMap(e => (e?.meta.service_login ? [e.id] : []));
+}
+
 async function listing() {
   const rules = readRules();
   const saved = await new FileVaultBackend().list();
   return {
+    ...(rules.unencrypted_logins_allowed_at ? { unencrypted_logins_allowed_at: rules.unencrypted_logins_allowed_at } : {}),
     services: rules.services.map(s => ({
       ...s,
       accounts: saved.filter(c => c.provider === s.name).map(c => ({ account: c.account, kind: c.kind, ...(c.expiry ? { expiry: c.expiry } : {}), ...(c.scopes ? { scopes: c.scopes } : {}), renews: c.refreshable === true })),
@@ -244,14 +262,31 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
       clearWrite(write);
       return { doc: { cleared: { id: write.id, ...n } }, lines: [`Agents may use ${n ? `${n.tool} of ${n.service}` : 'the tool'} again. If the change is missing, ask the agent to make it again.`] };
     }
+    case 'allow-unencrypted': {
+      if (v.off) {
+        await editRules(r => { delete r.unencrypted_logins_allowed_at; });
+        const left = await savedLogins(vault);
+        return {
+          doc: { allowed: false, saved_logins: left },
+          lines: ['GBrain saves no new login or key for a service on this computer.',
+            ...(left.length ? [`Still saved without encryption, and agents can still use them: ${left.join(', ')}`, 'Delete one with gbrain services logout <service> --account <name>.'] : [])],
+        };
+      }
+      const before = readRules().unencrypted_logins_allowed_at;
+      if (!before) {
+        if (!await acceptedByOwner()) return { doc: { allowed: false }, lines: ['Nothing was changed.'] };
+        await editRules(r => { r.unencrypted_logins_allowed_at = new Date().toISOString(); });
+      }
+      return { doc: { allowed: true }, lines: [`Logins and keys for services are saved on this computer without encryption${before ? ` (allowed since ${before})` : ''}.`, 'Take it back with gbrain services allow-unencrypted --off'] };
+    }
     default: {
       const doc = await listing();
       return {
         doc,
-        lines: doc.services.length === 0 ? ['No services yet. Add one with gbrain services add <service> --url <https address>.'] : [
+        lines: [...(doc.unencrypted_logins_allowed_at ? [`Logins and keys are saved without encryption (allowed since ${doc.unencrypted_logins_allowed_at}).`] : []), ...(doc.services.length === 0 ? ['No services yet. Add one with gbrain services add <service> --url <https address>.'] : [
           ...doc.services.map(s => `${s.name}  ${s.url}  ${s.accounts.map(a => `${a.account} (${a.kind === 'oauth2' ? 'login' : 'key'})`).join(', ') || 'no login yet'}`),
           ...doc.grants.map(g => `  ${g.client} (${g.user}, brain ${g.brain}) ${[...(g.tools.length ? [`reads ${g.tools.join(', ')}`] : []), ...(g.writes?.length ? [`changes data with ${g.writes.join(', ')}`] : [])].join(', ')} in ${g.service} as ${g.account}`),
-        ],
+        ])],
       };
     }
   }
