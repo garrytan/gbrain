@@ -449,7 +449,7 @@ async function takeAway(deps: HideDeps, batch: readonly HiddenPage[], hidden: Re
   }
   const gone = batch.filter((p) => !p.keep && guards.get(p.slug)?.ok !== false).map((p) => p.slug);
   const [soft, erased] = await maintenanceTransaction(deps.engine, async (tx) => {
-    const taken = gone.filter((slug) => !hidden.has(slug));
+    const taken = batch.filter((p) => !p.keep && !hidden.has(p.slug)).map((p) => p.slug);
     let erase: string[] = [], reviewed = false;
     await keepingOrigins(tx, deps.sourceId, taken, async () => {
       if (!await keepDeletedPages(tx, deps.sourceId, taken)) {

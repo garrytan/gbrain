@@ -420,10 +420,11 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(await box.rows()).toEqual([]);
   }), 120_000);
 
-  if (mode === 'unmanaged') test('a sync under a folder claim nobody reviewed keeps every page it takes away', () => each(mode, async (engine) => {
+  if (mode === 'unmanaged') for (const edited of [false, true]) test(`a sync under a folder claim nobody reviewed keeps every page it takes away${edited ? ', one with an edit in its file too' : ''}`, () => each(mode, async (engine) => {
     const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
     await box.sync();
-    const { slug } = await box.only();
+    const { slug, source_path } = await box.only();
+    if (edited) writeFileSync(join(box.dir, source_path!), `${readFileSync(join(box.dir, source_path!), 'utf8')}\nWritten in the file.\n`);
     const trashed = [starred({ labels: ['TRASH', 'STARRED'] }), PEER];
     await keepingDeletions(true, () => box.sync(trashed));
     const later = async () => {
@@ -433,6 +434,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     };
     expect(await box.live()).toEqual([]);
     expect(await later()).toEqual([slug]);
+    if (edited) return;
     await box.op('restore_page', { slug, detach: true });
     await box.sync([promo(), PEER], true);
     expect(await box.live()).toEqual([]);
