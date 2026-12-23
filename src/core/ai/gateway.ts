@@ -63,7 +63,7 @@ import { resolveModelDetailed, resolveEffectiveChatModel, resolveEffectiveExpans
 import { readLegacyModelPin } from './legacy-model-pin.ts';
 import { repairToolPairing, recordToolLoopResult, type ToolLoopDoomDecision, type ToolLoopDoomController } from './gateway-tool-pairing.ts';
 export { repairToolPairing, type ToolLoopDoomDecision, type ToolLoopDoomController };
-import { clearGatewayModelSources, gatewayModelSource, gatewaySettings, setGatewayModelSource, type GatewaySettings } from './gateway-model-sources.ts';
+import { clearGatewayModelSources, gatewayModelSource, gatewaySettings, getGatewayModelSource, setGatewayModelSource, type GatewaySettings } from './gateway-model-sources.ts';
 import { parseLlmJson } from '../llm-json.ts';
 import type { BrainEngine } from '../engine.ts';
 import { dimsProviderOptions } from './dims.ts';
@@ -640,10 +640,7 @@ async function resolveGatewayModels(reader: GatewaySettings, cfg = requireConfig
   // OpenAI key is live, and stops freezing provider choice when it isn't.
   // Only with no pin does a DB-plane chat_model/expansion_model (#6795) apply.
   const needsFileCfg = (s: string) => s === 'tier_default' || s === 'fallback';
-  let fileCfg: GBrainConfig | null = null;
-  if (needsFileCfg(chatDetailed.source) || needsFileCfg(expansionDetailed.source)) {
-    fileCfg = reader.file();
-  }
+  const fileCfg = needsFileCfg(chatDetailed.source) || needsFileCfg(expansionDetailed.source) ? reader.file() : null;
   const env = cfg.env ?? process.env;
   const chatEffective = needsFileCfg(chatDetailed.source) ? resolveEffectiveChatModel(fileCfg, env) : null;
   const expansionEffective = needsFileCfg(expansionDetailed.source) ? resolveEffectiveExpansionModel(fileCfg, env) : null;
@@ -659,13 +656,16 @@ async function resolveGatewayModels(reader: GatewaySettings, cfg = requireConfig
   const expansion = resolveConfiguredModelId(newExpansion, cfg.expansion_model ?? DEFAULT_EXPANSION_MODEL, Boolean(dbExpansion || expansionDetailed.source === 'env' || expansionEffective?.source === 'file_pin' || expansionEffective?.source === 'env_model'));
   const chat = resolveConfiguredModelId(newChat, cfg.chat_model ?? DEFAULT_CHAT_MODEL, Boolean(dbChat || chatDetailed.source === 'env' || chatEffective?.source === 'file_pin' || chatEffective?.source === 'env_model'));
 
-  // Discovery may only swap one OpenAI model for another: a call on its way there never moves to another provider.
-  if (install === 'openai' && [[cfg.expansion_model, expansion.full], [cfg.chat_model, chat.full]].some(([now, next]) => now !== next && !(now?.startsWith('openai:') && next?.startsWith('openai:')))) return cfg;
+  const expansionSource = dbExpansion ? { source: 'config_key' as const, origin: 'expansion_model' } : gatewayModelSource('expansion', expansionDetailed, expansionEffective);
+  const chatSource = dbChat ? { source: 'config_key' as const, origin: 'chat_model' } : gatewayModelSource('chat', chatDetailed, chatEffective);
+  // Discovery only moves a setting's own OpenAI model to a newer one: never to another provider, never to what another setting names.
+  const newer = (kind: 'expansion' | 'chat', now = '', next: string, origin: string) => now === next || (now.startsWith('openai:') && next.startsWith('openai:') && getGatewayModelSource(kind, now)?.origin === origin);
+  if (install === 'openai' && !(newer('expansion', cfg.expansion_model, expansion.full, expansionSource.origin) && newer('chat', cfg.chat_model, chat.full, chatSource.origin))) return cfg;
   const resolved = { ...cfg, expansion_model: expansion.full, chat_model: chat.full };
   if (!install) { if (expansion.error ?? chat.error) throw (expansion.error ?? chat.error); return resolved; }
   processState.config = resolved;
-  setGatewayModelSource('expansion', expansion.full, dbExpansion ? { source: 'config_key', origin: 'expansion_model' } : gatewayModelSource('expansion', expansionDetailed, expansionEffective));
-  setGatewayModelSource('chat', chat.full, dbChat ? { source: 'config_key', origin: 'chat_model' } : gatewayModelSource('chat', chatDetailed, chatEffective));
+  setGatewayModelSource('expansion', expansion.full, expansionSource);
+  setGatewayModelSource('chat', chat.full, chatSource);
   processState.modelCache.clear(); clearQueryEmbedCache(); processState.shrink.clear();
   if (expansion.error ?? chat.error) throw (expansion.error ?? chat.error);
   return processState.config;

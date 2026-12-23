@@ -168,15 +168,15 @@ export interface DatabaseTarget {
 /**
  * `env`: libpq variables fill what the URL leaves out. Every part is kept as the driver uses it (vendor/postgres
  * parseOptions): the path undecoded, the last value of a repeated parameter, the case of a Unix socket directory. A
- * URL that names several hosts, each with or without its own port, is compared whole, with every such variable.
+ * target of several hosts (in the URL or PGHOST), each with or without its own port, is compared whole, with every such variable.
  */
 export function databaseTarget(databaseUrl: string, env: Record<string, string | undefined> = {}): DatabaseTarget {
   let url: URL | null;
   try { url = new URL(databaseUrl); } catch { url = null; }
-  if (!url || /,|%2c/i.test(url.hostname)) return { protocol: 'unparsed', host: sha256([databaseUrl, ...['PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSERNAME', 'PGUSER'].map(name => env[name] ?? '')].join('\0')), port: '', database: '', user: '', params: '' };
+  const host = url?.hostname || env.PGHOST || '';
+  if (!url || /,|%2c/i.test(host)) return { protocol: 'unparsed', host: sha256([databaseUrl, ...['PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSERNAME', 'PGUSER'].map(name => env[name] ?? '')].join('\0')), port: '', database: '', user: '', params: '' };
   const params = Object.fromEntries([...url.searchParams].filter(([key]) => !DRIVER_URL_PARAMS.has(key)));
   const byName = Object.entries(params).sort(([a], [b]) => a.toLowerCase().localeCompare(b.toLowerCase()));
-  const host = url.hostname || env.PGHOST || '';
   const user = decodeURIComponent(url.username) || env.PGUSERNAME || env.PGUSER || '';
   return {
     protocol: url.protocol === 'postgres:' ? 'postgresql:' : url.protocol,
@@ -289,13 +289,14 @@ export function cliSocketIdentityMismatch(serve: CliSocketIdentity, cli: CliSock
  * Call it as the socket opens; the function it returns names the first variable an answer can depend on whose value in
  * `env` has changed since. loadConfig() fills process.env from ~/.gbrain/.env while the serve runs and never takes a
  * value back out, so a line added there and removed again would leave the serve on a setting no caller has.
+ * (`claudeLoginMismatch` reads its variables on every request.)
  */
 export function behaviorEnvWatch(env: Record<string, string | undefined>): () => string | null {
-  const names = [...READ_BEHAVIOR_ENV, ...providerEnv(), ...CLAUDE_LOGIN_ENV];
+  const names = [...READ_BEHAVIOR_ENV, ...providerEnv()];
   const opened = names.map(name => env[name]);
   return () => {
     const changed = names.find((name, i) => env[name] !== opened[i]);
-    return changed ? `${SECRET_PROVIDER_ENV.test(changed) && providerEnv().includes(changed) ? 'provider key' : 'env'} ${changed}` : null;
+    return changed ? `${SECRET_PROVIDER_ENV.test(changed) ? 'provider key' : 'env'} ${changed}` : null;
   };
 }
 

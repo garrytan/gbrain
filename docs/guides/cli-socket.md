@@ -79,8 +79,8 @@ refusal, which always prints a notice):
   database target is the host, database, user (from the URL, or from `PGHOST`,
   `PGPORT`, `PGDATABASE` and `PGUSER` where it leaves them out) and every URL
   parameter Postgres receives as a session setting (`options`, `search_path`),
-  each spelled as the driver uses it (`/brain` and `/%62rain` differ; a URL
-  with several hosts is compared whole, with those variables),
+  each spelled as the driver uses it (`/brain` and `/%62rain` differ; a
+  list of several hosts is compared whole, with those variables),
   never the password or driver-only parameters such as `prepare=`, `sslmode`
   or `application_name`. The port must match too, except on a Supabase Supavisor
   pooler host (`*.pooler.supabase.com`), where the same host and user name the

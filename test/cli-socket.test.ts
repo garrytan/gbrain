@@ -197,6 +197,9 @@ describe('identity', () => {
     expect(cliSocketIdentityMismatch(at(several, { PGDATABASE: 'brain' }), at(several, { PGDATABASE: 'brain' }))).toBeNull();
     const pooled = 'postgresql://postgres.project-a@db.acme-example.test,aws-0-region-a.pooler.supabase.com';
     expect(cliSocketIdentityMismatch(at(`${pooled}:5432/postgres`), at(`${pooled}:6543/postgres`))).toBe('database host');
+    for (const list of ['db-a.acme-example.test,aws-0-region-a.pooler.supabase.com', 'db-a.acme-example.test,db-b.acme-example.test:5433']) {
+      expect(cliSocketIdentityMismatch(at('postgresql:///brain', { PGHOST: list, PGPORT: '5432' }), at('postgresql:///brain', { PGHOST: list, PGPORT: '6543' })), list).toBe('database host');
+    }
     // The driver gives a host without its own port PGPORT, whatever port the last host names.
     const lastPort = 'postgresql://alice-example@db-a.acme-example.test,db-b.acme-example.test:5433/brain';
     expect(cliSocketIdentityMismatch(at(lastPort, { PGPORT: '5433' }), at(lastPort, { PGPORT: '5999' }))).toBe('database host');
@@ -639,10 +642,12 @@ describe('serve listener', () => {
       const { path } = await start();
       const ask = () => exchangeCliSocket(path, request(serveIdentity()), 5_000);
       expect(await ask()).toEqual({ frame: okFrame });
-      for (const [name, part] of [['GBRAIN_SEARCH_EXCLUDE', 'env'], ['VOYAGE_API_KEY', 'provider key'], ['CLAUDE_CONFIG_DIR', 'env']] as const) {
+      for (const [name, part] of [['GBRAIN_SEARCH_EXCLUDE', 'env'], ['VOYAGE_API_KEY', 'provider key']] as const) {
         await withEnv({ [name]: 'synthetic' }, async () => expect(await ask()).toEqual({ reason: `refused (identity_mismatch): ${part} ${name}` }));
         expect(await ask()).toEqual({ frame: okFrame });
       }
+      // The claude login is compared per request, only when a model runs through that command.
+      await withEnv({ CLAUDE_CONFIG_DIR: 'synthetic' }, async () => expect(await ask()).toEqual({ frame: okFrame }));
     });
   });
 
