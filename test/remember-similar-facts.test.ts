@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -29,6 +29,7 @@ function vector(text: string): number[] {
 for (const backend of testBackends()) {
   describe(`${backend}: remember names similar facts and ends none`, () => {
     let engine: BrainEngine;
+    let close: () => Promise<void>;
     let entity = '';
     let pages = 0;
     const run = Date.now().toString(36);
@@ -51,17 +52,16 @@ for (const backend of testBackends()) {
     beforeAll(async () => {
       withVectors();
       if (backend === 'postgres') {
-        const pg = new PostgresEngine();
-        await pg.connect({ database_url: requirePostgresTestDatabase() });
-        engine = pg;
+        ({ engine, close } = await isolatedPersistencePostgres(requirePostgresTestDatabase()));
       } else {
         const lite = new PGLiteEngine();
         await lite.connect({});
+        await lite.initSchema();
         engine = lite;
+        close = () => lite.disconnect();
       }
-      await engine.initSchema();
     }, 180_000);
-    afterAll(async () => { __setEmbedTransportForTests(null); resetGateway(); await disposePersistenceConsumer(engine); await engine.disconnect(); });
+    afterAll(async () => { __setEmbedTransportForTests(null); resetGateway(); await disposePersistenceConsumer(engine); await close(); });
     beforeEach(async () => {
       configureGateway({ embedding_model: 'voyage:voyage-4', embedding_dimensions: DIM, env: {} });
       entity = `companies/similar-example-${++pages}-${run}`;
