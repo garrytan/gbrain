@@ -128,6 +128,16 @@ const CASES: Case[] = [
       await b.put('notes/original', NOTES);
       await purgePage(b, 'notes/original');
     }, pages: [], facts: [] },
+  { name: 'a withdrawn purge, then a new page of that name was purged: the older page stays',
+    before: async b => { await b.put('notes/original', NOTES); },
+    after: async b => {
+      await purgePage(b, 'notes/original');
+      await opOf('unpurge_page').handler(b.ctx, { slug: 'notes/original', source_id: b.sourceId });
+      await b.put('notes/original', NOTES);
+      await renameOriginal(b);
+      await b.put('notes/original', RENEWED);
+      await purgePage(b, 'notes/original');
+    }, pages: ['notes/original'], facts: [`notes/original: ${CLAIM}`], undecided: true },
 ];
 
 async function restored(home: string, root: string): Promise<{ pages: string[]; facts: string[] }> {

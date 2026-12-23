@@ -28,7 +28,14 @@ export function standingLines(lines: readonly PurgeMirrorLine[]): PurgeMirrorLin
   const withdrawn = withdrawnIn(lines);
   return lines.filter(l => !withdrawn.has(l.request));
 }
-const withdrawnIn = (lines: readonly PurgeMirrorLine[]): ReadonlySet<string> => new Set(lines.filter(l => l.kind === 'withdrawn').map(l => l.request));
+/** Withdrawn purges, without those whose page came back with the same content and was purged again: a backup from before both holds the first page. */
+function withdrawnIn(lines: readonly PurgeMirrorLine[]): ReadonlySet<string> {
+  const withdrawn = new Set(lines.filter(l => l.kind === 'withdrawn').map(l => l.request));
+  const pages = lines.filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && l.scope === 'page'), standing = pages.filter(l => !withdrawn.has(l.request));
+  for (const old of pages) if (withdrawn.has(old.request) && standing.some(l => pages.indexOf(l) > pages.indexOf(old) && l.source_id === old.source_id && l.source_incarnation === old.source_incarnation
+    && l.slug === old.slug && l.content_hashes?.some(hash => old.content_hashes?.includes(hash)))) withdrawn.delete(old.request);
+  return withdrawn;
+}
 
 export const PURGE_MIRROR_FILE = 'purge-events.jsonl';
 export const purgeMirrorPath = (home = configDir()) => join(home, PURGE_MIRROR_FILE);
