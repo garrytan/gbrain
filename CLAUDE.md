@@ -49,7 +49,7 @@ Ask this before "is it correct?", when you write a change and when you review on
 
 - **Let the agent decide what words mean.** Code that decides it (word lists, patterns, classifiers) needs a concrete reason: speed on every search, working without a model, or harm that can't be undone. "Predictable" and "easier to test" don't count.
 - **Such code must beat an agent that uses plain search,** on naturally worded questions its author hasn't seen. If it doesn't, delete it.
-- **There is one private mark, and the user or their agent sets it.** GBrain never guesses it or scans for it, but what GBrain itself writes from a private page is saved private too. Without the mark, anyone the owner added to the brain or source can read the page. Add no other labels, reader limits or privacy classifiers.
+- **There is one private mark, and the user or their agent sets it.** GBrain never guesses it or scans for it, but what GBrain itself writes from a private page has to be saved private too. Without the mark, anyone the owner added to the brain or source can read the page. Add no other labels, reader limits or privacy classifiers.
 
 ## PR acceptance, fix waves, and test capture
 
