@@ -101,14 +101,15 @@ export async function buildConvergenceReceipt(engine: BrainEngine, level: Shadow
   // #13107: a set the last pass withheld is judged against the pages of that time, as the pass does.
   const record = deletes.length ? await readDeletesWithheld(engine, level.sourceId, level.incarnation) : null;
   const old = (entry: ShadowPath) => entry.pageId === null || entry.pageId <= (record?.newest_page ?? Infinity);
-  const before = !record ? level.reconcilable : record.scoped ? level.paths.filter(entry => entry.pageId !== null && old(entry)).length : record.reconcilable;
+  const before = !record || record.trip === 'moved_files' ? level.reconcilable : record.scoped ? level.paths.filter(entry => entry.pageId !== null && old(entry)).length : record.reconcilable;
   const population = pagesBeforeArrivals(level.reconcilable, before);
   const ratio = population ? deletes.length / population : 0;
   const trip = caps ? syncDeleteTripOf({ deletes: deletes.length, pages: level.reconcilable }, { deletes: deletes.filter(old).length, pages: before }, caps) : null;
   const tripped = trip !== null;
   const verdict = !tripped ? 'apply' : massReconcileAllowed() ? 'allowed_by_env' : 'withheld';
   // #14041: the pass keeps the old pages of moved files while a withheld record stands.
-  const kept = new Set(verdict === 'withheld' ? deletes : record && !tripped && !massReconcileAllowed() ? await movedDeletes(engine, level, deletes) : []);
+  const kept = new Set(verdict === 'withheld' ? deletes : record && !tripped && !massReconcileAllowed() ? (await movedDeletes(engine, level, deletes)).keys() : []);
+  const going = verdict === 'withheld' ? deletes : deletes.filter(entry => !kept.has(entry));
   for (const entry of level.paths) {
     let key: ConvergenceClassKey = entry.result.inFlight ? 'in_flight' : entry.result.cls;
     if (key === 'keep_db' || (key === 'db_ahead' && entry.result.keepDbWrite)) {
@@ -167,7 +168,7 @@ export async function buildConvergenceReceipt(engine: BrainEngine, level: Shadow
     if (list.length >= opts.sampleCap) continue;
     list.push({ path: show(entry.path), ...(opts.redactPaths || !entry.slug ? {} : { slug: entry.slug }), reason: reasonOf(entry), action });
   }
-  const sortedDeletes = deletes.map(entry => entry.path).sort();
+  const sortedDeletes = going.map(entry => entry.path).sort();
   const setHash = sortedDeletes.length ? sha256(sortedDeletes.join('\0')) : null;
   const deleteSamples = sortedDeletes.slice(0, opts.sampleCap).map(show);
   const settled = keyed.filter(({ entry, key }) => entry.result.settled || key === 'keep_db_pending' || key === 'deletes_withheld').length;
@@ -187,7 +188,7 @@ export async function buildConvergenceReceipt(engine: BrainEngine, level: Shadow
     keep_db_admitted: keepDbAdmitted, keep_db_pending: counts.keep_db_pending ?? 0, keep_db_authorized: keepDbAdmitted,
     db_ahead: dbAhead, db_ahead_by_prefix: dbAhead.by_prefix, full_skipped_db_ahead: fullSkipped,
     legacy_twin_pairs: twins, legacy_unverified: counts.legacy_unverified ?? 0, legacy_pageless: level.paths.filter(entry => entry.legacyPageless && entry.result.cls === 'legacy_same').length,
-    deletes: { count: deletes.length, reconcilable: population, ratio: Math.round(ratio * 1000) / 1000, verdict, set_hash: setHash, samples: deleteSamples },
+    deletes: { count: going.length, reconcilable: population, ratio: Math.round((population ? going.length / population : 0) * 1000) / 1000, verdict, set_hash: setHash, samples: deleteSamples },
     deletes_withheld: verdict === 'withheld' ? { count: deletes.length, ratio: Math.round(ratio * 1000) / 1000, set_hash: setHash, samples: deleteSamples, trip: trip!, caps: caps! }
       : kept.size ? { count: kept.size, ratio: Math.round(kept.size / population * 1000) / 1000, set_hash: deleteSetHash([...kept].map(entry => entry.path)), samples: [...kept].map(entry => entry.path).sort().slice(0, opts.sampleCap).map(show), trip: 'moved_files', caps: caps! } : null,
     samples, settle_mismatch: [], episode: null, admission: null, last_full_at: null, redacted: opts.redactPaths,

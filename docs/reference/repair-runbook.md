@@ -1983,7 +1983,7 @@ timeline, each in order, its type, its tags and every frontmatter key except `sl
 edit. A move whose lines changed stays held.
 
 A sync that withheld these pages' deletion keeps the ones this repair leaves, and names them, until each is joined or
-deleted by hand (`deletes_withheld` with `trip: moved_files` in `gbrain sync status --source <id> --json`). So a repair
+deleted by hand with `gbrain delete <slug>` (`deletes_withheld` with `trip: moved_files` in `gbrain sync status --source <id> --json`). So a repair
 that stops halfway loses nothing. To join a page whose lines changed, add the old lines to the moved file for now, commit,
 sync and preview again; the lines can come out again afterwards.
 

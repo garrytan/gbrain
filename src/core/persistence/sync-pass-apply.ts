@@ -257,6 +257,8 @@ function knownUnpaired(level: ShadowLevel, state: PassApplyState, arrivals: Read
   return state.unpaired.head === level.head && [...arrivals].every(arrival => state.unpaired.arrivals.has(arrival)) ? state.unpaired.paths : new Set();
 }
 
+const countMoved = (found: ReadonlyMap<ShadowPath, 'moved' | 'unknown'>) => [...found.values()].filter(verdict => verdict === 'moved').length;
+
 /** #13107: the source's pages before new files came in: when the pass started, or when a pass first withheld deletions. */
 async function pagesAtStart(level: ShadowLevel, state: PassApplyState, record: DeletesWithheld | null): Promise<{ pages: number; newest: number }> {
   if (state.newestPage === undefined) {
@@ -280,12 +282,13 @@ async function pagesAtStart(level: ShadowLevel, state: PassApplyState, record: D
  * The caps hold for the whole pass: pages an earlier round deleted count with this round's. New files never make missing
  * ones look few: the deletes are also judged against the pages the source had when the pass started, and when a pass first
  * withheld them. The record keeps that count until the trip clears, so a remote pass writes it too (it only ever keeps pages).
- * #14041: while a record stands, deletes under the limits go through except the old pages of files that moved
- * (sync-moved-deletes.ts); the record then names those. Returns whether a limit withheld them all.
+ * #14041: while a record stands, deletes under the limits go through except the old pages of files that moved, or may have
+ * (sync-moved-deletes.ts). The record then names those (`moved_files`), and since no limit holds anything back any more, it says
+ * nothing about how many pages later deletes are judged against. Returns whether a limit withheld them all.
  */
 async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState, carried?: ReadonlySet<ShadowPath>): Promise<boolean> {
   const record = await readDeletesWithheld(engine, level.sourceId, level.incarnation);
-  const start = await pagesAtStart(level, state, record), old = (page: { pageId: number | null }) => page.pageId === null || page.pageId <= start.newest;
+  const start = await pagesAtStart(level, state, record?.trip === 'moved_files' ? null : record), old = (page: { pageId: number | null }) => page.pageId === null || page.pageId <= start.newest;
   const arriving = new Map<string, number>();
   for (const entry of await filterYielding(level.paths, entry => entry.result.action === 'import' && !entry.state.page && !!entry.state.level)) {
     arriving.set(entry.state.level!, (arriving.get(entry.state.level!) ?? 0) + 1);
@@ -323,28 +326,30 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
   const keepsMoved = !tripped && !!record && deletes.length > 0 && (input.remote || !massReconcileAllowed());
   const waits = (tripped || keepsMoved) && !carried && input.admission === 'normal' && fresh.size > 0 && deletes.some(entry => !known.has(entry.path));
   if (waits) { state.passed = null; return false; }
-  const kept = tripped ? deletes : keepsMoved ? await movedDeletes(engine, level, deletes) : [];
+  const found = keepsMoved ? await movedDeletes(engine, level, deletes) : null;
+  const kept = tripped ? deletes : [...found?.keys() ?? []];
   state.passed = deletes.length - kept.length;
   state.withheldCount = kept.length;
   for (const entry of kept) settleAs(entry, { settled: true, action: 'none', withheld: true });
-  if (kept.length && !tripped && scoped) { state.withheld = record; return false; }
+  if (kept.length && !tripped && !input.configured) { if (!input.remote) state.withheld = record; return false; }
   if (kept.length) {
     const paths = kept.map(entry => entry.path).sort(), set_hash = deleteSetHash(paths);
-    const moved = !tripped ? kept.length : record?.set_hash === set_hash && record.moved !== undefined ? record.moved
-      : (await movedDeletes(engine, level, deletes.slice(0, MOVED_DELETES_READ))).length;
+    const moved = found ? countMoved(found) : record?.set_hash === set_hash && record.moved !== undefined ? record.moved
+      : countMoved(await movedDeletes(engine, level, deletes.slice(0, MOVED_DELETES_READ)));
     await engine.transaction(async tx => {
       await assertDrainLease(tx, level.sourceId);
       const withheld = await writeDeletesWithheld(tx, { sourceId: level.sourceId, incarnation: level.incarnation, target: level.head, count: kept.length,
         reconcilable: scoped && record && !record.scoped ? record.reconcilable : population, ratio: population ? kept.length / population : 1, set_hash, samples: paths, trip: tripped ? trip! : 'moved_files', caps: caps!, moved,
-        newest_page: start.newest, scoped: scoped && (record === null || record.scoped === true) });
+        ...(tripped ? { newest_page: start.newest } : {}), scoped: scoped && (record === null || record.scoped === true) });
       if (!input.remote) state.withheld = withheld;
     });
     return tripped;
   }
   if (input.remote) return false;
-  // A file taken for a move may still not land on its page, so the record goes only once a round has no move left. A pass over
+  // A file taken for a move may still not land on its page, so the record goes only once a round has no move left, and no
+  // write is open on a page whose file is gone: that page is judged once the write ends. A pass over
   // a narrower selection doesn't see every missing file, so it leaves the record to one that does.
-  if (record && (carried || moves > 0 || scoped)) { state.withheld = record; return false; }
+  if (record && (carried || moves > 0 || scoped || level.paths.some(entry => entry.result.inFlight && entry.result.action === 'delete'))) { state.withheld = record; return false; }
   state.withheld = null;
   if (!record) return false;
   await engine.transaction(async tx => { await assertDrainLease(tx, level.sourceId); await clearDeletesWithheld(tx, level.sourceId, level.incarnation); });

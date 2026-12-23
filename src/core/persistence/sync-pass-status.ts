@@ -168,11 +168,11 @@ export function passStatusState(row: PassRow, withheld: DeletesWithheld | null, 
 /** #7130: deleting pages is the user's decision, never an agent's: next is ask_user whatever the actor. */
 export function deletesWithheldNext(sourceId: string, withheld?: Pick<DeletesWithheld, 'count' | 'trip' | 'moved'> | null): Action {
   // #14041: old pages of moved files: joining them comes before any deletion, which would take their links and history along.
-  if (withheld?.moved) {
-    const what = withheld.trip === 'moved_files' ? `${withheld.count} old page(s) of files that moved` : `${withheld.count} page(s) whose files are gone, ${withheld.moved} of them old pages of files that moved`;
+  if (withheld && (withheld.moved || withheld.trip === 'moved_files')) {
+    const what = withheld.trip === 'moved_files' ? `${withheld.count} old page(s) of files that moved, or that Git can't show were just deleted` : `${withheld.count} page(s) whose files are gone, ${withheld.moved} of them old pages of files that moved`;
     return { ask_user: true, argv: movedPagesPreviewArgv(sourceId), consent: [], actor: 'user', requires_exclusive: false,
       verify: { argv: ['gbrain', 'sync', 'status', '--source', sourceId, '--json'] },
-      user_message: `Sync of ${sourceId} kept ${what}, so a note may be in the brain twice. Nothing was deleted. Join them with ${movedPagesPreviewArgv(sourceId).join(' ')} (a preview; it lists what it can't join and why). An old page nobody needs goes with gbrain delete; GBRAIN_ALLOW_MASS_RECONCILE=1 gbrain sync --source ${sourceId} deletes all of them with their links and history.`,
+      user_message: `Sync of ${sourceId} kept ${what}. None of them was deleted, and a note may be in the brain twice. Join them with ${movedPagesPreviewArgv(sourceId).join(' ')} (a preview; it lists what it can't join and why). An old page nobody needs goes with gbrain delete <slug>; GBRAIN_ALLOW_MASS_RECONCILE=1 gbrain sync --source ${sourceId} deletes all of them with their links and history.`,
       why: 'The preview lists each old page with the page its file moved to (read-only); everything else of the source is synced.' };
   }
   return { ask_user: true, argv: ['gbrain', 'sync', '--source', sourceId, '--dry-run', '--json'], consent: [], actor: 'user', requires_exclusive: false,

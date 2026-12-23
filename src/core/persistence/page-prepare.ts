@@ -584,6 +584,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (options.deleting === true && content === null && await sourceCanonicalGit(engine, row.source_id)) {
       return await headBlob(root, path) === null ? undefined : { path, root, content: null, expectedBeforeHash: null };
     }
+    // #14041: a page whose file a commit already removed has no file left to delete.
+    if (options.deleting === true && content === null && await isHeadPathAbsent(root, path)) return undefined;
     await observeShadowDriftReason(engine, { row, reason: 'canonical_file_missing' });
     // #6696 (A12): tagged, so a producer can refuse this before admission and the receipt says which refusal it was.
     throw opError('source_changed', 'The canonical file was removed outside coordinated publication.',

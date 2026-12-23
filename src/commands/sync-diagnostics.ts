@@ -22,10 +22,10 @@ export function holdLine(item: GitHoldItem, verb: string): string {
 /** #7130: the one line for deletes a managed pass withheld; every sync output mode prints it (printHoldNotes). */
 export function deletesWithheldLine(w: NonNullable<SyncResult['deletes_withheld']>): string {
   // #14041: old pages of moved files are joined, not deleted; the line names them.
-  if (w.moved) {
+  if (w.moved || w.trip === 'moved_files') {
     const names = `${w.samples.slice(0, MOVED_LINE_PAGES).join(', ')}${w.count > MOVED_LINE_PAGES ? ` and ${w.count - MOVED_LINE_PAGES} more` : ''}`;
-    return `  Kept ${w.count} page(s) whose files are gone${w.trip === 'moved_files' ? ' because the files moved' : `; ${w.moved} of the files moved`}: ${names}. Nothing was deleted, and a moved note may be in the brain twice. `
-      + `To join each with its new page, preview: gbrain repair moved-pages --source ${w.source_id}. To delete them with their links and history instead: `
+    return `  Kept ${w.count} page(s) whose files are gone${w.trip === 'moved_files' ? ', because the files moved or Git can\'t show they were just deleted' : `; ${w.moved} of the files moved`}: ${names}. None of them was deleted, and a moved note may be in the brain twice. `
+      + `To join each with its new page, preview: gbrain repair moved-pages --source ${w.source_id}. To delete one with its links and history: gbrain delete <slug>. To delete them all: `
       + `GBRAIN_ALLOW_MASS_RECONCILE=1 gbrain sync --source ${w.source_id} on the brain host. Details: gbrain sync status --source ${w.source_id}`;
   }
   const what = `${w.count} delete(s) of ${w.reconcilable} file-backed page(s) (${syncDeleteTripText(w.trip ?? 'mass_ratio',

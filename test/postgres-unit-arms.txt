@@ -1269,6 +1269,7 @@ test/sync-holds-only-converge-7327.test.ts
 test/sync-holds-wave-gbra133.test.ts
 test/sync-import-provenance-disk.test.ts
 test/sync-inexact-rename-6729.test.ts
+test/sync-keeps-moved-pages-14041.test.ts
 test/sync-landing-gaps.test.ts
 test/sync-legacy-edit-import-7338.test.ts
 test/sync-legacy-holds.test.ts

@@ -179,10 +179,13 @@ function commitChanges(root: string, commit: string): { renames: Map<string, str
   return { renames, blobs, written };
 }
 
-/** Per path of `deleted`, the path the commit that deleted it renamed it to (one diff-tree per commit). */
-export function readRenames(root: string, deleted: ReadonlyArray<{ path: string; commit: string }>): Map<string, string> {
-  const renames = new Map<string, string>(), changes = new Map([...new Set(deleted.map(item => item.commit))].map(commit => [commit, commitChanges(root, commit)]));
-  for (const { path, commit } of deleted) { const target = changes.get(commit)?.renames.get(path); if (target) renames.set(path, target); }
+/** Per path of `deleted`, the path the commit that deleted it renamed it to, or null when Git could not read that commit (one diff-tree per commit). */
+export function readRenames(root: string, deleted: ReadonlyArray<{ path: string; commit: string }>): Map<string, string | null> {
+  const renames = new Map<string, string | null>(), changes = new Map([...new Set(deleted.map(item => item.commit))].map(commit => [commit, commitChanges(root, commit)]));
+  for (const { path, commit } of deleted) {
+    const change = changes.get(commit), target = change ? change.renames.get(path) : null;
+    if (target !== undefined) renames.set(path, target);
+  }
   return renames;
 }
 

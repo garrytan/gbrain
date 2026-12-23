@@ -5,7 +5,10 @@
  *   - while a withheld record stands, a sync keeps the old pages of files that moved, names them and the repair that joins them;
  *   - an ordinary deletion made in the meantime goes through, and so do old pages whose file was only deleted;
  *   - a file renamed twice still counts as moved;
- *   - a remote caller's sync keeps them as well;
+ *   - a remote caller's sync keeps them as well, and so does one over a narrower selection;
+ *   - a page goes only when Git shows a plain deletion: not when the move is uncommitted, its history is gone, a read fails,
+ *     a write is open on the page, the file moved on through another old page, or a common file name leaves it open;
+ *   - the limits count newer pages again, although the record stands, and one old page can be deleted by hand;
  *   - the pages go when the owner lets them, and the record goes when none is left;
  *   - a brain without such a record deletes as before.
  * Real PGLite (and Postgres when DATABASE_URL is set), a managed worktree with real Git commits.
@@ -30,6 +33,7 @@ import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const SYNC = { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true };
+const DRY = { sourceId: 'default', full: false, redactPaths: false, noEmbed: true, noExtract: true, noSchemaPack: true };
 const logger = { info() {}, warn() {}, error() {} };
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const NAMES = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'];
@@ -95,11 +99,15 @@ for (const backend of testBackends()) {
     expect(line).toContain('notes/beta.md, notes/delta.md');
     expect(line).toContain('gbrain repair moved-pages --source default');
     expect(await engine.executeRaw("SELECT p.slug FROM links l JOIN pages p ON p.id=l.to_page_id WHERE l.link_type='advises' AND p.deleted_at IS NULL")).toEqual([{ slug: 'notes/beta' }]);
+    git(root, 'rm', '-q', 'notes/other.md'); git(root, 'commit', '-qm', 'delete another');
+    expect(await dryRunConvergence(engine, DRY)).toMatchObject({ deletes: { count: 1, verdict: 'apply', samples: ['notes/other.md'] }, deletes_withheld: { count: 2, trip: 'moved_files' } });
+    git(root, 'revert', '--no-edit', 'HEAD');
     const status = await readSyncStatus(engine, 'default');
     expect(status.reason).toBe('deletes_withheld');
     expect(status.convergence).toMatchObject({ deletes_withheld: { count: 2, trip: 'moved_files' } });
 
-    expect(await dryRunConvergence(engine, { sourceId: 'default', full: false, redactPaths: false, noEmbed: true, noExtract: true, noSchemaPack: true })).toMatchObject({ deletes_withheld: { count: 2, trip: 'moved_files' } });
+    expect(line).toContain('None of them was deleted');
+    expect(await dryRunConvergence(engine, DRY)).toMatchObject({ deletes_withheld: { count: 2, trip: 'moved_files' } });
 
     // Later syncs keep them too, a full one included, and still follow a file that moves with an edit.
     const [before] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug='notes/stays'");
@@ -138,6 +146,124 @@ for (const backend of testBackends()) {
       expect(await live(engine)).toEqual([...NAMES.map(name => `moved-${name}`), 'beta', 'delta', 'other', 'stays'].sort());
     }
     expect((await sync(engine)).deletes_withheld).toMatchObject({ count: 2, trip: 'moved_files' });
+  }, opts(backend)), 240_000);
+
+  test(`${backend}: a sync over a narrower selection keeps an old page whose new file it leaves out`, () => managedBrain(async ({ engine, root }) => {
+    await leftTwice(engine, root);
+    await joinTheRest(engine, root, ['beta', 'delta']);
+    const narrow = await performManagedSync(engine, { ...SYNC, exclude: ['notes/moved-*'] });
+    expect(await live(engine)).toEqual(expect.arrayContaining(['beta', 'delta']));
+    expect(deletesWithheldLine(narrow.deletes_withheld!)).not.toContain('Nothing was deleted');
+    expect((await sync(engine)).deletes_withheld ?? { count: 2 }).toMatchObject({ count: 2 });
+    expect(await live(engine)).toEqual(expect.arrayContaining(['beta', 'delta']));
+  }, opts(backend)), 240_000);
+
+  test(`${backend}: the limits count pages that came after the record`, () => managedBrain(async ({ engine, root }) => {
+    await leftTwice(engine, root);
+    await engine.setConfig('sync.max_deletes', '500');
+    for (let i = 0; i < 30; i++) write(root, `notes/new-${i}.md`, note(`new${i}`));
+    commit(root, 'thirty notes');
+    expect((await sync(engine)).deletes_withheld).toMatchObject({ count: 5, trip: 'moved_files' });
+    for (let i = 0; i < 30; i++) git(root, 'rm', '-q', `notes/new-${i}.md`);
+    for (let i = 0; i < 60; i++) write(root, `notes/unrelated-${i}.md`, `---\ntitle: Something ${i}\n---\n\n${`widget-co ${i * 7} `.repeat(12)}\n`);
+    commit(root, 'a wrong checkout');
+    expect((await sync(engine)).deletes_withheld).toMatchObject({ count: 35, trip: 'mass_ratio' });
+    expect((await live(engine)).filter(slug => slug.startsWith('new-'))).toHaveLength(30);
+  }, opts(backend)), 240_000);
+
+  test(`${backend}: an old page with a write open on it stays once the write ends`, () => managedBrain(async ({ engine, root }) => {
+    await leftTwice(engine, root);
+    await joinTheRest(engine, root, ['beta']);
+    const requestId = randomUUID();
+    const asProtocol2 = (sql: string) => engine.transaction(async tx => { await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)"); await tx.executeRaw(sql, [requestId]); });
+    await asProtocol2(`INSERT INTO persistence_requests(principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,digest,authority,intent,intent_bytes,terminal_reservation,
+        state,execution_token,claim_expires_at)
+      SELECT 'local_cli','cli:example',$1::uuid,'submit_job','default',s.incarnation,p.id,p.slug,'d','{}'::jsonb,'{"kind":"managed_maintenance_adopt_fact_fence"}'::jsonb,1,16384,'running',gen_random_uuid(),now()+interval '1 hour'
+      FROM sources s JOIN pages p ON p.source_id=s.id WHERE s.id='default' AND p.slug='notes/beta'`);
+    write(root, 'notes/other.md', `${note('other')}Edited.\n`); commit(root, 'edit');
+    await sync(engine);
+    expect(await records(engine)).toBe(1);
+    await asProtocol2("UPDATE persistence_requests SET state='committed',execution_token=NULL,claim_expires_at=NULL,completed_at=now() WHERE request_id=$1::uuid");
+    expect((await sync(engine)).deletes_withheld).toMatchObject({ count: 1, trip: 'moved_files' });
+    expect(await live(engine)).toContain('beta');
+  }, opts(backend)), 240_000);
+
+  test(`${backend}: old pages stay when the history of the move is gone`, () => managedBrain(async ({ engine, root }) => {
+    await leftTwice(engine, root);
+    await engine.setConfig('sync.max_deletes', '500');
+    git(root, 'checkout', '-q', '--orphan', 'fresh'); git(root, 'commit', '-qm', 'one new first commit');
+    expect((await sync(engine)).deletes_withheld).toMatchObject({ count: 5, trip: 'moved_files' });
+    expect(await live(engine)).toEqual(expect.arrayContaining(NAMES));
+  }, opts(backend)), 240_000);
+
+  test(`${backend}: old pages stay while the move is not committed`, () => managedBrain(async ({ engine, root }) => {
+    await registerLocalWriter(engine, 'cli');
+    await engine.setConfig('sync.include_working_tree', 'true');
+    await sync(engine);
+    for (const name of NAMES) write(root, `notes/moved-${name}.md`, `${note(name)}One more line.\n`);
+    await sync(engine);
+    await engine.setConfig('sync.max_deletes', '3');
+    for (const name of NAMES) git(root, 'rm', '-q', `notes/${name}.md`);
+    expect((await sync(engine)).deletes_withheld).toMatchObject({ count: 5, trip: 'max_deletes' });
+    await engine.setConfig('sync.max_deletes', '500');
+    write(root, 'notes/other.md', `${note('other')}Edited.\n`);
+    expect((await sync(engine)).deletes_withheld).toMatchObject({ count: 5, trip: 'moved_files' });
+    expect(await live(engine)).toEqual(expect.arrayContaining(NAMES));
+  }, opts(backend)), 240_000);
+
+  test(`${backend}: a file that moved on through another old page, or whose second move Git can't read, keeps both`, () => managedBrain(async ({ engine, root }) => {
+    await leftTwice(engine, root);
+    const text = `${note('beta')}One more line.\n`, base = git(root, 'rev-parse', 'HEAD'), branch = git(root, 'rev-parse', '--abbrev-ref', 'HEAD');
+    write(root, 'notes/final-beta.md', `${text}And another.\n`); commit(root, 'copy'); await sync(engine);
+    const copy = git(root, 'rev-parse', 'HEAD');
+    git(root, 'checkout', '-q', '-b', 'second', base);
+    git(root, 'mv', 'notes/moved-beta.md', 'notes/between-beta.md'); write(root, 'notes/between-beta.md', `${text}And another.\n`); commit(root, 'move again');
+    const again = git(root, 'rev-parse', 'HEAD');
+    git(root, 'mv', 'notes/between-beta.md', 'notes/final-beta.md'); commit(root, 'and again');
+    git(root, 'merge', '-q', '-s', 'ours', '-m', 'merge', copy); git(root, 'branch', '-f', branch, 'HEAD'); git(root, 'checkout', '-q', branch);
+    await sync(engine);
+    await engine.setConfig('sync.max_deletes', '500');
+    // Git can't answer for the second move only.
+    const bin = join(root, '..', 'bin'); mkdirSync(bin);
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *diff-tree*-M*"${again}^"*) exit 1;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    write(root, 'notes/other.md', `${note('other')}Edited.\n`); commit(root, 'edit');
+    const unread = await withEnv({ PATH: `${bin}:${process.env.PATH}` }, () => sync(engine));
+    expect(unread.deletes_withheld).toMatchObject({ count: 6, trip: 'moved_files', moved: 4 });
+    write(root, 'notes/other.md', `${note('other')}Edited again.\n`); commit(root, 'edit again');
+    expect((await sync(engine)).deletes_withheld).toMatchObject({ count: 6, trip: 'moved_files', moved: 6 });
+    expect(await live(engine)).toEqual(expect.arrayContaining(['beta', 'moved-beta', 'final-beta']));
+  }, opts(backend)), 240_000);
+
+  test(`${backend}: a common file name leaves the move open, so the old page stays`, () => managedBrain(async ({ engine, root }) => {
+    for (let i = 0; i < 7; i++) { mkdirSync(join(root, `notes/p${i}`)); write(root, `notes/p${i}/profile.md`, note(`person${i}`)); }
+    commit(root, 'profiles');
+    await registerLocalWriter(engine, 'cli');
+    await sync(engine);
+    await engine.setConfig('sync.max_deletes', '0');
+    mkdirSync(join(root, 'notes/q0')); git(root, 'mv', 'notes/p0/profile.md', 'notes/q0/profile.md');
+    write(root, 'notes/q0/profile.md', '---\ntitle: Rewritten\n---\n\nNothing of the old text is left here.\n'); commit(root, 'move and rewrite');
+    expect((await sync(engine)).deletes_withheld).toMatchObject({ count: 1 });
+    await engine.setConfig('sync.max_deletes', '500');
+    write(root, 'notes/other.md', `${note('other')}Edited.\n`); commit(root, 'edit');
+    expect((await sync(engine)).deletes_withheld).toMatchObject({ count: 1, trip: 'moved_files' });
+    expect(await live(engine)).toContain('p0/profile');
+  }, opts(backend)), 240_000);
+
+  test(`${backend}: one old page can be deleted by hand, the others stay`, () => managedBrain(async ({ engine, ctx, root }) => {
+    await leftTwice(engine, root);
+    await joinTheRest(engine, root, ['beta', 'delta']);
+    const [page] = await engine.executeRaw<{ revision: string }>("SELECT knowledge_revision::text AS revision FROM pages WHERE slug='notes/beta'");
+    await cli(engine, () => operationsByName.delete_page!.handler(ctx, { slug: 'notes/beta', expected_revision: page!.revision, request_id: randomUUID() }));
+    write(root, 'notes/other.md', `${note('other')}Edited.\n`); commit(root, 'edit');
+    expect((await sync(engine)).deletes_withheld).toMatchObject({ count: 1, samples: ['notes/delta.md'] });
+    const pages = await live(engine);
+    expect(pages).not.toContain('beta');
+    expect(pages).toEqual(expect.arrayContaining(['delta', 'moved-beta']));
+    // A file only the working tree lost is still refused: HEAD holds it.
+    execFileSync('rm', [join(root, 'notes/stays.md')]);
+    const [stays] = await engine.executeRaw<{ revision: string }>("SELECT knowledge_revision::text AS revision FROM pages WHERE slug='notes/stays'");
+    await expect(cli(engine, () => operationsByName.delete_page!.handler(ctx, { slug: 'notes/stays', expected_revision: stays!.revision, request_id: randomUUID() }))).rejects.toThrow('removed outside coordinated publication');
   }, opts(backend)), 240_000);
 
   test(`${backend}: without a withheld record a sync deletes as before`, () => managedBrain(async ({ engine, root }) => {
