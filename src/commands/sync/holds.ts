@@ -236,10 +236,10 @@ export function legacyRefusal(result: Pick<ImportResult, 'status' | 'error' | 'r
 /** Records a hold for `path` (keeping a pending rename's identity) and reports it on stderr. */
 export async function recordLegacyHold(engine: BrainEngine, holds: LegacyHolds, input: {
   path: string; refusal: Pick<ContentRefusal, 'message' | 'key' | 'line'> & { code: GitHoldCode; reason?: GitHoldReason };
-  upstreamVersion: string | null; renameFrom?: SyncRename;
+  upstreamVersion: string | null; renameFrom?: SyncRename; replaceRenameFrom?: boolean;
 }): Promise<void> {
   const { path, refusal } = input;
-  const renameFrom = input.renameFrom ?? (holds.undone.has(path) ? undefined : holds.existing.get(path)?.meta.rename_from);
+  const renameFrom = input.replaceRenameFrom ? input.renameFrom : (input.renameFrom ?? holds.existing.get(path)?.meta.rename_from);
   const derived = resolveSlugForPath(path) || null;
   const [page] = renameFrom ? [] : await engine.executeRaw<{ id: number | string; slug: string }>(
     `SELECT id, slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (source_path=$2 OR slug=$3)
@@ -493,7 +493,8 @@ export async function holdStorageInvalidRename(
   const chainedFrom = input.renameFromOverride ?? owedRename(holds, input.from);
   const existingTo = owedRename(holds, input.to);
   const sameDestHold = existingTo && (existingTo.sourcePath === input.from || (input.oldSlug !== undefined && existingTo.slug === input.oldSlug)) ? existingTo : undefined;
-  if (existingTo && !sameDestHold && input.from !== input.to) holds.undone.add(input.to);
+  const supersedeDest = !!(existingTo && !sameDestHold && input.from !== input.to);
+  if (supersedeDest) holds.undone.add(input.to);
   const pending = chainedFrom ?? sameDestHold ?? pendingRename(holds, input.from, input.to);
   const page = pending
     ? undefined
@@ -507,6 +508,7 @@ export async function holdStorageInvalidRename(
     path: input.to,
     upstreamVersion: filePath ? currentVersion(filePath) ?? null : null,
     renameFrom,
+    replaceRenameFrom: supersedeDest,
     refusal: {
       code: 'rename_held',
       reason,
