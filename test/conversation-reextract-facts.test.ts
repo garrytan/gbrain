@@ -131,8 +131,10 @@ for (const backend of testBackends()) describe(`[${backend}]`, () => {
     else if (how === 'purged') await b.purge(await b.idOf(slug, gone));
     else await e.executeRaw('UPDATE facts SET expired_at=now(), superseded_by=$2 WHERE id=$1', [await b.idOf(slug, gone), await b.idOf(slug, kept)]);
     says(gone);
-    await b.put(slug, body(slug, ' Edited.')); await b.extract(slug);
+    await b.put(slug, body(slug, ' Edited.'));
+    const run = await b.extract(slug);
     expect(await b.active(slug)).toEqual([`world: ${kept}`]);
+    expect([run.facts_skipped_withdrawn, run.facts_skipped_purged]).toEqual([how === 'forgotten' ? 1 : undefined, how === 'purged' ? 1 : undefined]);
     const before = calls; await b.extract(slug);
     expect(calls).toBe(before);
   }, 60_000);

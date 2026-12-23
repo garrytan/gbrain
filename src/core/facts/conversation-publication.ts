@@ -803,12 +803,14 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     return { published, duplicates };
   };
   let { published, duplicates } = await select();
+  let leftOut = { purged: 0, withdrawn: 0 };
   if (retire && hasActive) {
     const facts = published.flatMap(({ row }) => OUTCOME_SOURCES.has(row.source) ? [] : [row]);
     const blocked = await blockedConversationClaims(tx, sourceId, slug, facts);
     if (facts.every((_, i) => blocked.purged.has(i) || blocked.withdrawn.has(i) || blocked.superseded.has(i))) {
       retire = false;
-      ({ published, duplicates } = await select());
+      leftOut = { purged: blocked.purged.size, withdrawn: blocked.withdrawn.size };
+      ({ published } = await select());
     }
   }
   const { deleted, ids, purged, unguarded, superseded } = await withWriteTrust(tx, derivation.trust, async () => {
@@ -838,7 +840,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   if (stored.some(({ row }) => row.source === TERMINAL_AUDIT_SOURCE)) await recordReextractMemo(tx, sourceId, slug); // #6764
   // Every committed publication starts the page's next generation, also one that changed no fact row.
   await bumpConversationPublicationSeq(tx, sourceId, slug);
-  return { deleted, facts_inserted: stored.filter(({ row }) => !OUTCOME_SOURCES.has(row.source)).length, duplicates_skipped: duplicates, purged_skipped: purged.size, ...(unguarded.size ? { withdrawn_skipped: unguarded.size } : {}), ...(gateBlocked ? { gate_blocked: true } : {}) };
+  return { deleted, facts_inserted: stored.filter(({ row }) => !OUTCOME_SOURCES.has(row.source)).length, duplicates_skipped: duplicates, purged_skipped: purged.size + leftOut.purged, ...(unguarded.size + leftOut.withdrawn ? { withdrawn_skipped: unguarded.size + leftOut.withdrawn } : {}), ...(gateBlocked ? { gate_blocked: true } : {}) };
 }
 
 /**
