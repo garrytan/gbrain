@@ -286,6 +286,10 @@ checked it yourself. A key with a passphrase has no fingerprint that gbrain can 
 **Each version is accepted by itself.** The first one you accept is the one in use. Another version of the same name joins the
 older ones when you accept it with `--version <version_id>`, and stays inactive until then.
 
+**Restored two backups of different ages one after the other, before accepting anything?** `gbrain custody get <name>` then
+gives the version from the backup you restored first, without saying that there is another one.
+`gbrain custody status <name>` lists all versions with their dates, and `get <name> --version <version_id>` gets the one you want.
+
 **When a backup lacks something, gbrain says what,** restores the rest and exits 1. Look for the missing ones in another
 backup.
 
