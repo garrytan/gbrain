@@ -105,6 +105,8 @@ function createFolder(out: string, source: string, roots: string[]): string {
 
 function assertOutside(real: string, out: string, source: string, roots: string[]): void {
   const inside = roots.map(canonicalizePathWithAncestors).flatMap(root => [root, gitRootAbove(root)]).find(root => root !== null && !relativeEscapesRoot(relative(root, real)));
+  const around = roots.map(canonicalizePathWithAncestors).find(root => !relativeEscapesRoot(relative(real, root)));
+  if (around && !inside) throw opError('invalid_params', `--out ${out} would hold the source folder ${around}, which is missing right now, so nothing was written.`, 'The next sync could import the recovered copies as notes. Name a new folder outside every source.', listFix(source));
   if (inside) throw opError('invalid_params', `--out ${out} is inside the source folder or Git checkout ${inside}, so nothing was written.`, 'The next sync could import the recovered copies as notes, and a commit could share them. Name a new folder outside every source.', listFix(source));
 }
 

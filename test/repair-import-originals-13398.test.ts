@@ -141,6 +141,12 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     rmSync(v.dir, { recursive: true });
     await expect(runRepairImportOriginals(v.engine, { source: S, out: v.dir })).rejects.toThrow('inside the source folder');
     expect(existsSync(v.dir)).toBe(false);
+    const team = join(v.root, '..', 'shared', 'notes');
+    mkdirSync(team, { recursive: true });
+    expect(await runManagedSourceLifecycle(v.engine, { operation: 'add', sourceId: 'team-example', path: team })).toMatchObject({ state: 'committed' });
+    rmSync(dirname(team), { recursive: true });
+    await expect(runRepairImportOriginals(v.engine, { source: S, out: dirname(team) })).rejects.toThrow('would hold the source folder');
+    expect(existsSync(dirname(team))).toBe(false);
     const checkout = join(v.root, '..', 'checkout');
     mkdirSync(join(checkout, 'docs'), { recursive: true });
     writeFileSync(join(checkout, 'docs/page.md'), 'A page.\n');
@@ -231,5 +237,7 @@ test('the command takes a source and never --apply', () => {
     expect(() => parseRepairArgs(args)).toThrow(`${flag} does not apply to gbrain repair import-originals`);
     expect({ args, readOnly: isCliReadOnlyConnect('repair', args) }).toEqual({ args, readOnly: true });
   }
-  for (const flag of ['--source', '--slug', '--only']) expect(isCliReadOnlyConnect('repair', ['file-drift', flag, 'import-originals', '--apply'])).toBe(false);
+  for (const flag of ['--source', '--slug', '--session', '--principal']) for (const args of [['file-drift', flag, 'import-originals', '--apply'], [flag, 'import-originals', 'agent-session-facts', '--apply', '--yes']]) {
+    expect({ args, readOnly: isCliReadOnlyConnect('repair', args) }).toEqual({ args, readOnly: false });
+  }
 });

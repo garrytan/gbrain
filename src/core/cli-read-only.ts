@@ -8,6 +8,17 @@
 import { isReadOnlyServeArgs } from './direct-pool-profile.ts';
 import type { EngineKind } from './sql-engine-kind.ts';
 
+/** The flags of `gbrain repair` that take no value; `parseRepairArgs` reads every other one with the token after it. */
+export const REPAIR_BOOLEAN_FLAGS: ReadonlySet<string> = new Set(['--apply', '--dry-run', '--all', '--json', '--no-embed', '--include-ambiguous', '--include-cross-entity', '--diff', '--yes', '--no-llm', '--all-drifted', '--include-failures', '--force', '--close', '--held', '--allow-without-owner', '--propose', '--whole-class']);
+
+/** The kind `gbrain repair` is asked for: its first token that is neither a flag nor a flag's value. */
+function repairKind(args: readonly string[]): string | undefined {
+  return args.find((token, at) => {
+    const before = args[at - 1];
+    return !token.startsWith('-') && !(before?.startsWith('-') && !before.includes('=') && !REPAIR_BOOLEAN_FLAGS.has(before));
+  });
+}
+
 function serveSupportsReadOnlyConnect(kind: EngineKind | undefined): boolean {
   if (!kind) return false;
   switch (kind) {
@@ -86,8 +97,7 @@ export function isCliReadOnlyConnect(
   // Bare `gbrain repair` (without --apply) is also read-only confined, with the single narrow ENG-O1
   // `allowPreviewApprovalWrite` boundary set in withCliReadOnlyConnectOpts so `--apply --expect <hash>` works.
   // `repair import-originals` never writes to the brain, so a flag it refuses must not migrate the database first (#13398).
-  // The name is the kind wherever it stands, unless it is the value of the flag before it.
-  if (command === 'repair' && (scoped.some((token, at) => token === 'import-originals' && !/^--(source|slug|slugs-file|ids-file|readers|out|only|skip|provenance)$/.test(scoped[at - 1] ?? '')) || !scoped.includes('--apply') && !scoped.includes('--yes'))) {
+  if (command === 'repair' && (repairKind(scoped) === 'import-originals' || !scoped.includes('--apply') && !scoped.includes('--yes'))) {
     return true;
   }
 
