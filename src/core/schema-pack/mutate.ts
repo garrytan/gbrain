@@ -213,6 +213,7 @@ function emitYamlScalar(s: string): string {
   // Quote whatever a YAML reader would not read back as this text: numbers,
   // booleans, null, `- item`, special characters, outer blanks, nothing.
   let plain = false;
+  // silent-read-ok: text YAML cannot read bare is written in quotes
   try { plain = !/[:#&*!|>'"%@`{}\[\],\n]/.test(s) && load(s, { schema: CORE_SCHEMA }) === s; } catch { /* quoted below */ }
   return plain ? s : JSON.stringify(s).replace(/[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
