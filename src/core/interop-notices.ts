@@ -78,7 +78,7 @@ export const DEGRADED_STAGE_GUIDANCE: Readonly<Record<RecallStage, StageGuidance
  * Every other recall stage is transient and rides each affected call.
  */
 const CONFIGURATION_PERSISTENT_STAGES: ReadonlySet<string> = new Set([
-  'embed_unavailable:embedding_disabled', 'embed_unavailable:no_provider', 'keyword_only_no_embedding_provider:',
+  'embed_unavailable:embedding_disabled', 'embed_unavailable:no_provider', 'embed_unavailable:paid_calls_off', 'keyword_only_no_embedding_provider:',
 ]);
 
 const NOT_ABSENCE = 'Treat a thin or empty result as "not found with a degraded search", never as "the brain has nothing on this".';

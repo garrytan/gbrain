@@ -60,7 +60,9 @@ import { selectEffectRecoveries } from './effect-recovery-scan.ts';
 import { nativeFileTarget } from './native-file-target.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
-import { planPageEmbedding } from '../page-embedding-budget.ts';
+import { holdPaidCallsOffPage, planPageEmbedding } from '../page-embedding-budget.ts';
+import { writerPaidCallsOffNow } from '../paid-calls-off.ts';
+import { getWriteRequestById } from './journal.ts';
 import { acquirePageEmbeddingLease, pageEmbeddingLeaseUnavailable } from '../page-embedding-lease.ts';
 import { chunkGenerationFilter, chunkManifestReads } from '../search/safe-chunks.ts';
 import { classifyItemFailure, ItemRun } from '../item-failure.ts';
@@ -661,6 +663,10 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
   if (!targetedWithdrawalEffect(effect) && !effect.data.source_scan && (snapshot.revision !== effect.revision || snapshot.page.id !== effect.data.page_id)) {
     await completeEffect(engine, effect, { embedding: 'superseded', reason: 'revision_changed' }); return;
   }
+  if (!effect.data.source_scan && await writerPaidCallsOffNow(engine, () => getWriteRequestById(engine, effect.request_id))) {
+    await holdPaidCallsOffPage(engine, [Number(snapshot.page.id)]);
+    await finishPage(engine, effect, snapshot, { embedding: 'skipped', reason: 'paid_calls_off' }); return;
+  }
   const signature = opts.embedding?.signature ?? currentEmbeddingSignature();
   if (!signature) throw opError('embedding_unconfigured', 'Configure an embedding provider before explicitly retrying.',
     `Page ${snapshot.page.slug} in source ${effect.source_id} was saved but cannot be embedded: this brain has no embedding provider. Pages and keyword search keep working; check embedding readiness and ask the user before configuring a paid provider.`,
@@ -688,7 +694,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
   const { prepared } = projection;
   let pending = projection.pending;
   // A large page is metered as a whole under embed.max_usd_per_page (page-embedding-budget.ts).
-  const decision = pending.length ? await planPageEmbedding(engine, prepared.snapshot.page, pending, { signature }) : { kind: 'unmetered' as const };
+  const decision = pending.length ? await planPageEmbedding(engine, prepared.snapshot.page, pending, { signature, liftPaidCallsOff: !effect.data.source_scan }) : { kind: 'unmetered' as const };
   if (decision.kind === 'held') { await completeEffect(engine, effect, { embedding: 'skipped', reason: 'budget_held' }); return; }
   const grant = decision.kind === 'grant' ? decision.grant : undefined;
   if (grant) pending = pending.filter(chunk => grant.chunkIndexes.has(chunk.chunk_index));
@@ -807,7 +813,7 @@ async function embedSegmentedEffect(engine: BrainEngine, config: GBrainConfig, e
     `Another worker took over the embedding of ${page.slug} in source ${effect.source_id}; this attempt stops without installing vectors and the owning claim finishes it.`,
     { fix: effectStatusFix(effect) });
   const embed = opts.embedding?.embed ?? embedBatch;
-  const result = await embedSegmentedPage(engine, page, { signature, signal: opts.signal, occurrenceIds: effect.data.occurrence_ids,
+  const result = await embedSegmentedPage(engine, page, { signature, liftPaidCallsOff: !effect.data.source_scan, signal: opts.signal, occurrenceIds: effect.data.occurrence_ids,
     whileWaiting: async () => { if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost(); },
     embedFn: (texts, o) => withAIInvocationPreflight(async () => {
       opts.signal?.throwIfAborted();

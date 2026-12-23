@@ -654,6 +654,7 @@ src/core/ops/skillopt.ts	fs_import	1	W7: filesystem boundary moves to the local 
 src/core/ops/slug-params.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (carries the spellings a read was offered to the handler, per call)
 src/core/page-state/transactions.ts	als_store	1	the nested-transaction gate finds which nested transaction a statement sent through an enclosing handle comes from; the gate state itself passes down the handle chain; per-transaction async context, not a setting
 src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() reads its SQL file itself so the nested-transaction gate can hold the send; the caller names the file, not world state
+src/core/paid-calls-off.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (mcp.paid_calls_off: the connection one dispatched call belongs to)
 src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
 src/core/policy/served.ts	fs_import	1	stays: served.json and prefilter.tsv are the files the engine-free policy hooks read, beside the brain home (GST-4183 3c-B)
 src/core/repair/slug-spelling.ts	fs_import	1	W7: filesystem boundary moves to the local app

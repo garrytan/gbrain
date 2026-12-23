@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+A stored cycle.extract_atoms.enabled false used to be ignored: only true was read. It now turns atom extraction off in every source, including the backlog drains, retries and the auto-drain. If you saved false at some point and atoms kept coming, they stop with this version; gbrain config set cycle.extract_atoms.enabled true turns extraction back on. Brains where the key is unset or true are unchanged. Paid steps that only had a dollar cap now have a switch as well (maintenance.embed, cycle.grade_takes.enabled, cycle.calibration_profile.enabled, cycle.standing_questions.refresh, cycle.synthesize_concepts.enabled, dream.triage.enabled, decide.remote), and mcp.paid_calls_off turns paid model calls off for the MCP clients you list. A cap saved as 0 keeps its step off as before.

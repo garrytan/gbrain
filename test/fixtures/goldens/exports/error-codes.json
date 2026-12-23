@@ -553,6 +553,7 @@
     "page_projection_stale",
     "page_shrink_refused",
     "page_too_large_for_inline",
+    "paid_calls_off",
     "param_not_on_surface",
     "parse_error",
     "parser_regression",

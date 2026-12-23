@@ -4,11 +4,12 @@
  * page discovery and the backlog count skip the source (so autopilot's auto-drain, `dream --drain` and doctor never
  * queue it), and the phase itself skips before it reads any input. The pages stay synced, indexed and searchable.
  * Unset or true is today's behavior. A per-page `extract_atoms: false` in frontmatter (connector-atoms.ts) still works
- * inside an included source.
+ * inside an included source. `cycle.extract_atoms.enabled false` turns the phase and every drain off for the whole brain.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Check } from '../../commands/doctor.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { EXTRACT_ATOMS_SWITCH, paidStepOff } from '../paid-step-switch.ts';
 
 /** The discovery/backlog predicate over `pages p`: drop pages of a source whose config turns extraction off. */
 export const SOURCE_ATOM_OPT_OUT_SQL = `AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')`;
@@ -20,10 +21,16 @@ export const extractAtomsOffConfig = (config: unknown): boolean => {
   return String(parsed.extract_atoms) === 'false';
 };
 
+const ATOMS_OFF = { summary: `atom extraction is off for the whole brain (gbrain config set ${EXTRACT_ATOMS_SWITCH} true turns it on)`,
+  details: { reason: 'disabled', enable_hint: `gbrain config set ${EXTRACT_ATOMS_SWITCH} true` } };
+
 /** Why the phase skips `sourceId`, or null when it runs. A lookup that fails skips (fails closed): nothing is sent. */
-export async function sourceAtomPolicySkip(engine: Pick<BrainEngine, 'getSource'>, sourceId: string):
+export async function sourceAtomPolicySkip(engine: Pick<BrainEngine, 'getSource'> & Partial<Pick<BrainEngine, 'getConfig'>>, sourceId: string,
+  opts: { /** Only applies answers a batch already paid for; asks no model. */ replayOnly?: boolean } = {}):
   Promise<{ summary: string; details: Record<string, unknown> } | null> {
   try {
+    // silent-read-ok: the cycle's pack gate and the drain job read the switch first and stop on a failed read; here the phase keeps its fail-soft config reads
+    if (!opts.replayOnly && await paidStepOff(engine, EXTRACT_ATOMS_SWITCH).catch(() => false)) return ATOMS_OFF;
     const row = await engine.getSource(sourceId);
     if (!row || !extractAtomsOffConfig(row.config)) return null;
     return { summary: `source ${sourceId} has extract_atoms off (gbrain sources set-extract-atoms ${sourceId} on includes it)`,

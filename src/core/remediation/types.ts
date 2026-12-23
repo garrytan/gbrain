@@ -81,6 +81,8 @@ export interface RemediationOpts {
   maxUsd?: number;
   /** A4: where `maxUsd` came from (default `user`); a `derived` cap warns-and-runs an unpriced model and logs its exhaustion. */
   capSource?: CapSource;
+  /** The remote client that asked for this run (paid-calls-off.ts): its queued steps don't start once the owner turned that client's paid calls off. */
+  paidCallsClient?: string;
   /** Read-only dry-run; submits no jobs; returns plan in result. */
   dryRun?: boolean;
   /** Resume from checkpoint matching this plan_hash, OR newest if undefined+resume=true. */

@@ -31,6 +31,7 @@ src/commands/code-def.ts	execute_raw	2
 src/commands/code-refs.ts	execute_raw	1
 src/commands/code-scope.ts	execute_raw	1
 src/commands/config.ts	execute_raw	1
+src/commands/config/paid-calls-off-value.ts	execute_raw	2	the ids and names `config set mcp.paid_calls_off` checks its value against; the access area is still raw SQL
 src/commands/core.ts	execute_raw	6
 src/commands/db-repair.ts	execute_raw	5
 src/commands/decide/claims-sweep.ts	execute_raw	1
@@ -737,7 +738,7 @@ src/core/page-body/segment-rewrite.ts	execute_raw	9
 src/core/page-body/segmented-embedding.ts	execute_raw	7
 src/core/page-body/splice.ts	execute_raw	2
 src/core/page-body/tail-digest.ts	execute_raw	1
-src/core/page-embedding-budget.ts	execute_raw	7
+src/core/page-embedding-budget.ts	execute_raw	8	+1 the hold of a page written while mcp.paid_calls_off covers its writer, beside the other writes of page_embedding_budget
 src/core/page-embedding-lease.ts	execute_raw	1
 src/core/page-searchability.ts	execute_raw	3
 src/core/page-spend.ts	execute_raw	4

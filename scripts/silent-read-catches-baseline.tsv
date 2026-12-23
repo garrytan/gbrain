@@ -620,10 +620,10 @@ src/core/ai/gateway.ts#<module><anon@6>	catch_empty	1
 src/core/ai/gateway.ts#<module><anon@7>	catch_empty	1
 src/core/ai/gateway.ts#discoverBeforeOpenAICall	catch_empty	1
 src/core/ai/gateway.ts#discoverBeforeOpenAICall<anon@1>	catch_empty	1
-src/core/ai/gateway.ts#isAvailable	catch_empty	1
 src/core/ai/gateway.ts#isThinkingModel	catch_empty	1
 src/core/ai/gateway.ts#refreshGatewayEnvFromFilePlane	catch_empty	1
 src/core/ai/gateway.ts#resolveGatewayModels	catch_empty	1
+src/core/ai/gateway.ts#touchpointReady	catch_empty	1	renamed from isAvailable, which now also checks mcp.paid_calls_off
 src/core/ai/guarded-generation.ts#chatInvocation	catch_empty	1
 src/core/ai/key-warnings.ts#reportEmbeddingAuthFailure	catch_empty	1
 src/core/ai/multimodal-model.ts#multimodalEmbeddingModel	catch_empty	1
@@ -959,7 +959,6 @@ src/core/eligibility/stamp.ts#stampRowTrust	catch_empty	1
 src/core/embed-backfill-submit.ts#keylessEmbedBackfill	promise_catch_empty	1
 src/core/embed-concurrency.ts#resolveStaleEmbedConcurrency	catch_empty	1
 src/core/embed-consent.ts#embeddingProviderIsFree	catch_empty	1
-
 src/core/embed-facts.ts#embedStaleFacts	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/embed-stale-images.ts#embedStaleImages	promise_catch_empty	1
 src/core/embed-stale.ts#embedStalePages	capability_refusal_swallowed	1

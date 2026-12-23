@@ -137,6 +137,7 @@ import {
 } from './defaults.ts';
 import { logRerankFailure, type RerankFailureReason } from '../rerank-audit.ts';
 import { rerankViaDecide } from './decide/rerank-adapter.ts';
+import { paidCallsAreOff, paidModelBlocked } from '../paid-calls-off.ts';
 import { runDecide, type DecideContext, type DecideRequest, type DecideResult } from './decide/index.ts';
 const DEFAULT_EXPANSION_MODEL = 'anthropic:claude-haiku-5-5';
 const DEFAULT_CHAT_MODEL = 'anthropic:claude-sonnet-5-5';
@@ -1099,6 +1100,18 @@ export function diagnoseEmbedding(modelOverride?: string): EmbeddingDiagnosis {
  * their inline logic for now.
  */
 export function isAvailable(touchpoint: TouchpointKind, modelOverride?: string): boolean {
+  if (!paidCallsAreOff()) return touchpointReady(touchpoint, modelOverride);
+  return touchpointReady(touchpoint, modelOverride) && !paidModelBlocked(touchpointModel(touchpoint, modelOverride), touchpoint);
+}
+
+function touchpointModel(touchpoint: TouchpointKind, modelOverride?: string): string | null {
+  try {
+    return modelOverride ?? (touchpoint === 'expansion' ? getExpansionModel() : touchpoint === 'chat' ? getChatModel()
+      : touchpoint === 'reranker' ? getRerankerModel() ?? null : touchpoint === 'embedding' ? getEmbeddingModel() : null);
+  } catch { return null; } // silent-read-ok: a model nobody can name counts as paid
+}
+
+function touchpointReady(touchpoint: TouchpointKind, modelOverride?: string): boolean {
   const config = gw().config;
   // Test seam: when a transport stub is installed for this touchpoint, the
   // gateway is "available" for tests that exercise the whole pipeline without
@@ -3221,6 +3234,7 @@ export type ChatModelProbe =
 export function probeChatModel(modelStr: string): ChatModelProbe {
   const v = validateModelId(modelStr);
   if (!v.ok) return { ok: false, reason: v.reason, detail: v.detail, fix: v.fix };
+  if (paidModelBlocked(modelStr, 'chat')) return { ok: false, reason: 'unavailable', detail: 'the brain\'s owner turned off paid model calls for this connection' };
   if (v.parsed.providerId === 'anthropic' && !hasAnthropicKey()) {
     return {
       ok: false,

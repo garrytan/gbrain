@@ -30,6 +30,7 @@ import { searchLimitCap } from '../eval-pool-depth.ts';
 import { filterExcludedRows } from '../query-operators.ts';
 import { splitTitleFusionEntries } from '../fusion-lists.ts';
 import { trackSearchArm } from '../outcome-telemetry.ts';
+import { paidCallsAreOff } from '../../paid-calls-off.ts';
 
 const pagesOf = (r: SearchResult) => [r.slug, ...(r.collapsed ?? []).map(c => c.slug), ...(r.redirect_to ? [r.redirect_to] : [])].map(slug => `${r.source_id ?? 'default'}:${slug}`);
 
@@ -325,7 +326,7 @@ export async function searchWithoutEmbeddings(
       '[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.',
     );
   } else if (!opts?.decide?.keywordOnly) {
-    pushDegraded(degraded, 'embed_unavailable', 'no_provider');
+    pushDegraded(degraded, 'embed_unavailable', paidCallsAreOff() ? 'paid_calls_off' : 'no_provider');
     // #3808: meta names the degradation for programmatic callers, but a CLI
     // human never saw it — mirror the embed-failure warn (once per process,
     // stderr) with the diagnose reason so a silently keyword-only brain is
@@ -334,7 +335,7 @@ export async function searchWithoutEmbeddings(
       const { diagnoseEmbedding } = await import('../../ai/gateway.ts');
       const diag = diagnoseEmbedding(providerProbe);
       const reason = diag.ok ? 'provider_unreachable' : (diag.reason ?? 'provider_unreachable');
-      warnOncePerProcess(
+      if (!paidCallsAreOff()) warnOncePerProcess(
         'search-vector-leg-unavailable',
         `[gbrain] vector search unavailable (${reason}) — results are keyword-only. Run \`gbrain doctor\` to diagnose.`,
       );

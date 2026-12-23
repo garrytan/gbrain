@@ -1,5 +1,6 @@
 import { normalizeChatSdkUsage } from '../budget/chat-pricing.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { paidCallsAreOff, paidCallsOffError, paidModelBlocked } from '../paid-calls-off.ts';
 
 export interface AIInvocation {
   operation: string;
@@ -70,7 +71,7 @@ export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => 
     return parent ? parent(call) : { settle: async () => {} };
   }, run);
 }
-export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined; }
+export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined || paidCallsAreOff(); }
 
 /**
  * Who a model call is for: the write request, effect, job or cycle phase that
@@ -161,6 +162,11 @@ export async function invokeAI<T>(call: AIInvocation, run: () => Promise<T>, usa
 
 async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
   rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
+  if (paidModelBlocked(call.model, call.kind)) {
+    const error = paidCallsOffError('This request');
+    refused.add(error);
+    throw error;
+  }
   const guard = guards.getStore();
   if (!guard) return run();
   let permit: AIInvocationPermit;

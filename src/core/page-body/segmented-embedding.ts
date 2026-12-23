@@ -41,6 +41,8 @@ export interface SegmentedEmbedOpts {
   signal?: AbortSignal;
   signature?: string | null;
   approvedCapUsd?: number;
+  /** The save being embedded is by a writer who may use paid model calls: a `paid_calls_off` hold on the page ends. */
+  liftPaidCallsOff?: boolean;
   /** Runs inside the install transaction after the page guard (ownership, effect claim); throwing installs nothing. */
   beforeInstall?: (tx: BrainEngine) => Promise<void>;
   /** Runs before each wait for the page's embedding lease (page-embedding-lease.ts); an effect renews its claim there. */
@@ -117,7 +119,7 @@ export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmb
   const rows = missing ? listed.filter(row => missing.has(row.chunk_index)) : listed;
   if (rows.length === 0) return { pending: 0, installed: 0 };
   const asRead = await readChunkInputHashes(engine, page.id, rows.map(row => row.chunk_index));
-  const metered = await meterPageBatch(engine, page, rows, { signature: opts.signature ?? null, approvedCapUsd: opts.approvedCapUsd });
+  const metered = await meterPageBatch(engine, page, rows, { signature: opts.signature ?? null, approvedCapUsd: opts.approvedCapUsd, liftPaidCallsOff: opts.liftPaidCallsOff });
   if (!metered) return null;
   const chunks = metered.chunks;
   let vectors: (Float32Array | null)[];

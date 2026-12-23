@@ -2187,6 +2187,7 @@ export type DegradedStage = (typeof DEGRADED_STAGES)[number];
  */
 export const DEGRADED_REASONS = [
   'no_provider',
+  'paid_calls_off',
   'provider_error',
   'timeout',
   'variant_embed_failed',

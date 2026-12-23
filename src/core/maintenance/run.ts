@@ -34,6 +34,7 @@ import { hasTypesafeKey } from '../ai/decide/index.ts';
 import { isEngineDegraded } from '../degraded-marker.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { hasPendingMigrations } from '../migrate-pending.ts';
+import { MAINTENANCE_EMBED_SWITCH, paidStepOff } from '../paid-step-switch.ts';
 import { LockStolenError, LockUnavailableError, withRefreshingLock } from '../db-lock.ts';
 import { resolveArchiveEnabled } from '../transcripts/archive-default.ts';
 import type { ArchiveMaintenanceOutcome } from '../transcripts/archive-maintenance.ts';
@@ -350,6 +351,7 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
   const cap = await readEmbedDailyCapUsd(engine);
   const spentBefore = await readEmbedSpentToday(engine, now);
   const embed = (spent: number) => ({ spent_today_usd: Math.round(spent * 1e6) / 1e6, cap_usd: cap });
+  if (await paidStepOff(engine, MAINTENANCE_EMBED_SWITCH)) return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embed_off' }, embed: embed(spentBefore) };
   if (cap <= 0) return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embed_cap_off' }, embed: embed(spentBefore) };
   if (await engine.getConfig('embedding_disabled').catch(() => null) === 'true') {
     return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embedding_disabled' }, embed: embed(spentBefore) };

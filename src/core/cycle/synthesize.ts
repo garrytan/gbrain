@@ -72,6 +72,7 @@ import { isQueueQuotaExceededError } from '../minions/admission.ts';
 import { waitForCompletionRenewing, TimeoutError } from '../minions/wait-for-completion.ts';
 import type { MinionJobInput, SubagentHandlerData } from '../minions/types.ts';
 import { resolveMaxOutputTokens } from '../minions/handlers/subagent.ts';
+import { DREAM_TRIAGE_SWITCH, paidStepOff } from '../paid-step-switch.ts';
 import { BudgetMeter, buildBatchSubmitEstimate, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { runSubagentsInline, runDrainRenewalTick, percentile, INLINE_LOCK_MS } from './inline-drain.ts';
 import { buildManifestContext, buildLinkManifest, type ManifestContext } from './link-manifest.ts';
@@ -541,6 +542,7 @@ async function runPhaseSynthesizeInner(
     const { completed, retainedSkips, successfulV2Keys, synthesisIdentity } = await partitionCompletedSynthesis(engine, transcripts, opts.sourceId ?? 'default', maintenance, opts.dryRun);
     const synthesisState = { candidates: transcripts.length - completed.size, already_synthesized: completed.size };
     if (synthesisState.candidates === 0 && !maintenance && !opts.dryRun) return noNewTranscripts(engine, transcripts, { retainedSkips, successfulV2Keys, synthesisIdentity });
+    const triageOff = await paidStepOff(engine, DREAM_TRIAGE_SWITCH);
     const pass = await runTriagePass(engine, transcripts.filter(t => !completed.has(t.filePath)), {
       model: config.triage.model,
       maxChars: config.triage.maxChars,
@@ -549,7 +551,7 @@ async function runPhaseSynthesizeInner(
       concurrency: config.triage.concurrency,
       maxMs: config.triage.maxMs, now: opts.triageNow,
       signal: opts.signal,
-      rescue: rescueConfigOf(config.triage), decide: await resolveTriageDecide(engine),
+      rescue: rescueConfigOf(config.triage), decide: triageOff ? undefined : await resolveTriageDecide(engine), off: triageOff,
     }, opts.yieldDuringPhase);
     pass.reports.push(...transcripts.filter(t => completed.has(t.filePath)).map(t => ({ filePath: t.filePath,
       worth: true, score: null, content_type: null, cached: true, reasons: ['retained_completed_output'] })));
@@ -575,7 +577,7 @@ async function runPhaseSynthesizeInner(
       judged: pass.judged,
       cache_hits: pass.cacheHits,
       unreliable: pass.unreliable,
-      deferred: pass.deferred, ...triageBackoffDetails(pass.backoff), ...(pass.verdictCacheFailures.length ? { verdict_cache_failures: pass.verdictCacheFailures } : {}),
+      deferred: pass.deferred, ...(triageOff ? { disabled: true, enable_hint: `gbrain config set ${DREAM_TRIAGE_SWITCH} true` } : {}), ...triageBackoffDetails(pass.backoff), ...(pass.verdictCacheFailures.length ? { verdict_cache_failures: pass.verdictCacheFailures } : {}),
       degraded: degradedCount,
       below_threshold: pass.reports.filter(r => r.score !== null && !r.worth).length,
       // F6 spend visibility: judge-call tokens for this pass's cache MISSES
@@ -594,7 +596,7 @@ async function runPhaseSynthesizeInner(
     };
     // 3A: a time-boxed cold pass must never read as mass rejection.
     const deferralSuffix = (pass.deferred > 0
-      ? ` (${pass.deferred} not yet triaged — time budget; re-run or use dream retriage)`
+      ? triageOff ? ` (${pass.deferred} not sorted: ${DREAM_TRIAGE_SWITCH} is off)` : ` (${pass.deferred} not yet triaged — time budget; re-run or use dream retriage)`
       : '') + (pass.backoff > 0 ? ` (${pass.backoff} in unreliable-verdict backoff — dream retriage --force re-judges)` : '');
 
     // Dry-run stops here: the triage pass ran (scores cached), but no
@@ -2372,6 +2374,8 @@ export interface TriagePassCfg {
   rescue?: RescueConfig;
   /** System One S7 (triage-decide.ts); undefined when the slot is off. */
   decide?: TriageDecide;
+  /** `dream.triage.enabled false`: stored verdicts still count, and no conversation without one is judged. */
+  off?: boolean;
 }
 
 export interface TriageFileReport {
@@ -2472,7 +2476,7 @@ export async function runTriagePass(
 
   let cursor = 0;
   let abortError: unknown = null;
-  let stopped = false;
+  let stopped = cfg.off === true;
   const verdictCache = new VerdictCacheWrites();
 
   // Coarse single-flight lock-renewal tick (at most every 30s).
@@ -2554,7 +2558,7 @@ export async function runTriagePass(
         worth: false,
         score: null,
         content_type: null,
-        reasons: ['triage deferred: dream.triage.max_ms budget reached'],
+        reasons: [cfg.off ? 'not sorted: sorting is off (dream.triage.enabled)' : 'triage deferred: dream.triage.max_ms budget reached'],
         cached: false,
         deferred: true,
       };

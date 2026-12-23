@@ -428,6 +428,10 @@ const synthesize: Operation = {
     // Deliberately unconditional (fires even with a non-empty gather): an
     // unconfigured key routed to the extractive fallback would be masked on
     // every call and never get fixed.
+    if (result.warnings.includes('PAID_CALLS_OFF')) {
+      throw verbError('unavailable', 'synthesize needs a paid model call, and the owner turned those off for this connection.',
+        'Answer from recall and entity results instead; both work here. Only the owner can turn paid calls back on for this connection.', 'paid_calls_off');
+    }
     if (result.warnings.includes('NO_ANTHROPIC_API_KEY')) {
       // F9: a key enables paid calls, so the fix asks; the key never rides a command line.
       const { chatKeyFix } = await import('./interop-notices.ts');

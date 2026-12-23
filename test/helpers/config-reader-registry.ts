@@ -116,6 +116,9 @@ export interface UnresolvedConfigRead {
 const P = 'parameter' as const;
 
 export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
+  { file: 'src/core/paid-step-switch.ts', expr: 'key', why: P },
+  { file: 'src/commands/config/paid-switch-zero.ts', expr: 'old', why: 'the old dollar settings beside a paid step\'s switch (OLD_ZERO and OTHER_ZEROS there), each registered by the step that reads it' },
+  { file: 'src/commands/config/paid-switch-zero.ts', expr: 'key', why: 'decide.provider, decide.egress_fallback and decide.slots.<slot>.provider for every DECIDE_SLOTS slot, registered by the decide config reader (src/core/ai/decide/config.ts)' },
   { file: 'src/commands/skill-share.ts', expr: 'proposalKey(id)', why: 'non-publishing team skill share proposal record key under SHARE_PROPOSAL_KEY_PREFIX (shared_skills.share_proposal.v1.<uuid>, internal skill-share state)' },
   { file: 'src/core/policy/approvals.ts', expr: 'bindingKey(binding)', why: 'the one-time approval index key of a binding (policy.approval.by.<digest>, internal policy state under the policy.approval. prefix)' },
   { file: 'src/core/policy/approvals.ts', expr: 'index', why: 'pruneApprovalRecords walks the policy.approval.by.<digest> keys listConfigKeys returns (internal policy state)' },
