@@ -49,7 +49,7 @@ src/core/ai/gateway.ts	als_store	2	W2: engine scope (decision E) replaces ad hoc
 src/core/ai/gateway.ts	load_config	3	W3: AI settings arrive on the engine
 src/core/ai/gateway.ts	module_collection	1	W3: per-engine gateway state
 src/core/ai/gateway.ts	process_env	4	W3: AI settings arrive on the engine
-src/core/ai/invocation-guard.ts	als_store	3	W2: engine scope (decision E) replaces ad hoc async context
+src/core/ai/invocation-guard.ts	als_store	4	W2: engine scope (decision E) replaces ad hoc async context; gbrain#13603 adds the send check of one synthesis job, which has to reach every nested provider call
 src/core/ai/invocation-guard.ts	module_collection	2	W3: per-engine gateway state
 src/core/ai/key-warnings.ts	process_env	3	W3: AI settings arrive on the engine
 src/core/ai/legacy-model-pin.ts	module_collection	1	W3: per-engine gateway state
