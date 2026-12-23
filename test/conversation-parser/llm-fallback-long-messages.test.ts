@@ -5,7 +5,7 @@
  *    an answer that is cut anyway is paid for once per text and model, across processes.
  * 2. Fails when: a page with long messages is never read, or its request is sent again on the next run.
  * 3. Real seams: runLlmFallback and the conversation_parser_llm_cache table on PGLite and Postgres; the transport answers
- *    as a model does, one object per line, and stops with `length` at the answer limit. It counts tokens as Claude Haiku
+ *    as a model does, one object per message (a line without an author continues the one before), and stops with `length` at the answer limit. It counts tokens as Claude Haiku
  *    5.5 did in real calls: 1.6 times the estimate, with 3,200 more for its reasoning.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -32,10 +32,16 @@ function model(cutAt = Infinity) {
     const request = String(opts.messages[0]!.content);
     seen.calls++;
     seen.requests.push(request);
-    const text = JSON.stringify(request.split('<chat-log>\n')[1]!.split('\n</chat-log>')[0]!.split('\n').map((line) => {
+    const messages: Array<{ speaker: string; timestamp: string; text: string }> = [];
+    let continued = JSON.parse(request.match(/<previous-message>(.*)<\/previous-message>/)?.[1] ?? 'null');
+    for (const line of request.split('<chat-log>\n')[1]!.split('\n</chat-log>')[0]!.split('\n')) {
       const [speaker, time, message] = line.split(' ~~ ');
-      return { speaker, timestamp: `2026-03-04T${time!.replace('.', ':')}:00Z`, text: message };
-    }));
+      if (message) messages.push({ speaker: speaker!, timestamp: `2026-03-04T${time!.replace('.', ':')}:00Z`, text: message });
+      else if (messages.length) messages.at(-1)!.text += `\n${line}`;
+      else if (continued) messages.push({ ...continued, text: line });
+      continued = null;
+    }
+    const text = JSON.stringify(messages);
     if (estimateTokens(text) * 1.6 + 3200 <= Math.min(cutAt, opts.maxTokens!)) return makeChatResult(text);
     seen.cut++;
     return { ...makeChatResult(text.slice(0, 2000)), stopReason: 'length' };
@@ -70,6 +76,23 @@ describe('chat fallback with long messages', () => {
     const paid = seen.calls;
     expect(await read(lines, chatTransport)).toHaveLength(60);
     expect(seen.calls).toBe(paid);
+  });
+
+  test('a message whose lines fall into several requests keeps every line, its author and its time', async () => {
+    const { seen, chatTransport } = model();
+    const part = (n: number) => `part ${n}. ${SENTENCE.repeat(100)}`.trim();
+    const lines = [`Alice ~~ 09.05 ~~ ${part(1)}`, part(2), part(3), 'Bob ~~ 09.06 ~~ thanks'];
+    const messages = await read(lines, chatTransport);
+    expect(seen.calls).toBe(3);
+    expect(messages?.filter((m) => m.speaker === 'Alice' && m.timestamp === '2026-03-04T09:05:00Z').map((m) => m.text).join('\n')).toBe([1, 2, 3].map(part).join('\n'));
+    expect(messages?.at(-1)).toEqual({ speaker: 'Bob', timestamp: '2026-03-04T09:06:00Z', text: 'thanks' });
+  });
+
+  test('the same long message sent twice in one minute stays two messages', async () => {
+    const { seen, chatTransport } = model();
+    const line = `Alice ~~ 09.05 ~~ ${SENTENCE.repeat(100).trim()}`;
+    expect(await read([line, line], chatTransport)).toHaveLength(2);
+    expect(seen.calls).toBe(2);
   });
 
   test("a time the model dates 1970-01-01 gets the page's own date", async () => {

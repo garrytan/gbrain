@@ -83,6 +83,8 @@ only and never send unmatched content to a provider.
 The full unmatched body is processed in overlapping windows of at most 100
 non-empty lines, with up to 20 lines of preceding context. The model repeats
 every message, so a window ends earlier where long lines would fill the answer.
+Such a shorter window repeats no lines; the next request names the author and
+time of the last message instead, so a message that continues there keeps both.
 Blank lines are omitted. Every model request receives:
 
 - an instruction to treat the transcript as untrusted data;

@@ -53,12 +53,18 @@ recipe, song lyrics, log file with no speakers), return [].
 
 Output ONLY the JSON array. No prose, no markdown fences.`;
 
+const CONTINUATION_PROMPT = `
+
+<previous-message> names the author and time of the message right before this chat log. Lines at the start that name no
+author or time of their own continue it: return them as one object with that speaker and that timestamp, unchanged.
+Never return the previous message by itself.`;
+
 export interface RunLlmFallbackOpts {
   modelStr: string;
   /** Page body to parse. */
   body: string;
   /** Maximum non-empty lines per model call. The full body is processed in
-   * overlapping chunks of this size, smaller where lines are long. Default 100.
+   * overlapping chunks of this size, or in smaller ones that do not overlap where lines are long. Default 100.
    * The legacy option name is retained for API compatibility. */
   sampleLines?: number;
   /** Caller's abort signal. */
@@ -180,14 +186,18 @@ export async function runLlmFallback(
   const duplicateBuckets = new Map<string, number[]>();
   let order = 0;
   let window = 0;
+  let overlaps = false;
+  let previous = null as MatchedMessage | null;
   for (let start = 0; start < lines.length; window++) {
     let end = chunkEnd(start);
+    const continues = overlaps ? null : previous;
     let chunk: Array<{ message: MatchedMessage; epochMs: number }> | null = null;
     for (let cut = true; cut; ) {
       cut = false;
       const content = [
         `<parser-protocol>${FALLBACK_PROTOCOL}</parser-protocol>`,
         `<conversation-date>${date ?? 'unknown'}</conversation-date>`,
+        ...(continues ? [`<previous-message>${JSON.stringify({ speaker: continues.speaker, timestamp: continues.timestamp })}</previous-message>`] : []),
         '<chat-log>',
         lines.slice(start, end).join('\n'),
         '</chat-log>',
@@ -198,7 +208,7 @@ export async function runLlmFallback(
         shape: 'fallback',
         modelStr: opts.modelStr,
         content,
-        system,
+        system: continues ? system + CONTINUATION_PROMPT : system,
         signal: opts.signal,
         engine: opts.engine,
         chatTransport: opts.chatTransport,
@@ -246,7 +256,7 @@ export async function runLlmFallback(
         `${entry.message.speaker.toLowerCase()}\u0000${entry.message.timestamp}`;
       const candidates = duplicateBuckets.get(baseKey) ?? [];
       const adjacentCandidates = candidates.filter((index) =>
-        accepted[index]!.window === window - 1 && !matchedPriorIndexes.has(index),
+        overlaps && accepted[index]!.window === window - 1 && !matchedPriorIndexes.has(index),
       );
       // Prefer an exact repeated message before considering containment. This
       // keeps adjacent same-second messages such as "yes" and "yes please"
@@ -287,10 +297,14 @@ export async function runLlmFallback(
     // Do not issue a redundant request containing only the overlap tail after
     // this window has already reached the end of the body.
     if (end >= lines.length) break;
-    // Keep enough preceding context for ordinary multi-line messages that cross
-    // a boundary. Tiny caller-supplied test chunks retain their historical
-    // non-overlapping behavior.
-    start = end - (chunkSize >= 10 ? Math.min(MAX_CHUNK_OVERLAP_LINES, Math.floor((end - start) / 5)) : 0);
+    // A full window repeats enough preceding lines for ordinary multi-line
+    // messages that cross a boundary. Tiny caller-supplied test chunks retain
+    // their historical non-overlapping behavior. A window that ended early
+    // repeats nothing; the next one is told whose message it may continue.
+    const full = end - start === chunkSize;
+    overlaps = full && chunkSize >= 10;
+    previous = full ? null : (chunk.at(-1)?.message ?? previous);
+    start = overlaps ? end - Math.min(MAX_CHUNK_OVERLAP_LINES, Math.floor(chunkSize / 5)) : end;
   }
 
   accepted.sort((a, b) => a.epochMs - b.epochMs || a.order - b.order);
