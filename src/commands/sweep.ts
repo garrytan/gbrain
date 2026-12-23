@@ -245,7 +245,7 @@ async function runDroppedCommands(engine: BrainEngine, args: string[]): Promise<
   if (!json || (apply && read)) for (const line of summary) (json ? console.error : console.log)(line);
 
   let refused: string | null = null;
-  let outcome: Awaited<ReturnType<typeof readDroppedCommands>> | Awaited<ReturnType<typeof releaseDroppedCommands>> | null = null;
+  let outcome: { turns: number; left: Array<{ file: string; reason: string }>; model_calls?: number; facts_inserted?: number; facts_duplicate?: number } | null = null;
   if (apply && files.length) {
     refused = read ? await droppedCommandsRefusal(engine) : null;
     if (!refused) outcome = read ? await readDroppedCommands(engine, dir, files, (line) => process.stderr.write(line + '\n')) : await releaseDroppedCommands(files);
@@ -256,7 +256,7 @@ async function runDroppedCommands(engine: BrainEngine, args: string[]): Promise<
   } else if (refused) {
     console.error(refused === 'keyless' ? 'Nothing was read: this brain has no usable extraction model.' : 'Nothing was read: fact extraction is turned off (facts.extraction_enabled).');
   } else if (outcome) {
-    console.log('facts_inserted' in outcome
+    console.log(read
       ? `Read ${outcome.turns} message(s) with ${outcome.model_calls} model call(s): ${outcome.facts_inserted} new fact(s), ${outcome.facts_duplicate} already known.`
       : `Released ${outcome.turns} message(s); their files are deleted at the normal retention.`);
     for (const l of outcome.left) console.log(`  still kept: ${l.file} (${l.reason})`);
