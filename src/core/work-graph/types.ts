@@ -30,7 +30,6 @@ export type WorkGraphErrorCode =
   | 'ERR_OWNER_TRUST_FORBIDDEN'
   | 'ERR_BLANKET_DATA_DENIED'
   | 'ERR_ADMIN_ACTION_DENIED'
-  | 'ERR_CREDENTIAL_ACCESS_DENIED'
   | 'ERR_PRIVATE_MATERIAL_DENIED'
   | 'ERR_DIRECT_SEND_DENIED'
   | 'ERR_ACTION_APPROVAL_DENIED'
@@ -252,11 +251,6 @@ const OWNER_TRUST_KEYS = new Set([
   'client_role',
 ]);
 
-const CREDENTIAL_PATTERN = /\b(api[_-]?key|secret|password|credential|secrets\.json|private[_-]?key|rotate[_-]?key)\b|(?:^|[\s/])\.env(?:\b|$)/i;
-const PRIVATE_MATERIAL_PATTERN = /\b(private[_-]?transcript|private[_-]?dm|personal[_-]?inbox|raw[_-]?transcript|private[_-]?material)\b/i;
-const DIRECT_SEND_PATTERN = /\b(send[_-]?telegram|send[_-]?email|send[_-]?slack|direct[_-]?send|post[_-]?external)\b/i;
-const ADMIN_ACTION_PATTERN = /\b(set[_-]?config|policy[_-]?override|enable[_-]?prod[_-]?rollout|grant[_-]?access|raw[_-]?sql)\b/i;
-
 export function screenForbiddenToolAndArgs(toolName: string, args: Record<string, unknown>): void {
   const mappedForbidden = FORBIDDEN_TOOL_CODE[toolName];
   if (mappedForbidden) {
@@ -292,29 +286,6 @@ export function screenForbiddenToolAndArgs(toolName: string, args: Record<string
 
   if (args.requests_action_approval === true) {
     throw new WorkGraphError('ERR_ACTION_APPROVAL_DENIED', 'Minting action, merge, spend, or rollout approvals via MCP is forbidden.');
-  }
-
-  const probeFields = [
-    args.scope_query,
-    args.artifact_ref,
-    args.provenance,
-    args.objective_id,
-    args.project_id,
-  ].filter((v): v is string => typeof v === 'string');
-
-  for (const val of probeFields) {
-    if (CREDENTIAL_PATTERN.test(val)) {
-      throw new WorkGraphError('ERR_CREDENTIAL_ACCESS_DENIED', 'Credential, token, or secret access is denied over MCP.');
-    }
-    if (PRIVATE_MATERIAL_PATTERN.test(val)) {
-      throw new WorkGraphError('ERR_PRIVATE_MATERIAL_DENIED', 'Private personal material or raw transcript access is denied over MCP.');
-    }
-    if (DIRECT_SEND_PATTERN.test(val)) {
-      throw new WorkGraphError('ERR_DIRECT_SEND_DENIED', 'Direct outbound sends are denied over MCP.');
-    }
-    if (ADMIN_ACTION_PATTERN.test(val)) {
-      throw new WorkGraphError('ERR_ADMIN_ACTION_DENIED', 'Admin, config, policy, or raw SQL mutations are denied over MCP.');
-    }
   }
 }
 

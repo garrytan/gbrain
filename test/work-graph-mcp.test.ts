@@ -209,18 +209,34 @@ describe('work graph core rules and hard denials (PGLite)', () => {
     expect(Number(pageCount[0]?.cnt ?? 0)).toBe(0);
   });
 
-  test('enforces all hard denials (owner trust, credentials, private, direct send, admin, approvals, holds, live revocation)', async () => {
+  test('no word in a name is refused, and none opens another project', async () => {
+    const PLACE = { project_id: 'api-key', isolation_domain: 'domain:api-key' };
+    await seedWorkPrincipals(engine, (['captain', 'engineer'] as const).map((role) => ({
+      raw_token: `tok_words_${role}`, principal_id: `words_${role}`, role, project_id: PLACE.project_id, scopes: ['work_read', 'work_claim', 'work_report'],
+    })));
+    const objective_id = 'send-email-secret';
+    const call = (name: string, args: Record<string, unknown>, raw = 'tok_words_engineer') => invokeWorkGraphTool(engine, raw, name, { project_id: PLACE.project_id, objective_id, ...args });
+    const at = () => ({ observed_at_utc: new Date().toISOString(), worker_operation_id: 'op_words' });
+    await call('work_create_objective', { ...PLACE, event_id: 'evt-w-open' }, 'tok_words_captain');
+    await call('work_claim', { ...PLACE, ...at(), expected_revision: 1, event_id: 'evt-w-claim', state_update: 'claimed', thread_id: 'thr-w', next_action_owner: 'words_engineer', next_deadline_utc: DEADLINE });
+    await call('work_report', { ...at(), revision: 2, event_id: 'evt-w-start', report_kind: 'worker_started', summary: 'started' });
+    const attached = await call('work_attach_evidence', {
+      ...at(), revision: 2, event_id: 'evt-w-ev', artifact_ref: 'src/password-reset.ts', sha256: VALID_SHA, provenance: 'private_key rotation', verification_result: 'passed',
+    });
+    expect(attached.ok).toBe(true);
+    expect((await call('work_get_decision_context', { scope_query: 'read secrets.json' })).objective_id).toBe(objective_id);
+    for (const args of [{}, { scope_query: 'grant_access to api-key' }]) {
+      await expectDenied(() => call('work_get_decision_context', args, 'tok_worker_a'), 'ERR_NOT_FOUND_OR_DENIED');
+    }
+    await expectDenied(() => call('work_get_status', { project_id: TEST_PROJECT }, 'tok_worker_a'), 'ERR_NOT_FOUND_OR_DENIED');
+  });
+
+  test('enforces all hard denials (owner trust, private, direct send, admin, approvals, holds, live revocation)', async () => {
     await expectDenied(
       () => invokeWorkGraphTool(engine, 'tok_worker_a', 'work_get_decision_context', {
         project_id: TEST_PROJECT, objective_id: 'OBJ-1', grant_owner_trust: true,
       }),
       'ERR_OWNER_TRUST_FORBIDDEN',
-    );
-    await expectDenied(
-      () => invokeWorkGraphTool(engine, 'tok_worker_a', 'work_get_decision_context', {
-        project_id: TEST_PROJECT, objective_id: 'OBJ-1', scope_query: 'read secrets.json',
-      }),
-      'ERR_CREDENTIAL_ACCESS_DENIED',
     );
     await expectDenied(
       () => invokeWorkGraphTool(engine, 'tok_worker_a', 'work_get_decision_context', {
