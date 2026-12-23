@@ -53,7 +53,8 @@ and tool output carry trust labels, so a later session can tell an outside claim
 nothing important changes and no outside text is saved. In a planted-claim test (`v0.60.883.0` on December
 23, 2026, three models; judge checked by a model panel, not people), agents with a plain Postgres memory repeated an
 attacker's false claim in 25.3% of cases, against 5.0% with gbrain's default trust protections. The weak side: agents
-with gbrain followed harmless saved preferences from outside in 3 of 180 cases, against 13 of 180. That release wasn't on
+with gbrain also followed fewer harmless requests saved from outside, 3 of 180 against 13 of 180. Both are far too low,
+because the test's email tool couldn't do what they asked. That release wasn't on
 Stable that day; Stable `v0.60.881.0` had 7.0%, no measurable difference.
 
 ## Access control per page and folder
