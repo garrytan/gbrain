@@ -6,7 +6,8 @@
  *
  * Protects: each reader of a saved session page (chronicle, propose_takes, conversation facts, extract_atoms), on
  * inline, split and segmented pages; the synthesis prompt and its quote check.
- * Fails when: a reader hands a paste to its model or extractor, or a long paste hides the user's words after it.
+ * Fails when: a reader hands a paste to its model or extractor, a long paste hides the user's words after it, or an event or
+ * atom goes away because the paste's removal hid its text.
  * Seams: injected judge, extractors and chat; pages are rendered and imported as `gbrain transcripts ingest` does.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -19,7 +20,7 @@ import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { runPhaseProposeTakes } from '../src/core/cycle/propose-takes.ts';
 import { __testing as synthesizeTesting } from '../src/core/cycle/synthesize.ts';
 import { groundSource, verifyBody } from '../src/core/cycle/synthesize-verify.ts';
-import { FACTS_FENCE_BEGIN } from '../src/core/facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { truthLead } from '../src/core/page-body/segment-blocks.ts';
@@ -40,6 +41,9 @@ const OWN = `On ${TODAY} I moved the weekly sync to Tuesdays. I predict the beta
 const clock = (minute: number) => `(${TODAY} 9:0${minute} AM)`;
 const paste = (body: string, id = '2830') => `<pasted_content id="${id}">\n${body}\n</pasted_content id="${id}">`;
 const longPaste = (chars: number) => paste(`${PASTED}\n`.repeat(Math.ceil(chars / (PASTED.length + 1))).trimEnd());
+/** `own` after a paste that quotes a table's end marker, between a quoted begin and end marker the user typed. */
+const quotedAround = (chars: number, own: string, end = ` It ends with \`${FACTS_FENCE_END}\`.`) =>
+  `A table starts with \`${FACTS_FENCE_BEGIN}\`. ${paste(`Its end is \`${FACTS_FENCE_END}\`.\n${`${PASTED}\n`.repeat(Math.ceil(chars / PASTED.length))}`)} ${own}.${end}`;
 const reply: Turn = { role: 'assistant', text: 'Noted, thanks for the update on that.' };
 
 for (const backend of testBackends()) describe(`[${backend}] a paste in a saved session page`, () => {
@@ -194,8 +198,8 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
     expect(await cycle(`**User** ${clock(1)}: ${what}. ${paste(context)}`)).toEqual([what]);
   });
 
-  for (const route of ['the cycle', 'a direct run'] as const) {
-    test(`beside a paste, an event stays when a quoted table marker hides its text from the judge, on ${route}`, () => managedBrain(async b => {
+  for (const route of ['the cycle', 'a direct run'] as const) for (const markers of ['one quoted table marker', 'two quoted table markers around a paste'] as const) {
+    test(`beside a paste, an event stays when ${markers} would hide its text from the judge, on ${route}`, () => managedBrain(async b => {
       const slug = 'conversations/marker', first = `On ${TODAY} I opened the plan`, second = `On ${TODAY} I moved the weekly sync to Tuesdays`;
       await b.engine.setConfig('chronicle.auto_settle_seconds', '0');
       const judge: ChronicleJudge = async input => ({ events: (input.body.match(/On \d{4}-\d\d-\d\d I [^.]+/g) ?? []).map(what => ({ when: TODAY, who: [], what, kind: 'event' })) });
@@ -210,8 +214,48 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
       const markerInPaste = paste(`A table starts with \`${FACTS_FENCE_BEGIN}\` on its own line.\n${PASTED}`);
       // Only the cycle's own events are a later run's to replace.
       expect(await events(`${markerInPaste}\n${second}.`, 'the cycle')).toEqual([second, first]);
-      expect(await events(`${longPaste(300)}\nA table starts with \`${FACTS_FENCE_BEGIN}\`.\n${second}.`)).toEqual([second, first]);
+      // Around a paste: on the stored page the typed marker ends in the paste; without the paste it would meet the typed end after the event.
+      expect(await events(markers === 'one quoted table marker' ? `${longPaste(300)}\nA table starts with \`${FACTS_FENCE_BEGIN}\`.\n${second}.` : quotedAround(300, second))).toEqual([second, first]);
     }, { databaseUrl: backend === 'postgres' ? process.env.DATABASE_URL : undefined }), 120_000);
+  }
+
+  test('on a page stored in segments, an event stays when quoted table markers around a paste hide its text from the judge', async () => {
+    await engine.setConfig('chronicle.activated_at', new Date().toISOString());
+    await engine.setConfig('pages.segmented_storage', 'on');
+    try {
+      const sourceId = `paste-${++n}`, slug = 'notes/long', first = `On ${TODAY} I opened the plan`, second = `On ${TODAY} I moved the weekly sync to Tuesdays`;
+      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [sourceId]);
+      const events = async (text: string) => {
+        await importFromContent(engine, slug, `---\ntype: conversation\ntitle: Sync\ndate: ${TODAY}\n---\n\n**User** ${clock(1)}: ${first}. ${text}\n`, { noEmbed: true, sourceId, ingested_via: 'cli:transcripts-ingest', source_kind: 'transcript:claude-code' });
+        expect(isSegmentedPage((await engine.getPage(slug, { sourceId }))!)).toBe(true);
+        await runPhaseChronicle(engine, { judge: async input => ({ events: (input.body.match(/On \d{4}-\d\d-\d\d I [^.]+/g) ?? []).map(what => ({ when: TODAY, who: [], what, kind: 'event' })) }) });
+        return (await engine.executeRaw<{ what: string }>("SELECT frontmatter->'event'->>'what' AS what FROM pages WHERE source_id=$1 AND type='event' AND deleted_at IS NULL ORDER BY 1", [sourceId])).map(row => row.what);
+      };
+      expect(await events(`${longPaste(1_300_000)} ${second}.`)).toEqual([second, first]);
+      expect(await events(quotedAround(1_300_000, second))).toEqual([second, first]);
+    } finally {
+      await engine.setConfig('pages.segmented_storage', 'off');
+    }
+  }, 120_000);
+
+  for (const [name, end] of [['a later quoted end marker', undefined], ['no other end marker', '']] as const) {
+    test(`an atom stays when a quoted table marker beside a paste, with ${name}, hides its text from the model`, async () => {
+      const sourceId = `paste-${++n}`, slug = 'conversations/marker', first = `On ${TODAY} I opened the plan`, second = `On ${TODAY} I moved the weekly sync to Tuesdays`;
+      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [sourceId]);
+      const chat = async (opts: ChatOpts) => {
+        const own = String(opts.messages[0]?.content ?? '').match(/On \d{4}-\d\d-\d\d I [^.]+/g) ?? [];
+        const text = JSON.stringify({ atoms: [...new Set(own)].map(title => ({ title, atom_type: 'insight', body: `${title}, and that is the whole of it.`, source_quote: title })) });
+        return { text, blocks: [{ type: 'text', text }], stopReason: 'end', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          model: 'anthropic:claude-haiku-4-5', providerId: 'anthropic' } as ChatResult;
+      };
+      const atoms = async (text: string) => {
+        await importFromContent(engine, slug, `---\ntype: conversation\ntitle: Sync\ndate: ${TODAY}\n---\n\n**User** ${clock(1)}: ${first}. ${text}\n`, { noEmbed: true, sourceId, ingested_via: 'cli:transcripts-ingest', source_kind: 'transcript:claude-code' });
+        await runPhaseExtractAtoms(engine, { sourceId, _transcripts: [], _chat: chat });
+        return (await engine.executeRaw<{ title: string }>("SELECT title FROM pages WHERE source_id=$1 AND type='atom' AND deleted_at IS NULL ORDER BY 1", [sourceId])).map(row => row.title);
+      };
+      expect(await atoms(`${longPaste(600)} ${second}.`)).toEqual([second, first]);
+      expect(await atoms(quotedAround(600, second, end))).toEqual([second, first]);
+    });
   }
 
   test('a paste that runs from a part stored in segments into the next part, stored either way', async () => {

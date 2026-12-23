@@ -33,7 +33,7 @@ import { DAY_HEADER_RE } from '../conversation-parser/parse.ts';
 import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow } from './contract.ts';
 import type { ChronicleReasonCode } from './reasons.ts';
 import type { ChronicleSettings } from './config.ts';
-import { pasteCarriedInto, typedLead } from '../transcripts/pasted-turns.ts';
+import { pasteCarriedInto, tablesHideMore, typedLead } from '../transcripts/pasted-turns.ts';
 import { rethrowIfAborted } from '../abort-check.ts';
 import { chroniclePageDate, isChronicleEligible } from './eligibility.ts';
 import {
@@ -286,7 +286,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     return done('skipped', 'no_extract');
   }
   const { page, lastMessage, bodyTruncated: leadCut } = isSegmentedPage(snapshot.page) ? await segmentedJudgePage(engine, snapshot.page)
-    : { ...await typedJudgePage(engine, snapshot.page), bodyTruncated: false };
+    : await typedJudgePage(engine, snapshot.page);
   const auto = row.trigger === 'auto';
   // The length rule reads the stored page: short typed text beside a paste is judged, or its events would retire unread.
   const eligible = isChronicleEligible({
@@ -410,7 +410,8 @@ export type { ChronicleDepthPin };
  * JUDGE_BODY_CHARS (all the judge and the length rule read), `bodyTruncated` whether the truth is longer than that,
  * and `lastMessage` the latest message time over the truth, parsed block by block; a block starting under a day header
  * from an earlier block parses with that header's date. When a paste starts in that lead or before it, the lead is the first
- * JUDGE_BODY_CHARS typed characters instead (#13335), collected in the same pass over the blocks.
+ * JUDGE_BODY_CHARS typed characters instead (#13335), collected in the same pass over the blocks; a table in it then counts as
+ * a cut, because the stored text that says whether it is really one (tablesHideMore) is not at hand.
  */
 async function segmentedJudgePage(engine: BrainEngine, stored: Page): Promise<{ page: Page; lastMessage: Date | null; bodyTruncated: boolean }> {
   const lead = await truthLead(engine, Number(stored.id), JUDGE_BODY_CHARS + 1);
@@ -427,5 +428,5 @@ async function segmentedJudgePage(engine: BrainEngine, stored: Page): Promise<{ 
   }
   const read = typed ? typed.end() : lead;
   const page = { ...withoutBody(stored), compiled_truth: read.slice(0, JUDGE_BODY_CHARS), timeline: '' } as Page;
-  return { page, lastMessage, bodyTruncated: read.length > JUDGE_BODY_CHARS };
+  return { page, lastMessage, bodyTruncated: read.length > JUDGE_BODY_CHARS || (typed !== null && tablesHideMore('', read)) };
 }

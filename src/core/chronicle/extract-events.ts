@@ -14,7 +14,7 @@ import { matchingCloseBracket } from '../llm-json.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { parseConversation } from '../conversation-parser/parse.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { readTypedPage } from '../transcripts/pasted-turns.ts';
+import { readTypedPage, tablesHideMore } from '../transcripts/pasted-turns.ts';
 import type { Page } from '../types.ts';
 import { chroniclePageDate } from './eligibility.ts';
 import { chronicleSettings } from './config.ts';
@@ -272,12 +272,14 @@ export function chronicleJudgeContext(page: { slug: string; type: string; title:
  * An inline page as the judge reads it (#13335): its stored `body` without pastes, which are someone else's words, so the
  * judge's window covers what the user typed, also after a long paste. The tables stay in, so chronicleJudgeContext still sees one without its end.
  * `lastMessage` still counts every stored message when the text changed; undefined leaves it to chronicleJudgeContext.
+ * `bodyTruncated`: without the paste, the tables would hide typed text they do not hide on the stored page.
  */
-export async function typedJudgePage(engine: BrainEngine, stored: Page): Promise<{ page: Page; lastMessage: Date | null | undefined }> {
+export async function typedJudgePage(engine: BrainEngine, stored: Page): Promise<{ page: Page; lastMessage: Date | null | undefined; bodyTruncated: boolean }> {
   const body = stored.compiled_truth ?? '';
   const typed = await readTypedPage(engine, stored, body);
-  if (typed === body) return { page: stored, lastMessage: undefined };
-  return { page: { ...stored, compiled_truth: typed }, lastMessage: lastMessageAt(body, pageOwnDate(stored)?.toISOString().slice(0, 10)) };
+  if (typed === body) return { page: stored, lastMessage: undefined, bodyTruncated: false };
+  return { page: { ...stored, compiled_truth: typed }, lastMessage: lastMessageAt(body, pageOwnDate(stored)?.toISOString().slice(0, 10)),
+    bodyTruncated: tablesHideMore(body, typed) };
 }
 
 /** Proposals → event pages for one depth snapshot; proposals the page cannot support, then those past the cap, are dropped first. */
@@ -340,7 +342,7 @@ export async function runChronicleExtract(
   const pin = await pinDepth(engine, snapshot);
   const built = buildChronicleEvents(proposals, ctx, { slug: pin.slug, visibility: pin.visibility, contentHash: pin.contentHash },
     { tz, now: new Date(), maxEvents });
-  const bodyTruncated = isSegmentedPage(snapshot.page) || ctx.bodyTruncated;
+  const bodyTruncated = isSegmentedPage(snapshot.page) || read.bodyTruncated || ctx.bodyTruncated;
   const generation = await publishChronicleGeneration(engine, {
     sourceId, pin, maintenance, decisionRequestId: null, signal: opts.signal, events: built.events,
     replaces: replacesPreviousGeneration(built, bodyTruncated),
