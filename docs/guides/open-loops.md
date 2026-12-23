@@ -442,6 +442,10 @@ loops inside their grant with `open_loops`.
   refusal); closing the same loop again retries it. `reason:
   "shared_with_open_loop"` comes with `retryable: false`. No withdrawal is
   recorded, so the same promise made again is stored normally.
+  A commitment loop that a new extraction of its thread closes as `superseded`
+  retires the fact that thread recorded the same way. A refusal is logged with
+  the loop id, shows up as `loop_facts_drift`, and is tried again the next time
+  the thread is extracted. An equal fact recorded elsewhere stays active.
 - **Loops closed before the fact was retired.** `gbrain doctor` reports them
   as `loop_facts_drift`. Preview with `gbrain repair loop-facts`, then apply
   the printed `gbrain repair loop-facts --apply --expect <hash>` after you
