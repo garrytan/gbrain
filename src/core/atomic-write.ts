@@ -40,7 +40,7 @@ import {
 import { createHash, randomUUID } from 'crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { assertManagedFilesystemWrite } from './persistence/filesystem-guard.ts';
-import { flushDirectory } from './fs-durable.ts';
+import { flushDirectory, isHardlinkUnsupportedCode } from './fs-durable.ts';
 import { StorageAlreadyExistsError } from './storage.ts';
 
 export interface AtomicWriteOpts {
@@ -189,9 +189,7 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
   }
 }
 
-export function isHardlinkUnsupportedCode(code: string | undefined): boolean {
-  return code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS' || code === 'EOPNOTSUPP';
-}
+export { isHardlinkUnsupportedCode };
 
 /**
  * Create-only fallback for filesystems without hardlink support (exFAT, FAT,

@@ -1,8 +1,9 @@
 /** Private, bounded, streaming backup container. Paths are data, never shell arguments. */
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, fstatSync, linkSync, mkdirSync, openSync, readSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, fsyncSync, fstatSync, mkdirSync, openSync, readSync, rmSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AgentInstallError, assertNoSymlinks, checkedRelativePath, confinedPath, syncDirectory } from '../agent-install/state.ts';
+import { publishExclusive } from '../fs-durable.ts';
 import { protectNewBackupPath } from './private-path.ts';
 
 const MAGIC = Buffer.from('GBRAIN-BACKUP-1\n');
@@ -59,7 +60,7 @@ export function hashFile(file: string): { size: number; sha256: string } {
   return { size, sha256: hash.digest('hex') };
 }
 
-/** Publication uses link(2), which refuses an existing target atomically. */
+/** The finished archive gets its name last, and never replaces a file that has it. */
 export async function writeBackupArchive(output: string, metadata: Record<string, unknown>, files: ArchiveInput[]): Promise<ArchiveManifest> {
   assertNoSymlinks(output);
   const entries = files.map(input => {
@@ -94,9 +95,9 @@ export async function writeBackupArchive(output: string, metadata: Record<string
       if (copied !== entries[i].size || hash.digest('hex') !== entries[i].sha256) fail('A file changed during backup; quiesce writers and retry.');
     }
     fsyncSync(fd);
-    linkSync(temporary, output);
+    publishExclusive(temporary, output);
     syncDirectory(dirname(output));
-  } finally { closeSync(fd); unlinkSync(temporary); }
+  } finally { closeSync(fd); rmSync(temporary, { force: true }); }
   return manifest;
 }
 

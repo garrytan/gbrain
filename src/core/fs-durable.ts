@@ -10,7 +10,7 @@
  * cover the paths that have no descriptor. scripts/check-durable-flush.ts
  * fails on an fsyncSync of a read-only descriptor anywhere else in src/.
  */
-import { closeSync, fstatSync, fsyncSync, openSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, renameSync, statSync, unlinkSync } from 'node:fs';
 
 /** Errors Windows returns where it has no directory flush; the rename is already durable there. */
 const WIN32_NO_DIRECTORY_FLUSH = new Set(['EISDIR', 'EPERM', 'EINVAL', 'ENOTSUP']);
@@ -33,6 +33,36 @@ export function flushFile(path: string): void {
     throw error;
   }
   try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+/** What link(2) answers on a filesystem without hard links: exFAT, FAT, some network shares and FUSE mounts. */
+export function isHardlinkUnsupportedCode(code: string | undefined): boolean {
+  return code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS' || code === 'EOPNOTSUPP';
+}
+
+/**
+ * Give a finished, flushed and closed file its final name in the same folder. A file that already has that name is
+ * never replaced: EEXIST. The caller removes `temporary` afterwards, which may be gone already.
+ *
+ * link(2) does this in one step. Without hard links, an exclusively created empty file takes the name first and the
+ * finished file is renamed over it, so nobody sees half a file and a large one needs no second copy. A reader can
+ * find the empty file for an instant, and a process killed in that instant leaves it behind.
+ */
+export function publishExclusive(temporary: string, target: string): void {
+  try {
+    linkSync(temporary, target);
+    return;
+  } catch (error) {
+    if (!isHardlinkUnsupportedCode(errorCode(error))) throw error;
+  }
+  closeSync(openSync(target, 'wx', 0o600));
+  try {
+    if (lstatSync(target).size !== 0) throw Object.assign(new Error(`EEXIST: another process wrote to '${target}'`), { code: 'EEXIST', path: target });
+    renameSync(temporary, target);
+  } catch (error) {
+    try { if (lstatSync(target).size === 0) unlinkSync(target); } catch { /* silent-read-ok: the error below says what failed */ }
+    throw error;
+  }
 }
 
 export interface DirectoryFlushOptions {

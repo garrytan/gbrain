@@ -7,9 +7,9 @@
  *     rotation-time currentNow so fresh records retain their full 7-day window).
  *   - Closed segments: seg-<rotated_ts_ms>-<seq>.jsonl drained in ascending
  *     (rotated_ts_ms, seq) order and unlinked only after durable SQLite commit.
- *   - Atomic lock publication (.spool.lock published via temp-file + linkSync
- *     with mutex-guarded dead-owner recovery) so the lock file is never empty
- *     on disk and two recoverers can never unlink a live writer's lock.
+ *   - Atomic lock publication (.spool.lock published via temp-file +
+ *     publishExclusive with mutex-guarded dead-owner recovery) so the lock file
+ *     is never empty on a disk with hard links and two recoverers can never unlink a live writer's lock.
  *   - Line-by-line drain isolation: malformed/contract-invalid lines are
  *     quarantined to *.rejected and counted in dropped_events/dropped_bytes
  *     instead of wedging the harness queue.
@@ -18,7 +18,6 @@
  */
 import {
   existsSync,
-  linkSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -27,6 +26,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { publishExclusive } from '../fs-durable.ts';
 import {
   ensureSecureDir,
   ensureSecureFileMode,
@@ -90,7 +90,7 @@ function tryAtomicLinkLock(lockPath: string, token: string): boolean {
   try {
     writeFileSync(tmpPath, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
     ensureSecureFileMode(tmpPath);
-    linkSync(tmpPath, lockPath);
+    publishExclusive(tmpPath, lockPath);
     return true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;

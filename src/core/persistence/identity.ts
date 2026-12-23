@@ -1,11 +1,11 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync, fsyncSync, linkSync, unlinkSync, renameSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync, fsyncSync, linkSync, rmSync, unlinkSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { hostname } from 'node:os';
 import type { BrainEngine } from '../engine.ts';
 import { configDir } from '../config.ts';
-import { flushDirectory } from '../fs-durable.ts';
+import { flushDirectory, isHardlinkUnsupportedCode, publishExclusive } from '../fs-durable.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { sha256 } from './digest.ts';
@@ -46,9 +46,18 @@ const credentialMismatch = (path: string, id: string, lane: string) => opError('
 const defaultGrant = (): LocalGrant => ({ sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null });
 export function persistenceHome(): string { return join(configDir(), 'persistence'); }
 
+/** Without hard links another process's file is empty for an instant before `publishExclusive` fills it, so an empty one is read again. */
+function readPrivateJson<T>(path: string): T {
+  let text = readFileSync(path, 'utf8');
+  for (let i = 0; text === '' && i < 20; i++) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    text = readFileSync(path, 'utf8');
+  }
+  return JSON.parse(text) as T;
+}
 /** Exclusive create keeps simultaneous installations on one identity without replacing it. */
 function privateJson<T>(path: string, create: () => T): T {
-  if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8')) as T;
+  if (existsSync(path)) return readPrivateJson<T>(path);
   mkdirSync(persistenceHome(), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomUUID()}.tmp`;
   const fd = openSync(temporary, 'wx', 0o600);
@@ -57,10 +66,10 @@ function privateJson<T>(path: string, create: () => T): T {
     writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd);
     // Publish a fully flushed inode without replacing an existing identity.
     // O_EXCL on the final file alone exposes a partially written JSON document.
-    try { linkSync(temporary, path); }
+    try { publishExclusive(temporary, path); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    return JSON.parse(readFileSync(path, 'utf8')) as T;
-  } finally { closeSync(fd); unlinkSync(temporary); }
+    return readPrivateJson<T>(path);
+  } finally { closeSync(fd); rmSync(temporary, { force: true }); }
 }
 /**
  * #6317 (I1): where a `host.json` was minted, recorded at mint time only so
@@ -347,7 +356,12 @@ async function rotateLocalWriter(engine: BrainEngine, lane: 'cli' | 'stdio', gra
     });
     forgetRequestIdentity();
     durable = true;
-    linkSync(path, `${path}.revoked.${next.id}`);
+    const revoked = `${path}.revoked.${next.id}`;
+    try { linkSync(path, revoked); }
+    catch (error) {
+      if (!isHardlinkUnsupportedCode((error as NodeJS.ErrnoException).code)) throw error;
+      copyFileSync(path, revoked, constants.COPYFILE_EXCL);
+    }
     renameSync(pending, path); // readers always see one complete credential document
     flushDirectory(persistenceHome());
     return next;

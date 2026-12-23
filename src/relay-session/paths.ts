@@ -13,19 +13,19 @@ import {
   closeSync,
   fchmodSync,
   fsyncSync,
-  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
   realpathSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeSync,
   type Stats,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { flushDirectory } from '../core/fs-durable.ts';
+import { flushDirectory, publishExclusive } from '../core/fs-durable.ts';
 
 export class RelayV2StoreSecurityError extends Error {
   readonly code = 'relay_store_security_error' as const;
@@ -278,9 +278,9 @@ export function writePrivateTokenFile(
     if (opts.overwrite) {
       renameSync(tmpPath, abs);
     } else {
-      // Atomic no-clobber publication: linkSync fails with EEXIST if another writer raced us.
-      linkSync(tmpPath, abs);
-      unlinkSync(tmpPath);
+      // No-clobber publication: fails with EEXIST if another writer raced us.
+      publishExclusive(tmpPath, abs);
+      rmSync(tmpPath, { force: true });
     }
   } catch (err) {
     try {
