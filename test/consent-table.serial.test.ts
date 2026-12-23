@@ -82,8 +82,6 @@ interface Row {
 const ROWS: Row[] = [
   { name: 'reindex-frontmatter --json', argv: () => ['reindex-frontmatter', '--force', '--json'], effects: ['destructive'],
     today_non_tty: 'ran: --json skipped the prompt and rewrote every page\'s effective_date (exit 0)' },
-  { name: 'reindex-search-vector --json', argv: () => ['reindex-search-vector', '--json'], effects: ['destructive'],
-    today_non_tty: 'refused: ConfirmationRequired envelope, exit 2' },
   { name: 'reinit-pglite', argv: () => ['reinit-pglite', '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--json'],
     effects: ['destructive'], today_non_tty: 'refused: {status:error, reason:no_tty_no_yes}, exit 1' },
   { name: 'reinit-pglite --yes (bare, not bound to the plan)', argv: () => ['reinit-pglite', '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--yes', '--json'],

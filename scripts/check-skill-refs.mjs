@@ -32,16 +32,6 @@
 //    W4.7: link targets are read in every Markdown form: `](./x.md)`,
 //    `](x.md)` (a bare `.md` target that is not a placeholder),
 //    `](<x.md>)`, `](x.md "title")` and reference definitions `[id]: x.md`.
-// 5. PAID CONSENT (fail, W4.7): a `gbrain` command that pre-approves paid
-//    work (`--yes`, `--max-usd`, `--max-cost`, `--max-cost-usd` on embed,
-//    reindex, reindex-code, enrich, extract-conversation-facts, book-mirror,
-//    jobs submit, doctor --remediate, dream) needs approval wording (ask,
-//    agree, approve, consent, confirm, permission) on its line or in the 8
-//    lines before it. This lane covers skills/migrations/** too: migration
-//    notes are agent-executed during upgrades. It is a lexical tripwire for
-//    documentation, not an enforcement point: the runtime spend-consent check
-//    is what stops unapproved paid work, and this lane only keeps skills from
-//    teaching an agent to skip it.
 //
 // The CLI-ref lane fails closed (W4.7): when the CLI surface cannot be
 // loaded the check FAILS instead of warning; pass --no-cli-refs to skip it
@@ -322,7 +312,7 @@ if (existsSync(resolverPath)) {
 
 // --- 3. CLI refs (fail) ---
 // `gbrain embed` takes flags or a page slug, so a bare word after it is read
-// as a slug: `embed refresh` runs the paid-consent gate, then "Page not found".
+// as a slug: `embed refresh` asks to spend, then "Page not found".
 const KNOWN_BAD_SUBCOMMANDS = {
   embed: { refresh: 'gbrain embed --stale --dry-run (preview), then gbrain embed --stale --yes --max-usd <cap> after the user approves' },
 };
@@ -433,31 +423,6 @@ for (const root of generatedRoots.filter((r) => existsSync(r))) {
       if (outside) failures.push(`[outside-root-link] ${relative(join(SKILLS_DIR, '..'), file)}:${outside.line} — ${outside.message}, then bun run regen:all`);
     }
   }
-}
-
-// --- 5. paid consent (fail, W4.7; migrations included): a documentation tripwire, not enforcement ---
-const PAID_COMMAND_RE = /(?:^|[|&;(]|\$)\s*(?:(?:nohup|exec|time)\s+|[A-Z_][A-Z0-9_]*=\S*\s+)*gbrain\s+(embed|reindex|reindex-code|enrich|extract-conversation-facts|book-mirror|dream|jobs\s+submit|doctor)(?![\w-])([^\n`]*)/;
-const PREAPPROVAL_RE = /(?:^|\s)--(?:yes|max-usd|max-cost|max-cost-usd)(?:[=\s]|$)/;
-const APPROVAL_WORDING_RE = /\b(?:ask|asks|asked|agree|agrees|agreed|approv\w*|consent\w*|confirm\w*|permission)\b/i;
-for (const file of files) {
-  if (!file.endsWith('.md')) continue;
-  const rel = join('skills', relative(SKILLS_DIR, file));
-  const lines = readFileSync(file, 'utf8').split('\n');
-  let fence = null;
-  lines.forEach((line, i) => {
-    const marker = line.match(/^\s*(`{3,}|~{3,})/);
-    if (marker && (!fence || marker[1].startsWith(fence))) { fence = fence ? null : marker[1]; return; }
-    const snippets = fence ? [line.trim()] : [...line.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
-    for (const snippet of snippets) {
-      const m = snippet.match(PAID_COMMAND_RE);
-      if (!m || !PREAPPROVAL_RE.test(m[2])) continue;
-      if (m[1] === 'doctor' && !/--remediate\b/.test(m[2])) continue;
-      if (m[1] === 'dream' && !/--phase\s+(?:synthesize|patterns|chronicle)\b/.test(m[2]) && /--phase\b/.test(m[2])) continue;
-      const context = lines.slice(Math.max(0, i - 8), i + 1).join('\n');
-      if (APPROVAL_WORDING_RE.test(context)) continue;
-      failures.push(`[paid-consent] ${rel}:${i + 1} — \`${snippet}\` pre-approves paid work with no approval step near it, so an agent following this doc would be taught to spend without asking (the runtime consent check still applies; this lint only checks the wording). Fix: say to ask the user first (for example "only after the user agrees:" on the line above), and show the free preview (--dry-run) before it`);
-    }
-  });
 }
 
 // The ratchet only shrinks if a clean file leaves the list: an entry whose

@@ -130,7 +130,6 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/commands/doctor/checks/keyword-plan.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/checks/sync-config-keys.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/checks/timeline-history.ts', expr: 'key', why: P },
-  { file: 'src/commands/doctor/probe-consent.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/skill-checks.ts', expr: 'key', why: P },
   { file: 'src/commands/init-mode-picker.ts', expr: 'k', why: P },
   { file: 'src/commands/models.ts', expr: 'overrideKey', why: 'per-task model override key from the model-tier table (models.* prefix)' },

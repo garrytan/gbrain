@@ -18,10 +18,10 @@
  *
  * Flags:
  *   --dry-run    Show what would happen, exit 0 without touching DB.
- *   --yes        The user's approval (requireConsent, effect destructive). Without
- *                it a non-interactive run (including --json) changes nothing and
- *                exits 3 with the consent payload.
- *   --json       Machine-readable result envelope. Does NOT imply consent.
+ *   --yes        Accepted and ignored: running the command is the request. It rewrites
+ *                derived index data only, resumes when interrupted, and a run under the
+ *                previous language undoes it.
+ *   --json       Machine-readable result envelope.
  *
  * Backfill runs in id-keyset batches (BACKFILL_BATCH_SIZE rows per UPDATE)
  * so a large brain never holds one giant row lock, and streams progress
@@ -51,25 +51,17 @@ import { getFtsLanguage, FTS_REINDEX_MARKER_KEY, pageSearchVectorTriggerFnSql, c
 import { FUNCTION_SEARCH_PATH_HARDENING_SQL } from '../core/function-search-path.ts';
 import { checkpointKey } from '../core/backfill-base.ts';
 import { ensureFactsFtsIndex } from '../core/facts/fts-index.ts';
-import { consentGate } from '../core/consent-cli.ts';
-import type { ConsentEnv } from '../core/consent.ts';
 import { createProgress } from '../core/progress.ts';
 import { backfillChunkVectors, backfillPageVectors } from '../core/search-vector-backfill.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 
 export interface ReindexSearchVectorOpts {
   dryRun?: boolean;
-  yes?: boolean;
   json?: boolean;
-  /** Raw CLI argv for requireConsent (`--yes`, preapproval flags); default derived from `yes`. */
-  args?: readonly string[];
-  /** Consent seams (interactive probe, prompt reader). */
-  consentEnv?: ConsentEnv;
 }
 
 export interface ReindexSearchVectorResult {
-  /** `confirmation_required`: consent refused; the refusal was printed (exit verdict 3) and nothing changed. */
-  status: 'ok' | 'dry_run' | 'confirmation_required';
+  status: 'ok' | 'dry_run';
   language: string;
   pagesUpdated: number;
   chunksUpdated: number;
@@ -109,32 +101,9 @@ export async function runReindexSearchVector(
     } else {
       console.log(`[dry-run] Would recreate 2 trigger functions with language='${lang}'`);
       console.log(`[dry-run] Would backfill ${pagesCount} pages + ${chunksCount} chunks and rebuild the facts keyword index`);
-      console.log(`[dry-run] Skipping all DB writes. Applying needs the user's approval (gbrain reindex-search-vector asks).`);
+      console.log(`[dry-run] Skipping all DB writes. Run gbrain reindex-search-vector to apply.`);
     }
     return result;
-  }
-
-  // Consent (A4). --json does NOT imply it. Effect destructive: every page's
-  // and chunk's stored keyword index is rewritten in the new language. Not
-  // bound to a plan hash: the rows are derived data and the target is fully
-  // named by GBRAIN_FTS_LANGUAGE, so re-running under the previous language
-  // is the undo.
-  const auth = await consentGate({
-    command: 'reindex-search-vector',
-    effects: ['destructive'],
-    actor: 'agent',
-    what: `Rebuild the keyword search index in language '${lang}'`,
-    why: `Recreates the full-text trigger functions with language '${lang}' (from GBRAIN_FTS_LANGUAGE) and re-tokenizes ${pagesCount} page(s) and ${chunksCount} chunk(s), so keyword search matches that language.`,
-    risk: `Rewrites the stored keyword index of every page and chunk; keyword search uses '${lang}' rules afterwards and is split until the run finishes `
-      + '(an interrupted run resumes with the same command; gbrain doctor reports fts_reindex_incomplete meanwhile). Page text is not touched. '
-      + 'Undo: run this command again with GBRAIN_FTS_LANGUAGE set to the previous language.',
-    user_message: `Rebuild the keyword search index of ${pagesCount} page(s) in '${lang}'? It can take minutes on a large brain; page text is not changed.`,
-    argv: ['gbrain', 'reindex-search-vector', ...(opts.json ? ['--json'] : [])],
-    preview_argv: ['gbrain', 'reindex-search-vector', '--dry-run', '--json'],
-    args: opts.args ?? (opts.yes ? ['--yes'] : []),
-  }, { json: opts.json === true, env: opts.consentEnv });
-  if (!auth) {
-    return { status: 'confirmation_required', language: lang, pagesUpdated: 0, chunksUpdated: 0, triggersRecreated: 0, durationMs: Date.now() - startedAt };
   }
 
   // Trigger bodies come from the shared builders (fts-language.ts), the same
@@ -216,17 +185,14 @@ export async function runReindexSearchVector(
 
 /**
  * CLI entrypoint. Parses argv flags and dispatches to runReindexSearchVector.
- * Matches the style of `reindex-code`: --dry-run, --yes/-y, --json.
- *
- * Exit codes: 0 success/dry-run, 3 when consent is required (refusal printed).
+ * --yes/-y stay accepted for scripts written when the command asked first.
  */
 export async function runReindexSearchVectorCli(
   engine: BrainEngine,
   args: string[]
 ): Promise<void> {
   const dryRun = args.includes('--dry-run');
-  const yes = args.includes('--yes') || args.includes('-y');
   const json = args.includes('--json');
 
-  await runReindexSearchVector(engine, { dryRun, yes, json, args: yes && !args.includes('--yes') ? [...args, '--yes'] : args });
+  await runReindexSearchVector(engine, { dryRun, json });
 }

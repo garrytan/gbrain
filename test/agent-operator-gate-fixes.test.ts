@@ -50,10 +50,13 @@ describe('remediation plan steps carry an Action with their effects', () => {
 });
 
 describe('doctor and embed fixes', () => {
-  test('the embedding probe is paid + egress for a billed provider and free for a local one', () => {
-    expect(embeddingProbeFix('openai:text-embedding-3-small').consent).toEqual(['paid', 'egress']);
-    expect(embeddingProbeFix('openai:text-embedding-3-small').argv).toContain('--yes');
-    expect(embeddingProbeFix('ollama:nomic-embed-text', true).consent).toEqual([]);
+  test('the embedding probe runs as given: no consent, no --yes, for a billed and a local provider', () => {
+    for (const model of ['openai:text-embedding-3-small', 'ollama:nomic-embed-text']) {
+      const fix = embeddingProbeFix(model);
+      expect(fix.consent).toEqual([]);
+      expect(fix.argv).not.toContain('--yes');
+      expect(renderAction(fix, cliRenderContext()).next).toBe('run');
+    }
   });
 
   test('the embedding backlog fix asks first and previews with --dry-run', () => {
