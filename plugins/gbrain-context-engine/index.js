@@ -8272,7 +8272,7 @@ function trustRankSql(expr) {
 function trustRankArmsSql() {
   return ` ${TRUST_TIERS.map((tier) => `WHEN '${tier}' THEN ${TRUST_TIER_RANK[tier]}`).join(" ")} ELSE 0 END)`;
 }
-var TRUST_TIERS, TRUST_TIER_RANK, TRUST_TIER_LABELS, OWNER_TIER_FLOOR = "operator_curated", USER_SAID_TRUST_LABEL = "you told your agent this (not yet confirmed)", USER_SAID_ORIGIN_MARKER = "user_said";
+var TRUST_TIERS, TRUST_TIER_RANK, TRUST_TIER_LABELS, OWNER_TIER_FLOOR = "operator_curated", USER_SAID_TRUST_LABEL = "you told your agent this", USER_SAID_ORIGIN_MARKER = "user_said";
 var init_tier = __esm(() => {
   init_contract();
   TRUST_TIERS = [
