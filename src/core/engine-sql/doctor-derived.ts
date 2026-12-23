@@ -17,6 +17,7 @@
  * No member is left to refuse with `engine_capability_missing`.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import { sourceDeletePurgeHold } from '../persistence/source-delete-hold.ts';
 
 /**
@@ -153,9 +154,9 @@ export function countPagesByTypeAndOwner(raw: EngineRawRead, sourceIds?: string[
 
 export interface RecordedTombstoneRow { id: number; source_id: string; slug: string; deleted_us: string }
 
-const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
+const recordedTombstonesSql = (hours: string, released: readonly number[]) => renderFragment(sqlFragment`SELECT p.id, p.source_id, p.slug,
       floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p
-    WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND NOT EXISTS (SELECT 1 FROM op_checkpoints dg WHERE dg.op = 'sync-identity-downgrade' AND dg.fingerprint = p.id::text
+    WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - (${hours} || ' hours')::interval AND NOT EXISTS (SELECT 1 FROM op_checkpoints dg WHERE dg.op = 'sync-identity-downgrade' AND dg.fingerprint = p.id::text
     AND dg.completed_keys->0->>'disposition' IS NULL AND p.deleted_at = (dg.completed_keys->0->>'old_deleted_at')::timestamptz) AND NOT (p.type='atom' AND p.frontmatter->>'retired_by'='managed-reextract'
     AND p.deleted_at > now() - interval '30 days'
     AND p.id IN (SELECT held.id FROM (WITH retired AS MATERIALIZED (
@@ -358,13 +359,14 @@ const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
       OFFSET 0
     ) bulk WHERE (SELECT count(*) FROM retired) > 64) held WHERE held.restorable)) AND NOT (COALESCE(p.frontmatter->>'retired_by','') IN ('extract-atoms','managed-reextract','stale-atoms','life-chronicle','generation-restore','synthesis-resynthesis','synthesis-cleanup')
     AND p.deleted_at > now() - interval '1 day' * (SELECT COALESCE(MAX(CASE WHEN c.value ~ '^[0-9]{1,3}$' THEN CASE WHEN c.value::int BETWEEN 3 AND 365
-  THEN c.value::int END END), 30) FROM config c WHERE c.key = 'generations.restore_days')) AND ${sourceDeletePurgeHold('p')} AND (NOT EXISTS (SELECT 1 FROM op_checkpoints dop WHERE dop.op = 'derived-origin-park' AND dop.fingerprint = p.id::text) OR p.id = ANY($2::int[]))
+  THEN c.value::int END END), 30) FROM config c WHERE c.key = 'generations.restore_days')) AND ${trustedSql(sourceDeletePurgeHold('p'))} AND (NOT EXISTS (SELECT 1 FROM op_checkpoints dop WHERE dop.op = 'derived-origin-park' AND dop.fingerprint = p.id::text) OR p.id = ANY(${[...released]}::int[]))
       AND EXISTS (SELECT 1 FROM belief_events e WHERE e.source_id = p.source_id AND e.subject_kind = 'coverage')
-    ORDER BY p.deleted_at ASC, p.source_id COLLATE "C" ASC, p.slug COLLATE "C" ASC`;
+    ORDER BY p.deleted_at ASC, p.source_id COLLATE "C" ASC, p.slug COLLATE "C" ASC`);
 
 /** Expired tombstones of a source the belief ledger records, in scan order (`hours` is the retention text, `released` the origins to purge anyway). */
 export function listRecordedTombstones(raw: EngineRawRead, hours: string, released: readonly number[]): Promise<RecordedTombstoneRow[]> {
-  return raw<RecordedTombstoneRow>(RECORDED_TOMBSTONES_SQL, [hours, [...released]]);
+  const { text, params } = recordedTombstonesSql(hours, released);
+  return raw<RecordedTombstoneRow>(text, params);
 }
 
 // ---- derived_visibility ----------------------------------------------------------------------------------------
