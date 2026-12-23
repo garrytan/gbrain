@@ -24,13 +24,14 @@ import {
 } from '../../core/sync-concurrency.ts';
 import { isPathSafe } from '../../core/sync-git.ts';
 import { resolveStallAbortSeconds, composeAbortSignals } from '../../core/sync-reconcile.ts';
-import { sanitizePathForDisplay } from '../../core/sync.ts';
+import { DEFAULT_SOURCE_ID, sanitizePathForDisplay } from '../../core/sync.ts';
 import { syncFailureCode } from '../../core/sync-failure-ledger.ts';
 import { isWindowsColonTarget } from '../../core/persistence/native-file-target.ts';
 import { ERROR_CATALOGUE } from '../../core/error-catalogue.ts';
 import { enginePoolStats } from '../../core/postgres-engine/pool-stats.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import { clearLegacyHold, holdClassicFile, holdRefusedImport, noteScreenedImport, type LegacyHolds } from './holds.ts';
+import { destinationSlugOf, hasClassicDbOnlyConfig, loadReplayCheckpoint } from './db-only.ts';
+import { clearLegacyHold, holdClassicFile, holdRefusedImport, holdStorageInvalidRename, noteScreenedImport, type LegacyHolds } from './holds.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
 import { partial, markCompleted, noteTypeWarning, maybeYield } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -53,6 +54,7 @@ type ImportContext = {
   holds: LegacyHolds | null;
   reasons: SyncPlan['reasons'];
   dbOnlyScope: SyncPlan['dbOnlyScope'];
+  replayByDest?: ReadonlyMap<string, { from: string; pageId: number; revision: string }>;
 };
 
 /** The add/modify drain. Returns a partial result when the run aborts. */
@@ -121,7 +123,15 @@ export async function runImportsPhase(
     opts = watchdog.opts;
     const { stallTimer, progressAt } = watchdog;
 
-    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons, dbOnlyScope: plan.dbOnlyScope };
+    const replayByDest = new Map<string, { from: string; pageId: number; revision: string }>();
+    if (!company && hasClassicDbOnlyConfig(plan.dbOnlyScope)) {
+      const priorReplays = await loadReplayCheckpoint(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, [plan.lastCommit, plan.pin]);
+      for (const [k, v] of priorReplays) {
+        const sepIdx = k.indexOf('\0');
+        if (sepIdx > 0) replayByDest.set(k.slice(sepIdx + 1), { from: k.slice(0, sepIdx), ...v });
+      }
+    }
+    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons, dbOnlyScope: plan.dbOnlyScope, ...(replayByDest.size > 0 ? { replayByDest } : {}) };
     const aborted = await drainImports(run, plan, ctx, importsToDo, effectiveConcurrency, runParallel, stallTimer);
     if (aborted) return aborted;
 
@@ -326,6 +336,28 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     progressAt.last = Date.now();
     progress.tick(1, `skip:${path}`);
     return;
+  }
+  // Astra P9-OV-9: downgraded D+A retry after an interrupted full replay must not clobber post-replay DB edits.
+  const replayExpected = !company ? ctx.replayByDest?.get(path) : undefined;
+  if (replayExpected) {
+    const sid = opts.sourceId ?? DEFAULT_SOURCE_ID;
+    const destSlug = destinationSlugOf(syncRepoPath, path);
+    const atNew = destSlug ? await eng.getPage(destSlug, { sourceId: sid }) : null;
+    if (atNew && Number(atNew.id) === replayExpected.pageId && String(atNew.knowledge_revision ?? '') !== replayExpected.revision) {
+      if (holds?.active) {
+        await holdStorageInvalidRename(eng, holds, {
+          root: syncRepoPath, from: replayExpected.from, to: path, oldSlug: atNew.slug,
+          renameFromOverride: { sourcePath: replayExpected.from, slug: atNew.slug, pageId: replayExpected.pageId, revision: replayExpected.revision },
+        });
+        await markCompleted(run, path);
+      } else {
+        run.storageInvalidKeptPaths.add(path);
+        failedFiles.push({ path, error: `${path} moved from ${replayExpected.from} in an earlier full replay and was edited in the database since; not overwritten.` });
+      }
+      progressAt.last = Date.now();
+      progress.tick(1, `held:${path}`);
+      return;
+    }
   }
   // v0.41.37.0 #1569: per-file BEGIN heartbeat, emitted BEFORE importFile so a
   // hang names the stalling file (the progress.tick below only fires AFTER

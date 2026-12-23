@@ -89,6 +89,7 @@ export interface SyncPlan {
   readonly workingTreeUncheckable?: ReadonlyArray<import('./uncheckable.ts').UncheckablePath>;
   /** #13034: roots and slug namespace used to evaluate storage.db_only delete protection. */
   readonly dbOnlyScope: ClassicDbOnlyScope;
+  readonly importWorkingTree?: boolean;
   /** #13034/#8007: removed paths kept in preflight because gbrain.yml is invalid/ambiguous. */
   readonly storageInvalidKeptCount: number;
   /** #13034: storage_invalid renames that could not be durably held (e.g. sync.holds=fail) and must block anchor advance. */

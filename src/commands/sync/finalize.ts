@@ -32,7 +32,7 @@ import { shouldLogIngest } from '../import.ts';
 import { indexMarkdownTree, withPreservedLinkTargets, UnreadableMarkdownTreeError, type MarkdownTree, type MarkdownWalkFilter } from '../extract-tree.ts';
 import { isPrunedUnreadableDir, isSubtreeExcludedDir } from './uncheckable.ts';
 import type { SyncResult } from '../sync.ts';
-import { replayCheckpointKey } from './db-only.ts';
+import { hasClassicDbOnlyConfig, refreshFullSyncReplayCheckpoint, replayCheckpointKey } from './db-only.ts';
 import { holdStorageInvalidRename, settleLegacyHolds } from './holds.ts';
 import { gitlinkFields } from './unsupported-paths.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
@@ -460,7 +460,7 @@ export function buildExtractTreeFilter(
 
 async function applyBookmarkGate(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts' | 'storageInvalidKeptCount' | 'storageInvalidFailures' | 'skippedOriginUnknown'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'importWorkingTree' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts' | 'dbOnlyScope' | 'storageInvalidKeptCount' | 'storageInvalidFailures' | 'skippedOriginUnknown'>,
   headVerificationSucceeded: boolean,
   extractSlugs: string[],
 ): Promise<{ done: SyncResult } | { gate: Awaited<ReturnType<typeof applySyncFailureGate>>; prefetchedTree?: MarkdownTree }> {
@@ -500,16 +500,21 @@ async function applyBookmarkGate(
     // "fresh". The checkpoint rows clear here — CONVERGENCE CONTRACT: sync
     // convergence == IMPORT convergence; downstream extract/facts/embed is
     // decoupled (its own resumable stale sweeps).
-    await writeSyncAnchor(engine, opts.sourceId, 'last_commit', pin, await commitTimeMsAsync(gitContextRoot, pin), gitContextRoot);
-    await engine.setConfig('sync.last_run', new Date().toISOString());
-    await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
-    await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
-    if (!company) await recordMetafilePagesApplied(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, metafilePages);
-    if (!company) { await clearOpCheckpoint(engine, ckpt.paths); await clearOpCheckpoint(engine, ckpt.target); await clearOpCheckpoint(engine, replayCheckpointKey(opts.sourceId ?? DEFAULT_SOURCE_ID, lastCommit)); }
+    // Astra P7-OV-B2: persist forced --skip-failed origin_unknown holds BEFORE advancing last_commit so a crash never loses them.
     if (!company && opts.skipFailed === true && plan.skippedOriginUnknown?.length && plan.holds) {
       for (const pair of plan.skippedOriginUnknown) {
         await holdStorageInvalidRename(engine, plan.holds, { root: plan.syncImportRoot, ...pair, reason: 'origin_unknown', force: true });
       }
+    }
+    await writeSyncAnchor(engine, opts.sourceId, 'last_commit', pin, await commitTimeMsAsync(gitContextRoot, pin), gitContextRoot);
+    await engine.setConfig('sync.last_run', new Date().toISOString());
+    await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
+    await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
+    const sid = opts.sourceId ?? DEFAULT_SOURCE_ID;
+    if (!company) await recordMetafilePagesApplied(engine, sid, metafilePages);
+    if (!company) { await clearOpCheckpoint(engine, ckpt.paths); await clearOpCheckpoint(engine, ckpt.target); await clearOpCheckpoint(engine, replayCheckpointKey(sid, lastCommit)); }
+    if (!company && plan.importWorkingTree && hasClassicDbOnlyConfig(plan.dbOnlyScope) && filtered.renamed.length > 0) {
+      await refreshFullSyncReplayCheckpoint(engine, { sourceId: sid, holdRoot: syncImportRoot, replayCkptKey: replayCheckpointKey(sid, pin), movedPairs: filtered.renamed, failedPaths: new Set(failedFiles.map(f => f.path)) });
     }
   };
 
@@ -675,6 +680,9 @@ async function applyBookmarkGate(
           `${resolveAutoSkipThreshold()} consecutive syncs.`,
         );
       }
+    }
+    if (!company && hasClassicDbOnlyConfig(plan.dbOnlyScope) && filtered.renamed.length > 0) {
+      await refreshFullSyncReplayCheckpoint(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, holdRoot: syncImportRoot, replayCkptKey: replayCheckpointKey(opts.sourceId ?? DEFAULT_SOURCE_ID, lastCommit), movedPairs: filtered.renamed, failedPaths: new Set(failedFiles.map(f => f.path)) });
     }
     // Update last_run + repo_path (progress on infra) but NOT last_commit. The
     // checkpoint is INTENTIONALLY left in place — the banked completed set lets

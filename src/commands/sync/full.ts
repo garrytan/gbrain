@@ -67,14 +67,41 @@ import { OperationError } from '../../core/ops/contract.ts';
 /** GBRA-287: one DB-only page a full sync kept but could not re-export: its source path, the failure and what to do. */
 export interface ReexportFailure { slug: string; path: string; code: string; message: string; fix: string }
 
+async function advanceFullSyncBookmarkAndHolds(
+  engine: BrainEngine,
+  input: {
+    sourceId: string;
+    optSourceId: string | undefined;
+    gitContextRoot: string;
+    anchorPath: string;
+    headCommit: string;
+    holdRoot: string;
+    company: unknown;
+    skipFailed: boolean;
+    holds: LegacyHolds | null;
+    metafilePages: MetafilePagesMode;
+    replayDbOnly: Awaited<ReturnType<typeof replayFullSyncDbOnlyRenames>>;
+    failedPaths: ReadonlySet<string>;
+  },
+): Promise<void> {
+  if (!input.company && input.skipFailed && input.replayDbOnly.skippedOriginUnknown?.length && input.holds) {
+    for (const pair of input.replayDbOnly.skippedOriginUnknown) {
+      await holdStorageInvalidRename(engine, input.holds, { root: input.holdRoot, ...pair, reason: 'origin_unknown', force: true });
+    }
+  }
+  await writeSyncAnchor(engine, input.optSourceId, 'last_commit', input.headCommit, newestCommitMs(input.gitContextRoot), input.gitContextRoot);
+  await settleFullReplayAfterAdvance(engine, { sourceId: input.sourceId, holdRoot: input.holdRoot, replayDbOnly: input.replayDbOnly, failedPaths: input.failedPaths });
+  await engine.setConfig('sync.last_run', new Date().toISOString());
+  await writeSyncAnchor(engine, input.optSourceId, 'repo_path', input.anchorPath);
+  await writeChunkerVersion(engine, input.optSourceId, chunkerStamp());
+  await recordMetafilePagesApplied(engine, input.sourceId, input.metafilePages);
+}
+
 async function settleFullReplayAfterAdvance(
   engine: BrainEngine,
   input: {
     sourceId: string;
     holdRoot: string;
-    company: unknown;
-    skipFailed: boolean;
-    holds: LegacyHolds | null;
     replayDbOnly: Awaited<ReturnType<typeof replayFullSyncDbOnlyRenames>>;
     failedPaths: ReadonlySet<string>;
   },
@@ -90,11 +117,6 @@ async function settleFullReplayAfterAdvance(
         sourceId: input.sourceId, holdRoot: input.holdRoot,
         replayCkptKey: replayDbOnly.headReplayCkptKey, movedPairs: replayDbOnly.workingTreePairs, failedPaths: input.failedPaths,
       });
-    }
-  }
-  if (!input.company && input.skipFailed && replayDbOnly.skippedOriginUnknown?.length && input.holds) {
-    for (const pair of replayDbOnly.skippedOriginUnknown) {
-      await holdStorageInvalidRename(engine, input.holds, { root: input.holdRoot, ...pair, reason: 'origin_unknown', force: true });
     }
   }
 }
@@ -162,7 +184,7 @@ export async function performFullSync(
     ? (p: string) => fullDbOnlyScope ? isExcludedInScope(p, fullDbOnlyScope, opts.exclude) : matchesAnyGlob(p, opts.exclude!)
     : undefined;
   const replayDbOnly = fullDbOnlyScope
-    ? await replayFullSyncDbOnlyRenames(engine, { sourceId: opts.sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope: fullDbOnlyScope, holds, exclude: opts.exclude })
+    ? await replayFullSyncDbOnlyRenames(engine, { sourceId: opts.sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope: fullDbOnlyScope, holds, exclude: opts.exclude, includeGitignored: opts.includeGitignored })
     : { heldPaths: [], handledPaths: [], storageInvalidKept: 0, failedFiles: [], hasStorageInvalidFailure: false, hasNoAutoSkipFailure: false, inheritedLabelsByPath: undefined, replayCkptKey: undefined, movedPairs: undefined };
   if (fullDbOnlyScope && replayDbOnly.inheritedLabelsByPath?.size) fullDbOnlyScope.inheritedLabelsByPath = replayDbOnly.inheritedLabelsByPath;
   const heldMoves = await moveHeldRenames(engine, holds, holdRoot, gitContextRoot, fullDbOnlyScope, {
@@ -270,14 +292,8 @@ export async function performFullSync(
     if (reconcileResult.uncheckable.length > 0 || importUnreadable.length > 0) {
       throw new UnreadablePathsAbort();
     }
-    // Persist sync state so the next sync is incremental. Routed through
-    // writeSyncAnchor so --source pins the right sources row.
-    await writeSyncAnchor(engine, opts.sourceId, 'last_commit', headCommit, newestCommitMs(gitContextRoot), gitContextRoot);
-    await settleFullReplayAfterAdvance(engine, { sourceId: fullSourceId, holdRoot, company, skipFailed: opts.skipFailed === true, holds, replayDbOnly, failedPaths: fullFailureSet });
-    await engine.setConfig('sync.last_run', new Date().toISOString());
-    await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
-    await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
-    await recordMetafilePagesApplied(engine, fullSourceId, metafilePages);
+    // Persist forced --skip-failed holds BEFORE writeSyncAnchor, then advance bookmark and clear/refresh replay checkpoints.
+    await advanceFullSyncBookmarkAndHolds(engine, { sourceId: fullSourceId, optSourceId: opts.sourceId, gitContextRoot, anchorPath, headCommit, holdRoot, company, skipFailed: opts.skipFailed === true, holds, metafilePages, replayDbOnly, failedPaths: fullFailureSet });
   };
 
   let fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>;

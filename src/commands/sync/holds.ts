@@ -37,8 +37,8 @@ import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isUnchangedSinceHead, type ClassicFileHold } from '../../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
-import { chainVacatedOrigins, classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isWithinDbOnlyMove, orderChainedRenames, type ClassicDbOnlyScope } from './db-only.ts';
-import { bagSimilarityScore, originContainmentScore, prepareChainText, truncateUtf8Bytes } from './db-only-chain.ts';
+import { chainVacatedOrigins, classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isOriginAbsentOnDisk, isWithinDbOnlyMove, orderChainedRenames, type ClassicDbOnlyScope } from './db-only.ts';
+import { bagSimilarityScore, bodyTokenOverlap, originContainmentScore, prepareChainText, truncateUtf8Bytes } from './db-only-chain.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { normalizeSlug } from '../../core/utils.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
@@ -392,12 +392,12 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
  */
 export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds, root: string): Promise<void> {
   for (const [path, record] of holds.existing) {
+    // Astra P10-OV-3: never auto-undo an unresolved tie/collision (origin_unknown) hold just because originals reappear on disk.
+    if (record.meta.reason === 'origin_unknown') continue;
     const origins = allHoldOrigins(record);
     if (origins.length === 0 || isCodeFilePath(path) || !isUnchangedSinceHead(root, path)) continue;
     const now = pageFacts(root, path);
     if (!now) continue;
-    const isUnknown = record.meta.reason === 'origin_unknown';
-    const nowPrep = isUnknown ? prepareChainText(truncateUtf8Bytes(`${now.title}\n${now.text}`), { title: now.title, fmId: typeof now.id === 'string' ? now.id : null }) : null;
     let allRestored = true;
     for (const origin of origins) {
       if (!isUnchangedSinceHead(root, origin.sourcePath)) { allRestored = false; break; }
@@ -409,13 +409,6 @@ export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds,
         || (now.id !== null && now.id === own.id) || now.title === own.title || now.text === own.text) {
         allRestored = false;
         break;
-      }
-      if (nowPrep) {
-        const ownPrep = prepareChainText(truncateUtf8Bytes(`${own.title}\n${own.text}`), { title: own.title, fmId: typeof own.id === 'string' ? own.id : null });
-        if (bagSimilarityScore(ownPrep, nowPrep) >= 50 || originContainmentScore(ownPrep, nowPrep) >= 60) {
-          allRestored = false;
-          break;
-        }
       }
     }
     if (allRestored) holds.undone.add(path);
@@ -715,21 +708,21 @@ async function collectDeletedHoldOriginLabels(
   const merged: Record<string, unknown> = {};
   let any = false;
   let missingRow = false;
-  const restricted: Array<{ fm: Record<string, unknown>; text: string; title: string | null; fmId: string | null }> = [];
+  const restricted: Array<{ fm: Record<string, unknown>; body: string; title: string | null; fmId: string | null }> = [];
   for (const o of origins) {
     const page = await engine.getPage(o.slug, { sourceId, includeDeleted: true });
-    if (!page) { missingRow = true; continue; }
+    // Astra + Opus #3 (P9-RT-2): a different page reusing a purged origin's slug is NOT the held origin.
+    if (!page || Number(page.id) !== o.pageId) { missingRow = true; continue; }
     const fm = page.frontmatter as Record<string, unknown> | undefined;
     if (fm && isRestrictedFrontmatter(fm)) {
       restricted.push({
         fm,
-        text: truncateUtf8Bytes([page.title ?? '', page.compiled_truth ?? '', page.timeline ?? ''].filter(Boolean).join('\n')),
+        body: truncateUtf8Bytes([page.compiled_truth ?? '', page.timeline ?? ''].filter(Boolean).join('\n')),
         title: page.title ?? null,
         fmId: typeof fm.id === 'string' && fm.id.trim() ? fm.id.trim() : null,
       });
     }
   }
-  // Opus #8: if any origin row was purged so policy cannot be read, fail closed private regardless of file edit.
   if (missingRow) {
     merged.visibility = 'private';
     any = true;
@@ -740,7 +733,6 @@ async function collectDeletedHoldOriginLabels(
         if (mergeStrictestAccessLabels(merged, r.fm)) any = true;
       }
     } else {
-      // Astra #5: on an edited replacement, never copy positive readable_by; fail closed private only if unreadable or content still overlaps.
       let curPrep: ReturnType<typeof prepareChainText> | null = null;
       try {
         curPrep = prepareChainText(truncateUtf8Bytes(readSourceFileSync(filePath, 'utf-8')));
@@ -753,10 +745,13 @@ async function collectDeletedHoldOriginLabels(
           if (mergeStrictestAccessLabels(merged, deny)) any = true;
           continue;
         }
-        const oPrep = prepareChainText(r.text, { title: r.title, fmId: r.fmId });
+        const oPrep = prepareChainText(r.body, { title: r.title, fmId: r.fmId });
+        const minTokens = Math.min(3, Math.max(1, oPrep.total));
         const overlaps = !!(oPrep.fmId && oPrep.fmId === curPrep.fmId)
+          || (oPrep.exactNorm.length > 0 && oPrep.exactNorm === curPrep.exactNorm)
           || bagSimilarityScore(oPrep, curPrep) >= 50
-          || originContainmentScore(oPrep, curPrep) >= 60;
+          || originContainmentScore(oPrep, curPrep) >= 60
+          || (oPrep.total > 0 && oPrep.total < 3 && bodyTokenOverlap(oPrep, curPrep) >= minTokens);
         if (overlaps && mergeStrictestAccessLabels(merged, deny)) any = true;
       }
     }
@@ -861,6 +856,14 @@ async function currentPage(engine: BrainEngine, sourceId: string, where: { id: n
     `SELECT id, slug, knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${'id' in where ? 'id=$2' : 'slug=$2'}`,
     [sourceId, 'id' in where ? where.id : where.slug]);
   return row ? { id: Number(row.id), slug: row.slug, revision: row.revision } : undefined;
+}
+
+export async function liveHoldOrigins(engine: BrainEngine, sourceId: string, record: GitHoldRecord): Promise<SyncRename[]> {
+  const live: SyncRename[] = [];
+  for (const o of allHoldOrigins(record)) {
+    if (await currentPage(engine, sourceId, { id: o.pageId })) live.push(o);
+  }
+  return live;
 }
 
 /**
@@ -1022,8 +1025,7 @@ export async function moveHeldRenames(
         } else if (destinationSlugOf(root, record.path) === normalizeSlug(origin.slug) || vacated) {
           await protectFailed(record, origin, screen.upstreamVersion, 'changed');
         } else {
-          // Opus #5 / Astra #6 / Opus #6: moving a held db_only destination out of db_only inherits strictest access labels.
-          const origPage = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
+          const origPage = await engine.getPage(current.slug, { sourceId: holds.sourceId });
           const origFm = origPage?.frontmatter as Record<string, unknown> | undefined;
           if (!origPage) attachInheritedLabels(dbOnlyScope, record.path, { visibility: 'private' });
           else if (origFm && isRestrictedFrontmatter(origFm)) attachInheritedLabels(dbOnlyScope, record.path, origFm);
@@ -1032,6 +1034,15 @@ export async function moveHeldRenames(
       }
     }
     if (current.slug !== origin.slug || current.revision !== origin.revision) {
+      // Astra P9-OV-2: an excluded copy whose origin already renamed to another live file on disk is a copy, not a stale rename.
+      if (record.meta.key === 'excluded_rename' && current.slug !== origin.slug) {
+        const curPage = await engine.getPage(current.slug, { sourceId: holds.sourceId });
+        if (curPage?.source_path && !isOriginAbsentOnDisk(root, curPage.source_path)) {
+          const curFm = curPage.frontmatter as Record<string, unknown> | undefined;
+          if (curFm && isRestrictedFrontmatter(curFm)) attachInheritedLabels(dbOnlyScope, record.path, curFm);
+          continue;
+        }
+      }
       await protectFailed(record, origin, screen.upstreamVersion, 'changed');
       continue;
     }

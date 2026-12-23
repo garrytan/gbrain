@@ -110,10 +110,15 @@ function isPrivacyPrivateFrontmatter(fm: Record<string, unknown>): boolean {
 
 const INHERITED_ACCESS_KEY = '_gbrain_inherited_access';
 
+export function hasInheritedDbOnlyAccess(fm: Record<string, unknown> | null | undefined): boolean {
+  return fm?.[INHERITED_ACCESS_KEY] === true;
+}
+
 /**
  * #13034: carries stored db_only privacy labels AND any previously inherited
- * db_only privacy labels on pages moved outside db_only (until the disk file
- * explicitly states its own access label), then applies any run-inherited labels.
+ * db_only privacy labels on pages moved outside db_only (including across
+ * soft-delete + restore, until the disk file explicitly states its own access
+ * label), then applies any run-inherited labels.
  */
 export function applyDbOnlyImportLabels(
   incoming: Record<string, unknown>,
@@ -121,11 +126,13 @@ export function applyDbOnlyImportLabels(
   preserveDbOnlyFences: boolean,
   inheritedLabels: Record<string, unknown> | undefined,
 ): void {
-  const liveExistingFm = existing && !existing.deleted_at ? (existing.frontmatter as Record<string, unknown> | undefined) : undefined;
-  const hadInherited = liveExistingFm?.[INHERITED_ACCESS_KEY] === true;
-  if (liveExistingFm && (preserveDbOnlyFences || hadInherited)) {
-    const kept = storedLabelsToKeep(liveExistingFm, incoming);
-    for (const key of kept) incoming[key] = liveExistingFm[key];
+  const anyExistingFm = existing?.frontmatter as Record<string, unknown> | undefined;
+  const liveExistingFm = existing && !existing.deleted_at ? anyExistingFm : undefined;
+  const hadInherited = hasInheritedDbOnlyAccess(anyExistingFm);
+  const carryFrom = preserveDbOnlyFences && liveExistingFm ? liveExistingFm : hadInherited ? anyExistingFm : undefined;
+  if (carryFrom) {
+    const kept = storedLabelsToKeep(carryFrom, incoming);
+    for (const key of kept) incoming[key] = carryFrom[key];
     if (hadInherited && kept.length > 0) incoming[INHERITED_ACCESS_KEY] = true;
   }
   if (inheritedLabels && mergeStrictestAccessLabels(incoming, inheritedLabels) && !preserveDbOnlyFences) {

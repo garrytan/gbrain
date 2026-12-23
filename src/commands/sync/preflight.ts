@@ -374,7 +374,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   return {
     plan: {
-      opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin,
+      opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin, importWorkingTree,
       pullFailed, ckpt, completedPaths, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
       uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
       dbOnlyScope, storageInvalidKeptCount, ...(storageInvalidFailures.length > 0 ? { storageInvalidFailures } : {}),
@@ -1309,11 +1309,14 @@ async function computeFilteredDelta(
   const excludedRenames = [...manifest.renamed, ...heldPairs.filter(enters)]
     .filter(r => inScope(r.to) && excluded(r.to) && isSelectedForRun(r.to, syncOpts))
     .map(r => sourceRootMode ? (enters(r) ? { from: posix.relative(syncScopeRelPath, r.from), to: scopeRel(r.to) } : { from: scopeRel(r.from), to: scopeRel(r.to) }) : { from: r.from, to: r.to });
+  const excludedAdded = manifest.added
+    .filter(p => inScope(p) && excluded(p) && isSelectedForRun(p, syncOpts))
+    .map(modePath);
 
   // #13034 (#7324/#8007 parity): protect db_only deletes/renames before working-tree valve.
   const dbOnlyScope: ClassicDbOnlyScope = { gitContextRoot, syncScopeRoot, slugRootMode };
   const { storageInvalidKeptCount, storageInvalidRenames } = !company
-    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope, syncImportRoot, { lastCommit, pin, includeWorkingTree: importWorkingTree }, holds, manifest.downgradedRenames, excludedRenames, p => excluded(sourceRootMode ? `${syncScopeRelPath}/${p}` : p))
+    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope, syncImportRoot, { lastCommit, pin, includeWorkingTree: importWorkingTree, includeGitignored: opts.includeGitignored === true }, holds, manifest.downgradedRenames, excludedRenames, p => excluded(sourceRootMode ? `${syncScopeRelPath}/${p}` : p), excludedAdded)
     : { storageInvalidKeptCount: 0, storageInvalidRenames: [] };
 
   // Working-tree mass-delete valve: merged working-tree deletes bypass the

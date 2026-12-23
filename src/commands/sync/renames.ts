@@ -32,7 +32,7 @@ import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
-import { attachInheritedLabels, clearLegacyHold, findPendingRename, holdRefusedImport, holdRenameDestination, holdStorageInvalidRename, inheritDeletedHoldLabels, isHeldRenameCurrent, noteScreenedImport, recordLegacyHold, storageInvalidRenameFailure, type LegacyHolds } from './holds.ts';
+import { allHoldOrigins, attachInheritedLabels, clearLegacyHold, findPendingRename, holdRefusedImport, holdRenameDestination, holdStorageInvalidRename, inheritDeletedHoldLabels, isHeldRenameCurrent, liveHoldOrigins, noteScreenedImport, recordLegacyHold, storageInvalidRenameFailure, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -328,11 +328,55 @@ async function applyRename(
       }
     }
   }
-  let renameApplied = false;
+  const sidForRename = renameOpts?.sourceId ?? DEFAULT_SOURCE_ID;
+  // Opus #2 (P10-OV-4): check held origin liveness by pageId before renamePageOntoSlug so a deleted/purged hold never revives a tombstone or renames an unrelated replacement page.
+  let heldOriginDeleted = false;
+  let skipHeldRename = false;
+  if (!plan.company && holds?.existing.has(to)) {
+    const heldRec = holds.existing.get(to)!;
+    const heldOrigins = allHoldOrigins(heldRec);
+    if (heldOrigins.length > 0) {
+      const live = await liveHoldOrigins(engine, sidForRename, heldRec);
+      if (live.length === 0) {
+        heldOriginDeleted = true;
+        skipHeldRename = true;
+      } else if (oldSlug !== undefined) {
+        const atOld = await engine.getPage(oldSlug, { sourceId: sidForRename });
+        if (!atOld || !live.some(o => o.pageId === Number(atOld.id))) skipHeldRename = true;
+      }
+    }
+  }
+  // Opus #5 / Astra (P7-OV-B3 + P9-OV-9): consult priorReplays before renamePageOntoSlug so an already-replayed chain (b->c, a->b) never false-collides with live_destination and post-replay DB edits stay protected.
+  let alreadyReplayed = false;
+  if (!originProtected && !skipHeldRename) {
+    const replayExpected = ctx.priorReplays.get(`${from}\0${to}`);
+    if (replayExpected) {
+      const atNew = await engine.getPage(newSlug, { sourceId: sidForRename });
+      if (atNew && Number(atNew.id) === replayExpected.pageId) {
+        if (String(atNew.knowledge_revision ?? '') === replayExpected.revision) {
+          alreadyReplayed = true;
+        } else {
+          if (holds?.active) {
+            await holdStorageInvalidRename(engine, holds, {
+              root: syncImportRoot, from, to, oldSlug: atNew.slug,
+              renameFromOverride: { sourcePath: from, slug: atNew.slug, pageId: replayExpected.pageId, revision: replayExpected.revision },
+            });
+          } else {
+            run.storageInvalidKeptPaths.add(to);
+            failedFiles.push({ path: to, error: `${to} moved from ${from} in an earlier full replay and was edited in the database since; not overwritten.` });
+          }
+          progress.tick(1, newSlug);
+          return undefined;
+        }
+      }
+    }
+  }
+  let renameApplied = alreadyReplayed;
   let renameOutcome: Awaited<ReturnType<typeof renamePageOntoSlug>> | undefined;
-  if (oldSlug !== undefined && !originProtected) {
+  if (oldSlug !== undefined && !originProtected && !skipHeldRename && !alreadyReplayed) {
     try {
-      renameOutcome = await renamePageOntoSlug(engine, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, newSlug, to });
+      const liveOld = await engine.getPage(oldSlug, { sourceId: sidForRename });
+      renameOutcome = liveOld ? await renamePageOntoSlug(engine, { sourceId: sidForRename, oldSlug, newSlug, to }) : 'noop';
       renameApplied = renameOutcome === 'renamed';
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -351,7 +395,7 @@ async function applyRename(
     progress.tick(1, newSlug);
     return undefined;
   }
-  if (oldSlug === undefined && !plan.company && holds?.existing.has(to)) {
+  if ((oldSlug === undefined || heldOriginDeleted) && !plan.company && holds?.existing.has(to)) {
     await inheritDeletedHoldLabels(engine, holds, plan.dbOnlyScope, to, filePath);
   }
   // Astra #7 (P9-OV-9): incremental retry after an interrupted full replay must honor the replay revision guard.

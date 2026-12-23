@@ -5,7 +5,8 @@
  */
 import { join } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
-import { denyOnlyAccessLabels, isRestrictedFrontmatter, mergeStrictestAccessLabels } from '../../core/import-identity.ts';
+import { denyOnlyAccessLabels, hasInheritedDbOnlyAccess, isRestrictedFrontmatter, mergeStrictestAccessLabels } from '../../core/import-identity.ts';
+import type { SyncRename } from '../../core/persistence/sync-discovery.ts';
 import { readSourceFileSync } from '../../core/minions/source-filesystem.ts';
 import { isPathContained, relativeEscapesRoot } from '../../core/path-confine.ts';
 import { classicDbOnlyVerdict, hasClassicDbOnlyConfig, type ClassicDbOnlyScope } from '../../core/persistence/source-storage.ts';
@@ -55,7 +56,9 @@ export function parseRawDiffEntries(raw: string): ParsedDiffEntries {
 
 export interface PreparedChainText {
   readonly text: string;
-  readonly bodyNorm: string;
+  /** Full normalized frontmatter-stripped text (title + ALL headings + body) for exact equality only. */
+  readonly exactNorm: string;
+  /** Substantive non-heading body token bag (excluding frontmatter, title, and ATX headings). */
   readonly bag: Map<string, number>;
   readonly total: number;
   readonly fmId: string | null;
@@ -64,6 +67,10 @@ export interface PreparedChainText {
 
 const FM_BLOCK_RE = /^(?:\uFEFF)?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
 const HEADING_LINE_RE = /^#{1,6}[ \t]+/;
+const H1_LINE_RE = /^#[ \t]+(.+?)[ \t]*#*$/;
+
+const tokenizeWords = (raw: string): string[] =>
+  (raw.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? []).filter(w => /[\p{L}\p{N}]/u.test(w));
 
 /** Exact UTF-8 byte truncation matching catFileHeads (64 KiB bytes, not UTF-16 code units). */
 export function truncateUtf8Bytes(raw: string, maxBytes: number = CHAIN_HEAD_BYTES): string {
@@ -72,8 +79,10 @@ export function truncateUtf8Bytes(raw: string, maxBytes: number = CHAIN_HEAD_BYT
 }
 
 /**
- * Strips YAML frontmatter boilerplate and ATX template heading lines before
- * tokenizing so unrelated short or templated notes never collide on schema/heading words.
+ * Separates exact full-text normalization (including title + all headings, with
+ * single H1 de-duplication matching parseMarkdown/DB) from the substantive
+ * non-heading body bag so template headings and repeated titles never trigger
+ * false similarity matches while byte-identical short moves match 100%.
  */
 export function prepareChainText(text: string, override?: { title?: string | null; fmId?: string | null }): PreparedChainText {
   const ident = frontmatterIdentity(text);
@@ -81,15 +90,30 @@ export function prepareChainText(text: string, override?: { title?: string | nul
   const fmTitle = override?.title !== undefined ? override.title : ident.title;
   const noFm = text.replace(/^\uFEFF/, '').replace(FM_BLOCK_RE, '');
   const lines = noFm.split(/\r?\n/);
-  const nonHeading = lines.filter(l => !HEADING_LINE_RE.test(l.trim())).join('\n').trim();
-  const substantive = nonHeading ? [fmTitle ?? '', nonHeading].filter(Boolean).join('\n') : (fmTitle || noFm);
-  const words = (substantive.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? []).filter(w => /[\p{L}\p{N}]/u.test(w));
+  const normTitle = (fmTitle ?? '').trim().toLowerCase();
+  let strippedH1 = false;
+  const bodyLines: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!strippedH1 && trimmed.length > 0) {
+      const m = H1_LINE_RE.exec(trimmed);
+      if (m && normTitle && m[1]!.trim().toLowerCase() === normTitle) {
+        strippedH1 = true;
+        continue;
+      }
+      strippedH1 = true;
+    }
+    bodyLines.push(line);
+  }
+  const exactNorm = tokenizeWords([fmTitle ?? '', bodyLines.join('\n')].filter(Boolean).join('\n')).join(' ');
+  const nonHeading = bodyLines.filter(l => !HEADING_LINE_RE.test(l.trim())).join('\n').trim();
+  const words = tokenizeWords(nonHeading);
   const bag = new Map<string, number>();
   for (const w of words) bag.set(w, (bag.get(w) ?? 0) + 1);
-  return { text, bodyNorm: words.join(' '), bag, total: words.length, fmId, fmTitle };
+  return { text, exactNorm, bag, total: words.length, fmId, fmTitle };
 }
 
-function bagOverlap(a: PreparedChainText, b: PreparedChainText): number {
+export function bodyTokenOverlap(a: PreparedChainText, b: PreparedChainText): number {
   const [small, big] = a.bag.size <= b.bag.size ? [a.bag, b.bag] : [b.bag, a.bag];
   let overlap = 0;
   for (const [k, c] of small) {
@@ -100,20 +124,20 @@ function bagOverlap(a: PreparedChainText, b: PreparedChainText): number {
 }
 
 export function bagSimilarityScore(a: PreparedChainText, b: PreparedChainText): number {
-  if (a.text === b.text || (a.bodyNorm.length > 0 && a.bodyNorm === b.bodyNorm)) return 100;
+  if (a.text === b.text || (a.exactNorm.length > 0 && a.exactNorm === b.exactNorm)) return 100;
   if (a.total === 0 || b.total === 0) return 0;
   // Exact rounding bound: Math.round(200 * min / (min + max)) >= 50 iff 301 * min >= 99 * max.
   if (Math.min(a.total, b.total) * 301 < Math.max(a.total, b.total) * 99) return 0;
-  const overlap = bagOverlap(a, b);
+  const overlap = bodyTokenOverlap(a, b);
   if (overlap < 3) return 0;
   return Math.round((200 * overlap) / (a.total + b.total));
 }
 
-/** Fraction of origin tokens present in candidate (0..100); matches expanded moves without matching unrelated notes. */
+/** Fraction of origin non-heading body tokens present in candidate (0..100). */
 export function originContainmentScore(origin: PreparedChainText, candidate: PreparedChainText): number {
-  if ((origin.bodyNorm.length > 0 && origin.bodyNorm === candidate.bodyNorm) || (origin.text.trim() && origin.text.trim() === candidate.text.trim())) return 100;
+  if ((origin.exactNorm.length > 0 && origin.exactNorm === candidate.exactNorm) || (origin.text.trim() && origin.text.trim() === candidate.text.trim())) return 100;
   if (origin.total < 3 || candidate.total === 0) return 0;
-  const overlap = bagOverlap(origin, candidate);
+  const overlap = bodyTokenOverlap(origin, candidate);
   if (overlap < 3) return 0;
   return Math.round((100 * overlap) / origin.total);
 }
@@ -530,6 +554,7 @@ export async function collectGitDiffBatches(
   fromCommit: string | null,
   toCommit: string,
   includeWorkingTree: boolean,
+  includeGitignored = false,
 ): Promise<CollectedGitBatches> {
   const batches: Array<{ base: string; target: string | null; raw: string; untrackedAdded?: string[] }> = [];
   let anchorUnreadable = false;
@@ -544,7 +569,8 @@ export async function collectGitDiffBatches(
   let untrackedPaths: string[] = [];
   if (includeWorkingTree) {
     try {
-      const rawUntracked = await gitAsync(gitRoot, ['ls-files', '--others', '--exclude-standard', '-z'], { silenceStderr: true, raw: true });
+      const lsArgs = includeGitignored ? ['ls-files', '--others', '-z'] : ['ls-files', '--others', '--exclude-standard', '-z'];
+      const rawUntracked = await gitAsync(gitRoot, lsArgs, { silenceStderr: true, raw: true });
       untrackedPaths = rawUntracked ? rawUntracked.split('\0').filter(p => Boolean(p) && isMarkdownFilePath(p)) : [];
     } catch { // silent-read-ok: unreadable working tree yields empty untracked list
     }
@@ -659,11 +685,13 @@ export async function computeDbOnlyInheritedLabels(
     syncImportRoot: string;
     targetPaths: readonly string[];
     modifiedTargetPaths?: ReadonlySet<string>;
+    confirmedCopies?: ReadonlyArray<{ readonly from: string; readonly to: string }>;
     downgraded: ReadonlyArray<{ readonly from: string; readonly to: string }>;
     disappearedOrigins: ReadonlyArray<{ readonly path: string; readonly gitPath: string; readonly baseCommit: string | null }>;
     modifiedOrigins: ReadonlyArray<{ readonly path: string; readonly gitPath: string; readonly baseCommit: string | null }>;
     runningOrigins?: ReadonlyMap<string, HeldOriginInfo>;
     holds?: LegacyHolds | null;
+    onMatch?: (dest: string, origin: SyncRename) => void;
   },
 ): Promise<Map<string, Record<string, unknown>>> {
   const inherited = new Map<string, Record<string, unknown>>();
@@ -671,9 +699,11 @@ export async function computeDbOnlyInheritedLabels(
   const targetSet = new Set(input.targetPaths);
   const dbOnlyTargets = [...targetSet];
   const resolveAlias = (p: string): string => input.runningOrigins?.get(p)?.sourcePath ?? p;
-  const directPairs = input.downgraded.filter(d => targetSet.has(d.to));
+  const confirmedPairs = (input.confirmedCopies ?? []).filter(d => targetSet.has(d.to));
+  const downgradedPairs = input.downgraded.filter(d => targetSet.has(d.to));
   const rawLookup = [
-    ...directPairs.map(d => resolveAlias(d.from)),
+    ...confirmedPairs.map(d => resolveAlias(d.from)),
+    ...downgradedPairs.map(d => resolveAlias(d.from)),
     ...input.disappearedOrigins.map(d => resolveAlias(d.path)),
     ...(dbOnlyTargets.length > 0 ? input.modifiedOrigins.map(m => resolveAlias(m.path)) : []),
   ];
@@ -681,27 +711,32 @@ export async function computeDbOnlyInheritedLabels(
   if (lookupOrigins.length === 0) return inherited;
 
   const resolved = await resolveSlugsForRemovedPaths(engine, lookupOrigins, input.sourceId);
-  const restrictedByOrigin = new Map<string, { fm: Record<string, unknown>; dbText: string }>();
+  const restrictedByOrigin = new Map<string, { fm: Record<string, unknown>; dbBody: string; title: string | null; fmId: string | null; ref: SyncRename }>();
   for (const p of lookupOrigins) {
     const origin = resolveRenameOrigin(resolved.slugs, input.holds, p);
     if (!origin) continue;
-    if (classicDbOnlyVerdict(input.scope, origin.oldSlug, { recordedPath: origin.recordedPath }) === false) continue;
     const page = await engine.getPage(origin.oldSlug, { sourceId: input.sourceId });
     const fm = page?.frontmatter as Record<string, unknown> | undefined;
-    if (fm && isRestrictedFrontmatter(fm)) {
-      const dbText = truncateUtf8Bytes([page?.title ?? '', page?.compiled_truth ?? '', page?.timeline ?? ''].filter(Boolean).join('\n'));
-      restrictedByOrigin.set(p, { fm, dbText });
-    }
+    if (!page || !fm || !isRestrictedFrontmatter(fm)) continue;
+    const inDbOnly = classicDbOnlyVerdict(input.scope, origin.oldSlug, { recordedPath: origin.recordedPath }) !== false;
+    if (!inDbOnly && !hasInheritedDbOnlyAccess(fm)) continue;
+    const dbBody = truncateUtf8Bytes([page.compiled_truth ?? '', page.timeline ?? ''].filter(Boolean).join('\n'));
+    const fmId = typeof fm.id === 'string' && fm.id.trim() ? fm.id.trim() : null;
+    restrictedByOrigin.set(p, {
+      fm, dbBody, title: page.title ?? null, fmId,
+      ref: { sourcePath: page.source_path ?? p, slug: page.slug, pageId: Number(page.id), revision: String(page.knowledge_revision ?? '') },
+    });
   }
   if (restrictedByOrigin.size === 0) return inherited;
 
-  const applyTo = (dest: string, fm: Record<string, unknown>) => {
+  const applyTo = (dest: string, fm: Record<string, unknown>, ref: SyncRename) => {
     const cur = inherited.get(dest) ?? {};
     if (mergeStrictestAccessLabels(cur, fm)) inherited.set(dest, cur);
+    input.onMatch?.(dest, ref);
   };
-  for (const d of directPairs) {
+  for (const d of confirmedPairs) {
     const rec = restrictedByOrigin.get(resolveAlias(d.from));
-    if (rec) applyTo(d.to, rec.fm);
+    if (rec) applyTo(d.to, rec.fm, rec.ref);
   }
   if (dbOnlyTargets.length === 0) return inherited;
 
@@ -713,14 +748,17 @@ export async function computeDbOnlyInheritedLabels(
     return relativeEscapesRoot(rel) ? modePath : rel;
   };
   const restrictedSources: Array<{ modePath: string; originKey: string; gitPath: string; baseCommit: string | null }> = [];
-  for (const d of input.disappearedOrigins) {
-    const k = resolveAlias(d.path);
-    if (restrictedByOrigin.has(k)) restrictedSources.push({ modePath: d.path, originKey: k, gitPath: d.gitPath, baseCommit: d.baseCommit });
-  }
-  for (const m of input.modifiedOrigins) {
-    const k = resolveAlias(m.path);
-    if (restrictedByOrigin.has(k)) restrictedSources.push({ modePath: m.path, originKey: k, gitPath: m.gitPath, baseCommit: m.baseCommit });
-  }
+  const seenSrc = new Set<string>();
+  const addSrc = (modePath: string, originKey: string, gitPath: string, baseCommit: string | null) => {
+    if (!restrictedByOrigin.has(originKey)) return;
+    const key = `${modePath}\0${originKey}\0${baseCommit ?? ''}`;
+    if (seenSrc.has(key)) return;
+    seenSrc.add(key);
+    restrictedSources.push({ modePath, originKey, gitPath, baseCommit });
+  };
+  for (const d of input.disappearedOrigins) addSrc(d.path, resolveAlias(d.path), d.gitPath, d.baseCommit);
+  for (const m of input.modifiedOrigins) addSrc(m.path, resolveAlias(m.path), m.gitPath, m.baseCommit);
+  for (const d of downgradedPairs) addSrc(d.from, resolveAlias(d.from), toGitPath(d.from), null);
   if (restrictedSources.length === 0) return inherited;
 
   const newPrep = new Map<string, PreparedChainText | null>();
@@ -738,14 +776,14 @@ export async function computeDbOnlyInheritedLabels(
   }
   const checkSource = async (s: { modePath: string; originKey: string; gitPath: string; baseCommit: string | null }, oldPrepText: PreparedChainText | null) => {
     const rec = restrictedByOrigin.get(s.originKey)!;
-    const o = oldPrepText ?? (rec.dbText ? prepareChainText(rec.dbText) : null);
+    const o = oldPrepText ?? (rec.dbBody || rec.title ? prepareChainText(rec.dbBody, { title: rec.title, fmId: rec.fmId }) : null);
     if (!o) return;
     for (const dest of dbOnlyTargets) {
       if (dest === s.modePath || dest === s.originKey) continue;
       const n = newPrep.get(toGitPath(dest));
       if (!n) continue;
       const idMatch = !!(o.fmId && o.fmId === n.fmId);
-      const exactBody = o.bodyNorm.length > 0 && o.bodyNorm === n.bodyNorm;
+      const exactBody = o.exactNorm.length > 0 && o.exactNorm === n.exactNorm;
       const sim = idMatch || exactBody ? 100 : Math.max(bagSimilarityScore(o, n), originContainmentScore(o, n) >= 60 ? 60 : 0);
       if (sim < 50) continue;
       if (!idMatch && modTargets.has(dest)) {
@@ -762,9 +800,9 @@ export async function computeDbOnlyInheritedLabels(
         }
         if (sim <= (modSelfSim.get(dest) ?? 0)) continue;
       }
-      // Positive readable_by grants apply only on explicit ID or exact body copy; heuristic similarity is deny-only private.
+      // Positive readable_by grants apply only on explicit ID or exact full-body copy; heuristic similarity is deny-only private.
       const labels = idMatch || exactBody ? rec.fm : denyOnlyAccessLabels(rec.fm);
-      if (labels) applyTo(dest, labels);
+      if (labels) applyTo(dest, labels, rec.ref);
     }
   };
   for (const [baseCommit, list] of byBase) {
