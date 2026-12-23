@@ -139,6 +139,8 @@ test/declared-lineage-visibility.test.ts
 test/dedupe-collapse.test.ts
 test/dedupe-contact-link-stays-rejectable-13278.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
+test/deleted-page-keeps-its-limits.test.ts
+test/deleted-page-remote-reads.test.ts
 test/delta-beliefs-link-context-2957.test.ts
 test/derived-facts-coverage-state.test.ts
 test/derived-facts-queue-loss.test.ts
@@ -820,6 +822,7 @@ test/mirror-readonly-write-through-7098.test.ts
 test/mount-init-safety-wave-part3.serial.test.ts
 test/moved-pages-gst2584.test.ts
 test/n3-sql-move-parity.test.ts
+test/nightly-cleanup-keeps-deleted.test.ts
 test/notifier-fair-slice-and-stall-status.serial.test.ts
 test/notifier-passed-freshness-marker-7941.test.ts
 test/notifier-retry-unwatched-gst2515.test.ts

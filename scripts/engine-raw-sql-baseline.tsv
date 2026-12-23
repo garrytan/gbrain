@@ -398,7 +398,7 @@ src/core/core-memory.ts	execute_raw	2
 src/core/cycle.ts	execute_raw	2
 src/core/cycle/calibration-profile.ts	execute_raw	4	GST-4658: cold-start diagnostics over takes/take_horizons distinguishing unresolved/undated bets from unmapped holder; converts with calibration-profile.ts
 src/core/cycle/chronicle.ts	execute_raw	4
-src/core/cycle/concept-publication.ts	execute_raw	3
+src/core/cycle/concept-publication.ts	execute_raw	4	#13875: who wrote a concept page's current text, read before the step retires it
 src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
 src/core/cycle/dream-breaker.ts	execute_raw	5
@@ -701,6 +701,7 @@ src/core/ops/jobs.ts	execute_raw	4
 src/core/ops/known-as-of.ts	execute_raw	3
 src/core/ops/links.ts	execute_raw	1
 src/core/ops/loops.ts	execute_raw	6
+src/core/ops/made-from-page.ts	execute_raw	2	#13875: delete_page looks up the page by its key and the live pages made from it by id
 src/core/ops/page-upload.ts	execute_raw	3
 src/core/ops/pages.ts	execute_raw	1
 src/core/ops/persistence.ts	execute_raw	4
@@ -779,7 +780,7 @@ src/core/persistence/capture-scrub.ts	execute_raw	3	the page purge removes the p
 src/core/persistence/change-reason.ts	execute_raw	4
 src/core/persistence/checkpoint-validation.ts	execute_raw	5
 src/core/persistence/compaction-pass.ts	execute_raw	2
-src/core/persistence/concept-rebuild.ts	execute_raw	11	#9653: the held-concept rebuild's hold, member and stated-row checks run in its purge transaction, next to the engine purge it calls
+src/core/persistence/concept-rebuild.ts	execute_raw	10	#9653: the held-concept rebuild's hold, member and stated-row checks run in its purge transaction, next to the engine purge it calls
 src/core/persistence/config-snapshot.ts	execute_raw	2
 src/core/persistence/connector-account-mismatch.ts	execute_raw	2
 src/core/persistence/connector-checkpoint-migration.ts	execute_raw	13
@@ -885,7 +886,7 @@ src/core/persistence/page-advisories.ts	execute_raw	1
 src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
 src/core/persistence/page-mutations.ts	execute_raw	4
-src/core/persistence/page-prepare.ts	execute_raw	11
+src/core/persistence/page-prepare.ts	execute_raw	12	#13875: a new page under a deleted page's name switches off that page's takes in the page's own transaction
 src/core/persistence/page-purge.ts	execute_raw	31	+1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
 src/core/persistence/page-upload.ts	execute_raw	16
 src/core/persistence/page-visibility.ts	execute_raw	10
@@ -901,7 +902,7 @@ src/core/persistence/preview-approval.ts	execute_raw	3
 src/core/persistence/protocol.ts	execute_raw	2
 src/core/persistence/provider.ts	execute_raw	1
 src/core/persistence/publication-deadline.ts	execute_raw	1
-src/core/persistence/purge-deleted.ts	execute_raw	12	#9653: the automatic purge's read of concepts hidden by an input purge, beside the sync-tombstone hold it mirrors; +1 GST-4183 3c-B: the microsecond deleted_at of the unmanaged preview pages, so a purge approval binds the exact soft-delete; +3 #12022: pre-lock doomed candidate discovery and FOR UPDATE eligibility check for unmanaged retention derived-fact scrub in expireRecordedTombstones and purgeExpired
+src/core/persistence/purge-deleted.ts	execute_raw	14	#13875: +2 the nightly run counts the deleted pages it keeps and reads the purges a person ordered; #9653: the automatic purge's read of concepts hidden by an input purge, beside the sync-tombstone hold it mirrors; +1 GST-4183 3c-B: the microsecond deleted_at of the unmanaged preview pages, so a purge approval binds the exact soft-delete; +3 #12022: pre-lock doomed candidate discovery and FOR UPDATE eligibility check for unmanaged retention derived-fact scrub in expireRecordedTombstones and purgeExpired
 src/core/persistence/purge-name-stores.ts	execute_raw	1
 src/core/persistence/purge-parks.ts	execute_raw	6
 src/core/persistence/purge-slug-stores.ts	execute_raw	7	GST-2988 PR 3 and GST-3074: on an archive restore older than the secret store, checks that secret_store_occurrence exists before the purge cascade, as it does for the slug stores; checks that write_gate_hold_rechecks exists before the hold sweep notes kept holds (a brain before v337 still purges; raised from 6); reads a page's secret occurrences by page id before the page row is deleted (an occurrence under a slug from before a rename)
@@ -1031,6 +1032,7 @@ src/core/repair/atom-fence-rows.ts	execute_raw	3
 src/core/repair/atoms-restore.ts	execute_raw	5
 src/core/repair/attribution-backfill.ts	execute_raw	7
 src/core/repair/captured-facts.ts	execute_raw	6
+src/core/repair/closed-deletions.ts	execute_raw	7	#13875: the purge phase's read of closed deleted pages and of what was made from them, and the restore that opens them again, beside the origin-carry statements it shares predicates with
 src/core/repair/connector-fences.ts	execute_raw	2
 src/core/repair/consolidate-ties.ts	execute_raw	3
 src/core/repair/contact-rows.ts	execute_raw	4

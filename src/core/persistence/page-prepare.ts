@@ -1387,7 +1387,6 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       priorAck = await captureBenignTranscriptAck(tx, row, snapshot, { ...callerPage, tags }, ready.result.gate, bodyUnchanged);
       // ENG-1: a managed fence edit keeps the page's tier; CEO-12: an agent rewrite that lowers a page files a queue item.
       const applied = await (isFenceEditWrite(row) ? withTrustKeep(tx, ['pages'], () => ready.apply(tx, lean ? preimage : undefined)) : ready.apply(tx, lean ? preimage : undefined));
-      // The deleted page's takes are switched off before the projection writes the new page's own.
       if (replacesTombstone) await withTrustKeep(tx, ['takes'], () => tx.executeRaw('UPDATE takes SET active=false, updated_at=now() WHERE page_id=$1 AND active', [snapshot!.page.id]));
       projectionPending = applied?.segmented?.complete === false || applied?.projectionPending === true;
       segmentedWrite = applied?.segmented !== undefined;
