@@ -214,9 +214,19 @@ test('a damaged store of encrypted credentials does not stop saves into a readab
   await creds(m, 'decrypt');
   rmSync(`${file(m)}.readable`);
   writeFileSync(join(m.custody, 'state.json'), '{');
+  const found = (await m.run(['doctor'])).json;
+  expect(found.findings.map((item: { code: string }) => item.code)).toEqual(['custody_state_unusable']);
   await vault(m).casUpdateTokens('google:alice@example.com', 2, { secret: { access_token: 'fake-access-444' }, meta: {} });
   expect((await vault(m).get('google:alice@example.com'))!.secret.access_token).toBe('fake-access-444');
   expect(encrypted(m)).toBe(false);
+});
+
+test('a first save that cannot be encrypted changes nothing, the record of used keys included', async () => {
+  const m = machine();
+  await confirmed(m);
+  rmSync(m.keys, { recursive: true });
+  await expect(vault(m).put({ id: 'openai:default', provider: 'openai', kind: 'api_key', client_ref: 'byo', secret: { token: KEY }, meta: { connected_at: at, use_allowed_at: at } })).rejects.toMatchObject({ code: 'vault_key_unavailable' });
+  expect(readdirSync(m.gbrain).filter(name => /credentials|used/.test(name))).toEqual([]);
 });
 
 test('a save that puts a new key into the store backs it up to the storage that is set up', async () => {
@@ -312,6 +322,27 @@ describe('the keys that open it', () => {
     const stored = m.state().credentials.length;
     expect([encrypting.exit, removing.exit, encrypted(m), stored]).toEqual(removing.exit === 0 ? [encrypting.exit, 0, stored === 1, stored] : [0, 2, true, 1]);
     await inEnv(m, () => { expect(savedProviderKeys()).toEqual({ OPENAI_API_KEY: KEY }); });
+  });
+
+  test('the key of another file can be removed, so the right one can come back', async () => {
+    const m = withOldFile(), other = withOldFile();
+    await confirmed(m);
+    await confirmed(other);
+    writeFileSync(file(m), raw(other));
+    rmSync(other.keys, { recursive: true });
+    expect((await creds(m, 'encrypt')).out).toContain('another file');
+    const preview = (await m.run(['remove', 'saved-keys', '--accept-loss'])).json;
+    expect((await m.run(['remove', 'saved-keys', '--accept-loss', '--apply', '--expect', preview.hash])).json).toMatchObject({ ok: true });
+  });
+
+  test('doctor still names every other problem when the file is damaged', async () => {
+    const m = withOldFile();
+    await confirmed(m);
+    writeFileSync(file(m), JSON.stringify({ ...JSON.parse(raw(m)), body: '' }));
+    rmSync(m.keys, { recursive: true });
+    const codes = (await m.run(['doctor'])).json.findings.map((item: { code: string }) => item.code);
+    expect(codes).toContain('custody_saved_keys_locked');
+    expect(codes).toContain('custody_machine_key_missing');
   });
 
   test('a machine key that changed without the file is named by doctor and repaired by encrypt', async () => {

@@ -86,7 +86,7 @@ export interface OpenVault { key: Buffer; machine_key: MachineKeyRef; locked_key
 
 /** Opens the file with a key that is already known. */
 export function openWithKey(file: SealedVaultFile, key: Buffer): string {
-  if (key.length !== KEY_BYTES || vaultKeyId(key) !== file.key_id) throw new CredentialError('vault_key_unavailable', ' (the stored key is for another file)');
+  if (key.length !== KEY_BYTES || vaultKeyId(key) !== file.key_id) throw new CredentialError('vault_key_unavailable', ' (the stored key is for another file; remove it with `gbrain custody remove saved-keys` and restore the backup that belongs to this one)');
   const body = unlock(key, file.body, aboutBody(file.key_id));
   if (!body) throw damaged();
   return body.toString('utf8');

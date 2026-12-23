@@ -88,8 +88,19 @@ export function isRemoteSignIn(raw: string): boolean {
   try { return typeof (JSON.parse(raw) as { mcp_url?: unknown } | null)?.mcp_url === 'string'; } catch { return false; } // silent-read-ok: a damaged file is refused by its reader
 }
 
-/** Whether removing the stored key could lose the file: it is encrypted, or too damaged to tell. */
-export function mayNeedStoredKey(vaultPath: string): boolean {
+/** Whether removing the stored key could lose the file. Not when the key is for another file, or the right one could never be restored. */
+export async function mayNeedStoredKey(vaultPath: string): Promise<boolean> {
+  if (!mayBeEncrypted(vaultPath)) return false;
+  try {
+    const { custodyDirs, readState } = await custody();
+    const file = parseSealedVault(readFile(vaultPath));
+    const stored = file && await storedKey(vaultPath);
+    return !stored || vaultKeyId(stored.key) === file.key_id || readState(custodyDirs(dirname(vaultPath))).unverified.some(record => record.id === SAVED_KEYS_ID);
+  } catch { return true; } // silent-read-ok: can't tell, so it may
+}
+
+/** Whether the file is encrypted, or too damaged to tell. */
+function mayBeEncrypted(vaultPath: string): boolean {
   const raw = readFile(vaultPath);
   if (raw.trim() === '') return false;
   try { return (JSON.parse(raw) as { version?: unknown } | null)?.version === SEALED_VERSION; } catch { return true; } // silent-read-ok: can't tell, so it may
@@ -160,12 +171,12 @@ export async function encryptVaultFile(vaultPath: string, when: EncryptWhen): Pr
 /** What an owner should fix about the file: still readable although everything is set up, or closed to the machine key in use. */
 export async function savedKeysProblem(vaultPath: string): Promise<{ code: string; message: string } | null> {
   const raw = readFile(vaultPath);
-  if (mayNeedStoredKey(vaultPath)) {
+  if (mayBeEncrypted(vaultPath)) {
     let open = false;
     try { const file = parseSealedVault(raw); open = file !== null && openHere(file) !== null; } catch { /* silent-read-ok: a damaged one is reported as closed */ }
     return open ? null : { code: 'custody_saved_keys_locked', message: 'The saved keys in credentials.json do not open with the machine key in use. Run gbrain creds encrypt. It repairs that, or says what is missing.' };
   }
-  if (!isVault(raw) || existsSync(readableMark(vaultPath)) || !await recoveryConfirmed(vaultPath)) return null;
+  if (!isVault(raw) || existsSync(readableMark(vaultPath)) || !await recoveryConfirmed(vaultPath).catch(() => false)) return null; // a damaged store has its own finding
   return { code: 'custody_saved_keys_unencrypted', message: 'The saved keys in credentials.json are not encrypted yet. Run gbrain creds encrypt.' };
 }
 

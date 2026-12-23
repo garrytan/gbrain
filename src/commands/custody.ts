@@ -229,8 +229,8 @@ async function tendSavedKeys(run: Run, when: 'first' | 'repair'): Promise<Notice
   }
 }
 /** The key of the saved keys belongs to gbrain creds. Replacing it, or removing it while the file needs it, would lose them all. */
-function refuseSavedKeysId(id: string | undefined, removing: boolean): void {
-  if (id !== SAVED_KEYS_ID || removing && !mayNeedStoredKey(credentialsPath())) return;
+async function refuseSavedKeysId(id: string | undefined, removing: boolean): Promise<void> {
+  if (id !== SAVED_KEYS_ID || removing && !await mayNeedStoredKey(credentialsPath())) return;
   throw invalid(removing ? 'That key opens the encrypted saved keys in credentials.json, so removing it would lose them.' : 'That name is taken by the key of the saved keys.', removing
     ? { next: 'Run gbrain creds decrypt first. Then remove it.', detail: { field: 'name' } } : { next: 'Use another name.', detail: { field: 'name' } });
 }
@@ -358,7 +358,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
   async put(run) {
     const { parsed } = run;
     const id = requireId(parsed.positionals[0]!);
-    refuseSavedKeysId(id, false);
+    await refuseSavedKeysId(id, false);
     const type = parsed.value('type') as CredentialType | null;
     if (type === null || !CREDENTIAL_TYPES.includes(type)) throw invalid('--type has to be ssh_private_key, secret_file or rclone_config.', { detail: { field: 'type' } });
     const from = parsed.value('from-file');
@@ -412,7 +412,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const pending = parsed.value('pending');
     const oldSet = parsed.value('old-set');
     const id = parsed.positionals[0];
-    refuseSavedKeysId(id, true);
+    await refuseSavedKeysId(id, true);
     if ([pending, oldSet, id ?? null].filter(item => item !== null).length !== 1) throw invalid('Name one credential, one kept backup with --pending, or one store that was moved aside with --old-set.', { detail: { field: 'name' } });
     const acceptLoss = parsed.has('accept-loss');
     const expect = expected(parsed);
@@ -455,10 +455,10 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     // Encrypting takes the vault lock first and this store's lock second, so removing the key of the saved keys does too, and looks at their file again right before.
     const remove = () => removeCredential(dirs, id!, version, { acceptLoss, expect, storage, heldElsewhere: async (...held) => {
       const found = await heldElsewhere(run)(...held);
-      refuseSavedKeysId(id, true);
+      await refuseSavedKeysId(id, true);
       return found;
     } });
-    const removed = id === SAVED_KEYS_ID ? await withVaultLockAsync(credentialsPath(), () => { refuseSavedKeysId(id, true); return remove(); }) : await remove();
+    const removed = id === SAVED_KEYS_ID ? await withVaultLockAsync(credentialsPath(), async () => { await refuseSavedKeysId(id, true); return remove(); }) : await remove();
     const notices = await autoUpload(run);
     return { result: { ok: true, removed, notices }, text: [`Removed ${removed.length} stored version${removed.length === 1 ? '' : 's'} of ${id}. Backups that already hold it were not changed.`, ...say(notices)] };
   },

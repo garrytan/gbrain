@@ -727,11 +727,6 @@ export class FileVaultBackend implements GrantVault {
    */
   private async write(shape: VaultFileShape): Promise<void> {
     mkdirSync(dirname(this.path), { recursive: true });
-    const allowed = Object.values(shape.credentials).flatMap(e => e.meta.use_allowed_at ? [[e.id, e.meta.use_allowed_at]] : []);
-    if (allowed.length > 0) {
-      const used = usedKeysOrNull(this.path);
-      if (used && allowed.some(([id]) => !used[id!])) atomicWriteFileSync(usedKeysPath(this.path), JSON.stringify({ ...Object.fromEntries(allowed), ...used }, null, 2) + '\n', { mode: 0o600 });
-    }
     const out: VaultFileShape = { ...shape, version: vaultVersionFor(shape) };
     const text = JSON.stringify(out, null, 2) + '\n';
     const old = existsSync(this.path) ? readFileSync(this.path, 'utf-8') : '';
@@ -743,7 +738,13 @@ export class FileVaultBackend implements GrantVault {
       seal = made?.seal;
       this.newKey ||= made?.new_key ?? false;
     }
-    replaceFile(this.path, seal ? sealVault(text, seal) : text);
+    const next = seal ? sealVault(text, seal) : text;
+    const allowed = Object.values(shape.credentials).flatMap(e => e.meta.use_allowed_at ? [[e.id, e.meta.use_allowed_at]] : []);
+    if (allowed.length > 0) {
+      const used = usedKeysOrNull(this.path);
+      if (used && allowed.some(([id]) => !used[id!])) atomicWriteFileSync(usedKeysPath(this.path), JSON.stringify({ ...Object.fromEntries(allowed), ...used }, null, 2) + '\n', { mode: 0o600 });
+    }
+    replaceFile(this.path, next);
     if (seal) removeStoppedWrites(this.path);
   }
 
