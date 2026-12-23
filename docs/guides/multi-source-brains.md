@@ -190,6 +190,9 @@ The first command only shows what would move and prints the second. It runs on
 the machine that holds both checkouts, with managed writes on, for up to 200
 pages at a time.
 
+Don't move a page by hand, by saving a copy and deleting the original: its links,
+versions, takes and facts stay behind, and `gbrain delete --purge` can't be undone.
+
 **What goes along.** The page keeps its ID, so its links, tags, timeline,
 takes, versions, chunks and vectors stay attached, and nothing is embedded or
 paid for again. Its facts move, and so do the atoms and life events gbrain
