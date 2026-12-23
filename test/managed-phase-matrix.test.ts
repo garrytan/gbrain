@@ -43,7 +43,6 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { getPin, insertPin } from '../src/core/questions/store.ts';
 import { questionSlug } from '../src/core/questions/identity.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { recordPeopleLabelConsent } from '../src/core/people/synthesize.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const backends = testBackends();

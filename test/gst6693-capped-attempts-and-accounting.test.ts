@@ -644,7 +644,6 @@ describe('GST-6693 Surface C2 — people/synthesize, claude-cli alias, and runTi
       await engine.setConfig('cycle.synthesize_people.enabled', 'true');
       await engine.setConfig('cycle.synthesize_people.model', 'openai:gpt-6.3-astra');
       await engine.setConfig('cycle.synthesize_people.max_daily_cost_usd', '50');
-      await peopleSynthMod.recordPeopleLabelConsent(engine);
 
       const ledger = dlMod.dailyLedger(engine, peopleSynthMod.PEOPLE_LABELS_LEDGER);
       const spent = async () => (await ledger.readDay()).committedUsd;
