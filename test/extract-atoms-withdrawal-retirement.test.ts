@@ -2104,10 +2104,10 @@ for (const engineKind of ENGINE_KINDS) {
         const target = (await liveAtoms(engine, sourceId)).find(a => a.frontmatter.source_quote === WITHDRAWN_TOKEN)!;
         expect(target).toBeTruthy();
 
-        // Backfill write_origin to trust_backfill and drop prior versions / receipt content so if Run 1 wrongly drops
-        // target from derived_generation_items (carried: []), Run 2 loses legacyEvidence permanently.
+        // Drop prior versions / receipt content (the mid-run trust_relower update clears derive:atoms origin) so if Run 1
+        // wrongly drops target from derived_generation_items (carried: []), Run 2 loses legacyEvidence permanently.
         await withUnmanagedSql(engine, true, async () => {
-          await runTrustBackfill(engine, { sourceId });
+          await runTrustBackfill(engine, { sources: [sourceId], log: () => {} });
           await engine.executeRaw('DELETE FROM page_versions WHERE page_id = (SELECT id FROM pages WHERE source_id = $1 AND slug = $2)', [sourceId, target.slug]);
           await engine.executeRaw(`UPDATE persistence_requests SET intent = intent - 'content' WHERE source_id = $1 AND slug = $2`, [sourceId, target.slug]);
         });
@@ -2142,8 +2142,9 @@ for (const engineKind of ENGINE_KINDS) {
         expect(carriedRows.length).toBe(1);
         expect(await countExtractAtomsBacklog(engine, sourceId)).toBeGreaterThan(0);
 
-        // Run 2 retries cleanly, retires the withdrawn atom, and clears backlog to 0.
+        // Run 2 retries cleanly, retires the withdrawn atom (deleted_at IS NOT NULL), and clears backlog to 0.
         expect((await runExtract(engine, sourceId, stubModel('full', [WITHDRAWN_TOKEN]))).status).toBe('ok');
+        expect((await liveAtoms(engine, sourceId)).map(a => a.slug)).not.toContain(target.slug);
         expect(await remoteReadsToken(engine, sourceId, target.slug, WITHDRAWN_TOKEN)).toBe(false);
         expect(await countExtractAtomsBacklog(engine, sourceId)).toBe(0);
       } finally {
