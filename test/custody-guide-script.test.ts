@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { openBundle } from '../src/core/custody/bundle.ts';
 import { authKeyOf, newIdentity, openEnvelope, openRaw, recipientOf, sealEnvelope, sealRaw } from '../src/core/custody/envelope.ts';
@@ -281,7 +281,7 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
       const ended = new Promise<[string, number | null]>(done => { let out = ''; child.stderr.on('data', part => { out += part; }); child.on('close', code => done([out, code])); });
       while (!(existsSync(work) && readdirSync(work).length > 3)) await Bun.sleep(1);
       child.kill('SIGSTOP');
-      while (!/^State:\s+T/m.test(readFileSync(`/proc/${child.pid}/status`, 'utf8'))) await Bun.sleep(1);
+      while (!spawnSync('ps', ['-o', 'stat=', '-p', String(child.pid)], { encoding: 'utf8' }).stdout.trim().startsWith('T')) await Bun.sleep(1);
       swap(work);
       const before = readdirSync(work).map(name => [name, sha(readFileSync(join(work, name)))]);
       child.kill('SIGINT'); child.kill('SIGCONT');
@@ -396,5 +396,63 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     }
     const folder = join(m.root, 'mode'); script(m, bundle, key, { folder });
     expect([statSync(folder).mode & 0o777, ...new Set(readdirSync(folder).map(name => statSync(join(folder, name)).mode & 0o777))]).toEqual([0o700, 0o600]);
+  }, 60_000);
+});
+
+describe.skipIf(!AGE && !REQUIRED)('a folder on the way that another user could change', () => {
+  const ready = async (): Promise<{ m: Machine; mine: string; open: string; run: (folder: string) => Ran }> => {
+    const m = machine(), { key } = await m.init(), bundle = join(m.root, 'copies', 'store.age'), mine = join(m.root, 'mine'), open = join(m.root, 'open');
+    await m.run(['put', 'deploy', '--type', 'secret_file', '--stdin'], piped('synthetic value of a deploy file 5521'));
+    expect((await m.run(['backup', '--out', bundle])).exit).toBe(0);
+    for (const [path, mode] of [[mine, 0o700], [open, 0o777]] as const) { mkdirSync(path); chmodSync(path, mode); }
+    return { m, mine, open, run: folder => script(m, bundle, key, { folder }) };
+  };
+
+  test('stops the script before it writes, also behind links, and the message names it', async () => {
+    const { m, mine, open, run } = await ready();
+    mkdirSync(join(open, 'below'), { mode: 0o700 }); symlinkSync(mine, join(open, 'link')); symlinkSync(join(open, 'link'), join(mine, 'own')); symlinkSync('../open/../mine', join(mine, 'around'));
+    for (const way of [open, join(open, 'below'), join(open, 'link'), join(mine, 'own'), join(mine, 'around')]) {
+      const before = tree(m.root).split('\n').filter(row => !row.includes('saved-')), done = run(join(way, 'opened'));
+      expect([way, done.ok, done.out.includes('another user of this computer can change') && done.out.includes('/open,') && done.out.includes('Nothing was written')]).toEqual([way, false, true]);
+      expect(tree(m.root).split('\n').filter(row => !row.includes('saved-'))).toEqual(before);
+    }
+  }, 60_000);
+
+  test('a folder such as /tmp, a link of my own and a missing folder work as before', async () => {
+    const { m, mine, open, run } = await ready();
+    chmodSync(open, 0o1777); symlinkSync(mine, join(m.root, 'own'));
+    for (const folder of [join(open, 'opened'), join(m.root, 'own', 'opened')]) expect([run(folder), readdirSync(folder)]).toMatchObject([{ ok: true }, ['deploy']]);
+    const missing = run(join(mine, 'not', 'there'));
+    expect([missing.ok, missing.out.includes('Nothing was written')]).toEqual([false, true]);
+  }, 60_000);
+
+  test('says where the files really are, also when a link was changed while it wrote', async () => {
+    const { m, mine, run } = await ready(), here = realpathSync(mine), own = join(realpathSync(m.root), 'own'), other = join(m.root, 'other');
+    const straight = run(join(here, 'opened'));
+    expect([straight.ok, straight.out.includes(`The files are in ${here}/opened.`), straight.out.includes('not the path that you typed')]).toEqual([true, true, false]);
+    symlinkSync(here, own); mkdirSync(other);
+    const linked = run(join(own, 'linked'));
+    expect([linked.ok, linked.out.includes(`The files are in ${here}/linked.`), linked.out.includes('not the path that you typed')]).toEqual([true, true, true]);
+    const swapped = `import os,runpy,sys\ndef hook(event,args):\n  if event=='os.rename' and os.readlink(${JSON.stringify(own)})!=${JSON.stringify(other)}: os.unlink(${JSON.stringify(own)}); os.symlink(${JSON.stringify(other)},${JSON.stringify(own)})\nsys.addaudithook(hook)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+    const done = spawnSync('python3', ['-I', '-c', swapped, SCRIPT, join(m.root, 'copies', 'store.age'), join(m.root, 'recovery.key'), join(own, 'late')], { encoding: 'utf8', env: { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}` } });
+    expect([done.status, done.stdout.includes(`The files are in ${here}/late.`), done.stdout.includes('not the path that you typed'), readdirSync(join(here, 'late')), readdirSync(other)]).toEqual([0, true, true, ['deploy'], []]);
+  }, 60_000);
+
+  const team = process.getgroups!().find(group => group !== 0 && group !== process.getuid!());
+  test.skipIf(process.platform !== 'linux' || team === undefined)('a group that may hold others never goes by in silence', async () => {
+    const { m, run } = await ready(), at = join(m.root, 'team');
+    mkdirSync(at); chownSync(at, -1, team!); chmodSync(at, 0o775);
+    const done = run(join(at, 'opened'));
+    expect([done.out.includes(done.ok ? 'can\'t tell whether another user' : 'another user of this computer can change'), done.out.includes('directly in /tmp')]).toEqual([true, true]);
+  }, 60_000);
+
+  test('what the script cannot find out gives a line and does not stop it', async () => {
+    const { m, mine, run } = await ready(), folder = join(mine, 'opened');
+    const real = readFileSync(SCRIPT, 'utf8'), at = join(m.root, 'blind.py'), blind = real.replace('def changeable(path):', 'def changeable(path):\n    raise OSError');
+    expect(blind).not.toBe(real);
+    writeFileSync(at, blind);
+    const saved = readdirSync(m.root).find(name => name === 'recovery.key')!, done = spawnSync('python3', ['-I', at, join(m.root, 'copies', 'store.age'), join(m.root, saved), folder], { encoding: 'utf8', env: { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}` } });
+    expect([done.status, done.stdout.includes('can\'t tell whether another user'), readdirSync(folder)]).toEqual([0, true, ['deploy']]);
+    expect(run(join(mine, 'again')).out).not.toContain('can\'t tell whether');
   }, 60_000);
 });

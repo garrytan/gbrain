@@ -14,9 +14,12 @@ disk. After a kill, <new folder>.unfinished stays and can hold readable secrets:
 whose name starts with .checking- was moved for that look. The end of its name is what it was called.
 Any program that runs as you can read these files. The script can't see or stop such a program.
 
+It stops before it writes when another user of the computer can change a folder or link on the way to <new folder>. A new
+folder directly in /tmp is fine.
+
 Exit 0: everything in the backup was opened. Exit 1: nothing was written, or the output says what is missing.
 """
-import base64, ctypes, fcntl, hashlib, hmac, json, os, platform, re, resource, signal, stat, struct, subprocess, sys
+import base64, ctypes, fcntl, grp, hashlib, hmac, json, os, platform, pwd, re, resource, signal, stat, struct, subprocess, sys
 
 ARCHIVE = b"GBRAIN-BACKUP-1\n"
 AGE = b"age-encryption.org/v1\n"
@@ -199,6 +202,40 @@ def interrupted(number=None, frame=None):
     stop("it was interrupted.")
 
 
+def is_shared(path, now):
+    """Whether anybody but this user and root can change what is in a folder. LookupError when that can't be told."""
+    me, group = os.geteuid(), now.st_gid
+    if sys.platform == "darwin" and re.search(r"^ \d+: .* allow .*\b(write|append|add_file|add_subdirectory|delete|delete_child|writesecurity|chown)\b", subprocess.run(["/bin/ls", "-lde", path], capture_output=True, text=True).stdout, re.M):
+        return True
+    if now.st_mode & stat.S_ISVTX or not now.st_mode & 0o022:
+        return False
+    if now.st_mode & 0o002 or hasattr(os, "listxattr") and "system.posix_acl_access" in os.listxattr(path):
+        return True
+    try:
+        members = grp.getgrgid(group).gr_mem
+    except KeyError:
+        members = []
+    if set(members) - {"root", pwd.getpwuid(me).pw_name} or any(user.pw_gid == group and user.pw_uid not in (0, me) for user in pwd.getpwall()):
+        return True
+    if group not in (0, me):
+        raise LookupError
+    return False
+
+
+def changeable(path):
+    """The first step to a folder, through every link, that another user can change. Each step is looked at before the next."""
+    above = os.path.dirname(path)
+    found = changeable(above) if above != path else None
+    if found:
+        return found
+    now = os.lstat(path)
+    if now.st_uid not in (0, os.geteuid(), os.stat("/").st_uid):
+        return path
+    if stat.S_ISLNK(now.st_mode):
+        return changeable(os.path.join(above, os.readlink(path)))
+    return path if is_shared(path, now) else None
+
+
 def private(place):
     now = os.fstat(place)
     return stat.S_ISDIR(now.st_mode) and stat.S_IMODE(now.st_mode) == 0o700 and now.st_uid == os.geteuid()
@@ -284,8 +321,13 @@ def clean(parent, work, place, made, files):
     os.rmdir(work, dir_fd=parent)
 
 
+def path_of(fd):
+    """Where an open folder really is, whatever a link that led there says by now."""
+    return os.fsdecode(fcntl.fcntl(fd, 50, bytes(1024)).rstrip(b"\0")) if sys.platform == "darwin" else os.readlink(f"/proc/self/fd/{fd}")
+
+
 def write(folder, files):
-    """Signals are held back here and looked at between two files, so no file is ever made without being known."""
+    """Returns where the files really are, or None when that can't be found out. Signals are held back here and looked at between two files, so no file is ever made without being known."""
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     wanted = len(files) + 64
     if soft != resource.RLIM_INFINITY and soft < wanted:
@@ -318,6 +360,10 @@ def write(folder, files):
         except OSError:
             sys.exit(f"Stopped: {shown(path)} is still there and can hold readable secrets. Something in it is not what this script wrote, could not be checked or deleted, or is open in another program. Look at it, then delete it. A name that starts with .checking- ends in what that file was called.")
         raise
+    try:
+        return path_of(place)
+    except OSError:
+        return None
 
 
 def main():
@@ -329,6 +375,11 @@ def main():
         signal.signal(number, interrupted)
     backup, key_file, folder = sys.argv[1], sys.argv[2], os.path.abspath(sys.argv[3] or ".")
     need(not os.path.lexists(folder), "the new folder already exists. Name one that doesn't.")
+    try:
+        step = changeable(os.path.dirname(folder))
+    except (OSError, LookupError, RecursionError):
+        step = print("The script can't tell whether another user of this computer can change a folder on the way to the new one. If nobody else uses it, that doesn't matter. Otherwise a new folder directly in /tmp is the safe way.")
+    need(step is None, f"another user of this computer can change {shown(step or '')}, so the files could land somewhere else. Name a folder that only you can change, or a new one directly in /tmp.")
     try:
         key, key_is_shared = read_key(key_file)
         auth_key = auth_key_of(key)
@@ -344,12 +395,17 @@ def main():
         stop(f"the backup could not be read ({error.strerror}).")
     except Exception:
         stop("its content is damaged, or not what gbrain writes.")
+    real = folder
     if files:
         try:
-            write(folder, files)
+            real = write(folder, files)
         except OSError as error:
-            stop(f"the new folder could not be filled ({error.strerror}).")
+            stop(f"the new folder could not be filled ({error.strerror}). Name another one, for example a new folder directly in /tmp.")
     print("\n".join(lines))
+    if files:
+        print(f"The files are in {shown(real or folder)}.")
+    if real != folder:
+        print("That is not the path that you typed. A link led there. If you don't know this place, or it is shared or kept in Git, delete the files there." if real else "The script can't tell whether a link led somewhere else. Look whether the files are there.")
     if kept is not None:
         print("Only the credentials were checked and opened, not the memory in this archive.")
     if len(sys.argv) == 4 and sealed is None:

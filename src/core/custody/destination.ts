@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync, type Stats 
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { custodyError } from './errors.ts';
+import { safeFolder } from './owner-only.ts';
 
 export interface DestinationRules {
   gbrainHome: string;
@@ -70,19 +71,22 @@ export function describedPath(path: string): string {
 /** `/dev/shm` is memory-backed storage, not a device, so secrets that are meant to be short-lived may go there. */
 const systemFolder = (path: string, kind: string): boolean => /^\/(?:dev|proc|sys)(?:\/|$)/.test(path) && !(kind !== 'backup' && kind !== 'machine_key' && /^\/dev\/shm\/./.test(path));
 
+const USE = { secret: 'out', folder: 'out', key: 'recovery-out', machine_key: 'machine-key' } as const;
+
 /**
  * `kind` decides which exceptions apply: neither key may ever go into a Git checkout, whatever the owner allows.
- * The caller creates missing parents 0700 and creates the file exclusively, so nothing is overwritten between check and write.
+ * The caller creates the file exclusively, so nothing is overwritten between check and write. Only an encrypted backup may
+ * go where another user could change a folder on the way.
  */
 export function checkDestination(path: string, kind: 'secret' | 'key' | 'machine_key' | 'folder' | 'backup', rules: DestinationRules): Destination {
   if (!path || path === '-' || path.includes('\0')) unsafe('The output has to be a file path.', 'not_a_path');
   const absolute = resolve(path);
   if (systemFolder(absolute, kind)) unsafe('The output is in a system folder. Choose a new private path, for example in /dev/shm or in your home folder.', 'system_folder');
-  const last = statOrNull(absolute, false);
+  const parent = kind === 'backup' || process.platform === 'win32' ? resolveReal(dirname(absolute)) : safeFolder(dirname(absolute), USE[kind]);
+  const real = join(parent, basename(absolute)), last = statOrNull(real, false);
   if (last?.isSymbolicLink()) unsafe('The output path is a symlink.', 'symlink');
   if (last && kind === 'folder' && !last.isDirectory()) unsafe('A file is at the path where the new folder would go. Name a folder that does not exist yet.', 'not_a_folder');
   if (last && kind !== 'folder' && !last.isFile()) unsafe('Something other than a regular file is at the output path.', 'not_regular');
-  const real = join(resolveReal(dirname(absolute)), basename(absolute));
   if (systemFolder(real, kind)) unsafe('The output is in a system folder. Choose a new private path, for example in /dev/shm or in your home folder.', 'system_folder');
   if (kind === 'backup') {
     if ([rules.gbrainHome, ...rules.stores].some(folder => isInside(real, folder))) unsafe('The output is inside the gbrain folder, which this backup is meant to outlive.', 'gbrain_folder');
