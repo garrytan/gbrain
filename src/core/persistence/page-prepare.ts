@@ -11,7 +11,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { Page, PageVersion } from '../types.ts';
 import { importFromContent, verifyPageReadable, type ParsedPage } from '../import-file.ts';
-import { classifyImportHold, comparableFrontmatter, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
+import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
 import { alignWithStored } from './align-stored.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
 import { applyInference } from '../frontmatter-inference.ts';
@@ -78,8 +78,7 @@ import { buildSegmentedProjection, hasStaleChunks } from '../page-body/projectio
 import { segmentedExportMarkdown } from '../export-snapshot.ts';
 import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
-import { materializeTimeline, prepareCanonicalProjections, assertTimelineRowsShown, type CanonicalProjectionResult, type TimelineRowsRemoved } from './canonical-projections.ts';
-import { takeRowsAdvisory } from '../generations/fence-evidence.ts';
+import { materializeTimeline, prepareCanonicalProjections, assertTimelineRowsShown, projectedRows, type TimelineRowsRemoved } from './canonical-projections.ts';
 import { assertTimelineNotOmitted, timelineWritePolicy } from './timeline-omission.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } from './visibility-request.ts';
@@ -97,6 +96,7 @@ import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { readSlugRootMode } from '../sync-anchor.ts';
 import { applyPageEdits, applyPageSectionEdit, editDiff, parseEditTarget, prepareSegmentedEditMutation } from './page-edit.ts';
+import { assertToolCallsKept } from './read-quote-guard.ts';
 import { carryCoreMarking, prepareCoreGuard } from './core-guard.ts';
 import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
@@ -1459,11 +1459,6 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   return guardGuestPublication(publication, row, guest, noop);
 }
 
-/** What a page's projections report back: removed timeline rows, the contested proposal refs (#5575 guarded supersession) and the takes rows it did not store (#13283). */
-function projectedRows(row: WriteRequest, projected: Partial<CanonicalProjectionResult> | undefined): { removedTimeline: TimelineRowsRemoved | null; contested: string[]; takeRows: Record<string, unknown> } {
-  return { removedTimeline: projected?.timelineRowsRemoved ?? null, contested: projected?.contested ?? [], takeRows: takeRowsAdvisory(row.slug, row.source_id, projected) };
-}
-
 async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null) {
   if (!snapshot || snapshot.page.deleted_at) throw pageRefusal('page_not_found', 'Page not found.', row,
     `Page ${row.slug} does not exist in source ${row.source_id} or is deleted, so the edit changed nothing. If it is soft-deleted, restore it with restore_page; otherwise write it whole with put_page.`,
@@ -1473,9 +1468,12 @@ async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: 
   const omitRows = row.intent?.keep_hidden_rows !== true && await storedWriterReadsHeld(engine, row.authority) ? undefined
     : (await loadFenceChunkOverlay(engine, { sourceId: row.source_id, slug: row.slug, ...fenceBody(snapshot.page) }, { hideHeld: true }))?.held;
   const target = parseEditTarget(row.intent);
-  return target.kind === 'edits'
+  const edited = target.kind === 'edits'
     ? applyPageEdits(snapshot.page, snapshot.tags, remoteView, target.edits, target.within, omitRows)
     : applyPageSectionEdit(snapshot.page, snapshot.tags, remoteView, target.section, omitRows);
+  await assertToolCallsKept(engine, row, snapshot.page, 'edit_page', async function* () { yield edited.after.slice(frontmatterBodyOffset(edited.after)); },
+    async function* () { yield edited.before.slice(frontmatterBodyOffset(edited.before)); });
+  return edited;
 }
 
 /**

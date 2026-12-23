@@ -30,7 +30,7 @@ import { loadWriteGateConfig } from '../trust/gate-outcomes.ts';
 import { fenceOwnerKey, readFenceBlocks, takeRowIdentity, TAKE_FENCE_KIND } from '../generations/fence.ts';
 import { projectFactFenceGeneration } from '../generations/adapters/fact-rows.ts';
 import { openedFactRowSql } from './context.ts';
-import { fenceRowKeys, fenceTakeIdentity, moveKeptRows, pageFenceRowKeys, STORED_TAKE_COLUMNS, takesFenceHeld, unstoredTakes, type StoredTakeRef, type UnstoredTake } from '../generations/fence-evidence.ts';
+import { fenceRowKeys, fenceTakeIdentity, moveKeptRows, pageFenceRowKeys, STORED_TAKE_COLUMNS, takeRowsAdvisory, takesFenceHeld, unstoredTakes, type StoredTakeRef, type UnstoredTake } from '../generations/fence-evidence.ts';
 import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 
@@ -935,3 +935,8 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
 
 export interface CanonicalProjectionResult { timelineRowsRemoved: TimelineRowsRemoved | null; /** #5575 A5: trust proposals the guarded fence re-projection filed. */ contested?: string[];
   /** #13283: takes section rows not stored, because a take the section never listed has their number; the numbers of such takes whose section row this write removed. */ takesNotStored?: UnstoredTake[]; takesKept?: number[] }
+
+/** What a page's projections report back: removed timeline rows, the contested proposal refs (#5575 guarded supersession) and the takes rows it did not store (#13283). */
+export function projectedRows(row: { slug: string; source_id: string }, projected: Partial<CanonicalProjectionResult> | undefined): { removedTimeline: TimelineRowsRemoved | null; contested: string[]; takeRows: Record<string, unknown> } {
+  return { removedTimeline: projected?.timelineRowsRemoved ?? null, contested: projected?.contested ?? [], takeRows: takeRowsAdvisory(row.slug, row.source_id, projected) };
+}
