@@ -126,6 +126,17 @@ for (const backend of testBackends()) {
       expect(q.prompts[1]).not.toContain('The digest was printed twice.');
     }, 60_000);
 
+    test('the same inside one paragraph: the copied answer never comes back as newer evidence', async () => {
+      const q = await pinned('Umbra example is based in Turin.');
+      await putPage(engine, q.src, 'notes/digest', page('note', 'Digest', 'Umbra example is based in Turin. The digest was printed twice. Umbra example is based in Bergen.'));
+      expect(await q.refresh()).toEqual({ freshness: 'fresh', answer: ['Umbra example is based in Bergen.'] });
+      const digest = q.prompts[1]!.split('\n').filter(l => l.includes('[page notes/digest'));
+      expect(digest).toHaveLength(1);
+      expect(digest[0]).toContain('Umbra example is based in Bergen.');
+      expect(digest[0]).not.toContain('Turin');
+      expect(digest[0]).not.toContain('printed twice');
+    }, 60_000);
+
     test('a page within the limit is given whole and in order', async () => {
       const q = await pinned('Umbra example is based in Turin.\n\nIt sells lamps.\n\nThe canteen opens at noon.');
       const items = q.prompts[0]!.split('\n').filter(l => /^E\d+: \[page/.test(l)).map(l => l.slice(l.indexOf(']') + 2));
@@ -148,4 +159,13 @@ test('an excerpt keeps the limit, names its paragraphs, and falls back to the op
   const [cut] = excerptPage(long, { ...wants, question: 'Who won the regatta?' });
   expect(cut!.text).toContain('regatta was won by Alice');
   expect(cut!.text.length).toBeLessThan(1_600);
+});
+
+test('the passage that was found to disagree is read, not an earlier one that names the same value', () => {
+  const visits = Array.from({ length: 60 }, (_, i) => `Where Umbra example is based came up on visit ${i + 1}.`).join(' ');
+  const paragraphs = pageParagraphs(`Umbra example is not based in Bergen. ${visits} Umbra example is based in Bergen. The kettle was replaced.`);
+  const must = [{ paragraph_id: paragraphs[0]!.id, value: 'Bergen', quote: 'Umbra example is based in Bergen.' }];
+  const [got] = excerptPage(paragraphs, { question: QUESTION, limit: 300, must, hits: [] });
+  expect(got).toMatchObject({ disagrees: true });
+  expect(got!.text).toContain('Umbra example is based in Bergen.');
 });

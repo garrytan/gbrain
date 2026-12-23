@@ -238,7 +238,7 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow, conflic
       // A page that repeats a published answer is no evidence, except for what it says against the current one itself.
       const must = conflicts.flatMap(c => (c.kind === 'paragraph' && c.page_slug === p.slug && c.paragraph_id && !copied.some(s => mentionsValue(s.text, c.value))
         ? [{ paragraph_id: c.paragraph_id, value: c.value, quote: c.quote }] : []));
-      return copied.length && !must.length ? [] : [{ ...p, must, conflictOnly: copied.length > 0 }];
+      return copied.length && !must.length ? [] : [{ ...p, must, copied, conflictOnly: copied.length > 0 }];
     })
     .sort((a, b) => Number(b.must.length > 0) - Number(a.must.length > 0) || order.indexOf(a.slug) - order.indexOf(b.slug))
     .map((p, i) => (i < MAX_PAGES ? p : { ...p, conflictOnly: true }))
@@ -247,7 +247,8 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow, conflic
   const items: EvidenceItem[] = [];
   const push = (item: Omit<EvidenceItem, 'ref'>) => items.push({ ...item, ref: `E${items.length + 1}` });
   for (const p of pages) {
-    const excerpts = excerptPage(pageParagraphs(p.compiled_truth ?? ''), { question: pin.question, limit: PAGE_EXCERPT_CHARS, must: p.must, hits: hits.get(p.slug) ?? [] });
+    const excerpts = excerptPage(pageParagraphs(p.compiled_truth ?? ''), { question: pin.question, limit: PAGE_EXCERPT_CHARS, must: p.must, hits: hits.get(p.slug) ?? [],
+      ...(p.copied.length ? { repeats: (text: string) => p.copied.some(s => normalizeQuestion(text).toLowerCase().includes(s.text)) } : {}) });
     for (const { paragraph: para, text, disagrees } of excerpts) {
       if (p.conflictOnly && !disagrees) continue;
       push({ kind: 'page', source_id: p.source_id, page_id: p.id, page_slug: p.slug, page_generation: Number(p.generation),

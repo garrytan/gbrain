@@ -21,6 +21,8 @@ export interface ExcerptWants {
   must: readonly MustRead[];
   /** Passages search matched for the question, by meaning as well as by word. */
   hits: readonly string[];
+  /** Set for a page that copies a published answer: only its correcting passages are read, and none that repeats the answer. */
+  repeats?: (text: string) => boolean;
 }
 export interface ParagraphExcerpt { paragraph: Paragraph; text: string; disagrees: boolean }
 
@@ -41,9 +43,11 @@ function pieces(text: string): string[] {
 
 const shared = (a: ReadonlySet<string>, b: ReadonlySet<string>): number => [...a].filter(t => b.has(t)).length;
 
+const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
 export function excerptPage(paragraphs: readonly Paragraph[], wants: ExcerptWants): ParagraphExcerpt[] {
   const must = (p: Paragraph) => wants.must.filter(m => m.paragraph_id === p.id);
-  if (paragraphs.reduce((n, p) => n + p.text.length, 0) <= wants.limit) return paragraphs.map(p => ({ paragraph: p, text: p.text, disagrees: must(p).length > 0 }));
+  if (!wants.repeats && paragraphs.reduce((n, p) => n + p.text.length, 0) <= wants.limit) return paragraphs.map(p => ({ paragraph: p, text: p.text, disagrees: must(p).length > 0 }));
 
   const all = paragraphs.flatMap(p => {
     const headings = excerptTerms(paragraphHeadingStacks(p).flat().join(' '));
@@ -51,7 +55,9 @@ export function excerptPage(paragraphs: readonly Paragraph[], wants: ExcerptWant
   });
   for (const p of paragraphs) for (const m of must(p)) {
     const quote = excerptTerms(m.quote);
-    const fit = (piece: { text: string; own: Set<string> }) => (mentionsValue(piece.text, m.value) ? 1_000 : 0) + shared(quote, piece.own);
+    const said = oneLine(m.quote).replace(/…$/, '').trim();
+    const isQuote = (text: string) => text.includes(said) || said.includes(text);
+    const fit = (piece: { text: string; own: Set<string> }) => (mentionsValue(piece.text, m.value) ? (isQuote(oneLine(piece.text)) ? 10_000 : 1_000) : 0) + shared(quote, piece.own);
     const best = all.filter(piece => piece.paragraph === p).sort((a, b) => fit(b) - fit(a))[0];
     if (best) best.must = true;
   }
@@ -68,6 +74,7 @@ export function excerptPage(paragraphs: readonly Paragraph[], wants: ExcerptWant
   const chosen = new Set<typeof all[number]>();
   let used = 0;
   for (const { piece } of ranked) {
+    if (wants.repeats && (!piece.must || wants.repeats(piece.text))) continue;
     if (!piece.must && used + piece.text.length > wants.limit) continue;
     chosen.add(piece);
     used += piece.text.length + 1;
