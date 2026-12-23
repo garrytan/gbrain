@@ -13,3 +13,11 @@ export function trimBody(text: string): string {
   const trimmed = text.trimEnd();
   return trimmed.slice(bodyTextStart(trimmed));
 }
+
+/** The spaces and tabs a body region starts with. */
+export const indentationOf = (text: string): string => /^[ \t]*/.exec(text)![0];
+
+/** A body region as `contentHash` reads it: without the indentation of its first line. */
+export function withoutIndentation(text: string): string {
+  return typeof text === 'string' ? text.slice(indentationOf(text).length) : text;
+}

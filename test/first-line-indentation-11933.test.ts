@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import fc from 'fast-check';
 import { runEmbedCore } from '../src/commands/embed.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { ContentHashStream } from '../src/core/page-body/content-hash-stream.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
@@ -58,6 +59,24 @@ describe('parseMarkdown keeps the first line as written', () => {
       const again = parseMarkdown(serializePageToMarkdown(page as never, first.tags));
       expect([again.compiled_truth, again.timeline]).toEqual([first.compiled_truth, first.timeline]);
     }), { numRuns: 2000 });
+  });
+});
+
+describe('the content hash leaves the indentation out', () => {
+  const meta = { type: 'note' as const, title: 'Example', frontmatter: { a: 1 }, tags: ['x'] };
+  test.each([[CODE, TIMELINE], [LIST, ''], ['\t \tcode', '\t- 2026-01-02: entry'], ['', TIMELINE], ['plain', '']])('%j with %j', (compiled_truth, timeline) => {
+    const page = { ...meta, compiled_truth, timeline }, older = contentHash({ ...meta, compiled_truth: compiled_truth.trim(), timeline: timeline.trim() });
+    expect(contentHash(page)).toBe(older);
+    for (let at = 0; at <= compiled_truth.length; at++) {
+      const resumed = ContentHashStream.fromState(ContentHashStream.begin(page).pushTruth(compiled_truth.slice(0, at)).exportState()).pushTruth(compiled_truth.slice(at));
+      const cut = Math.min(at, timeline.length);
+      expect(ContentHashStream.fromState(resumed.pushTimeline(timeline.slice(0, cut)).exportState()).pushTimeline(timeline.slice(cut)).finish(page)).toBe(older);
+    }
+  });
+
+  test('and keeps every later indentation', () => {
+    expect(contentHash({ ...meta, compiled_truth: 'a\n    b' })).not.toBe(contentHash({ ...meta, compiled_truth: 'a\nb' }));
+    expect(contentHash({ ...meta, compiled_truth: '\n    b' })).not.toBe(contentHash({ ...meta, compiled_truth: 'b' }));
   });
 });
 
@@ -236,5 +255,7 @@ describe('importing an unchanged file over a page stored without its indentation
     embedded = [];
     expect(await save(`${CODE}\n\n${sections}`)).toEqual({ body_storage: 'segmented', bytes: old.bytes + 4 });
     expect(embedded).toEqual([]);
+    expect((await importFromContent(engine, 'notes/large', doc(`${CODE}\n\n${sections}`, '', 'Large'), { noEmbed: true })).status).toBe('skipped');
+    expect(await save(`${CODE.replace('    ', '\t')}\n\n${sections}`)).toEqual({ body_storage: 'segmented', bytes: old.bytes + 1 });
   }, 120_000);
 });

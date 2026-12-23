@@ -33,7 +33,6 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { flushContentHash } from '../facts/purged-flush.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -60,7 +59,7 @@ import { markBeliefCommits } from '../belief/append.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { contentHash } from '../utils.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { rewrittenContentHashes } from '../page-body/segment-rewrite.ts';
+import { rewrittenContentHash } from '../page-body/segment-rewrite.ts';
 import { stagingNeedsTextSql } from '../page-body/schema.ts';
 import { CLAIM_FORMS_BATCH, claimTextForms } from '../fence-shared.ts';
 import type { PagePurgeContext } from '../facts/purge-verify.ts';
@@ -322,9 +321,6 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
   const meta = (v: Record<string, unknown>) => ({ title: String(v.title ?? ''), type: v.type as never, frontmatter: (v.frontmatter ?? {}) as Record<string, unknown>,
     tags: Array.isArray(v.tags) ? v.tags.map(String) : [] });
   if (stored.hash) hashes.add(stored.hash);
-  // #11933: the hashes an older gbrain on this brain computes for the page. One that another page's purge holds stays that
-  // page's, so clearing this purge never clears the other.
-  const older = new Set<string>();
   // Wave B (spec 5, 11): a segmented body is never held whole: its stored hash (and a version's) is the import hash, and
   // the purge-overlaid hash is streamed from its segments.
   const overlaid = (fence: string) => dropPurgedFenceRows(tx, sourceId, fence, slug);
@@ -336,21 +332,15 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
     segmented.push({ generation: Number(v.body_generation), meta: meta(v) });
   }
   for (const body of inline) {
-    for (const text of [body, { ...body, compiled_truth: await overlaid(body.compiled_truth), timeline: await overlaid(body.timeline ?? '') }]) {
-      hashes.add(contentHash(text));
-      const flush = flushContentHash(text);
-      if (flush) older.add(flush);
-    }
+    hashes.add(contentHash(body));
+    hashes.add(contentHash({ ...body, compiled_truth: await overlaid(body.compiled_truth), timeline: await overlaid(body.timeline ?? '') }));
   }
   for (const body of segmented) {
-    const { hash, flush } = await rewrittenContentHashes(tx, pageId, sourceId, body.generation, overlaid, body.meta);
+    const hash = await rewrittenContentHash(tx, pageId, sourceId, body.generation, overlaid, body.meta);
     if (hash) hashes.add(hash);
-    for (const known of flush) older.add(known);
   }
-  for (const [found, conflict] of [[hashes, 'DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id,purged_at=now()'], [older, 'DO NOTHING']] as const) {
-    await tx.executeRaw(`INSERT INTO page_purges(source_id,content_hash,slug,request_id) SELECT $1,h,$3,$4::uuid FROM unnest($2::text[]) AS h
-      ON CONFLICT (source_id,content_hash) ${conflict}`, [sourceId, [...found], slug, requestId]);
-  }
+  await tx.executeRaw(`INSERT INTO page_purges(source_id,content_hash,slug,request_id) SELECT $1,h,$3,$4::uuid FROM unnest($2::text[]) AS h
+    ON CONFLICT (source_id,content_hash) DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id,purged_at=now()`, [sourceId, [...hashes], slug, requestId]);
 }
 
 /** Inside the coordinated delete transaction, before the page row is deleted. */

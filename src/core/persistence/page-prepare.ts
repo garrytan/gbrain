@@ -494,7 +494,7 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     labelEdit?: LabelEdit;
     /** GST-5715 (Loop 3 #5): true when this publication touches companion pages in addition to row.slug (disables single-page fast-import). */
     multiPageTargets?: boolean;
-    mirrorStrippedRows?: readonly StrippedFenceRow[] } = {}): Promise<PreparedMutation['file']> {
+    removal?: boolean; mirrorStrippedRows?: readonly StrippedFenceRow[] } = {}): Promise<PreparedMutation['file']> {
   if (!row.worktree_id) return undefined;
   // An in-memory canonical file over the 25 MiB push-scan cap is refused (only a page over the 24 MiB single-string
   // ceiling renders one). That page's file is streamed instead (restore_page of a page whose body was not read back,
@@ -629,8 +629,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const stripped = !snapshot.page.deleted_at ? options.mirrorStrippedRows : undefined;
     const holds = async (flushStart: boolean) => bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped, flushStart)
       : beforeUtf8 !== null && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped, flushStart);
-    // #11933: a file that differs by its first line's indentation is replaced only when Git holds it in a commit sync has read: otherwise it may be an edit.
-    const matches = await holds(false) || await holds(true) && await headHoldsBytes(root, path) && !await waitingOnWhile(options.clock, 'git', () => committedPendingImport(engine, row.source_id, root, path, options.clock?.signal));
+    // #11933: a file that differs by its first line's indentation is replaced only when Git holds it in a commit sync has read, or by a `removal` (a withdrawn or purged fact leaves the file): otherwise it may be an edit.
+    const matches = await holds(false) || await holds(true) && (options.removal === true || await headHoldsBytes(root, path) && !await waitingOnWhile(options.clock, 'git', () => committedPendingImport(engine, row.source_id, root, path, options.clock?.signal)));
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
     // version), left behind by a writer that skipped it, is refreshed by this write under the bytes compared; a cache

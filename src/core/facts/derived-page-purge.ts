@@ -1203,7 +1203,7 @@ export async function mirrorScrubbedDerivedPagesToDisk(
         const bytes = FileBytes.open(resolved.filePath);
         let matches = false;
         try {
-          matches = await segmentedFileMatches(engine, target.slug, bytes, snapshot, () => Promise.resolve(resolved.sourcePathToBind), undefined, undefined, stripped, false);
+          matches = await segmentedFileMatches(engine, target.slug, bytes, snapshot, () => Promise.resolve(resolved.sourcePathToBind), undefined, undefined, stripped);
         } finally {
           bytes.close();
         }
@@ -1233,7 +1233,7 @@ export async function mirrorScrubbedDerivedPagesToDisk(
         strippedDisk = true;
         return next;
       };
-      const check = await replaceableFile(engine, sourceId, target.slug, resolved.filePath, alsoHeldAs);
+      const check = await replaceableFile(engine, sourceId, target.slug, resolved.filePath, alsoHeldAs, true);
       if (!check.ok || check.expectedFileBytes === null || !strippedDisk) continue;
       await writePageThrough(engine, target.slug, { sourceId, expectedFileBytes: check.expectedFileBytes });
     } catch (err) { // silent-read-ok: post-commit best-effort unmanaged disk mirror leaves the committed DB scrub intact

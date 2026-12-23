@@ -6,7 +6,7 @@ import { noncanonicalReadersHold } from './persistence/readers-request.ts';
 import { maintenanceBeliefTransaction } from './belief/writers.ts';
 import { withUnmanagedBeliefs } from './belief/projection-point.ts';
 import { maintenanceTransaction, ownerSourceGateInput, suppliedTrustMarkerView, trustMarkerChanged, writeTrustOfGate } from './persistence/attribution.ts';
-import { assertImportBase, sameCanonicalImport, sameContentAnyKeyOrder } from './page-state/import-guard.ts';
+import { assertImportBase, sameCanonicalImport, sameContentAnyKeyOrder, sameIndentation } from './page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from './persistence/reconcile-safety.ts';
 import { decideImportIdentity, collidingSlugOwner, fileOriginUri } from './import-identity.ts';
 import { readSourceFileSync } from './minions/source-filesystem.ts';
@@ -559,7 +559,7 @@ export async function importFromContent(
       });
     const unchangedAs = async (page: ParsedPage) => !!existing && !existing.deleted_at && !opts.forceRechunk && !needsProjectionRebuild && !embedSkipChanged
       && !trustMarkerChanged(existing.frontmatter, page.frontmatter) && (existing.content_hash === hash
-        ? !opts.prepare || sameCanonicalImport(existingSnapshot, page)
+        ? opts.prepare ? sameCanonicalImport(existingSnapshot, page) : bodyUnread(existing) || sameIndentation(existing, page)
         : !legacyHashMatch && await sameContentAnyKeyOrder(engine, existing, existingSnapshot?.tags ?? null, page, sourceId ?? 'default'));
     const unchanged = await unchangedAs(parsedPage) || (suppliedTrustMarker !== parsed.frontmatter.trust_tier
       && await unchangedAs({ ...parsedPage, frontmatter: suppliedTrustMarkerView(parsed.frontmatter, suppliedTrustMarker) }));
@@ -770,7 +770,7 @@ export async function importFromContent(
             compiled_truth: parsed.compiled_truth,
             timeline: parsed.timeline || '',
             frontmatter: parsed.frontmatter,
-            content_hash: hash, tags: parsed.tags,
+            content_hash: hash,
             effective_date: effectiveDate,
             effective_date_source: effectiveDateSource,
             import_filename: filenameForChain,

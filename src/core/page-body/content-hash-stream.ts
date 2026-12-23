@@ -9,6 +9,8 @@
  *   '{"title":' J(title) ',"type":' J(type) ',"compiled_truth":"' E(truth 1) E(truth 2) ...
  *   '","timeline":"' E(timeline 1) ... '","frontmatter":' J(frontmatter*) ',"tags":' J(tags*) '}'
  *
+ * without the spaces and tabs each region starts with, as `contentHash` leaves them out (#11933).
+ *
  * with J = JSON.stringify and E(s) = JSON.stringify(s).slice(1, -1). E is exact
  * for any split on a code-point boundary (segments always end on one), so the
  * digest depends only on the logical page, never on where segments were cut.
@@ -23,10 +25,12 @@
  */
 import type { PageInput } from '../types.ts';
 import { contentHashFrontmatterAndTags } from '../utils.ts';
+import { withoutIndentation } from '../trim-body.ts';
 import { ResumableSha256 } from './sha256-resumable.ts';
 
 type Phase = 'truth' | 'timeline';
-const PHASE_BYTE: Record<Phase, number> = { truth: 0, timeline: 1 };
+/** `indent`: every byte of the region so far is its first line's indentation (a first segment of spaces only). */
+const PHASE_BYTE = { text: { truth: 0, timeline: 1 }, indent: { truth: 2, timeline: 3 } } as const;
 
 /** Largest `ContentHashStream.exportState()` result in bytes (phase byte plus SHA-256 midstate). */
 export const CONTENT_HASH_STATE_MAX_BYTES = 104;
@@ -38,11 +42,11 @@ function member(name: string, value: unknown): string {
 }
 
 export class ContentHashStream {
-  private constructor(private readonly sha: ResumableSha256, private phase: Phase) {}
+  private constructor(private readonly sha: ResumableSha256, private phase: Phase, private indent: boolean) {}
 
   /** Start a page: feeds the envelope through the opening quote of `compiled_truth`. */
   static begin(page: { title: unknown; type: unknown }): ContentHashStream {
-    const stream = new ContentHashStream(new ResumableSha256(), 'truth');
+    const stream = new ContentHashStream(new ResumableSha256(), 'truth', true);
     const head = [member('title', page.title), member('type', page.type)].filter(Boolean);
     head.push('"compiled_truth":"');
     stream.feed(`{${head.join(',')}`);
@@ -50,15 +54,15 @@ export class ContentHashStream {
   }
 
   static fromState(state: Uint8Array): ContentHashStream {
-    const phase = state[0] === PHASE_BYTE.timeline ? 'timeline' : state[0] === PHASE_BYTE.truth ? 'truth' : null;
-    if (!phase) throw new Error(`content hash state has an unknown phase byte ${state[0]}`);
-    return new ContentHashStream(ResumableSha256.fromState(state.subarray(1)), phase);
+    const phase = state[0]! % 2 === 0 ? 'truth' : 'timeline', indent = state[0]! >= PHASE_BYTE.indent.truth;
+    if (state[0] !== PHASE_BYTE[indent ? 'indent' : 'text'][phase]) throw new Error(`content hash state has an unknown phase byte ${state[0]}`);
+    return new ContentHashStream(ResumableSha256.fromState(state.subarray(1)), phase, indent);
   }
 
   /** Append compiled_truth text (a whole number of code points). */
   pushTruth(text: string): this {
     if (this.phase !== 'truth') throw new Error('content hash stream: truth text after the timeline began');
-    this.feed(JSON.stringify(text).slice(1, -1));
+    this.pushText(text);
     return this;
   }
 
@@ -67,6 +71,7 @@ export class ContentHashStream {
     if (this.phase === 'truth') {
       this.feed('","timeline":"');
       this.phase = 'timeline';
+      this.indent = true;
     }
     return this;
   }
@@ -74,7 +79,7 @@ export class ContentHashStream {
   /** Append timeline text (a whole number of code points); opens the timeline first if needed. */
   pushTimeline(text: string): this {
     this.beginTimeline();
-    this.feed(JSON.stringify(text).slice(1, -1));
+    this.pushText(text);
     return this;
   }
 
@@ -82,7 +87,7 @@ export class ContentHashStream {
   exportState(): Uint8Array {
     const sha = this.sha.exportState();
     const out = new Uint8Array(1 + sha.length);
-    out[0] = PHASE_BYTE[this.phase];
+    out[0] = PHASE_BYTE[this.indent ? 'indent' : 'text'][this.phase];
     out.set(sha, 1);
     return out;
   }
@@ -93,6 +98,12 @@ export class ContentHashStream {
     const { frontmatter, tags } = contentHashFrontmatterAndTags(meta);
     tail.feed(`",${member('frontmatter', frontmatter)},${member('tags', tags)}}`);
     return tail.sha.digest();
+  }
+
+  private pushText(text: string): void {
+    const kept = this.indent ? withoutIndentation(text) : text;
+    if (kept) this.indent = false;
+    this.feed(JSON.stringify(kept).slice(1, -1));
   }
 
   private feed(text: string): void {

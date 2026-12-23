@@ -143,7 +143,7 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState, indente
  * live row stores the fence without the withdrawal overlay a page read adds, while versions store the overlaid view.
  */
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
-  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
+  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, removal = false): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
   const bytes = readFileSync(filePath, 'utf-8');
   const states = await engine.executeRaw<StoredState>(
@@ -160,6 +160,7 @@ export async function replaceableFile(engine: BrainEngine, sourceId: string, slu
     return candidate !== null && fileHeldBy(candidate, slug, state, indented);
   });
   // #11933: a page stored before the fix lost its first line's indentation. A file that differs by that alone may also be
-  // an edit, so it is replaced only when Git holds it.
-  return held(true) || held(false) && await headHoldsBytes(dirname(filePath), filePath) ? { ok: true, expectedFileBytes: bytes } : { ok: false };
+  // an edit, so it is replaced only when Git holds it, or by a `removal`: the write that takes a withdrawn or purged
+  // fact out of the file, which would otherwise stay there and be imported again.
+  return held(true) || held(false) && (removal || await headHoldsBytes(dirname(filePath), filePath)) ? { ok: true, expectedFileBytes: bytes } : { ok: false };
 }

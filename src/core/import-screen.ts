@@ -9,7 +9,6 @@
  * file is held or refused for the same reason everywhere.
  */
 import type { BrainEngine } from './engine.ts';
-import { flushContentHash } from './facts/purged-flush.ts';
 import { loadConfig, loadConfigWithEngine } from './config.ts';
 import { isBulkConfigExcludedKey, loadConfigSnapshot } from './config-snapshot.ts';
 import { assessContentSanity, ContentSanityBlockError, DEFAULT_BYTES_BLOCK, type ContentSanityResult } from './content-sanity.ts';
@@ -449,7 +448,7 @@ export function screenImportContent(input: ImportScreenInput): ImportScreenResul
   const hold = classifyImportHold(parsed, { expectedSlug: input.expectedSlug, slugExempt: input.slugExempt, slugConflictMessage: input.slugConflictMessage, createsPage: input.createsPage })
     ?? (input.holdNoncanonicalPrivate ? noncanonicalPrivateHold(input.content, parsed.frontmatter) ?? noncanonicalReadersHold(input.content, parsed.frontmatter) : null);
   if (hold) return { status: 'refused', refusal: hold };
-  const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) ?? input.purgedPages.get(flushContentHash(parsed) ?? '') : undefined;
+  const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) : undefined;
   if (purgedAs !== undefined) return { status: 'refused', refusal: { code: 'purged_content',
     message: `${input.path} carries the content of page ${purgedAs}, which the owner purged; it was not imported.` } };
   let fences: FenceScreen | undefined;
