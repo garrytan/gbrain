@@ -557,12 +557,6 @@ export async function resolveEntitiesToPointers(
   return { pointers, text: renderPointerBlock(pointers) };
 }
 
-/**
- * #5575 (CEO-20, A6): one query over every resolved candidate page. Returns
- * the label fields of the pages a pointer may name; pages below the floor or
- * unreadable are absent (fail-closed), and activation-suppressed pages are
- * absent and reported through `opts.onWithheld`.
- */
 /** The pointers of pages already known by slug, through the same privacy filter, trust gate and synopsis as above; a page left out may not be shown now. */
 export async function resolveKnownPages(engine: BrainEngine, sourceId: string, slugs: readonly string[], opts: Pick<ResolvePointersOpts, 'eligibility'> = {}): Promise<PointerBlock | null> {
   const rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: 'floor' }, { kind: 'slugs', slugs });
@@ -573,6 +567,12 @@ export async function resolveKnownPages(engine: BrainEngine, sourceId: string, s
   return { text: '', pointers: shown.map((r, i) => ({ display: r.title, slug: r.slug, source_id: r.source_id, synopsis: safeSynopsis(overlaid[i]!), arm: 'slug-suffix', confidence: ARM_CONFIDENCE['slug-suffix'], ...trust.get(pageKey(r)) })) };
 }
 
+/**
+ * #5575 (CEO-20, A6): one query over every resolved candidate page. Returns
+ * the label fields of the pages a pointer may name; pages below the floor or
+ * unreadable are absent (fail-closed), and activation-suppressed pages are
+ * absent and reported through `opts.onWithheld`.
+ */
 async function gatePointerCandidates(engine: BrainEngine, resolved: ReadonlyArray<{ source_id: string; slug: string }>,
   opts: ResolvePointersOpts): Promise<Map<string, TrustFields>> {
   const policy = opts.eligibility ?? await proactiveEligibility({ engine }, 'retrieval_reflex');
