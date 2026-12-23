@@ -1186,7 +1186,8 @@ export function readQuarantine(repo: string): QuarantineEntry[] {
 }
 
 /** Push `start`, merging remote commits in memory as needed; returns published tip if remote already holds it. */
-function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> | undefined, expectRemote: string | undefined, cwd: string): Published {
+function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> | undefined, expectRemote: string | undefined, cwd: string,
+  restoredFingerprints: ReadonlySet<string> = new Set()): Published {
   const bound = expectRemote && !resolutions?.size ? gitOk(ctx.root, ['rev-parse', '--verify', `${expectRemote}^{commit}`], 'rev-parse --expect-remote') : undefined;
   // #8896/GST-2650: scan <base>..<candidate> before every push and lease on that base; fetch missing/stale tracking refs first.
   let scannedBase = pushBase(ctx, git(ctx.root, ['rev-parse', '--verify', '--quiet', ctx.trackingRef]).stdout.trim() || (fetchTracking(ctx) ?? ''), start);
@@ -1196,8 +1197,21 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
   let stalled = 0;
   let quarantined: QuarantineEntry | undefined;
   const superseded = new Set<string>();
-  let clean = new Set<string>(), allow = '';
-  const cleanUnderAllowlist = () => { const now = loadWorkspaceAllowlist(ctx.root).join('\n'); if (now !== allow) [clean, allow] = [new Set(), now]; return clean; };
+  const clean = new Set<string>();
+  let previousAllowlist = '';
+  const assertNoSecretsInRange = (base: string) => {
+    const allowlist = [...loadWorkspaceAllowlist(ctx.root), ...restoredFingerprints];
+    const key = allowlist.join('\n');
+    if (key !== previousAllowlist) clean.clear();
+    previousAllowlist = key;
+    const listed = new Set<string>();
+    const timeoutMs = ctx.deadline ? Math.max(ctx.deadline - Date.now(), 1) : ctx.scanTimeoutMs;
+    const scan = scanRange(ctx.root, base, candidate, timeoutMs, ctx.scanProgress, { allowlist, skip: clean, listed });
+    const refusal = rangeSecretRefusal(ctx.root, base, candidate, scan, { timeoutMs: ctx.scanTimeoutMs,
+      retryArgv: ['gbrain', 'git', 'commit-push', '--push-only', ...(ctx.keepCheckout ? ['--keep-checkout'] : []), '--branch', ctx.mergeRef.replace(/^refs\/heads\//, ''), '--path', ctx.root] });
+    if (refusal) throw refusal;
+    for (const commit of listed) clean.add(commit);
+  };
   const notes = () => ({ ...(quarantined ? { quarantined } : {}), ...(superseded.size ? { superseded: [...superseded] } : {}) });
   const onRemote = (): Published => {
     const tip = fetchTracking(ctx);
@@ -1209,7 +1223,7 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
     if (!remoteTip) {
       const lease = bound ?? scannedBase;
       ctx.assertAllowedCommits?.(candidate, lease, ctx.remote);
-      assertNoSecretsInRange({ ...ctx, trackingRef: lease }, candidate, cleanUnderAllowlist());
+      assertNoSecretsInRange(lease);
       const push = lease && !isAncestor(ctx.root, lease, candidate) ? null
         : remoteGit(ctx.root, 'push', ['--no-follow-tags', '--recurse-submodules=no', ...(ctx.keepCheckout ? ['--no-verify'] : []), `--force-with-lease=${ctx.mergeRef}:${lease}`, '--', ctx.remote, `${candidate}:${ctx.mergeRef}`]);
       if (push?.code === 0) return { sha: candidate, integrated, confirmed: 'push', ...notes() };
@@ -1230,7 +1244,7 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
       }
     }
     ctx.assertAllowedCommits?.(candidate, remoteTip, ctx.remote);
-    assertNoSecretsInRange({ ...ctx, trackingRef: remoteTip }, candidate, cleanUnderAllowlist());
+    assertNoSecretsInRange(remoteTip);
     const raw = integrate(ctx.root, candidate, remoteTip);
     const kept = supersededPaths(ctx.root, candidate, remoteTip, raw, resolutions);
     const merged = kept.length
@@ -1295,21 +1309,6 @@ function assertLocalCommitsInsideRoots(ctx: Ctx, target: string, roots: string[]
         why: 'These commits change files that are not the brain\'s; publishing them can overwrite other projects\' or writers\' work on the remote.',
         user_message: `Local commit(s) ${shas} change files outside the brain's folder (${files.slice(0, 5).join(', ')}${files.length > 5 ? ', ...' : ''}). Publish them anyway?`,
         docs: 'docs/guides/shared-checkout-git.md#source-roots' } });
-}
-
-/**
- * The automatic-publish secret gate: scan what the commits in trackingRef..target add (publish passes the base it leases its
- * push on, under its lock). `clean` holds the commits this publish already scanned clean under the current .gbrain-scan-allow
- * (publish empties it when that file changes), so a publish that fetches and merges a moved remote reads each local commit
- * once, not once per attempt (each scan has the whole budget).
- */
-function assertNoSecretsInRange(ctx: Ctx, target: string, clean?: Set<string>): void {
-  const listed = new Set<string>();
-  const timeoutMs = ctx.deadline ? Math.max(ctx.deadline - Date.now(), 1) : ctx.scanTimeoutMs;
-  const refusal = rangeSecretRefusal(ctx.root, ctx.trackingRef, target, scanRange(ctx.root, ctx.trackingRef, target, timeoutMs, ctx.scanProgress, { skip: clean, listed }), {
-    timeoutMs: ctx.scanTimeoutMs, retryArgv: ['gbrain', 'git', 'commit-push', '--push-only', ...(ctx.keepCheckout ? ['--keep-checkout'] : []), '--branch', ctx.mergeRef.replace(/^refs\/heads\//, ''), '--path', ctx.root] });
-  if (refusal) throw refusal;
-  for (const commit of listed) clean?.add(commit);
 }
 
 /** Advance the shared checkout (caller holds the commit lock) with a real compare-and-swap: fast-forward only, hooks off, never autostash. */
@@ -1552,14 +1551,15 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
         // GST-2988: with secrets.on_push redact (the default), the checked-out branch's unpushed commits are rebuilt with store markers and published.
         if ((e as { code?: string }).code !== 'publish_secret_found' || !fromHead || elsewhere || onPushMode() !== 'redact') throw e;
         const base = git(root, ['rev-parse', '--verify', '--quiet', ctx.trackingRef]).stdout.trim();
-        const outcome = redactUnpushed(root, { base, sealer: spoolSealer(root, null), publishLockHeld: true, lockWaitMs: opts.lockWaitMs, deadline: ctx.deadline, ...(opts.scanTimeoutMs ? { budgetMs: opts.scanTimeoutMs } : {}) });
+        const restoredFingerprints = new Set<string>();
+        const outcome = redactUnpushed(root, { base, sealer: spoolSealer(root, null), restoredFingerprints, publishLockHeld: true, lockWaitMs: opts.lockWaitMs, deadline: ctx.deadline, ...(opts.scanTimeoutMs ? { budgetMs: opts.scanTimeoutMs } : {}) });
         if (!outcome || !('redacted' in outcome)) throw e;
         redaction = outcome;
         head = outcome.new_head;
         target = outcome.push_target;
         if (!opts.allowOutsideSourceRoot) assertLocalCommitsInsideRoots(ctx, target, roots);
-      opts.assertAllowedCommits?.(target, ctx.trackingRef, ctx.remote);
-        published = publish(ctx, target, resolutions, expectRemote, cwd);
+        opts.assertAllowedCommits?.(target, ctx.trackingRef, ctx.remote);
+        published = publish(ctx, target, resolutions, expectRemote, cwd, restoredFingerprints);
       }
       if (!elsewhere) rmSync(absGitPath(root, CONFLICT_STATE_NAME), { force: true });
       rmSync(absGitPath(root, CREDENTIAL_STATE_NAME), { force: true });
