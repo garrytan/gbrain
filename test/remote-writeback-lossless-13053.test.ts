@@ -583,6 +583,24 @@ for (const backend of testBackends()) {
         }
       }, 120_000);
 
+      test('a page whose facts table also holds typed text is saved when the table comes back as it was read, and keeps that text', async () => {
+        const table = facts(factRow(1, 'Public row'), 'Typed line.', factRow(2, 'Hidden row', 'private'));
+        const entries = paragraphs('<!-- timeline -->', '- **2026-01-10** | note — First.');
+        for (const [section, body] of [['body', paragraphs('Intro.', '## Facts', table, entries)], ['timeline', paragraphs('Intro.', entries, '## Facts', table)]] as const) {
+          for (const op of ['put_page', 'commit_page_upload']) for (const [from, to] of [['Intro.', 'Intro.'], ['Example Page', 'New Title'], ['Intro.', 'Edited.'], ['First.', 'Second.']] as const) {
+            const slug = `notes/typed-${section}-${op.replaceAll('_', '-')}-${to.toLowerCase().replace(/[^a-z]+/g, '')}-example`;
+            await importFromContent(engine, slug, doc(body), { sourceId: 'default', noEmbed: true });
+            const before = await stored(slug);
+            const { content, revision } = await read(slug);
+            const sent = content.replace(from, to);
+            const out = op === 'put_page' ? await call(op, { slug, content: sent, expected_revision: revision, wait_ms: 25_000 }) : await upload(slug, sent);
+            expect({ slug, ok: out.ok, text: out.ok ? '' : out.text.slice(0, 500) }).toEqual({ slug, ok: true, text: '' });
+            const after = await stored(slug);
+            expect({ title: after.title, truth: after.truth.trim(), timeline: after.timeline.trim() }).toEqual({ title: before.title.replace(from, to), truth: before.truth.replace(from, to).trim(), timeline: before.timeline.replace(from, to).trim() });
+          }
+        }
+      }, 120_000);
+
       test('edit_page changes text above the quoted marker and nothing below it', async () => {
         const slug = 'people/edit-above-example';
         const tail = paragraphs(`Facts open with ${BEGIN}.`, 'Hidden terms.', takes('Acme Example launches in May'), '## Facts',

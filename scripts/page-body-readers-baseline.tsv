@@ -569,6 +569,7 @@ src/core/persistence/git-gap.ts	readDirectionEvidence	field	INLINE	direction evi
 src/core/persistence/git-gap.ts	readDirectionEvidence	sql	INLINE	direction evidence (d4) compares inline page_versions bodies only: segmented versions are skipped, and a segmented page is compared by its streamed export blob id (no_evidence otherwise)
 src/core/persistence/hidden-text.ts	assertNoHiddenText	field	INLINE	inline page only: a segmented page is read by region through bodyBlocks and its manifest
 src/core/persistence/hidden-text.ts	keepHiddenText	field	SEGW	called from prepareInlineOrSegmentedMutation with its snapshot, whose body is inline or materialized; otherwise the getter throws page_body_segmented
+src/core/persistence/hidden-text.ts	readUnchanged	field	SEGW	called from keepHiddenText with its snapshot, whose body is inline or materialized; otherwise the getter throws page_body_segmented
 src/core/persistence/hidden-text.ts	readViews	call:serializePageToMarkdown	INLINE	inline page only: a segmented page is read through segmentedMarkdownDocument and segmentedReadDocument
 src/core/persistence/hidden-text.ts	readViews	field	INLINE	inline page only: a segmented page is read through segmentedMarkdownDocument and segmentedReadDocument
 src/core/persistence/hidden-text.ts	sectionsOf	field	NONE	splits a parsed read view (parseMarkdown output); no stored page body is read

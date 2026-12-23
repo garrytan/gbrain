@@ -15,7 +15,7 @@ import { mergeHiddenFactRows } from '../import-hidden-rows.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseAllFactsFencesFor, parseFactsFenceFor } from '../facts-fence.ts';
 import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
-import { isSeparatorRow, parsePlainNumberCell, parseRowCells } from '../fence-shared.ts';
+import { fenceRewriteWarnings, isSeparatorRow, parsePlainNumberCell, parseRowCells } from '../fence-shared.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -30,7 +30,7 @@ import { PROTECTED_PAIRS, sanitizeRemoteBody } from '../remote-body.ts';
 import type { Page } from '../types.ts';
 import { storedAuthorityView } from './large-page-guard.ts';
 import type { WriteRequest } from './model.ts';
-import { authorizePageVisibility, storedWriterReadsHeld } from './page-visibility.ts';
+import { authorizePageVisibility, remoteFactsPreservationOptions } from './page-visibility.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { storedBodyChunks } from './read-quote-guard.ts';
 
@@ -235,7 +235,7 @@ async function* readViews(engine: BrainEngine, row: WriterRow, { page, tags, rev
 
 /**
  * Which of the `sent` sections a read of the page shows as they were sent. A section with a live facts table that does not
- * parse is never one of them: put back, the table would be refused with its row and line, which its reader never saw.
+ * parse, or that also holds text a person typed, is never one of them: the import decides about such a table by what was sent.
  */
 async function readUnchanged(engine: BrainEngine, row: WriterRow, snapshot: PageSnapshot, sent: Sections): Promise<[boolean, boolean]> {
   const same: [boolean, boolean] = [false, false];
@@ -244,7 +244,7 @@ async function readUnchanged(engine: BrainEngine, row: WriterRow, snapshot: Page
     if (same.every(Boolean)) break;
   }
   const { page } = snapshot;
-  return [page.compiled_truth, page.timeline ?? ''].map((text, i) => same[i]! && parseAllFactsFencesFor(text, { slug: row.slug }).warnings.length === 0) as [boolean, boolean];
+  return [page.compiled_truth, page.timeline ?? ''].map((text, i) => same[i]! && fenceRewriteWarnings(parseAllFactsFencesFor(text, { slug: row.slug })).length === 0) as [boolean, boolean];
 }
 
 function hiddenTextRefusal(slug: string, deleted: boolean) {
@@ -302,7 +302,8 @@ export async function keepHiddenText(engine: BrainEngine, row: WriterRow, snapsh
 /** The sections as the import stores them with the hidden rows of the live facts tables put back; null when it cannot. */
 async function withLiveRows(engine: BrainEngine, row: WriterRow, page: Page, sent: { compiled_truth: string; timeline: string }): Promise<Sections | null> {
   const merged = { ...sent };
-  try { await mergeHiddenFactRows(engine, row.slug, merged, page, !await storedWriterReadsHeld(engine, row.authority)); }
+  const { restoreHeldRows, ownerRemoteWriter } = await remoteFactsPreservationOptions(engine, row, isSegmentedPage(page), row.intent?.keep_hidden_rows === true);
+  try { await mergeHiddenFactRows(engine, row.slug, merged, page, restoreHeldRows, ownerRemoteWriter); }
   catch (error) { if (error instanceof OperationError) return null; throw error; }
   return sectionsOf(merged);
 }
