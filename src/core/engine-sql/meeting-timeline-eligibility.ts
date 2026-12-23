@@ -32,7 +32,7 @@ export async function loadLiveMeetingTimelineEligibility(
   const sourceIds = uniqueTargets.map(t => t.sourceId);
   const slugs = uniqueTargets.map(t => t.slug);
   // #11441: an archive waits for this transaction, or it committed first and its source is left out here. A coordinated write passes
-  // lockSources: false: its brain counter already makes a managed archive wait, and a source lock taken after that counter would deadlock with a core write.
+  // lockSources: false: the brain row it holds already makes a managed archive wait, and a source lock taken after its counters would deadlock with a core write.
   const sq = renderFragment(sqlFragment`
     SELECT id FROM sources
      WHERE (id = ANY(${sourceIds}::text[]) OR id IN (SELECT source_id FROM pages WHERE id = ANY(${uniqueIds}::int[])))
