@@ -644,20 +644,28 @@ describe('a transcript part that is gone after a re-import', () => {
     await write(part(3), 'the importer wrote this part again');
     await write(part(4), 'the importer wrote this part again');
     if (isManaged) await compactWriteReceipts(engine, 0);
+    // Part 6 was edited before a move that kept neither versions nor writers.
+    await write(part(6), 'first text of part 6');
+    await managed(engine, false);
+    await engine.putPage(part(6), { type: 'conversation', title: 'Synthetic part', compiled_truth: 'My own note', timeline: '', frontmatter: {} }, { sourceId: f.id });
+    await engine.executeRaw('DELETE FROM page_versions WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)', [f.id, part(6)]);
+    await engine.executeRaw('UPDATE pages SET write_origin=NULL, revision_write_request_id=NULL WHERE source_id=$1 AND slug=$2', [f.id, part(6)]);
+    await managed(engine, isManaged);
+    await write(part(6), 'the importer wrote this part again');
     // Part 5 dates from before the importer marked its writes: only the write request names it, or on a classic brain the page itself.
     await write(part(5), 'the importer wrote this part again');
     await managed(engine, false);
     await engine.executeRaw(`UPDATE pages SET write_origin=${isManaged ? "write_origin - 'importer'" : 'NULL'} WHERE source_id=$1 AND slug=$2`, [f.id, part(5)]);
     await managed(engine, isManaged);
     if (!isManaged) await engine.executeRaw('DELETE FROM page_versions WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)', [f.id, part(5)]);
-    for (const n of [2, 3, 4, 5]) {
+    for (const n of [2, 3, 4, 5, 6]) {
       if (isManaged) await deleteStaleTranscriptPart(await makeContext(engine, { source: f.id }), engine, f.id, part(n));
       else await softDeleteSourcePages(engine, f.id, [part(n)], { deletedBy: 'transcripts' });
     }
     await filler(engine, f.id, isManaged);
-    for (const n of [2, 3, 4, 5]) { expect((await stored(engine, f.id, part(n))).hidden).toBe(1); await age(engine, f.id, isManaged, part(n)); }
+    for (const n of [2, 3, 4, 5, 6]) { expect((await stored(engine, f.id, part(n))).hidden).toBe(1); await age(engine, f.id, isManaged, part(n)); }
     await purgeDeletedPagesForCycle(engine, 72);
-    expect((await listKeptPages(engine, 72)).filter(page => page.source_id === f.id).map(page => [page.slug, page.added.edited_text])).toEqual([[part(2), true], [part(3), true]]);
+    expect((await listKeptPages(engine, 72)).filter(page => page.source_id === f.id).map(page => [page.slug, page.added.edited_text])).toEqual([[part(2), true], [part(3), true], [part(6), true]]);
     for (const n of [4, 5]) expect(await stored(engine, f.id, part(n))).toEqual(GONE);
   }), 240_000);
 

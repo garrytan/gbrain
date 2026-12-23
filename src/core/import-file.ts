@@ -738,7 +738,7 @@ export async function importFromContent(
       });
       const demote = !segmented && bodyStorageOf(existing) === 'segmented';
       // Before the page write: an unpinned version reads the page itself, a demoted one references the generation it retires, a segmented one (#8729) sweeps segment rows so never beside the flip.
-      const history = { ...txOpts, ...opts.history, preimage: preimage ?? undefined, bySource: opts.content_author?.startsWith('connector:') };
+      const history = { ...txOpts, ...opts.history, preimage: preimage ?? undefined, bySource: importerAuthorTrust(opts.content_author ?? opts.ingested_via) !== undefined };
       if (existing && (!preimage || demote || segmented)) await tx.createVersion(slug, history);
       if (demote) await demoteSegmentedPage(tx, Number(existing!.id));
       // Every import keeps each stored row that is identical to its new chunk and
