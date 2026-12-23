@@ -70,6 +70,8 @@ export interface GrantClientMetadata {
   grantTypes: string[];
   authMethod: string;
   issuedAt: number;
+  /** The profile, list and holders a new work client gets when it moves to memory. None unless stated. */
+  onMemory?: Pick<HeldLimits, typeof MOVED_LIMITS[number]>;
 }
 
 const operationSet = (ops: readonly string[]): string => JSON.stringify([...new Set(ops)].sort());
@@ -119,7 +121,7 @@ function assertMemoryLimitsStated(before: ClientGrant, changes: GrantPatch): voi
     changes.boundSlugPrefixes === undefined ? '--bound-slug-prefixes <prefix/,...|none>' : null,
     changes.boundBrainId === undefined ? '--bound-brain <id|current>' : null,
     changes.delegatedSlugPrefixes === undefined ? '--delegated-slug-prefixes <prefix/,...|none>' : null,
-    changes.allowedOperations === undefined && memoryOperationsOf(before.allowedOperations) === null ? '--operations <op,...|all|none>' : null,
+    changes.allowedOperations !== null && memoryOperationsOf(changes.allowedOperations ?? before.allowedOperations) === null ? '--operations <op,...|all|none>' : null,
     changes.takesHolders === undefined && before.takesHolders === null ? '--takes-holders <world|holder,...|none>' : null,
   ].filter(Boolean);
   if (unstated.length) {
@@ -150,7 +152,7 @@ export async function readClientCatalogProvenance(db: GrantDatabase, clientId: s
 
 /** Called after validation. Never exposes the credential in the audit document. */
 export async function insertClientGrant(sql: SqlQuery, grant: ClientGrant, metadata: GrantClientMetadata, actor = 'operator'): Promise<void> {
-  const memoryLimits = hasAnyWorkScope(grant.scopes) ? { ...memoryLimitsOf(grant), profile: null, allowedOperations: null, takesHolders: null } : null;
+  const memoryLimits = hasAnyWorkScope(grant.scopes) ? { ...memoryLimitsOf(grant), ...(metadata.onMemory ?? { profile: null, allowedOperations: null, takesHolders: null }) } : null;
   grant = storedClientGrant(grant);
   const { assertScopeSourceGrant, clientGrantReads } = await import('../access/attest-sources.ts');
   await assertScopeSourceGrant(sql, null, clientGrantReads(grant));
@@ -238,7 +240,7 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   try {
     validateClientGrant(after, {
       ...grantCatalog(), activeSourceIds, servingBrainId: opts.servingBrainId,
-      ...(current.allowedOperations ? { retainedOperationNames: new Set([...current.allowedOperations, ...before.allowedOperations ?? []]) } : {}),
+      ...(current.allowedOperations ? { retainedOperationNames: new Set(current.allowedOperations) } : {}),
     });
   } catch (error) {
     if (error instanceof GrantError && inactiveSources && (error.reasons.includes('source_inactive') || error.reasons.includes('read_source_inactive'))) {

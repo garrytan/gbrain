@@ -338,6 +338,16 @@ for (const kind of testBackends()) {
           expect(await readClientGrant(engine, id)).toMatchObject({ ...STATED, boundBrainId: 'other-brain' });
         });
 
+        test('a list of work tools does not count as its memory list', async () => {
+          const id = await limitedLater();
+          await dropNewestRecord(id);
+          await expect(change(id, { ...STATED, allowedOperations: ['work_get_status'] })).rejects.toThrow('--operations <op,...|all|none>');
+          await change(id, { allowedOperations: ['work_get_status'] });
+          await expect(change(id, { ...MEMORY, ...STATED, allowedOperations: undefined })).rejects.toThrow('--operations <op,...|all|none>');
+          await change(id, { ...MEMORY, ...STATED });
+          expect((await readClientGrant(engine, id)).allowedOperations).toEqual(['search']);
+        });
+
         test('a list and holders the work client has of its own need not be said again', async () => {
           const id = await limitedLater();
           await change(id, { allowedOperations: ['get_page'], takesHolders: ['world'] });
@@ -352,7 +362,8 @@ for (const kind of testBackends()) {
         const minted = await mintLegacyToken(engine, { name: `token-${++n}`, scopes: ['read', 'write'], takesHolders: ['alice-example'], sourceGrant: ['default', 'board-example'], readShared: true });
         const rescope = (more: Partial<Parameters<typeof rescopeLegacyToken>[1]>) => rescopeLegacyToken(engine, { target: { id: minted.id }, reset: [], refreshOperations: false, allNew: false, dryRun: false, json: false, ...more });
         await rescope({ operations: ['search', 'get_page'], privatePages: 'granted_sources', privateFacts: 'granted_sources' });
-        await expect(rescope({ operations: ['work_get_status'] })).rejects.toThrow('operations_unavailable');
+        await expect(rescope({ operations: ['work_get_status'] })).rejects.toThrow('Unknown remote operation: work_get_status');
+        expect((await rescope({ scopes: ['work_read'], operations: ['work_get_status'], dryRun: true })).after.operations).toEqual(['work_get_status']);
         await rescope({ scopes: ['work_read'] });
         expect((await rescope({ operations: ['work_get_status'], dryRun: true })).after.operations).toEqual(['work_get_status']);
         const { after } = await rescope({ scopes: ['read', 'write'] });
@@ -484,6 +495,7 @@ for (const kind of testBackends()) {
         await rescopeClientGrant(engine, client.clientId, { allowedOperations: ['work_claim'] }, { actor: 'operator:cli', repair: true });
         const auth = await expectNoMemoryTool(client);
         expect(['work_get_status', 'work_claim'].map((name) => opAllowedForBoundClient(auth, { name } as Operation))).toEqual([true, false]);
+        await expect(change(client.clientId, { scopes: ['read', 'write'], allowedOperations: ['work_get_status'] })).rejects.toThrow('operations_unavailable');
         await change(client.clientId, { scopes: ['read', 'write'] });
         expect(await limits(client.clientId)).toEqual(before);
         await expect(change(client.clientId, { allowedOperations: ['work_get_status'] })).rejects.toThrow('operations_unavailable');
@@ -559,6 +571,38 @@ for (const kind of testBackends()) {
           expect([facts(recovered.grant).slice(0, 3), places(recovered.credentials)]).toEqual([stored, told]);
         });
       }
+
+      for (const sharedSkills of [undefined, 'follow', 'memory-only'] as const) {
+        test(`shared skills ${sharedSkills ?? 'left out'}: created for work and then moved, a client has what one created for memory has`, async () => {
+          const create = async (scopes: string[]) => { n++; return (await provision({ sourceId: 'default', sharedSkills, patch: { scopes, federatedRead: ['default'] } })).grant; };
+          const direct = await create(['read', 'write']);
+          const born = await create(['work_read']);
+          expect(born.allowedOperations).toBeNull();
+          await rescopeClientGrant(engine, born.clientId, { allowedOperations: ['work_get_status'] }, { actor: 'operator:cli' });
+          await rescopeClientGrant(engine, born.clientId, { scopes: direct.scopes, sourceId: 'default', federatedRead: ['default'] }, { actor: 'operator:cli' });
+          const same = ({ clientId: _id, clientName: _name, revision: _revision, ...rest }: Awaited<ReturnType<typeof readClientGrant>>) => rest;
+          expect(same(await readClientGrant(engine, born.clientId))).toEqual(same(await readClientGrant(engine, direct.clientId)));
+          expect(direct.allowedOperations?.length).toBeGreaterThan(50);
+        });
+      }
+
+      test('shared skills change no list on the way to work, and add to the memory list on the way back', async () => {
+        const move = (clientId: string, scopes: string[], sharedSkills?: 'follow' | 'memory-only') => provision({ clientId, sourceId: 'default', sharedSkills, patch: { scopes, federatedRead: ['default'] } });
+        for (const sharedSkills of ['follow', 'memory-only'] as const) {
+          for (const [list, onWork] of [[[], []], [['search'], null]] as const) {
+            const client = await register('read write');
+            await rescopeClientGrant(engine, client.clientId, { allowedOperations: [...list] }, { actor: 'operator:cli' });
+            expect((await move(client.clientId, ['work_read'], sharedSkills)).grant.allowedOperations).toEqual(onWork ? [...onWork] : null);
+            expect((await move(client.clientId, ['read', 'write'])).grant.allowedOperations).toEqual([...list]);
+          }
+          const client = await register('read write');
+          await rescopeClientGrant(engine, client.clientId, { allowedOperations: ['search'] }, { actor: 'operator:cli' });
+          await move(client.clientId, ['work_read']);
+          await rescopeClientGrant(engine, client.clientId, { allowedOperations: ['work_get_status'] }, { actor: 'operator:cli' });
+          const back = (await move(client.clientId, ['read', 'write'], sharedSkills)).grant.allowedOperations!;
+          expect([back.includes('search'), back.includes('work_get_status'), back.includes('list_skills')]).toEqual([true, false, sharedSkills === 'follow']);
+        }
+      });
 
       test('a new work client gets no memory profile or list unless one is asked for', async () => {
         n++;

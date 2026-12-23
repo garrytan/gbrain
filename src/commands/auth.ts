@@ -30,7 +30,7 @@ import { TOKEN_ID_RE } from '../core/token-mint.ts';
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../core/sql-query.ts';
 import type { OAuthTransaction } from '../core/oauth-grants.ts';
-import { heldMemoryLimits, readClientGrant, readGrantSourceState, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
+import { heldMemoryLimits, readClientGrant, readGrantSourceState, rescopeClientGrant, resolveGrantProfile, type GrantClientMetadata, type GrantPatch } from '../core/grants/service.ts';
 import { formatInactiveGrantSources, parseClientRescopeArgs, parseRescopeGrantArgs, splitRescopeTarget, workMoveNotices, type RescopeGrantArgs } from '../core/grants/cli.ts';
 import { GRANT_PROFILES, GrantError, TOKEN_TTL_MAX_SECONDS, TOKEN_TTL_MIN_SECONDS, grantFromClient, privatePagesFromColumn, readSharedFromColumns, type ClientGrant, type PrincipalGrant, type PrivatePagesGrant } from '../core/grants/model.ts';
 import { PRIVATE_FACTS_HELP, privateFactsRescopeLines, privateFactsWarning, renderPrivateFacts } from './auth-private-facts.ts';
@@ -613,8 +613,8 @@ export async function preflightOauthClientColumns(sql: SqlQuery): Promise<Set<st
 }
 
 export interface RegisterScopedClientOpts {
-  /** Explicit normalized profile snapshot; old callers keep legacy operation grants. */
-  grant?: GrantPatch;
+  /** Explicit normalized profile snapshot; old callers keep legacy operation grants. `onMemory`: see GrantClientMetadata. */
+  grant?: GrantPatch; onMemory?: GrantClientMetadata['onMemory'];
   /** GST-1113: runs the grant insert in one transaction (callers not already inside one). */
   transaction?: OAuthTransaction;
   /** Per-client access-token TTL to persist (oauth_clients.token_ttl). */
@@ -687,7 +687,7 @@ export async function registerScopedClient(
   const { GBrainOAuthProvider } = await import('../core/oauth-provider.ts');
   const provider = new GBrainOAuthProvider({ sql, transaction: opts.transaction });
   const { clientId, clientSecret } = await provider.registerClientManual(
-    name, grantTypes, scopes, redirectUris, sourceId, federatedRead, tokenEndpointAuthMethod, agentBindings, opts.grant,
+    name, grantTypes, scopes, redirectUris, sourceId, federatedRead, tokenEndpointAuthMethod, agentBindings, opts.grant, opts.onMemory,
   );
 
   const ttl = parsed.tokenTtlSeconds ?? opts.tokenTtlSeconds;

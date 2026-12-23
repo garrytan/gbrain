@@ -1,15 +1,25 @@
-import { GRANT_PROFILES, GrantError, validatePrincipalGrant, type GrantPatch, type GrantProfileId, type ClientGrant, type InactiveGrantSources, type PrivateFactsGrant, type PrivatePagesGrant } from './model.ts';
+import { GRANT_PROFILES, GrantError, memoryOperationsOf, validatePrincipalGrant, type GrantPatch, type GrantProfileId, type ClientGrant, type InactiveGrantSources, type PrivateFactsGrant, type PrivatePagesGrant } from './model.ts';
 import { hasAnyWorkScope, parseScopeString, assertAllowedScopes, storedScopesForCli } from '../scope.ts';
 import { isValidHolder } from '../takes-fence.ts';
 
-/** What a move from memory to work cleared, and how to set it again. Nothing when it cleared nothing. */
+/** What a move between memory and work did to a client's operation list, and how to change it. */
 export function workMoveNotices(clientId: string, { before, after, dryRun }: { before: ClientGrant | null; after: ClientGrant; dryRun?: boolean }): { notices?: string[] } {
-  if (!before || hasAnyWorkScope(before.scopes) || !hasAnyWorkScope(after.scopes)) return {};
+  if (!before || hasAnyWorkScope(before.scopes) === hasAnyWorkScope(after.scopes)) return {};
   const gone = dryRun ? 'would be gone' : 'is gone';
+  const setList = (names: string) => `gbrain auth rescope --client ${clientId} --operations ${names}`;
+  if (hasAnyWorkScope(before.scopes)) {
+    const list = after.allowedOperations;
+    return { notices: [
+      ...(before.allowedOperations?.length && !memoryOperationsOf(before.allowedOperations) ? [`The list of work tools ${gone}: it says nothing about memory.`] : []),
+      `${list === null ? 'On memory this client has no list of allowed operations, so it can use every memory tool its scopes allow.'
+        : list.length ? `On memory this client is limited to the ${list.length} operations in its list, shown with this grant.`
+          : 'On memory this client has an empty list of allowed operations, so it can use none.'} To change that: ${setList('<op,...|all|none>')}.`,
+    ] };
+  }
   const notices: string[] = [];
   if (before.allowedOperations?.length && after.allowedOperations === null) {
     notices.push(`The old list of allowed operations ${gone}: it was made for memory, and this client is moving to work, where it can use every work tool its scopes allow. `
-      + `To set a new list: gbrain auth rescope --client ${clientId} --operations <work_tool,...>. The old list comes back if the client moves back to memory.`);
+      + `To set a new list: ${setList('<work_tool,...>')}. The old list comes back if the client moves back to memory.`);
   }
   if (before.takesHolders?.length && after.takesHolders === null) notices.push(`The old list of takes holders ${gone}. It comes back if the client moves back to memory.`);
   return notices.length ? { notices } : {};

@@ -40,7 +40,7 @@ import type { AuthInfo as CoreAuthInfo } from './operations.ts';
 import { TOKEN_TTL_MAX_SECONDS, authSourcesFromGrant, grantFromRow, normalizeGrantBrain, intersectGrantedScopes, privatePagesAuth, storedClientGrant, type GrantPatch } from './grants/model.ts';
 import { assertValidSlugPrefixes, pgArray } from './grants/encoding.ts';
 import { rescopeOAuthClient, type RescopeClientOptions, type RescopeClientResult } from './grants/rescope.ts';
-import { grantValidationContext, validateClientGrant, insertClientGrant, assertGrantPatch } from './grants/service.ts';
+import { grantValidationContext, validateClientGrant, insertClientGrant, assertGrantPatch, type GrantClientMetadata } from './grants/service.ts';
 import { resolveTokenGrant, touchTokenLastUsed } from './grants/legacy-token.ts';
 import { clientReadShared, tokenReadSources } from './grants/read-shared.ts';
 import { projectOAuthClientGrant, resolveStoredClientGrantSources } from './grants/client-projection.ts';
@@ -1006,7 +1006,7 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
     federatedRead?: string[],
     tokenEndpointAuthMethod?: string,
     agentBindings?: AgentClientBindings,
-    grantPatch?: GrantPatch,
+    grantPatch?: GrantPatch, onMemory?: GrantClientMetadata['onMemory'],
   ): Promise<{ clientId: string; clientSecret?: string }> {
     // v0.28: ALLOWED_SCOPES allowlist. Reject `--scopes "read flying-unicorn"`
     // at registration so meaningless scope strings can't pile up in the DB.
@@ -1076,7 +1076,7 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
       grant.boundBrainId = normalizeGrantBrain(grant.boundBrainId);
       validateClientGrant(storedClientGrant(grant), await grantValidationContext(this.sql));
       // GST-1113: with a transaction, the scope-source check and the insert commit together under the source row locks.
-      const metadata = { secretHash, redirectUris, grantTypes, authMethod, issuedAt: now };
+      const metadata = { secretHash, redirectUris, grantTypes, authMethod, issuedAt: now, onMemory };
       await (this.transaction ? this.transaction(sql => insertClientGrant(sql, grant, metadata)) : insertClientGrant(this.sql, grant, metadata));
       return { clientId, clientSecret };
     }

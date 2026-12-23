@@ -5,7 +5,7 @@ import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { resolveGrantProfile, heldMemoryLimits, readClientGrant, rescopeClientGrantInTransaction, validateClientGrant, grantValidationContext,
   type GrantPatch, type GrantProfileId, type ClientGrant } from '../core/grants/service.ts';
 import { workMoveNotices } from '../core/grants/cli.ts';
-import { GRANT_PROFILES, GrantError, storedClientGrant } from '../core/grants/model.ts';
+import { GRANT_PROFILES, GrantError, memoryOperationsOf, movedLimitsOf, storedClientGrant } from '../core/grants/model.ts';
 import { harnessAdapter } from '../core/harness/registry.ts';
 import { assertSecureEndpoint, type HarnessCredentials } from '../core/harness/credentials.ts';
 import { isValidName, normalizeMcpUrl } from '../core/mcp-registration.ts';
@@ -84,22 +84,29 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
     }) : {};
     // The default profile lists memory tools only, so it would block every work tool of a new work client.
     const plainWork = !existing && input.profile === undefined && hasAnyWorkScope(patch.scopes ?? []);
+    // It is kept for a later move to memory, so that the client then gets what a new memory client gets.
+    const onMemory = plainWork ? movedLimitsOf({ profile: resolved.profile ?? null, allowedOperations: resolved.allowedOperations ?? null }) : undefined;
     if (plainWork) Object.assign(resolved, { profile: null, allowedOperations: null });
     Object.assign(resolved, patch, input.sourceId === undefined ? {} : { sourceId });
     const follow = input.sharedSkills ?? (patch.allowedOperations !== undefined || patch.scopes !== undefined ? undefined
       : !existing || regrant && existing.scopes.includes('skills_member_self') ? 'follow' : undefined);
+    // Following shared skills is for memory. A work client's own list stays as it is, and only what it gets on memory changes.
+    const isWork = hasAnyWorkScope(resolved.scopes ?? existing?.scopes ?? []);
+    const allowed = isWork ? null : resolved.allowedOperations ?? memoryOperationsOf(existing?.allowedOperations ?? null) ?? held?.allowedOperations;
     if (follow === 'follow') {
       const scopes = resolved.scopes ?? existing?.scopes ?? [];
-      const allowed = resolved.allowedOperations ?? existing?.allowedOperations;
       if (patch.allowedOperations !== undefined && (!patch.allowedOperations || FOLLOW_OPERATIONS.some(name => !patch.allowedOperations!.includes(name)))) {
         throw new Error('Shared following requires its catalog and membership operations in the explicit operation snapshot; choose memory-only or approve those operations.');
       }
       resolved.scopes = [...new Set([...scopes, 'skills_member_self'])];
-      if (allowed != null) resolved.allowedOperations = [...new Set([...allowed, ...FOLLOW_OPERATIONS])].sort();
+      const withFollow = (list: string[]) => [...new Set([...list, ...FOLLOW_OPERATIONS])].sort();
+      if (allowed != null) resolved.allowedOperations = withFollow(allowed);
+      if (onMemory?.allowedOperations) onMemory.allowedOperations = withFollow(onMemory.allowedOperations);
     } else if (follow === 'memory-only') {
       resolved.scopes = (resolved.scopes ?? existing?.scopes ?? []).filter(scope => scope !== 'skills_member_self');
-      const allowed = resolved.allowedOperations ?? existing?.allowedOperations;
-      if (allowed != null) resolved.allowedOperations = allowed.filter(name => !['join_brain', 'sync_brain_skills', 'leave_brain'].includes(name));
+      const withoutFollow = (list: string[]) => list.filter(name => !['join_brain', 'sync_brain_skills', 'leave_brain'].includes(name));
+      if (allowed != null) resolved.allowedOperations = withoutFollow(allowed);
+      if (onMemory?.allowedOperations) onMemory.allowedOperations = withoutFollow(onMemory.allowedOperations);
     }
     if (regrant && adapter.connection === 'thin-cli') resolved.surface = 'full';
     if (existing) {
@@ -122,7 +129,7 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
         boundBrainId: prospective.boundBrainId ?? undefined, boundSlugPrefixes: prospective.boundSlugPrefixes ?? undefined,
         boundMaxConcurrent: prospective.boundMaxConcurrent, budgetUsdPerDay: prospective.budgetUsdPerDay ?? undefined,
         delegatedSlugPrefixes: prospective.delegatedSlugPrefixes ?? undefined, delegatedNamespace: prospective.delegatedNamespace,
-      }, { grant: resolved });
+      }, { grant: resolved, onMemory });
     if (!registered.clientSecret) throw new Error('credential_delivery_incomplete: confidential client returned no secret');
     const tokens = await provider.exchangeClientCredentials(registered.clientId, registered.clientSecret);
     const credentials: HarnessCredentials = { version: 1, mcp_url: normalized.url, issuer_url: normalized.url.replace(/\/mcp$/, ''),
