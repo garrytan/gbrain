@@ -114,6 +114,8 @@ export interface TranscriptSessionMeta {
   startedAt?: string;
   /** When the session's log was last written, for a format that records no time per message (TranscriptMessage.position). */
   lastActiveAt?: string;
+  /** When the tool itself says the session was created. Unset when `startedAt` was taken from another time. */
+  createdAt?: string;
   /**
    * Raw session metadata for engine.putRawData — a plain OBJECT, never a
    * pre-stringified JSON string (the postgres.js double-encode trap).

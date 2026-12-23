@@ -68,13 +68,13 @@ export function daysMissingTurns(entry: ArchiveScanEntry, from: string, archived
  * they are the day's only if the log still holds every archived id. Null: a log that was reset.
  */
 async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug: string; ids: string[] }, session: ParsedSession, taken: (index: number) => boolean): Promise<Map<number, string> | null> {
-  const { messages } = session;
+  const { messages, meta: { createdAt } } = session;
   const page = await engine.getPage(row.slug, { sourceId });
   const day = page?.frontmatter.transcript_archive as { first_ts?: string; last_ts?: string } | undefined;
   const stamps = [day?.first_ts, day?.last_ts].filter((time): time is string => !!time);
-  const [began, latest, dayEnd] = [messages[0]!.timestamp, messages[messages.length - 1]!.timestamp, stamps[stamps.length - 1]!];
-  // A session that began after that day; one whose tool records only its last activity has one time for all.
-  if (!page || !stamps.length || (began !== latest && began > dayEnd)) return null;
+  const [latest, dayEnd] = [messages[messages.length - 1]!.timestamp, stamps[stamps.length - 1]!];
+  // A session created after that day.
+  if (!page || !stamps.length || (createdAt && createdAt > dayEnd)) return null;
   const idAt = (i: number, timestamp: string) => archiveMessageId({ role: messages[i]!.role, timestamp, text: messages[i]!.text });
   const free = [...messages.keys()].filter(i => !taken(i));
   const named = new Set(row.ids);
@@ -85,6 +85,7 @@ async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug
   const turns = starts.length ? (await readSavedTurns(engine, sourceId, row.slug, String(page.frontmatter.id).slice(0, -1)))?.turns ?? [] : [];
   const runFrom = (start: number, at: number) => {
     const run = new Map<number, string>();
+    const whole = !start && !at;
     for (let n = start; n < free.length && at < turns.length; n++) {
       const times = stampsOf(free[n]!);
       const next = times.length ? shownUntil(turns, at, messages[free[n]!]!.text) : 0;
@@ -92,9 +93,11 @@ async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug
       run.set(free[n]!, times[next === turns.length ? times.length - 1 : 0]!);
       at = next;
     }
+    // Without a creation time a log that leaves the page early may be another chat, so all of it is new, as before.
+    if (!createdAt && at < turns.length) return new Map<number, string>();
     // The log's first message, or one the session still dates to that day.
     const first = !start || stampsOf(free[start]!).includes(messages[free[start]!]!.timestamp);
-    if ((start || at < turns.length) && newLast(run)) run.delete(messages.length - 1);
+    if (!(whole && at === turns.length) && newLast(run)) run.delete(messages.length - 1);
     return first || (at === turns.length && run.size > 1) ? run : new Map<number, string>();
   };
   for (const n of starts) {

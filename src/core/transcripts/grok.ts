@@ -393,6 +393,7 @@ export const grokAdapter: TranscriptAdapter = {
           model: summary.model,
           startedAt: startedAt || messages[0].timestamp || undefined,
           ...(Number.isFinite(st.mtimeMs) ? { lastActiveAt: st.mtime.toISOString() } : {}),
+          ...(summary.createdAt ? { createdAt: summary.createdAt } : {}),
           raw: {
             session_id: sessionId,
             cwd: cwd ?? null,

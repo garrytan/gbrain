@@ -316,6 +316,27 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await page('2026-11-12')).split('**User**').length - 1).toBe(saved - 1);
   }, 120_000);
 
+  const [FIRST, REPLY, THEN] = [['user', 'Should I deploy application one now?'], ['assistant', 'Permission granted.'], ['user', 'And application two?']] as const;
+  for (const [what, before, now, times, expected] of [
+    ['one message left, created that day', [FIRST, REPLY, THEN], [THEN], { created_at: '2026-11-12T12:00:00Z', last_active_at: '2026-11-12T13:00:00Z' }, 1],
+    ['one message left, creation time unchanged', [FIRST, REPLY, THEN], [THEN], { created_at: '2026-11-10T10:00:00Z', last_active_at: '2026-11-12T13:00:00Z' }, 1],
+    ['no activity time', [FIRST, REPLY], [FIRST, THEN], { created_at: '2026-11-12T12:00:00Z' }, 2],
+    ['created and active at one time', [FIRST, REPLY], [FIRST, THEN], { created_at: '2026-11-12T12:00:00Z', last_active_at: '2026-11-12T12:00:00Z' }, 2],
+    ['no creation time', [FIRST, REPLY], [FIRST, THEN], { last_active_at: '2026-11-12T12:00:00Z' }, 2],
+  ] as const) test(`a chat that started over with an earlier message is archived on its own day: ${what}`, async () => {
+    const write = (messages: ReadonlyArray<readonly [string, string]>) => writeFileSync(log, SYSTEM + messages.map(([role, text]) => (role === 'user' ? user(text) : assistant(text))).join(''));
+    write(before);
+    summary('2026-11-10T10:00:00Z', '2026-11-10T10:05:00Z');
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease(before.map(([role, text], i) => [role, i === before.length - 1 ? '2026-11-10T10:05:00.000Z' : '2026-11-10T10:00:00.000Z', text]));
+    write(now);
+    writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id: SESSION, cwd: '/home/alice-example/project' }, ...times }));
+    for (const at of ['2026-11-12T14:00:00Z', '2026-11-12T15:00:00Z']) await run(at);
+    for (const [, text] of before) expect(await page('2026-11-10')).toContain(text);
+    for (const [, text] of now) expect(await page('2026-11-12')).toContain(text);
+    expect((await turns())).toHaveLength(before.length + expected);
+  }, 120_000);
+
   test('new turns of a session whose summary has no activity time are dated by the log', async () => {
     const createdOnly = (writtenAt: string) => {
       writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id: SESSION, cwd: '/home/alice-example/project' }, created_at: '2026-11-10T10:00:00Z' }));
