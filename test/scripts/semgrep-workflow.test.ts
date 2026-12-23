@@ -56,7 +56,7 @@ describe('.github/workflows/semgrep.yml contract', () => {
     for (const [jobId, job] of Object.entries(workflow.jobs)) {
       expect(job.container, `job ${jobId} must not pull a Docker Hub container image`).toBeUndefined();
       // test/scripts/ci-runner-routing.test.ts evaluates the pull request job's expression.
-      if (jobId === 'semgrep') expect(job['runs-on']).toContain('SMALL_CHECKS_ON_GITHUB');
+      if (jobId === 'semgrep') expect(job['runs-on']).toContain('LINUX_JOBS_ON_GITHUB');
       else expect(job['runs-on'], jobId).toBe('ubuntu-latest');
       expect(job['timeout-minutes'], jobId).toBe(20);
     }

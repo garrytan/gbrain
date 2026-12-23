@@ -195,7 +195,7 @@ describe('CI runner routing', () => {
       const job = workflow.jobs[name]!;
       const expression = job['runs-on']!;
       expect(runner(expression, own, own, {}), file).toBe(small);
-      expect(runner(expression, own, own, { SMALL_CHECKS_ON_GITHUB: 'true' }), file).toBe('ubuntu-latest');
+      expect(runner(expression, own, own, { LINUX_JOBS_ON_GITHUB: 'true' }), file).toBe('ubuntu-latest');
       expect(runner(expression, own, 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
       expect(runner(expression, 'outside-example/gbrain', 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
       expect(runner(expression, own, undefined, {}), `${file} without a pull request`).toBe('ubuntu-latest');

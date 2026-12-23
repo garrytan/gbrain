@@ -45,7 +45,7 @@ and prints it. In CI, each red job's step summary lists the failing tests with a
 High-concurrency validation suites use ephemeral Ubicloud runners pinned to
 Ubuntu 24.04, while low-concurrency workflows and planning/helper jobs run on
 GitHub-hosted `ubuntu-latest`, except four small pull request checks
-(`SMALL_CHECKS_ON_GITHUB=true`, a repository variable, returns them). The Ubicloud Managed Runners GitHub App must
+(`LINUX_JOBS_ON_GITHUB=true`, a repository variable, returns them). The Ubicloud Managed Runners GitHub App must
 have access to this repository and active billing in its connected project;
 runner labels alone do not grant access. No Ubicloud API token is passed to
 workflow jobs.

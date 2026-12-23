@@ -39,8 +39,8 @@ jobs:
     # Named exception (docs/TESTING.md#event-parity): pull requests gate on findings
     # new since the merge base; the weekly full-tree scan below covers the rest.
     if: github.event_name == 'pull_request'
-    # Undo without a commit: gh variable set SMALL_CHECKS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
-    runs-on: ${{ vars.SMALL_CHECKS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain' && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
+    # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain' && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - name: Set up uv

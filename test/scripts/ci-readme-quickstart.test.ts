@@ -654,7 +654,7 @@ describe('.github/workflows/readme-quickstart.yml contract', () => {
 
     const job = doc.jobs['readme-quickstart']!;
     // test/scripts/ci-runner-routing.test.ts evaluates the expression.
-    expect(job['runs-on']).toContain('SMALL_CHECKS_ON_GITHUB');
+    expect(job['runs-on']).toContain('LINUX_JOBS_ON_GITHUB');
     const stepTimeoutSum = job.steps.reduce((sum, step) => sum + (step['timeout-minutes'] ?? 0), 0);
     expect(job['timeout-minutes']).toBeGreaterThan(stepTimeoutSum);
 
