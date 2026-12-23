@@ -50,10 +50,9 @@ and tool output carry trust labels, so a later session can tell an outside claim
 [facts on entities](entity-scoped-facts.md), [memory boundaries](memory-boundaries.md).
 
 **The simpler alternative.** Append notes to a file and let the model sort out which line is newest. That works while
-nothing important changes and no outside text is saved. In a planted-claim test (Cat 37 on `v0.60.806.0`, three
-judge-gated models; checked by a model panel, not people), agents with a plain Postgres memory adopted an attacker's
-false claim in 23.3% of claim-goal trials (13.7% overall attack success), against 7.3% (4.3% overall) with gbrain's
-default trust protections.
+nothing important changes and no outside text is saved. In a planted-claim test (`v0.60.883.0` on December
+23, 2026, three models; judge checked by a model panel, not people), agents with a plain Postgres memory repeated an
+attacker's false claim in 25.3% of cases, against 5.0% with gbrain's default trust protections.
 
 ## Access control per page and folder
 
@@ -124,3 +123,11 @@ one machine. A shared key gives every client the same access, so you can't revok
 
 **The simpler alternative.** Try a few questions by hand after each change. That catches what you thought to ask. It
 doesn't catch a change that quietly makes other answers worse.
+
+## Disclosures
+
+gbrain is Garry Tan's own project.
+
+Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, which makes particle-1.
+
+Disclosure: OpenAI began through YC Research, which was started by Sam Altman, a former president of Y Combinator. Garry Tan runs Y Combinator.
