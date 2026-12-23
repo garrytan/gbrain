@@ -334,6 +334,7 @@ src/core/custody/places.ts	load_config	1	W6: settings plane out of the core (rea
 src/core/custody/policy.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/readable.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/recognition.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
+src/core/custody/seal.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/start-over.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/state.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/stop.ts	process_global	1	W7: process-wide effects move to src/cli (a stop signal waits until a readable file or a change is finished or undone)

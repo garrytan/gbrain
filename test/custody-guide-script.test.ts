@@ -7,6 +7,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { openBundle } from '../src/core/custody/bundle.ts';
 import { authKeyOf, newIdentity, openEnvelope, openRaw, recipientOf, sealEnvelope, sealRaw } from '../src/core/custody/envelope.ts';
 import { parseRecoveryKey } from '../src/core/custody/keys.ts';
+import { __trustFoldersAboveForTest } from '../src/core/custody/native.ts';
 import { bundleOf, cleanMachines, findLeaks, hasSshKeygen, machine, piped, sshKey, tree, type Machine } from './helpers/custody-home.ts';
 
 afterEach(cleanMachines);
@@ -73,6 +74,21 @@ const saveAs = (m: Machine, bytes: Uint8Array): string => { const file = join(m.
 const MAIN = 'credentials/bundle.age', KEPT = 'credentials/pending/cb_0123456789abcdef.age';
 
 describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the same answer', () => {
+  test('the newest bytes of a key file that could not be stored yet come out under its own name', async () => {
+    const m = machine(); __trustFoldersAboveForTest(m.root);
+    try {
+      const { key } = await m.init(), file = join(m.home, 'keys', 'demo'), bundle = join(m.root, 'out', 'newest.age');
+      mkdirSync(dirname(file), { mode: 0o700 }); writeFileSync(file, 'value A', { mode: 0o600 });
+      expect((await m.run(['put', 'demo', '--type', 'secret_file', '--from-file', file, '--source', file])).exit).toBe(0);
+      writeFileSync(file, 'value B'); expect((await m.run(['reload'])).exit).toBe(0);
+      writeFileSync(file, 'value C');
+      expect((await m.run(['backup', '--out', bundle])).json.blocked).toEqual(['demo']);
+      const ran = script(m, bundle, key);
+      expect([ran.ok, ran.files.demo?.toString(), Object.values(ran.files).map(String).sort()]).toEqual([true, 'value C', ['value A', 'value B', 'value C']]);
+      expect(digests(ran)).toEqual((await gbrain(readFileSync(bundle), key))!);
+    } finally { __trustFoldersAboveForTest(null); }
+  });
+
   test('for every way that gbrain writes a value, in a bundle, a single file and an ordinary archive', async () => {
     const { m, key, bundle, hash, values } = await filled();
     const bytes = readFileSync(bundle);

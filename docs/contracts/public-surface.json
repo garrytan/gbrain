@@ -3170,6 +3170,7 @@
     "custody_backup_incomplete": 1,
     "custody_backup_unverified": 1,
     "custody_damaged": 1,
+    "custody_descriptor_invalid": 1,
     "custody_destination_exists": 2,
     "custody_destination_unsafe": 2,
     "custody_entry_damaged": 1,

@@ -104,6 +104,24 @@ some-command | gbrain custody put api-token --type secret_file --stdin
 `gbrain custody list` shows what is stored. `gbrain custody get deploy-key --out <new file>` writes one to a private file.
 It asks you at the terminal first, or takes the recovery key.
 
+### When a key file changes
+
+With `--source`, gbrain knows which file programs read. When you or a program change that file, store it again:
+
+```bash
+gbrain custody reload
+```
+
+- **The file is only read, never changed.** The new bytes become the current version, and the version before is kept.
+- gbrain's own maintenance pass does the same by itself, and so does `gbrain custody backup`. Until then, `status` says that the
+  file changed, and the credential doesn't count as protected.
+- With storage set up, the maintenance pass also uploads what the storage lacks. For an `rclone_config`, whose token renews
+  itself, that is at most once a day. `gbrain custody auto-backup off` stops every upload that you didn't ask for.
+- **An older version goes only when a backup in storage holds it and you proved that backup.** Otherwise `reload` changes nothing
+  for that credential, exits with 3 and prints the way out. A backup made in the meantime carries the newest bytes too.
+- A file that is damaged, open to others, or still being written isn't stored. gbrain names it and keeps the good version.
+- **When two changes come before gbrain looks,** the one in between was never stored.
+
 ## Give a program access
 
 **A stored credential is visible to your own command line and to no program** until you name it in the policy file. A program
@@ -218,7 +236,7 @@ worked out later from the backup file itself proves nothing. gbrain can't see wh
 gbrain refuses to write a backup into its own folders, because it has to outlive them.
 
 **To storage that gbrain is set up to use:** when `storage` is configured in `~/.gbrain/config.json`, every change
-uploads a new encrypted backup by itself. `gbrain custody auto-backup off` stops that, and
+uploads a new encrypted backup by itself, also when [a key file changed](#when-a-key-file-changes). `gbrain custody auto-backup off` stops that, and
 `gbrain custody backup --to-storage` makes one now.
 
 A credential counts as **protected** only when all of these are true: a backup in storage away from this machine holds

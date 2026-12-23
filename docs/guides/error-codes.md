@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1067 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1068 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -151,6 +151,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="custody_backup_incomplete"></a>[`custody_backup_incomplete`](../reference/error-codes-catalog.md#custody_backup_incomplete) | server | 1 | The backup is good but leaves something out. |
 | <a id="custody_backup_unverified"></a>[`custody_backup_unverified`](../reference/error-codes-catalog.md#custody_backup_unverified) | server | 1 | The upload failed, read back different, or can't be found by listing. |
 | <a id="custody_damaged"></a>[`custody_damaged`](../reference/error-codes-catalog.md#custody_damaged) | server | 1 | The backup is cut short, altered, or was not written by a gbrain store with this recovery key. Nothing was written. |
+| <a id="custody_descriptor_invalid"></a>[`custody_descriptor_invalid`](../reference/error-codes-catalog.md#custody_descriptor_invalid) | caller | 1 | gbrain can't use the file that a credential names, so its newest bytes are not stored; every other credential was handled. |
 | <a id="custody_destination_exists"></a>[`custody_destination_exists`](../reference/error-codes-catalog.md#custody_destination_exists) | caller | 2 | The output path already exists; nothing was written. |
 | <a id="custody_destination_unsafe"></a>[`custody_destination_unsafe`](../reference/error-codes-catalog.md#custody_destination_unsafe) | caller | 2 | The output path is not a safe place for a secret or a key; nothing was written. |
 | <a id="custody_entry_damaged"></a>[`custody_entry_damaged`](../reference/error-codes-catalog.md#custody_entry_damaged) | server | 1 | One encrypted credential file is missing or altered. Other credentials keep working. |
