@@ -346,10 +346,13 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
     return tripped;
   }
   if (input.remote) return false;
-  // A file taken for a move may still not land on its page, so the record goes only once a round has no move left, and no
-  // write is open on a page whose file is gone: that page is judged once the write ends. A pass over
-  // a narrower selection doesn't see every missing file, so it leaves the record to one that does.
-  if (record && (carried || moves > 0 || scoped || level.paths.some(entry => entry.result.inFlight && entry.result.action === 'delete'))) { state.withheld = record; return false; }
+  // A file taken for a move may still not land on its page, so the record goes only once a round has no move left, no write is
+  // open on a page whose file is gone (it is judged once the write ends), and none is held because Git can't show what happened
+  // to its file (a retry judges it again). A pass over a narrower selection doesn't see every missing file, so it leaves the
+  // record to one that does.
+  const undecided = (entry: ShadowPath) => entry.result.action === 'delete' ? entry.result.inFlight
+    : !isCompactMatched(entry) && entry.state.level === null && entry.state.page?.live === true && (entry.result.action === 'hold' || entry.state.hold !== null);
+  if (record && (carried || moves > 0 || scoped || level.paths.some(undecided))) { state.withheld = record; return false; }
   state.withheld = null;
   if (!record) return false;
   await engine.transaction(async tx => { await assertDrainLease(tx, level.sourceId); await clearDeletesWithheld(tx, level.sourceId, level.incarnation); });

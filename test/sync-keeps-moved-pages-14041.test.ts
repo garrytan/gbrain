@@ -16,12 +16,14 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { retryHeld } from '../src/commands/sources-retry-held.ts';
 import { deletesWithheldLine } from '../src/commands/sync-diagnostics.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
+import { __resetHistoryIndexesForTest } from '../src/core/persistence/sync-origin-evidence.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
 import { dryRunConvergence } from '../src/core/persistence/sync-pass.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -196,6 +198,23 @@ for (const backend of testBackends()) {
     expect(await live(engine)).toEqual(expect.arrayContaining(NAMES));
   }, opts(backend)), 240_000);
 
+  test(`${backend}: old pages stay when the history comes back and they are tried again`, () => managedBrain(async ({ engine, root }) => {
+    await leftTwice(engine, root);
+    await engine.setConfig('sync.max_deletes', '500');
+    const shallow = join(git(root, 'rev-parse', '--absolute-git-dir'), 'shallow');
+    writeFileSync(shallow, `${git(root, 'rev-parse', 'HEAD')}\n`);
+    // Each sync of the command line is a new process, which remembers no history.
+    const freshSync = () => { __resetHistoryIndexesForTest(); return sync(engine); };
+    await freshSync();
+    for (const text of ['Edited.', 'Edited again.']) { write(root, 'notes/other.md', `${note('other')}${text}\n`); commit(root, text); await freshSync(); }
+    expect(await records(engine)).toBe(1);
+    rmSync(shallow);
+    await cli(engine, () => retryHeld(engine, 'default'));
+    write(root, 'notes/other.md', `${note('other')}Once more.\n`); commit(root, 'once more');
+    expect((await freshSync()).deletes_withheld).toMatchObject({ count: 5, trip: 'moved_files' });
+    expect(await live(engine)).toEqual(expect.arrayContaining(NAMES));
+  }, opts(backend)), 240_000);
+
   test(`${backend}: old pages stay while the move is not committed`, () => managedBrain(async ({ engine, root }) => {
     await registerLocalWriter(engine, 'cli');
     await engine.setConfig('sync.include_working_tree', 'true');
@@ -226,7 +245,7 @@ for (const backend of testBackends()) {
     // Git can't answer for the second move only.
     const bin = join(root, '..', 'bin'); mkdirSync(bin);
     const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *diff-tree*-M*"${again}^"*) exit 1;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *diff-tree*-M*"${again}^"*) exit 1;; esac\nPATH="${process.env.PATH}" exec "${real}" "$@"\n`, { mode: 0o755 });
     write(root, 'notes/other.md', `${note('other')}Edited.\n`); commit(root, 'edit');
     const unread = await withEnv({ PATH: `${bin}:${process.env.PATH}` }, () => sync(engine));
     expect(unread.deletes_withheld).toMatchObject({ count: 6, trip: 'moved_files', moved: 4 });
@@ -263,6 +282,10 @@ for (const backend of testBackends()) {
     // A file only the working tree lost is still refused: HEAD holds it.
     execFileSync('rm', [join(root, 'notes/stays.md')]);
     const [stays] = await engine.executeRaw<{ revision: string }>("SELECT knowledge_revision::text AS revision FROM pages WHERE slug='notes/stays'");
+    await expect(cli(engine, () => operationsByName.delete_page!.handler(ctx, { slug: 'notes/stays', expected_revision: stays!.revision, request_id: randomUUID() }))).rejects.toThrow('removed outside coordinated publication');
+    git(root, 'checkout', '-q', '--', 'notes/stays.md');
+    // So is one whose file a commit moved before a sync has seen it: the next sync carries the page along.
+    git(root, 'mv', 'notes/stays.md', 'notes/went.md'); commit(root, 'move one');
     await expect(cli(engine, () => operationsByName.delete_page!.handler(ctx, { slug: 'notes/stays', expected_revision: stays!.revision, request_id: randomUUID() }))).rejects.toThrow('removed outside coordinated publication');
   }, opts(backend)), 240_000);
 
