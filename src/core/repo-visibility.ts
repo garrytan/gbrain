@@ -508,22 +508,27 @@ function publicRemoteText(key: string, entry: Pick<PublicRemoteEntry, 'verdict' 
     : `gbrain could not tell whether ${key} is private (${entry.detail}). If it is public, anyone can read what gbrain backs up there. The backup goes on.`;
 }
 
-/** Keep a verdict for an origin and return the warning when it is still due on this surface (`seen`: a person or their agent reads it). */
-export function noteRemoteVerdict(originUrl: string, verdict: RepoVisibilityVerdict, opts: { seen: boolean; now?: number }): string | null {
-  const now = opts.now ?? Date.now();
+/** Keep a verdict for an origin; a check that found nothing out never replaces "public". */
+function recordRemoteVerdict(originUrl: string, verdict: RepoVisibilityVerdict, now: number): Record<string, PublicRemoteEntry> {
   const key = cacheKey(originUrl);
   const map = readPublicRemotes();
   const prior = map[key];
   if (verdict.verdict === 'private') {
     writeVisibilityCache(originUrl, verdict, { now });
     if (prior) { delete map[key]; writePublicRemotes(map); }
-    return null;
+    return map;
   }
   const checked = { verdict: verdict.verdict, detail: verdict.detail, checked_at: new Date(now).toISOString() };
-  const entry: PublicRemoteEntry = prior?.verdict === 'public' && checked.verdict === 'unverifiable' ? { ...prior, checked_at: checked.checked_at }
+  map[key] = prior?.verdict === 'public' && checked.verdict === 'unverifiable' ? { ...prior, checked_at: checked.checked_at }
     : prior?.verdict === checked.verdict ? { ...prior, ...checked } : checked;
-  map[key] = entry;
-  return say(map, key, opts.seen);
+  writePublicRemotes(map);
+  return map;
+}
+
+/** Keep a verdict for an origin and return the warning when it is still due on this surface (`seen`: a person or their agent reads it). */
+export function noteRemoteVerdict(originUrl: string, verdict: RepoVisibilityVerdict, opts: { seen: boolean; now?: number }): string | null {
+  const map = recordRemoteVerdict(originUrl, verdict, opts.now ?? Date.now());
+  return map[cacheKey(originUrl)] ? say(map, cacheKey(originUrl), opts.seen) : null;
 }
 
 function say(map: Record<string, PublicRemoteEntry>, key: string, seen: boolean): string | null {
@@ -548,13 +553,18 @@ export async function publicRemoteNotice(opts: VerifyRepoVisibilityOpts & { seen
   return noteRemoteVerdict(opts.originUrl, await verifyRepoVisibility(opts), { seen: opts.seen, now });
 }
 
-/** Whether the host says `originUrl` is public. Only imported chats ask: they stay out of a public repository. */
-export async function remoteIsPublic(opts: VerifyRepoVisibilityOpts): Promise<boolean> {
-  if (isLocalRemote(opts.originUrl) || readCachedPrivateVerdict(opts.originUrl) !== null) return false;
-  const known = readPublicRemotes()[cacheKey(opts.originUrl)];
-  if (known && Date.now() - Date.parse(known.checked_at) <= VISIBILITY_CACHE_TTL_MS) return known.verdict === 'public';
-  const { verdict } = await verifyRepoVisibility(opts);
-  return verdict === 'public' || (verdict === 'unverifiable' && known?.verdict === 'public');
+/**
+ * Whether `originUrl` is known to be public. Only imported chats ask: they stay out of a public repository. "Could not
+ * tell" is asked again every time, and an earlier "public" holds until the host says private.
+ */
+export async function remoteIsPublic(opts: VerifyRepoVisibilityOpts & { now?: number }): Promise<boolean> {
+  const now = opts.now ?? Date.now();
+  if (isLocalRemote(opts.originUrl) || readCachedPrivateVerdict(opts.originUrl, { now }) !== null) return false;
+  const key = cacheKey(opts.originUrl);
+  const known = readPublicRemotes()[key];
+  if (known?.verdict === 'public' && now - Date.parse(known.checked_at) <= VISIBILITY_CACHE_TTL_MS) return true;
+  const verdict = await verifyRepoVisibility(opts);
+  return recordRemoteVerdict(opts.originUrl, verdict, now)[key]?.verdict === 'public';
 }
 
 /** The warnings no person has seen yet, and `record()` to call once they were printed. */

@@ -14,12 +14,14 @@ import {
   githubOwnerRepoString,
   parseGithubOwnerRepo,
   readCachedPrivateVerdict,
+  remoteIsPublic,
   UNVERIFIED_REMOTE_HINT,
   verifyRepoVisibility,
   writeVisibilityCache,
   type ExecRunner,
   type RepoVisibilityVerdict,
 } from '../src/core/repo-visibility.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const URL_GH = 'https://github.com/acme-example/widget-co.git';
 
@@ -329,5 +331,32 @@ describe('visibility cache (private-only, TTL)', () => {
     writeVisibilityCache(URL_GH, privateVerdict, { now: t0, path });
     const map = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
     expect(Object.keys(map)).toEqual([URL_GH]);
+  });
+});
+
+describe('remoteIsPublic (imported chats stay out of a public repository)', () => {
+  test('"could not tell" is asked again at once, and "public" holds until the host says private', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'public-remote-'));
+    const t0 = Date.now();
+    const HOUR = 60 * 60_000;
+    let asked = 0;
+    const ask = (gh: 'true' | 'false' | 'no answer', now: number) => remoteIsPublic({
+      originUrl: URL_GH, now, env: {}, fetchImpl: fakeFetch({ status: 0, throws: true }),
+      runner: async (argv) => {
+        if (argv[0] === 'gh') asked++;
+        return fakeRunner({ gh: gh === 'no answer' ? { code: 1, stderr: 'offline' } : { code: 0, stdout: `${gh}\n` } })(argv);
+      },
+    });
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      expect(await ask('no answer', t0)).toBe(false);
+      expect(await ask('false', t0 + 1)).toBe(true);
+      expect(asked).toBe(2);
+      expect(await ask('true', t0 + 2)).toBe(true); // within the hour
+      expect(asked).toBe(2);
+      expect(await ask('no answer', t0 + 2 * HOUR)).toBe(true);
+      expect(await ask('true', t0 + 4 * HOUR)).toBe(false);
+      expect(asked).toBe(4);
+    });
+    rmSync(home, { recursive: true, force: true });
   });
 });

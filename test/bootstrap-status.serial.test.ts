@@ -295,28 +295,15 @@ esac
     expect(r.err).toContain('is PUBLIC, so anyone can read');
   });
 
-  test('`bootstrap render` does not refuse a PUBLIC origin', async () => {
+  test('`bootstrap render` writes the identity files with a PUBLIC origin', async () => {
     process.env.GB_FAKE_GH_ANSWER = 'public';
-    // Precondition: no identity file has been rendered yet.
-    expect(existsSync(join(tws, 'SOUL.md'))).toBe(false);
-
-    const origLog = console.log;
-    const origErr = console.error;
-    let out = '';
-    let err = '';
-    console.log = (...a: unknown[]) => { out += a.map(String).join(' ') + '\n'; };
-    console.error = (...a: unknown[]) => { err += a.map(String).join(' ') + '\n'; };
-    let code: number;
+    const rws = mkdtempSync(join(tmpdir(), 'gb-status-render-'));
     try {
-      code = await runBootstrap(['render', '--workspace', tws]);
-    } finally {
-      console.log = origLog;
-      console.error = origErr;
-    }
-    void out;
-    expect(err).not.toContain('PUBLIC');
-    expect(err).toContain('interview');
-    expect(code).not.toBe(0); // the interview isn't confirmed yet; nothing else stops it
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: rws });
+      execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/tester/agent-template.git'], { cwd: rws });
+      expect(await runBootstrap(['render', '--minimal', '--workspace', rws])).toBe(0);
+      expect(existsSync(join(rws, 'SOUL.md'))).toBe(true);
+    } finally { rmSync(rws, { recursive: true, force: true }); }
   });
 
   test('PRIVATE origin → no warning, exit 0', async () => {

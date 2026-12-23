@@ -529,8 +529,10 @@ describe('a remote that is, or might be, public gets the backup and one warning'
     hostedOrigin(ON_GITHUB, 'false');
     expect(await run()).toContain('is a public repository, so anyone can read');
     expect(await run()).toBeNull();
-    noteRemoteVerdict(ON_GITHUB, { verdict: 'private', via: 'rest', detail: '', rungs: [] }, { seen: true });
+    hostedOrigin(ON_GITHUB, 'true');
+    expect((await verifyRemotePrivacy(work)).verdict).toBe('private');
     rmSync(visibilityCachePath(), { force: true });
+    hostedOrigin(ON_GITHUB, 'false');
     expect(await run()).toContain('is a public repository');
   }, T);
 
@@ -551,22 +553,55 @@ describe('a remote that is, or might be, public gets the backup and one warning'
     expect(await run()).toBeNull();
   }, T);
 
-  test('imported chats stay out of a public repository, whatever turns the warning off; a repository nobody can check gets them', async () => {
-    hostedOrigin(ON_GITHUB, 'false');
-    const day = join(work, 'brain', '.gbrain-owned', 'phone', 'imessage', 'chat');
-    mkdirSync(day, { recursive: true });
-    writeFileSync(join(day, '2026-12-01.md'), 'See you at noon.\n');
-    const before = originHead(bare);
-    for (const allowUnverifiedRemote of [false, true]) {
-      const r = await push({ allowUnverifiedRemote });
-      expect(r).toMatchObject({ ok: false, status: 'refused_visibility', reason: expect.stringContaining('imported chats') });
-      expect(originHead(bare)).toBe(before);
-    }
-    hostedOrigin(HOSTED, null);
-    expect(await run()).toContain('could not tell');
-    hostedOrigin(ON_GITHUB, 'false');
-    expect(await run()).toContain('is a public repository'); // the chats are there already; nothing new of theirs goes out
-  }, T);
+  describe('imported chats stay out of a repository known to be public', () => {
+    const addChat = (day = '2026-12-01') => {
+      const dir = join(work, 'brain', '.gbrain-owned', 'phone', 'imessage', 'chat');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${day}.md`), 'See you at noon.\n');
+    };
+    const refused = async (extra: Record<string, unknown> = {}) => {
+      const before = spawnSync('git', ['-C', bare, 'rev-parse', '-q', '--verify', 'refs/heads/main'], { encoding: 'utf8' }).stdout;
+      writeFileSync(join(work, 'note.md'), `n ${Math.random()}\n`);
+      expect(await push({ allowUnverifiedRemote: false, ...extra })).toMatchObject({ ok: false, status: 'refused_visibility', reason: expect.stringContaining('imported chats') });
+      expect(spawnSync('git', ['-C', bare, 'rev-parse', '-q', '--verify', 'refs/heads/main'], { encoding: 'utf8' }).stdout).toBe(before);
+    };
+
+    test('also with the check turned off; a repository nobody can check gets them, and what is there already holds nothing back', async () => {
+      hostedOrigin(ON_GITHUB, 'false');
+      addChat();
+      await refused();
+      await refused({ allowUnverifiedRemote: true });
+      hostedOrigin(HOSTED, null);
+      expect(await run()).toContain('could not tell');
+      hostedOrigin(ON_GITHUB, 'false');
+      expect(await run()).toContain('is a public repository'); // the refused tries didn't use the warning up
+    }, T);
+
+    test('also when the last check, a minute ago, found nothing out', async () => {
+      noteRemoteVerdict(ON_GITHUB, { verdict: 'unverifiable', detail: 'offline', rungs: [] }, { seen: true });
+      addChat();
+      hostedOrigin(ON_GITHUB, 'false');
+      await refused();
+    }, T);
+
+    test('also when origin was pointed at a new public repository after the chats went to a private one', async () => {
+      addChat();
+      expect(await run()).toBeNull(); // a path on this machine
+      bare = mkdtempSync(join(root, 'public-')) + '.git';
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare], { stdio: 'ignore', env: process.env });
+      hostedOrigin(ON_GITHUB, 'false');
+      await refused();
+    }, T);
+
+    test('also when only the push URL is public', async () => {
+      hostedOrigin(ON_GITHUB, 'false');
+      git(work, 'remote', 'set-url', 'origin', bare);
+      git(work, 'remote', 'set-url', '--push', 'origin', ON_GITHUB);
+      expect(await run()).toContain('is a public repository');
+      addChat();
+      await refused();
+    }, T);
+  });
 
   test('a private remote and a path on this machine are never warned about', async () => {
     expect(await run()).toBeNull();

@@ -11,6 +11,7 @@
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
@@ -23,6 +24,7 @@ import {
   type ExecRunner,
   type RepoReceipt,
 } from '../src/core/bootstrap/repo.ts';
+import { defaultRunner } from '../src/core/repo-visibility.ts';
 import { attachWorkspace } from '../src/core/bootstrap/attach.ts';
 import { BootstrapError } from '../src/core/bootstrap/lock.ts';
 import { readReceipt, writeManifest, writeReceipt, type AgentManifest } from '../src/core/bootstrap/format.ts';
@@ -242,26 +244,51 @@ describe('createPrivateRepo', () => {
   });
 
   test('a repo that is public, or that GitHub cannot answer for, still gets the workspace, with one warning', async () => {
-    const answer = (rule: Rule) => {
-      const { runner, calls } = makeRunner(happyRules([{ key: '--jq .private', ...rule }]));
-      return createPrivateRepo(ws, { runner, gbrainHomeDir: home, scanHistory: noHistoryScan }).then(r => ({ r, calls }));
+    const warned: string[] = [];
+    const noChats = { key: 'rev-list --count HEAD', stdout: '0\n' };
+    const answer = async (rules: Rule[]) => {
+      const { runner, calls } = makeRunner(happyRules(rules));
+      await createPrivateRepo(ws, { runner, gbrainHomeDir: home, scanHistory: noHistoryScan, warn: l => warned.push(l) }).catch(() => undefined);
+      return calls.some((c) => c.join(' ').includes('push -u origin'));
     };
     await withEnv({ GBRAIN_HOME: home }, async () => {
-      const outage = await answer({ code: 1, stderr: 'gh: HTTP 500 Internal Server Error' });
-      expect(outage.r.notice).toContain('could not tell whether');
-      expect(outage.calls.some((c) => c.join(' ').includes('push -u origin'))).toBe(true);
-      const open = await answer({ code: 0, stdout: 'false\n' });
-      expect(open.r.notice).toContain('is a public repository');
-      expect((await answer({ code: 0, stdout: 'false\n' })).r.notice).toBeUndefined();
+      expect(await answer([{ key: '--jq .private', code: 1, stderr: 'gh: HTTP 500 Internal Server Error' }])).toBe(true);
+      expect(warned).toEqual([expect.stringContaining('could not tell whether')]);
+      // The warning is printed before the push, so a push that fails doesn't swallow it.
+      expect(await answer([noChats, { key: '--jq .private', stdout: 'false\n' }, { key: 'push -u origin', code: 1, stderr: 'network down' }])).toBe(true);
+      expect(warned[1]).toContain('is a public repository');
+      expect(await answer([noChats, { key: '--jq .private', stdout: 'false\n' }])).toBe(true);
+      expect(warned).toHaveLength(2);
     });
   });
 
-  test('a workspace with imported chats is not pushed to a public repo', async () => {
-    const { runner, calls } = makeRunner(happyRules([{ key: '--jq .private', stdout: 'false\n' }, { key: 'rev-list --count HEAD -- :(glob)**/.gbrain-owned/**', stdout: '2\n' }]));
-    const err = await expectBootstrapError(withEnv({ GBRAIN_HOME: home }, () => createPrivateRepo(ws, { runner, gbrainHomeDir: home, scanHistory: noHistoryScan })));
-    expect(err.code).toBe('REPO_NOT_PRIVATE');
-    expect(err.message).toContain('imported chats');
-    expect(calls.some((c) => c.join(' ').includes('push -u origin'))).toBe(false);
+  test('a workspace with imported chats, committed or not, is not pushed to a public repo; a private one gets them', async () => {
+    const git = (...a: string[]) => { const r = spawnSync('git', ['-C', ws, ...a], { encoding: 'utf8' }); expect(r.status).toBe(0); return r.stdout; };
+    git('init', '-q', '-b', 'main');
+    git('remote', 'add', 'origin', 'https://github.com/alice/chats');
+    renderReceiptNoUrl();
+    mkdirSync(join(ws, '.gbrain-owned', 'phone'), { recursive: true });
+    writeFileSync(join(ws, '.gbrain-owned', 'phone', 'day.md'), 'See you at noon.\n');
+    let answer = 'false\n';
+    const pushed: string[][] = [];
+    // Real git for everything local; the remote and gh are played.
+    const runner: ExecRunner = async argv => {
+      const line = argv.join(' ');
+      if (argv[0] === 'gh') return { code: 0, stdout: line.includes('.private') ? answer : line.includes('api user') ? '{"login":"alice","id":123}\n' : '', stderr: '' };
+      if (argv.includes('push')) { pushed.push(argv); return { code: 0, stdout: '', stderr: '' }; }
+      if (argv.includes('ls-remote')) return { code: 0, stdout: '', stderr: '' };
+      return defaultRunner(argv);
+    };
+    const attempt = () => withEnv({ GBRAIN_HOME: home }, () => createPrivateRepo(ws, { runner, gbrainHomeDir: home, scanHistory: noHistoryScan, warn: () => {} }));
+    for (const state of ['no commit yet', 'committed by the first try']) {
+      const err = await expectBootstrapError(attempt());
+      expect({ state, code: err.code }).toEqual({ state, code: 'REPO_NOT_PRIVATE' });
+    }
+    expect(git('rev-list', '--count', 'HEAD', '--', '.gbrain-owned').trim()).not.toBe('0');
+    expect(pushed).toEqual([]);
+    answer = 'true\n';
+    expect((await attempt()).disposition).toBe('adopted');
+    expect(pushed).toHaveLength(1);
   });
 
   test('pre-existing origin bootstrap did not create → ORIGIN_EXISTS pointing at attach [G8]', async () => {
@@ -604,11 +631,14 @@ describe('createPrivateRepo', () => {
       happyRules([
         { key: 'remote get-url origin', code: 0, stdout: `${url}\n` },
         { key: 'ls-remote origin', code: 0, stdout: '' }, // empty → adoptable
+        { key: 'rev-list --count HEAD', stdout: '0\n' },
         { key: '--jq .private', code: 0, stdout: 'false\n' },
       ]),
     );
-    const r = await withEnv({ GBRAIN_HOME: home }, () => createPrivateRepo(ws, { runner, gbrainHomeDir: home, scanHistory: noHistoryScan }));
-    expect(r).toMatchObject({ disposition: 'adopted', notice: expect.stringContaining('is a public repository') });
+    const warned: string[] = [];
+    const r = await withEnv({ GBRAIN_HOME: home }, () => createPrivateRepo(ws, { runner, gbrainHomeDir: home, scanHistory: noHistoryScan, warn: l => warned.push(l) }));
+    expect(r.disposition).toBe('adopted');
+    expect(warned).toEqual([expect.stringContaining('is a public repository')]);
     expect(calls.some((c) => c.join(' ').includes('push -u origin'))).toBe(true);
   });
 

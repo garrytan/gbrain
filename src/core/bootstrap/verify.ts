@@ -1143,6 +1143,8 @@ async function checkHooksSmoke(engine: BrainEngine, ws: string, sourceId: string
       },
       cwd: ws,
       turnRule: null,
+      // Nobody reads this output, so it must not use up a warning meant for the next prompt.
+      disablePushBanner: true,
     });
     const elapsed = Date.now() - t0;
     if (code !== 0) return { id, ok: false, detail: `hook exited ${code} (must fail open with exit 0)` };

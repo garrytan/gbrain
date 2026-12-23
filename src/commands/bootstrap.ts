@@ -944,7 +944,6 @@ async function runRepo(ws: string, rest: string[], home: string, runner: ExecRun
           ? `adopted your existing empty repo: ${result.url}`
           : `using your existing repo: ${result.url}`;
     console.log(line);
-    if (result.notice) console.log(`WARN: ${result.notice}`);
 
     // Derived-token refresh of GITHUB.md with the real URL (best-effort —
     // createPrivateRepo already replaced the placeholder in place).

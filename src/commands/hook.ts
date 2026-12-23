@@ -228,7 +228,8 @@ export interface HookIo {
    */
   configOverride?: GBrainConfig | null;
   /**
-   * TEST SEAM (v0.46.15): suppress the pending-push failure banner. The
+   * Suppress the pending banners, for a run whose output nobody reads
+   * (`bootstrap verify`'s smoke check, benches). The
    * banner reads the OPERATOR's real push-status files — on a bench run
    * that's environmental contamination (a locally-failing push would inject
    * a banner on stay-silent turns and read as a false fire).

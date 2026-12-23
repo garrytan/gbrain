@@ -42,9 +42,9 @@ import { OperationError } from './ops/contract.ts';
  *      read it).
  *
  * Who can read the remote doesn't stop the push: the owner named it. (One
- * exception: imported chats under .gbrain-owned/ aren't pushed to a repository
- * known to be public.) The first
- * time origin is, or might be, public, the result carries one warning
+ * exception, asked after the pull: imported chats under .gbrain-owned/ aren't
+ * pushed to a repository known to be public.) The first time a push URL is, or
+ * might be, public, the result carries one warning
  * (`notice`, repo-visibility.ts publicRemoteNotice). CLI `allowUnverifiedRemote`,
  * env GBRAIN_ALLOW_UNVERIFIED_REMOTE=1 and file-plane config
  * `push.allow_unverified_remote` turn the check and the warning off.
@@ -63,11 +63,11 @@ import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
 import { invalidateBackupStatus, loadBackupStatus } from './backup/status-file.ts';
 import {
   githubOwnerRepoString,
+  noteRemoteVerdict,
   publicRemoteNotice,
   remoteIsPublic,
   readCachedPrivateVerdict,
   verifyRepoVisibility,
-  writeVisibilityCache,
 } from './repo-visibility.ts';
 import { isProcessAlive } from './pglite-lock.ts';
 import {
@@ -525,7 +525,7 @@ export async function verifyRemotePrivacy(root: string): Promise<RemotePrivacyVe
   if (!url) return { verdict: 'unverifiable', detail: 'no origin remote configured' };
   if (readCachedPrivateVerdict(url) !== null) return { verdict: 'private' };
   const v = await verifyRepoVisibility({ originUrl: url, repoDir: root });
-  writeVisibilityCache(url, v);
+  if (v.verdict === 'private') noteRemoteVerdict(url, v, { seen: false });
   if (v.verdict === 'private') return { verdict: 'private' };
   if (v.verdict === 'public') return { verdict: 'not_private', detail: v.detail };
   return { verdict: 'unverifiable', detail: v.detail };
@@ -535,10 +535,20 @@ export const PUBLIC_CHATS_REASON = 'origin is public and the unpushed commits ho
 /** Every commit that touches an owned folder, at any depth of the repository. */
 export const OWNED_FOLDER_PATHSPEC = `:(glob)**/${OWNED_FOLDER_ROOT}/**`;
 
-/** Whether a push of HEAD would carry imported chat files; what git cannot tell counts as yes. */
-function hasUnpushedChats(root: string, branch: string): boolean {
-  const pushed = tryGit(root, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`]);
-  return tryGit(root, ['rev-list', '--count', pushed ? `${pushed}..HEAD` : 'HEAD', '--', OWNED_FOLDER_PATHSPEC]) !== '0';
+/** Where `git push origin` sends the commits: every push URL, or the fetch URL when none is set. */
+function pushUrls(root: string, originUrl: string): string[] {
+  const urls = tryGit(root, ['remote', 'get-url', '--push', '--all', 'origin'], { timeoutMs: 10_000 })?.split('\n').map(u => u.trim()).filter(Boolean);
+  return urls?.length ? urls : [originUrl];
+}
+
+/**
+ * Whether pushing HEAD to `url` adds imported chat files there. Asks the remote for its tip, because origin may have been
+ * pointed at another repository since the last fetch; what Git cannot tell counts as yes.
+ */
+function addsChats(root: string, branch: string, url: string): boolean {
+  const count = (range: string) => tryGit(root, ['rev-list', '--count', range, '--', OWNED_FOLDER_PATHSPEC]);
+  const tip = tryGit(root, [...pushSsrfFlags(), 'ls-remote', '--heads', '--end-of-options', url, `refs/heads/${branch}`], { timeoutMs: 120_000, auth: true })?.split(/\s/)[0];
+  return !tip || count(`${tip}..HEAD`) !== '0';
 }
 
 /** File-plane off switch for the check and the warning: `gbrain config set push.allow_unverified_remote true`.
@@ -1171,14 +1181,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
         reason: 'no origin remote configured — nothing to push to',
       });
     }
-    if (hasUnpushedChats(root, branch) && await remoteIsPublic({ originUrl, repoDir: root })) {
-      const reason = PUBLIC_CHATS_REASON;
-      log(`PUSH REFUSED: ${reason}`);
-      return finish({ ok: false, status: 'refused_visibility', repoRoot: root, branch, committed, reason });
-    }
-    const quiet = opts.allowUnverifiedRemote || process.env.GBRAIN_ALLOW_UNVERIFIED_REMOTE === '1' || configAllowsUnverifiedRemote();
-    const notice = quiet ? null : await publicRemoteNotice({ originUrl, repoDir: root, seen: opts.seen === true });
-    if (notice) log(`WARN: ${notice}`);
+    const urls = pushUrls(root, originUrl);
 
     // 6. pull AFTER commit [CX2-7] — a dirty tree is impossible here short of
     // a mid-run writer, and divergenceSafePull handles that as skipped_dirty.
@@ -1198,6 +1201,25 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
       // fetch failure etc. — still attempt the push; it will name the problem.
       log(`WARN: pull failed (${(e as Error).message.slice(0, 120)}); attempting push`);
     }
+
+    // Imported chats stay out of a public repository. Asked after the pull, so the remote's own commits are known here.
+    const chats = tryGit(root, ['rev-list', '--count', 'HEAD', '--', OWNED_FOLDER_PATHSPEC]) !== '0';
+    for (const url of chats ? urls : []) {
+      if (!await remoteIsPublic({ originUrl: url, repoDir: root }) || !addsChats(root, branch, url)) continue;
+      const reason = PUBLIC_CHATS_REASON;
+      log(`PUSH REFUSED: ${reason}`);
+      return finish({ ok: false, status: 'refused_visibility', repoRoot: root, branch, committed, reason });
+    }
+
+    // Said right before the push, so a run that stops earlier doesn't use the warning up.
+    const quiet = opts.allowUnverifiedRemote || process.env.GBRAIN_ALLOW_UNVERIFIED_REMOTE === '1' || configAllowsUnverifiedRemote();
+    const notices: string[] = [];
+    for (const url of quiet ? [] : urls) {
+      const due = await publicRemoteNotice({ originUrl: url, repoDir: root, seen: opts.seen === true });
+      if (due) notices.push(due);
+    }
+    const notice = notices.join(' ');
+    if (notice) log(`WARN: ${notice}`);
 
     // 7. push — even with no new commit (a prior failure may have left local ahead).
     const failed = pushScannedHead(root, branch, log, opts.scanTimeoutMs);

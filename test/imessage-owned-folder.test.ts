@@ -345,32 +345,22 @@ for (const kind of testBackends()) describe(`owned folder (${kind})`, () => {
     expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM sources WHERE id=$1', [id]))[0]!.n).toBe(0);
   });
 
-  test('a push destination known to be public keeps the pages database-only and rebind refuses it; one nobody can check gets the files', async () => {
+  test('a push destination not proven private keeps the pages database-only, and rebind refuses it', async () => {
     const { repo, remote, id, cfg, folder } = await setup();
     const fake = mac();
-    const shim = mkdtempSync(join(tmpdir(), 'gb-owned-gh-'));
-    writeFileSync(join(shim, 'gh'), '#!/bin/sh\necho false\n', { mode: 0o755 });
-    const open = 'https://github.com/acme-example/notes.git';
-    try {
-      await withEnv({ PATH: `${shim}:${process.env.PATH}` }, async () => {
-        git(repo, 'remote', 'set-url', 'origin', open);
-        await run(id, cfg, fake);
-        expect(existsSync(folder)).toBe(false);
-        expect((await stateOf(id)).record_status).toMatchObject({ record: 'database', reason: 'not_private' });
-        expect(await pageCount(id)).toBe(3);
-        git(repo, 'remote', 'set-url', 'origin', remote);
-        await run(id, cfg, fake, { now: NOW + 60_000, full: true });
-        expect(existsSync(join(folder, dayFile(ALICE, 1)))).toBe(true);
-        git(repo, 'remote', 'set-url', 'origin', open);
-        await expect(rebindOwnedSource(engine, { sourceId: id, yes: true })).rejects.toThrow('which is public');
-        await run(id, cfg, fake, { now: NOW + 120_000 });
-        expect((await stateOf(id)).record_status?.record).toBe('database');
-      });
-      git(repo, 'remote', 'set-url', 'origin', 'https://github.invalid/acme-example/notes.git');
-      await rebindOwnedSource(engine, { sourceId: id, yes: true });
-      await run(id, cfg, fake, { now: NOW + 180_000 });
-      expect((await stateOf(id)).record_status?.record).toBe('folder');
-    } finally { rmSync(shim, { recursive: true, force: true }); }
+    const unproven = 'https://github.invalid/acme-example/notes.git';
+    git(repo, 'remote', 'set-url', 'origin', unproven);
+    await run(id, cfg, fake);
+    expect(existsSync(folder)).toBe(false);
+    expect((await stateOf(id)).record_status).toMatchObject({ record: 'database', reason: 'not_private' });
+    expect(await pageCount(id)).toBe(3);
+    git(repo, 'remote', 'set-url', 'origin', remote);
+    await run(id, cfg, fake, { now: NOW + 60_000, full: true });
+    expect(existsSync(join(folder, dayFile(ALICE, 1)))).toBe(true);
+    git(repo, 'remote', 'set-url', 'origin', unproven);
+    await expect(rebindOwnedSource(engine, { sourceId: id, yes: true })).rejects.toThrow('not proven private');
+    await run(id, cfg, fake, { now: NOW + 120_000 });
+    expect((await stateOf(id)).record_status?.record).toBe('database');
   });
 
   test('changing the source\'s timezone keeps the record of its files, so removal still takes them', async () => {
