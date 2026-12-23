@@ -27,6 +27,11 @@ important: regression
 ### Known limit
 - Forgetting and purging still can't tell "margin was -12%" from "margin was 12%". Forgetting one now stops and names the other. To keep the other, first save it in words, such as "margin was plus 12 percent" or "margin was minus 12 percent", with `remember` and `replaces`. After "margin was -12%" is forgotten, "margin was 12%" is still treated as forgotten too: `remember` refuses it, and a page that says it doesn't bring it back. Earlier versions did the same. When you save a number that can go below zero, writing "minus 12 percent" avoids this.
 - `gbrain remember` still replaces an older fact of the same kind that is very close to the new one, such as "Pay Acme the invoice for March" when you save the one for April. The older fact stays in the history. Facts gbrain reads by itself never do this.
+- These four also happen in earlier versions, and a later release fixes them:
+  - A forgotten fact with `<br>` in its text is active again after the next edit of its page, as a copy with a line break. `gbrain recall` shows the copy; forgetting that one too ends it for good. (#13047)
+  - A fact that starts and ends with `~~` is lost when the brain is rebuilt from its files, because the file shows it as struck out. (#13047)
+  - `remember` with `replaces` overwrites the old fact's note in the page's Facts table.
+  - The reason you give to `gbrain forget` is gone after the next edit of the page.
 
 ### To restore facts that were merged
 - Run `gbrain repair generations --kind consolidation --mode restore --since 30d`. It writes nothing. It lists the groups that the consolidate step merged and prints the command that restores them. Read the list first, because it also holds merges that were right. Add `--key` to restore one group. Apply it once: a second preview lists the restored groups again, and applying that one undoes the restore. A group with a fact you have since forgotten, corrected, purged or made private is not restored, also when only a copy of that fact on another page was purged; the list marks each of these as refused.
