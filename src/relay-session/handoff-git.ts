@@ -695,6 +695,41 @@ export function readWorktreeOwnerMarker(
   }
 }
 
+/**
+ * Where a session that came to this machine through a handoff works: the folder `handoff_activate` recorded for this
+ * epoch. `none` when no handoff brought it here at this epoch or it runs in the registered checkout; `missing` when the
+ * recorded folder is gone, so the caller refuses instead of continuing in the user's own checkout.
+ */
+export function resolveActivatedWorktree(
+  sessionId: string,
+  epoch: number,
+  env: Record<string, string | undefined> = process.env,
+): { state: 'none' | 'missing' } | { state: 'found'; dir: string } {
+  const marker = SESSION_ID_SAFE_RE.test(sessionId) ? readWorktreeOwnerMarker(sessionId, env) : null;
+  if (!marker || marker.state !== 'activated' || marker.to_epoch !== epoch || !marker.worktree_dir) return { state: 'none' };
+  try {
+    return { state: 'found', dir: realpathSync(marker.worktree_dir) };
+  } catch { // silent-read-ok: reported as `missing`, which every caller refuses
+    return { state: 'missing' };
+  }
+}
+
+/**
+ * Moves whatever an earlier visit of the session left at its worktree path beside it. The handoff away need not have
+ * carried it (transcript_only, include_uncommitted false, ignored files), so it is never judged and never deleted.
+ * Returns false when it could not be moved; nothing has changed then.
+ */
+export function setAsideEarlierWorktree(worktreeDir: string): { ok: true; keptDir: string | null } | { ok: false } {
+  if (!lstatOrNull(worktreeDir)) return { ok: true, keptDir: null };
+  const keptDir = worktreeDir + '.kept-' + new Date(Date.now()).toISOString().replace(/[:.]/g, '-');
+  try {
+    renameSync(worktreeDir, keptDir);
+    return { ok: true, keptDir };
+  } catch { // silent-read-ok: the caller refuses the handoff
+    return { ok: false };
+  }
+}
+
 export function writeWorktreeOwnerMarker(
   marker: HandoffWorktreeOwnerMarker,
   env: Record<string, string | undefined> = process.env,
@@ -1198,7 +1233,6 @@ export async function deleteHandoffRemoteRefAsync(params: {
 export function abortHandoffWorkspace(params: {
   sessionId: string;
   handoffId: string;
-  forceIfStopConfirmed?: boolean;
   env?: Record<string, string | undefined>;
 }): { removed: boolean; skippedReason?: string } {
   const { worktreeDir, ownerMarkerPath } = resolveHandoffWorktreeDir(params.sessionId, params.env);
@@ -1209,7 +1243,7 @@ export function abortHandoffWorkspace(params: {
   if (marker.handoff_id !== params.handoffId) {
     return { removed: false, skippedReason: 'owned_by_different_handoff' };
   }
-  if (marker.state === 'activated' && !params.forceIfStopConfirmed) {
+  if (marker.state === 'activated') {
     return { removed: false, skippedReason: 'activated_without_stop_confirmation' };
   }
   if (marker.worktree_dir === worktreeDir) {

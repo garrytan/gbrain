@@ -23,6 +23,7 @@ import {
   markWorktreeActivated,
   preflightHandoffExportAsync,
   readWorktreeOwnerMarker,
+  resolveActivatedWorktree,
   stageHandoffWorkspaceAsync,
   writeWorktreeOwnerMarker,
 } from './handoff.ts';
@@ -191,7 +192,17 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
 
   const managed = ctx.sessions.get(cmd.session_id);
   const ws = ctx.resolveWorkspaceEntry(cmd.session.workspace_handle);
-  const repoRoot = managed?.cwd ?? ws?.root ?? null;
+  const ownWorktree = managed ? null : resolveActivatedWorktree(cmd.session_id, cmd.expected_epoch, ctx.env);
+  if (ownWorktree?.state === 'missing' && strategy !== 'transcript_only') {
+    await ctx.ackCmd(cmd, {
+      outcome: 'rejected',
+      source_quiesced: false,
+      error_code: 'session_worktree_missing',
+      result: { error_code: 'session_worktree_missing', message: "The session's own worktree on this machine is gone; hand it off with strategy transcript_only" },
+    });
+    return;
+  }
+  const repoRoot = managed?.cwd ?? (ownWorktree?.state === 'found' ? ownWorktree.dir : ws?.root) ?? null;
   if (!repoRoot && strategy !== 'transcript_only') {
     await ctx.ackCmd(cmd, { outcome: 'rejected', source_quiesced: false, error_code: 'unknown_workspace_handle' });
     return;
@@ -430,7 +441,6 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
         if (
           existingOwner &&
           existingOwner.state === 'activated' &&
-          existingOwner.handoff_id !== handoffId &&
           (ctx.sessions.has(cmd.session_id) || existingOwner.to_epoch >= cmd.expected_epoch)
         ) {
           await ctx.ackCmd(cmd, { outcome: 'rejected', error_code: 'handoff_worktree_active_conflict' });
@@ -503,6 +513,9 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
         result: { error_code: staged.error_code, message: staged.message },
       });
       return;
+    }
+    if (staged.keptWorktreeDir) {
+      ctx.onLog?.(`[worker] handoff_stage kept the earlier worktree of ${cmd.session_id} at ${staged.keptWorktreeDir}`);
     }
     if (expectedTransport && staged.manifest.transport !== expectedTransport) {
       abortHandoffWorkspace({ sessionId: cmd.session_id, handoffId, env: ctx.env });
