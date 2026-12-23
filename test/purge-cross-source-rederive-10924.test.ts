@@ -801,7 +801,7 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
   test('a failed column probe stops the facts and open-loop copies instead of reading as a missing table', async () => {
     const failing = { executeRaw: async () => { throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); } } as unknown as BrainEngine;
     const noTable = { executeRaw: async () => [] } as unknown as BrainEngine;
-    const withTable = { executeRaw: async (sql: string) => (sql.includes('information_schema') ? [{ column_name: 'id' }] : []) } as unknown as BrainEngine;
+    const withTable = { executeRaw: async (sql: string) => (sql.includes('pg_attribute') || sql.includes('information_schema') ? [{ column_name: 'id' }] : []) } as unknown as BrainEngine;
     await expect(copyMigrationFacts(failing, noTable)).rejects.toThrow('statement timeout');
     await expect(copyMigrationFacts(withTable, failing)).rejects.toThrow('statement timeout');
     await expect(copyMigrationSimpleTable(failing, noTable, 'open_loops')).rejects.toThrow('statement timeout');

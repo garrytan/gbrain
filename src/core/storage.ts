@@ -14,6 +14,50 @@ export interface StorageObjectMeta {
   key: string;
   size?: number;
   lastModifiedMs?: number;
+  etag?: string;
+  versionId?: string;
+  mtimeNs?: string;
+  ino?: string;
+}
+
+export interface StorageObjectHead {
+  key: string;
+  size: number;
+  etag?: string;
+  versionId?: string;
+  lastModifiedMs?: number;
+  contentType?: string;
+  mtimeNs?: string;
+  ino?: string;
+}
+
+export interface StorageRangeOptions {
+  versionId?: string;
+  ifMatch?: string;
+}
+
+export interface StorageRangeResult {
+  data: Buffer;
+  totalSize: number;
+  contentRangeStart: number;
+  contentRangeEnd: number;
+  etag?: string;
+  versionId?: string;
+}
+
+export interface StorageStreamOptions {
+  startByte?: number;
+  versionId?: string;
+  ifMatch?: string;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}
+
+export interface StorageStreamResult {
+  stream: ReadableStream<Uint8Array>;
+  size?: number;
+  etag?: string;
+  versionId?: string;
 }
 
 export interface UploadFileOptions {
@@ -50,8 +94,25 @@ export interface StorageBackend {
   /**
    * Recursively list objects under `prefix` with optional size and last-modified timestamp (ms since epoch),
    * paginating through all results and respecting slash boundaries so `prefix` never matches sibling prefixes.
+   * `fileIdentity` adds what `headMeta` gives for a local file: `mtimeNs` and `ino`.
    */
-  listWithMeta?(prefix: string): Promise<Array<{ key: string; size?: number; lastModifiedMs?: number }>>;
+  listWithMeta?(prefix: string, opts?: { maxPages?: number; maxKeys?: number; includeDirectoryMarkers?: boolean; fileIdentity?: boolean; onPage?: () => void }): Promise<StorageObjectMeta[]>;
+  /** Read object metadata without downloading body bytes; returns null when object does not exist. */
+  headMeta?(path: string, opts?: { versionId?: string }): Promise<StorageObjectHead | null>;
+  /**
+   * Read an inclusive byte range [start, endInclusive] bounded by maxBytes.
+   * On S3 backends, requires HTTP 206 Partial Content with matching Content-Range (refuses 200 full body
+   * with StorageRangeNotSupportedError and 412/404 with StoragePreconditionFailedError).
+   */
+  downloadRange?(
+    path: string,
+    start: number,
+    endInclusive: number,
+    maxBytes: number,
+    opts?: StorageRangeOptions,
+  ): Promise<StorageRangeResult>;
+  /** Open a streaming read from startByte (default 0) with optional version/etag pinning and abort support. */
+  downloadStream?(path: string, opts?: StorageStreamOptions): Promise<StorageStreamResult>;
   getUrl(path: string): Promise<string>;
   /** Size and SHA-256 of a stored object, streamed; a backend without it is hashed from one download (hashStoredObject). */
   hashObject?(path: string): Promise<{ size: number; sha256: string }>;
@@ -113,10 +174,44 @@ export function isStorageNotPrivateError(err: unknown): err is StorageNotPrivate
     || (typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'storage_not_private');
 }
 
+export class StorageRangeNotSupportedError extends Error {
+  readonly code = 'library_range_not_supported' as const;
+  readonly path: string;
+
+  constructor(path: string, detail?: string) {
+    super(detail ? `Storage range read not supported for ${path}: ${detail}` : `Storage range read not supported for ${path}`);
+    this.name = 'StorageRangeNotSupportedError';
+    this.path = path;
+  }
+}
+
+export class StoragePreconditionFailedError extends Error {
+  readonly code = 'citation_snapshot_drifted' as const;
+  readonly path: string;
+
+  constructor(path: string, detail?: string) {
+    super(detail ? `Storage object precondition failed for ${path}: ${detail}` : `Storage object precondition failed for ${path}`);
+    this.name = 'StoragePreconditionFailedError';
+    this.path = path;
+  }
+}
+
 export function validateMaxBytes(maxBytes: number): void {
   if (!Number.isFinite(maxBytes) || maxBytes < 0 || !Number.isInteger(maxBytes)) {
     throw new RangeError(`maxBytes must be a non-negative integer, got ${maxBytes}`);
   }
+}
+
+export function validateByteRange(path: string, start: number, endInclusive: number, maxBytes: number): number {
+  validateMaxBytes(maxBytes);
+  if (!Number.isInteger(start) || !Number.isInteger(endInclusive) || start < 0 || endInclusive < start) {
+    throw new RangeError(`Invalid byte range [${start}, ${endInclusive}] for ${path}`);
+  }
+  const length = endInclusive - start + 1;
+  if (length > maxBytes) {
+    throw new StorageObjectTooLargeError(path, maxBytes, length);
+  }
+  return length;
 }
 
 async function cancelReaderSafe(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
@@ -263,6 +358,7 @@ export interface StorageConfig {
   // S3 credentials
   accessKeyId?: string;
   secretAccessKey?: string;
+  sessionToken?: string;
   // Supabase credentials
   projectUrl?: string;
   serviceRoleKey?: string;
@@ -357,11 +453,11 @@ export function prefixedStorage(backend: StorageBackend, prefix: string | undefi
     list: async listPrefix => (await backend.list(key(listPrefix, true))).map(path => path.slice(prefix.length + 1)),
     ...(backend.listWithMeta
       ? {
-          listWithMeta: async (listPrefix: string) => {
+          listWithMeta: async (listPrefix: string, opts?: { maxPages?: number; maxKeys?: number; includeDirectoryMarkers?: boolean; fileIdentity?: boolean; onPage?: () => void }) => {
             const normalizedInput = listPrefix.endsWith('/') && !listPrefix.startsWith('/')
               ? listPrefix.slice(0, -1)
               : listPrefix;
-            const entries = await backend.listWithMeta!(key(normalizedInput, true));
+            const entries = await backend.listWithMeta!(key(normalizedInput, true), opts);
             const strip = `${prefix}/`;
             return entries.map(entry => {
               if (!entry.key.startsWith(strip)) {
@@ -370,6 +466,33 @@ export function prefixedStorage(backend: StorageBackend, prefix: string | undefi
               return { ...entry, key: entry.key.slice(strip.length) };
             });
           },
+        }
+      : {}),
+    ...(backend.headMeta
+      ? {
+          headMeta: async (path: string, opts?: { versionId?: string }) => {
+            const head = await backend.headMeta!(key(path), opts);
+            if (!head) return null;
+            const strip = `${prefix}/`;
+            return { ...head, key: head.key.startsWith(strip) ? head.key.slice(strip.length) : path };
+          },
+        }
+      : {}),
+    ...(backend.downloadRange
+      ? {
+          downloadRange: async (
+            path: string,
+            start: number,
+            endInclusive: number,
+            maxBytes: number,
+            opts?: StorageRangeOptions,
+          ) => backend.downloadRange!(key(path), start, endInclusive, maxBytes, opts),
+        }
+      : {}),
+    ...(backend.downloadStream
+      ? {
+          downloadStream: async (path: string, opts?: StorageStreamOptions) =>
+            backend.downloadStream!(key(path), opts),
         }
       : {}),
     getUrl: async path => backend.getUrl(key(path)),

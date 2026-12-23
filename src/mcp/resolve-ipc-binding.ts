@@ -351,6 +351,8 @@ export async function bindResolveIpcForServe(
     lean?: boolean;
     /** Onboarding PR 2: the hook lane this serve answers for. Only 'owner' (a stdio serve bound to no member or to the owner) gets the first-session section; unset (HTTP) gets none. */
     firstSessionLane?: import('../core/onboard/first-session.ts').FirstSessionLane;
+    /** The member this serve is bound to (--stdio-member), for the library access answer. */
+    stdioMember?: string;
     /** Delay before each re-bind attempt of a socket this serve does not hold; tests inject a short one. */
     rebindDelayMs?: () => number;
   } = {},
@@ -507,6 +509,7 @@ export async function bindResolveIpcForServe(
       context_pack: (() => {
         const inner = makeContextPackIpcHandler(engine, defaultSource, {
           ...(opts.firstSessionLane ? { firstSessionLane: opts.firstSessionLane } : {}),
+          ...(opts.stdioMember ? { stdioMember: opts.stdioMember } : {}),
           deadlineMs: contextPackBudgetMs,
         });
         return (req, progress) => withoutEventLoopTurns(engine, CONTEXT_PACK_CLIENT_TIMEOUT_MS, () => withRequestConfigSnapshot(engine, () => inner(req, progress)));

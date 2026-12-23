@@ -29,7 +29,7 @@ import {
   copyMigrationConfig,
   MIGRATE_CONFIG_ENGINE_LOCAL_KEYS,
 } from '../src/commands/migrate-engine.ts';
-import { saveConfig } from '../src/core/config.ts';
+import { loadConfigFileOnly, saveConfig } from '../src/core/config.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
@@ -145,10 +145,11 @@ describe('runMigrateEngine — facts + config completeness (#4350)', () => {
       expect(await target.getConfig('version')).toBe(String(LATEST_VERSION));
       expect(await target.getConfig('embedding_columns')).toBeNull();
 
-      // 4. The per-table summary makes the copy auditable: facts and config
-      //    counts are printed, so a future omission is visible.
+      // 4. The per-table summary makes the copy auditable: facts, files and
+      //    config counts are printed, so a future omission is visible.
       const summary = logLines.join('\n');
       expect(summary).toMatch(/facts\s+3/);
+      expect(summary).toMatch(/files\s+0/);
       expect(summary).toMatch(/config rows\s+/);
     } finally {
       console.log = originalLog;
@@ -248,6 +249,185 @@ describe('runMigrateEngine — facts-only foreign target guard', () => {
     } finally {
       console.log = originalLog;
       console.error = originalError;
+      if (source) await source.disconnect();
+      if (target) await target.disconnect();
+      _resetCliExitVerdictForTests();
+      process.exitCode = prevExitCode ?? 0;
+      if (prevGbrainHome !== undefined) process.env.GBRAIN_HOME = prevGbrainHome; else delete process.env.GBRAIN_HOME;
+      if (prevDatabaseUrl !== undefined) process.env.DATABASE_URL = prevDatabaseUrl;
+      if (prevGbrainDatabaseUrl !== undefined) process.env.GBRAIN_DATABASE_URL = prevGbrainDatabaseUrl;
+      rmSync(gbrainHome, { recursive: true, force: true });
+      rmSync(join(targetDbPath, '..'), { recursive: true, force: true });
+    }
+  }, 60000);
+});
+
+describe('runMigrateEngine — files-only foreign target guard & files copy failure (#13091)', () => {
+  afterEach(() => {
+    _resetCliExitVerdictForTests();
+  });
+
+  test('a files-only foreign target (zero pages, zero facts, no manifest) refuses instead of wiping files', async () => {
+    const gbrainHome = mkdtempSync(join(tmpdir(), 'gbrain-migrate-files-guard-home-'));
+    const targetDbPath = join(mkdtempSync(join(tmpdir(), 'gbrain-migrate-files-guard-target-')), 'brain.pglite');
+    const prevGbrainHome = process.env.GBRAIN_HOME;
+    const prevDatabaseUrl = process.env.DATABASE_URL;
+    const prevGbrainDatabaseUrl = process.env.GBRAIN_DATABASE_URL;
+    const prevExitCode = process.exitCode;
+    const originalLog = console.log;
+    const originalError = console.error;
+    let source: PGLiteEngine | null = null;
+    let target: PGLiteEngine | null = null;
+    try {
+      delete process.env.DATABASE_URL;
+      delete process.env.GBRAIN_DATABASE_URL;
+      process.env.GBRAIN_HOME = gbrainHome;
+      saveConfig({ engine: 'postgres', database_url: 'postgresql://unused/guard-only' });
+
+      target = new PGLiteEngine();
+      await target.connect({ database_path: targetDbPath });
+      await target.initSchema();
+      await target.upsertFile({
+        source_id: 'default', page_slug: null, filename: 'keep.pdf',
+        storage_path: 'unsorted/keep.pdf', mime_type: 'application/pdf', size_bytes: 2048, content_hash: 'sha256:keep', metadata: {},
+      });
+      await target.disconnect();
+      target = null;
+
+      source = new PGLiteEngine();
+      await source.connect({});
+      await source.initSchema();
+      await source.putPage('a-page', { type: 'note', title: 'A', compiled_truth: 'body', timeline: '', frontmatter: {} });
+
+      const errLines: string[] = [];
+      console.log = () => {};
+      console.error = (...args: unknown[]) => { errLines.push(args.join(' ')); };
+      try {
+        await runMigrateEngine(source, ['--to', 'pglite', '--path', targetDbPath]);
+      } finally {
+        console.log = originalLog;
+        console.error = originalError;
+      }
+
+      expect(currentExitCode()).toBe(1);
+      const stderr = errLines.join('\n');
+      expect(stderr).toContain('not empty');
+      expect(stderr).toContain('files');
+      expect(stderr).toContain('--force');
+
+      target = new PGLiteEngine();
+      await target.connect({ database_path: targetDbPath });
+      const files = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY id');
+      expect(files).toEqual([{ storage_path: 'unsorted/keep.pdf' }]);
+    } finally {
+      console.log = originalLog;
+      console.error = originalError;
+      if (source) await source.disconnect();
+      if (target) await target.disconnect();
+      _resetCliExitVerdictForTests();
+      process.exitCode = prevExitCode ?? 0;
+      if (prevGbrainHome !== undefined) process.env.GBRAIN_HOME = prevGbrainHome; else delete process.env.GBRAIN_HOME;
+      if (prevDatabaseUrl !== undefined) process.env.DATABASE_URL = prevDatabaseUrl;
+      if (prevGbrainDatabaseUrl !== undefined) process.env.GBRAIN_DATABASE_URL = prevGbrainDatabaseUrl;
+      rmSync(gbrainHome, { recursive: true, force: true });
+      rmSync(join(targetDbPath, '..'), { recursive: true, force: true });
+    }
+  }, 60000);
+
+  test('PGLite -> PGLite copies files, refuses config flip on simulated files failure with dedicated heading, and resumes cleanly', async () => {
+    const gbrainHome = mkdtempSync(join(tmpdir(), 'gbrain-migrate-files-home-'));
+    const targetDbPath = join(mkdtempSync(join(tmpdir(), 'gbrain-migrate-files-target-')), 'brain.pglite');
+    const prevGbrainHome = process.env.GBRAIN_HOME;
+    const prevDatabaseUrl = process.env.DATABASE_URL;
+    const prevGbrainDatabaseUrl = process.env.GBRAIN_DATABASE_URL;
+    const prevExitCode = process.exitCode;
+    const originalLog = console.log;
+    const originalError = console.error;
+    const originalWarn = console.warn;
+    let source: PGLiteEngine | null = null;
+    let target: PGLiteEngine | null = null;
+    try {
+      delete process.env.DATABASE_URL;
+      delete process.env.GBRAIN_DATABASE_URL;
+      process.env.GBRAIN_HOME = gbrainHome;
+      saveConfig({ engine: 'postgres', database_url: 'postgresql://unused/guard-only' });
+
+      source = new PGLiteEngine();
+      await source.connect({});
+      await source.initSchema();
+      await source.putPage('docs/spec', { type: 'note', title: 'Spec', compiled_truth: 'body', timeline: '', frontmatter: {} });
+      const srcPage = (await source.getPage('docs/spec'))!;
+      await source.upsertFile({
+        source_id: 'default', page_slug: 'docs/spec', page_id: srcPage.id, filename: 'good.png',
+        storage_path: 'docs/spec/good.png', mime_type: 'image/png', size_bytes: 128, content_hash: 'sha256:good', metadata: { ok: true },
+      });
+      await source.upsertFile({
+        source_id: 'default', page_slug: 'docs/spec', page_id: srcPage.id, filename: 'blocked.bin',
+        storage_path: 'docs/spec/blocked.bin', mime_type: 'application/octet-stream', size_bytes: 256, content_hash: 'sha256:bad', metadata: {},
+      });
+
+      // Pre-initialize target with a CHECK constraint refusing blocked.bin
+      target = new PGLiteEngine();
+      await target.connect({ database_path: targetDbPath });
+      await target.initSchema();
+      await target.executeRaw("ALTER TABLE files ADD CONSTRAINT reject_blocked_file CHECK (filename <> 'blocked.bin')");
+      await target.disconnect();
+      target = null;
+
+      const logs: string[] = [];
+      const errs: string[] = [];
+      const warns: string[] = [];
+      console.log = (...a: unknown[]) => logs.push(a.join(' '));
+      console.error = (...a: unknown[]) => errs.push(a.join(' '));
+      console.warn = (...a: unknown[]) => warns.push(a.join(' '));
+      try {
+        await runMigrateEngine(source, ['--to', 'pglite', '--path', targetDbPath]);
+      } finally {
+        console.log = originalLog;
+        console.error = originalError;
+        console.warn = originalWarn;
+      }
+
+      expect(currentExitCode()).toBe(1);
+      expect(errs.join('\n')).toContain('1 file row(s) FAILED to copy:');
+      expect(errs.join('\n')).not.toContain('open-loop row(s) FAILED to copy');
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(logs.join('\n')).toMatch(/files\s+1 \(1 FAILED\)/);
+      expect(warns.join('\n')).toContain('WARN files: 1 (source had 2)');
+
+      // Drop constraint and resume without --force
+      target = new PGLiteEngine();
+      await target.connect({ database_path: targetDbPath });
+      await target.executeRaw('ALTER TABLE files DROP CONSTRAINT reject_blocked_file');
+      await target.disconnect();
+      target = null;
+
+      _resetCliExitVerdictForTests();
+      const resumeLogs: string[] = [];
+      console.log = (...a: unknown[]) => resumeLogs.push(a.join(' '));
+      try {
+        await runMigrateEngine(source, ['--to', 'pglite', '--path', targetDbPath]);
+      } finally {
+        console.log = originalLog;
+      }
+
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      expect(resumeLogs.join('\n')).toMatch(/files\s+2/);
+      expect(resumeLogs.join('\n')).toContain('ok  files: 2 (matches source)');
+
+      target = new PGLiteEngine();
+      await target.connect({ database_path: targetDbPath });
+      const tgtPage = (await target.getPage('docs/spec'))!;
+      const copied = await target.executeRaw<{ filename: string; page_id: number | null }>('SELECT filename, page_id FROM files ORDER BY id');
+      expect(copied).toEqual([
+        { filename: 'good.png', page_id: tgtPage.id },
+        { filename: 'blocked.bin', page_id: tgtPage.id },
+      ]);
+    } finally {
+      console.log = originalLog;
+      console.error = originalError;
+      console.warn = originalWarn;
       if (source) await source.disconnect();
       if (target) await target.disconnect();
       _resetCliExitVerdictForTests();
