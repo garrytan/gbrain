@@ -117,13 +117,15 @@ export async function personalSourcesHiddenFromAny(engine: Pick<BrainEngine, 'ex
  * an `audience` (on_behalf_of) also drops every personal source not bound to each person it names, whoever the connection is
  * bound to, except the owner's own connection speaking for the owner alone. A hidden scalar
  * source moves to the first kept source, or to NO_SOURCES, which refuses. Unchanged (the same object) when nothing is
- * hidden; the member is looked up only when the floor holds a personal source.
+ * hidden; for a key, the member is looked up only when the floor holds a personal source.
  */
 export async function memberFloorScope<T extends ReadScopeOpts>(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'> & Partial<Pick<BrainEngine, 'kind'>>, opts: T, member: () => Promise<string | null>, audience: readonly string[] | null = null): Promise<T> {
   const ids = floorIds(opts);
   if (!ids.length) return opts;
   // The Rust store keeps no bindings and has no lookup for them, so its stdio server reads the default source as before.
   if (engine.kind === 'rust' && !opts.auth && !opts.localFederatedSourceIds?.length) return opts;
+  // A server without a key that speaks for nobody and names nobody keeps its floor, whatever that holds.
+  if (!opts.auth && !audience?.length && !await member()) return opts;
   if (!(await hiddenPersonalSources(engine, ids, '', true)).size) return opts;
   const id = await member();
   const owner = !!id && id === await (await import('./owner.ts')).ownerMemberId(engine);
