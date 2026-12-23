@@ -16,8 +16,6 @@ import { readSummaryBody } from '../conversation-parser/body.ts';
 import { MESSAGE_ANCHOR_RE } from '../outside-content.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { bodyBlocks } from '../page-body/segment-blocks.ts';
-import { protectedRegions } from '../fence-scan.ts';
-import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { pasteContinuationEnd, splitPastedContent } from './pasted-content.ts';
 
 const OPEN = '<pasted_content';
@@ -182,20 +180,6 @@ export async function pasteCarriedInto(engine: BrainEngine, page: { slug: string
 /** An inline page's `body` as its speakers typed it, a paste carried in from an earlier part included. */
 export async function readTypedPage(engine: BrainEngine, page: { slug: string; source_id?: string }, body: string): Promise<string> {
   return typedPageText(body, await pasteCarriedInto(engine, page, body));
-}
-
-/**
- * Readers leave out the facts and takes tables. A quoted table marker whose partner stood in a paste meets another one
- * once the paste is gone, or none, and typed text after it then counts as a table. True when that may happen in `typed`,
- * so the reader must not take the text it got as all the page says (nothing it recorded before is withdrawn).
- */
-export function tablesHideMore(stored: string, typed: string): boolean {
-  if (typed === stored) return false;
-  const now = protectedRegions(typed, PROTECTED_PAIRS);
-  if (now.truncatedAt !== -1) return true;
-  if (!now.regions.length) return false;
-  const tables = new Set(protectedRegions(stored, PROTECTED_PAIRS).regions.map(table => stored.slice(table.start, table.end)));
-  return now.regions.some(table => !tables.has(typed.slice(table.start, table.end)));
 }
 
 /**

@@ -107,7 +107,8 @@ import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, publishM
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
 import { ATOM_TYPES, ATOMS_RESPONSE_SCHEMA } from './extract-atoms-schema.ts';
 import { parseAtomsOutcome } from './extract-atoms-parse.ts';
-import { readTypedPage, tablesHideMore } from '../transcripts/pasted-turns.ts';
+import { readTypedPage } from '../transcripts/pasted-turns.ts';
+import { sanitizeRemoteBody } from '../remote-body.ts';
 export { parseAtomsOutcome, parseAtomsResponse, type AtomsParseOutcome } from './extract-atoms-parse.ts';
 
 const DEFAULT_BUDGET_USD = 0.3;
@@ -1097,7 +1098,7 @@ export async function runPhaseExtractAtoms(
       const input = item.kind === 'page'
         ? extractAtomsInput({ ...item, content: typed }, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows)
         : extractAtomsInput(item, maxInputChars);
-      const { promptContent } = input, truncated = input.truncated || tablesHideMore(item.content, typed);
+      const { promptContent } = input, truncated = input.truncated || (typed !== item.content && sanitizeRemoteBody(typed, { keepMaterializedMarkers: true }) !== typed); // #13335: a table there may be typed text between two quoted markers the paste kept apart
       origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}),
         ...(item.kind === 'page' && !truncated && input.inputSha256 ? { inputSha256: input.inputSha256 } : {}) } : null;
       const sourcePage = item.kind === 'page' ? await engine.getPage(item.slug, { sourceId }) : null;

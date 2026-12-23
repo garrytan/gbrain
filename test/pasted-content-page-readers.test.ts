@@ -21,6 +21,7 @@ import { runPhaseProposeTakes } from '../src/core/cycle/propose-takes.ts';
 import { __testing as synthesizeTesting } from '../src/core/cycle/synthesize.ts';
 import { groundSource, verifyBody } from '../src/core/cycle/synthesize-verify.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
+import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../src/core/links-fence.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { truthLead } from '../src/core/page-body/segment-blocks.ts';
@@ -41,9 +42,15 @@ const OWN = `On ${TODAY} I moved the weekly sync to Tuesdays. I predict the beta
 const clock = (minute: number) => `(${TODAY} 9:0${minute} AM)`;
 const paste = (body: string, id = '2830') => `<pasted_content id="${id}">\n${body}\n</pasted_content id="${id}">`;
 const longPaste = (chars: number) => paste(`${PASTED}\n`.repeat(Math.ceil(chars / (PASTED.length + 1))).trimEnd());
-/** `own` after a paste that quotes a table's end marker, between a quoted begin and end marker the user typed. */
-const quotedAround = (chars: number, own: string, end = ` It ends with \`${FACTS_FENCE_END}\`.`) =>
-  `A table starts with \`${FACTS_FENCE_BEGIN}\`. ${paste(`Its end is \`${FACTS_FENCE_END}\`.\n${`${PASTED}\n`.repeat(Math.ceil(chars / PASTED.length))}`)} ${own}.${end}`;
+/** `own` after a paste that quotes a table's end marker, between a begin and end marker the user typed. */
+const quotedAround = (chars: number, own: string, { begin = `\`${FACTS_FENCE_BEGIN}\``, end = `\`${FACTS_FENCE_END}\``, after = ` It ends with ${end}.`, pasted = '' } = {}) =>
+  `A table starts with ${begin}. ${paste(`Its end is ${end}.\n${pasted}${`${PASTED}\n`.repeat(Math.ceil(chars / PASTED.length))}`)} ${own}.${after}`;
+/** What makes the typed markers around a paste meet once it is gone, a table of its own shape in the paste included. */
+const meeting = (own: string) => ({
+  'two quoted table markers around a paste': {},
+  'two quoted markers around a paste that holds the same table': { pasted: `\`${FACTS_FENCE_BEGIN}\`.   ${own}. It ends with \`${FACTS_FENCE_END}\`.\n` },
+  'two links markers around a paste': { begin: LINKS_FENCE_BEGIN, end: LINKS_FENCE_END },
+});
 const reply: Turn = { role: 'assistant', text: 'Noted, thanks for the update on that.' };
 
 for (const backend of testBackends()) describe(`[${backend}] a paste in a saved session page`, () => {
@@ -198,7 +205,7 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
     expect(await cycle(`**User** ${clock(1)}: ${what}. ${paste(context)}`)).toEqual([what]);
   });
 
-  for (const route of ['the cycle', 'a direct run'] as const) for (const markers of ['one quoted table marker', 'two quoted table markers around a paste'] as const) {
+  for (const route of ['the cycle', 'a direct run'] as const) for (const markers of ['one quoted table marker', ...Object.keys(meeting(''))]) {
     test(`beside a paste, an event stays when ${markers} would hide its text from the judge, on ${route}`, () => managedBrain(async b => {
       const slug = 'conversations/marker', first = `On ${TODAY} I opened the plan`, second = `On ${TODAY} I moved the weekly sync to Tuesdays`;
       await b.engine.setConfig('chronicle.auto_settle_seconds', '0');
@@ -215,7 +222,7 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
       // Only the cycle's own events are a later run's to replace.
       expect(await events(`${markerInPaste}\n${second}.`, 'the cycle')).toEqual([second, first]);
       // Around a paste: on the stored page the typed marker ends in the paste; without the paste it would meet the typed end after the event.
-      expect(await events(markers === 'one quoted table marker' ? `${longPaste(300)}\nA table starts with \`${FACTS_FENCE_BEGIN}\`.\n${second}.` : quotedAround(300, second))).toEqual([second, first]);
+      expect(await events(markers === 'one quoted table marker' ? `${longPaste(300)}\nA table starts with \`${FACTS_FENCE_BEGIN}\`.\n${second}.` : quotedAround(300, second, meeting(second)[markers as keyof ReturnType<typeof meeting>]))).toEqual([second, first]);
     }, { databaseUrl: backend === 'postgres' ? process.env.DATABASE_URL : undefined }), 120_000);
   }
 
@@ -238,8 +245,8 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
     }
   }, 120_000);
 
-  for (const [name, end] of [['a later quoted end marker', undefined], ['no other end marker', '']] as const) {
-    test(`an atom stays when a quoted table marker beside a paste, with ${name}, hides its text from the model`, async () => {
+  for (const markers of ['one quoted table marker beside a paste', ...Object.keys(meeting(''))]) {
+    test(`an atom stays when ${markers} would hide its text from the model`, async () => {
       const sourceId = `paste-${++n}`, slug = 'conversations/marker', first = `On ${TODAY} I opened the plan`, second = `On ${TODAY} I moved the weekly sync to Tuesdays`;
       await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [sourceId]);
       const chat = async (opts: ChatOpts) => {
@@ -254,7 +261,7 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
         return (await engine.executeRaw<{ title: string }>("SELECT title FROM pages WHERE source_id=$1 AND type='atom' AND deleted_at IS NULL ORDER BY 1", [sourceId])).map(row => row.title);
       };
       expect(await atoms(`${longPaste(600)} ${second}.`)).toEqual([second, first]);
-      expect(await atoms(quotedAround(600, second, end))).toEqual([second, first]);
+      expect(await atoms(quotedAround(600, second, { after: markers.startsWith('one') ? '' : undefined, ...meeting(second)[markers as keyof ReturnType<typeof meeting>] }))).toEqual([second, first]);
     });
   }
 
