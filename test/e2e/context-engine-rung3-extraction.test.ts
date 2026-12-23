@@ -263,4 +263,24 @@ describeE2E('context engine compact() rung 3 — DB-plane extraction model (#573
     gcCorpusTurnFiles(dirname(segment!), 30 * day, Date.now() + 31 * day);
     expect(existsSync(segment!)).toBe(false);
   }, 60_000);
+
+  test('#13619: a part saved before its source was known is not copied and paid for again once the source is known', async () => {
+    const f = rung3Fixture('oc-rung3-late-source');
+    await getEngine().setConfig('facts.extraction_model', 'ollama:qwen2.5-coder:14b');
+    let calls = 0;
+    __setChatTransportForTests(async (): Promise<ChatResult> => {
+      calls++;
+      return { text: '{"facts":[]}', blocks: [], stopReason: 'end', usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        model: 'ollama:qwen2.5-coder:14b', providerId: 'ollama' };
+    });
+    await getEngine().executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [f.workspace]);
+    try {
+      expect(await compactOnce(f, 'oc-rung3-late-source')).toMatchObject({ status: 'harvested' });
+      expect(await compactOnce(f, 'oc-rung3-late-source')).toMatchObject({ status: 'banked', reason: 'already_ingested' });
+    } finally {
+      await getEngine().executeRaw(`UPDATE sources SET local_path = NULL WHERE id = 'default'`);
+    }
+    expect(calls).toBe(1);
+    expect(segmentFiles(f.home)).toHaveLength(1);
+  }, 60_000);
 });

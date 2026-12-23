@@ -25394,6 +25394,7 @@ __export(exports_corpus_segments, {
   seatFileName: () => seatFileName,
   segmentFileName: () => segmentFileName,
   segmentHash: () => segmentHash,
+  segmentStamp: () => segmentStamp,
   selfCaptureSidecarJson: () => selfCaptureSidecarJson,
   sessionCorpusFileName: () => sessionCorpusFileName,
   sessionSourceFileName: () => sessionSourceFileName,
@@ -25434,6 +25435,9 @@ function stampPart(stamp) {
 }
 function segmentFileName(sessionId, hash, stamp) {
   return `${safeIdComponent(sessionId)}.seg-${hash.replace(/[^0-9a-f]/g, "")}${stampPart(stamp)}.txt`;
+}
+function segmentStamp(dir, sessionId, text, stamp) {
+  return existsSync16(join20(dir, segmentFileName(sessionId, segmentHash(text), CORPUS_UNRESOLVED_STAMP))) ? CORPUS_UNRESOLVED_STAMP : stamp;
 }
 function sessionCorpusFileName(sessionId, stamp) {
   return `${safeIdComponent(sessionId)}${stampPart(stamp)}.txt`;
@@ -26818,6 +26822,78 @@ var init_unused_dynamic_stub = __esm(() => {
   unused_dynamic_stub_default = {};
 });
 
+// src/core/context/session-speaker.ts
+var exports_session_speaker = {};
+__export(exports_session_speaker, {
+  DETECTED_PRINCIPAL: () => DETECTED_PRINCIPAL,
+  bankAsSpeaker: () => bankAsSpeaker,
+  speakerOf: () => speakerOf
+});
+import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
+import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
+function readSpeakerSidecar(dir, sessionId) {
+  try {
+    const parsed = JSON.parse(readFileSync22(join24(dir, speakerFileName(sessionId)), "utf8"));
+    return parsed?.version === 1 && typeof parsed.principal === "string" && LABEL_RE.test(parsed.principal) && (parsed.source === "env" || parsed.source === "detected") ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function writeSpeakerSidecar(dir, sessionId, speaker, harness) {
+  if (readSpeakerSidecar(dir, sessionId))
+    return;
+  const record = { version: 1, principal: speaker.principal, source: speaker.source, harness, first_seen: new Date().toISOString() };
+  const file = join24(dir, speakerFileName(sessionId));
+  if (!isOwnMark(file))
+    throw new Error("the user has a file with this name");
+  replaceFile(file, JSON.stringify(record) + `
+`);
+}
+function corpusFileSpeaker(full) {
+  const sidecar = readSpeakerSidecar(dirname11(full), corpusFileSessionId(basename8(full)));
+  return sidecar ? { principal: sidecar.principal } : undefined;
+}
+function speakerOf(full) {
+  const speaker = corpusFileSpeaker(full);
+  return speaker ? { speaker } : {};
+}
+function sessionHasCorpusFiles(dir, sessionId) {
+  const id = speakerFileName(sessionId).slice(0, -SPEAKER_SIDECAR_SUFFIX.length);
+  try {
+    return readdirSync6(dir).some((name) => name.endsWith(".txt") && corpusFileSessionId(name) === id);
+  } catch {
+    return false;
+  }
+}
+function bankAsSpeaker(dir, sessionId, speaker, harness) {
+  if (speaker.kind === "skip")
+    return { bank: "skip", reason: "capture_opt_out", reasons: [] };
+  const recorded = readSpeakerSidecar(dir, sessionId);
+  if (speaker.kind === "owner")
+    return { bank: true, reasons: recorded ? ["speaker_mismatch"] : [] };
+  const reasons = speaker.invalid ? ["speaker_label_invalid"] : [];
+  if (!recorded && sessionHasCorpusFiles(dir, sessionId))
+    return { bank: "failed", reason: "speaker_mismatch", reasons };
+  if (recorded && recorded.principal !== speaker.principal)
+    reasons.push("speaker_mismatch");
+  try {
+    writeSpeakerSidecar(dir, sessionId, speaker, harness);
+  } catch {
+    return { bank: "failed", reason: "speaker_write_failed", reasons };
+  }
+  return { bank: true, reasons };
+}
+var DETECTED_PRINCIPAL = "agent-launched", LABEL_RE, RESERVED, ANCESTRY_SNAPSHOT_MAX_BYTES, REMOTE_CONTROL_SUBCOMMANDS;
+var init_session_speaker = __esm(() => {
+  init_spawn();
+  init_corpus_marks();
+  init_corpus_segments();
+  LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+  RESERVED = new Set(["off", "owner"]);
+  ANCESTRY_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024;
+  REMOTE_CONTROL_SUBCOMMANDS = new Set(["remote-control", "rc", "remote", "sync", "bridge"]);
+});
+
 // src/core/context/session-state.ts
 var exports_session_state = {};
 __export(exports_session_state, {
@@ -27057,78 +27133,6 @@ var init_session_state = __esm(() => {
   init_engine_capabilities();
   init_read_only_state();
   init_utils();
-});
-
-// src/core/context/session-speaker.ts
-var exports_session_speaker = {};
-__export(exports_session_speaker, {
-  DETECTED_PRINCIPAL: () => DETECTED_PRINCIPAL,
-  bankAsSpeaker: () => bankAsSpeaker,
-  speakerOf: () => speakerOf
-});
-import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
-import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
-function readSpeakerSidecar(dir, sessionId) {
-  try {
-    const parsed = JSON.parse(readFileSync22(join24(dir, speakerFileName(sessionId)), "utf8"));
-    return parsed?.version === 1 && typeof parsed.principal === "string" && LABEL_RE.test(parsed.principal) && (parsed.source === "env" || parsed.source === "detected") ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-function writeSpeakerSidecar(dir, sessionId, speaker, harness) {
-  if (readSpeakerSidecar(dir, sessionId))
-    return;
-  const record = { version: 1, principal: speaker.principal, source: speaker.source, harness, first_seen: new Date().toISOString() };
-  const file = join24(dir, speakerFileName(sessionId));
-  if (!isOwnMark(file))
-    throw new Error("the user has a file with this name");
-  replaceFile(file, JSON.stringify(record) + `
-`);
-}
-function corpusFileSpeaker(full) {
-  const sidecar = readSpeakerSidecar(dirname11(full), corpusFileSessionId(basename8(full)));
-  return sidecar ? { principal: sidecar.principal } : undefined;
-}
-function speakerOf(full) {
-  const speaker = corpusFileSpeaker(full);
-  return speaker ? { speaker } : {};
-}
-function sessionHasCorpusFiles(dir, sessionId) {
-  const id = speakerFileName(sessionId).slice(0, -SPEAKER_SIDECAR_SUFFIX.length);
-  try {
-    return readdirSync6(dir).some((name) => name.endsWith(".txt") && corpusFileSessionId(name) === id);
-  } catch {
-    return false;
-  }
-}
-function bankAsSpeaker(dir, sessionId, speaker, harness) {
-  if (speaker.kind === "skip")
-    return { bank: "skip", reason: "capture_opt_out", reasons: [] };
-  const recorded = readSpeakerSidecar(dir, sessionId);
-  if (speaker.kind === "owner")
-    return { bank: true, reasons: recorded ? ["speaker_mismatch"] : [] };
-  const reasons = speaker.invalid ? ["speaker_label_invalid"] : [];
-  if (!recorded && sessionHasCorpusFiles(dir, sessionId))
-    return { bank: "failed", reason: "speaker_mismatch", reasons };
-  if (recorded && recorded.principal !== speaker.principal)
-    reasons.push("speaker_mismatch");
-  try {
-    writeSpeakerSidecar(dir, sessionId, speaker, harness);
-  } catch {
-    return { bank: "failed", reason: "speaker_write_failed", reasons };
-  }
-  return { bank: true, reasons };
-}
-var DETECTED_PRINCIPAL = "agent-launched", LABEL_RE, RESERVED, ANCESTRY_SNAPSHOT_MAX_BYTES, REMOTE_CONTROL_SUBCOMMANDS;
-var init_session_speaker = __esm(() => {
-  init_spawn();
-  init_corpus_marks();
-  init_corpus_segments();
-  LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-  RESERVED = new Set(["off", "owner"]);
-  ANCESTRY_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024;
-  REMOTE_CONTROL_SUBCOMMANDS = new Set(["remote-control", "rc", "remote", "sync", "bridge"]);
 });
 
 // src/core/facts/ttl-parse.ts
@@ -33870,6 +33874,20 @@ async function rung3SegmentHold(fullPath, name) {
     return (await (await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub))).readCorpusProgress(fullPath))?.windows_done ? "windows_pending" : null;
   return corpusFailureStopped(failing) ? "corpus_window_dead_lettered" : "corpus_window_backoff";
 }
+async function rung3ReadWindow(engine, fullPath, sessionId, source, scrubberMode, overBudget, signal) {
+  await Promise.resolve().then(() => init_unused_dynamic_stub());
+  const { extractionConfigFingerprint } = await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub));
+  const { runNextCorpusWindow } = await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub));
+  const speaker = (await Promise.resolve().then(() => (init_session_speaker(), exports_session_speaker))).speakerOf(fullPath);
+  return runNextCorpusWindow(fullPath, {
+    overBudget,
+    signal,
+    scrubberMode,
+    source,
+    failures: { fingerprint: await extractionConfigFingerprint(engine).catch(() => null) },
+    extract: (text) => runFactsPipeline(text, { engine, sourceId: source.id, sessionId, source: "hook:compact", ...speaker, mode: "inline", remote: false, abortSignal: signal })
+  });
+}
 async function rung3WriterHeld(engine, sourceId) {
   try {
     await (await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub))).assertSourceLegacyWriter(engine, sourceId);
@@ -34008,7 +34026,8 @@ function createGBrainContextEngine(ctx) {
       return { status: "skipped", reason: "empty_window" };
     await Promise.resolve().then(() => init_config());
     const cfg = loadConfig();
-    const { root, dir, stamp, source } = await (await Promise.resolve().then(() => (init_corpus_source(), exports_corpus_source))).openSessionCorpus(await engineCorpusDir(cfg, dbCorpusCache), sessionId, { cwd: workspaceDir, harness: "openclaw" });
+    const { root, dir, stamp: opened, source } = await (await Promise.resolve().then(() => (init_corpus_source(), exports_corpus_source))).openSessionCorpus(await engineCorpusDir(cfg, dbCorpusCache), sessionId, { cwd: workspaceDir, harness: "openclaw" });
+    const stamp = segmentStamp(dir, sessionId, rendered.text, opened);
     const segName = (hash) => segmentFileName(sessionId, hash, stamp);
     if (isOpenClawSubagentKey(params.sessionKey) || isOpenClawSubagentKey(params.sessionTarget?.sessionKey)) {
       const speaker = await Promise.resolve().then(() => (init_session_speaker(), {}));
@@ -34107,11 +34126,6 @@ function createGBrainContextEngine(ctx) {
       const scrubber = await (await Promise.resolve().then(() => (init_noise_scrubber_config(), exports_noise_scrubber_config))).resolveNoiseScrubberConfig(pg);
       if (scrubber.modeReadError)
         return { status: "banked", reason: "noise_config_read_error" };
-      await Promise.resolve().then(() => init_unused_dynamic_stub());
-      const { extractionConfigFingerprint } = await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub));
-      const windows = await Promise.resolve().then(() => (init_unused_dynamic_stub(), {}));
-      const { readFile, stat } = await import("node:fs/promises");
-      const speaker = (await Promise.resolve().then(() => (init_session_speaker(), exports_session_speaker))).speakerOf(fullPath);
       const abort = new AbortController;
       const timer = setTimeout(() => abort.abort(), CHECKPOINT_COMPACT_BUDGET_MS);
       const deadlinePoll = setInterval(() => {
@@ -34120,41 +34134,14 @@ function createGBrainContextEngine(ctx) {
       }, 250);
       let run;
       try {
-        run = await undefined({
-          full: fullPath,
-          fileStat: undefined(await stat(fullPath)),
-          raw: await readFile(fullPath, "utf-8"),
-          maxWindows: 1,
-          overBudget: deadlineHit,
-          signal: abort.signal,
-          scrubberMode: scrubber.mode,
-          source: { id: sourceId, incarnation: fileSource.incarnation },
-          failures: { fingerprint: await extractionConfigFingerprint(pg).catch(() => null) },
-          extract: (text) => runFactsPipeline(text, {
-            engine: pg,
-            sourceId,
-            sessionId,
-            source: "hook:compact",
-            ...speaker,
-            mode: "inline",
-            remote: false,
-            abortSignal: abort.signal
-          })
-        });
+        run = await rung3ReadWindow(pg, fullPath, sessionId, { id: sourceId, incarnation: fileSource.incarnation }, scrubber.mode, deadlineHit, abort.signal);
       } finally {
         clearTimeout(timer);
         clearInterval(deadlinePoll);
       }
-      if (abort.signal.aborted || run.status === "aborted")
-        return { status: "banked", reason: "aborted" };
-      if (run.status === "unavailable")
-        return { status: "banked", reason: "extract_skipped_chat_unavailable" };
-      if (run.status === "backoff" || run.status === "dead_lettered")
-        return { status: "banked", reason: "facts_refused" };
-      if (run.status === "contended")
-        return { status: "banked", reason: "claimed_elsewhere" };
-      if (run.status === "source_changed")
-        return { status: "banked", reason: "corpus_source_changed" };
+      const unread = abort.signal.aborted ? "aborted" : (await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub))).UNREAD_WINDOW_REASONS[run.status];
+      if (unread)
+        return { status: "banked", reason: unread };
       const r = run.result;
       const verified = [];
       for (const slug of r.entity_slugs) {
