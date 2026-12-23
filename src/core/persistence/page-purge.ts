@@ -426,7 +426,7 @@ export interface PurgedPageSweep {
   derivedTombstonedClaims?: string[];
   derivedTombstonedHashes?: string[];
   derivedNeedlesTruncated?: boolean;
-  /** The erased page was just copied for the owner: its copies and stored files stay. Otherwise every copy of it goes. */
+  /** The erased page was just copied for the owner, so its copies and stored files stay, or a replay drops the copies itself. Otherwise every copy of it goes. */
   keepCopy?: boolean;
 }
 

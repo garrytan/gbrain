@@ -17,6 +17,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { listKeptPages, readKeptRows } from '../src/core/persistence/kept-pages.ts';
+import { restoreKeptPage } from '../src/core/persistence/kept-restore.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { openCopyableBrain, type CopyableBrain } from './helpers/copyable-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -87,6 +88,45 @@ for (const backend of testBackends()) {
     expect(left.map(copy => copy.slug).sort()).toEqual([LIST, PLAN]);
     expect(String(left.find(copy => copy.slug === PLAN)!.rows.pages![0]!.compiled_truth)).toContain('The new plan.');
     expect(left.find(copy => copy.slug === LIST)!.rows.links!.map(link => link.context)).toEqual(['See the new plan']);
+  });
+
+  it('a page purge replayed after a restore keeps the copy of another page that was given the name since', async (brain, replay) => {
+    await put(brain.engine, LIST, 'A list.');
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await put(brain.engine, PLAN, 'The old plan.');
+    await purgePage(brain.engine, PLAN);
+
+    await restored.updateSlug(LIST, PLAN, { sourceId: 'default' });
+    await put(restored, PLAN, 'The new plan.');
+    await night(restored, PLAN);
+    await replay(restored, archivedAt);
+    expect((await copies(restored)).map(copy => String(copy.rows.pages![0]!.compiled_truth).trim())).toEqual(['The new plan.']);
+  });
+
+  for (const back of [true, false]) it(`a page purge replayed after a restore drops the purged page's copy, ${back ? 'also when the page is back' : 'made since,'} and keeps a newer one`, async (brain, replay) => {
+    await put(brain.engine, PLAN, 'The old plan.');
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await purgePage(brain.engine, PLAN);
+
+    await night(restored, PLAN);
+    const [old] = await listKeptPages(restored);
+    await put(restored, PLAN, 'The new plan.');
+    await night(restored, PLAN);
+    if (back) await restoreKeptPage({ engine: restored, config: {}, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, old!.id);
+    expect(await copies(restored)).toHaveLength(2);
+    await replay(restored, archivedAt);
+    expect((await copies(restored)).map(copy => String(copy.rows.pages![0]!.compiled_truth).trim())).toEqual(['The new plan.']);
+    expect(await restored.executeRaw('SELECT slug FROM pages WHERE slug = $1', [PLAN])).toEqual([]);
+  });
+
+  it('a page purge replayed after a restore drops the copy of the purged page when it was edited since', async (brain, replay) => {
+    await put(brain.engine, PLAN, 'The old plan.');
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await purgePage(brain.engine, PLAN);
+    await put(restored, PLAN, 'The old plan, edited.');
+    await night(restored, PLAN);
+    await replay(restored, archivedAt);
+    expect(await copies(restored)).toEqual([]);
   });
 
   it('a fact purge takes its linked timeline entry out of a copy', async ({ engine }) => {

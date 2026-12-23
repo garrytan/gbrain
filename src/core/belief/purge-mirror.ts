@@ -54,7 +54,7 @@ import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge }
 import { rebuildPendingPageProjections, type ProjectionRebuildFailure } from '../page-state/projections.ts';
 import { redactRequestIntents, sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
 import { dropKeptLinkedEntries, keptClaimTexts, redactKeptClaims } from '../persistence/kept-claims.ts';
-import { closeKeptDerived, dropKeptPages } from '../persistence/kept-pages.ts';
+import { closeKeptDerived, dropReplayedCopies } from '../persistence/kept-pages.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
@@ -258,6 +258,7 @@ export interface DeferredCoverageRestored {
 
 /** What one replay run shares across its purges: the stores the restored archive has, the journal census, and rewritten target pages needing post-commit projection rebuilds. */
 interface ReplayRun {
+  archivedAt: string;
   present: ReadonlySet<string>;
   reasons: boolean;
   census: Map<string, { targets: IntentRedactionTarget[]; pendingTargets: IntentRedactionTarget[]; sweptNeedles: Set<string>; complete: boolean }>;
@@ -335,7 +336,7 @@ async function readReplayedFact(tx: BrainEngine, intent: PurgeMirrorIntent): Pro
  * the source's request journal then finds every terminal and pending request carrying any of them. Uncapped: a restore
  * runs offline, so it has no budget.
  */
-async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[], ledger: boolean): Promise<ReplayRun> {
+async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[], ledger: boolean, archivedAt: string): Promise<ReplayRun> {
   const { PURGE_SWEEP_STORES, readPurgeClaims } = await import('../persistence/page-purge.ts');
   const checkedTables = [
     ...PURGE_SWEEP_STORES,
@@ -356,7 +357,7 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
   const [reasonColumn] = await tx.executeRaw<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'page_versions' AND column_name = 'change_reason') AS present`);
   const census = new Map<string, { targets: IntentRedactionTarget[]; pendingTargets: IntentRedactionTarget[]; sweptNeedles: Set<string>; complete: boolean }>();
   const rebuiltBySource = new Map<string, ReplayedPurgeSourceRebuild>();
-  if (!present.has('persistence_requests')) return { present, reasons: false, census, rebuiltBySource, facts: new Map() };
+  if (!present.has('persistence_requests')) return { archivedAt, present, reasons: false, census, rebuiltBySource, facts: new Map() };
   if (intents.length && present.has('persistence_brain')) await declarePersistenceProtocol(tx);
   const groups = new Map<string, Array<{ key: string; claims: string[] }>>();
   const walkable = present.has('derivation_inputs');
@@ -398,7 +399,7 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
       });
     }
   }
-  return { present, reasons: reasonColumn?.present === true, census, rebuiltBySource, facts: new Map() };
+  return { archivedAt, present, reasons: reasonColumn?.present === true, census, rebuiltBySource, facts: new Map() };
 }
 
 /** A replayed purge whose sweep could not cover every store: the restore stops and names it, never reporting a partial sweep as replayed. */
@@ -545,7 +546,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
           derivedFactIds: pageReplayDerivedFactIds,
           derivedTombstonedClaims: pageReplayDerivedClaims,
           derivedTombstonedHashes: pageReplayDerivedHashes,
-          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !pageReplayNeedles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present });
+          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !pageReplayNeedles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present, keepCopy: true });
         if (!swept.complete) throw replayIncomplete(intent);
         if (run.present.has('config')) await takeOffReplayed(tx, src, { facts: factIds, takes: takeIds, pages: [restored.id] });
         await deletePurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, claims: pageReplaySegmentClaims, origin: restored, present: run.present });
@@ -759,7 +760,10 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   await removeRows();
   if (run.present.has('kept_pages')) {
     // The archive may hold the purged text in an erased page's copy only, so the purge's hashes are looked up there as well.
-    if (intent.scope === 'page' && intent.slug) await dropKeptPages(tx, src, { slugs: [intent.slug], before: intent.recorded_at });
+    if (intent.scope === 'page' && intent.slug) {
+      await dropReplayedCopies(tx, src, { slug: intent.slug, pageId: intent.page_id, purgedAt: intent.recorded_at, archivedAt: run.archivedAt, hashes: intent.content_hashes ?? [],
+        ...(ledger ? { lifetimes } : {}), restoredId: restoredPage?.id });
+    }
     const stated = intent.scope === 'fact' ? claims : pageReplayDerivedClaims;
     await redactKeptClaims(tx, src, [...new Set([...stated, ...await keptClaimTexts(tx, src, intent.scope === 'fact' ? intent.facts.map(f => f.fact_hash) : pageReplayDerivedHashes)])]);
   }
@@ -928,7 +932,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
       if (replayFault === 'skip_replay') continue;
       pending.push({ intent, replay: committed.has(intent.request) || replayFault === 'replay_uncommitted' });
     }
-    const run = await replayRun(tx, pending.filter(p => p.replay).map(p => p.intent), ledger);
+    const run = await replayRun(tx, pending.filter(p => p.replay).map(p => p.intent), ledger, input.archivedAt);
     const priorMarkers = new Map<string, PendingPurgeReplayMarker>();
     // Resume ONLY work a prior purge replay recorded in config (coverage-independent; never touches unrelated archived live sweeps or unrelated unsealed pages).
     if (hasConfig && sources.length) {
