@@ -8,6 +8,7 @@ import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { execFileSync } from './spawn.ts';
+import type { BrainEngine } from './engine.ts';
 import { gitChildEnv } from './git-env.ts';
 import { buildGitInvocation } from './sync-git.ts';
 import { hasUppercaseMarkdownExtension, isMarkdownFilePath, slugifyPath, type SyncManifest } from './sync.ts';
@@ -38,21 +39,35 @@ export function readUppercaseMarkdown(root: string): UppercaseMarkdown {
 }
 
 /**
- * `manifest` with every rename away from such a file (`other.MD` to `other.md`) named after the note whose page it still is
- * (`plan.md`), so the page moves with it. `blobs` says at which path in `base` each of those old sides is read.
+ * `manifest` with every deletion of such a file, and every rename of one to a synced name, also given the path its page
+ * still records (`plan.md` for `plan.MD` or `other.MD`), so the page goes or moves with its file. Only a live page that
+ * records that path counts, and only when no file is there. `blobs` says where in `base` each such note is read.
  */
-export function renamesFromUppercase(root: string, base: string, target: string | null, manifest: SyncManifest): { manifest: SyncManifest; blobs: Map<string, string> } {
-  const blobs = new Map<string, string>();
-  if (!manifest.renamed.some(rename => hasUppercaseMarkdownExtension(rename.from) && isMarkdownFilePath(rename.to))) return { manifest, blobs };
+export async function followUppercaseMarkdown(engine: Pick<BrainEngine, 'executeRaw'>, root: string, base: string, target: string | null, manifest: SyncManifest,
+  opts: { sourceId: string; sourcePathOf?: (path: string) => string }): Promise<{ manifest: SyncManifest; blobs: Map<string, string> }> {
+  const blobs = new Map<string, string>(), pathOf = opts.sourcePathOf ?? ((path: string) => path);
+  const deleted = manifest.deleted.filter(hasUppercaseMarkdownExtension);
+  const moved = manifest.renamed.filter(rename => hasUppercaseMarkdownExtension(rename.from) && isMarkdownFilePath(rename.to));
+  if (deleted.length + moved.length === 0) return { manifest, blobs };
   const renames = uppercaseRenames(root, base);
-  const taken = (path: string) => target === null ? existsSync(join(root, path)) : run(root, ['ls-tree', '--name-only', target, '--', path]) !== '';
-  const renamed = manifest.renamed.map(rename => {
-    const from = hasUppercaseMarkdownExtension(rename.from) && isMarkdownFilePath(rename.to) ? renames.origin(rename.from) : null;
-    if (from === null || blobs.has(from) || taken(from)) return rename;
-    blobs.set(from, rename.from);
-    return { ...rename, from };
-  });
-  return { manifest: { ...manifest, renamed }, blobs };
+  const candidates = new Map([...moved.map(rename => rename.from), ...deleted].map(file => {
+    const stem = file.replace(/\.mdx?$/i, ''), origin = renames.origin(file);
+    return [file, [...new Set([...(origin === null ? [] : [origin]), `${stem}.md`, `${stem}.mdx`])]] as const;
+  }));
+  const paths = [...new Set([...candidates.values()].flat())];
+  const pages = await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND source_path = ANY($2::text[])',
+    [opts.sourceId, [...new Set(paths.flatMap(path => [path, pathOf(path)]))]]);
+  const recorded = new Set(pages.map(page => page.source_path));
+  const free = (path: string) => (recorded.has(path) || recorded.has(pathOf(path))) && !existsSync(join(root, path))
+    && (target === null || run(root, ['ls-tree', '--name-only', target, '--', path]) === '');
+  const noteOf = (file: string) => {
+    const path = candidates.get(file)!.find(path => !blobs.has(path) && free(path));
+    if (path !== undefined) blobs.set(path, file);
+    return path;
+  };
+  const renamed = manifest.renamed.map(rename => moved.includes(rename) ? { ...rename, from: noteOf(rename.from) ?? rename.from } : rename);
+  const gone = deleted.flatMap(file => noteOf(file) ?? []);
+  return { manifest: { ...manifest, renamed, deleted: [...manifest.deleted, ...gone] }, blobs };
 }
 
 /** One rename onto a file with such an extension. `commit` is null for a rename that is not committed. */
@@ -129,13 +144,13 @@ function uncommittedRenames(root: string): UppercaseRename[] {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-/** Reads `--raw -z` output. A note deleted in the change that added a file with its exact bytes counts too: Git pairs each file only once. */
+/** Reads `--raw -z` output. A note deleted in the change that added a file with its exact bytes, or its name, counts too: Git pairs each file only once. */
 function parseRenames(text: string): UppercaseRename[] {
   const renames: UppercaseRename[] = [], fields = text.split('\0');
   let commit: string | null = null, gone: Array<[string, string]> = [], added: Array<[string, string]> = [];
   const close = () => {
     const paired = new Set(renames.filter(rename => rename.commit === commit).map(rename => rename.from));
-    for (const [from, blob] of gone) for (const [to, other] of added) if (blob === other && !paired.has(from)) renames.push({ commit, from, to });
+    for (const [from, blob] of gone) for (const [to, other] of added) if ((blob === other && !EMPTY_BLOBS.has(blob) || name(from) === name(to)) && !paired.has(from)) renames.push({ commit, from, to });
     gone = []; added = [];
   };
   for (let i = 0; i < fields.length; i++) {
@@ -144,7 +159,7 @@ function parseRenames(text: string): UppercaseRename[] {
     const [, , before, after, status] = field.split(' ') as [string, string, string, string, string];
     const from = fields[++i]!, to = status.startsWith('R') ? fields[++i]! : from;
     if (status.startsWith('R') && hasUppercaseMarkdownExtension(to)) renames.push({ commit, from, to });
-    if (/^[DR]/.test(status) && !EMPTY_BLOBS.has(before)) gone.push([from, before]);
+    if (/^[DR]/.test(status)) gone.push([from, before]);
     if (/^[AR]/.test(status) && hasUppercaseMarkdownExtension(to)) added.push([to, after]);
   }
   close();

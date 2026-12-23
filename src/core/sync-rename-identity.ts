@@ -38,7 +38,7 @@ import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from './hardened-git.ts';
 import { explicitMarkdownTitle } from './markdown.ts';
 import { isMarkdownFilePath, resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason, type RenameSideSource, type SyncManifest } from './sync.ts';
-import { renamesFromUppercase } from './uppercase-markdown.ts';
+import { followUppercaseMarkdown } from './uppercase-markdown.ts';
 import { computeSyncDelta, type SyncDeltaResult } from './sync-delta.ts';
 
 const HEAD_BYTES = 64 * 1024;
@@ -323,7 +323,7 @@ export interface ConfirmRenameOpts {
  */
 export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'executeRaw'>, repo: string, base: string, target: string | null,
   given: SyncManifest, opts: ConfirmRenameOpts): Promise<ConfirmedManifest> {
-  const { manifest, blobs } = renamesFromUppercase(repo, base, target, given);
+  const { manifest, blobs } = await followUppercaseMarkdown(engine, repo, base, target, given, opts);
   if (!needsRenameConfirmation(manifest)) return manifest;
   const readable = (path: string) => isMarkdownFilePath(path) && !path.includes('\n');
   const basePaths = [...new Set([...manifest.deleted, ...manifest.renamed.map(rename => rename.from)].filter(readable))];

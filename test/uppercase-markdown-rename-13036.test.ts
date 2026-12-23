@@ -276,8 +276,49 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
         unlinkSync(join(s.root, 'notes/back.md')); unlinkSync(join(s.root, 'notes/other.MD')); commit(s.root);
         await s.sync();
         expect((await s.page('notes/back')).deleted).toBe(true);
-        await s.sync({ full: true });
         expect((await s.page('notes/plan')).deleted).toBe(true);
+      });
+
+      for (const rewritten of [false, true]) it(`a page kept as plan.MD goes when that file is deleted, and moves when it is renamed${rewritten ? ', also after a rewrite in the rename' : ''}`, async () => {
+        const words = 'A second note with enough text of its own for Git to pair both names.';
+        const s = await planned({ 'notes/gone.md': note('Gone', words) });
+        for (const name of ['plan', 'gone']) git(s.root, 'mv', `notes/${name}.md`, `notes/${name}.MD`);
+        if (rewritten) for (const name of ['plan', 'gone']) write(s.root, `notes/${name}.MD`, `# ${name}\n\n1 2 3 4 5 6 7 8 9 ${name}\n`);
+        commit(s.root);
+        await s.sync(); await s.same();
+        expect((await s.page('notes/gone')).deleted).toBe(false);
+        git(s.root, 'mv', 'notes/plan.MD', 'notes/zzz.MD'); commit(s.root);
+        await s.sync(); await s.same();
+        await s.sync({ full: true }); await s.same();
+        git(s.root, 'rm', '-q', 'notes/gone.MD'); git(s.root, 'mv', 'notes/zzz.MD', 'notes/the-plan.md'); commit(s.root);
+        await s.sync();
+        expect((await s.page('notes/gone')).deleted).toBe(true);
+        expect(await s.page('notes/the-plan')).toMatchObject({ id: s.before.id, deleted: false, takes: 1 });
+        expect(await s.page('notes/plan')).toBeUndefined();
+      });
+
+      it('deleting plan.MD leaves a page saved without a file after the page of the note was removed', async () => {
+        const s = await planned();
+        git(s.root, 'mv', 'notes/plan.md', 'notes/plan.MD'); commit(s.root);
+        await s.sync(); await s.same();
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw("DELETE FROM pages WHERE source_id=$1 AND slug='notes/plan'", [s.id]);
+        await s.dbPage('notes/plan');
+        const saved = await s.page('notes/plan');
+        git(s.root, 'rm', '-q', 'notes/plan.MD'); commit(s.root);
+        await s.sync(); expect(await s.page('notes/plan')).toEqual(saved);
+      });
+
+      it('a note deleted as plan.MD and written again under another name with the same id is handled as it is for plan.md', async () => {
+        const outcome = async (from: string) => {
+          const s = await planned({ 'notes/plan.md': id(text) });
+          if (from !== 'notes/plan.md') { git(s.root, 'mv', 'notes/plan.md', from); commit(s.root); await s.sync(); }
+          git(s.root, 'rm', '-q', from); write(s.root, 'notes/again.md', id('Entirely different words that share nothing, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15.')); commit(s.root);
+          await s.sync();
+          const [old, again] = [await s.page('notes/plan'), await s.page('notes/again')];
+          return { old: old && { deleted: old.deleted, takes: old.takes }, again: { deleted: again.deleted, takes: again.takes, samePage: again.id === s.before.id } };
+        };
+        expect(await outcome('notes/plan.MD')).toEqual(await outcome('notes/plan.md'));
       });
 
       it('a rename on a branch that master edited before the merge keeps the page', async () => {
