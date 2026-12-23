@@ -63,10 +63,11 @@ async function waitForDetached(b: Box) {
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 
 describe('a hook run from a checkout whose bunfig.toml preloads code never runs that preload', () => {
-  test('control: script-mode gbrain started in that checkout runs the preload (the hole the launcher closes)', () => {
+  test('control: a plain bun start in that checkout runs the preload, and the gbrain link does not', () => {
     const b = box();
-    const r = runHook(b, `${b.gbrain} --version`);
-    expect(r.exitCode).toBe(0);
+    expect(runHook(b, `${b.gbrain} --version`).exitCode).toBe(0);
+    expect(existsSync(b.marker)).toBe(false);
+    expect(runHook(b, `bun ${CLI} --version`).exitCode).toBe(0);
     expect(existsSync(b.marker)).toBe(true);
   });
 
@@ -190,8 +191,7 @@ describe('hooks written before the launcher: doctor flags them, post-upgrade mov
     mkdirSync(dirname(settings), { recursive: true });
     writeFileSync(settings, JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: old, timeout: 15, _gbrain: TURN_RULE_MARKER }] }] } }));
     expect(runHook(b, old).exitCode).toBe(0);
-    expect(existsSync(b.marker)).toBe(true);
-    rmSync(b.marker);
+    expect(existsSync(b.marker)).toBe(false); // the old entry starts in the session folder, but gbrain no longer reads its bunfig.toml
     await withEnv(env(b), async () => {
       expect(hookLauncherProblem('claude-code')).toMatchObject({ lane: 'turn-rule', reason: 'session_cwd' });
       const lines: string[] = [];

@@ -19,6 +19,10 @@ const filesystemLeases = new AsyncLocalStorage<Array<{ key: string; lost: boolea
 export function isForeignManagedRead(): boolean {
   return heldRoots.getStore()?.some(held => held.active && held.foreignManagedRead === true) === true;
 }
+/** Runs `fn` outside any source lock its caller holds, for work that outlives the caller and takes its own locks. */
+export function outsideSourceFilesystem<T>(fn: () => T): T {
+  return heldRoots.exit(() => filesystemLeases.exit(() => filesystemSignal.exit(fn)));
+}
 export function currentSourceFilesystemSignal(): AbortSignal | undefined {
   const local = filesystemSignal.getStore(), job = currentJobSignal();
   return local && job && local !== job ? AbortSignal.any([local, job]) : local ?? job;

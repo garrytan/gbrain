@@ -59,7 +59,7 @@ import {
   renderAmbientInstructionBlock,
   stripAmbientWritebackBlockAt,
 } from './instructions-block.ts';
-import { harnessTurnRuleHosts, removeHarnessBrainFirst, removeHarnessTurnHooks, turnRuleConsentLine, writeHarnessBrainFirst, writeHarnessTurnHooks } from './harness-brain-first.ts';
+import { harnessFilesUnreadable, harnessTurnRuleHosts, removeHarnessBrainFirst, removeHarnessTurnHooks, turnRuleConsentLine, writeHarnessBrainFirst, writeHarnessTurnHooks } from './harness-brain-first.ts';
 import { removeHarnessSkillsIndex, writeHarnessSkillsIndex } from './harness-skills-index.ts';
 import { isSkillLoading, skillsOutcomeFailed, type SkillLoading } from '../setup/skills-block.ts';
 import { createEngine } from '../engine-factory.ts';
@@ -74,7 +74,9 @@ import {
   redactToken,
   validateToken,
 } from '../mcp-registration.ts';
-import { carryLegacyGrant, mintLegacyToken, readActiveTokenPermissions, readActiveTokenPrivatePages, revokeLegacyTokenById, uncarriedPrivatePagesNote, type MintedLegacyToken } from '../token-mint.ts';
+import { revokeLegacyTokenById } from '../token-mint.ts';
+import { checkCarriedTokens, harnessOperationSnapshot, mintedTokenNotes, mintHarnessToken, planTokenCarries, tokensBeforeMint, type MintedHarnessToken, type TokenCarry } from './harness-token.ts';
+export { mintHarnessToken } from './harness-token.ts';
 import { generateToken } from '../utils.ts';
 import { readCredentials, writeCredentials, type HarnessCredentials } from '../harness/credentials.ts';
 import { installSharedSkillsConnection, type SharedSkillsConnectionOptions } from '../harness/shared-skills.ts';
@@ -88,7 +90,10 @@ import {
   deleteHarnessReceipt,
   guardHarnessReceiptOverwrite,
   harnessReceiptPath,
+  harnessReceiptProblem,
+  harnessReceiptStateForInstall,
   readHarnessReceiptState,
+  REVOKE_EARLIER_TOKEN,
   writeHarnessReceipt,
   type HarnessReceipt,
   type HarnessTarget,
@@ -350,9 +355,11 @@ export interface HarnessDeps {
     scopes: string[];
     sourceGrant?: string[];
     allowedOperations?: string[];
-    /** #5893: rotate from this token id, carrying its grants (carryLegacyGrant). */
-    carry?: { fromId: string; explicitSource: boolean; policyAdded: string[] };
-  }) => Promise<MintedLegacyToken>;
+    /** #5893: the earlier token this one takes over from, with every limit it has (mintReplacementToken). */
+    carry?: TokenCarry;
+  }) => Promise<MintedHarnessToken>;
+  /** Read-only, before the first write: throws when an earlier token cannot tell what its replacement may do. */
+  checkCarriedTokens?: (carries: TokenCarry[]) => Promise<void>;
   installSharedSkills?: (credentials: HarnessCredentials, options: SharedSkillsConnectionOptions) => Promise<{
     status: string; reason?: string; retained_files?: string[]; next_action?: string; remote_membership_pending?: boolean;
   }>;
@@ -407,6 +414,7 @@ export function resolveHarnessDeps(deps: HarnessDeps): Required<Omit<HarnessDeps
     opencodeAgentsPath: deps.opencodeAgentsPath ?? join(dirname(deps.opencodeConfig ?? opencodeGlobalConfigPath()), 'AGENTS.md'),
     loadFileConfig: deps.loadFileConfig ?? loadConfigFileOnly,
     mint: deps.mint ?? mintHarnessToken,
+    checkCarriedTokens: deps.checkCarriedTokens ?? (deps.mint ? async () => {} : checkCarriedTokens),
     installSharedSkills: deps.installSharedSkills ?? installSharedSkillsConnection,
     nativeSkillsDir: deps.nativeSkillsDir ?? ((host) => {
       const config = host === 'claude-code' ? deps.userSettingsPath : host === 'codex' ? deps.codexConfig : deps.opencodeConfig;
@@ -473,47 +481,6 @@ export function harnessDetectDeps(o?: HarnessDetectOverrides): Partial<HarnessDe
   };
 }
 
-/** Production mint: open the configured engine just long enough to insert. */
-export async function mintHarnessToken(opts: Parameters<NonNullable<HarnessDeps['mint']>>[0]): Promise<MintedLegacyToken> {
-  const cfg = loadConfig();
-  if (!cfg) {
-    throw new Error('no brain configured — run `gbrain init` first (the harness wires an EXISTING brain).');
-  }
-  const engineConfig = toEngineConfig(cfg);
-  const engine = await createEngine(engineConfig);
-  await engine.connect(engineConfig);
-  try {
-    let sourceGrant = opts.sourceGrant;
-    if (!sourceGrant) {
-      // [C2] Mirror the stdio lane's federation: no explicit --source →
-      // reads span the federated=true sources, write floor 'default'.
-      try {
-        const { localFederatedSourceIds } = await import('../source-resolver.ts');
-        sourceGrant = await localFederatedSourceIds(engine, 'default', 'seed_default');
-      } catch {
-        sourceGrant = undefined; // historical default floor
-      }
-    }
-    const prior = opts.carry && await readActiveTokenPermissions(engine, opts.carry.fromId);
-    const uncarried = opts.carry && prior !== undefined && await readActiveTokenPrivatePages(engine, opts.carry.fromId) === 'granted_sources' ? { uncarriedPrivatePages: 'granted_sources' as const } : {};
-    if (prior !== undefined && opts.carry && opts.allowedOperations) {
-      const carried = carryLegacyGrant(prior, { ...opts.carry, allowedOperations: opts.allowedOperations,
-        ...(sourceGrant && sourceGrant.length > 0 ? { sourceGrant } : {}) });
-      const minted = await mintLegacyToken(engine, { name: opts.name, scopes: opts.scopes, ...carried });
-      return { ...minted, withheldOperations: carried.withheldOperations, ...uncarried };
-    }
-    return { ...await mintLegacyToken(engine, {
-      name: opts.name,
-      takesHolders: ['world'],
-      scopes: opts.scopes,
-      ...(opts.allowedOperations !== undefined ? { allowedOperations: opts.allowedOperations } : {}),
-      ...(sourceGrant && sourceGrant.length > 0 ? { sourceGrant } : {}),
-    }), ...uncarried };
-  } finally {
-    await engine.disconnect();
-  }
-}
-
 /** The source the hooks + token bind to, and the read grant the token carries. */
 export interface HookSourceBinding {
   source_id: string;
@@ -568,6 +535,8 @@ function defaultPgliteLiveServe(): boolean {
 export function buildConsentBlock(p: {
   tokenName: string;
   tokenSupplied: boolean;
+  /** The new tokens take over from earlier ones, with their limits. */
+  replaces?: boolean;
   scopes: string[];
   url: string;
   wireClaude: boolean;
@@ -600,8 +569,8 @@ export function buildConsentBlock(p: {
       ? `  ${n++}. Use the supplied bearer token — written ${p.skills === 'follow' ? 'into' : 'ONLY into'} the host registrations below ` +
           `${p.skills === 'follow' ? 'and a private 0600 enrollment cleanup credential' : '(gbrain keeps no copy)'}. ` +
           `The remove flow does NOT revoke supplied tokens (they are not ours to revoke).`
-      : `  ${n++}. Mint an independent bearer token per harness under '${p.tokenName}' (scopes: ${p.scopes.join('+')}; sees takes marked 'world'; ` +
-          `reads span this brain's federated sources). Any prior harness token is revoked ` +
+      : `  ${n++}. Mint an independent bearer token per harness under '${p.tokenName}' (${p.replaces ? 'each keeps the limits of the token it replaces'
+          : `scopes: ${p.scopes.join('+')}; sees takes marked 'world'; reads span this brain's federated sources`}). Any prior harness token is revoked ` +
           `only after the new one is wired and verified.`,
   );
   if (p.skills) lines.push(p.skills === 'follow'
@@ -813,12 +782,17 @@ async function cleanupStalePriorTargets(
 }
 
 /** #6661 (D25): a live serve holds this PGLite brain (no mint) and a stopped one fails the health probe: pre-mint with the harness grant, then --token. */
-async function liveServeRefusal(opts: { tokenName: string; follow: boolean; source?: string }): Promise<BootstrapError> {
+async function liveServeRefusal(opts: { tokenName: string; follow: boolean; source?: string; prior: HarnessReceipt | null; earlier: boolean }): Promise<BootstrapError> {
   const scopes = opts.follow ? ['read', 'write', 'skills_member_self'] : ['read', 'write'];
   const operations = await harnessOperationSnapshot(opts.follow);
-  const steps = ['stop the serve that holds this brain', `gbrain auth create ${opts.tokenName} --scopes ${scopes.join(',')}`,
-    `gbrain auth rescope --token ${opts.tokenName} --operations ${operations.join(',')}${opts.source ? ` --sources ${opts.source}` : ''}`,
-    'start `gbrain serve --http` again', 're-run this `gbrain bootstrap harness` command with --token <the token step 2 printed>'];
+  const current = [...new Set([opts.prior?.token, ...Object.values(opts.prior?.harness_tokens ?? {})].flatMap(t => t?.minted && t.id ? [t.id] : []))];
+  const sources = opts.source ?? (opts.earlier ? '<the sources the current token reads>' : undefined);
+  const show = !opts.earlier ? [] : current.length ? current.map(id => `gbrain auth rescope --id ${id} (shows what the current token may do)`)
+    : ['gbrain auth list (shows the id of the current token), then gbrain auth rescope --id <its id> (shows what it may do)'];
+  const steps = ['stop the serve that holds this brain', ...show, `gbrain auth create ${opts.tokenName} --scopes ${scopes.join(',')}`,
+    `gbrain auth rescope ${opts.earlier ? '--id <the id gbrain auth list shows for the new token>' : `--token ${opts.tokenName}`} --operations ${operations.join(',')}${sources ? ` --sources ${sources}` : ''}`,
+    ...(opts.earlier ? ['give the new token every other limit step 2 showed, the narrower one where two tokens differ: gbrain auth rescope --id <new token> with the options gbrain auth --help lists, and gbrain auth set-min-trust <new token> <tier>'] : []),
+    'start `gbrain serve --http` again', `re-run this \`gbrain bootstrap harness\` command with --token <the token step ${show.length + 2} printed>`];
   return new BootstrapError('LIVE_SERVE', 'a live `gbrain serve` holds this PGLite brain, so the harness cannot mint a token, and with the serve ' +
     `stopped its health check fails. Pre-mint the token with the harness grant (scopes ${scopes.join(',')} and its operation list), then use ` +
     `--token:\n${steps.map((step, i) => `  ${i + 1}. ${step}`).join('\n')}\n(Postgres brains mint fine while the serve runs.)`, { details: { steps, scopes, operations } });
@@ -827,24 +801,6 @@ async function liveServeRefusal(opts: { tokenName: string; follow: boolean; sour
 /** The engine could not open because a live serve holds the PGLite brain (vs any other failure). */
 function isLiveServeFailure(msg: string, d: Pick<Required<HarnessDeps>, 'pgliteLiveServe'>): boolean {
   return /already open through `gbrain serve`|LiveServeLockError/i.test(msg) || d.pgliteLiveServe();
-}
-
-/** #5893: the token a host's rotation carries grants from, with the operations a skills-policy change adds. */
-async function rotationCarry(prior: HarnessReceipt | null | undefined, host: HarnessTarget['host'], explicitSource: boolean, allowedOperations: string[]) {
-  const fromId = prior?.harness_tokens?.[host]?.minted ? prior.harness_tokens[host]!.id : prior?.token.minted ? prior.token.id : undefined;
-  if (!prior || !fromId) return undefined;
-  const priorSnapshot = await harnessOperationSnapshot(prior.skills_policy === 'follow');
-  return { fromId, explicitSource, policyAdded: allowedOperations.filter(op => !priorSnapshot.includes(op)) };
-}
-
-function withheldOperationsNote(name: string, count: number): string {
-  return `token ${name}: carried the previous grants; ${count} newer operation(s) withheld — preview with \`gbrain auth rescope-token ${name} --refresh-operations\`.`;
-}
-
-async function harnessOperationSnapshot(follow: boolean): Promise<string[]> {
-  const [{ operations }, { addedOnlyByName }] = await Promise.all([import('../operations.ts'), import('../ops/execution-prerequisites.ts')]);
-  return operations.filter(op => !op.localOnly && (op.scope === 'read' || op.scope === 'write') && !addedOnlyByName(op.name) &&
-    (op.requiredScopes ?? []).every(scope => follow && scope === 'skills_member_self')).map(op => op.name).sort();
 }
 
 async function leaveHarnessSkills(
@@ -1008,13 +964,23 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   // 3. Consent (connect --install shape; never the interview/A8 ledger).
   const wireHooks = wireClaude && !flags.noHooks && !registrarMode; // Codex capture below: same consent, never registrar
   const wireCodexCapture = wireCodex && !flags.noHooks && !flags.noCapture && !registrarMode;
-  const priorState = readHarnessReceiptState(d.gbrainHome);
+  const priorState = harnessReceiptStateForInstall(d.gbrainHome, flags.source);
   const prior = priorState.state === 'ok' ? priorState.receipt : null;
+  const hosts: HarnessTarget['host'][] = [...(wireClaude ? ['claude-code' as const] : []), ...(wireCodex ? ['codex' as const] : []), ...(wireOpencode ? ['opencode' as const] : [])];
+  // A re-run without --source keeps the source an earlier run named.
+  const source = flags.source ?? (prior && !registrarMode && (prior.source_named ?? prior.source_id !== 'default') ? prior.source_id : undefined);
   const skillsPolicy = flags.skills ?? prior?.skills_policy ?? (priorState.state === 'absent' ? 'follow' : 'memory-only');
+  const allowedOperations = await harnessOperationSnapshot(skillsPolicy === 'follow');
+  const liveServe = () => liveServeRefusal({ tokenName: flags.tokenName, follow: skillsPolicy === 'follow', source: flags.source, prior, earlier: priorState.state !== 'absent' });
+  const carries = flags.token !== undefined ? new Map<HarnessTarget['host'], TokenCarry>() : await planTokenCarries({
+    record: prior, firstInstall: priorState.state === 'absent', hosts, explicitSource: !!flags.source, allowedOperations,
+    bearerOf: host => hostBearer({ host, name: flags.name, path: host === 'codex' ? d.codexConfig : d.opencodeConfig }, prior?.url ?? url, d),
+  }, d);
   const hookScope = flags.projects.length > 0 ? `${flags.projects.length} project dir(s)` : 'user scope';
   const consent = buildConsentBlock({
     tokenName: flags.tokenName,
     tokenSupplied: flags.token !== undefined,
+    replaces: carries.size > 0,
     scopes: skillsPolicy === 'follow' ? ['read', 'write', 'skills_member_self'] : ['read', 'write'],
     skills: skillsPolicy,
     url,
@@ -1032,6 +998,8 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     ...(instructionsPaths.length > 0 ? { instructionsPaths } : {}),
     turnRuleHosts: harnessTurnRuleHosts({ off: flags.noHooks || registrarMode || flags.noInstructions, wireClaude, claudeHooksWired: wireHooks, wireCodex }),
   });
+  if (harnessFilesUnreadable({ install: { hosts: [...(wireClaude ? ['claude-code' as const] : []), ...(wireCodex ? ['codex' as const] : []), ...(wireOpencode ? ['opencode' as const] : [])], optOut: flags.noInstructions === true, paths: d },
+    ambient: instructionsPaths, stale: wb.enabled ? [] : [d.claudeMemoryPath, d.codexAgentsPath], receipt: prior }, d.logError)) return 1;
   d.log(consent);
   const harnesses = [wireClaude ? 'Claude Code' : null, wireCodex ? 'Codex' : null, wireOpencode ? 'opencode' : null].filter(Boolean).join(', ');
   if (!(await askHarnessConsent({ flags, url, harnesses, skillsPolicy, wireHooks, hookScope }, d))) return CONFIRMATION_REQUIRED_EXIT_CODE;
@@ -1098,24 +1066,21 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     if (registrarMode) {
       bound = { source_id: flags.source ?? 'default', grant: flags.source ? [flags.source] : [] };
       unpinnedHooks = !flags.source;
-    } else bound = await d.resolveHookSource(flags.source ?? null);
+    } else bound = await d.resolveHookSource(source ?? null);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (isResolverUserError(e)) {
       // A typo'd --source / stale GBRAIN_SOURCE or dotfile: minting a token
       // to a phantom scope would "succeed" and then read nothing.
-      throw new BootstrapError('SOURCE_UNRESOLVED', msg);
+      throw new BootstrapError('SOURCE_UNRESOLVED', source && !flags.source ? `${msg} An earlier install named this source; pass --source <id> to choose another.` : msg);
     }
-    if (flags.source) {
+    if (flags.token === undefined && isLiveServeFailure(msg, d)) throw await liveServe(); // before anything is written
+    if (source && (flags.source || flags.token !== undefined)) {
       // The engine could not open (a live PGLite serve + --token is the
       // documented path here); the explicit id is the operator's word.
-      d.logError(`WARNING: could not verify --source '${flags.source}' against the brain (${msg}); binding to it unverified.`);
-      bound = { source_id: flags.source, grant: [flags.source] };
+      d.logError(`WARNING: could not verify --source '${source}' against the brain (${msg}); binding to it unverified.`);
+      bound = { source_id: source, grant: [source] };
     } else if (isLiveServeFailure(msg, d)) {
-      // A live PGLite serve holds the brain. Without a token the mint below
-      // would refuse anyway — refuse HERE with the same two escape hatches, so
-      // the operator never sees a source-resolution error for a lock problem.
-      if (flags.token === undefined) throw await liveServeRefusal({ tokenName: flags.tokenName, follow: skillsPolicy === 'follow' });
       // --token lane (the documented PGLite path): nothing is minted, so the
       // grant is the operator's own token. Leave the hooks UNPINNED — a hook
       // request that names no source resolves through the live serve's own
@@ -1139,15 +1104,13 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     }
   }
   const implicitSource =
-    flags.source || bound.source_id === 'default' || bound.source_id === ALL_SOURCES ? null : bound.source_id;
-  const hookSource: string | null = unpinnedHooks ? null : (flags.source ?? implicitSource ?? 'default');
+    source || bound.source_id === 'default' || bound.source_id === ALL_SOURCES ? null : bound.source_id;
+  const hookSource: string | null = unpinnedHooks ? null : (source ?? implicitSource ?? 'default');
   if (implicitSource) {
     d.log(`binding hooks + token to source '${implicitSource}' (the serve's resolved default; pass --source to override).`);
   }
   const guard = guardHarnessReceiptOverwrite(d.gbrainHome);
-  if (guard.brokenBackupPath) {
-    d.logError(`WARNING: the harness receipt was unreadable; backed it up to ${guard.brokenBackupPath}.`);
-  }
+  if (guard.brokenBackupPath) d.logError(`WARNING: the harness receipt was unreadable; backed it up to ${guard.brokenBackupPath}. ${REVOKE_EARLIER_TOKEN}`);
   const targets: HarnessTarget[] = [];
   if (wireClaude) {
     targets.push({ host: 'claude-code', kind: 'mcp', state: 'pending', scope: 'user', name: flags.name, mechanism: 'claude-cli' });
@@ -1237,6 +1200,9 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     ...(prior?.token.minted && prior.token.id ? [prior.token.id] : []),
     ...Object.values(prior?.harness_tokens ?? {}).flatMap(t => t.minted && t.id ? [t.id] : []),
   ])];
+  // The current token stays on the record until a new one replaces it, and so do the source and the skills policy it goes with.
+  const current = flags.token === undefined && prior?.token.minted ? prior.token.id : undefined;
+  const bindsTo = { source_id: hookSource ?? 'default', source_named: source !== undefined };
   const receipt: HarnessReceipt = {
     harness_receipt_version: 1,
     created_at: new Date().toISOString(),
@@ -1244,15 +1210,16 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     url,
     ...(health.engine ? { engine: health.engine } : {}),
     ...(health.version ? { serve_version: health.version } : {}),
-    source_id: hookSource ?? 'default',
+    ...(current ? { source_id: prior!.source_id, source_named: prior!.source_named } : bindsTo),
     ...(unpinnedHooks ? { source_pinned: false as const } : {}),
     token: {
       name: flags.tokenName,
       minted: flags.token === undefined,
+      ...(current ? { id: current } : {}),
       ...(carriedPreviousIds.length > 0 ? { previous_ids: carriedPreviousIds } : {}),
     },
     skills_policy: skillsPolicy,
-    harness_tokens: {},
+    ...(flags.token !== undefined ? { harness_tokens: { ...prior?.harness_tokens } } : tokensBeforeMint(prior, { firstInstall: priorState.state === 'absent', hosts, name: flags.tokenName, skillsPolicy }, carries)),
     shared_skills: [...(prior?.shared_skills ?? [])],
     targets,
   };
@@ -1267,7 +1234,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   // 5. Token — mint-first [C7]; the receipt already exists [X6].
   let token: string;
   const tokens = new Map<HarnessTarget['host'], string>();
-  const hosts = targets.filter(t => t.kind === 'mcp').map(t => t.host);
+  const tokenLimits: string[] = [];
   if (flags.token !== undefined) {
     token = flags.token;
     for (const host of hosts) {
@@ -1275,10 +1242,9 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
       receipt.harness_tokens![host] = { minted: false, name: flags.tokenName };
     }
   } else {
-    const allowedOperations = await harnessOperationSnapshot(skillsPolicy === 'follow');
     for (const host of hosts) {
-      let minted: MintedLegacyToken;
-      const carry = await rotationCarry(prior, host, !!flags.source, allowedOperations);
+      let minted: MintedHarnessToken;
+      const carry = carries.get(host);
       try {
         minted = await d.mint({
           name: hosts.length === 1 ? flags.tokenName : `${flags.tokenName}-${host}`,
@@ -1290,16 +1256,19 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
           // federated read set (#4897 — the same set search/think read, not a
           // scalar that would hide every federated sibling). Neither → the
           // default mint federates.
-          ...(flags.source || implicitSource ? { sourceGrant: bound.grant } : {}),
+          ...(source || implicitSource ? { sourceGrant: bound.grant } : {}),
         });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        if (isLiveServeFailure(msg, d)) throw await liveServeRefusal({ tokenName: flags.tokenName, follow: skillsPolicy === 'follow', ...(flags.source ? { source: flags.source } : {}) });
+        if (isLiveServeFailure(msg, d)) throw await liveServe();
         throw e;
       }
       tokens.set(host, minted.token);
-      if (minted.withheldOperations?.length) d.log(withheldOperationsNote(minted.name, minted.withheldOperations.length));
-      if (minted.uncarriedPrivatePages) d.log(uncarriedPrivatePagesNote(minted.name, minted.uncarriedPrivatePages));
+      const notes = mintedTokenNotes(minted, { recovering: !carry?.fromId && priorState.state !== 'absent' && flags.source !== undefined, revokes: carriedPreviousIds });
+      notes.info.forEach(d.log);
+      notes.warn.forEach(d.logError);
+      if (minted.limits) tokenLimits.push(`token ${minted.name}: ${minted.limits}`);
+      delete receipt.first_install;
       receipt.harness_tokens![host] = { id: minted.id, name: minted.name, minted: true };
       if (host === hosts[0]) {
         receipt.token.id = minted.id;
@@ -1308,6 +1277,8 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
       save();
     }
     token = tokens.get(hosts[0])!;
+    Object.assign(receipt, bindsTo, { skills_policy: skillsPolicy });
+    save();
   }
 
   const confirm = (t: HarnessTarget) => {
@@ -1702,6 +1673,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     }
   }
   const smokeOk = smoke.ok || (!smoke.ok && smoke.reason === 'tool_error');
+  if (smokeOk) tokenLimits.forEach(d.log);
   if (smoke.ok) {
     d.log(`smoke test: ${smoke.identity}`);
   } else if (smoke.reason === 'tool_error') {
@@ -1839,7 +1811,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     // possible impostor now holds a live credential. Retire it immediately
     // (we minted it, so the engine is reachable); the receipt keeps the id,
     // and a later revoke of an already-revoked id is a no-op.
-    for (const id of new Set(Object.values(receipt.harness_tokens ?? {}).flatMap(t => t.minted && t.id ? [t.id] : []))) {
+    for (const id of new Set(hosts.flatMap(h => { const t = receipt.harness_tokens![h]; return t?.minted && t.id ? [t.id] : []; }))) {
       try {
         await d.revokeById(id);
         d.log(`fresh-minted token revoked (id ${id}) — nothing live leaked to the unverified endpoint.`);
@@ -1978,7 +1950,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
       }
       const credentials: HarnessCredentials = {
         version: 1, mcp_url: url, issuer_url: url.replace(/\/mcp$/, ''), client_id: owned.id ?? `supplied-${host}`,
-        access_token: hostToken, shared_skills: { follow: true, ...(flags.source ? { source_ids: [flags.source] } : {}) },
+        access_token: hostToken, shared_skills: { follow: true, ...(source ? { source_ids: [source] } : {}) },
       };
       try {
         writeCredentials(join(entry.root, 'credentials.json'), credentials);
@@ -1998,14 +1970,15 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
       save();
     }
   }
+  if (allConfirmed && smokeOk) for (const host of Object.keys(receipt.harness_tokens!) as HarnessTarget['host'][]) if (!hosts.includes(host)) delete receipt.harness_tokens![host];
   // #6743: per-id leave-then-revoke; a revoked credential's enrollment is inert (logic in harness-cleanup.ts).
   const cleanup = await convergeHarnessCleanup({ receipt, prior, current: currentSkills, wired: allConfirmed && smokeOk, skillsReady,
     memoryOnly: skillsPolicy === 'memory-only', leave: leaveHarnessSkills, save }, d);
 
   // 10b. Brain-first instructions beside each confirmed MCP entry; 10c. the same rule next to every turn where this lane wires no UserPromptSubmit hook.
   const mcpHosts = hosts.filter((h) => targets.some((t) => t.host === h && t.kind === 'mcp' && t.state === 'confirmed'));
-  writeHarnessBrainFirst({ hosts: mcpHosts, server: flags.name, optOut: flags.noInstructions === true, paths: d, log: d.log });
-  const turnHooks = writeHarnessTurnHooks({ hosts: mcpHosts, claudeHooksWired: wireHooks, noHooks: flags.noHooks || registrarMode, gbrainBin: d.gbrainBin, userSettingsPath: d.userSettingsPath, codexConfig: d.codexConfig, log: d.log, logError: d.logError });
+  const instructionsWritten = writeHarnessBrainFirst({ hosts: mcpHosts, server: flags.name, optOut: flags.noInstructions === true, paths: d, log: d.log, logError: d.logError });
+  const turnHooks = writeHarnessTurnHooks({ hosts: mcpHosts, claudeHooksWired: wireHooks, noHooks: flags.noHooks || registrarMode, optOut: flags.noInstructions === true, gbrainBin: d.gbrainBin, userSettingsPath: d.userSettingsPath, codexConfig: d.codexConfig, log: d.log, logError: d.logError });
   const skillsIndex = writeHarnessSkillsIndex({ hosts: mcpHosts, launcher: flags.gbrainBin ?? d.gbrainBin ?? 'gbrain', optOut: flags.noInstructions === true,
     skillLoading: flags.skillLoading, paths: d, settingsPath: d.userSettingsPath, log: d.log });
   const skillsIndexFailed = skillsIndex.some(skillsOutcomeFailed);
@@ -2032,7 +2005,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     emitJson(
       JSON.stringify(
         {
-          schema_version: 1, ...harnessOutcomeFields(pendingFix, allConfirmed && smokeOk && !skillsIndexFailed),
+          schema_version: 1, ...harnessOutcomeFields(pendingFix, allConfirmed && smokeOk && !skillsIndexFailed && instructionsWritten),
           ...cleanupOutcomeFields(cleanup, !pendingFix && allConfirmed && smokeOk, flags.raw),
           url,
           engine: health.engine ?? null,
@@ -2054,7 +2027,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     );
   }
   const code = pendingFix ? HARNESS_PENDING_VERIFY_EXIT_CODE : allConfirmed && smokeOk && turnHooks.ok ? (cleanup.length ? HARNESS_CLEANUP_PENDING_EXIT_CODE : 0) : 1;
-  return code === 0 && skillsIndexFailed ? 1 : code;
+  return code === 0 && (skillsIndexFailed || !instructionsWritten) ? 1 : code;
 }
 
 // ── Remove [C9/F2/C8] ───────────────────────────────────────────────────────
@@ -2071,13 +2044,11 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
     return 1;
   }
   if (state.state === 'invalid') {
-    d.logError(
-      `the harness receipt at ${harnessReceiptPath(d.gbrainHome)} is unreadable — fix or delete it, then ` +
-        'remove any stragglers by hand (claude mcp remove / the codex config block / hook entries).',
-    );
+    d.logError(`${harnessReceiptProblem(d.gbrainHome, state)} Then remove again, and take out what is left by hand (claude mcp remove / the codex config block / hook entries).`);
     return 1;
   }
   const receipt = state.receipt;
+  if (harnessFilesUnreadable({ receipt }, d.logError)) return 1;
   if (flags.dryRun) return previewHarnessRemoval(receipt, { ...d, gbrainBin: flags.gbrainBin ?? d.gbrainBin });
   const save = () => writeHarnessReceipt(d.gbrainHome, receipt);
   let anyFailed = false;
@@ -2289,11 +2260,11 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
     d.log('current token was supplied via --token — not revoked (not ours to revoke).');
   }
 
-  removeHarnessBrainFirst(flags.name, d.log);
+  const instructionsDone = removeHarnessBrainFirst(flags.name, d.log, d.logError);
   removeHarnessTurnHooks({ userSettingsPath: d.userSettingsPath, codexConfig: d.codexConfig, log: d.log });
   const skillsIndexDone = !removeHarnessSkillsIndex(flags.name, d.log).some(skillsOutcomeFailed);
 
-  if (remaining.length === 0 && tokenDone && skillsDone && skillsIndexDone) {
+  if (remaining.length === 0 && tokenDone && skillsDone && instructionsDone && skillsIndexDone) {
     deleteHarnessReceipt(d.gbrainHome);
     d.log('harness wiring fully removed; receipt consumed.');
     return 0;
@@ -2342,6 +2313,19 @@ export function parseCodexBlockBearer(configText: string, expectedUrl?: string):
   const m = block.match(/^bearer_token\s*=\s*"((?:[^"\\]|\\.)*)"\s*$/m);
   if (!m) return null;
   return m[1].replace(/\\(.)/g, '$1');
+}
+
+/** The bearer an app's own gbrain entry holds, only when that entry points at `url` ([C8]); throws when its settings cannot be read. */
+async function hostBearer(t: Pick<HarnessTarget, 'host' | 'name' | 'path'>, url: string, d: Pick<Required<HarnessDeps>, 'runner'>): Promise<string | null> {
+  const name = t.name ?? 'gbrain';
+  if (t.host === 'claude-code') {
+    const result = await d.runner(['claude', 'mcp', 'get', name]);
+    const text = `${result.stdout}\n${result.stderr}`;
+    return result.code === 0 && parseClaudeMcpGetUrl(text).url === url ? parseClaudeMcpGetBearer(text) : null;
+  }
+  if (!t.path) return null;
+  if (t.host === 'opencode') return parseOpencodeEntryBearer(t.path, name, url);
+  return codexBlockOwnsName(t.path, name) ? parseCodexBlockBearer(readFileSync(t.path, 'utf8'), url) : null;
 }
 
 /** `bootstrap harness --status [--json]` — one screen of live health. */
@@ -2457,17 +2441,8 @@ export async function statusHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
   const harnessTokenStatus: Array<{ host: HarnessTarget['host']; verified: boolean }> = [];
   if (health.ok && Object.keys(receipt.harness_tokens ?? {}).length > 1) {
     for (const target of receipt.targets.filter(t => t.kind === 'mcp')) {
-      let bearer: string | null = null;
       try {
-        if (target.host === 'claude-code') {
-          const result = await d.runner(['claude', 'mcp', 'get', target.name ?? 'gbrain']);
-          const text = `${result.stdout}\n${result.stderr}`;
-          if (result.code === 0 && parseClaudeMcpGetUrl(text).url === receipt.url) bearer = parseClaudeMcpGetBearer(text);
-        } else if (target.host === 'codex' && target.path && codexBlockOwnsName(target.path, target.name ?? 'gbrain')) {
-          bearer = parseCodexBlockBearer(readFileSync(target.path, 'utf8'), receipt.url);
-        } else if (target.host === 'opencode' && target.path) {
-          bearer = parseOpencodeEntryBearer(target.path, target.name ?? 'gbrain', receipt.url);
-        }
+        const bearer = await hostBearer(target, receipt.url, d);
         const result = bearer ? await d.probeIdentity(receipt.url, bearer) : null;
         harnessTokenStatus.push({ host: target.host, verified: !!result && (result.ok || result.reason === 'tool_error') });
       } catch { harnessTokenStatus.push({ host: target.host, verified: false }); }

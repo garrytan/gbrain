@@ -9,7 +9,7 @@ import { localProbe } from './local-probe.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { LATEST_VERSION } from '../../core/migrate.ts';
 // Agent-bootstrap doctor group (plan B2/B4/ENG-4 + one-live-serve note).
-import { readHarnessReceiptState, readReceipt, type HarnessReceipt } from '../../core/bootstrap/format.ts';
+import { harnessReceiptProblem, readHarnessReceiptState, readReceipt, type HarnessReceipt } from '../../core/bootstrap/format.ts';
 import { probeLivePgliteHolder, resolveBrainDataDir } from '../../core/bootstrap/uninstall.ts';
 import { readRunbookStamp, hooksInstalled, listVerifyRuns } from '../../core/bootstrap/status.ts';
 import { resolveGbrainHome } from '../../core/gbrain-home.ts';
@@ -549,7 +549,7 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
     checks.push({
       name: 'bootstrap_harness_health',
       status: 'warn',
-      message: `the harness receipt is unreadable (${harnessState.state}) — see \`gbrain bootstrap harness --status\`.`,
+      message: `the harness receipt is unreadable (${harnessState.state}). ${harnessReceiptProblem(home, harnessState) ?? ''}`,
     });
   }
 
