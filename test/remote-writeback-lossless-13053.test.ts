@@ -97,7 +97,7 @@ const twoFences = (claim: string, change = (table: string) => table) => paragrap
 const LEGACY_PAGES: Record<string, { slug: string; body: string }> = {
   'all columns, a facts begin marker in a row': { slug: 'people/legacy-full-begin-example', body: twoFences(`See ${BEGIN}`) },
   'all columns, a takes end marker in a row': { slug: 'people/legacy-full-takes-end-example', body: twoFences(`Note ${TAKES_FENCE_END} here`) },
-  'all columns, a holding page with an entity column': { slug: 'people/unattributed', body: twoFences(`Quoted ${BEGIN} row`, withEntity) },
+  'all columns, a holding page with an entity column': { slug: 'people/memory/unattributed', body: twoFences(`Quoted ${BEGIN} row`, withEntity) },
   ...Object.fromEntries([
   ['a facts begin marker quoted in a row', 'people/legacy-quoted-begin-example', '', `See ${BEGIN}`],
   ['a takes end marker in a row', 'people/legacy-takes-end-example', '', `Note ${TAKES_FENCE_END} here`],
