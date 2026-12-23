@@ -48,7 +48,7 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     if (row.row_num === null || !row.source_markdown_slug) { result.failed++; continue; }
     byPage.set(row.source_markdown_slug, [...byPage.get(row.source_markdown_slug) ?? [], { rowNum: Number(row.row_num), fact: row }]);
   }
-  const [{ retiredFact }, { endFactRow }, { serializePageToMarkdown }, { submitPageMutation }] = await Promise.all([
+  const [{ retiredFact }, { endFactRowInPage }, { serializePageToMarkdown }, { submitPageMutation }] = await Promise.all([
     import('./forget.ts'), import('./fence-in-place.ts'), import('../markdown.ts'), import('../persistence/page-mutations.ts')]);
   const today = new Date().toISOString().slice(0, 10);
   const ctx = input.ctx ?? { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: input.sourceId,
@@ -56,18 +56,18 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
   for (const [slug, targets] of byPage) {
     const snapshot = await engine.readPageSnapshot(slug, { sourceId: input.sourceId });
     if (!snapshot || isSegmentedPage(snapshot.page)) { result.failed += targets.length; continue; }
-    let body = snapshot.page.compiled_truth ?? '';
+    let page = snapshot.page;
     let struck = 0;
     for (const { rowNum, fact } of targets) {
-      const next = endFactRow(body, rowNum, held => retiredFact(held, today, input.reason), { slug, fact });
+      const next = endFactRowInPage(page, rowNum, held => retiredFact(held, today, input.reason), { slug, fact });
       if (next === null) continue;
-      body = next;
+      page = next;
       struck++;
     }
     result.failed += targets.length - struck;
     if (!struck) continue;
     await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: input.sourceId,
-      content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), expected_revision: snapshot.revision } });
+      content: serializePageToMarkdown(page, snapshot.tags), expected_revision: snapshot.revision } });
     result.retired += struck;
     result.pages.push(slug);
   }

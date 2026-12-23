@@ -65,6 +65,19 @@ export function endFactRow(body: string, rowNum: number, end: (fact: ParsedFact)
   return after.warnings.length === 0 && after.facts.some(fact => fact.rowNum === rowNum && !fact.active) && sameRows(parsed.facts, after, new Set([rowNum])) ? next : null;
 }
 
+/**
+ * `endFactRow` on the section of `page` that holds the fact: above the `<!-- timeline -->` marker, else below it
+ * (#13338). Both tables can use the number, so the row has to state the fact. Null when no section holds it.
+ */
+export function endFactRowInPage<T extends { compiled_truth: string | null; timeline?: string | null }>(page: T, rowNum: number, end: (fact: ParsedFact) => ParsedFact,
+  opts: FactsFenceParseOpts & { fact: IndexedFact }): T | null {
+  for (const key of ['compiled_truth', 'timeline'] as const) {
+    const next = endFactRow(page[key] ?? '', rowNum, end, opts);
+    if (next !== null) return { ...page, [key]: next };
+  }
+  return null;
+}
+
 /** `body` with `rows` added after the last line of its facts table, which holds other text too. Throws `FenceRewriteRefusal` when that cannot keep the rows it has. */
 function appendBesideText(body: string, rows: readonly NumberedRow[], opts?: FactsFenceParseOpts): string {
   const parsed = parseFactsFenceFor(body, opts);
