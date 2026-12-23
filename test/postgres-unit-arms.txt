@@ -1025,6 +1025,7 @@ test/policy-carried-notes.test.ts
 test/policy-enforcement.test.ts
 test/policy-hook-serve.test.ts
 test/policy-hooks-b2.test.ts
+test/policy-rule-text.test.ts
 test/privacy-label-ignored.test.ts
 test/projection-rebuild-progress-9192.test.ts
 test/provenance-drift-7891.test.ts
@@ -1093,6 +1094,7 @@ test/remember-segmented-entity-9213.test.ts
 test/remember-share-gst2243.test.ts
 test/remember-strict-held-gst2492.test.ts
 test/remote-bridge-errors.test.ts
+test/remote-round-trips-13054.test.ts
 test/remove-link-strict-optional-13044.test.ts
 test/rename-atom-lineage-7462.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
@@ -1132,6 +1134,7 @@ test/repair4-scoped-status-trust.test.ts
 test/request-tools-combined-gbra449.test.ts
 test/requester-scope.test.ts
 test/restated-private-cross-entity-2891.test.ts
+test/restored-skills-source.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/rules-approve-rerun-13264.test.ts
@@ -1299,6 +1302,7 @@ test/sync-waiver-budget.test.ts
 test/sync-waiver-run-imports.test.ts
 test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
+test/takes-graded-in-database-12355.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts
 test/terminal-failures-scale-11104.test.ts
@@ -1309,6 +1313,7 @@ test/timeline-date-parity.test.ts
 test/timeline-placement-drift.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
+test/transcripts-export-tool-results.test.ts
 test/transcripts-gemini-compression-13408.test.ts
 test/trust-backfill-relower-and-inherit-cap.test.ts
 test/trust-channel-writes.test.ts
