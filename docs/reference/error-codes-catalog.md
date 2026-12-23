@@ -3661,7 +3661,7 @@ More: [docs/guides/troubleshooting.md#ipc-path-too-long](../../docs/guides/troub
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A kept copy could not be restored because its name is used by another page again; nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Restore it under another name with --as <new slug>. | agent | `repeat the read that failed` | 1 | no |
+| A kept copy could not be restored because its name is used by another page again; nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Restore it under another name with --to <new slug>. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="keyword_candidates_incomplete"></a>
 ### keyword_candidates_incomplete

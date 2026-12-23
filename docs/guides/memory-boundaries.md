@@ -517,11 +517,12 @@ page, and keeps a copy first:
 - `gbrain pages kept` lists the copies, and `gbrain pages kept show <id>` prints one.
 - `gbrain pages kept restore <id>` brings the page back with its text, labels, tags,
   takes, timeline, raw data and attachments. If the name is in use again, nothing is
-  overwritten: add `--as <new slug>`.
+  overwritten: add `--to <new slug>`.
 - `gbrain pages kept erase <id>` deletes a copy for good.
 
-**Links, facts and older versions don't come back by themselves yet.** They are in
-the copy: `gbrain pages kept show <id> --json`. Originals of secrets that gbrain sealed
+**Links, facts and older versions don't come back by themselves yet,** and neither do
+takes and timeline entries that others couldn't see. They are in the copy:
+`gbrain pages kept show <id> --json`. Originals of secrets that gbrain sealed
 aren't copied.
 
 A page never comes back more open than it was. If a folder rule or the page it was

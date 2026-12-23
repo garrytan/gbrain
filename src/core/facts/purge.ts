@@ -19,7 +19,8 @@
  * as `gbrain: purge fact <hash8>`; verification then probes each store.
  */
 
-import { closeKeptDerived, redactKeptClaims } from '../persistence/kept-pages.ts';
+import { redactKeptClaims } from '../persistence/kept-claims.ts';
+import { closeKeptDerived } from '../persistence/kept-pages.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';

@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { copyMigrationKeptPages } from '../src/commands/migrate-kept-pages.ts';
+import { clearForcedTarget, emptyRefilledTables, occupiedTargetTable } from '../src/commands/migrate-takes.ts';
 import type { SyncOpts } from '../src/commands/sync.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -157,14 +158,30 @@ for (const backend of testBackends()) test(`the page-by-page engine copy carries
       await fill(at);
       await at.put('notes/made', note('Made from the plan.'));
       await at.raw(async () => recordDerivationInputs(at.engine, { table: 'pages', id: await at.id('notes/made'), sourceId: 'default' }, [{ table: 'pages', id: await at.id(PAGE) }]));
+      await at.put('events/launch', note('The launch.'));
+      await at.raw(async () => at.engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, event_page_id) VALUES ($1, '2026-05-01', 'test', 'Canary launch', $2)`, [await at.id(PAGE), await at.id('events/launch')]));
       for (const slug of [PAGE, 'notes/made']) await at.remove(slug);
       await at.night();
+      expect(await occupiedTargetTable(target.engine)).toBeNull();
       expect(await copyMigrationKeptPages(at.engine, target.engine)).toBe(2);
+      // A target that holds nothing but copies is not empty; a resumed move replaces its own copies and nobody else's.
+      expect(await occupiedTargetTable(target.engine)).toBe('kept_pages');
+      await emptyRefilledTables(at.engine, target.engine);
+      expect(await copyMigrationKeptPages(at.engine, target.engine)).toBe(2);
+      await target.engine.executeRaw("INSERT INTO kept_pages (id, source_id, slug, page_id, deleted_at) VALUES (999, 'default', 'notes/own', 5, now())");
+      await expect(emptyRefilledTables(at.engine, target.engine)).rejects.toThrow('kept_pages');
+      expect(await listKeptPages(target.engine)).toHaveLength(3);
+      await target.engine.transaction(clearForcedTarget);
+      expect(await listKeptPages(target.engine)).toEqual([]);
       expect(await copyMigrationKeptPages(at.engine, target.engine)).toBe(2);
       const [plan] = await listKeptPages(target.engine, { slug: PAGE }), [made] = await listKeptPages(target.engine, { slug: 'notes/made' });
       expect(plan).toMatchObject({ page_id: 0, closed: false, limited: false });
       expect(made).toMatchObject({ page_id: 0, closed: true, limited: true });
-      expect(await readKeptRows(target.engine, plan!.id)).toEqual(await readKeptRows(at.engine, plan!.id));
+      const [there, here] = [await readKeptRows(target.engine, plan!.id), await readKeptRows(at.engine, plan!.id)];
+      expect(Object.keys(there)).toEqual(Object.keys(here).filter(table => table !== 'derivation_inputs'));
+      for (const table of ['pages', 'page_versions', 'facts', 'takes', 'raw_data']) expect(there[table]).toEqual(here[table]);
+      expect(there.links![0]).toEqual({ ...here.links![0], from_page_id: null, to_page_id: null, origin_page_id: null });
+      expect(there.timeline_entries!.map(row => [row.summary, row.event_page_id, row.kept_hidden])).toEqual([['The plan was made', null, undefined], ['Canary launch', null, true]]);
     });
     const [plan] = await listKeptPages(target.engine, { slug: PAGE });
     const ctx = { engine: target.engine, config: { engine: target.engine.kind, embedding_disabled: true }, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } };
@@ -172,6 +189,7 @@ for (const backend of testBackends()) test(`the page-by-page engine copy carries
     const back = (await target.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!;
     expect(back.page.compiled_truth).toContain('The plan.');
     expect(back.page.id).toBeGreaterThan(0);
+    expect(await target.engine.executeRaw('SELECT summary FROM timeline_entries WHERE page_id = $1', [back.page.id])).toEqual([{ summary: 'The plan was made' }]);
   } finally { await disposePersistenceConsumer(target.engine); await target.close(); }
 }, 240_000);
 

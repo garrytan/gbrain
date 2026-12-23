@@ -15,7 +15,8 @@
  * stored receipt, the effects and a fingerprint probe.
  */
 
-import { keptClaimsSql } from '../persistence/kept-pages.ts';
+import { keptClaimsSql } from '../persistence/kept-claims.ts';
+import { KEPT_FROM_PAGES_SQL, keptFromPagesParams } from '../persistence/kept-pages.ts';
 import { spawn } from '../spawn.ts';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -621,7 +622,7 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   if (context) for (const table of ['content_chunks', 'page_versions', 'takes', 'timeline_entries']) await keyed(table, `SELECT 1 FROM ${table} WHERE page_id=$1`, [context.pageId]);
   await keyed('facts', 'SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [src, slug]);
   await keyed('kept_pages', 'SELECT 1 FROM kept_pages WHERE source_id=$1 AND (slug=$2 OR page_id=$3)', [src, slug, context?.pageId ?? null]);
-  await keyed('kept_page_rows', 'SELECT 1 FROM kept_page_rows r JOIN kept_pages k ON k.id=r.kept_id WHERE k.source_id=$1 AND (k.slug=$2 OR k.page_id=$3)', [src, slug, context?.pageId ?? null]);
+  await keyed('kept_page_rows', `SELECT 1 ${KEPT_FROM_PAGES_SQL}`, keptFromPagesParams(src, [slug], context ? [context.pageId] : []));
   for (const table of ['take_proposals', 'open_loops']) await keyed(table, `SELECT 1 FROM ${table} WHERE source_id=$1 AND page_slug=$2`, [src, slug]);
   await keyed('core_edit_notices', 'SELECT 1 FROM core_edit_notices WHERE source_id=$1 AND slug=$2', [src, slug]);
   await keyed('page_aliases', 'SELECT 1 FROM page_aliases WHERE source_id=$1 AND slug=$2', [src, slug]);

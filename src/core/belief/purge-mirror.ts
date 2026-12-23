@@ -47,7 +47,8 @@ import { buildSegmentedProjection, hasStaleChunks, liveOccurrenceIds, STALE_CHUN
 import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
 import { rebuildPendingPageProjections, type ProjectionRebuildFailure } from '../page-state/projections.ts';
 import { redactRequestIntents, sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
-import { closeKeptDerived, dropKeptPages, keptClaimTexts, redactKeptClaims } from '../persistence/kept-pages.ts';
+import { keptClaimTexts, redactKeptClaims } from '../persistence/kept-claims.ts';
+import { closeKeptDerived, dropKeptPages } from '../persistence/kept-pages.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { sweepPeopleStores } from '../people/purge.ts';

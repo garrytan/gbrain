@@ -40,7 +40,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(copy!.rows.pages![0]!.compiled_truth).toContain('The plan.');
     expect(copy!.rows.page_versions!.map(row => row.compiled_truth).join(' ')).toContain('The first draft.');
     expect(copy!.rows.facts!.map(row => row.fact)).toEqual([CLAIM]);
-    expect(copy!.rows.links!.map(row => row.from_slug)).toContain(OTHER);
+    expect(copy!.rows.links!.map(row => (row.named as Record<string, string>).from_page_id)).toContain(`default/${OTHER}`);
     expect(copy!.rows.takes!.map(row => [row.claim, row.holder])).toEqual([['A take on the plan', 'people/bob-example']]);
 
     const back = await at.cli('kept', 'restore', String(copy!.id));
@@ -122,7 +122,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await at.call('delete_page', { slug: PAGE });
     expect(await restore()).toBe('kept_name_in_use');
     expect((await at.engine.readPageSnapshot(PAGE, { sourceId: 'default', includeDeleted: true }))!.page.compiled_truth).toContain('Somebody else');
-    expect(await restore('--as', 'notes/plan-back')).toBe('done');
+    expect(await restore('--to', 'notes/plan-back')).toBe('done');
     expect((await at.engine.readPageSnapshot('notes/plan-back', { sourceId: 'default' }))!.page.compiled_truth).toContain('The plan.');
   });
 

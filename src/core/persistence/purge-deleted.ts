@@ -12,8 +12,9 @@ import { isWriteCapacityWait } from './admission-retry.ts';
 import { readBackgroundPauseShare, resolveAdmissionOrigin } from './admission-origin.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
-import { dropKeptPages, keepPages } from './kept-pages.ts';
-import { linkStreamSlugs, PURGE_SWEEP_BATCH_MEMBERS, redactExpiredPageJournal } from './page-purge.ts';
+import { redactKeptClaims } from './kept-claims.ts';
+import { closeKeptDerived, dropKeptPages, keepPages } from './kept-pages.ts';
+import { deleteStoredFiles, linkStreamSlugs, PURGE_SWEEP_BATCH_MEMBERS, redactExpiredPageJournal } from './page-purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef, type DerivedRow } from '../facts/derivation-inputs.ts';
 import { filterSameSourceDerivedFactRows, listDerivedFactTargetSlugs, listDerivedFactTargetSlugsFromRows, mirrorScrubbedDerivedPagesToDisk, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type RewrittenDerivedPage, type ScrubbedFactMarker } from '../facts/derived-page-purge.ts';
 import { identityDowngradePurgeHold } from '../engine-sql/identity-downgrade-purge-hold.ts';
@@ -356,6 +357,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               );
             }
             const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
+            if (byOrder) await closeKeptDerived(tx, [...purgedInputs, ...derivedRows]);
             const sameSourceFacts = await filterSameSourceDerivedFactRows(tx, row.source_id, derivedRows);
             if (sameSourceFacts.length) {
               await hideDerivedRows(tx, sameSourceFacts, { sourceId: row.source_id, requestId: null, reason: 'retention purge' });
@@ -374,6 +376,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
                 requireHeldPageKeys: true,
                 excludeUnfencedAbout: true,
               });
+              if (byOrder) await redactKeptClaims(tx, row.source_id, scrub.tombstonedClaims);
               rebuiltTargets.slugs.push(...scrub.rewrittenSlugs);
               rebuiltTargets.unsealed.push(...scrub.unsealedSlugs);
               rebuiltTargets.pages.push(...scrub.rewrittenPages);
@@ -653,11 +656,27 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   // GST-2689: a consented manual purge releases now the parked origins its preview counted, once their carry landed.
   await clearDerivedOriginParks(engine, carried.unparked.filter(origin => release.includes(origin.id)).map(origin => origin.id));
   await faultPoint('purge:after_carry');
+  const ordered = purge.byOrder ? await expiredPages(engine, olderThanHours, purge.only) : [];
   const result = await purgeExpired(engine, olderThanHours, { ...purge, ...(breakerAllowed ? { breakerAllowed } : {}), owed });
+  await dropCopiesOfGone(engine, ordered);
   const reparked = new Set(result.blocked.filter(b => b.code === DERIVED_ORIGIN_PARKED_CODE).map(b => `${b.source_id}/${b.slug}`));
   await clearDerivedOriginParks(engine, carried.unparked.filter(origin => !reparked.has(`${origin.source_id}/${origin.slug}`)).map(origin => origin.id));
   const parked = origins.length + (result.origin_parked ?? 0);
   return parked ? { ...result, blocked: [...origins, ...result.blocked], origin_parked: parked } : result;
+}
+
+const expiredPages = async (engine: BrainEngine, olderThanHours: number, only?: PurgeFilter) => (await engine.executeRaw<PurgePage & { id: number }>(`SELECT id, source_id, slug, deleted_at,
+  floor(extract(epoch FROM deleted_at)*1000000)::bigint::text AS deleted_us FROM pages WHERE deleted_at < now() - ($1 || ' hours')::interval`, [String(Math.floor(olderThanHours))])).filter(page => !only || only(page));
+
+/** A nightly cleanup already under way can erase, and copy, a page a person ordered purged before that purge gets to it. */
+async function dropCopiesOfGone(engine: BrainEngine, pages: ReadonlyArray<PurgePage & { id: number }>): Promise<void> {
+  if (!pages.length) return;
+  const left = new Set((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE id = ANY($1::int[])', [pages.map(page => page.id)])).map(row => row.id));
+  const bySource = Map.groupBy(pages.filter(page => !left.has(page.id)), page => page.source_id);
+  for (const [sourceId, gone] of bySource) {
+    const { blobs } = await engine.transaction(tx => dropKeptPages(tx, sourceId, { slugs: gone.map(page => page.slug), pageIds: gone.map(page => page.id) }));
+    await deleteStoredFiles({ engine, config: loadConfig() ?? { engine: engine.kind } }, blobs);
+  }
 }
 
 /** Cycle purge phase wrapper: turns a >50% bulk-purge abort into a warn result so sibling retention steps still run. */
@@ -1064,6 +1083,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         const allDerivedRows = [...new Map(
           candidates.flatMap(item => item.derivedRows).map(r => [`${r.table}:${r.id}`, r] as const),
         ).values()];
+        if (opts.byOrder) await closeKeptDerived(tx, [...allPurgedInputs, ...allDerivedRows]);
         const allPurgedFactIds = new Set(allPurgedInputs.filter(i => i.table === 'facts').map(i => String(i.id)));
         const sameSourceFacts = await filterSameSourceDerivedFactRows(tx, sourceId, allDerivedRows, allPurgedFactIds);
         if (sameSourceFacts.length) {
@@ -1083,6 +1103,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
             requireHeldPageKeys: true,
             excludeUnfencedAbout: true,
           });
+          if (opts.byOrder) await redactKeptClaims(tx, sourceId, scrub.tombstonedClaims);
           if (scrub.rewrittenSlugs.length || scrub.unsealedSlugs.length || scrub.rewrittenPages.length) {
             const entry = rebuiltBySource.get(sourceId) ?? { slugs: new Set<string>(), unsealed: new Set<string>(), pages: new Map<string, RewrittenDerivedPage>(), scrubbedBySlug: {} };
             for (const s of scrub.rewrittenSlugs) entry.slugs.add(s);

@@ -32,7 +32,8 @@
  * scans only the tail past that sweep's ceiling (the source's watermark).
  */
 
-import { blobsNoCopyNeeds, closeKeptDerived, dropKeptPages, keepPages, redactKeptClaims } from './kept-pages.ts';
+import { redactKeptClaims } from './kept-claims.ts';
+import { blobsNoCopyNeeds, closeKeptDerived, dropKeptPages, keepPages } from './kept-pages.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
@@ -514,7 +515,7 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
     if (!input.keepCopy) {
       const copies = await dropKeptPages(tx, sourceId, { slugs: [slug], pageIds: [pageId] });
       removed.kept_pages = copies.copies;
-      removed.kept_page_rows = await redactKeptClaims(tx, sourceId, input.derivedTombstonedClaims ?? []);
+      removed.kept_page_rows = copies.rows + await redactKeptClaims(tx, sourceId, input.derivedTombstonedClaims ?? []);
       blobs.push(...copies.blobs);
     }
     blobs = await blobsNoCopyNeeds(tx, blobs);
@@ -612,7 +613,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     await assertDerivedPurgeGitConsumers(tx, row.worktree_id);
   }
   prepared.scrubbedDerived = derivedScrub;
-  if (!retention) await closeKeptDerived(tx, [...purgedInputs, ...derivedRows]);
+  if (!prepared.keepCopy) await closeKeptDerived(tx, [...purgedInputs, ...derivedRows]);
   if (!retention && derivedScrub.tombstonedFactIds.length) {
     noteBelief({ kind: 'purged', table: 'facts', ids: derivedScrub.tombstonedFactIds, request: row.id, markPurged: true });
   }

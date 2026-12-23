@@ -3,6 +3,7 @@
  * `show` prints one, `restore` brings its page back and `erase` deletes copies for good.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { strictArgsRefusal } from '../cli/strict-args.ts';
 import { consentGate } from '../core/consent-cli.ts';
 import { loadConfig } from '../core/config.ts';
 import { opError, type OperationContext } from '../core/ops/contract.ts';
@@ -10,14 +11,14 @@ import { dropKeptPages, listKeptPages, readKeptRows, type KeptPage } from '../co
 
 const USAGE = `Usage: gbrain pages kept [<slug>] [--source <id>] [--json]
        gbrain pages kept show <id> [--json]
-       gbrain pages kept restore <id> [--as <new slug>] [--json]
+       gbrain pages kept restore <id> [--to <new slug>] [--json]
        gbrain pages kept erase <id>... [--yes] [--json]`;
 
 const flag = (args: readonly string[], name: string): string | undefined => {
   const at = args.findIndex(arg => arg === name || arg.startsWith(`${name}=`));
   return at < 0 ? undefined : args[at]!.includes('=') ? args[at]!.slice(name.length + 1) : args[at + 1];
 };
-const words = (args: readonly string[]) => args.filter((arg, i) => !arg.startsWith('--') && args[i - 1] !== '--source' && args[i - 1] !== '--as');
+const words = (args: readonly string[]) => args.filter((arg, i) => !arg.startsWith('--') && args[i - 1] !== '--source' && args[i - 1] !== '--to');
 const day = (at: string) => at.slice(0, 10);
 const keptId = (raw: string | undefined): number => {
   const id = Number(raw);
@@ -31,6 +32,8 @@ const one = async (engine: BrainEngine, id: number): Promise<KeptPage> => {
 };
 
 export async function runPagesKept(engine: BrainEngine, args: string[]): Promise<void> {
+  const refusal = strictArgsRefusal('pages', ['kept', ...args]);
+  if (refusal) throw refusal;
   const json = args.includes('--json'), [first, ...rest] = words(args);
   const say = (value: Record<string, unknown>, text: string) => console.log(json ? JSON.stringify(value, null, 2) : text);
   if (first === 'show') {
@@ -45,9 +48,9 @@ export async function runPagesKept(engine: BrainEngine, args: string[]): Promise
     const { restoreKeptPage } = await import('../core/persistence/kept-restore.ts');
     const ctx: OperationContext = { engine, config: loadConfig() ?? { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default',
       logger: { info: console.error, warn: console.warn, error: console.error } };
-    const result = await restoreKeptPage(ctx, keptId(rest[0]), flag(args, '--as'));
+    const result = await restoreKeptPage(ctx, keptId(rest[0]), flag(args, '--to'));
     return say(result, `Restored ${String(result.source_id)}/${String(result.slug)}.${result.visibility ? ' It is private.' : ''}
-Links to and from it, its older versions and facts that aren't in its text don't come back by themselves. They're still in the copy: gbrain pages kept show ${String(result.kept_id)} --json`);
+Links, older versions, facts that aren't in its text and entries that were hidden from others don't come back by themselves. They're still in the copy: gbrain pages kept show ${String(result.kept_id)} --json`);
   }
   if (first === 'erase') {
     const kept = await Promise.all(rest.map(raw => one(engine, keptId(raw))));
