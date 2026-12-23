@@ -10,6 +10,7 @@ important: security
 - The old names of renamed and merged pages move along too.
 - Running a move again after an interruption also deletes or restores the pages you deleted or restored in between. It stops, and names an example, if the new brain has pages that the old one no longer has. It also stops if a fact was changed only on the new brain.
 - A page or fact you add, edit or delete on the old brain while the move runs now stops the switch. Run the command again to copy it as it is now. If something was removed for good, the command says to use `--force`, which starts over.
+- Not fixed yet: when you run a move again after an interruption, a setting you removed in between still applies on the new brain. Links and timeline entries that exist only on the new brain stay there too. Check both before you rely on the new brain.
 
 ### Changed
 
