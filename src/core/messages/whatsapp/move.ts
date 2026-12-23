@@ -1,0 +1,92 @@
+/**
+ * Takes over from another program that read WhatsApp with Baileys: its login (a folder of `useMultiFileAuthState`) and
+ * the messages it wrote down, one JSON object per line. That program has to be stopped first, and its copy of the login
+ * must not be used again once ours has connected: WhatsApp would end the link.
+ */
+import { readdirSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { JsonLines } from '../json-lines.ts';
+import { holdLock, messagesDir, openQueue, type MessageQueue } from '../queue.ts';
+import { makeDirectory } from './directory.ts';
+import { linkedTo, WhatsAppLogin, type BaileysLogin, type Creds } from './login.ts';
+import { toMessages, type BaileysRead } from './read.ts';
+
+export interface BaileysFolder extends BaileysLogin {
+  useMultiFileAuthState(folder: string): Promise<{ state: { creds: Creds; keys: { list(type: string): AsyncIterable<[string, unknown]> } } }>;
+}
+const TYPES = ['pre-key', 'session', 'sender-key', 'sender-key-memory', 'app-state-sync-key', 'app-state-sync-version', 'lid-mapping', 'device-list', 'tctoken', 'identity-key', 'message-secret'];
+
+/** Copies a login, compares every record, and only then turns collecting on. The folder is only read. */
+export async function moveLogin(folder: string, root: string | undefined, key: Uint8Array, baileys: BaileysFolder): Promise<{ records: number }> {
+  const files = readdirSync(folder).filter(name => name.endsWith('.json'));
+  if (!files.includes('creds.json')) throw new Error('The folder holds no WhatsApp login.');
+  const lock = holdLock(messagesDir('whatsapp', root), 'collector');
+  if (!lock) throw new Error('GBrain is reading WhatsApp already. Turn it off first.');
+  const queue = openQueue('whatsapp', root);
+  try {
+    if (WhatsAppLogin.exists(queue)) throw new Error('GBrain has a WhatsApp login already, so nothing was moved.');
+    const { state } = await baileys.useMultiFileAuthState(folder);
+    if (!state.creds.me?.id) throw new Error('The login in this folder was never linked.');
+    const records: Array<{ type: string; id: string; value: unknown }> = [];
+    for (const type of TYPES) for await (const [id, value] of state.keys.list(type)) records.push({ type, id, value });
+    const read = new Set(records.map(({ type, id }) => `${type}-${id}.json`.replace(/\//g, '__').replace(/:/g, '-')));
+    const left = files.filter(name => name !== 'creds.json' && !read.has(name));
+    if (left.length) throw new Error(`${left.length} of the ${files.length} files in the folder could not be read, so nothing was moved.`);
+    const login = new WhatsAppLogin(queue, key, baileys, error => { throw error; });
+    login.replace(state.creds, records);
+    const text = (value: unknown) => JSON.stringify(value, baileys.BufferJSON.replacer);
+    const moved = new Map([...login.records()].map(r => [`${r.type}/${r.id}`, text(r.value)]));
+    const wanted = new Map([...records, { type: 'creds', id: '', value: state.creds }].map(r => [`${r.type}/${r.id}`, text(r.value)]));
+    if (!isDeepStrictEqual(moved, wanted)) {
+      WhatsAppLogin.forget(queue);
+      throw new Error('The copy of the login is not the same as the original, so it was deleted again.');
+    }
+    linkedTo(queue, state.creds.me.id);
+    return { records: records.length };
+  } finally { queue.close(); lock.close(); }
+}
+
+type Line = { kind: 'name'; jid: string; name: string } | { kind: 'lid'; lid: string; pn: string } | { kind: 'group'; jid: string; name: string; members?: Array<{ pn: string | null; lid: string | null }> }
+  | { kind?: undefined; id: string; jid: string; alt?: string | null; fromMe: boolean; who?: string | null; whoAlt?: string | null; push?: string | null; ts: number; text: string };
+
+const plain = (id: string | null | undefined): string => (id ?? '').replace(/[:_]\d+(?=@)/, '');
+const wire = { jidNormalizedUser: plain, toNumber: Number, extractMessageContent: (m: unknown) => m, getContentType: () => 'conversation' } as unknown as BaileysRead;
+
+/** Puts the messages of the files into the queue; running it again adds nothing twice. `damaged` names the lines nobody can read. */
+export async function importRaw(paths: readonly string[], queue: MessageQueue): Promise<{ lines: number; added: number; damaged: string[] }> {
+  const damaged = new Set<string>();
+  const directory = makeDirectory(queue, () => ({ id: '' }));
+  const read = async function* (): AsyncGenerator<Line> {
+    for (const path of paths) {
+      const lines = new JsonLines();
+      let n = 0;
+      for await (const chunk of Bun.file(path).stream()) {
+        for (const line of lines.push(chunk)) {
+          n++;
+          let row: Line;
+          try { row = JSON.parse(line) as Line; } catch { damaged.add(`${path}:${n}`); continue; }
+          yield row;
+        }
+      }
+      if (lines.pendingBytes) damaged.add(`${path}:${n + 1}`);
+    }
+  };
+  // Who is who first, so that no chat is split between two IDs.
+  for await (const line of read()) {
+    if (line.kind === 'name' && line.name) directory.rename(plain(line.jid), line.name, true);
+    if (line.kind === 'lid') directory.same(plain(line.lid), plain(line.pn));
+    if (line.kind !== 'group') continue;
+    if (line.name) directory.rename(line.jid, line.name, true);
+    for (const { lid, pn } of line.members ?? []) if (lid && pn) directory.same(plain(lid), plain(pn));
+  }
+  let lines = 0;
+  let added = 0;
+  for await (const line of read()) {
+    if (line.kind) continue;
+    lines++;
+    const messages = await toMessages({ key: { id: line.id, remoteJid: line.jid, remoteJidAlt: line.alt, fromMe: line.fromMe, participant: line.who, participantAlt: line.whoAlt },
+      message: { conversation: line.text }, messageTimestamp: line.ts, pushName: line.push }, directory, wire, Date.now());
+    added += queue.receive(messages);
+  }
+  return { lines, added, damaged: [...damaged] };
+}

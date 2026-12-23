@@ -1,0 +1,26 @@
+/** Stands in for the WhatsApp collector process where the client library isn't: it says what child.ts says, on made-up data. */
+import { splitJsonLines } from '../../src/core/messages/json-lines.ts';
+import { openQueue } from '../../src/core/messages/queue.ts';
+import { finishRun, startRun, turnOn } from '../../src/core/messages/status.ts';
+
+const say = (message: unknown) => process.stdout.write(`${JSON.stringify(message)}\n`);
+const lines = splitJsonLines(Bun.stdin.stream());
+const start = JSON.parse((await lines.next()).value as string);
+if (process.env.FAKE_DIES) { say({ type: 'failed', message: 'the made-up program broke' }); process.exit(1); }
+const queue = openQueue(start.app, start.root);
+queue.db.exec('CREATE TABLE IF NOT EXISTS login (type TEXT, id TEXT, value BLOB); CREATE TABLE IF NOT EXISTS undo (step INTEGER)');
+const ok = () => finishRun(queue, startRun(queue), { ok: true, received: 0 }, 120_000);
+if (start.pair) {
+  say({ type: 'code', code: start.pair.method === 'qr' ? '2@made-up,AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/=,AbCd,EfGh,1' : 'GHMETEST', expires_at: start.pair.method === 'qr' ? new Date(Date.now() + 60_000).toISOString() : null });
+  if (start.pair.method === 'phone_code') {
+    say({ type: 'finishing' });
+    queue.db.query("INSERT INTO login VALUES ('creds','',x'00')").run();
+    turnOn(queue, '…0100');
+    ok();
+    say({ type: 'connected' });
+  }
+} else ok();
+for await (const line of lines) {
+  if (JSON.parse(line) === 'unlink') { queue.db.query('DELETE FROM login').run(); say({ type: 'unlinked', told: true }); }
+  process.exit(0);
+}

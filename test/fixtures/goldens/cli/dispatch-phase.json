@@ -1334,6 +1334,25 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "messages": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'messages'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "messages"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
       "migrate": {
         "hasSwitchCase": true,
         "phase": "post-connect",

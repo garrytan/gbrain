@@ -100,7 +100,7 @@ class IdempotencyStore {
   }
 }
 
-function setSecurityHeaders(res: Response, correlationId: string): void {
+export function setSecurityHeaders(res: Response, correlationId: string): void {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -110,7 +110,7 @@ function setSecurityHeaders(res: Response, correlationId: string): void {
   res.setHeader('X-Correlation-Id', correlationId);
 }
 
-function sendProblem(res: Response, problem: ProblemDetails): void {
+export function sendProblem(res: Response, problem: ProblemDetails): void {
   setSecurityHeaders(res, problem.correlation_id);
   if (problem.retry_after !== null) {
     res.setHeader('Retry-After', String(Math.max(1, Math.ceil(problem.retry_after))));
@@ -376,6 +376,81 @@ function paramId(req: Request): string {
   return Array.isArray(raw) ? raw[0] ?? '' : String(raw ?? '');
 }
 
+/** What every owner-only change here goes through: the CSRF proof, a bounded JSON body, and one run per Idempotency-Key. */
+export function createAdminMutations(app: Express, issuerUrl: URL, area: string, opts: { idempotencyTtlMs?: number; now?: () => number; log?: (line: string) => void } = {}) {
+  const idempotency = new IdempotencyStore({ ttlMs: opts.idempotencyTtlMs, now: opts.now });
+  const csrfForSession = getOrCreateAdminCsrfForSession(app);
+  const log = opts.log ?? ((line: string) => { console.error(line); });
+  const guardMutation = (req: Request, res: Response, next: NextFunction): void => {
+    const correlationId = randomUUID();
+    res.locals.correlationId = correlationId;
+    const csrf = verifyMutationCsrf(req, issuerUrl, csrfForSession);
+    if (!csrf.ok) {
+      sendProblem(res, buildProblemDetails({ code: 'CSRF_REJECTED', detail: csrf.detail, correlationId }));
+      return;
+    }
+    next();
+  };
+
+  const runIdempotentMutation = async (
+    req: Request,
+    res: Response,
+    opts: { action: string; pathSuffix: string; allowEmpty: boolean; requireIdempotencyKey: boolean },
+    exec: (ctxRun: {
+      id: string;
+      sessionHash: string;
+      body: Record<string, unknown>;
+      correlationId: string;
+      secrets: string[];
+    }) => Promise<unknown>,
+  ): Promise<void> => {
+    const correlationId = String(res.locals.correlationId ?? randomUUID());
+    const secrets: string[] = [];
+    const parsedBody = await readBoundedJsonBody(req, correlationId, { allowEmpty: opts.allowEmpty });
+    if (!parsedBody.ok) { sendProblem(res, parsedBody.problem); return; }
+    if (typeof parsedBody.body.secret === 'string' && parsedBody.body.secret.length > 0) {
+      secrets.push(parsedBody.body.secret);
+    }
+    const idem = readIdempotencyKey(req, opts.requireIdempotencyKey, correlationId);
+    if (!idem.ok) { sendProblem(res, idem.problem); return; }
+
+    const id = paramId(req);
+    const sessionHash = hashSessionId(sessionFromReq(req));
+    const cacheKey = idem.key ? `${sessionHash}:${opts.action}:${id}:${idem.key}` : null;
+    if (cacheKey) {
+      const fp = requestFingerprint('POST', `/admin/api/v1/${area}/${id}/${opts.pathSuffix}`, parsedBody.rawBytes);
+      const state = idempotency.begin(cacheKey, fp);
+      if (state.kind === 'replay') {
+        setSecurityHeaders(res, correlationId);
+        res.setHeader('Idempotency-Replayed', 'true');
+        res.status(state.status).type('application/json; charset=utf-8').send(state.bodyJson);
+        return;
+      }
+      if (state.kind === 'conflict') {
+        sendProblem(res, buildProblemDetails({ code: 'IDEMPOTENCY_KEY_CONFLICT', detail: 'Idempotency-Key was previously used with a different payload.', correlationId, secrets }));
+        return;
+      }
+      if (state.kind === 'inflight') {
+        sendProblem(res, buildProblemDetails({ code: 'IDEMPOTENCY_IN_FLIGHT', detail: 'A matching request with this Idempotency-Key is already in progress.', correlationId, secrets }));
+        return;
+      }
+    }
+
+    try {
+      const result = await exec({ id, sessionHash, body: parsedBody.body, correlationId, secrets });
+      const bodyJson = sendJsonSafe(res, 200, result, correlationId, secrets);
+      if (cacheKey) idempotency.settle(cacheKey, 200, bodyJson);
+    } catch (err) {
+      if (cacheKey) idempotency.abort(cacheKey);
+      if (!isConnectionProblemError(err)) {
+        log(formatSafeConnectionLog(`unhandled_${opts.action}`, correlationId, err, secrets));
+      }
+      sendProblem(res, normalizeConnectionError(err, { correlationId, secrets }));
+    }
+  };
+  return { csrfForSession, guardMutation, runIdempotentMutation, log };
+}
+
 export function mountAdminConnections(
   app: Express,
   ctx: Pick<ServeHttpContext, 'engine' | 'issuerUrl' | 'requireAdmin' | 'usageGbrainHome'> & {
@@ -390,28 +465,12 @@ export function mountAdminConnections(
     gbrainHome: ctx.usageGbrainHome,
     ...depsOverride,
   });
-  const idempotency = new IdempotencyStore({
-    ttlMs: depsOverride.idempotencyTtlMs,
-    now: depsOverride.now,
-  });
-  const csrfForSession = getOrCreateAdminCsrfForSession(app);
-  const log = depsOverride.log ?? ((line: string) => { console.error(line); });
+  const { csrfForSession, guardMutation, runIdempotentMutation, log } = createAdminMutations(app, issuerUrl, 'connections', depsOverride);
   const fallbackLimits = (!adminLimits?.connections || !adminLimits?.oauthCallback)
     ? createAdminLimiters()
     : null;
   const connectionsLimit: RequestHandler = adminLimits?.connections ?? fallbackLimits!.connections;
   const oauthCallbackLimit: RequestHandler = adminLimits?.oauthCallback ?? fallbackLimits!.oauthCallback;
-
-  const guardMutation = (req: Request, res: Response, next: NextFunction): void => {
-    const correlationId = randomUUID();
-    res.locals.correlationId = correlationId;
-    const csrf = verifyMutationCsrf(req, issuerUrl, csrfForSession);
-    if (!csrf.ok) {
-      sendProblem(res, buildProblemDetails({ code: 'CSRF_REJECTED', detail: csrf.detail, correlationId }));
-      return;
-    }
-    next();
-  };
 
   app.get('/admin/api/v1/capabilities', requireAdmin, connectionsLimit, (req: Request, res: Response) => {
     const correlationId = randomUUID();
@@ -432,6 +491,7 @@ export function mountAdminConnections(
           idempotency_key: true,
           cas_expected_generation: true,
           rfc9457_errors: true,
+          message_connections_v1: true,
         },
         supported_providers: {
           vault: ['google', 'openai', 'anthropic', 'gemini', 'voyage', 'exa', 'github'],
@@ -492,64 +552,6 @@ export function mountAdminConnections(
       sendProblem(res, normalizeConnectionError(err, { correlationId, upstream: 'vault' }));
     }
   });
-
-  const runIdempotentMutation = async (
-    req: Request,
-    res: Response,
-    opts: { action: string; pathSuffix: string; allowEmpty: boolean; requireIdempotencyKey: boolean },
-    exec: (ctxRun: {
-      id: string;
-      sessionHash: string;
-      body: Record<string, unknown>;
-      correlationId: string;
-      secrets: string[];
-    }) => Promise<unknown>,
-  ): Promise<void> => {
-    const correlationId = String(res.locals.correlationId ?? randomUUID());
-    const secrets: string[] = [];
-    const parsedBody = await readBoundedJsonBody(req, correlationId, { allowEmpty: opts.allowEmpty });
-    if (!parsedBody.ok) { sendProblem(res, parsedBody.problem); return; }
-    if (typeof parsedBody.body.secret === 'string' && parsedBody.body.secret.length > 0) {
-      secrets.push(parsedBody.body.secret);
-    }
-    const idem = readIdempotencyKey(req, opts.requireIdempotencyKey, correlationId);
-    if (!idem.ok) { sendProblem(res, idem.problem); return; }
-
-    const id = paramId(req);
-    const sessionHash = hashSessionId(sessionFromReq(req));
-    const cacheKey = idem.key ? `${sessionHash}:${opts.action}:${id}:${idem.key}` : null;
-    if (cacheKey) {
-      const fp = requestFingerprint('POST', `/admin/api/v1/connections/${id}/${opts.pathSuffix}`, parsedBody.rawBytes);
-      const state = idempotency.begin(cacheKey, fp);
-      if (state.kind === 'replay') {
-        setSecurityHeaders(res, correlationId);
-        res.setHeader('Idempotency-Replayed', 'true');
-        res.status(state.status).type('application/json; charset=utf-8').send(state.bodyJson);
-        return;
-      }
-      if (state.kind === 'conflict') {
-        sendProblem(res, buildProblemDetails({ code: 'IDEMPOTENCY_KEY_CONFLICT', detail: 'Idempotency-Key was previously used with a different payload.', correlationId, secrets }));
-        return;
-      }
-      if (state.kind === 'inflight') {
-        sendProblem(res, buildProblemDetails({ code: 'IDEMPOTENCY_IN_FLIGHT', detail: 'A matching request with this Idempotency-Key is already in progress.', correlationId, secrets }));
-        return;
-      }
-    }
-
-    try {
-      const result = await exec({ id, sessionHash, body: parsedBody.body, correlationId, secrets });
-      const bodyJson = sendJsonSafe(res, 200, result, correlationId, secrets);
-      if (cacheKey) idempotency.settle(cacheKey, 200, bodyJson);
-    } catch (err) {
-      if (cacheKey) idempotency.abort(cacheKey);
-      if (!isConnectionProblemError(err)) {
-        const logFn = depsOverride.log ?? ((line: string) => { console.error(line); });
-        logFn(formatSafeConnectionLog(`unhandled_${opts.action}`, correlationId, err, secrets));
-      }
-      sendProblem(res, normalizeConnectionError(err, { correlationId, secrets }));
-    }
-  };
 
   app.post('/admin/api/v1/connections/:id/secret', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'secret', pathSuffix: 'secret', allowEmpty: false, requireIdempotencyKey: false },

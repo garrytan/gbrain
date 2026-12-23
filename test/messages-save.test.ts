@@ -218,16 +218,17 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
       await engine.setConfig(key, 'archive');
       let paused = false;
       const slow = new Proxy(engine, { get(target, name) {
-        if (name !== 'getConfig') { const value = Reflect.get(target, name); return typeof value === 'function' ? value.bind(target) : value; }
-        return async (asked: string) => {
-          const setting = await target.getConfig(asked);
-          if (!paused) {
+        const value = Reflect.get(target, name);
+        if (name !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
+        return async (sql: string, params: unknown[]) => {
+          const rows = await target.executeRaw(sql, params);
+          if (!paused && sql.startsWith('SELECT value FROM config')) {
             paused = true;
             await targetSource(engine, 'whatsapp');
             await removeSource(engine, 'archive');
             await addSource(engine, 'archive', 'Unrelated notes');
           }
-          return setting;
+          return rows;
         };
       } });
       await expect(targetSource(slow, 'whatsapp')).rejects.toThrow('was removed and another one has its name now');

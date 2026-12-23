@@ -27,6 +27,8 @@ CREATE INDEX IF NOT EXISTS messages_waiting ON messages(id) WHERE batch IS NULL 
 CREATE INDEX IF NOT EXISTS messages_held ON messages(chat) WHERE held=1;
 CREATE INDEX IF NOT EXISTS messages_batch ON messages(batch) WHERE batch IS NOT NULL;
 CREATE INDEX IF NOT EXISTS messages_saved ON messages(saved_at) WHERE saved_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS arrivals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, raw TEXT NOT NULL, plain BLOB, received_at INTEGER NOT NULL, error TEXT);
 CREATE TABLE IF NOT EXISTS batches (
   id TEXT PRIMARY KEY, ord INTEGER NOT NULL, slug TEXT NOT NULL, mode TEXT NOT NULL, head TEXT NOT NULL, text TEXT NOT NULL,
   created_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_try_at INTEGER NOT NULL DEFAULT 0,
@@ -172,7 +174,42 @@ export class MessageQueue {
 
   /** Messages on their way to a page; held ones aren't. */
   unsavedCount(): number {
-    return this.db.query<{ n: number }, []>('SELECT count(*) AS n FROM messages WHERE saved_at IS NULL AND held=0').get()!.n;
+    return this.db.query<{ n: number }, []>('SELECT (SELECT count(*) FROM messages WHERE saved_at IS NULL AND held=0) + (SELECT count(*) FROM arrivals) AS n').get()!.n;
+  }
+
+  /** Puts what the app sent on disk as it is, before the app hears that it arrived; `readArrivals` turns it into messages. */
+  arrive(raw: string, plain: Uint8Array | null, now: number = Date.now()): void {
+    this.db.query('INSERT INTO arrivals(raw,plain,received_at) VALUES(?,?,?)').run(raw, plain, now);
+  }
+
+  /**
+   * Turns arrivals into messages, oldest first; each is gone from here in the same transaction that adds its messages.
+   * One that can't be read stays with its reason and is tried again at the next start (`retry`).
+   */
+  async readArrivals(read: (arrival: { raw: string; plain: Uint8Array | null; receivedAt: number }) => Promise<ChatMessage[]> | ChatMessage[],
+    opts: { retry?: boolean; now?: number } = {}): Promise<{ added: number; unread: number }> {
+    let added = 0;
+    let unread = 0;
+    for (let after = 0;;) {
+      const row = this.db.query<{ id: number; raw: string; plain: Uint8Array | null; received_at: number }, [number]>(
+        `SELECT id,raw,plain,received_at FROM arrivals WHERE id>? ${opts.retry ? '' : 'AND error IS NULL'} ORDER BY id LIMIT 1`).get(after);
+      if (!row) return { added, unread };
+      after = row.id;
+      try {
+        const messages = await read({ raw: row.raw, plain: row.plain, receivedAt: row.received_at });
+        this.tx(() => {
+          added += this.receive(messages, opts.now);
+          this.db.query('DELETE FROM arrivals WHERE id=?').run(row.id);
+        });
+      } catch (error) {
+        unread++;
+        this.db.query('UPDATE arrivals SET error=? WHERE id=?').run(error instanceof Error ? error.message : String(error), row.id);
+      }
+    }
+  }
+
+  sentAt(key: string): string | null {
+    return this.db.query<{ sent_at: string }, [string]>('SELECT sent_at FROM messages WHERE key=?').get(key)?.sent_at ?? null;
   }
 
   newestSentAt(): string | null {
@@ -248,7 +285,9 @@ export class MessageQueue {
   saveProblem(): { code: string; message: string; since: number } | null {
     const row = this.db.query<{ error_code: string; error_message: string; failing_since: number }, []>(
       'SELECT error_code,error_message,failing_since FROM batches WHERE saved_at IS NULL AND error_code IS NOT NULL ORDER BY failing_since LIMIT 1').get();
-    return row ? { code: row.error_code, message: row.error_message, since: row.failing_since } : null;
+    if (row) return { code: row.error_code, message: row.error_message, since: row.failing_since };
+    const unread = this.db.query<{ received_at: number }, []>('SELECT received_at FROM arrivals WHERE error IS NOT NULL ORDER BY id LIMIT 1').get();
+    return unread && { code: 'unread_arrival', message: 'GBrain could not read a message yet. It is kept and tried again.', since: unread.received_at };
   }
 
   /** Forgets messages that have been on their page for KEEP_SAVED_DAYS. Their keys stay, so a late second delivery adds nothing. */

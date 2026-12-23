@@ -91,3 +91,4 @@ from its last line; never raise the cap.
 | [Ambient capture consent gate](key-files/ambient-capture.md) | `memory.auto_writeback` capture lanes |
 | [Belief ledger](key-files/belief-ledger.md) | `src/core/belief/`, `gbrain beliefs`, doctor coverage |
 | [Quarantine](key-files/quarantine.md) | Gate-marker strip; quarantined pages in facts, reads, writes |
+| [Message apps](key-files/message-apps.md) | `src/core/messages/`: queue, page saves, WhatsApp collector, outbox |

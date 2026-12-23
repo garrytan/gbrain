@@ -56,7 +56,7 @@ export const messageSourceKey = (app: MessageApp): string => `messages.${app}.so
 
 export async function targetSource(engine: BrainEngine, app: MessageApp): Promise<MessageSource> {
   const key = messageSourceKey(app);
-  const setting = await engine.getConfig(key);
+  const setting = (await engine.executeRaw<{ value: string }>('SELECT value FROM config WHERE key=$1', [key]))[0]?.value;
   if (!setting?.trim()) return ensureMessageSource(engine, app);
   const [chosen, bound] = setting.trim().split('@') as [string, string | undefined];
   const [source] = await engine.executeRaw<SourceRow>('SELECT id, incarnation::text AS incarnation, archived, config FROM sources WHERE id=$1', [chosen]);

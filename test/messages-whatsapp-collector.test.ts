@@ -1,0 +1,454 @@
+/**
+ * WhatsApp's collector as it runs on a server, with the real client library, against a made-up WhatsApp on this machine.
+ * The library is an outside package that gbrain downloads when WhatsApp is linked and never ships, so this runs only
+ * where it has been fetched: GBRAIN_TEST_WHATSAPP_PACKAGES=<folder of ensurePackages>. See docs/TESTING.md.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { cpSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runMessages } from '../src/commands/messages.ts';
+import { MessageCollectors, type Pairing } from '../src/core/messages/collectors.ts';
+import { openQueue } from '../src/core/messages/queue.ts';
+import type { ChatMessage } from '../src/core/messages/types.ts';
+import { WhatsAppLogin } from '../src/core/messages/whatsapp/login.ts';
+import { moveLogin } from '../src/core/messages/whatsapp/move.ts';
+import { WHATSAPP_PACKAGES } from '../src/core/messages/whatsapp/package-list.ts';
+import { MadeUpWhatsApp, Phone, type Node } from './helpers/made-up-whatsapp.ts';
+
+const packages = process.env.GBRAIN_TEST_WHATSAPP_PACKAGES;
+const run = packages ? describe : describe.skip;
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => { for (const end of cleanups.splice(0).reverse()) await end(); });
+
+const until = async <T>(what: string, check: () => T | Promise<T>, ms = 20_000): Promise<NonNullable<T>> => {
+  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(25)) { const value = await check(); if (value) return value; }
+  throw new Error(`waited too long for: ${what}`);
+};
+
+async function setUp(over: { dieAt?: string; waits?: Record<string, number>; newestVersion?: number[] } = {}) {
+  const folder = readdirSync(packages!).find(name => name.startsWith(WHATSAPP_PACKAGES.name))!;
+  const b = await import(join(packages!, folder, WHATSAPP_PACKAGES.entry));
+  const root = mkdtempSync(join(tmpdir(), 'made-up-whatsapp-'));
+  mkdirSync(root, { recursive: true });
+  symlinkSync(packages!, join(root, 'packages'));
+  const owner = new Phone(b, '15550009999@s.whatsapp.net', '900000000009999@lid', 'Owner');
+  const dana = new Phone(b, '15550001111@s.whatsapp.net', '900000000001111@lid', 'Dana');
+  const eve = new Phone(b, '15550002222@s.whatsapp.net', '900000000002222@lid', 'Eve');
+  const server = new MadeUpWhatsApp(b, owner).start();
+  server.people = [owner, dana, eve];
+  const secrets = new Map<string, any>();
+  const vault = { get: async (id: string) => secrets.get(id) ?? null, put: async (entry: any) => { secrets.set(entry.id, entry); }, delete: async (id: string) => secrets.delete(id) };
+  const log: string[] = [];
+  const make = () => new MessageCollectors({
+    root, vault, log: line => log.push(line), writer: async () => { throw new Error('no pages in this test'); },
+    command: { cmd: [process.execPath, join(import.meta.dir, 'helpers/collector-child.ts')], env: { PATH: process.env.PATH!, HOME: root,
+      MADE_UP: JSON.stringify({ connection: { ...server.connection, noiseCertificateRoot: server.connection.noiseCertificateRoot }, waits: { report: 200, outbox: 50, first: 50, most: 200, unlink: 3000, ...over.waits }, dieAt: over.dieAt, newestVersion: over.newestVersion, dieFlag: join(root, 'died') }) } },
+    times: { save: 3_600_000, restarts: [50, 50, 50, 50, 50, 100], steady: 1000, unlink: 8000, stop: 3000 },
+  });
+  let collectors = make();
+  cleanups.push(async () => { await collectors.stop(); await server.stop(); rmSync(root, { recursive: true, force: true }); });
+  const pairing = () => collectors.pairing('whatsapp')!;
+  const waiting = () => until('a code', () => (pairing().status === 'failed' ? Promise.reject(new Error(JSON.stringify([pairing(), log]))) : pairing().code));
+  const linked = async () => {
+    await collectors.startPairing('whatsapp', { method: 'qr' });
+    server.scan(await waiting());
+    await until('the link', () => { if (pairing().status === 'failed') throw new Error(JSON.stringify([pairing(), log])); return pairing().status === 'connected'; });
+  };
+  const messages = (): ChatMessage[] => {
+    const queue = openQueue('whatsapp', root);
+    try { queue.releaseHeld(); return queue.waiting(1000).map(m => m.message); } finally { queue.close(); }
+  };
+  return { b, root, owner, dana, eve, server, secrets, log, pairing, waiting, linked, messages, get collectors() { return collectors; }, restart: async () => { await collectors.stop(); collectors = make(); collectors.start(); } };
+}
+
+/** What a person on the other side could notice, checked apart from the gate's own list. */
+function noticed(frames: readonly Node[], sent: readonly string[] = []): Node[] {
+  return frames.filter(({ tag, attrs, content }) => {
+    if (tag === 'message') return attrs.category !== 'peer' && !sent.includes(attrs.id!);
+    if (tag === 'presence') return attrs.type !== 'unavailable';
+    if (tag === 'receipt') return ['read', 'read-self', 'played', 'played-self'].includes(attrs.type ?? '');
+    if (tag === 'chatstate' || tag === 'call') return true;
+    if (tag !== 'iq' || attrs.type !== 'set') return false;
+    if (['status', 'w:profile:picture', 'privacy', 'w:g2', 'blocklist', 'w:biz', 'disappearing_mode'].includes(attrs.xmlns!)) return true;
+    return attrs.xmlns === 'w:sync:app:state' && JSON.stringify(content).includes('"patch"');
+  });
+}
+
+run('WhatsApp collector', () => {
+  test('links by QR code, reads chats of every kind, and sends nothing a person could notice', async () => {
+    const t = await setUp();
+    await t.linked();
+    expect(t.collectors.connection('whatsapp')).toMatchObject({ state: 'working', account_label: '…9999', problem: null });
+
+    const lunch = '120363000000000001@g.us';
+    t.server.groups.set(lunch, { subject: 'Lunch', people: [t.dana, t.eve, t.owner] });
+    await t.server.direct(t.dana, { conversation: 'See you at 3\u2028and bring the key' });
+    await t.server.own(t.dana.pn, { extendedTextMessage: { text: 'On my way' } });
+    await t.server.group(t.dana, lunch, { conversation: 'Pizza?' });
+    await t.server.group(t.eve, lunch, { conversation: 'Yes!' });
+    // The same person, now under the hidden ID.
+    await t.server.direct(t.dana, { conversation: 'Same chat' }, { from: t.dana.lid, sender_pn: t.dana.pn, addressing_mode: 'lid' });
+    const got = await until('five messages', () => { const all = t.messages(); return all.length === 5 ? all : null; });
+    const chat = t.dana.pn;
+    // Chats are read side by side; within one the order stays.
+    got.sort((a, b) => Number(a.group) - Number(b.group));
+    expect(got.map(({ chat, direction, sender, senderName, text, group, chatName }) => ({ chat, direction, sender, senderName, text, group, chatName }))).toEqual([
+      { chat, direction: 'in', sender: chat, senderName: 'Dana', text: 'See you at 3\u2028and bring the key', group: false, chatName: 'Dana' },
+      { chat, direction: 'out', sender: null, senderName: null, text: 'On my way', group: false, chatName: 'Dana' },
+      { chat, direction: 'in', sender: chat, senderName: 'Dana', text: 'Same chat', group: false, chatName: 'Dana' },
+      { chat: lunch, direction: 'in', sender: chat, senderName: 'Dana', text: 'Pizza?', group: true, chatName: 'Lunch' },
+      { chat: lunch, direction: 'in', sender: t.eve.pn, senderName: 'Eve', text: 'Yes!', group: true, chatName: 'Lunch' },
+    ]);
+    await until('every message to be confirmed', () => t.server.held.size === 0);
+    expect(noticed(t.server.frames)).toEqual([]);
+    // Nothing readable of the login lies on the disk.
+    const file = readFileSync(join(t.root, 'whatsapp', 'queue.sqlite'));
+    expect(file.includes('noiseKey')).toBe(false);
+    expect(file.includes(t.secrets.get('whatsapp:collector-key').secret.token)).toBe(false);
+  }, 60_000);
+
+  test('links with a code typed on the phone', async () => {
+    const t = await setUp();
+    await t.collectors.startPairing('whatsapp', { method: 'phone_code', phone: '15550009999' });
+    const code = await t.waiting();
+    expect(code).toMatch(/^[0-9A-Z]{8}$/);
+    expect(t.pairing().code_expires_at).toBeNull();
+    await t.server.type(code);
+    await until('the link', () => t.pairing().status === 'connected');
+    await t.server.direct(t.dana, { conversation: 'Hello' });
+    expect((await until('the message', () => t.messages()[0])).text).toBe('Hello');
+    expect(noticed(t.server.frames)).toEqual([]);
+  }, 60_000);
+
+  for (const dieAt of ['decrypted', 'written', 'full disk', 'committed', 'read']) {
+    test(`loses nothing and adds nothing twice when it dies: ${dieAt}`, async () => {
+      const t = await setUp({ dieAt });
+      await t.linked();
+      // Before a confirmation goes out, the message is on the disk.
+      const early: string[] = [];
+      t.server.onFrame = node => {
+        if (node.tag !== 'ack' && node.tag !== 'receipt') return;
+        if (!t.server.held.has(node.attrs.id!) || node.attrs.type === 'retry') return;
+        const queue = openQueue('whatsapp', t.root);
+        const n = queue.db.query<{ n: number }, [string, string]>('SELECT (SELECT count(*) FROM arrivals WHERE raw LIKE ?) + (SELECT count(*) FROM messages WHERE key LIKE ?) AS n').get(`%${node.attrs.id}%`, `%${node.attrs.id}%`)!.n;
+        queue.close();
+        if (n !== 1) early.push(`${node.attrs.id} was confirmed with ${n} copies on disk`);
+      };
+      await t.server.direct(t.dana, { conversation: 'before' });
+      await until('the first message', () => t.messages().length === 1);
+      await t.server.direct(t.dana, { conversation: 'DIE HERE' });
+      await t.server.direct(t.dana, { conversation: 'after' });
+      await until('all three', () => t.messages().length === 3 && t.server.held.size === 0).catch(error => { throw new Error(`${error} ${JSON.stringify([t.messages().map(m => m.text), [...t.server.held.keys()], t.log, t.server.frames.slice(-12)])}`); });
+      expect(t.messages().map(m => m.text)).toEqual(['before', 'DIE HERE', 'after']);
+      expect(early).toEqual([]);
+      expect(readFileSync(join(t.root, 'died'), 'utf8')).toBe(dieAt);
+      expect(t.server.connections).toBeGreaterThanOrEqual(4);
+      // The session still works in both directions of the ratchet.
+      await t.server.direct(t.dana, { conversation: 'and on' });
+      await until('the next message', () => t.messages().length === 4);
+      expect(noticed(t.server.frames)).toEqual([]);
+    }, 60_000);
+  }
+
+  test('goes on after a lost connection and after a restart of the server', async () => {
+    const t = await setUp();
+    await t.linked();
+    t.server.drop();
+    await t.server.direct(t.dana, { conversation: 'one' });
+    await until('one', () => t.messages().length === 1);
+    await t.collectors.stop();
+    await t.server.direct(t.dana, { conversation: 'two' });
+    await t.restart();
+    await until('two', () => t.messages().length === 2);
+    await until('working', () => t.collectors.connection('whatsapp').state === 'working');
+  }, 60_000);
+
+  test('says so when the phone ended the link, and doesn’t try again', async () => {
+    const t = await setUp();
+    await t.linked();
+    t.server.refuseLogin = '401';
+    t.server.drop();
+    await until('needs you', () => t.collectors.connection('whatsapp').state === 'needs_you');
+    expect(t.collectors.connection('whatsapp').problem?.code).toBe('logged_out');
+    const { connections } = t.server;
+    await Bun.sleep(600);
+    expect(t.server.connections).toBe(connections);
+    // Linking again is possible then.
+    t.server.refuseLogin = null;
+    await t.linked();
+    expect(t.collectors.connection('whatsapp').state).toBe('working');
+  }, 60_000);
+
+  test('ends the link when it is turned off, deletes the login and its key, and keeps what arrived', async () => {
+    const t = await setUp();
+    await t.linked();
+    await t.server.direct(t.dana, { conversation: 'kept' });
+    await until('the message', () => t.messages().length === 1);
+    expect(await t.collectors.off('whatsapp')).toBe(true);
+    expect(t.server.linkedJid).toBeNull();
+    expect(t.collectors.connection('whatsapp')).toMatchObject({ state: 'off', unsaved_messages: 1, problem: null });
+    expect(t.secrets.size).toBe(0);
+    const queue = openQueue('whatsapp', t.root);
+    expect(queue.db.query('SELECT count(*) AS n FROM login').get()).toEqual({ n: 0 });
+    queue.close();
+    expect(t.messages().map(m => m.text)).toEqual(['kept']);
+  }, 60_000);
+
+  test('refuses another person’s account at once and stores nothing of it', async () => {
+    const t = await setUp();
+    await t.linked();
+    await t.collectors.off('whatsapp');
+    const other = new Phone(t.b, '15550003333@s.whatsapp.net', '900000000003333@lid', 'Other');
+    await t.collectors.startPairing('whatsapp', { method: 'qr' });
+    const code = await t.waiting();
+    t.server.scan(code, other);
+    await until('the refusal', () => t.pairing().status === 'failed');
+    expect(t.pairing().problem?.code).toBe('other_account');
+    expect(t.server.linkedJid).toBeNull();
+    expect(t.messages()).toEqual([]);
+    expect(t.collectors.connection('whatsapp').state).toBe('off');
+  }, 60_000);
+
+  test('lets a code run out, ends a link that is no longer wanted, and refuses a second link', async () => {
+    const t = await setUp();
+    t.server.refCount = 1;
+    const first: Pairing = await t.collectors.startPairing('whatsapp', { method: 'qr' });
+    await t.waiting();
+    await t.collectors.cancelPairing('whatsapp', 'another');
+    expect(t.pairing().id).toBe(first.id);
+    await t.collectors.cancelPairing('whatsapp', first.id);
+    expect(t.collectors.pairing('whatsapp')).toBeNull();
+    await t.linked();
+    await expect(t.collectors.startPairing('whatsapp', { method: 'qr' })).rejects.toThrow('linked already');
+    expect(t.collectors.connection('whatsapp').state).toBe('working');
+  }, 60_000);
+
+  test('links and connects with the version WhatsApp offers when the library’s is too old', async () => {
+    const t = await setUp({ newestVersion: [2, 3000, 1999999999] });
+    t.server.oldestRevision = 1999999999;
+    await t.linked();
+    await t.restart();
+    await t.server.direct(t.dana, { conversation: 'Hello' });
+    expect((await until('the message', () => t.messages()[0])).text).toBe('Hello');
+    expect(t.collectors.connection('whatsapp').state).toBe('working');
+  }, 60_000);
+
+  test('says when WhatsApp asks for a passkey', async () => {
+    const t = await setUp();
+    await t.collectors.startPairing('whatsapp', { method: 'qr' });
+    await t.waiting();
+    t.server.sendNode({ tag: 'notification', attrs: { from: 's.whatsapp.net', type: 'companion_passkey_request', id: 'p1', t: '1798050000' }, content: [] });
+    await until('the answer', () => t.pairing().status === 'failed');
+    expect(t.pairing().problem?.code).toBe('passkey_required');
+  }, 60_000);
+
+  test('has an edit, a deletion, a message it can’t show and the history the phone sends', async () => {
+    const t = await setUp();
+    await t.linked();
+    const id = await t.server.direct(t.dana, { conversation: 'At 3' });
+    const key = { remoteJid: t.dana.pn, fromMe: false, id };
+    await t.server.direct(t.dana, { protocolMessage: { key, type: 14, editedMessage: { conversation: 'At 4' } } });
+    await t.server.direct(t.dana, { protocolMessage: { key, type: 0 } });
+    await t.server.direct(t.dana, { audioMessage: { ptt: true } });
+    const all = await until('four', () => { const m = t.messages(); return m.length === 4 ? m : null; });
+    expect(all.map(m => [m.text, m.attachments, m.change?.kind ?? null, m.change?.sentAt === all[0]!.sentAt])).toEqual([
+      ['At 3', [], null, false], ['At 4', [], 'edited', true], [null, [], 'deleted', true], [null, ['voice note'], null, false]]);
+  }, 60_000);
+
+  test('takes over the login another Baileys program used, record by record, and reads on without a new link', async () => {
+    const t = await setUp();
+    await t.linked();
+    await t.server.direct(t.dana, { conversation: 'Read by the other program' });
+    await until('the message', () => t.messages()[0]);
+    await t.server.group(t.dana, '120363000000000001@g.us', { conversation: 'Its group' });
+    await until('both to be confirmed', () => t.messages().length === 2 && t.server.held.size === 0);
+    await t.collectors.stop();
+
+    // The folder as `useMultiFileAuthState` of 7.0.0-rc14 writes it.
+    const key = Buffer.from(t.secrets.get('whatsapp:collector-key').secret.token, 'base64');
+    const old = openQueue('whatsapp', t.root);
+    const folder = join(t.root, 'auth');
+    mkdirSync(folder);
+    const write = (name: string, value: unknown) => writeFileSync(join(folder, name.replace(/\//g, '__').replace(/:/g, '-')), JSON.stringify(value, t.b.BufferJSON.replacer));
+    const never = (error: unknown): never => { throw error; };
+    for (const { type, id, value } of new WhatsAppLogin(old, key, t.b, never).records()) write(type === 'creds' ? 'creds.json' : `${type}-${id}.json`, value);
+    write('app-state-sync-key-AAAA/w==.json', { keyData: Buffer.from('made up'), fingerprint: { rawId: 1, currentIndex: 0, deviceIndexes: [0] }, timestamp: '1798000000' });
+    write('sender-key-memory-120363000000000001@g.us.json', { 'x:1@lid': true });
+    write('tctoken-__index.json', { token: Buffer.from('["1@lid"]') });
+    for (let i = 0; i < 500; i++) write(`lid-mapping-9000000${i}_reverse.json`, `1555100${i}`);
+    old.close();
+    rmSync(join(t.root, 'whatsapp'), { recursive: true });
+    const files = () => Object.fromEntries(readdirSync(folder).sort().map(name => [name, readFileSync(join(folder, name), 'utf8')]));
+    const before = files();
+
+    // A file that can't be read: nothing moves.
+    write('mystery-1.json', {});
+    await expect(moveLogin(folder, t.root, key, t.b)).rejects.toThrow('nothing was moved');
+    rmSync(join(folder, 'mystery-1.json'));
+    writeFileSync(join(folder, 'pre-key-999999.json'), '{"torn');
+    await expect(moveLogin(folder, t.root, key, t.b)).rejects.toThrow();
+    rmSync(join(folder, 'pre-key-999999.json'));
+    const empty = openQueue('whatsapp', t.root);
+    expect(WhatsAppLogin.exists(empty)).toBe(false);
+    empty.close();
+
+    expect(await moveLogin(folder, t.root, key, t.b)).toEqual({ records: Object.keys(before).length - 1 });
+    expect(files()).toEqual(before);
+    await expect(moveLogin(folder, t.root, key, t.b)).rejects.toThrow('already');
+
+    await t.server.direct(t.dana, { conversation: 'Sent while nobody read' });
+    await t.restart();
+    await until('the message', () => t.messages().some(m => m.text === 'Sent while nobody read'));
+    await t.server.group(t.dana, '120363000000000001@g.us', { conversation: 'Same group' });
+    await until('the group message', () => t.messages().some(m => m.text === 'Same group'));
+    expect(t.collectors.connection('whatsapp')).toMatchObject({ state: 'working', account_label: '…9999' });
+    expect(t.messages().map(m => m.text).sort()).toEqual(['Same group', 'Sent while nobody read']);
+    expect(noticed(t.server.frames)).toEqual([]);
+  }, 60_000);
+
+  /** Lets the login run on after a copy, with new keys of every kind, then puts the copy back. */
+  async function restored(over: Parameters<typeof setUp>[0] = {}) {
+    const t = await setUp(over);
+    const lunch = '120363000000000001@g.us';
+    t.server.groups.set(lunch, { subject: 'Lunch', people: [t.dana, t.eve, t.owner] });
+    await t.linked();
+    await t.server.direct(t.dana, { conversation: 'before the copy' });
+    await until('the message', () => t.messages().length === 1 && t.server.held.size === 0);
+    await t.collectors.stop();
+    cpSync(join(t.root, 'whatsapp'), join(t.root, 'copy'), { recursive: true });
+    const connections = t.server.connections;
+    await t.restart();
+    await until('the connection', () => t.server.connections > connections && t.server.loggedIn);
+    // New one-time keys that the copy doesn't have.
+    t.server.device.preKeys.length = 0;
+    t.server.sendNode({ tag: 'notification', attrs: { id: 'low-1', from: '@s.whatsapp.net', type: 'encrypt', t: '1798000000' }, content: [{ tag: 'count', attrs: { value: '0' } }] });
+    await until('new keys', () => t.server.device.preKeys.length > 0);
+    await t.server.direct(t.dana, { conversation: 'after the copy 1' });
+    await t.server.direct(t.eve, { conversation: 'after the copy 2' });
+    await t.server.group(t.eve, lunch, { conversation: 'after the copy 3' });
+    await until('three more', () => t.messages().length === 4 && t.server.held.size === 0);
+    await t.collectors.stop();
+    rmSync(join(t.root, 'whatsapp'), { recursive: true });
+    cpSync(join(t.root, 'copy'), join(t.root, 'whatsapp'), { recursive: true });
+    expect(t.server.askedAgain).toEqual([]);
+    return { ...t, t, lunch };
+  }
+
+  test('a login restored from an old copy reads on: what it can’t decrypt is sent again', async () => {
+    const { t, lunch } = await restored();
+    await t.server.direct(t.dana, { conversation: 'a known chat' });
+    await t.server.direct(t.eve, { conversation: 'a chat begun after the copy' });
+    await t.server.group(t.eve, lunch, { conversation: 'a group key given after the copy' }, false);
+    await t.restart();
+    await until('all three', () => t.messages().length === 4);
+    expect(t.messages().map(m => m.text).sort()).toEqual(['a chat begun after the copy', 'a group key given after the copy', 'a known chat', 'before the copy']);
+    expect(t.server.askedAgain.length).toBeGreaterThan(0);
+    expect(t.collectors.connection('whatsapp')).toMatchObject({ state: 'working', problem: null });
+    expect(noticed(t.server.frames)).toEqual([]);
+  }, 60_000);
+
+  test('says so when nothing can be decrypted, asks for a new link when that lasts, and recovers by itself', async () => {
+    const { t } = await restored({ waits: { unreadable: 300, outdated: 3000 } });
+    t.server.resend = false;
+    const problem = () => t.collectors.connection('whatsapp');
+    await t.server.direct(t.eve, { conversation: 'one' });
+    await t.restart();
+    await until('failing', () => problem().state === 'failing' && problem().problem?.code === 'cannot_decrypt');
+    await Bun.sleep(3500);
+    // One message is no reason to link again.
+    expect(problem().state).toBe('failing');
+    await t.server.direct(t.eve, { conversation: 'two' });
+    await t.server.direct(t.eve, { conversation: 'three' });
+    await until('a new link', () => problem().state === 'needs_you' && problem().problem?.code === 'login_outdated');
+    expect(t.messages().map(m => m.text)).toEqual(['before the copy']);
+    t.server.resend = true;
+    await t.server.direct(t.eve, { conversation: 'four' });
+    await until('the message', () => t.messages().some(m => m.text === 'four'));
+    await until('working', () => problem().state === 'working');
+  }, 60_000);
+
+  const send = async (t: Awaited<ReturnType<typeof setUp>>, to: string, text: string, id: string, times = { take: 3000, result: 8000, look: 20 }) => {
+    const said: string[] = [];
+    const exit = await runMessages(['send', 'whatsapp', '--to', to, '--text-file', '-', '--id', id, '--json'], { root: t.root, print: line => said.push(line), stdin: async () => text, times });
+    return { exit, ...JSON.parse(said[0]!) as { state: string; message: string | null } };
+  };
+  const wireIds = (t: Awaited<ReturnType<typeof setUp>>) => { const q = openQueue('whatsapp', t.root); try { return q.db.query<{ wire_id: string }, []>('SELECT wire_id FROM outbox ORDER BY rowid').all().map(r => r.wire_id); } finally { q.close(); } };
+
+  test('sends the owner’s message word for word and once, to a person and to a group, and nothing else', async () => {
+    const t = await setUp();
+    const lunch = '120363000000000001@g.us';
+    t.server.groups.set(lunch, { subject: 'Lunch', people: [t.dana, t.eve, t.owner] });
+    await t.linked();
+    await t.server.direct(t.dana, { conversation: 'Coming?' });
+    const text = '  Yes, at 3\u2028see https://example.com \n\n– *bold* 🙂 ';
+    expect(await send(t, '+1 (555) 000-1111', text, 'a1')).toMatchObject({ exit: 0, state: 'sent' });
+    expect(await send(t, '+15550001111', text, 'a1')).toMatchObject({ exit: 0, state: 'sent' });
+    expect(await send(t, '+15550001111', 'something else', 'a1')).toMatchObject({ exit: 1, state: 'failed' });
+    expect(t.dana.inbox).toEqual([text]);
+    // His phone shows it too, and somebody he never wrote to gets it as well.
+    expect(t.owner.inbox).toEqual([text]);
+    expect(await send(t, '15550002222', 'Hi Eve', 'a2')).toMatchObject({ exit: 0 });
+    expect(t.eve.inbox).toEqual(['Hi Eve']);
+    expect(await send(t, lunch, 'Hi all', 'a3')).toMatchObject({ exit: 0 });
+    expect([t.dana.inbox, t.eve.inbox]).toEqual([[text, 'Hi all'], ['Hi Eve', 'Hi all']]);
+    expect(await send(t, '+15550003333', 'nobody', 'a4')).toMatchObject({ exit: 1, message: expect.stringContaining('no WhatsApp account') });
+
+    await t.server.direct(t.dana, { conversation: 'Good' });
+    await until('the answer', () => t.messages().some(m => m.text === 'Good'));
+    const show = async () => { const said: string[] = []; await runMessages(['show', 'whatsapp', '--id', 'a1', '--json'], { root: t.root, print: line => said.push(line) }); return JSON.parse(said[0]!); };
+    expect(await show()).toMatchObject({ state: 'sent', delivered_at: null, read_at: null });
+    const receipt = (from: string, type?: string) => t.server.sendNode({ tag: 'receipt', attrs: { id: wireIds(t)[0]!, from, t: '1798000000', ...(type ? { type } : {}) } });
+    receipt(t.owner.pn);
+    receipt(t.dana.pn);
+    await until('delivered', async () => (await show()).delivered_at);
+    expect((await show()).read_at).toBeNull();
+    receipt(t.dana.pn, 'read');
+    await until('read', async () => (await show()).read_at);
+    expect(await show()).toEqual({ id: 'a1', chat: t.dana.pn, state: 'sent', message: null, at: expect.any(String), delivered_at: '2026-12-23T04:26:40.000Z', read_at: '2026-12-23T04:26:40.000Z' });
+    const chat = t.dana.pn;
+    expect(t.messages().filter(m => m.direction === 'out').map(m => [m.chat, m.text, m.group])).toEqual([[chat, text, false], [t.eve.pn, 'Hi Eve', false], [lunch, 'Hi all', true]]);
+    expect(noticed(t.server.frames, wireIds(t))).toEqual([]);
+    expect(t.server.frames.filter(f => f.tag === 'message' && f.attrs.category !== 'peer').length).toBe(3);
+  }, 60_000);
+
+  test('sends again only to a phone that could not decrypt it, under the same ID', async () => {
+    const t = await setUp();
+    await t.linked();
+    await send(t, '+15550001111', 'Hello', 'a1');
+    const [id] = wireIds(t);
+    t.server.sendNode({ tag: 'receipt', attrs: { id: id!, from: t.dana.pn, type: 'retry', t: '1798000000' }, content: [{ tag: 'retry', attrs: { count: '1', id: id!, t: '1798000000', v: '1' } }, ...t.dana.keys().slice(0, 1)] });
+    await until('the second copy', () => t.dana.inbox.length === 2);
+    expect(t.dana.inbox).toEqual(['Hello', 'Hello']);
+    expect(new Set(t.server.frames.filter(f => f.tag === 'message').map(f => f.attrs.id))).toEqual(new Set([id!]));
+    t.server.sendNode({ tag: 'receipt', attrs: { id: '3EB0SOMETHINGELSE', from: t.dana.pn, type: 'retry', t: '1798000000' }, content: [{ tag: 'retry', attrs: { count: '1', id: '3EB0SOMETHINGELSE', t: '1798000000', v: '1' } }] });
+    await Bun.sleep(500);
+    expect(t.server.frames.filter(f => f.tag === 'message').length).toBe(2);
+  }, 60_000);
+
+  test('says what it knows when WhatsApp refuses, doesn’t answer or isn’t there, and never tries by itself again', async () => {
+    const t = await setUp();
+    await t.linked();
+    t.server.answersMessage = 'refuse';
+    expect(await send(t, '+15550001111', 'refused', 'a1')).toMatchObject({ exit: 1, message: expect.stringContaining('463') });
+    t.server.answersMessage = 'cut';
+    expect(await send(t, '+15550001111', 'cut off', 'a2')).toMatchObject({ exit: 3, state: 'unknown' });
+    t.server.answersMessage = 'take';
+    await until('the connection', () => t.server.loggedIn);
+    await t.restart();
+    await until('the connection', () => t.server.loggedIn);
+    expect(await send(t, '+15550001111', 'cut off', 'a2')).toMatchObject({ exit: 3, state: 'unknown' });
+    // A phone that says it has the message settles it.
+    t.server.sendNode({ tag: 'receipt', attrs: { id: wireIds(t)[1]!, from: t.dana.pn, t: '1798000000' } });
+    await until('the answer', async () => (await send(t, '+15550001111', 'cut off', 'a2')).state === 'sent');
+    await until('the page to have it', () => t.messages().some(m => m.text === 'cut off'));
+    await t.collectors.stop();
+    expect(await send(t, '+15550001111', 'too late', 'a3', { take: 200, result: 1000, look: 20 })).toMatchObject({ exit: 1, state: 'failed' });
+    await t.restart();
+    expect(await send(t, '+15550001111', 'now', 'a4', { take: 10_000, result: 20_000, look: 20 })).toMatchObject({ exit: 0 });
+    expect(t.dana.inbox).toEqual(['now']);
+    expect(t.messages().map(m => m.text)).toEqual(['cut off', 'now']);
+    await t.collectors.off('whatsapp');
+    expect(await send(t, '+15550001111', 'off', 'a5')).toMatchObject({ exit: 1, message: 'WhatsApp is not connected.' });
+  }, 60_000);
+});

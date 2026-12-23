@@ -1662,3 +1662,11 @@ complete clone and reports must remain private.
 The Docker gate sets `GBRAIN_CI_DISABLE_TEST_ENV_FILE=1` so a bind-mounted
 developer `.env.testing` cannot add credentials or change the isolated test
 database. Explicit local provider E2E runs can continue using that file.
+
+## WhatsApp collector
+
+`test/messages-whatsapp-collector.test.ts` runs the collector with the real client library against a made-up WhatsApp on
+the same machine. The library is an outside package that gbrain downloads when WhatsApp is linked, so the file is
+skipped unless `GBRAIN_TEST_WHATSAPP_PACKAGES` names a folder `ensurePackages` (`src/core/messages/packages.ts`) has
+filled. Run it in a container without a network or keys, and always before the pinned list in
+`src/core/messages/whatsapp/package-list.ts` changes.

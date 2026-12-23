@@ -1,0 +1,277 @@
+/** WhatsApp's own parts without its library (GST-7281): what may be sent, the saved login, the download, and what a message says. */
+import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { chatOf } from '../src/commands/messages.ts';
+import { Outbox, TAKE_WITHIN_MS } from '../src/core/messages/outbox.ts';
+import { ensurePackages, type PackageSet } from '../src/core/messages/packages.ts';
+import { MessageQueue } from '../src/core/messages/queue.ts';
+import { refuseFrame, type Frame } from '../src/core/messages/whatsapp/gate.ts';
+import { openWith, sealWith, WhatsAppLogin, type BaileysLogin } from '../src/core/messages/whatsapp/login.ts';
+import { importRaw } from '../src/core/messages/whatsapp/move.ts';
+import { WHATSAPP_PACKAGES } from '../src/core/messages/whatsapp/package-list.ts';
+import { contentOf, type BaileysRead } from '../src/core/messages/whatsapp/read.ts';
+
+describe('what may be sent to WhatsApp', () => {
+  const own = ['15550009999:7@s.whatsapp.net', '900000000009999:7@lid'];
+  const sent = (tag: string, attrs: Frame['attrs'] = {}, content?: unknown) => refuseFrame({ tag, attrs, content }, own) === null;
+
+  test('nothing another person could notice', () => {
+    const refused: Array<[string, Frame['attrs'], unknown?]> = [
+      ['message', { to: '15550001111@s.whatsapp.net', type: 'text' }], ['message', { to: '15550001111@s.whatsapp.net', category: 'peer' }], ['message', { to: '120363000000000001@g.us' }],
+      ['message', { to: '155500099990@s.whatsapp.net', category: 'peer' }], ['message', { to: '15550009999@g.us', category: 'peer' }],
+      ['presence', {}], ['presence', { name: 'Owner' }], ['presence', { type: 'available' }], ['presence', { type: 'subscribe', to: '15550001111@s.whatsapp.net' }],
+      ['chatstate', { to: '15550001111@s.whatsapp.net' }, [{ tag: 'composing', attrs: {} }]], ['call', { to: '15550001111@s.whatsapp.net' }],
+      ['receipt', { type: 'read' }], ['receipt', { type: 'read-self' }], ['receipt', { type: 'played' }], ['receipt', { type: 'played-self' }], ['receipt', { type: 'something-new' }],
+      ['iq', { type: 'set', xmlns: 'status' }], ['iq', { type: 'set', xmlns: 'w:profile:picture' }], ['iq', { type: 'set', xmlns: 'privacy' }], ['iq', { type: 'set', xmlns: 'blocklist' }],
+      ['iq', { type: 'set', xmlns: 'w:g2' }], ['iq', { type: 'get', xmlns: 'w:mex' }], ['iq', { type: 'set' }], ['iq', { type: 'set', xmlns: 'toString' }],
+      ['iq', { type: 'set', xmlns: 'w:sync:app:state' }, [{ tag: 'sync', attrs: {}, content: [{ tag: 'collection', attrs: {}, content: [{ tag: 'patch', attrs: {} }] }] }]],
+      ['iq', { type: 'set', xmlns: 'md' }, [{ tag: 'other', attrs: {} }]], ['something-new', {}],
+    ];
+    for (const [tag, attrs, content] of refused) expect([tag, attrs, sent(tag, attrs, content)]).toEqual([tag, attrs, false]);
+  });
+
+  test('a message of the owner’s, by its ID, and no other', () => {
+    const mine = (frame: Frame) => refuseFrame(frame, own, id => id === '3EB0MINE') === null;
+    expect(mine({ tag: 'message', attrs: { id: '3EB0MINE', to: '15550001111@s.whatsapp.net', type: 'text' } })).toBe(true);
+    for (const attrs of [{ id: '3EB0OTHER', to: '15550001111@s.whatsapp.net' }, { to: '15550001111@s.whatsapp.net' }]) expect(mine({ tag: 'message', attrs })).toBe(false);
+    expect(mine({ tag: 'chatstate', attrs: { id: '3EB0MINE' } })).toBe(false);
+  });
+
+  test('what a linked device needs to receive', () => {
+    const allowed: Array<[string, Frame['attrs'], unknown?]> = [
+      ['ack', { class: 'message' }], ['receipt', {}], ['receipt', { type: 'inactive' }], ['receipt', { type: 'retry' }], ['presence', { type: 'unavailable' }],
+      ['message', { to: '15550009999@s.whatsapp.net', category: 'peer' }], ['iq', { type: 'get', xmlns: 'w:p' }], ['iq', { type: 'set', xmlns: 'encrypt' }], ['iq', { type: 'result' }],
+      ['iq', { type: 'set', xmlns: 'md' }, [{ tag: 'remove-companion-device', attrs: {} }]], ['iq', { type: 'set', xmlns: 'w:sync:app:state' }, [{ tag: 'sync', attrs: {} }]], ['ib', {}],
+    ];
+    for (const [tag, attrs, content] of allowed) expect([tag, attrs, sent(tag, attrs, content)]).toEqual([tag, attrs, true]);
+  });
+});
+
+const baileys: BaileysLogin = {
+  BufferJSON: {
+    replacer: (_k, value: any) => (value?.type === 'Buffer' ? { type: 'Buffer', data: Buffer.from(value.data).toString('base64') } : value),
+    reviver: (_k, value: any) => (value?.type === 'Buffer' ? Buffer.from(value.data, 'base64') : value),
+  },
+  initAuthCreds: () => ({ fresh: true }),
+  proto: { Message: { AppStateSyncKeyData: { fromObject: value => value } } },
+};
+const never = (error: unknown): never => { throw error; };
+
+describe('the saved login', () => {
+  const key = new Uint8Array(32).fill(7);
+  const open = (queue: MessageQueue, k = key, fail = never) => new WhatsAppLogin(queue, k, baileys, fail);
+
+  test('is unreadable on disk, bound to its place, and refused with another key', () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    const login = open(queue);
+    login.creds.noiseKey = Buffer.from('made-up secret');
+    login.saveCreds();
+    expect(open(queue).creds.noiseKey).toEqual(Buffer.from('made-up secret'));
+    const { value } = queue.db.query<{ value: Uint8Array }, []>('SELECT value FROM login').get()!;
+    expect(Buffer.from(value).includes('made-up')).toBe(false);
+    expect(() => open(queue, new Uint8Array(32).fill(8))).toThrow();
+    expect(WhatsAppLogin.exists(queue)).toBe(true);
+    const sealed = sealWith(key, 'session/a', 'x');
+    expect(openWith(key, 'session/a', sealed)).toBe('x');
+    expect(() => openWith(key, 'session/b', sealed)).toThrow();
+  });
+
+  test('gives back the keys of a decryption whose message did not reach the disk, and only of that one', async () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    const login = open(queue);
+    await login.keys.set({ session: { a: 1, b: 1, c: 1 }, 'pre-key': { '5': 'used once' } });
+    await login.decrypting(async () => { await login.keys.set({ session: { a: 2 } }); return new Uint8Array(); }, () => {});
+    // The process dies before this one is on disk: nothing after the decryption runs.
+    void login.decrypting(async () => { await login.keys.set({ session: { b: 2 }, 'pre-key': { '5': null as unknown } }); await login.keys.set({ session: { b: 3, d: 1 } }); return new Promise<Uint8Array>(() => {}); }, () => {});
+    await login.keys.set({ session: { c: 2 } });
+    await Bun.sleep(1);
+    expect(await login.keys.get('session', ['b', 'd'])).toEqual({ b: 3, d: 1 });
+    const after = open(queue);
+    expect(await after.keys.get('session', ['a', 'b', 'c', 'd'])).toEqual({ a: 2, b: 1, c: 2 });
+    expect(await after.keys.get('pre-key', ['5'])).toEqual({ '5': 'used once' });
+  });
+
+  test('a message that can’t be put on disk ends the process before its text goes on', async () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    const login = open(queue, key, () => { throw new Error('ended'); });
+    await login.keys.set({ session: { a: 1 } });
+    await expect(login.decrypting(async () => { await login.keys.set({ session: { a: 2 } }); return new Uint8Array(); }, () => { queue.arrive('{}', null); throw new Error('disk is full'); })).rejects.toThrow('ended');
+    expect(queue.unsavedCount()).toBe(0);
+    expect(await open(queue).keys.get('session', ['a'])).toEqual({ a: 1 });
+  });
+
+  test('forget deletes the login and keeps what arrived', async () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    const login = open(queue);
+    login.saveCreds();
+    await login.keys.set({ session: { a: 1 } });
+    queue.arrive('{"stanza":{}}', null);
+    WhatsAppLogin.forget(queue);
+    expect(WhatsAppLogin.exists(queue)).toBe(false);
+    expect([...open(queue).records()]).toEqual([]);
+    expect(queue.unsavedCount()).toBe(1);
+  });
+});
+
+describe('what arrived and can’t be read', () => {
+  test('stays, is counted and shown, does not stop the ones after it, and is read once it can be', async () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    for (const raw of ['a', 'bad', 'c']) queue.arrive(raw, null, 1_700_000_000_000);
+    let broken = true;
+    const read = ({ raw }: { raw: string }) => { if (raw === 'bad' && broken) throw new Error('no network'); return [{ key: raw, chat: 'x', chatName: null, group: false, sentAt: '2026-12-20T18:00:00Z', direction: 'in' as const, sender: 'x', senderName: null, text: raw, attachments: [] }]; };
+    expect(await queue.readArrivals(read)).toEqual({ added: 2, unread: 1 });
+    expect(queue.unsavedCount()).toBe(3);
+    expect(queue.saveProblem()).toMatchObject({ code: 'unread_arrival', since: 1_700_000_000_000 });
+    broken = false;
+    expect(await queue.readArrivals(read)).toEqual({ added: 0, unread: 0 });
+    expect(await queue.readArrivals(read, { retry: true })).toEqual({ added: 1, unread: 0 });
+    expect(queue.saveProblem()).toBeNull();
+  });
+});
+
+function archive(files: Record<string, string>, type = '0'): Uint8Array {
+  const blocks: Buffer[] = [];
+  for (const [name, text] of Object.entries(files)) {
+    const head = Buffer.alloc(512);
+    head.write(name, 0); head.write(Buffer.byteLength(text).toString(8).padStart(11, '0'), 124); head.write(type, 156);
+    const body = Buffer.alloc(Math.ceil(Buffer.byteLength(text) / 512) * 512); body.write(text);
+    blocks.push(head, body);
+  }
+  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
+}
+const integrity = (bytes: Uint8Array) => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+
+describe('the download of the client', () => {
+  const good = archive({ 'package/index.js': 'a();\nb();\n' });
+  const set = (over: Partial<PackageSet> = {}): PackageSet => ({ name: 'made-up-1.0.0', entry: 'node_modules/x/index.js', packages: [['node_modules/x', 'https://example.com/x.tgz', integrity(good)]], patches: [{ file: 'node_modules/x/index.js', find: 'a();', replace: 'c();' }], ...over });
+  const inFolder = async (run: (root: string) => Promise<void>) => { const root = mkdtempSync(join(tmpdir(), 'gbrain-packages-')); try { await run(root); } finally { rmSync(root, { recursive: true, force: true }); } };
+
+  test('unpacks a file that is the expected one, changes it as written, and downloads it once', () => inFolder(async root => {
+    let fetched = 0;
+    const get = async () => { fetched++; return good; };
+    const folder = await ensurePackages(set(), root, get);
+    expect(readFileSync(join(folder, 'node_modules/x/index.js'), 'utf8')).toBe('c();\nb();\n');
+    expect(await ensurePackages(set(), root, get)).toBe(folder);
+    expect(fetched).toBe(1);
+    // Another patch is another folder, never the old one with the old code.
+    expect(await ensurePackages(set({ patches: [] }), root, get)).not.toBe(folder);
+  }));
+
+  test('leaves nothing behind when a file, a path or the code to change is another one', () => inFolder(async root => {
+    const bad: Array<[Uint8Array, Partial<PackageSet>, string]> = [
+      [archive({ 'package/index.js': 'evil' }), {}, 'checksum'],
+      [archive({ 'package/../../outside.js': 'x' }), {}, 'unsafe path'],
+      [archive({ 'package/link': '' }, '2'), {}, 'link or device'],
+      [good, { patches: [{ file: 'node_modules/x/index.js', find: 'gone();', replace: '' }] }, 'does not look as expected'],
+      [good, { patches: [{ file: 'node_modules/x/index.js', find: '();', replace: '' }] }, 'does not look as expected'],
+    ];
+    for (const [bytes, over, message] of bad) {
+      const packages: PackageSet['packages'] = [['node_modules/x', 'https://example.com/x.tgz', message === 'checksum' ? integrity(good) : integrity(bytes)]];
+      await expect(ensurePackages(set({ packages, ...over }), root, async () => bytes)).rejects.toThrow(message);
+      expect(readdirSync(root)).toEqual([]);
+      expect(existsSync(join(root, '..', 'outside.js'))).toBe(false);
+    }
+  }));
+
+  test('the list names each package once, from npm, with a SHA-512', () => {
+    const { packages, patches, bundle } = WHATSAPP_PACKAGES;
+    expect(new Set(packages.map(([path]) => path)).size).toBe(packages.length);
+    for (const [path, url, sum] of packages) {
+      expect(path).toMatch(/^node_modules\//);
+      expect(url).toMatch(/^https:\/\/registry\.npmjs\.org\/.+\.tgz$/);
+      expect(sum).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
+    }
+    expect(bundle).toBe('node_modules/baileys/lib/index.js');
+    expect(patches.map(p => p.file)).toEqual(['node_modules/baileys/lib/Socket/socket.js']);
+  });
+});
+
+describe('what a message says', () => {
+  const lib = { extractMessageContent: (m: any) => m, getContentType: (m: any) => Object.keys(m)[0] } as unknown as BaileysRead;
+  test('each kind has words, an unknown one is named, and only housekeeping has none', () => {
+    const says = (message: Record<string, any>) => contentOf(message, lib);
+    expect(says({ conversation: 'hi' })).toEqual({ text: 'hi', attachments: [] });
+    expect(says({ imageMessage: { caption: 'us' } })).toEqual({ text: 'us', attachments: ['photo'] });
+    expect(says({ audioMessage: { ptt: true } })).toEqual({ text: null, attachments: ['voice note'] });
+    expect(says({ documentMessage: { fileName: 'plan.pdf' } })).toEqual({ text: null, attachments: ['document: plan.pdf'] });
+    expect(says({ reactionMessage: { text: '👍' } })).toEqual({ text: 'reacted with 👍', attachments: [] });
+    expect(says({ pollCreationMessageV3: { name: 'When?', options: [{ optionName: '3' }] } })).toEqual({ text: 'Poll: When?\n- 3', attachments: [] });
+    expect(says({ brandNewMessage: {} })!.attachments[0]).toContain('brandNew');
+    expect(says({ protocolMessage: {} })).toBeNull();
+  });
+});
+
+describe('taking over the messages another program wrote down', () => {
+  const write = (dir: string, name: string, rows: readonly unknown[]) => { const path = join(dir, name); writeFileSync(path, rows.map(r => `${JSON.stringify(r)}\n`).join('')); return path; };
+  const row = (id: string, over: Record<string, unknown> = {}) => ({ id, jid: '15550001111@s.whatsapp.net', alt: null, fromMe: false, who: null, whoAlt: null, push: 'Dana', ts: 1798050000, text: `text ${id}`, ...over });
+  const lunch = '120363000000000001@g.us';
+  const quiet = '120363000000000002@g.us';
+
+  test('every message comes in once, in its own chat, with its sender and its time', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'raw-messages-'));
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    try {
+      const files = [
+        write(dir, '2026-12-22.jsonl', [row('A1', { text: 'See you\u2028at 3\n\n  bring the key ' }), row('A2', { jid: '900000000001111@lid', alt: null }), row('A3', { fromMe: true, push: 'Owner' }),
+          row('G1', { jid: lunch, who: '900000000002222@lid', whoAlt: '15550002222@s.whatsapp.net', push: 'Eve' }), row('Q1', { jid: quiet, who: '15550002222@s.whatsapp.net', push: 'Eve' })]),
+        write(dir, '2026-12-23.jsonl', [{ kind: 'lid', lid: '900000000001111@lid', pn: '15550001111@s.whatsapp.net' }, { kind: 'name', jid: '15550001111@s.whatsapp.net', name: 'Dana Example' },
+          { kind: 'group', jid: lunch, name: 'Lunch', members: [{ pn: '15550001111@s.whatsapp.net', lid: '900000000001111@lid' }, { pn: null, lid: '900000000003333@lid' }] },
+          row('A2', { jid: '900000000001111@lid' }), row('G2', { jid: lunch, who: '900000000001111@lid' }), row('G3', { jid: lunch, fromMe: true })]),
+      ];
+      expect(await importRaw(files, queue)).toEqual({ lines: 8, added: 7, damaged: [] });
+      expect(await importRaw(files, queue)).toEqual({ lines: 8, added: 0, damaged: [] });
+      expect(queue.heldCount()).toBe(1);
+      const dana = '15550001111@s.whatsapp.net';
+      const eve = '15550002222@s.whatsapp.net';
+      expect(queue.waiting(100).map(({ message: m }) => [m.chat, m.chatName, m.direction, m.sender, m.senderName, m.text])).toEqual([
+        [dana, 'Dana Example', 'in', dana, 'Dana Example', 'See you\u2028at 3\n\n  bring the key '], [dana, 'Dana Example', 'in', dana, 'Dana Example', 'text A2'], [dana, 'Dana Example', 'out', null, null, 'text A3'],
+        [lunch, 'Lunch', 'in', eve, 'Eve', 'text G1'], [lunch, 'Lunch', 'in', dana, 'Dana Example', 'text G2'], [lunch, 'Lunch', 'out', null, null, 'text G3']]);
+      expect(queue.waiting(1)[0]!.message.sentAt).toBe(new Date(1798050000_000).toISOString());
+    } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('a damaged or unfinished line is named and keeps nothing else out', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'raw-messages-'));
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    try {
+      const path = join(dir, 'a.jsonl');
+      writeFileSync(path, `${JSON.stringify(row('A1'))}\n{"id":"A2"\n${JSON.stringify(row('A3'))}\n{"id":"A4","jid"`);
+      expect(await importRaw([path], queue)).toEqual({ lines: 2, added: 2, damaged: [`${path}:2`, `${path}:4`] });
+    } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('the outbox', () => {
+  test('an ID sends once, a cut-off send stays unknown, and an old one is not taken any more', () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    try {
+      const outbox = new Outbox(queue);
+      outbox.add('a', 'chat', 'one', 1000);
+      expect(outbox.add('a', 'chat', 'one', 5000).at).toBe(1000);
+      expect(() => outbox.add('a', 'chat', 'two')).toThrow('another message');
+      expect(() => outbox.add('a', 'other', 'one')).toThrow('another message');
+      expect(outbox.textOf(outbox.get('a')!.wireId)).toBeNull();
+      expect(outbox.take(1001)!.id).toBe('a');
+      expect(outbox.take(1002)).toBeNull();
+      expect(outbox.withdraw('a', 'late')).toBe(false);
+      outbox.cutOff();
+      expect(outbox.get('a')!.state).toBe('unknown');
+      expect(outbox.take(1003)).toBeNull();
+      outbox.add('b', 'chat', 'late', 1000);
+      expect(outbox.take(1000 + TAKE_WITHIN_MS)).toBeNull();
+      outbox.add('c', 'chat', 'taken back', 9e9);
+      expect(outbox.withdraw('c', 'no connection')).toBe(true);
+      expect(outbox.take(9e9 + 1)).toBeNull();
+    } finally { queue.close(); }
+  });
+
+  test('a recipient is a phone number with its country code or a chat ID, nothing else', () => {
+    expect(['+1 (555) 000-1111', '0015550001111', '15550001111@s.whatsapp.net'].map(chatOf)).toEqual(Array(3).fill('15550001111@s.whatsapp.net'));
+    expect(chatOf('120363000000000001@g.us')).toBe('120363000000000001@g.us');
+    for (const to of ['', 'Dana', '555', '0555 0001111', 'status@broadcast', '1@newsletter', '15550001111@example.com', '15550001111:3@s.whatsapp.net']) expect([to, chatOf(to)]).toEqual([to, null]);
+  });
+});

@@ -25,3 +25,9 @@ export class JsonLines {
     return this.rest.reduce((n, part) => n + part.length, 0);
   }
 }
+
+/** The lines of a stream as they complete. */
+export async function* splitJsonLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  const lines = new JsonLines();
+  for await (const chunk of stream) yield* lines.push(chunk);
+}

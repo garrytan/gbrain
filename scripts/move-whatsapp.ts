@@ -1,0 +1,44 @@
+#!/usr/bin/env bun
+/**
+ * Moves WhatsApp from another program that reads it with Baileys to gbrain, without linking the phone again.
+ *
+ *   bun scripts/move-whatsapp.ts [--raw <folder of .jsonl files>] [--login <folder of useMultiFileAuthState>]
+ *
+ * Stop the other program for good before `--login`: two programs on one login lose messages, and going back to the old
+ * copy once gbrain has connected ends the link. Both folders are only read. Running `--raw` again adds nothing twice.
+ * A running gbrain server starts to collect within a few minutes.
+ */
+import { readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { openVault } from '../src/core/creds/vault.ts';
+import { gbrainPath } from '../src/core/config.ts';
+import { loginKey } from '../src/core/messages/collectors.ts';
+import { ensurePackages } from '../src/core/messages/packages.ts';
+import { openQueue } from '../src/core/messages/queue.ts';
+import { importRaw, moveLogin, type BaileysFolder } from '../src/core/messages/whatsapp/move.ts';
+import { WHATSAPP_PACKAGES } from '../src/core/messages/whatsapp/package-list.ts';
+
+const { values } = parseArgs({ options: { raw: { type: 'string' }, login: { type: 'string' } } });
+if (!values.raw && !values.login) throw new Error('Name what to move: --raw <folder>, --login <folder>, or both.');
+process.umask(0o077);
+if (values.raw) {
+  const folder = resolve(values.raw);
+  const files = readdirSync(folder).filter(name => name.endsWith('.jsonl')).sort().map(name => join(folder, name));
+  if (!files.length) throw new Error('The folder holds no .jsonl file.');
+  const queue = openQueue('whatsapp');
+  try {
+    const { lines, added, damaged } = await importRaw(files, queue);
+    console.log(`Read ${lines} messages from ${files.length} files, ${added} of them new. ${queue.heldCount()} wait in groups you have not written in.`);
+    if (damaged.length) console.log(`${damaged.length} lines are damaged or unfinished and were left out:\n${damaged.join('\n')}`);
+  } finally { queue.close(); }
+}
+if (values.login) {
+  const root = gbrainPath('messages');
+  const packages = await ensurePackages(WHATSAPP_PACKAGES, join(root, 'packages'));
+  const baileys = await import(pathToFileURL(join(packages, WHATSAPP_PACKAGES.entry)).href) as BaileysFolder;
+  const key = await loginKey(openVault(), 'whatsapp', true);
+  const { records } = await moveLogin(resolve(values.login), root, Buffer.from(key, 'base64'), baileys);
+  console.log(`Moved the login: ${records} records, each compared with the original. gbrain collects WhatsApp from now on.`);
+}
