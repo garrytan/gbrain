@@ -950,13 +950,17 @@ over."*
    and no other brain's folder is touched. If the old machine was still removing
    private text from its files, that blocks too and names the pages, because the
    copied files may still hold the text. A waiting
-   upload keeps its text; one over 24 MiB holds the takeover up, by name, until
-   its author or you cancel it. A write that waits for the
+   upload keeps its text. One over 24 MiB (`large_uploads`) can't be resubmitted
+   from here: its text goes to a file in this machine's
+   `.gbrain/persistence/retired`, which `upload_copy` in step 5 names. A write that waits for the
    database only, such as a private fact, stays queued, and this machine's next
-   write publishes it. `unfinished_copies` names hidden files, at their old
-   paths, in which a save a crash cut short may have left a page's text
-   (`.….tmp.…`, also with `.streaming` at the end). Delete the ones the copied
-   checkout holds: `forget` and purges don't reach them.
+   write publishes it. A source
+   removal or purge that stopped partway (`stopped_removals`) is dropped, never
+   finished: the pages still left stay until someone removes the source again.
+   `unfinished_copies` names the hidden files, at their
+   old paths, in which a crash may have left a page's text. Not every one has to
+   exist. Delete those the copied checkout holds: `forget` and purges don't reach
+   them.
 4. The brain is classic now, and the next write claims it for this machine. If
    the folder moved, first run `gbrain sources set-path <source> <folder>`.
 5. `gbrain repair failed-writes` previews the writes that ended;
@@ -965,7 +969,8 @@ over."*
    ([classes](../reference/repair-runbook.md#failed-writes)). For a page file the
    old machine was in the middle of replacing, `files[].before_copy` names a copy
    of the version before that write, in this machine's `.gbrain/persistence/retired`.
-   Delete it once you have checked the page: `forget` and purges don't reach it.
+   Delete it, and any `upload_copy`, once you have checked the page: `forget` and
+   purges don't reach them.
 
 If the old machine had Git commits and pushes turned off for a source
 (`writer git-durability --disable`), they stay off when this one claims it. In a

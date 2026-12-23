@@ -1,6 +1,7 @@
 /** The statements of persistence/owner-retirement.ts (#12976); the writes run in its transaction, with the counter rows locked. */
 import type { BrainEngine } from '../engine.ts';
-import type { WriteRequest } from '../persistence/model.ts';
+import type { RecoveryRecord, WriteRequest } from '../persistence/model.ts';
+import type { TopologyChange } from '../persistence/topology-receipts.ts';
 
 type RawSql = Pick<BrainEngine, 'executeRaw'>;
 
@@ -26,13 +27,12 @@ export async function readOwnedWorktrees(engine: RawSql): Promise<Array<{ id: st
     FROM persistence_worktrees w WHERE w.state<>'retired' AND w.owner_host_id IS NOT NULL ORDER BY w.id`);
 }
 
-export async function countOpenWrites(engine: RawSql, worktrees: string[], keepable: number): Promise<{ waiting: number; half_finished: number; check_files: string[]; unfinished_copies: string[]; too_large: string[] }> {
-  const [row] = await engine.executeRaw<{ waiting: number; half: number; files: string[] | null; large: string[] | null; copies: string[] | null }>(`SELECT (count(*) FILTER (WHERE NOT ${TERMINAL}))::int AS waiting,
+export async function countOpenWrites(engine: RawSql, worktrees: string[], keepable: number): Promise<{ waiting: number; half_finished: number; check_files: string[]; large_uploads: string[]; recoveries: RecoveryRecord[] }> {
+  const [row] = await engine.executeRaw<{ waiting: number; half: number; files: string[] | null; large: string[] | null; recoveries: RecoveryRecord[] | null }>(`SELECT (count(*) FILTER (WHERE NOT ${TERMINAL}))::int AS waiting,
       (count(*) FILTER (WHERE NOT ${TERMINAL} AND ${HALF_FINISHED}))::int AS half, array_agg(DISTINCT source_id||':'||slug) FILTER (WHERE ${TERMINAL}) AS files,
-      array_agg(source_id||':'||slug||' (request '||request_id||')') FILTER (WHERE NOT ${TERMINAL} AND ${TOO_LARGE}) AS large,
-      (SELECT array_agg(copy #>> '{}') FROM persistence_requests r, jsonb_path_query(r.recovery,'$.**.staging.keyvalue() ? (@.key != "before").value.path') copy WHERE ${OPEN_WRITES}) AS copies
+      array_agg(source_id||':'||slug||' (request '||request_id||')') FILTER (WHERE NOT ${TERMINAL} AND ${TOO_LARGE}) AS large, jsonb_agg(recovery) FILTER (WHERE recovery IS NOT NULL) AS recoveries
     FROM persistence_requests WHERE ${OPEN_WRITES}`, [worktrees, keepable]);
-  return { waiting: Number(row.waiting), half_finished: Number(row.half), check_files: row.files ?? [], unfinished_copies: row.copies ?? [], too_large: row.large ?? [] };
+  return { waiting: Number(row.waiting), half_finished: Number(row.half), check_files: row.files ?? [], large_uploads: row.large ?? [], recoveries: row.recoveries ?? [] };
 }
 
 /** Puts an upload's text into the request that waits for it, in place of the reference to its parts, and counts its size: the request reserved room for the reference only. */
@@ -59,6 +59,9 @@ export async function lockOpenWrites(tx: RawSql, worktrees: string[]): Promise<A
   await tx.executeRaw("SELECT set_config('gbrain.retired_text','drop',true)"); // a write that carries purged text ends without it
   return tx.executeRaw(`SELECT *, ${HALF_FINISHED} AS half FROM persistence_requests WHERE ${OPEN_WRITES} ORDER BY sequence FOR UPDATE`, [worktrees]);
 }
+
+/** Source removals and purges that stopped partway: no other machine can resume one, and a takeover never finishes a deletion. */
+export const readStoppedRemovals = (engine: RawSql): Promise<TopologyChange[]> => engine.executeRaw("SELECT * FROM persistence_topology_changes WHERE state='recovering' AND recovery IS NULL AND operation IN ('remove','purge') ORDER BY id");
 
 /** Drops a write's recovery record, keeping what `files` says of each file it names, and gives its bytes back. */
 export async function releaseRecovery(tx: RawSql, row: WriteRequest, files: unknown): Promise<void> {

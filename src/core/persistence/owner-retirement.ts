@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import { hasPendingMigrations } from '../migrate-pending.ts';
-import { countOpenWrites, lockOpenWrites, readOpenEffects, readOwnedWorktrees, keepGitOff, keepUploadText, readRetiredHosts, releaseRecovery, retireOwners, settleOpenEffects } from '../engine-sql/owner-retirement.ts';
+import { countOpenWrites, lockOpenWrites, readOpenEffects, readOwnedWorktrees, keepGitOff, keepUploadText, readRetiredHosts, readStoppedRemovals, releaseRecovery, retireOwners, settleOpenEffects } from '../engine-sql/owner-retirement.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { promptTypedConfirmation } from '../trust/confirm.ts';
@@ -20,9 +20,11 @@ import { OWNER_RETIRED, ownerRetired } from './owner-retired-refusal.ts';
 import { isTerminal, recoveryFiles, type FileRecoveryRecord } from './model.ts';
 import { ownerActivity } from './owner-activity.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
+import { beforeStageCopyPath, streamingStagePath } from './large-file.ts';
 import { isStagingBodyRef, stagedUploadText } from './page-upload.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { trueUpRequests } from './receipt-true-up.ts';
+import { RETIRE_SUPERSEDED, settleTopologyRetire } from './topology-receipts.ts';
 import { localCliUnrestricted } from './unsourced-put-fork.ts';
 
 /** What the command cannot do; printed by the preview, the prompt, the refusal and the result. */
@@ -38,6 +40,10 @@ export interface OwnerRetirement {
   check_files: string[];
   /** Hidden files (at their old paths) in which a save a crash cut short may have left a page's text; no purge looks there. */
   unfinished_copies: string[];
+  /** Waiting uploads over 24 MiB: too large to resubmit from a request, so the takeover saves each one's text to a file (`upload_copy` in the listing). */
+  large_uploads: string[];
+  /** Source removals that stopped partway: the takeover drops the request and keeps the pages that are left; run the removal again to finish it. */
+  stopped_removals: string[];
   effects: EndedEffects[];
   limit: string;
 }
@@ -104,13 +110,10 @@ export async function confirmOwnerStopped(engine: BrainEngine, request: Retireme
   const token = plan.owners[0]?.host_id.slice(0, 8) ?? 'retire';
   const answer = currentVerifiedLocalWriter() ? 'non_interactive' : await promptTypedConfirmation({ ref: token, command,
     summary: `${COPY_LIMIT}\nThis ends the ownership of ${plan.owners.map(owner => `${owner.host_id} (${owner.source_ids.join(', ')}; last active ${owner.last_active ?? 'at no recorded time'})`).join(', ') || 'the machine this brain came back from'}. The person must type this: an agent that controls this terminal could answer the prompt, and GBrain cannot tell. Confirm only if gbrain has stopped on that computer and nobody will run it there again.` });
-  if (answer === 'confirmed') {
-    if (await hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
-    return;
-  }
-  throw opError('confirmation_required', answer === 'declined' ? `Not confirmed: what was typed is not ${token}. Nothing changed.` : 'Nothing changed. The owner of this brain must confirm, at a terminal, that the old computer has stopped writing.',
+  if (answer !== 'confirmed') throw opError('confirmation_required', answer === 'declined' ? `Not confirmed: what was typed is not ${token}. Nothing changed.` : 'Nothing changed. The owner of this brain must confirm, at a terminal, that the old computer has stopped writing.',
     `${COPY_LIMIT} Give the user the command in fix to run in their own terminal; it asks them to type ${token}. No flag, pipe or --yes confirms it, and an agent must not answer for them.`,
     { docs: 'docs/architecture/topologies.md#retire-lost-owner', fix: { argv: command, consent: [], actor: 'user', why: "Ends the old computer's ownership of this brain.", user_message: `${COPY_LIMIT} If gbrain has stopped on the old computer, run this command yourself, in your own terminal, and type ${token} when it asks.`, requires_exclusive: true } });
+  if (await hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
 }
 
 /** The host id this run keeps: a copied identity is replaced by a fresh one first, so the old id can be retired. */
@@ -128,23 +131,30 @@ const EFFECT_NEXT: Record<string, string> = {
 
 /** What a retirement would end (preview). Read-only. */
 export async function describeOwnerRetirement(engine: BrainEngine, plan: RetirementPlan): Promise<OwnerRetirement> {
-  const { check_files, unfinished_copies, too_large, ...writes } = await countOpenWrites(engine, plan.worktrees, PAGE_MAX_BYTES);
-  if (too_large.length) throw opError('request_too_large', `A waiting upload is too large to keep once its owner is retired: ${too_large.join(', ')}. Nothing changed.`,
-    'Ask the user: gbrain cancel-write-request <request id> drops that upload, and its text is lost unless its author still has it. Then run this again.',
-    { fix: readFix('Lists the waiting writes of each source, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', '--json'] }) });
+  const { recoveries, check_files, large_uploads, ...writes } = await countOpenWrites(engine, plan.worktrees, PAGE_MAX_BYTES);
   const effects = await readOpenEffects(engine, plan.worktrees);
-  return { owners: plan.owners, writes: { ...writes, next: LIST_WRITES }, check_files, unfinished_copies,
+  const stopped_removals = (await readStoppedRemovals(engine)).map(row => `${row.operation} of ${row.source_id} (request ${row.request_id})`);
+  return { owners: plan.owners, stopped_removals, writes: { ...writes, next: LIST_WRITES }, check_files, large_uploads, unfinished_copies: recoveries.flatMap(recoveryFiles).flatMap(unfinishedCopies),
     effects: effects.map(row => ({ ...row, count: Number(row.count), next: EFFECT_NEXT[row.kind] ?? 'read each page; its file may still show what the database withdrew' })), limit: COPY_LIMIT };
+}
+
+/** Saves a text only the ending work holds in this machine's gbrain folder, for this user alone. */
+function keepFile(name: string, data: string | Buffer): string {
+  const copy = join(persistenceHome(), 'retired', name);
+  mkdirPrivate(dirname(copy), persistenceHome());
+  atomicWriteFileSync(copy, data, { mode: 0o600, durable: true });
+  return copy;
 }
 
 /** Keeps the file a half-made write was replacing: its record may hold the only good copy. A very large one is already a file beside the original. */
 function earlierFile(file: FileRecoveryRecord, name: string): { before_copy?: string } {
   if (file.before === null) return file.staging?.before ? { before_copy: file.staging.before.path } : {};
-  const copy = join(persistenceHome(), 'retired', name);
-  mkdirPrivate(dirname(copy), persistenceHome());
-  atomicWriteFileSync(copy, Buffer.from(file.before, 'base64'), { mode: 0o600, durable: true });
-  return { before_copy: copy };
+  return { before_copy: keepFile(name, Buffer.from(file.before, 'base64')) };
 }
+
+/** Every hidden file a crash can leave beside `file`, under its final and its in-progress name; `before` itself is the `before_copy`. */
+const unfinishedCopies = ({ staging }: FileRecoveryRecord): string[] => [...(staging?.publication ? [staging.publication.path, streamingStagePath(staging.publication.path)] : []),
+  ...(staging?.restoration ? [staging.restoration.path] : []), ...(staging?.before ? [beforeStageCopyPath(staging.before.path)] : [])];
 
 /** Ends the lost owners' work and records them as retired, in the deactivation's transaction (worktrees and sources locked). */
 export async function retireLostOwners(tx: BrainEngine, plan: RetirementPlan, self: string | null): Promise<OwnerRetirement> {
@@ -156,15 +166,16 @@ export async function retireLostOwners(tx: BrainEngine, plan: RetirementPlan, se
   for (const row of await lockOpenWrites(tx, plan.worktrees)) {
     ended.push(row.id);
     // An upload's text waits outside the request, where it expires once the write has ended.
-    const upload = row.intent?.body_ref, text = !isTerminal(row) && isStagingBodyRef(upload) ? await stagedUploadText(tx, upload) : null;
-    if (text !== null) await keepUploadText(tx, row.id, row.operation === 'append_page' ? 'text' : 'content', text);
-    await completeWrite(tx, row, 'failed', {}, { code: OWNER_RETIRED, detail: { origin: OWNER_RETIRED, half_finished: row.half },
+    const ref = row.intent?.body_ref, upload = !isTerminal(row) && isStagingBodyRef(ref) ? ref : null, text = upload && await stagedUploadText(tx, upload);
+    const large = upload && text !== null && upload.bytes > PAGE_MAX_BYTES ? { upload_copy: keepFile(`${row.id}-upload`, text) } : {};
+    if (text !== null && !('upload_copy' in large)) await keepUploadText(tx, row.id, row.operation === 'append_page' ? 'text' : 'content', text);
+    await completeWrite(tx, row, 'failed', {}, { code: OWNER_RETIRED, detail: { origin: OWNER_RETIRED, half_finished: row.half, ...large },
       message: row.half ? 'The machine that owned this write stopped while writing it. Compare the page with the write before making it again.'
         : 'The machine that owned this write was retired before it ran.' });
-    if (!row.recovery) continue;
-    await releaseRecovery(tx, row, recoveryFiles(row.recovery).map((file, i) => ({ path: file.path, before_hash: file.beforeHash, after_hash: file.afterHash, ...(file.staging?.publication ? { unfinished_copy: file.staging.publication.path } : {}), ...(row.state === 'committed' ? {} : earlierFile(file, `${row.id}-${i}`)) })));
+    if (row.recovery) await releaseRecovery(tx, row, recoveryFiles(row.recovery).map((file, i) => ({ path: file.path, before_hash: file.beforeHash, after_hash: file.afterHash, unfinished_copies: unfinishedCopies(file), ...(row.state === 'committed' ? {} : earlierFile(file, `${row.id}-${i}`)) })));
   }
   ended.push(...await settleOpenEffects(tx, plan.worktrees, OWNER_RETIRED, self));
+  for (const row of await readStoppedRemovals(tx)) await settleTopologyRetire(tx, row, 'failed', { ...row.outcome, error: RETIRE_SUPERSEDED });
   await keepGitOff(tx);
   await retireOwners(tx, plan.worktrees, plan.owners.map(owner => owner.host_id), self);
   await trueUpRequests(tx, ended);

@@ -223,10 +223,15 @@ describe('#12976 --retire-lost-owner', () => {
     await retire(b, await ok(b, [...RETIRE, '--dry-run', '--json']));
     await ok(b, ['sources', 'set-path', 'default', join(b, 'brain')]);
     await ok(b, ['put', 'notes/on-b', '--json'], page('On B.'));
+    await ok(b, ['sources', 'writer', 'lock', '--json']);
     const back = newHome();
     cpSync(b, back, { recursive: true }); pointAt(back);
     cpSync(join(a, '.gbrain', 'persistence', 'host.json'), join(back, '.gbrain', 'persistence', 'host.json'));
     expect((await cli(back, ['put', 'notes/back', '--json'], page('Back.'))).stderr).toContain('--retire-lost-owner');
+    // The retired machine can lift a lock the other one had set, as the takeover asks; it stays refused otherwise.
+    expect((await ok(back, [...RETIRE, '--dry-run', '--json'])).blockers).toMatchObject([{ kind: 'writer_admin_lock', exit: 'gbrain sources writer unlock' }]);
+    expect((await cli(back, ['sources', 'writer', 'lock', '--json'])).stderr).toContain('--retire-lost-owner');
+    expect(await ok(back, ['sources', 'writer', 'unlock', '--json'])).toMatchObject({ changed: true });
     await retire(back, await ok(back, [...RETIRE, '--dry-run', '--json']));
     await ok(back, ['sources', 'set-path', 'default', join(back, 'brain')]);
     await ok(back, ['put', 'notes/back', '--json'], page('Back.'));

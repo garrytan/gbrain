@@ -116,7 +116,7 @@ interface FailedWrite {
   /** #6693: the refusal's recorded origin (`pending_import`, `sync_held`), when the receipt carries one. */
   origin?: string | null;
   /** #12976: a write a retired owner left; `page_changed` when its page was written or deleted after it was made. */
-  retired: boolean; half_finished: boolean; page_changed: boolean; files: unknown; source_incarnation: string; outcome: Record<string, unknown> | null;
+  retired: boolean; half_finished: boolean; upload_copy: string | null; page_changed: boolean; files: unknown; source_incarnation: string; outcome: Record<string, unknown> | null;
 }
 type Disposition = 'replay' | 'review' | 'no_access' | 'page_changed' | 'already_written' | 'duplicate' | 'superseded' | 'unpinned_target' | 'file_database_drift';
 /** A replay bound to the page revision the preview saw (null: no live page). */
@@ -186,7 +186,7 @@ async function failedWrites(engine: BrainEngine, sourceIds: string[], opts: { id
   const { id, facts } = opts;
   const rows = await engine.executeRaw<FailedWrite>(`SELECT r.id::text, r.request_id::text, r.sequence::text, r.operation, r.source_id, r.slug, r.digest, r.state, r.intent, r.authority,
       to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at, r.error_detail->>'origin' AS origin, r.error_code, r.page_id::text AS page_id, r.source_incarnation::text AS source_incarnation, r.outcome,
-      ${RETIRED_REFUSAL} AS retired, ${HALF_FINISHED} AS half_finished, r.error_detail->'files' AS files,
+      ${RETIRED_REFUSAL} AS retired, ${HALF_FINISHED} AS half_finished, r.error_detail->>'upload_copy' AS upload_copy, r.error_detail->'files' AS files,
       EXISTS (SELECT 1 FROM pages p WHERE p.source_id=r.source_id AND p.slug=r.slug AND GREATEST(p.updated_at,p.deleted_at)>r.created_at) AS page_changed,
       CASE WHEN r.operation = ANY($2::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind') OR ${RETIRED_REFUSAL} AND NOT COALESCE(${INTERNAL_INTENT_KIND_SQL('r')}, false) THEN NULL
         ELSE r.operation || COALESCE(':' || (r.intent->>'kind'), '') END AS producer
@@ -419,8 +419,9 @@ async function dispositions(engine: BrainEngine, writes: FailedWrite[]): Promise
   for (const write of writes) {
     const walk = walks.get(write.id)!;
     if (walk.committed) { verdicts.set(write.id, { class: 'already_written', detail: 'replayed by gbrain repair failed-writes' }); continue; }
-    if (write.retired && (write.half_finished || !REPLAYABLE.includes(write.operation))) {
+    if (write.retired && (write.half_finished || write.upload_copy || !REPLAYABLE.includes(write.operation))) {
       verdicts.set(write.id, { class: 'review', detail: write.half_finished ? 'the old machine stopped while writing it; compare the page with it, then make the change again only if it is missing'
+        : write.upload_copy ? 'this upload is too large to resubmit from here; its text is in the file upload_copy names, so upload it again if it is still wanted'
         : `a ${write.operation} is never resubmitted for you; make it again yourself if it is still wanted` });
       continue;
     }
@@ -540,7 +541,7 @@ export const failedWritesRepair: RepairHandler = {
           if (verdict.class === 'replay') replay.push({ ...write, revision: await pageRevision(engine, write.source_id, write.slug), selection: scope.source_ids });
           else residuals[verdict.class] = (residuals[verdict.class] ?? 0) + 1;
           listing.push({ item: label, class: verdict.class, ...(verdict.detail ? { detail: verdict.detail } : {}),
-            ...(write.retired && verdict.class !== 'replay' && verdict.class !== 'already_written' ? { write: { principal: write.authority.principal, ...(verdict.class === 'no_access' ? {} : { content: write.intent, ...(write.files ? { files: write.files } : {}), ...(write.outcome?.persistence ? { git: write.outcome.persistence } : {}) }) } } : {}) });
+            ...(write.retired && verdict.class !== 'replay' && verdict.class !== 'already_written' ? { write: { principal: write.authority.principal, ...(verdict.class === 'no_access' ? {} : { content: write.intent, ...(write.upload_copy ? { upload_copy: write.upload_copy } : {}), ...(write.files ? { files: write.files } : {}), ...(write.outcome?.persistence ? { git: write.outcome.persistence } : {}) }) } } : {}) });
         }
         const hash = previewHash({ kind: 'failed-writes-v1', brain_id: scope.brain_id, sources, selection: { source_ids: scope.source_ids },
           replay: replay.map(write => ({ id: write.id, digest: write.digest, revision: write.revision })) });

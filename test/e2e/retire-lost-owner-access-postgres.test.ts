@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -164,8 +164,8 @@ for (const backend of testBackends()) describe(`#12976 other people's waiting wr
     const sha = (part: string) => createHash('sha256').update(part).digest('hex');
     const begun = await ok(who, 'begin_page_upload', { slug, mode, total_bytes: Buffer.byteLength(text), sha256: sha(text), request_id: randomUUID() });
     const upload_id = JSON.parse(begun.text).upload_id as string;
-    const half = text.length >> 1;
-    for (const [part, slice] of [text.slice(0, half), text.slice(half)].entries()) await ok(who, 'upload_page_part', { upload_id, part, text: slice, part_sha256: sha(slice) });
+    const size = Math.min(1_000_000, Math.ceil(text.length / 2));
+    for (const [part, slice] of Array.from({ length: Math.ceil(text.length / size) }, (_, i) => text.slice(i * size, (i + 1) * size)).entries()) await ok(who, 'upload_page_part', { upload_id, part, text: slice, part_sha256: sha(slice) });
     await call(who, 'commit_page_upload', { upload_id }, 0);
     expect(await engine.executeRaw("SELECT intent ? 'body_ref' AS ref FROM persistence_requests WHERE slug=$1 AND state='queued'", [slug])).toEqual([{ ref: true }]);
     return upload_id;
@@ -176,14 +176,6 @@ for (const backend of testBackends()) describe(`#12976 other people's waiting wr
     const uploaded = page('Upload', `canaryupload ${'word '.repeat(4000)}end.`);
     const created = await queueUpload('alice', 'notes/upload', 'create', uploaded);
     await queueUpload('alice', 'notes/open', 'append', 'canaryappend text.');
-    // An upload too large to keep as one text holds the retirement up, by name, instead of being dropped.
-    const huge = "UPDATE persistence_requests SET intent=jsonb_set(intent,'{body_ref,bytes}',to_jsonb($1::bigint)) WHERE slug='notes/upload'";
-    const setBytes = (bytes: number) => engine.transaction(async tx => { await declarePersistenceProtocol(tx); await tx.executeRaw(huge, [bytes]); });
-    await setBytes(30 * 1024 ** 2);
-    for (const dryRun of [true, false]) await expect(deactivatePersistence(engine, { dryRun, retireLostOwner: { copiedIdentity: false } })).rejects.toMatchObject({ code: 'request_too_large', message: expect.stringContaining('notes/upload') });
-    expect(await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state='queued'")).toHaveLength(2);
-    await setBytes(Buffer.byteLength(uploaded));
-
     const reserved = async () => (await engine.executeRaw<{ total: string; brain: string; people: string; texts: string }>(`SELECT ((SELECT sum(terminal_reservation) FROM persistence_requests)+(SELECT COALESCE(sum(terminal_bytes),0) FROM persistence_topology_changes))::text AS total, (SELECT terminal_bytes FROM persistence_counters WHERE key='brain')::text AS brain,
       (SELECT sum(terminal_bytes) FROM persistence_counters WHERE key LIKE 'principal:%')::text AS people, (SELECT min(terminal_reservation-octet_length(intent::text)) FROM persistence_requests WHERE slug IN ('notes/upload','notes/open'))::text AS texts`))[0];
     await takeOver();
@@ -203,6 +195,23 @@ for (const backend of testBackends()) describe(`#12976 other people's waiting wr
     expect((await ok('alice', 'get_page', { slug: 'notes/upload' })).text).toContain('canaryupload');
     const [{ body }] = await engine.executeRaw<{ body: string }>("SELECT compiled_truth AS body FROM pages WHERE slug='notes/upload'");
     expect(body.trim()).toBe(uploaded.split('---\n').at(-1)!.trim());
+  }), 240_000);
+
+  if (backend === 'pglite') test('an upload over 24 MiB does not hold the retirement up: its text is saved to a file and it is listed for review', () => on(newHome, async () => {
+    await registerLocalWriter(engine, 'cli');
+    await engine.setConfig('write_gate.agent_mode', 'off');
+    const uploaded = page('Large', `canarylarge ${'word '.repeat(5 * 1024 ** 2)}end.`);
+    await queueUpload('alice', 'notes/large', 'create', uploaded);
+    const preview = await deactivatePersistence(engine, { dryRun: true, retireLostOwner: { copiedIdentity: false } });
+    expect(preview.blockers).toEqual([]);
+    expect(preview.retirement!.large_uploads).toEqual([expect.stringContaining('default:notes/large (request ')]);
+    await takeOver();
+    const listed = await repair();
+    expect(byWrite(listed)).toEqual({ 'notes/large put_page': 'review' });
+    const { upload_copy } = listed.listing![0].write as unknown as { upload_copy: string };
+    expect(readFileSync(upload_copy, 'utf8') === uploaded).toBe(true);
+    expect(statSync(upload_copy).mode & 0o777).toBe(0o600);
+    expect(JSON.stringify(listed).length).toBeLessThan(10_000);
   }), 240_000);
 
   test('an added text, a take and a capture, whose own kind is not GBrain\'s, are listed with what they say', () => on(newHome, async () => {

@@ -115,7 +115,7 @@ export async function deactivationBlockers(engine: BrainEngine, lost: string[] =
     exit: 'gbrain sources writer unlock' });
   const requests = await engine.executeRaw<{ request_id: string; source_id: string; slug: string; operation: string; state: string; recovering: boolean }>(
     `SELECT request_id::text AS request_id, source_id, slug, operation, state, recovery IS NOT NULL AS recovering FROM persistence_requests
-     WHERE (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL) AND NOT COALESCE(worktree_id=ANY($1::uuid[]),$2) ORDER BY sequence LIMIT 50`, [lost, retiring]);
+     WHERE (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL) AND CASE WHEN worktree_id IS NULL THEN NOT $2 ELSE worktree_id<>ALL($1::uuid[]) END ORDER BY sequence LIMIT 50`, [lost, retiring]);
   for (const r of requests) {
     blockers.push({ kind: 'request', id: r.request_id, source_id: r.source_id, detail: `${r.operation} ${r.state}${r.recovering ? ', recovering' : ''} (${r.source_id}:${r.slug})`,
       exit: r.state === 'queued' && !r.recovering ? `gbrain cancel-write-request ${r.request_id} (MCP: cancel_write_request), or wait for the owner to publish it`
@@ -124,14 +124,14 @@ export async function deactivationBlockers(engine: BrainEngine, lost: string[] =
   }
   const topology = await engine.executeRaw<{ id: string; operation: string; source_id: string; request_id: string; admission: boolean; automatic: boolean }>(
     "SELECT id::text AS id, operation, source_id, request_id::text AS request_id, (state='recovering' AND recovery IS NULL) AS admission, COALESCE(outcome->>'expired_only','false')='true' AS automatic FROM persistence_topology_changes WHERE state='recovering' OR recovery IS NOT NULL ORDER BY created_at LIMIT 20");
-  for (const t of topology) blockers.push({ kind: 'topology_recovery', id: t.id, source_id: t.source_id,
+  for (const t of topology) if (!retiring || !t.admission) blockers.push({ kind: 'topology_recovery', id: t.id, source_id: t.source_id,
     detail: !t.admission ? `${t.operation} for ${t.source_id} is recovering`
       : `${t.automatic ? 'automatic expired-archive purge' : t.operation} of ${t.source_id} (request ${t.request_id}) stopped before it finished`,
     exit: t.admission && t.automatic ? `the next automatic expired-archive purge finishes it, or gbrain sources purge with no source id finishes it now (gbrain sources writer status --source ${t.source_id} --json lists the request), then rerun deactivate`
       : t.admission ? `ask the user whether to finish it, because finishing deletes the rest of ${t.source_id}'s pages: to finish, rerun the same gbrain sources ${t.operation} command with all its original flags and --request-id ${t.request_id} (an automatic expired-archive purge finishes on its next run); to keep what is left, any other lifecycle change to the source (gbrain sources restore of an archived source, or archive then restore) abandons the request; then rerun deactivate`
-      : `gbrain sources writer status ${t.source_id} --json, then let the owner finish recovery` });
+      : `gbrain sources writer status ${t.source_id} --json, then let the owner finish recovery${retiring ? ': start gbrain on the old machine and copy the brain again, or run it here once with GBRAIN_HOME set to a copy of its gbrain folder' : ''}` });
   // GBRA-130 A-15: only work that can still change blocks, as activation checks; terminal failures are failedEffectHistory's.
-  const effects = await engine.executeRaw<EffectRow>(`${EFFECT_ROWS} WHERE (e.state IN ('queued','running') OR e.recovery IS NOT NULL) AND NOT COALESCE(e.worktree_id=ANY($1::uuid[]),$2) ORDER BY e.id LIMIT 50`, [lost, retiring]);
+  const effects = await engine.executeRaw<EffectRow>(`${EFFECT_ROWS} WHERE (e.state IN ('queued','running') OR e.recovery IS NOT NULL) AND CASE WHEN e.worktree_id IS NULL THEN NOT $2 ELSE e.worktree_id<>ALL($1::uuid[]) END ORDER BY e.id LIMIT 50`, [lost, retiring]);
   for (const e of effects) {
     blockers.push({ kind: 'effect', id: e.effect_id, source_id: e.source_id, detail: `${e.kind} effect ${e.state}${e.recovering ? ', recovering' : ''}${e.error_code ? ` (${e.error_code})` : ''} for request ${e.request_id}`,
       exit: e.kind === 'links' || e.kind === 'facts-backstop'

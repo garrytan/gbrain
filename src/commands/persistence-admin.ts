@@ -270,7 +270,7 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
     const brainId = resolveBrainId(parsed.brain ?? getCliOptions().brain);
     const config = adminHostConfig(persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts()), brainId,
       'Writer administration', GROUP_ARGV[group].slice(1).join(' '));
-    // #12976: retiring a lost owner needs the database to itself, and its preview must leave a fresh home untouched.
+    // #12976: retiring a lost owner needs the database to itself, and its preview must leave a fresh home untouched. A retired machine that takes the brain back can unlock it first.
     const retiring = parsed.operation === 'writer_deactivate' && parsed.params.retire_lost_owner === true;
     const delegated = connected || retiring ? { handled: false as const } : await maybeDelegateLocalAdministration(parsed.operation, parsed.params, config,
       { timeoutMs: getCliOptions().timeoutMs ?? undefined });
@@ -287,7 +287,7 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
           const { createEngine } = await import('../core/engine-factory.ts');
           owned = await createEngine(toEngineConfig(config));
         }
-        if (retiring || isReadOnlyAdmin && ['writer_deactivate', 'writer_status'].includes(parsed.operation)) (await import('../core/persistence/filesystem-guard.ts')).suppressConnectRootRefresh(owned);
+        if (retiring || parsed.operation === 'writer_unlock' || isReadOnlyAdmin && ['writer_deactivate', 'writer_status'].includes(parsed.operation)) (await import('../core/persistence/filesystem-guard.ts')).suppressConnectRootRefresh(owned);
         await owned.connect(toEngineConfig(config));
       }
       const targetEngine = isReadOnlyAdmin

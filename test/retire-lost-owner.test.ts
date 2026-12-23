@@ -35,6 +35,7 @@ import { repairRunner } from '../src/core/repair/registry.ts';
 import { movedBrainEngine } from './helpers/moved-brain.ts';
 import { AFTER, PRIOR, stuckRecoveryFixture } from './helpers/stuck-recovery-fixture.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { runManagedSourceLifecycle, SOURCE_RETIRE_BATCH_PAGES } from '../src/core/persistence/source-lifecycle.ts';
 
 const logger = { info() {}, warn() {}, error() {} };
 const page = (title: string, body: string) => `---\ntitle: ${title}\ntype: note\n---\n\n${body}\n`;
@@ -81,10 +82,10 @@ describe('#12976 the work a lost owner left', () => {
       return stuck;
     });
     const source = half.sourceId;
-    // A crash before the rename leaves the whole new text in a hidden file beside the page, where no purge looks: it is named before and after the takeover.
-    const staged = recoveryStagingFile(half.path, AFTER), copy = staged.path;
-    writeFileSync(copy, AFTER, { mode: 0o600 });
-    await engine.executeRaw("UPDATE persistence_requests SET recovery=jsonb_set(recovery,'{staging}',$2::text::jsonb) WHERE id=$1::uuid", [half.id, JSON.stringify({ publication: staged })]);
+    // A crash can leave whole texts in hidden files beside the page, where no purge looks: each is named before and after the takeover, also under its in-progress name.
+    const [publication, restoration, before] = [AFTER, PRIOR, PRIOR].map(text => recoveryStagingFile(half.path, text));
+    const copies = [publication.path, `${publication.path}.streaming`, restoration.path, `${before.path}.copying`];
+    await engine.executeRaw("UPDATE persistence_requests SET recovery=jsonb_set(recovery,'{staging}',$2::text::jsonb) WHERE id=$1::uuid", [half.id, JSON.stringify({ publication, restoration, before })]);
     await on(newHome, async () => {
       await registerLocalWriter(engine, 'cli');
       for (let i = 0; i < 30; i++) await queue(source, 'put_page', { slug: `notes/w${i}`, content: page(`W${i}`, `Waiting ${i}.`) }, i % 2 === 1);
@@ -110,7 +111,7 @@ describe('#12976 the work a lost owner left', () => {
       expect(preview.blockers).toEqual([]);
       expect(preview.retirement!.writes).toMatchObject({ waiting: 35, half_finished: 1 });
       expect(preview.retirement!.effects.map(entry => entry.kind).length).toBeGreaterThan(0);
-      expect(preview.retirement!.unfinished_copies).toEqual([copy]);
+      expect(preview.retirement!.unfinished_copies).toEqual(copies);
 
       const markers = () => readdirSync(half.root).filter(name => name.startsWith('.gbrain-owner')).map(name => [name, readFileSync(join(half.root, name), 'utf8')]);
       const owned = markers();
@@ -142,7 +143,7 @@ describe('#12976 the work a lost owner left', () => {
         'people/bob-example add_timeline_entry': 'replay', 'notes/w0 put_page': 'replay', 'notes/w29 put_page': 'replay' });
       const kept = listed.listing!.find(entry => entry.item.includes(':half '))!.write as any;
       expect(kept.content.content).toBe(AFTER);
-      expect(kept.files).toEqual([expect.objectContaining({ path: half.path, unfinished_copy: copy, before_hash: expect.any(String), after_hash: expect.any(String) })]);
+      expect(kept.files).toEqual([expect.objectContaining({ path: half.path, unfinished_copies: copies, before_hash: expect.any(String), after_hash: expect.any(String) })]);
       // The file on disk is cut off, so the version it was replacing is kept, readable by this user only.
       expect(readFileSync(kept.files[0].before_copy, 'utf8')).toBe(PRIOR);
       expect(statSync(kept.files[0].before_copy).mode & 0o777).toBe(0o600);
@@ -261,6 +262,26 @@ describe('#12976 the work a lost owner left', () => {
     await on(oldHome, async () => { await registerLocalWriter(engine, 'cli'); await takeOver('a', ['Example A waits', 'Example B waits']); });
   }, 120_000);
 
+  test('a brain without any folder is taken back while a fact waits, and the fact is saved once', async () => {
+    await on(oldHome, () => claimWorktree(engine, 'default', temp('gone')));
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      await retire();
+      await engine.executeRaw("UPDATE sources SET local_path=NULL WHERE id='default'");
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true');
+      await queue('default', 'remember', { fact: 'Example waits', entity: 'people/example', provenance: 'test', visibility: 'private' });
+      await disposePersistenceConsumer(engine);
+    });
+    await on(oldHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      expect(await retire({ dryRun: true })).toMatchObject({ blockers: [], retirement: { owners: [] } });
+      await retire();
+      await write('default', 'put_page', { slug: 'notes/back', content: page('Back', 'Saved after the takeover.') });
+      for (let i = 0; i < 100 && await count("persistence_requests WHERE state<>'committed'"); i++) await Bun.sleep(100);
+      expect(await engine.executeRaw('SELECT fact FROM facts')).toEqual([{ fact: 'Example waits' }]);
+    });
+  }, 120_000);
+
   test('two waiting saves of one page never overwrite each other silently', async () => {
     const root = temp('twice');
     await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
@@ -328,6 +349,35 @@ describe('#12976 the work a lost owner left', () => {
       const file = (listed.listing![0].write as any).content.proposals[0].files[0];
       expect(Buffer.from(file.content, 'base64').toString()).toContain('Queued skill text.');
       expect(existsSync(join(root, 'skills', 'weekly-brief'))).toBe(false);
+    });
+  }, 120_000);
+
+  test('a source removal that stopped partway is dropped by the takeover, never finished, and can be started again', async () => {
+    const source = `removal-${randomUUID().slice(0, 8)}`, root = temp('removal'), requestId = randomUUID();
+    const remove = (id: string) => runManagedSourceLifecycle(engine, { operation: 'remove', sourceId: source, confirmDestructive: true, requestId: id });
+    await on(oldHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [source, root]);
+      await claimWorktree(engine, source, root);
+      await engine.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth) SELECT $1,'notes/p-'||g,'note','Page '||g,'Body '||g FROM generate_series(1,$2::int) g`, [source, SOURCE_RETIRE_BATCH_PAGES + 3]);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      await engine.executeRaw("CREATE FUNCTION stop_removal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.slug=(SELECT max(slug) FROM pages WHERE source_id=OLD.source_id) AND (SELECT count(*) FROM pages WHERE source_id=OLD.source_id)<=3 THEN RAISE EXCEPTION 'stopped partway'; END IF; RETURN OLD; END $$");
+      await engine.executeRaw('CREATE TRIGGER stop_removal BEFORE DELETE ON pages FOR EACH ROW EXECUTE FUNCTION stop_removal()');
+      await expect(remove(requestId)).rejects.toThrow('stopped partway');
+      await engine.executeRaw('DROP TRIGGER stop_removal ON pages');
+    });
+    const left = await count('pages WHERE source_id=$1', [source]);
+    expect(left).toBeGreaterThan(0);
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      const named = [`remove of ${source} (request ${requestId})`];
+      expect(await retire({ dryRun: true })).toMatchObject({ blockers: [], retirement: { stopped_removals: named } });
+      expect((await retire()).retirement?.stopped_removals).toEqual(named);
+      expect(await count('pages WHERE source_id=$1', [source])).toBe(left);
+      expect(await count("persistence_topology_changes WHERE state='recovering'")).toBe(0);
+      await claimWorktree(engine, source, root);
+      expect(await remove(randomUUID())).toMatchObject({ state: 'committed' });
+      expect(await count('sources WHERE id=$1', [source])).toBe(0);
     });
   }, 120_000);
 
