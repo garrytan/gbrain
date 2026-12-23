@@ -4082,6 +4082,34 @@ for (const backend of testBackends()) {
               await engine.setConfig('sync.include_working_tree', 'false');
             }
           }
+
+          // K4: untracked live destination later added to .gitignore + excluded during one sync must keep the rename hold.
+          if (mode === 'working') {
+            const { sourceId, root } = await setupManagedSource({ [a]: secretBytes, 'README.md': '# Seed\n' });
+            await addRule(sourceId);
+            await engine.setConfig('sync.include_working_tree', 'true');
+            try {
+              mkdirSync(join(root, 'public'), { recursive: true });
+              writeFileSync(join(root, c), publicBytes);
+              expect(['first_sync', 'synced']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              const origPageC = await engine.getPage(c, { sourceId });
+              expect(origPageC).not.toBeNull();
+              writeFileSync(join(root, '.gitignore'), `${c}\n`);
+              renameSync(join(root, a), join(root, b));
+              expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+              renameSync(join(root, b), join(root, c));
+              expect(['first_sync', 'synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true, exclude: [c] })).status);
+              expect(['first_sync', 'synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              expect((await engine.getPage(c, { sourceId }))?.content_hash).toBe(origPageC!.content_hash);
+              expect(await engine.getPage(a, { sourceId })).not.toBeNull();
+              const holdC = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === c);
+              expect(holdC).toMatchObject({ path: c, code: 'rename_held', meta: { rename_from: { slug: a } } });
+              const bobC = await withCallerAccess(bobAccess, () => callOp('get_page', sourceId, { slug: c }, true)) as { content_hash?: string } | null;
+              expect(bobC?.content_hash).toBe(origPageC!.content_hash);
+            } finally {
+              await engine.setConfig('sync.include_working_tree', 'false');
+            }
+          }
         }
       }), 240_000);
   });

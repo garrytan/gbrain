@@ -708,9 +708,9 @@ function releasableHold(hold: GitHoldRecord, inDomain: boolean, dbOnlyUnknown: b
 async function computeReleasableHolds(holds: readonly GitHoldRecord[], input: {
   domain: ReadonlySet<string>; eligible: (gitPath: string) => boolean; toGit: (path: string) => string; sourceRelative: (gitPath: string) => string;
   heldRenames: ShadowLevel['heldRenames']; mode: 'committed' | 'working'; root: string; gitRoot: string; head: string; scope: string;
-  index: ReadonlyMap<string, GitIndexEntry>; signal?: AbortSignal; dbOnlyUnknown: boolean; storage: Parameters<typeof dbOnlyVerdict>[1];
+  index: ReadonlyMap<string, GitIndexEntry>; origins: ReadonlyMap<string, number>; signal?: AbortSignal; dbOnlyUnknown: boolean; storage: Parameters<typeof dbOnlyVerdict>[1];
 }): Promise<string[]> {
-  const { domain, eligible, toGit, sourceRelative, heldRenames, mode, root, gitRoot, head, scope, index, signal, dbOnlyUnknown, storage } = input;
+  const { domain, eligible, toGit, sourceRelative, heldRenames, mode, root, gitRoot, head, scope, index, origins, signal, dbOnlyUnknown, storage } = input;
   const renameByPath = new Map(heldRenames.map(row => [row.path, row]));
   const loadedKinds = new Set<boolean>(), failedKinds = new Set<boolean>();
   const exTree = new Map<string, GitTreeEntry>(), exWork: Array<{ path: string; oid: string; sha: string }> = [];
@@ -721,7 +721,7 @@ async function computeReleasableHolds(holds: readonly GitHoldRecord[], input: {
       for (const [p, entry] of await readTreeLevel(gitRoot, head, scope, undefined, signal)) if (!eligible(p) && isImageFilePath(p) === isImg) exTree.set(p, entry);
       if (mode !== 'working') return;
       const format: 'sha1' | 'sha256' = head.length === 64 ? 'sha256' : 'sha1', seen = new Set<string>();
-      for (const p of [...exTree.keys(), ...index.keys(), ...await readUntracked(gitRoot, scope, signal)]) {
+      for (const p of [...exTree.keys(), ...index.keys(), ...origins.keys(), ...await readUntracked(gitRoot, scope, signal)]) {
         if (seen.has(p) || (scope && !p.startsWith(`${scope}/`)) || eligible(p) || isImageFilePath(p) !== isImg) continue;
         seen.add(p);
         let bytes: Buffer | null = null;
@@ -1061,7 +1061,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     if (!colonRefused.size) cache.domain = domainCache(levelD, treeKey);
   }
   return { sourceId, incarnation, root, gitRoot, scope, slugMode, mode, strict, head, baselineCommit, full: input.full === true, kind: kind.kind, kindBlockers: kind.blockers, heldRenames,
-    releasableHolds: await computeReleasableHolds(holds, { domain, eligible, toGit, sourceRelative, heldRenames, mode, root, gitRoot, head, scope, index, signal: passSignal, dbOnlyUnknown, storage }),
+    releasableHolds: await computeReleasableHolds(holds, { domain, eligible, toGit, sourceRelative, heldRenames, mode, root, gitRoot, head, scope, index, origins: byOrigin, signal: passSignal, dbOnlyUnknown, storage }),
     deletionCandidates: deletionCandidates(holds, path => domain.has(path) && !tree.has(path)
       && !(mode === 'working' && (untracked.has(path) || index.has(path))) && !readPresent(root, path, scope), toGit),
     paths, reconcilable, openWrites: open.writes, ...removalPendingField(mode, paths as Iterable<ShadowPath>, path => workingFileStat(gitRoot, path), observed), ...(colon.refusals.size ? { fileRefusals: [...colon.refusals.values()] } : {}), timings_ms: timings, statements: statements + attestationStatements + 3,
