@@ -258,7 +258,7 @@ describe('validate --fix', () => {
     writeFileSync(f, page);
     const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix']));
     expect(r.out).toContain('-title: a: b\\x1b[1A\\x1b[2K\\x0d x');
-    expect(r.out.split('\n').filter(line => line.startsWith('    -')).join('')).not.toContain('\x1b');
+    expect(r.out).not.toContain('\x1b');
     expect(readFileSync(f, 'utf8')).toBe(page);
   });
 

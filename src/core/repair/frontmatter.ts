@@ -47,6 +47,7 @@ import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
+import { SERVER_STAMPED_KEYS } from '../ledger/action.ts';
 import { autoFixFrontmatter, createFrontmatterBackup, lineDiff, makeFrontmatterBackupRunId, repairRecoverableFrontmatter } from '../brain-writer.ts';
 import { classifyImportHold, comparableFrontmatter, HOLD_CODES, parseMarkdown, type ContentHold, type ParsedMarkdown } from '../markdown.ts';
 import { dataFrontmatter as matter } from '../data-frontmatter.ts';
@@ -301,7 +302,7 @@ function slugStampCandidate(content: string, path: string, sourcePath: string, p
 
 interface Analysis {
   proposal?: { content: string; fixes: string[]; class: RepairClass; rename_from?: SyncRename; reimport?: string };
-  pending?: { content: string; fixes: string[] };
+  pending?: { content: string; fixes: string[]; rename_from?: SyncRename };
   review?: NeedsReview;
 }
 
@@ -341,18 +342,30 @@ function spellingTwins(files: string[], pages: FileContext['pages']): Map<string
 async function analyzeFile(ctx: FileContext, path: string, hold: GitHoldRecord | undefined): Promise<Analysis | null> {
   const found = await proposeChange(ctx, path, hold);
   const change = found?.proposal ?? found?.pending;
-  const page = ctx.pages.get(hold?.source_path ?? path);
-  const slug = hold?.meta.rename_from?.slug ?? (page && !('ambiguous' in page) ? page.slug : undefined);
-  if (!found || !change || !slug) return found;
-  const stored = (await ctx.engine.readPageSnapshot(slug, { sourceId: ctx.src.sourceId }))?.page.frontmatter ?? {};
+  if (!found || !change) return found;
+  const target = await importTarget(ctx, path, hold, change.rename_from);
+  const written = [target.base, target.snapshot];
+  // A legacy import may write the page the file's own `slug:` names instead (revivesDeletedPage).
+  for (const slug of declaredImportSlug(change.content, path)) written.push(await ctx.engine.readPageSnapshot(slug, { sourceId: ctx.src.sourceId }));
   const now = parseMarkdown(change.content, path).frontmatter;
   const show = (value: unknown) => value === undefined ? 'nothing' : JSON.stringify(value);
-  const lost = Object.entries(comparableFrontmatter(withoutSafetyAssessments(stored)))
-    .filter(([key, value]) => digest(value ?? null) !== digest(JSON.parse(JSON.stringify(now[key] ?? null))));
+  const lost = written.flatMap(entry => entry && !entry.page.deleted_at ? Object.entries(comparableFrontmatter(withoutSafetyAssessments(entry.page.frontmatter))) : [])
+    .filter(([key, value]) => !SERVER_STAMPED_KEYS.includes(key) && digest(value ?? null) !== digest(JSON.parse(JSON.stringify(now[key] ?? null))));
   if (!lost.length) return found;
-  const fixes = [...change.fixes, ...lost.map(([key, value]) => `This changes the page's ${JSON.stringify(key)} from ${show(value)} to ${show(now[key])}, as the file says`)];
+  const fixes = [...change.fixes, ...new Set(lost.map(([key, value]) => `This changes the page's ${JSON.stringify(key)} from ${show(value)} to ${show(now[key])}, as the file says`))];
   if (!found.proposal || !ctx.includeAmbiguous) return { ...found, proposal: undefined, pending: { ...change, fixes } };
   return { ...found, proposal: { ...found.proposal, fixes, class: 'interpretive' } };
+}
+
+/** The page an import of the file writes (`snapshot`, also when deleted), and the page its content replaces (`base`: a renamed file's old page). */
+async function importTarget(ctx: FileContext, path: string, hold: GitHoldRecord | undefined, rename: SyncRename | undefined) {
+  const sourcePath = hold?.source_path ?? path;
+  const page = ctx.pages.get(sourcePath);
+  const slug = page && !('ambiguous' in page) ? page.slug : rename ? resolveSlugForPath(sourcePath) : hold?.slug ?? resolveSlugForPath(sourcePath);
+  const read = (of: string) => ctx.engine.readPageSnapshot(of, { sourceId: ctx.src.sourceId, includeDeleted: true });
+  const snapshot = await read(slug);
+  const base: PageSnapshot | null = rename ? await read(rename.slug) : snapshot;
+  return { slug, snapshot, base };
 }
 
 async function proposeChange(ctx: FileContext, path: string, hold: GitHoldRecord | undefined): Promise<Analysis | null> {
@@ -404,7 +417,7 @@ async function proposeChange(ctx: FileContext, path: string, hold: GitHoldRecord
     return includeAmbiguous ? { proposal } : { pending: proposal };
   }
   const withRename = renameFrom ? { rename_from: renameFrom } : {};
-  if (rewrite) return includeAmbiguous ? { proposal: { ...rewrite, class: 'interpretive', ...withRename } } : { pending: rewrite };
+  if (rewrite) return includeAmbiguous ? { proposal: { ...rewrite, class: 'interpretive', ...withRename } } : { pending: { ...rewrite, ...withRename } };
   if (hold && unchanged) return { proposal: { content, fixes: [`Import ${path} as it is now`], class: 'safe', ...withRename } };
   if (!found.hold && !hold && !found.errors.length) return null;
   const blocking = found.hold ?? (hold ? { code: hold.code as ContentRefusal['code'], reason: hold.meta.reason as ContentRefusal['reason'], key: hold.meta.key, line: hold.meta.line,
@@ -427,8 +440,7 @@ async function bindProposal(ctx: FileContext, path: string, hold: GitHoldRecord 
       + `which frontmatter repair never does. Keep one spelling, rename or remove the others and commit, then run gbrain sync --source ${src.sourceId} --no-pull.` };
   }
   if (page && 'ambiguous' in page) return { source_id: src.sourceId, path, code: 'origin_conflict', resolution: originConflictMessage(src.sourceId, sourcePath, page.ambiguous) };
-  const slug = page?.slug ?? (proposal.rename_from ? resolveSlugForPath(sourcePath) : hold?.slug ?? resolveSlugForPath(sourcePath));
-  const snapshot = await engine.readPageSnapshot(slug, { sourceId: src.sourceId, includeDeleted: true });
+  const { slug, snapshot, base } = await importTarget(ctx, path, hold, proposal.rename_from);
   const revives = await revivesDeletedPage(ctx, { path, sourcePath, slug, snapshot, content: proposal.content, bound: !!page });
   if (revives) return revives;
   // Wave B decision #1: the re-import compares the stored body whole, which a page stored in segments allows up to 24 MiB.
@@ -436,7 +448,6 @@ async function bindProposal(ctx: FileContext, path: string, hold: GitHoldRecord 
     const refusal = pageBodyOverCeilingError(snapshot.page, `gbrain repair frontmatter (re-import of ${path})`);
     return { source_id: src.sourceId, path, code: refusal.code, resolution: `${refusal.message} ${refusal.suggestion}` };
   }
-  const base: PageSnapshot | null = proposal.rename_from ? await engine.readPageSnapshot(proposal.rename_from.slug, { sourceId: src.sourceId, includeDeleted: true }) : snapshot;
   const publication = await prepareRepairPublication(engine, { sourceId: src.sourceId, slug, sourcePath, path, root: src.root, content: proposal.content,
     snapshot, base, ...screenConfig });
   if (publication.status === 'refused') return { source_id: src.sourceId, path, code: publication.refusal.code, ...(publication.refusal.reason ? { reason: publication.refusal.reason } : {}),

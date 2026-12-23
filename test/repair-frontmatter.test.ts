@@ -29,6 +29,7 @@ import { repairRunner } from '../src/core/repair/registry.ts';
 import { frontmatterRepair, type FrontmatterPreviewDetails } from '../src/core/repair/frontmatter.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
+import { slugifyPath } from '../src/core/sync.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -239,6 +240,35 @@ test('a header value of the page an import would change is named and waits for a
   expect(await s.run({ apply: true, expect: wideHash, includeAmbiguous: true })).toMatchObject({ applied: 2 });
   expect((await engine.getPage('notes/plan', { sourceId: s.id }))?.frontmatter.status).toBe('final');
 }), 180_000);
+
+test('legacy brain: a page saved without a file path, or under the slug its file declares, keeps its header value until the user agrees', async () => {
+  await withEnv(env, async () => {
+    const engine = legacyEngine;
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    const id = `lg-${randomUUID().slice(0, 8)}`, root = join(home, id);
+    mkdirSync(join(root, 'notes'), { recursive: true });
+    const file = (slug: string, header: string) => `---\ntitle: A plan\n${slug}${header}\n---\nSecond text.\n`;
+    const names: Array<[path: string, slug: string, line: string]> = [['notes/plan.md', 'notes/plan', ''], ['notes/a--b.md', 'notes/a--b', 'slug: notes/a--b\n']];
+    for (const [path, , line] of names) writeFileSync(join(root, path), file(line, 'status: final'));
+    git(root, 'init', '-q'); commit(root);
+    await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [id, root]);
+    const incarnation = (await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [id]))[0]!.incarnation;
+    for (const [path, slug] of names) {
+      await engine.putPage(slug, { type: 'note', title: 'A plan', compiled_truth: 'First text.', timeline: '', frontmatter: { status: 'draft' } }, { sourceId: id });
+      await writeGitHold(engine, { source_id: id, incarnation, path, source_path: path, slug: slugifyPath(path), page_id: null, code: 'invalid_frontmatter', message: 'Invalid YAML frontmatter: key "status" at line 4 appears more than once.',
+        upstream_version: sha256('earlier'), observed_at: new Date().toISOString(), run_id: 'legacy-fixture', mode: 'legacy', meta: { reason: 'needs_interpretation', key: 'status', line: 4, recovery_version: 1 } });
+    }
+    const s = fixture(engine, id, root, (path, content) => writeFileSync(join(root, path), content));
+    const preview = await s.run();
+    expect(preview.affected).toBe(0);
+    expect(details(preview).counts).toMatchObject({ safe: 0, interpretive: 0, interpretive_pending: 2 });
+    for (const diff of details(preview).diffs) expect(diff.fixes).toContain('This changes the page\'s "status" from "draft" to "final", as the file says');
+    for (const [, slug] of names) expect((await engine.getPage(slug, { sourceId: id }))?.frontmatter.status).toBe('draft');
+    const hash = (await s.run({ includeAmbiguous: true })).apply_command.split('--expect ')[1]!.split(' ')[0]!;
+    await s.run({ apply: true, expect: hash, includeAmbiguous: true });
+    for (const [, slug] of names) expect((await engine.getPage(slug, { sourceId: id }))?.frontmatter.status).toBe('final');
+  });
+}, 120_000);
 
 test('a file edited after the preview is changed_since_preview and keeps its new bytes; needs_review files are listed with the manual fix and never written', () => each(async engine => {
   const s = await managed(engine, { 'notes/roundup.md': QUOTABLE, 'notes/broken.md': UNFIXABLE });

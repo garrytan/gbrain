@@ -403,7 +403,7 @@ export function autoFixFrontmatter(
       working = working.replace(re, '').replace(/\n{3,}/g, '\n\n');
       fixes.push({
         code: 'SLUG_MISMATCH',
-        description: `Removed mismatched slug field (was "${m[1]}", expected "${expectedSlug}")`,
+        description: `Removed mismatched slug field (was "${printable(m[1])}", expected "${expectedSlug}")`,
       });
     }
   }
@@ -514,6 +514,11 @@ export function repairRecoverableFrontmatter(
   return { content: working, fixes };
 }
 
+/** Text for a terminal: control characters that could hide or move other text are escaped (tabs, newlines and a line's trailing CR stay). */
+export function printable(text: string): string {
+  return text.replace(/(?!\r$)[\x00-\x08\x0b-\x1f\x7f-\x9f]/gm, char => `\\x${char.charCodeAt(0).toString(16).padStart(2, '0')}`);
+}
+
 /** A `key:` line at the start of a row, quoted or not. */
 const KEY_LINE = /^\s*["']?[A-Za-z_][\w-]*["']?\s*:/;
 
@@ -526,7 +531,7 @@ function leavesHeader(below: string[]): number {
 
 /**
  * Single-hunk unified diff of the changed line range. A new closing `---` moves the lines under it out of the header, which
- * changes what they mean, so they are shown as changed too. Control characters are escaped so a terminal prints every line.
+ * changes what they mean, so they are shown as changed too. Rows are `printable`.
  */
 export function lineDiff(path: string, before: string, after: string): string {
   const a = before.split('\n'), b = after.split('\n');
@@ -536,8 +541,7 @@ export function lineDiff(path: string, before: string, after: string): string {
   while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
   const fences = (lines: string[]) => lines.filter(line => line.trim() === '---').length;
   if (fences(b) > fences(a)) tail -= leavesHeader(a.slice(a.length - tail));
-  const row = (line: string) => line.replace(/(?!\r$)[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, char => `\\x${char.charCodeAt(0).toString(16).padStart(2, '0')}`);
-  const removed = a.slice(head, a.length - tail).map(row), added = b.slice(head, b.length - tail).map(row);
+  const removed = a.slice(head, a.length - tail).map(printable), added = b.slice(head, b.length - tail).map(printable);
   return [`--- a/${path}`, `+++ b/${path}`, `@@ -${head + 1},${removed.length} +${head + 1},${added.length} @@`,
     ...removed.map(line => `-${line}`), ...added.map(line => `+${line}`)].join('\n');
 }

@@ -35,6 +35,7 @@ import { shellQuote } from '../core/shell-quote.ts';
 import {
   autoFixFrontmatter,
   lineDiff,
+  printable,
   repairRecoverableFrontmatter,
   createFrontmatterBackup,
   frontmatterScannableUnder,
@@ -546,68 +547,69 @@ function printValidateReport(results: FileValidation[], ctx: {
   flags: ValidateFlags; scanned: number; totalErrors: number; filesWithErrors: number; filesFixed: number;
   slugCheckSkipped: boolean; fixedInGit: string[];
 }): void {
+  const say = (text: string) => console.log(printable(text));
   const { flags } = ctx;
-  if (ctx.slugCheckSkipped) console.log('Slug check skipped: pass --path <source-relative path> to check a declared slug against its path.');
+  if (ctx.slugCheckSkipped) say('Slug check skipped: pass --path <source-relative path> to check a declared slug against its path.');
   const noisy = results.filter(r => r.errors.length > 0 || (r.warnings?.length ?? 0) > 0 || r.failed);
   if (noisy.length === 0) {
-    console.log(`OK — ${ctx.scanned} ${flags.staged ? 'staged ' : ''}file(s) scanned, no frontmatter issues`);
+    say(`OK — ${ctx.scanned} ${flags.staged ? 'staged ' : ''}file(s) scanned, no frontmatter issues`);
     return;
   }
-  if (ctx.totalErrors > 0) console.log(`Found ${ctx.totalErrors} issue(s) across ${ctx.filesWithErrors} file(s) (scanned ${ctx.scanned})`);
-  else console.log(`${ctx.scanned} file(s) scanned; ${noisy.length} carry warnings only`);
+  if (ctx.totalErrors > 0) say(`Found ${ctx.totalErrors} issue(s) across ${ctx.filesWithErrors} file(s) (scanned ${ctx.scanned})`);
+  else say(`${ctx.scanned} file(s) scanned; ${noisy.length} carry warnings only`);
   for (const r of noisy) {
     const label = flags.staged ? `${r.path} (staged version)` : r.path;
-    console.log(`\n${label}`);
-    if (r.note) console.log(`  ${r.note}`);
+    say(`\n${label}`);
+    if (r.note) say(`  ${r.note}`);
     for (const e of r.errors) {
       const lineHint = e.line !== undefined ? `:${e.line}` : '';
-      console.log(`  [${e.code}]${lineHint} ${e.message}${e.recoverable ? ' (gbrain reads it by quoting; still not valid YAML)' : ''}`);
+      say(`  [${e.code}]${lineHint} ${e.message}${e.recoverable ? ' (gbrain reads it by quoting; still not valid YAML)' : ''}`);
     }
     for (const w of r.warnings ?? []) {
-      console.log(`  [${w.code}]:${w.line} ${w.message}`);
+      say(`  [${w.code}]:${w.line} ${w.message}`);
       if (w.original !== undefined && w.replacement !== undefined) {
-        console.log(`      line ${w.line}: ${w.original}`);
-        console.log(`      quoted: ${w.replacement}`);
+        say(`      line ${w.line}: ${w.original}`);
+        say(`      quoted: ${w.replacement}`);
       }
     }
     if (flags.importable) {
-      if (!r.hold) console.log('  importable: gbrain imports this file as it is');
+      if (!r.hold) say('  importable: gbrain imports this file as it is');
       else {
-        console.log(`  held on import: ${r.hold.code}${r.hold.reason ? ` (${r.hold.reason})` : ''}${r.hold.line !== undefined ? ` at line ${r.hold.line}` : ''}`);
-        console.log(`    ${r.hold.message}`);
+        say(`  held on import: ${r.hold.code}${r.hold.reason ? ` (${r.hold.reason})` : ''}${r.hold.line !== undefined ? ` at line ${r.hold.line}` : ''}`);
+        say(`    ${r.hold.message}`);
         if (r.hold.reason === 'needs_interpretation' && !flags.stdin && !flags.staged) {
-          console.log(`    Preview gbrain's interpretation: gbrain frontmatter validate ${r.path} --fix --include-ambiguous --dry-run`);
+          say(`    Preview gbrain's interpretation: gbrain frontmatter validate ${r.path} --fix --include-ambiguous --dry-run`);
         }
       }
     }
     if (r.fixesApplied && r.fixesApplied.length > 0) {
       const verb = flags.dryRun || !flags.yes ? 'would fix' : 'fixed';
-      for (const f of r.fixesApplied) console.log(`  ${verb}: ${f.description}`);
-      if (r.diff) console.log(r.diff.split('\n').map(line => `    ${line}`).join('\n'));
+      for (const f of r.fixesApplied) say(`  ${verb}: ${f.description}`);
+      if (r.diff) say(r.diff.split('\n').map(line => `    ${line}`).join('\n'));
     }
     if (r.remaining_errors && r.failed) {
-      for (const e of r.remaining_errors) console.log(`  still failing: [${e.code}]${e.line !== undefined ? `:${e.line}` : ''} ${e.message}`);
+      for (const e of r.remaining_errors) say(`  still failing: [${e.code}]${e.line !== undefined ? `:${e.line}` : ''} ${e.message}`);
       if (r.remaining_errors.some(e => e.code === 'YAML_PARSE') && !flags.includeAmbiguous) {
-        console.log(`  Fix that line by hand (one line per key, the whole value quoted), or preview gbrain's interpretation: gbrain frontmatter validate ${r.path} --fix --include-ambiguous --dry-run`);
+        say(`  Fix that line by hand (one line per key, the whole value quoted), or preview gbrain's interpretation: gbrain frontmatter validate ${r.path} --fix --include-ambiguous --dry-run`);
       }
     }
     if (r.importable_but_not_canonical && !r.fixesApplied) {
-      console.log(`  importable but not canonical; run gbrain frontmatter validate ${flags.stdin ? (flags.path ?? '<file>') : r.path} --fix (quoting only)`);
+      say(`  importable but not canonical; run gbrain frontmatter validate ${flags.stdin ? (flags.path ?? '<file>') : r.path} --fix (quoting only)`);
     }
     if (flags.staged && r.failed && !r.note) {
-      console.log(r.working_copy_ok
+      say(r.working_copy_ok
         ? `  the staged version of ${r.path} is broken; the working copy passes. Review it and git add ${r.path}`
         : `  the staged version of ${r.path} is broken; fix the file (gbrain frontmatter validate ${r.path} --fix), then git add ${r.path}`);
     }
   }
   if (flags.fix && !flags.dryRun && !flags.yes && ctx.filesFixed > 0) {
-    console.log(`\nNothing was written: ${ctx.filesFixed} file(s) would change lines you wrote. If you agree with the changes shown, run the same command with --yes.`);
+    say(`\nNothing was written: ${ctx.filesFixed} file(s) would change lines you wrote. If you agree with the changes shown, run the same command with --yes.`);
   }
   if (flags.fix && !flags.dryRun && flags.yes && ctx.filesFixed > 0) {
-    console.log(`\nWrote centralized backups for ${ctx.filesFixed} file(s) under ~/.gbrain/backups/frontmatter/.`);
+    say(`\nWrote centralized backups for ${ctx.filesFixed} file(s) under ~/.gbrain/backups/frontmatter/.`);
   }
   if (ctx.fixedInGit.length > 0) {
-    console.log(`Review the changes, then restage them: git add -- ${ctx.fixedInGit.map(p => shellQuote(p)).join(' ')}`);
+    say(`Review the changes, then restage them: git add -- ${ctx.fixedInGit.map(p => shellQuote(p)).join(' ')}`);
   }
 }
 
