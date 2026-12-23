@@ -75,6 +75,8 @@ beforeAll(async () => {
   }, { sourceId: SRC });
   await engine.putPage('misc/orphan', { type: 'note', title: planted('orphan'), compiled_truth: planted('orphan body'), frontmatter: {} }, { sourceId: SRC });
   await engine.executeRaw(`UPDATE pages SET type = '' WHERE slug = 'misc/orphan'`);
+  await engine.putPage('conversations/2024-01-02-planning', { type: 'conversation', title: planted('conversation'), compiled_truth: planted('conversation body'), frontmatter: { date: '2024-01-02' } }, { sourceId: SRC });
+  await engine.executeRaw(`UPDATE pages SET effective_date = '2024-01-02' WHERE slug = 'conversations/2024-01-02-planning'`); // over long ago, so it counts as finished
   await engine.putPage('stubs/s1', {
     type: 'person', title: planted('stub'), compiled_truth: planted('stub body'),
     frontmatter: { provenance: 'auto-extracted', status: 'unverified' },
@@ -174,6 +176,7 @@ const SWEEP: Record<string, Row> = {
   ontology_get: { args: { entity: 'people/alice-example', include_quarantined: true } },
   ontology_conflicts: { args: {}, content: false },
   volunteer_chronicle: { args: { days: 30, limit: 50 } },
+  unread_conversations: { args: {} },
   volunteer_context: { args: { window: 'What do we know about people/alice-example?' }, content: false },
   extraction_pending: { args: { limit: 50 } },
   recall: { args: { query: 'PLANTMARK note body', entity: 'people/alice-example' } },
