@@ -53,7 +53,7 @@ describe('an owner this process cannot check', () => {
     test(`${name} keeps the brain closed, and nothing is written into its lock folder`, async () => {
       const { dataDir, record } = await recorded(change);
       const before = readFileSync(record, 'utf8');
-      await expect(acquireLock(dataDir, { timeoutMs: 60 })).rejects.toMatchObject({ code: 'pglite_busy', retryable: true, message: expect.stringContaining('Close the other session') });
+      await expect(acquireLock(dataDir, { timeoutMs: 60 })).rejects.toMatchObject({ code: 'pglite_busy', retryable: true, message: expect.stringMatching(/Close the other session, then retry\. If that session crashed, the brain opens again 90 seconds after its last report\./) });
       await expect(acquireKernelLockOnly(dataDir, { lockDir: join(dataDir, '.gbrain-lock'), timeoutMs: 60 })).rejects.toMatchObject({ code: 'pglite_busy' });
       expect(readFileSync(record, 'utf8')).toBe(before);
       expect(Date.now() - statSync(join(record, '..')).mtimeMs).toBeGreaterThan(500_000);
