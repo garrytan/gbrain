@@ -221,13 +221,15 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     await __drainCheckpointHarvestForTests();
   }, 60_000);
 
-  test('--retry-failed lists and clears a failed session of either folder, told apart by name', async () => {
+  test('--retry-failed lists and resets a failed session of either folder, told apart by name', async () => {
     const paths = [put(spoolPath(mine, 'sess-x.txt')), put(spoolPath(hooks, 'sess-x.txt'))];
     for (const path of paths) await recordCorpusFailure(path, null, 'turn', null, null, Date.now(), new Error('model refused'));
     const preview = await cli(['--retry-failed']);
     expect(preview.files.map((f: { file: string }) => f.file)).toEqual([join('sourced', 'sess-x.src-default.txt'), paths[1]]);
+    const attempts = (listed: typeof preview) => listed.files.map((f: { attempts: number }) => f.attempts);
+    expect(attempts(preview)).toEqual([1, 1]);
     await cli(['--retry-failed', '--apply']);
-    expect((await cli(['--retry-failed'])).files).toEqual([]);
+    expect(attempts(await cli(['--retry-failed']))).toEqual([0, 0]);
   }, 60_000);
 
   test('--assign-corpus maps a held session where the sweep looks for it', async () => {
@@ -293,4 +295,16 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     expect(check.message).not.toContain('planning call');
     expect(check.message).not.toContain('sess-young');
   }, 60_000);
+
+  test('a session begun in the hook folder is named by doctor, and goes once extraction is off; the one in your folder stays', async () => {
+    await engine.setConfig('memory.auto_writeback', 'salient');
+    const long = Array.from({ length: 24 }, (_, i) => `part ${i} of the long talk `.repeat(400)).join('\n[user]\n');
+    const [captured, theirs] = [put(spoolPath(hooks, 'sess-long.txt'), 100, long), put(join(mine, 'long interview.txt'), 400, long)];
+    expect((await sweep()).corpus_files.map(file => file.windows_remaining > 0)).toEqual([true, true]);
+    const kept = (await buildMemoryWritebackCheck(engine)).details?.transcripts_kept as Array<{ file: string }>;
+    expect(kept.map(({ file }) => file)).toEqual([captured]);
+    await engine.setConfig('facts.extraction_enabled', 'false');
+    try { await sweep(); } finally { await engine.unsetConfig('facts.extraction_enabled'); }
+    expect([captured, theirs].map(path => existsSync(path))).toEqual([false, true]);
+  }, 120_000);
 });
