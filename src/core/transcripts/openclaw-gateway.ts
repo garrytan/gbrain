@@ -319,7 +319,7 @@ async function readHistory(call: GatewayCall, sessionKey: string, span: { sinceM
     offset = next.nextOffset;
   }
   const view = pages.reverse().flatMap(rowsOf);
-  const earlier = await readEarlierStretches({ call, around: async messageId => rowsOf(await page({ messageId })), sessionKey, view, sinceMs: span.sinceMs, archivedUntilMs: span.archivedUntilMs });
+  const earlier = await readEarlierStretches({ call, around: async messageId => { const p = await page({ messageId }); return { rows: rowsOf(p), older: typeof p.olderCursor === 'string' }; }, sessionKey, view, sinceMs: span.sinceMs, archivedUntilMs: span.archivedUntilMs });
   const gaps: HistoryRead['gaps'] = earlier.unread.map(u => ({ at: new Date(u.at).toISOString(), code: 'archive_messages_unread', message: u.why, ...(u.older ? { older: u.older } : {}), ...(u.retry ? { retry: u.retry } : {}) }));
   const copies: CutCopy[] = [];
   const cut: string[] = [];
@@ -327,9 +327,10 @@ async function readHistory(call: GatewayCall, sessionKey: string, span: { sinceM
   const messages: TranscriptMessage[] = [];
   // The model starts over at a reset, so library text from before one is in no reply after it.
   let library = new LibraryMarkTracker();
-  for (const shown of [...earlier.rows, ...view]) {
+  const rows = [...earlier.stretches, { rows: view, fromStart: true }].flatMap(s => s.rows.map((shown, i) => ({ shown, opens: i === 0, fromStart: s.fromStart })));
+  for (const { shown, opens, fromStart } of rows) {
     const id = asRecord(shown.__openclaw).id;
-    if (isReset(shown)) library = new LibraryMarkTracker();
+    if (opens || isReset(shown)) library = new LibraryMarkTracker();
     library.observe(shown);
     if (shown.role !== 'user' && shown.role !== 'assistant') {
       if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
@@ -354,6 +355,10 @@ async function readHistory(call: GatewayCall, sessionKey: string, span: { sinceM
         : {};
     const said: TranscriptMessage = { role: shown.role, timestamp, text, ...voiceFields };
     const nextMsg = library.keep(said);
+    if (!fromStart && said.role === 'assistant' && nextMsg === said && !(typeof id === 'string' && seen.has(id))) {
+      gaps.push({ at: timestamp, code: 'archive_messages_unread', message: 'OpenClaw did not return the start of a conversation from before a reset, so its replies are left out: they may repeat text from a connected reference library', retry: true });
+      continue;
+    }
     if (typeof id === 'string') {
       const existingIdx = seen.get(id);
       if (existingIdx !== undefined) {

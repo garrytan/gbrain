@@ -144,6 +144,30 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
     expect(count(await text(), 'one more thing')).toBe(1);
   });
 
+  test('a reply that followed library text does not come back when OpenClaw later returns only the end of its conversation', async () => {
+    const s = sim.session();
+    sim.window = 6;
+    sim.tool(s, '2026-11-10T08:00:00Z', 'gbrain__query', EXCERPT);
+    const asked = ['first', 'second', 'third', 'fourth'].map((n, i) => sim.say(s, `2026-11-10T08:0${i + 1}:00Z`, 'user', n + ' question'));
+    sim.say(s, '2026-11-10T08:06:00Z', 'assistant', 'people slept in tents');
+    expect((await archive()).errors).toEqual([]);
+    const [page] = await dayPages();
+    expect(page!.body).toContain(LIBRARY_REPLY_WITHHELD);
+    await edit(page!.slug, body => body.replace(LIBRARY_REPLY_WITHHELD, 'my own note'));
+    sim.say(s, '2026-11-10T09:00:00Z', 'reset');
+    sim.say(s, '2026-11-10T09:01:00Z', 'user', 'now the garden');
+    sim.unreadable.add(asked[0]!);
+    const partly = await archive();
+    expect(partly.errors.map(e => [e.code, e.retry])).toEqual([['archive_messages_unread', true]]);
+    expect(partly.errors[0]!.message).toContain('start of a conversation');
+    for (const again of [false, true]) {
+      if (again) { sim.unreadable.clear(); expect((await archive()).errors).toEqual([]); }
+      const body = await text();
+      expect(body).not.toContain('tents');
+      for (const kept of ['my own note', 'fourth question', 'now the garden']) expect(count(body, kept)).toBe(1);
+    }
+  });
+
   test('a message OpenClaw never returns whole: its opening is kept, the run fails and names the day', async () => {
     const s = sim.session();
     sim.say(s, '2026-11-10T08:00:00Z', 'user', 'short question');
@@ -921,6 +945,21 @@ describe('the reader against other Gateways', () => {
     expect(texts.slice(-3)).toEqual(['turn number 1399', LIBRARY_REPLY_WITHHELD, 'now']);
   });
 
+  test('library text in one conversation does not withhold replies of the next when the reset between them can\'t be read', async () => {
+    const sim = new OpenClawSim();
+    sim.window = 4;
+    const s = sim.session();
+    sim.say(s, '2026-11-10T08:00:00Z', 'user', 'what did the paper say');
+    sim.tool(s, '2026-11-10T08:01:00Z', 'gbrain__query', EXCERPT);
+    sim.unreadable.add(sim.say(s, '2026-11-10T08:02:00Z', 'assistant', 'people slept in tents'));
+    sim.say(s, '2026-11-10T08:03:00Z', 'reset');
+    sim.say(s, '2026-11-10T09:00:00Z', 'user', 'now the garden');
+    sim.say(s, '2026-11-10T09:01:00Z', 'assistant', 'the garden needs water');
+    sim.say(s, '2026-11-10T09:02:00Z', 'reset');
+    sim.say(s, '2026-11-10T10:00:00Z', 'user', 'and the trams');
+    expect(await read(sim)).toEqual({ gaps: [], texts: ['what did the paper say', LIBRARY_REPLY_WITHHELD, 'now the garden', 'the garden needs water', 'and the trams'] });
+  });
+
   test('more messages than OpenClaw lists: what it can\'t show is reported', async () => {
     const sim = new OpenClawSim();
     const s = sim.session();
@@ -988,9 +1027,9 @@ describe('the reader against other Gateways', () => {
     const circle = await readEarlierStretches({
       sessionKey: 'k', view: [{ role: 'system', content: 'reset', timestamp: 3000, __openclaw: { id: 'r', seq: 1, kind: 'reset' } }],
       call: async method => (method === 'sessions.usage.logs' ? { logs: [{ timestamp: 1000, role: 'user', content: 'said a' }] } : { results: [{ messageId: 'a', role: 'user', timestamp: 1000 }] }),
-      around: async id => { if (++calls > 20) throw new Error('goes on forever'); return id === 'a' ? [row('b', 2), row('a', 3)] : [row('a', 3), row('b', 2)]; },
+      around: async id => { if (++calls > 20) throw new Error('goes on forever'); return { older: true, rows: id === 'a' ? [row('b', 2), row('a', 3)] : [row('a', 3), row('b', 2)] }; },
     });
-    expect(circle.rows.length).toBe(2);
+    expect(circle.stretches.map(s => [s.rows.length, s.fromStart])).toEqual([[2, false]]);
   });
 
   test('a message OpenClaw hides from the chat on purpose is no gap', async () => {

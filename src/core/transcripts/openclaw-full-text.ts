@@ -135,24 +135,27 @@ function searchWords(preview: string): string {
 /** A stretch, or part of one, that stayed out of reach (ArchiveGap). */
 export interface UnreadStretch { at: number; why: string; older?: true; retry?: true }
 
+/** What was read of one conversation between two resets, oldest first. fromStart is false when rows from before these may be missing. */
+export interface Stretch { rows: GatewayRow[]; fromStart: boolean }
+
 /**
  * The messages from before the resets of a session, oldest first, and when the ones out of reach were said. Costs
  * nothing for a session whose view holds no reset row. A stretch that ended before sinceMs is left out.
  */
 export async function readEarlierStretches(opts: {
   call: GatewayCall;
-  /** chat.history around one message id. */
-  around: (messageId: string) => Promise<GatewayRow[]>;
+  /** chat.history around one message id, and whether OpenClaw says there is more before it. */
+  around: (messageId: string) => Promise<{ rows: GatewayRow[]; older: boolean }>;
   sessionKey: string;
   view: GatewayRow[];
   sinceMs?: number;
   /** What was said before this and after sinceMs is archived already. */
   archivedUntilMs?: number;
-}): Promise<{ rows: GatewayRow[]; unread: UnreadStretch[] }> {
+}): Promise<{ stretches: Stretch[]; unread: UnreadStretch[] }> {
   const { call, around, sessionKey, view } = opts;
   const since = opts.sinceMs ?? -Infinity;
   const reset = view.find(isReset);
-  if (!reset || timeOf(reset) < since) return { rows: [], unread: [] };
+  if (!reset || timeOf(reset) < since) return { stretches: [], unread: [] };
 
   let listed: LogEntry[];
   let full = false;
@@ -162,7 +165,7 @@ export async function readEarlierStretches(opts: {
     full = ((asRecord(answer).logs as unknown[] | undefined)?.length ?? 0) >= LOG_LIMIT;
   } catch (err) {
     rethrowConnection(err);
-    return { rows: [], unread: [{ at: timeOf(reset), why: 'OpenClaw did not list the messages from before the reset (' + String((err as Error)?.message ?? err).slice(0, 200) + ')', older: true, retry: true }] };
+    return { stretches: [], unread: [{ at: timeOf(reset), why: 'OpenClaw did not list the messages from before the reset (' + String((err as Error)?.message ?? err).slice(0, 200) + ')', older: true, retry: true }] };
   }
 
   const known = new Map(view.map(r => [idOf(r), r]));
@@ -175,13 +178,14 @@ export async function readEarlierStretches(opts: {
   const listedAt = new Map<string, Set<string>>();
   listed.forEach((e, i) => listedAt.set(at(e), (listedAt.get(at(e)) ?? new Set()).add(e.text.length < SHORT_PREVIEW ? 'text ' + e.text : 'entry ' + i)));
   const spans = view.length ? [view] : [];
-  const stretches: GatewayRow[][] = [];
+  const stretches: Stretch[] = [];
   const hidden = new Set<LogEntry>();
   /** Its row was read; or it lies between rows that were, and OpenClaw leaves it out of the chat on purpose. */
   const isRead = (e: LogEntry) => (said.get(at(e)) ?? 0) >= listedAt.get(at(e))!.size || hidden.has(e) || spans.some(s => e.at > timeOf(s[0]!) && e.at < timeOf(s[s.length - 1]!));
 
-  const readStretch = async (messageId: string): Promise<GatewayRow[]> => {
-    let rows = await around(messageId);
+  const readStretch = async (messageId: string): Promise<Stretch> => {
+    let { rows } = await around(messageId);
+    let fromStart = false;
     const seen = new Set(rows.map(idOf));
     // A long stretch comes in windows: read on from each end until it stops growing.
     for (const older of [true, false]) {
@@ -189,16 +193,19 @@ export async function readEarlierStretches(opts: {
         const edge = older ? rows[0] : rows[rows.length - 1];
         const edgeId = edge && idOf(edge);
         // Up to its start, also before sinceMs: what a tool returned there decides whether later replies are kept.
-        if (!edge || !edgeId || (older ? marks(edge).seq === 1 || (timeOf(edge) < since && isReset(edge)) : isReset(edge))) break;
-        const window = await around(edgeId);
+        if (older && edge && marks(edge).seq === 1) fromStart = true;
+        if (!edge || !edgeId || (older ? fromStart || (timeOf(edge) < since && isReset(edge)) : isReset(edge))) break;
+        const answer = await around(edgeId);
+        const window = answer.rows;
         const i = window.findIndex(r => idOf(r) === edgeId);
         const more = (i < 0 ? [] : older ? window.slice(0, i) : window.slice(i + 1)).filter(r => !idOf(r) || !seen.has(idOf(r)));
+        if (older && i === 0 && !answer.older) fromStart = true;
         if (!more.length) break;
         for (const r of more) seen.add(idOf(r));
         rows = older ? [...more, ...rows] : [...rows, ...more];
       }
     }
-    return rows;
+    return { rows, fromStart };
   };
 
   const inRange = listed.filter(e => e.at >= since);
@@ -212,9 +219,10 @@ export async function readEarlierStretches(opts: {
       .filter(h => typeof h.messageId === 'string' && h.role === entry.role && !known.has(h.messageId))
       .sort((a, b) => Math.abs(Number(a.timestamp) - entry.at) - Math.abs(Number(b.timestamp) - entry.at));
     for (const hit of near.slice(0, 3)) {
-      const rows = await readStretch(String(hit.messageId));
+      const stretch = await readStretch(String(hit.messageId));
+      const { rows } = stretch;
       const fresh = rows.filter(r => !known.has(idOf(r)));
-      if (fresh.length) stretches.push(fresh);
+      if (fresh.length) stretches.push(stretch);
       if (rows.length) spans.push(rows);
       for (const r of fresh) known.set(idOf(r), r);
       heard(fresh);
@@ -244,6 +252,6 @@ export async function readEarlierStretches(opts: {
   const unread: UnreadStretch[] = inRange.filter(e => !isRead(e)).map(e => ({ at: e.at, why: 'a message from before a reset is in OpenClaw, but OpenClaw did not return it', ...(failed.get(e) ?? failing) }));
   const oldest = listed.length ? Math.min(...listed.map(e => e.at)) : 0;
   if (full && oldest > since && oldest > (opts.archivedUntilMs ?? -Infinity)) unread.push({ at: oldest, why: 'OpenClaw lists only the newest ' + LOG_LIMIT + ' messages of a session, so messages from before this one and before a reset could not be checked', older: true });
-  stretches.sort((a, b) => timeOf(a[0]!) - timeOf(b[0]!));
-  return { rows: stretches.flat(), unread };
+  stretches.sort((a, b) => timeOf(a.rows[0]!) - timeOf(b.rows[0]!));
+  return { stretches, unread };
 }

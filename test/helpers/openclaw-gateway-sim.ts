@@ -33,6 +33,8 @@ export class OpenClawSim implements GatewayTransport {
   unreadable = new Set<string>();
   /** Message ids it lists and finds, and never shows in a chat. */
   hidden = new Set<string>();
+  /** The most rows one answer around a message holds. */
+  window = 1000;
   private next = 1;
 
   session(key = 'agent:main:main', sessionId = 'sim-' + (this.sessions.length + 1)): SimSession {
@@ -103,9 +105,9 @@ export class OpenClawSim implements GatewayTransport {
       const from = Math.max(-1, ...resets.filter(i => i < at)) + 1;
       const to = resets.find(i => i > at)!;
       const stretch = s.rows.slice(from, to + 1).map((r, i) => ({ r, seq: i + 1 })).filter(({ r }) => !this.hidden.has(r.id)).map(({ r, seq }) => this.show(r, seq, maxChars));
-      const limit = Number(params.limit ?? 200);
+      const limit = Math.min(Number(params.limit ?? 200), this.window);
       const first = Math.max(0, Math.min(at - from - Math.floor(limit / 2), stretch.length - limit));
-      return { sessionKey: s.key, sessionId: s.sessionId, messages: stretch.slice(first, first + limit) };
+      return { sessionKey: s.key, sessionId: s.sessionId, messages: stretch.slice(first, first + limit), ...(first > 0 ? { olderCursor: 'older' } : {}) };
     }
     const view = s.rows.slice(newest).map((r, i) => ({ r, seq: i + 1 })).filter(({ r }) => !this.hidden.has(r.id)).map(({ r, seq }) => this.show(r, seq, maxChars));
     const end = view.length - Number(params.offset ?? 0);
