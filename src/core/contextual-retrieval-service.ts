@@ -52,15 +52,13 @@ import {
   wrapChunkForEmbedding,
 } from './embedding-context.ts';
 import {
-  buildChunkPrompt,
-  buildPagePrompt,
   DEFAULT_SYNOPSIS_MODEL,
   estimateSynopsisCallUsd,
   generatePerChunkSynopsis,
   segmentSynopsisWindows,
+  synopsisRequest,
   SYNOPSIS_MAX_TOKENS,
   SYNOPSIS_PROMPT_VERSION,
-  SYNOPSIS_SYSTEM_PROMPT,
   SYNOPSIS_DOC_MAX_CHARS,
   type GeneratePerChunkSynopsisResult,
 } from './page-summary.ts';
@@ -841,7 +839,7 @@ async function buildWrappedChunkText(opts: {
       leaseAcquired = true;
     }
     await assertEmbeddingSendAllowed(args.engine);
-    synopsisResult = await opts.paid.get([synopsisModel, synopsisMaxTokens ?? SYNOPSIS_MAX_TOKENS, SYNOPSIS_SYSTEM_PROMPT, buildPagePrompt(title, sourceText), buildChunkPrompt(c.chunk_text)], () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
+    synopsisResult = await opts.paid.get(synopsisRequest(synopsisModel, synopsisMaxTokens, title, sourceText, c.chunk_text), () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
       documentText: sourceText,
       chunkText: c.chunk_text,
       pageTitle: title,

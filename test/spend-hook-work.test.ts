@@ -26,7 +26,7 @@ import { waitForCompletion } from '../src/core/minions/wait-for-completion.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
 import { reembedPageWithContextualRetrieval } from '../src/core/contextual-retrieval-service.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { generatePerChunkSynopsis } from '../src/core/page-summary.ts';
+import { generatePerChunkSynopsis, synopsisRequest } from '../src/core/page-summary.ts';
 import { keepingPaidSynopses } from '../src/core/paid-synopses.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
@@ -199,6 +199,13 @@ for (const kind of testBackends()) {
       expect(await reembed()).toMatchObject({ kind: 'success' });
       expect({ summaries, kept: await kept() }).toEqual({ summaries: chunks, kept: 0 });
     }), 60_000);
+
+    test('two spellings of the same model or limit are the same paid request', () => {
+      const request = (model: string, max?: number) => synopsisRequest(model, max, 'T', BODY, BODY);
+      expect(request('anthropic/claude-haiku-4-5', 200)).toEqual(request('anthropic:claude-haiku-4-5-20251001'));
+      expect(request('anthropic:claude-sonnet-5-6', 400)).toEqual(request('anthropic:claude-sonnet-5-6'));
+      expect(request('anthropic:claude-haiku-4-5', 400)).not.toEqual(request('anthropic:claude-haiku-4-5'));
+    });
 
     test('a kept summary is found by the request that was paid for, and is kept in a form the database takes', async () => {
       const [{ id }] = await engine.executeRaw<{ id: number }>("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline) VALUES ('default', 'notes/kept', 'note', 'Kept', 'x', '') RETURNING id") as [{ id: number }];

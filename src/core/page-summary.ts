@@ -36,6 +36,7 @@ import { chat, thinkingOffOutputCap, type ChatOpts, type ChatResult } from './ai
 import { logSynopsisFailure, type SynopsisFailureKind } from './audit-synopsis.ts';
 import { sanitizeSynopsis } from './embedding-context.ts';
 import { resolveTierDefault } from './model-config.ts';
+import { resolveRecipe } from './ai/model-resolver.ts';
 import { reservationCostUsd } from './budget/reservation-cost.ts';
 import { safeSplitIndex } from './text-safe.ts';
 
@@ -264,6 +265,13 @@ export async function generatePerChunkSynopsis(
   // parse a JSON-shaped response with `{synopsis, confidence}`.
 
   return { kind: 'success', synopsis, usage: result.usage };
+}
+
+/** What tells one synopsis request from another as the provider gets it: two spellings of a model or a limit are the same request. */
+export function synopsisRequest(model: string, maxTokens: number | undefined, pageTitle: string, documentText: string, chunkText: string): unknown[] {
+  let id: string;
+  try { const { parsed } = resolveRecipe(model); id = `${parsed.providerId}:${parsed.modelId}`; } catch { id = model; }
+  return [id, thinkingOffOutputCap(model, maxTokens ?? SYNOPSIS_MAX_TOKENS), SYNOPSIS_SYSTEM_PROMPT, buildPagePrompt(pageTitle, documentText), buildChunkPrompt(chunkText)];
 }
 
 export function buildPagePrompt(pageTitle: string, documentText: string): string {
