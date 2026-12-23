@@ -30,7 +30,7 @@ import { serializeMarkdown, serializePageToMarkdown } from '../src/core/markdown
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { FENCES, HIDDEN_TAKE_ROW, PRIVATE_ROW, WORLD_PAGE_BODY, WORLD_ROW } from './helpers/world-fence-page.ts';
+import { FENCES, HIDDEN_TAKE_ROW, PRIVATE_ROW, WORLD_PAGE_BODY } from './helpers/world-fence-page.ts';
 
 const DAY = new Date().toISOString().slice(0, 10);
 const NOTE = 'notes/launch-review', OPEN_NOTE = 'notes/office-move', MAIL = 'google/threads/launch', ALICE = 'people/alice-example';
@@ -187,10 +187,7 @@ for (const kind of testBackends()) {
     test('a managed brain keeps the labels of a saved answer, a drift report and an idea page', async () => {
       await managedBrain(async ({ engine: managed, ctx }) => {
         const others = async (slug: string) => JSON.stringify(await dispatchToolCall(managed, 'get_page', { slug }, { remote: true, transport: 'http', sourceId: 'default', takesHoldersAllowList: ['world'] }).catch(error => String(error)));
-        await operationsByName.put_page!.handler(ctx, { slug: NOTE, content: `---\ntype: note\ntitle: Launch\n---\n\n${WORLD_PAGE_BODY}` });
         await managed.setConfig('dream.drift.enabled', 'true');
-        await managed.addTimelineEntriesBatch(['a', 'b'].map(summary => ({ slug: NOTE, date: DAY, source: 'meeting', summary: `Reviewed ${summary}` })));
-        await managed.executeRaw('UPDATE takes SET weight=0.6');
         const answer = (text: string) => persistSynthesis(managed, { question: 'renewal terms', answer: text, citations: [], gaps: [], pagesGathered: 1, takesGathered: 0, graphHits: 0, modelUsed: 'm', rounds: 1, warnings: [],
           synthesisOk: true, taint_refs: [{ table: 'pages', sourceId: 'default', slug: NOTE }] } as never, { sourceId: 'default' }).then(saved => saved.slug);
         const writers: Array<(text: string) => Promise<string>> = [answer,
@@ -209,7 +206,11 @@ for (const kind of testBackends()) {
           expect([slug, await labels(managed, slug)]).toEqual([slug, PRIVATE]);
           expect(await others(slug)).not.toContain('The second text');
         }
-      }, kind === 'postgres' ? { databaseUrl: requirePostgresTestDatabase() } : {});
+      }, { ...(kind === 'postgres' ? { databaseUrl: requirePostgresTestDatabase() } : {}), setup: async ({ engine: managed }) => {
+        const page = await managed.putPage(NOTE, { type: 'note', title: 'Launch', compiled_truth: WORLD_PAGE_BODY, timeline: '' }, { sourceId: 'default' });
+        await managed.addTakesBatch([{ page_id: page.id, row_num: 1, claim: HIDDEN_TAKE_ROW, kind: 'take', holder: 'brain', weight: 0.6 }]);
+        await managed.addTimelineEntriesBatch(['a', 'b'].map(summary => ({ slug: NOTE, date: DAY, source: 'meeting', summary: `Reviewed ${summary}` })));
+      } });
     }, 120_000);
 
     const loop = (summary: string, quote = '', page_slug = MAIL) => upsertOpenLoop(engine, { sourceId: 'default', dedupKey: `${summary}${quote}`, loopType: 'commitment_owed_by_me', counterpartySlug: ALICE, summary, evidence: [{ page_slug, quote }],
