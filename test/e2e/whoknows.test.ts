@@ -144,12 +144,10 @@ afterAll(async () => {
 
 describe('whoknows E2E — quality gate on synthetic fixture', () => {
   test('runs findExperts and the fixture quality gate at >= 80% hit rate', async () => {
-    // v0.33.1.3: The shipped fixture at test/fixtures/whoknows-eval.jsonl
-    // is now real-brain data (people/eric-vishria, etc.) — those slugs
-    // don't exist in this E2E's synthetic seed. We define an inline
-    // synthetic fixture matching the seed above. Production users replace
-    // the shipped fixture with their own real queries; this test verifies
-    // the eval pipeline mechanically, not against shipped data.
+    // The shipped fixture at test/fixtures/whoknows-eval.jsonl asks the same
+    // made-up questions. This test keeps its own copy so that a user who
+    // replaces the shipped file with real questions doesn't change what it
+    // checks: that the eval pipeline works on the seed above.
     const inlineFixture = [
       { query: 'fintech payments',          expected: ['wiki/people/example-alice',  'wiki/companies/example-fintech-co'] },
       { query: 'crypto investing',          expected: ['wiki/companies/example-fund', 'wiki/people/example-bob'] },
@@ -178,8 +176,8 @@ describe('whoknows E2E — quality gate on synthetic fixture', () => {
   }, 60_000);
 
   test('shipped fixture at test/fixtures/whoknows-eval.jsonl loads and parses', () => {
-    // Sanity check that the shipped (real-brain) fixture exists and parses.
-    // Doesn't assert hit rate — the seeded brain doesn't have those slugs.
+    // Sanity check that the shipped fixture exists and parses. Doesn't assert
+    // hit rate: the test above does, on its own copy of the questions.
     const fixture = readFixture(
       `${process.cwd()}/test/fixtures/whoknows-eval.jsonl`,
     );
