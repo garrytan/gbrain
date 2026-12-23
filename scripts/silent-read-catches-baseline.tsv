@@ -967,7 +967,6 @@ src/core/embedding-ann-build.ts#buildDeferredAnnIndexes<anon@2>	capability_refus
 src/core/embedding-ann-build.ts#buildDeferredAnnIndexes<anon@2>	promise_catch_empty	1
 src/core/embedding-ann-build.ts#buildDeferredAnnIndexes<anon@2><anon@1>	capability_refusal_swallowed	1
 src/core/embedding-ann-build.ts#buildDeferredAnnIndexes<anon@2><anon@1>	promise_catch_empty	1
-src/core/embedding-disabled.ts#embeddingsDisabled	catch_empty	1
 src/core/embedding-input-limit.ts#resolveMaxChunkTokens	catch_empty	1
 src/core/embedding-migration-retention.ts#assertRetainedEmbeddingRebuildability	capability_refusal_swallowed	1
 src/core/embedding-migration.ts#applyEmbeddingMigration	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)

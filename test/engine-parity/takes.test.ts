@@ -18,7 +18,7 @@
  *    against PGLite on one scenario.
  *  - Seam: none. Real engines, typed methods only (no executeRaw: D18).
  */
-import { describe, expect } from 'bun:test';
+import { afterEach, describe, expect } from 'bun:test';
 import type { BrainEngine, Take, TakeBatchInput, TakeHit } from '../../src/core/engine.ts';
 import { basisEmbedding, createSource, parityArms, pick, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -26,6 +26,7 @@ import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { embedStaleTakes } from '../../src/core/embed-takes.ts';
 
 const { parityTest } = parityArms(testBackends());
+afterEach(() => resetGateway());
 
 const EMBED_MODEL = 'openai:text-embedding-3-large';
 
@@ -556,8 +557,7 @@ describe('engine parity: takes', () => {
       await engine.addTakesBatch([take(marked.id, 1, 'marked take')]);
       const sent: string[] = [];
       configureGateway({ embedding_model: EMBED_MODEL, embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'fixture-key' } });
-      const run = await embedStaleTakes(engine, { embedFn: async texts => { sent.push(...texts); return texts.map(() => basisEmbedding(0)); } })
-        .finally(resetGateway);
+      const run = await embedStaleTakes(engine, { embedFn: async texts => { sent.push(...texts); return texts.map(() => basisEmbedding(0)); } });
       if (backend === 'rust') {
         expect((await engine.listStaleTakes()).map(row => row.embed_skip)).toEqual([undefined, undefined]);
         expect({ sent, embedded: run.embedded, failures: run.failures }).toEqual({ sent: [], embedded: 0, failures: 0 });
