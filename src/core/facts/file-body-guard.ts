@@ -156,6 +156,7 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState, fewerTa
  * provider's render never had, so a file that lacks only it holds no edit the database lacks. Per state (#8645): the
  * live row stores the fence without the withdrawal overlay a page read adds, while versions store the overlaid view.
  * A live body stored in segments is read back as strings for the comparison; one over the ceiling holds no file.
+ * A page a Google sync hid counts both with its readers closed, as an older gbrain writes it to the file, and as they were before.
  *
  * `leaving` (#13395): the page is about to be deleted for good. `textWrite` is what `firstTextWrite` found: when it is
  * set, only the versions older than that write count, and the live page does not. A tag the brain has and the file lacks
@@ -166,20 +167,21 @@ export async function replaceableFile(engine: BrainEngine, sourceId: string, slu
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
   const bytes = readFileSync(filePath, 'utf-8');
   const states = await engine.executeRaw<StoredState>(
-    `(SELECT p.compiled_truth, p.timeline, ${openFrontmatterSql('p')} AS frontmatter, p.title, p.type,
+    `(SELECT p.compiled_truth, p.timeline, s.frontmatter, p.title, p.type,
              to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags, CASE WHEN p.body_storage = 'segmented' THEN p.id END AS segmented_id
-        FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND $3::uuid IS NULL)
+        FROM pages p, LATERAL (SELECT p.frontmatter UNION SELECT ${openFrontmatterSql('p')}) s WHERE p.source_id = $1 AND p.slug = $2 AND $3::uuid IS NULL)
      UNION ALL
      (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags, NULL FROM page_versions v JOIN pages p ON p.id = v.page_id
        WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL
          AND ($3::uuid IS NULL OR v.archived_write_request_id = $3::uuid OR v.snapshot_at < (SELECT r.created_at FROM persistence_requests r WHERE r.id = $3::uuid)) ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
     [sourceId, slug, opts.leaving?.textWrite ?? null]);
-  if (states[0]?.segmented_id != null) {
+  const live = states.filter(state => state.segmented_id != null);
+  if (live.length > 0) {
     const page = await engine.getPage(slug, { sourceId, includeDeleted: true });
     const { materializedPage, segmentedOverCeiling } = await import('../persistence/segmented-apply.ts');
     if (page && !segmentedOverCeiling(page)) {
       const whole = await materializedPage(engine, page);
-      Object.assign(states[0], { compiled_truth: whole.compiled_truth, timeline: whole.timeline });
+      for (const state of live) Object.assign(state, { compiled_truth: whole.compiled_truth, timeline: whole.timeline });
     }
   }
   return states.some(state => {
