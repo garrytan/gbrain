@@ -4685,7 +4685,9 @@
           "28 spend_usd double precision/float8 NOT NULL DEFAULT 0",
           "29 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
           "30 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
-          "31 archived_at timestamp with time zone/timestamptz NULL"
+          "31 archived_at timestamp with time zone/timestamptz NULL",
+          "32 since text/text NULL",
+          "33 until text/text NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },

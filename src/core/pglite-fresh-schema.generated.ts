@@ -4524,8 +4524,6 @@ CREATE TABLE public."pinned_questions" (
   question text NOT NULL,
   scope_slug_prefix text,
   scope_entity text,
-  since text,
-  until text,
   state text DEFAULT 'active'::text NOT NULL,
   inactive_reason text,
   publish_mode text DEFAULT 'publish'::text NOT NULL,
@@ -4550,7 +4548,9 @@ CREATE TABLE public."pinned_questions" (
   spend_usd double precision DEFAULT 0 NOT NULL,
   created_at timestamp with time zone DEFAULT now() NOT NULL,
   updated_at timestamp with time zone DEFAULT now() NOT NULL,
-  archived_at timestamp with time zone
+  archived_at timestamp with time zone,
+  since text,
+  until text
 );
 
 ALTER TABLE public."pinned_questions" ENABLE ROW LEVEL SECURITY;

@@ -25,8 +25,6 @@ CREATE TABLE IF NOT EXISTS pinned_questions (
   question                  TEXT NOT NULL,
   scope_slug_prefix         TEXT,
   scope_entity              TEXT,
-  since                     TEXT,
-  until                     TEXT,
   state                     TEXT NOT NULL DEFAULT 'active',
   inactive_reason           TEXT,
   publish_mode              TEXT NOT NULL DEFAULT 'publish',
@@ -52,6 +50,8 @@ CREATE TABLE IF NOT EXISTS pinned_questions (
   created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
   archived_at               TIMESTAMPTZ,
+  since                     TEXT,
+  until                     TEXT,
   CONSTRAINT pinned_questions_source_slug_key UNIQUE (source_id, slug)
 );
 CREATE INDEX IF NOT EXISTS pinned_questions_state_idx ON pinned_questions (state, source_id);

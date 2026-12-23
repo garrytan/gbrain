@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366002,
-    "stdoutSha256": "bc17c6e0bf49030519ec685cb3c3fed21cab735ab7c223bfaa320a250fb9dd9a",
+    "stdoutBytes": 366417,
+    "stdoutSha256": "2da8ae090e569c81d37988683375ded4fb6bc0c294226d6c1bd035d28c12beee",
     "toolNames": [
       "remember",
       "entity",
@@ -10960,6 +10960,8 @@
           "publish": "boolean?",
           "question": "string?",
           "scope": "object?",
+          "since": "string?",
+          "until": "string?",
           "wait_ms": "number?"
         },
         "required_scopes": [],
@@ -11000,6 +11002,14 @@
               },
               "required": [],
               "type": "object"
+            },
+            "since": {
+              "description": "For a question about a period: only pages dated from YYYY-MM-DD, or 30d/2w/1y before each refresh. none clears it. Pass it with id or the same question to change a pin.",
+              "type": "string"
+            },
+            "until": {
+              "description": "Only pages dated up to.",
+              "type": "string"
             },
             "wait_ms": {
               "description": "Max ms to wait for the answer (pin default 30000, refresh 120000; max 300000).",
