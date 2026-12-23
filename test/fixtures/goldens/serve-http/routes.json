@@ -707,9 +707,7 @@
       ],
       "method": "get",
       "path": "/admin/api/v1/key-files",
-      "when": [
-        "if service . vault instanceof FileVaultBackend"
-      ]
+      "when": []
     },
     {
       "handlers": [
@@ -720,9 +718,7 @@
       ],
       "method": "post",
       "path": "/admin/api/v1/encryption/new-recovery-key",
-      "when": [
-        "if service . vault instanceof FileVaultBackend"
-      ]
+      "when": []
     },
     {
       "handlers": [
@@ -733,9 +729,7 @@
       ],
       "method": "post",
       "path": "/admin/api/v1/encryption/confirm",
-      "when": [
-        "if service . vault instanceof FileVaultBackend"
-      ]
+      "when": []
     },
     {
       "handlers": [
@@ -746,9 +740,7 @@
       ],
       "method": "post",
       "path": "/admin/api/v1/encryption/encrypt",
-      "when": [
-        "if service . vault instanceof FileVaultBackend"
-      ]
+      "when": []
     },
     {
       "handlers": [
@@ -759,9 +751,7 @@
       ],
       "method": "post",
       "path": "/admin/api/v1/key-files",
-      "when": [
-        "if service . vault instanceof FileVaultBackend"
-      ]
+      "when": []
     },
     {
       "handlers": [
@@ -772,9 +762,7 @@
       ],
       "method": "post",
       "path": "/admin/api/v1/key-files/:id/show",
-      "when": [
-        "if service . vault instanceof FileVaultBackend"
-      ]
+      "when": []
     },
     {
       "handlers": [
@@ -785,9 +773,7 @@
       ],
       "method": "post",
       "path": "/admin/api/v1/key-files/:id/remove",
-      "when": [
-        "if service . vault instanceof FileVaultBackend"
-      ]
+      "when": []
     },
     {
       "handlers": [
