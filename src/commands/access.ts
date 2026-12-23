@@ -348,6 +348,7 @@ export async function accessCheck(engine: BrainEngine, target: { token?: string;
     for (const entry of target.as.split(',').map(s => s.trim()).filter(Boolean)) {
       const principal = entry === 'guest' ? 'guest' : normalizePrincipal(entry);
       if (!principal) throw opError('access_member_invalid', `"${entry}" is not a valid --as entry.`, 'Use comma-separated member ids, group:ID entries or guest, for example --as alice-example,group:team-a,guest.', { reason: 'ill_formed', why: 'Each audience entry must parse as a principal.' });
+      if (audience.some(a => a.principal === principal)) continue;
       if (principal.startsWith('member:')) {
         const m = await getMember(engine, assertAccessId(principal.slice(7)));
         if (m?.status !== 'enabled') throw opError('access_member_invalid', `--as names "${principal.slice(7)}", which is ${m ? m.status : 'not a member'}.`, 'Check the id with gbrain access member list --all.', { reason: m ? m.status : 'unknown', why: 'An audience names enabled members only; an unknown one is refused rather than ignored.' });
