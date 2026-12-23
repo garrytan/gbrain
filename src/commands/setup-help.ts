@@ -70,10 +70,12 @@ Flags:
                        with no member is tied to the brain owner.
                        On a brain only you use, setup names you its owner (your login name as a
                        member id) and ties this entry to you by itself, so your agent finds what is
-                       marked private; not where OpenClaw or Hermes is installed.
+                       marked private; not where OpenClaw, Hermes or a chat-channel plugin is installed.
   --as-owner           claude-code or codex: yes, this agent may read what the brain keeps private.
-                       Setup asks for it when the brain already holds private pages or facts.
-  --no-stdio-member    Remove --stdio-member from this harness's entry, or leave it unbound.
+                       Setup asks for it when the brain already holds private pages or facts, its
+                       owner isn't your login name, or other connections can use it.
+  --no-stdio-member    Remove --stdio-member from this harness's entry, or leave it unbound. On a brain
+                       only you use, setup remembers this no for both harnesses until --as-owner.
   --history WHAT       claude-code or codex, a brain this setup created: none (skip for this run),
                        decline (never offer again), latest (the newest session) or 1-30 (days).
                        Unset, a new brain offers the newest session first and the rest of the

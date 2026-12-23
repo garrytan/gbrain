@@ -46,11 +46,12 @@ change the line to `visibility: world`.
 
 **Your agent reads as you only if its connection belongs to you.** On a brain only you use, `gbrain setup claude-code`
 and `gbrain setup codex` see to that. If the brain already has private pages, setup asks first, because you may have
-kept them from your agent on purpose:
+kept them from your agent on purpose. It also asks when the brain's owner isn't your login name, or when other
+connections can use the brain:
 
 ```bash
 gbrain setup claude-code --as-owner          # yes, my agent may read what is private
-gbrain setup claude-code --no-stdio-member   # no
+gbrain setup claude-code --no-stdio-member   # no; setup won't ask again
 ```
 
 A connection that belongs to nobody can save a private page and then not find it again. That is still the case for a
@@ -64,7 +65,7 @@ gbrain setup claude-code --stdio-member <your-id>
 ```
 
 Don't tie an agent that other people talk to, such as one in a group chat. It would read your private pages for
-whoever asks. The `gbrain` command on your own computer always reads everything.
+whoever asks. If you add a chat channel to Claude Code later, run `gbrain setup claude-code --no-stdio-member`. The `gbrain` command on your own computer always reads everything.
 
 ## What we don't do
 

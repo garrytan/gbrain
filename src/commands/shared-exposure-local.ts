@@ -13,16 +13,31 @@ import { resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { CHANNEL_PLUGINS, type ExposureServes } from '../core/grants/shared-exposure.ts';
 import { readServesStatus } from './setup-serves.ts';
 
-/** The chat-channel plugins Claude Code has enabled (settings.json `enabledPlugins`, `<name>@<marketplace>: true`). */
-export function claudeCodeChannelPlugins(configDir = claudeConfigDir()): string[] {
-  const path = join(configDir, 'settings.json');
-  if (!existsSync(path)) return [];
-  try {
-    const enabled = (JSON.parse(readFileSync(path, 'utf8')) as { enabledPlugins?: Record<string, unknown> }).enabledPlugins ?? {};
-    return Object.entries(enabled).filter(([key, on]) => on === true && CHANNEL_PLUGINS.includes(key.split('@')[0]!.toLowerCase())).map(([key]) => key);
-  } catch {
-    return [];
+/** Claude Code's settings files that can enable a plugin: the user's, and those of the project setup runs in. */
+function channelPlugins(dirs: string[]): { plugins: string[]; unreadable: boolean } {
+  const plugins = new Set<string>();
+  let unreadable = false;
+  for (const path of new Set(dirs.flatMap(dir => ['settings.json', 'settings.local.json'].map(file => join(dir, file))))) {
+    if (!existsSync(path)) continue;
+    try {
+      const enabled = (JSON.parse(readFileSync(path, 'utf8')) as { enabledPlugins?: Record<string, unknown> }).enabledPlugins ?? {};
+      for (const [key, on] of Object.entries(enabled)) if (on === true && CHANNEL_PLUGINS.includes(key.split('@')[0]!.toLowerCase())) plugins.add(key);
+    } catch {
+      unreadable = true;
+    }
   }
+  return { plugins: [...plugins], unreadable };
+}
+
+/** The chat-channel plugins Claude Code has enabled (`enabledPlugins`, `<name>@<marketplace>: true`). */
+export function claudeCodeChannelPlugins(configDir = claudeConfigDir(), projectDir = process.cwd()): string[] {
+  return channelPlugins([configDir, join(projectDir, '.claude')]).plugins;
+}
+
+/** Other people may talk to this Claude Code: a chat-channel plugin is enabled, or a settings file can't be read to rule one out. */
+export function claudeCodeMayBeShared(configDir = claudeConfigDir(), projectDir = process.cwd()): boolean {
+  const { plugins, unreadable } = channelPlugins([configDir, join(projectDir, '.claude')]);
+  return plugins.length > 0 || unreadable;
 }
 
 /** The bot harness whose home holds this workspace (OpenClaw's ~/.openclaw*, Hermes's $HERMES_HOME or ~/.hermes), or null. */

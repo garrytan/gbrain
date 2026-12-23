@@ -218,7 +218,7 @@ const hashes = (groups: Partial<Record<CodexSetupEvent, CodexHookGroup>>): Hashe
 const values = (h: Hashes | undefined): string[] => Object.values(h ?? {}).filter((v): v is string => typeof v === 'string');
 const trustPath = (key: string) => ['hooks', 'state', key];
 const trustFingerprint = (key: string, table: unknown) => ownedEntryFingerprint({ key, table });
-const consentValues = (c: SetupConsent): string => JSON.stringify([c.wiring_scope.value.hooks, c.capture.value, c.providers.value, c.private_reads?.value]);
+const consentValues = (c: SetupConsent): string => JSON.stringify([c.wiring_scope.value.hooks, c.capture.value, c.providers.value]);
 
 /** A setup-lane group of THIS install (its launcher and GBRAIN_HOME pin), whatever its fingerprint. */
 function isThisInstallsGroup(commands: string[], launcher: string, homeEnv: string | undefined): boolean {

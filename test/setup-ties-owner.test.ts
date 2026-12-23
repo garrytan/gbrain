@@ -1,21 +1,23 @@
 /**
  * gbrain setup on a brain one person uses: the agent it wires reads as the owner, so it finds what is marked private.
  *
- * 1. Protects: a new brain and one without private pages get an owner and a tied entry; a brain that holds private pages
- *    or facts, or pages of an owner-only source, is asked about first with their number, and only --as-owner ties it;
- *    --no-stdio-member, OpenClaw or Hermes on the host, a brain with another member, an owner that is no longer enabled
- *    and a re-run never tie by themselves.
+ * 1. Protects: a new brain and one without private pages get an owner and a tied entry; private pages or facts, an owner
+ *    who isn't this login and other live connections are asked about first, and only --as-owner ties; a brain with
+ *    other members or declared shared, one whose config.json was lost, OpenClaw or Hermes on the host, a no
+ *    (--no-stdio-member, for every scope and harness) and a re-run never tie by themselves.
  * 2. Fails when: a private page becomes readable without a yes, the wrong member is named owner, or the entry is tied where
  *    other people talk to the agent.
  * 3. Real seams: `bun src/cli.ts setup` spawned against a temp HOME, and `serve` started with the entry it wrote.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { loginOwnerId, soloOwner } from '../src/commands/setup-serves.ts';
-import type { ServesStatus } from '../src/commands/access-serves.ts';
+import { blankBrain, loginOwnerId, soloOwner, soloOwnerAsk } from '../src/commands/setup-serves.ts';
+import { claudeCodeMayBeShared } from '../src/commands/shared-exposure-local.ts';
+import { servesStatus, type OwnerOnly, type ServesStatus } from '../src/commands/access-serves.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { box, entry, entryArgs, fakeOpenclaw, gbrain, removeTempDirs, setup, type Box } from './helpers/setup-serves-box.ts';
 
 afterAll(removeTempDirs);
@@ -120,21 +122,148 @@ describe('gbrain setup on a brain one person uses', () => {
     expect(await owner(b)).toBeNull();
   }, 360_000);
 
+  test('never where a chat-channel plugin is enabled in any of Claude Code\'s settings files, or one of them can\'t be read', async () => {
+    const b = box();
+    await init(b);
+    const dir = join(b.home, '.claude');
+    mkdirSync(dir, { recursive: true });
+    for (const text of ['{"enabledPlugins":{"telegram@official":true}}', '{not json']) {
+      writeFileSync(join(dir, 'settings.local.json'), text);
+      expect((await setup(b, ['claude-code', '--json'])).exitCode).toBe(0);
+      expect(entryArgs(b)).not.toContain('--stdio-member');
+      expect(await owner(b)).toBeNull();
+    }
+    const project = join(b.root, 'project');
+    mkdirSync(join(project, '.claude'), { recursive: true });
+    writeFileSync(join(project, '.claude', 'settings.json'), '{"enabledPlugins":{"slack@official":true}}');
+    expect(claudeCodeMayBeShared(join(b.root, 'none'), project)).toBe(true);
+    expect(claudeCodeMayBeShared(join(b.root, 'none'), join(b.root, 'none'))).toBe(false);
+  }, 360_000);
+
+  test('config.json gone but the brain still there: setup stops before it names an owner, and the next run finds the real one', async () => {
+    const b = box();
+    await init(b);
+    expect((await gbrain(b, ['access', 'member', 'add', 'alice-example'])).exitCode).toBe(0);
+    expect((await gbrain(b, ['access', 'owner', 'set', 'alice-example'])).exitCode).toBe(0);
+    await put(b, 'notes/health', 'private');
+    renameSync(join(b.home, '.gbrain', 'config.json'), join(b.root, 'config.json'));
+    const stopped = await setup(b, ['claude-code', '--json']);
+    expect({ code: stopped.exitCode === 0, error: stopped.doc.code }).toEqual({ code: false, error: 'setup_owner_unnamed' });
+    const again = await setup(b, ['claude-code', '--json']);
+    expect(again.exitCode).toBe(0);
+    expect(again.doc.notices.find((n: { code: string }) => n.code === 'setup_private_unread').user_message).toContain("This brain's owner is alice-example");
+    expect(await owner(b)).toBe('alice-example');
+    expect(entryArgs(b)).not.toContain('--stdio-member');
+    expect(await readThroughEntry(b, 'notes/health')).not.toContain('Harbor notes.');
+  }, 360_000);
+
+  test('what is marked private counts also with readers or withdrawn; another owner, other connections or a shared brain never tie by themselves', async () => {
+    let b = box();
+    await init(b);
+    const ask = async () => {
+      const r = await setup(b, ['claude-code', '--json']);
+      expect(r.exitCode).toBe(0);
+      expect(entryArgs(b)).not.toContain('--stdio-member');
+      return r.doc.notices.find((n: { code: string }) => n.code === 'setup_private_unread')?.why as string | undefined;
+    };
+    expect((await gbrain(b, ['put', 'notes/salary', '--content', `---\ntype: note\ntitle: Salary\nvisibility: private\nreadable_by: [${me}]\n---\n# Salary\n\nHarbor notes.\n`])).exitCode).toBe(0);
+    expect(await ask()).toContain('keeps 1 page from');
+    b = box();
+    await init(b);
+    await put(b, 'notes/plan');
+    const saved = await gbrain(b, ['remember', 'Harbor private fact', '--entity', 'notes/plan', '--visibility', 'private', '--provenance', 'test', '--json']);
+    expect((await gbrain(b, ['forget', String(JSON.parse(saved.stdout).fact_id ?? JSON.parse(saved.stdout).id)])).exitCode).toBe(0);
+    expect(await ask()).toContain('keeps 1 fact from');
+
+    const d = box();
+    await init(d);
+    for (const id of [me, 'ben-example']) expect((await gbrain(d, ['access', 'member', 'add', id])).exitCode).toBe(0);
+    expect((await gbrain(d, ['access', 'owner', 'set', me])).exitCode).toBe(0);
+    expect((await gbrain(d, ['config', 'set', 'mcp.stdio_member', 'ben-example'])).exitCode).toBe(0);
+    expect((await gbrain(d, ['access', 'member', 'disable', 'ben-example'])).exitCode).toBe(0);
+    expect((await setup(d, ['claude-code', '--json'])).exitCode).toBe(0);
+    expect(entryArgs(d)).not.toContain('--stdio-member');
+
+    const c = box();
+    await init(c);
+    expect((await gbrain(c, ['auth', 'create', 'laptop'])).exitCode).toBe(0);
+    const keys = await setup(c, ['claude-code', '--json']);
+    expect(keys.doc.notices.find((n: { code: string }) => n.code === 'setup_private_unread').user_message).toContain('1 other connection can use this brain');
+    expect(await owner(c)).toBeNull();
+    expect((await gbrain(c, ['config', 'set', 'brain.audience', 'shared'])).exitCode).toBe(0);
+    const shared = await setup(c, ['claude-code', '--json']);
+    expect(shared.doc.notices.map((n: { code: string }) => n.code)).not.toContain('setup_private_unread');
+    expect((await setup(c, ['claude-code', '--as-owner', '--json'])).doc.code).toBe('invalid_params');
+    expect(await owner(c)).toBeNull();
+    expect(entryArgs(c)).not.toContain('--stdio-member');
+  }, 360_000);
+
+  test('a no holds for a project, for the other harness and after --remove; --as-owner takes it back, also when the member already exists', async () => {
+    const b = box();
+    await init(b);
+    expect((await gbrain(b, ['setup', 'claude-code', '--no-stdio-member', '--gbrain-bin', b.bin])).exitCode).toBe(0);
+    expect((await setup(b, ['codex', '--dry-run', '--json'])).doc.target.stdio_member).toBeUndefined();
+    expect((await setup(b, ['claude-code', '--scope', 'project', '--dry-run', '--json'])).doc.target.stdio_member).toBeUndefined();
+    expect((await gbrain(b, ['setup', 'claude-code', '--remove', '--gbrain-bin', b.bin])).exitCode).toBe(0);
+    expect((await setup(b, ['claude-code', '--json'])).exitCode).toBe(0);
+    expect(entryArgs(b)).not.toContain('--stdio-member');
+    expect(await owner(b)).toBeNull();
+    expect((await gbrain(b, ['access', 'member', 'add', me])).exitCode).toBe(0);
+    expect((await setup(b, ['claude-code', '--as-owner', '--json'])).exitCode).toBe(0);
+    expect(entryArgs(b).slice(-2)).toEqual(TIED);
+    expect((await setup(b, ['codex', '--dry-run', '--json'])).doc.target.stdio_member).toBe(me);
+  }, 360_000);
+
+  test('facts nobody but the owner reads count: replaced ones, and open ones from an owner-only source; so does a deleted private page', async () => {
+    const engine = new PGLiteEngine();
+    await engine.connect({ database_url: '' });
+    try {
+      await engine.initSchema();
+      const facts = async () => (await servesStatus(engine, { openPages: false, ownerOnly: true })).owner_only!.facts;
+      const add = (source: string, visibility: string, expired: string) => engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, expired_at) VALUES ($1, NULL, 'Harbor fact', 'fact', $2, 'test', ${expired})`, [source, visibility]);
+      await add('default', 'world', 'NULL');
+      expect(await facts()).toBe(0);
+      await add('default', 'private', 'now()');
+      expect(await facts()).toBe(1);
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('messages', 'messages', '{"owner_only": true}'::jsonb)`);
+      await add('messages', 'world', 'NULL');
+      expect(await facts()).toBe(2);
+      await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter, deleted_at) VALUES ('default', 'notes/old', 'note', 'Old', 'Harbor', '{"visibility": "private"}'::jsonb, now())`);
+      expect((await servesStatus(engine, { openPages: false, ownerOnly: true })).owner_only!.pages).toBe(1);
+    } finally { await engine.disconnect(); }
+  }, 120_000);
+
   test('the decision, case by case', () => {
     const unbound = { member: null, previous: null };
     const flags = { dryRun: false };
-    const status = (s: Partial<ServesStatus>): ServesStatus => ({ serves: 'one', from: 'members', enabled_members: [], since: null, owner: null, stdio_member: null, owner_only: { pages: 0, facts: 0 }, ...s });
-    expect(soloOwner(flags, false, null, false, unbound, false)).toEqual({ member: me, name: true, ask: null });
-    expect(soloOwner(flags, false, null, true, unbound, false)).toBeNull();
-    expect(soloOwner(flags, false, status({ owner_only: undefined }), true, unbound, false)).toBeNull();
-    expect(soloOwner(flags, false, status({ owner: 'alice-example', enabled_members: ['alice-example'] }), true, unbound, false)).toEqual({ member: 'alice-example', name: false, ask: null });
-    expect(soloOwner(flags, false, status({ owner_only: { pages: 0, facts: 1 } }), true, unbound, false)?.ask).toEqual({ pages: 0, facts: 1 });
-    expect(soloOwner({ ...flags, asOwner: true }, false, status({ owner_only: { pages: 3, facts: 1 } }), true, unbound, false)?.ask).toBeNull();
-    for (const s of [{ enabled_members: ['ben-example'] }, { owner_inactive: true as const }, { serves: 'several' as const, enabled_members: [me, 'ben-example'], owner: me }, { stdio_member: 'ben-example' }]) {
-      expect(soloOwner({ ...flags, asOwner: true }, false, status(s), true, unbound, false)).toBeNull();
+    const NOTHING: OwnerOnly = { pages: 0, facts: 0, keys: 0, shared: false, declined: false };
+    const status = (s: Partial<ServesStatus>, only: Partial<OwnerOnly> = {}): ServesStatus => ({ serves: 'one', from: 'members', enabled_members: [], since: null, owner: null, stdio_member: null, owner_only: { ...NOTHING, ...only }, ...s });
+    const tied = { member: me, name: true, ask: null };
+    expect(soloOwner(flags, null, false, unbound, false)).toEqual(tied);
+    expect(soloOwner(flags, status({}), true, unbound, false)).toEqual(tied);
+    expect(soloOwner(flags, status({ owner: me, enabled_members: [me] }), true, unbound, false)).toEqual({ ...tied, name: false });
+    expect(soloOwner(flags, null, true, unbound, false)).toBeNull();
+    expect(soloOwner(flags, status({ owner_only: undefined }), true, unbound, false)).toBeNull();
+    const alice = status({ owner: 'alice-example', enabled_members: ['alice-example'] });
+    expect(soloOwner(flags, alice, true, unbound, false)?.ask?.owner).toBe('alice-example');
+    expect(soloOwnerAsk('claude-code', 'Claude Code', soloOwner(flags, alice, true, unbound, false)!, { name: 'work', scope: 'project', source: 'notes' }).fix!.argv)
+      .toEqual(['gbrain', 'setup', 'claude-code', '--scope', 'project', '--name', 'work', '--source', 'notes', '--as-owner']);
+    expect(soloOwner({ ...flags, asOwner: true }, alice, true, unbound, false)).toEqual({ member: 'alice-example', name: false, ask: null });
+    for (const only of [{ facts: 1 }, { pages: 1 }, { keys: 1 }]) {
+      expect(soloOwner(flags, status({}, only), true, unbound, false)?.ask).not.toBeNull();
+      expect(soloOwner({ ...flags, asOwner: true }, status({}, only), true, unbound, false)?.ask).toBeNull();
+      expect(blankBrain(status({}, only))).toBe(false);
     }
-    expect(soloOwner(flags, false, status({}), true, unbound, true)).toBeNull();
-    expect(soloOwner(flags, true, status({}), true, unbound, false)).toBeNull();
-    expect(soloOwner(flags, false, status({}), true, { member: 'alice-example', previous: 'alice-example' }, false)).toBeNull();
+    for (const s of [status({ enabled_members: ['ben-example'] }), status({ owner: me, enabled_members: [me, 'ben-example'] }), status({ serves: 'several', owner: me, enabled_members: [me] }), status({}, { shared: true })]) {
+      expect(soloOwner({ ...flags, asOwner: true }, s, true, unbound, false)).toBeNull();
+      expect(blankBrain(s)).toBe(false);
+    }
+    expect(soloOwner(flags, status({}, { declined: true }), true, unbound, false)).toBeNull();
+    expect(soloOwner({ ...flags, asOwner: true }, status({}, { declined: true }), true, unbound, false)).toEqual(tied);
+    expect(soloOwner({ ...flags, noStdioMember: true }, status({}), true, unbound, false)).toBeNull();
+    expect(soloOwner(flags, status({}), true, unbound, true)).toBeNull();
+    expect(soloOwner(flags, status({}), true, { member: 'alice-example', previous: 'alice-example' }, false)).toBeNull();
+    expect(blankBrain(status({}))).toBe(true);
   });
 });

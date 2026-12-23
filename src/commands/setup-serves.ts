@@ -38,6 +38,8 @@ export interface ServesFlags { serves?: 'one' | 'several'; members?: string; mem
 export function loginOwnerId(login?: string): string | null {
   let name = login;
   if (name === undefined) { try { name = userInfo().username; } catch { name = process.env.USER ?? process.env.LOGNAME ?? ''; } }
+  // Bun answers 'unknown' when USER is unset (cron, containers); the system knows the login.
+  if (login === undefined && name === 'unknown') { const r = bunSpawnSync(['id', '-un']); name = r.success ? r.stdout.toString().trim() : ''; }
   const id = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '').slice(0, 64).replace(/[._-]+$/, '');
   return ACCESS_ID_RE.test(id) ? id : null;
 }
@@ -77,38 +79,57 @@ function isScript(path: string | null): boolean {
 
 /**
  * A one-person brain's own agent: the owner this run ties the harness entry to, so the agent reads what is marked private.
- * `name`: the brain has no owner yet, so setup names this one. `ask`: what the entry would read from now on and doesn't
- * today; the user says yes first (--as-owner). Null leaves the entry as it is: several people, an owner nobody recorded,
- * a harness here that several people talk to, a plugin's entry, a user who said no (--no-stdio-member, now or in an earlier run), or a brain that couldn't be read.
+ * `name`: the brain has no owner yet, so setup names this one. `ask`: why the user says yes first (--as-owner): what the
+ * entry would read from now on and doesn't today, an owner who isn't this login, or other live connections. Null leaves
+ * the entry as it is: other people on the brain, a harness here that several people talk to, a plugin's entry, a user who
+ * said no (--no-stdio-member, now or in an earlier run), or a brain that couldn't be read.
  */
-export interface SoloOwner { member: string; name: boolean; ask: { pages: number; facts: number } | null }
-export function soloOwner(flags: ServesFlags & { asOwner?: boolean }, declined: boolean, status: ServesStatus | null, hasBrain: boolean, entry: EntryBinding, shared: boolean): SoloOwner | null {
-  if (flags.serves === 'several' || declined || entry.member || shared || (hasBrain && !status)) return null;
-  const member = status?.owner ?? loginOwnerId();
-  if (!member || (status && (status.serves !== 'one' || status.stdio_member || (!status.owner && (status.owner_inactive || status.enabled_members.some(m => m !== member)))))) return null;
-  const only = status ? status.owner_only ?? null : { pages: 0, facts: 0 };
-  if (!only) return null;
-  return { member, name: !status?.owner, ask: !flags.asOwner && only.pages + only.facts > 0 ? only : null };
+export interface SoloAsk { pages: number; facts: number; keys: number; owner: string | null }
+export interface SoloOwner { member: string; name: boolean; ask: SoloAsk | null }
+export function soloOwner(flags: ServesFlags & { asOwner?: boolean; noStdioMember?: boolean }, status: ServesStatus | null, hasBrain: boolean, entry: EntryBinding, shared: boolean): SoloOwner | null {
+  if (flags.serves === 'several' || flags.noStdioMember || entry.member || shared || (hasBrain && !status)) return null;
+  const login = loginOwnerId();
+  const member = status?.owner ?? login;
+  if (!member) return null;
+  if (!status) return { member, name: true, ask: null };
+  const only = status.owner_only;
+  if (!only || only.shared || (only.declined && !flags.asOwner) || status.serves !== 'one' || status.enabled_members.some(m => m !== member)) return null;
+  const owner = status.owner && status.owner !== login ? status.owner : null;
+  return { member, name: !status.owner, ask: !flags.asOwner && (owner || only.keys + only.pages + only.facts > 0) ? { pages: only.pages, facts: only.facts, keys: only.keys, owner } : null };
 }
 
-/** Adds the member and names it the brain's owner; the child's error when it can't. */
-export function nameSoloOwner(launcher: string, member: string): string | null {
-  for (const args of [['access', 'member', 'add', member], ['access', 'owner', 'set', member]]) {
+/** Nothing and nobody in the brain yet: what `gbrain init` leaves on a new install. */
+export const blankBrain = (s: ServesStatus): boolean =>
+  s.serves === 'one' && !s.owner && !s.enabled_members.length && !!s.owner_only && !s.owner_only.shared && !s.owner_only.declined && s.owner_only.keys + s.owner_only.pages + s.owner_only.facts === 0;
+
+/** Adds the member, unless it is one already, and names it the brain's owner; the child's error when it can't. */
+export function nameSoloOwner(launcher: string, member: string, status: ServesStatus | null): string | null {
+  for (const args of [...(status?.enabled_members.includes(member) ? [] : [['access', 'member', 'add', member]]), ['access', 'owner', 'set', member]]) {
     const r = child(launcher, args);
     if (!r.ok) return (r.stderr || r.stdout).trim().split('\n')[0] || `gbrain ${args.join(' ')} failed`;
   }
   return null;
 }
 
-/** What setup says when private pages exist and nobody has said yes yet. */
-export function soloOwnerAsk(harness: string, label: string, solo: SoloOwner): Notice {
-  const { pages, facts } = solo.ask!;
-  const what = [pages ? `${pages} page${pages === 1 ? '' : 's'}` : '', facts ? `${facts} fact${facts === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+/** Keeps the no in the brain, or takes it back; the child's error when it can't. */
+export function saveTieAnswer(launcher: string, answer: 'declined' | 'clear'): string | null {
+  const r = child(launcher, ['access', 'serves', `tie-${answer}`, '--json']);
+  return r.ok ? null : (r.stderr || r.stdout).trim().split('\n')[0] || 'gbrain access serves failed';
+}
+
+/** What setup asks when tying the entry would change what this agent reads, or whose agent it is. */
+export function soloOwnerAsk(harness: string, label: string, solo: SoloOwner, flags: { name: string; scope?: string; source?: string }): Notice {
+  const { pages, facts, keys, owner } = solo.ask!;
+  const brain = getCliOptions().brain;
+  const argv = ['gbrain', ...(brain ? ['--brain', brain] : []), 'setup', harness, ...(flags.scope ? ['--scope', flags.scope] : []), ...(flags.name !== 'gbrain' ? ['--name', flags.name] : []), ...(flags.source ? ['--source', flags.source] : [])];
+  const count = (n: number, what: string) => n ? [`${n} ${what}${n === 1 ? '' : 's'}`] : [];
+  const what = [...count(pages, 'page'), ...count(facts, 'fact')].join(' and ');
+  const only = [...(owner ? [`This brain's owner is ${owner}; say yes only if that's you.`] : []), ...(keys ? [`${count(keys, 'other connection')[0]} can use this brain; say yes only if nobody else uses this one.`] : [])].join(' ');
   return { code: 'setup_private_unread', kind: 'ask',
-    why: `This brain keeps ${what} private, and this ${label} connection can't read them. It could once it belongs to the brain's owner, ${solo.member}. Setup changed nothing about that.`,
-    user_message: `Your brain has ${what} that only you can read. ${label} can't read them today. Should it, from now on? It would then also find again what it marks private itself. If you kept something private from your own agent, say no.`,
-    fix: { ask_user: true, argv: ['gbrain', 'setup', harness, '--as-owner'], consent: [], actor: 'user', requires_exclusive: false,
-      why: `Ties only this ${label} entry to ${solo.member}, so its sessions read what is private. gbrain setup ${harness} --no-stdio-member leaves it as it is, and setup doesn't ask again.` } };
+    why: `${what ? `This brain keeps ${what} from this ${label} connection` : `This ${label} connection can't read what is marked private`}. It could once it belongs to the brain's owner, ${solo.member}.${only ? ` ${only}` : ''} Setup changed nothing about that.`,
+    user_message: `${what ? `Your brain has ${what} that only you can read. ${label} can't read them today.` : `${label} can't read what you mark private, not even what it saves itself.`} Should it, from now on?${only ? ` ${only}` : ''} If you keep something private from your own agent, say no.`,
+    fix: { ask_user: true, argv: [...argv, '--as-owner'], consent: [], actor: 'user', requires_exclusive: false,
+      why: `Ties only this ${label} entry to ${solo.member}, so its sessions read what is private. ${argv.join(' ')} --no-stdio-member leaves it as it is, and setup doesn't ask again.` } };
 }
 
 export interface ProofLine { member: string; own: number; leaked: string[] }
