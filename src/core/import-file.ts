@@ -1039,7 +1039,16 @@ export async function importFromFile(
       refusal: { code: 'file_too_large', message: `File too large (${stat.size} bytes, max ${maxBytes}).` }, skip_reason: 'file_too_large' };
   }
 
-  let content = readSourceFileSync(filePath, 'utf-8').replace(/^\uFEFF/, ''); // #4798: a BOM is encoding noise, not content
+  // A file whose bytes are not UTF-8 would import with U+FFFD for every accented letter, and a
+  // later write would put that text back into the file; refuse it instead of importing text it could not read faithfully.
+  let content: string;
+  const rawBytes = readSourceFileSync(filePath);
+  try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes); }
+  catch {
+    return { slug: relativePath, status: 'error', chunks: 0,
+      error: `${relativePath} is not valid UTF-8 text, so nothing was imported from it. Save it as UTF-8, then import it again.` };
+  }
+  content = content.replace(/^\uFEFF/, ''); // #4798: a BOM is encoding noise, not content
 
   // Defense-in-depth for callers that bypass the sync/import classifiers
   // (direct importFromFile, reindex, capture paths): a malformed filename is
