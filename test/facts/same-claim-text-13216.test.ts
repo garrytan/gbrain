@@ -265,6 +265,7 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
     const refusal = await forget(second!.id, {}, { remote: true }).then(() => null, (error: OperationError) => error);
     expect(refusal?.message).toMatch(/^claim_(similar|linked): /);
     expect(refusal?.message).not.toContain(`#${first!.id}`);
+    await expect(forget(second!.id, { also: [String(first!.id)] }, { remote: true })).rejects.toThrow(/^claim_(similar|linked): /);
     expect(await active()).toEqual([...PUNCTUATED[0]]);
   }, 60_000);
 

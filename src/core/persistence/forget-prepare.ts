@@ -116,21 +116,22 @@ export async function refuseUndoReachingOtherFacts(tx: BrainEngine, sourceId: st
 /**
  * #13216: the fingerprint of a withdrawal ignores case and punctuation, so forgetting "is -5 degrees" would also end "is
  * 5 degrees", which a page save now keeps beside it. A forget is refused while it would end an active fact with other
- * text, unless the caller names each of them in `also`. `reads` limits a remote caller to the facts it can read: any other is not named.
+ * text, unless the caller names each of them in `also`. `reads` limits a remote caller to the facts it can read: any other is not named, and `also` does not reach it.
  */
 export async function refuseForgetReachingDifferentFacts(tx: BrainEngine, sourceId: string, id: number, also: unknown, reads: { remote: boolean; excludePrivate: boolean } | null): Promise<void> {
   const accepted = new Set((Array.isArray(also) ? also : []).map(Number));
-  const different = (await otherWithdrawnFacts(tx, id, sourceId))
-    .filter(other => !accepted.has(other.id) && differentStatement(other.fact, other.target)).map(other => other.id);
-  if (!different.length) return;
+  const reached = (await otherWithdrawnFacts(tx, id, sourceId)).filter(other => differentStatement(other.fact, other.target)).map(other => other.id);
+  if (!reached.length) return;
   if (reads && (reads.remote || reads.excludePrivate)) {
     if (reads.excludePrivate && schemaVersionSeen(tx) === undefined) await recordSchemaVersionIfKnown(tx);
     const readable = () => tx.executeRaw(`SELECT id FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND ($3::boolean=false OR visibility='world')
-      AND ${projectionEligibleSql('facts', 'facts', undefined)}${reads.excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${remoteEntityFloorSql('facts', true)}` : ''}`, [sourceId, different, reads.remote]);
-    if ((await (reads.excludePrivate ? withEngineScope(tx, readable) : readable())).length < different.length) throw verbError('invalid_params',
+      AND ${projectionEligibleSql('facts', 'facts', undefined)}${reads.excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${remoteEntityFloorSql('facts', true)}` : ''}`, [sourceId, reached, reads.remote]);
+    if ((await (reads.excludePrivate ? withEngineScope(tx, readable) : readable())).length < reached.length) throw verbError('invalid_params',
       `claim_similar: forgetting fact #${id} would also end another active fact with different text, which this caller cannot read. Nothing was forgotten.`,
       'Keep the fact, or ask the user to forget it on the brain host.');
   }
+  const different = reached.filter(other => !accepted.has(other));
+  if (!different.length) return;
   const named = different.map(other => `#${other}`).join(', '), one = different.length === 1;
   const error = verbError('invalid_params',
     `claim_similar: forgetting fact #${id} would also end ${named}, because a forget ignores capitals and punctuation, such as a minus sign or a percent sign. Nothing was forgotten.`,

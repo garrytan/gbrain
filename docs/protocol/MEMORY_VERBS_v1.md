@@ -809,7 +809,7 @@ on. Callers that cannot rate see no new fields. Pass the id to the `rate_answer`
 operation to rate how useful the answer's evidence was; see
 [retrieval feedback](../guides/retrieval-feedback.md).
 
-### forget(fact_id | id, reason?, request_id?) — write
+### forget(fact_id | id, reason?, also?, request_id?) — write
 
 Expire a fact by its opaque string `fact_id` (alias `id`, from `remember` or
 `recall.facts[].fact_id` — never a page slug). Idempotent: re-forgetting an
@@ -825,6 +825,14 @@ forgetting the unlinked fact is refused with `invalid_params`, message prefix
 says to keep them, or to forget them first to withdraw the claim everywhere.
 A forget never withdraws an active fact the caller cannot read; when one
 would be reached, the refusal keeps the `claim_linked:` prefix and names no fact.
+A withdrawal matches a claim without regard to capitals and punctuation, so
+forgetting "is -5 degrees" would also end "is 5 degrees". When a forget would
+end an active fact with different text, it is refused with `invalid_params`,
+message prefix `claim_similar:`, naming those facts by id, and nothing changes.
+Show them to the user. If all of them should go, forget the first one again with
+`also` set to the named ids (an array of strings). A fact the caller cannot read
+is never named, and the refusal then says to ask on the brain host. Facts that
+differ only in the kind of quote marks or a closing period count as the same.
 In gbrain, a credential bound to one member withdraws only facts on its own
 member page, and a shared fact about itself (another fact it reads is refused
 naming the brain host); the brain owner's own credential also withdraws a shared fact it reads, and any

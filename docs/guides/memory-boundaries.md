@@ -528,6 +528,11 @@ can save that claim again until it is forgotten there. A fact saved without an
 entity is a row of the `memory/unattributed` page, so its withdrawal has a file
 too.
 
+A forget matches the claim without regard to capitals and punctuation. If another
+active fact differs only there, such as "is 5 degrees" beside "is -5 degrees",
+the forget stops, changes nothing and names that fact's id. To end both, run it
+again with those ids, `gbrain forget <id> --also <id,id>` (`also` in the tools).
+
 Automatic extraction (sync import, `put_page`, `extract_facts`, the sweep)
 skips a candidate whose exact claim was forgotten in that source and visibility
 and still saves the other facts it found about the same entity; the entity and
@@ -554,6 +559,8 @@ receipt. It is a separate operation (`purge_fact`), never a mode of the
 **Say to your agent:** *"I saved a secret by mistake. Show me what purging fact
 42 would remove, then purge it once I confirm."* The agent runs
 `gbrain forget 42 --purge --dry-run` and hands the purge itself to you.
+A purge also ignores capitals and punctuation; the dry run names every other fact
+it would remove whose text differs, so check those before you confirm.
 
 What one purge does, in one transaction:
 
