@@ -286,7 +286,7 @@ for (const [lane, sync] of [['by itself', direct], ['handed to the server', hand
     expect((await sync(engine, root)).result).toMatchObject({ origin_twins_resolved: { twins_merged: 0, failed: 0, left_by_reason: { deletes_paused: 1 } } });
     expect(stopped).toBe(1);
     // `sync status` doesn't call the pause effective while the merge is still on its way.
-    expect(inForce).toBe(false);
+    expect(inForce as boolean | null).toBe(false);
     installFaultHook(undefined);
     expect(await deleted()).toBe(false);
     await engine.setConfig('sync.admission', 'normal');
