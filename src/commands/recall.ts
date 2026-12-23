@@ -41,7 +41,7 @@ import { resolveEntitySlug } from '../core/entities/resolve.ts';
 import { isThinClient } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import { RemoteMcpError } from '../core/remote-mcp-error.ts';
-import { activeRemoteConnectionKey, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
+import { activeRemoteConnectionKey, writeCursor, writePagedCursor, type CursorMode, type CursorVariant, type RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveSourceId, resolveSourceIdEngineFree, SourceTargetError } from '../core/source-resolver.ts';
 import { usageError } from '../cli/cli-error.ts';
 import { helpFlagRequested } from '../cli/subcommands.ts';
@@ -804,8 +804,8 @@ async function runRecallOnce(
   flags: ParsedFlags,
   sourceId: string,
   thinClient: boolean,
-  cursorVariant: 'briefing' | 'watch',
-  cursorOverride?: RecallCursor | null,
+  cursorMode: CursorMode,
+  cursorOverride?: RecallCursor,
   sourceIds: string[] = [sourceId],
   pinned = false,
 ): Promise<RecallCursor> {
@@ -818,7 +818,7 @@ async function runRecallOnce(
   const cursorKey = recallCursorKey(sourceId, cursorSources);
   const pinnedCursorWrite = !thinClient && !enforced && cursorKey === sourceId && pinned;
   const cursor: RecallCursor | null = flags.sinceLastRun
-    ? (cursorOverride !== undefined ? cursorOverride : readFederatedRecallCursor(sourceId, cursorSources, cursorVariant)) ?? wallClockCursor(defaultCursorStart())
+    ? cursorOverride ?? initialRecallCursor(sourceId, cursorSources, cursorMode, flags.supersessions)
     : null;
   const resolvedSince: Date | null = cursor ? cursor.since : flags.since;
   const todayDate = cursor ? null : recallTodayDate(flags, resolvedSince);
@@ -903,8 +903,8 @@ async function runRecallOnce(
       ? await withSlotEnds(engine, flags, sourceIds, await fetchCursorPageFederated(engine, flags, sourceIds, cursor!, localHelpers), false)
       : await fetchRowsLocal(engine, flags, sourceIds, readSince, localHelpers);
     if (rows.length === 0 && !ambiguous.candidates && !pageable) rows = await entitySplitLocalFederated(engine, flags, sourceIds, readSince, (srcs, splitFlags) => fetchRowsLocal(engine, splitFlags, srcs, readSince, localHelpers), localHelpers);
-    if (rows.length === 0 && !ambiguous.candidates && cursorVariant === 'briefing' && await keylessQuestionFallback(engine, flags, sourceId)) return wallClockCursor(tStart);
-    if (cursorVariant === 'briefing') { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
+    if (rows.length === 0 && !ambiguous.candidates && cursorMode === 'briefing' && await keylessQuestionFallback(engine, flags, sourceId)) return wallClockCursor(tStart);
+    if (cursorMode === 'briefing') { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
     if (flags.pending) {
       pendingCount = await countUnconsolidatedFederated(engine, sourceIds);
     }
@@ -951,7 +951,7 @@ async function runRecallOnce(
 
   if (ambiguousEntity) return cursor ?? wallClockCursor(tStart);
   await markRecallMiss(flags, rows.length);
-  return cursor ? advanceCursor(cursorKey, cursorVariant, rows, flags.limit, pageable, thinClient, tStart, pinnedCursorWrite) : wallClockCursor(tStart);
+  return cursor ? advanceCursor(cursorKey, cursorVariant(cursorMode, flags.supersessions), rows, flags.limit, pageable, thinClient, tStart, pinnedCursorWrite) : wallClockCursor(tStart);
 }
 
 /**
@@ -975,8 +975,21 @@ function wallClockCursor(since: Date): RecallCursor {
   return { since, resumeAfter: null };
 }
 
-function defaultCursorStart(): Date {
-  return new Date(Date.now() - DEFAULT_FALLBACK_HOURS * 60 * 60 * 1000);
+function cursorVariant(mode: CursorMode, supersessions: boolean): CursorVariant {
+  return supersessions ? `${mode}.supersessions` : mode;
+}
+
+function initialRecallCursor(sourceId: string, sources: string[], mode: CursorMode, supersessions: boolean): RecallCursor {
+  const saved = readFederatedRecallCursor(sourceId, sources, cursorVariant(mode, supersessions));
+  if (saved) return saved;
+  const start = new Date(Date.now() - DEFAULT_FALLBACK_HOURS * 60 * 60 * 1000);
+  if (supersessions) {
+    // Keep an older pre-split checkpoint on upgrade. A recent facts read
+    // says nothing about which supersessions were shown in the first window.
+    const previous = readFederatedRecallCursor(sourceId, sources, mode);
+    if (previous && previous.since < start) return wallClockCursor(previous.since);
+  }
+  return wallClockCursor(start);
 }
 
 /**
@@ -988,7 +1001,7 @@ function defaultCursorStart(): Date {
  */
 function advanceCursor(
   sourceId: string,
-  variant: 'briefing' | 'watch',
+  variant: CursorVariant,
   rows: FactRow[],
   limit: number,
   pageable: boolean,
@@ -1095,8 +1108,9 @@ async function runWatchLoop(
 
   try {
     const watchCursorSources = thinClient || process.env.GBRAIN_ENFORCED_MEMBER !== undefined ? [sourceId] : sourceIds;
+    const readWatchCursor = () => initialRecallCursor(sourceId, watchCursorSources, 'watch', flags.supersessions);
     let activeConnKey = activeRemoteConnectionKey();
-    let priorTickStart: RecallCursor = readFederatedRecallCursor(sourceId, watchCursorSources, 'watch') ?? wallClockCursor(defaultCursorStart());
+    let priorTickStart = readWatchCursor();
 
     const effectiveFlags: ParsedFlags = { ...flags, sinceLastRun: true };
 
@@ -1104,7 +1118,7 @@ async function runWatchLoop(
       const nextConnKey = activeRemoteConnectionKey();
       if (nextConnKey !== activeConnKey) {
         activeConnKey = nextConnKey;
-        priorTickStart = readFederatedRecallCursor(sourceId, watchCursorSources, 'watch') ?? wallClockCursor(defaultCursorStart());
+        priorTickStart = readWatchCursor();
         process.stderr.write('[recall watch] active remote connection changed; resetting watch cursor to current connection\n');
       }
       if (isTty) {
