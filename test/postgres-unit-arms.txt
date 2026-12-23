@@ -1008,6 +1008,7 @@ test/persistence-opt-in-caps.test.ts
 test/persistence-owner-activity.test.ts
 test/persistence-page-authority.test.ts
 test/persistence-physical-root-device.test.ts
+test/persistence-postgres-template.test.ts
 test/persistence-preactivation-claim.test.ts
 test/persistence-publication-deadline.test.ts
 test/persistence-receipt-git-state.test.ts

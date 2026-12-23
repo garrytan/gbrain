@@ -1451,6 +1451,11 @@ consumer suites:
   directory is copied, and each clone regenerates its brain identity. Use it
   for fixtures that need any initialized disk brain; tests of `gbrain init` or
   migrations keep a real `initSchema` on an empty directory.
+- `postgres-template.ts` — one migrated PostgreSQL database per server, role, embedding
+  shape, collation and content of `src/`. `isolatedPersistencePostgres`
+  (`persistence-postgres.ts`) copies it for every test, with a new brain
+  identity (about 0.25s instead of about 1.9s of migrations). A test of the
+  migrations themselves uses `encodedPostgres` and its own `initSchema`.
 - `git-fixture.ts` — `makeGitFixture(dir)`: build-once git repo +
   `reset()`/`commitAll()` between tests, replacing per-test `git init` chains.
 - `fs-perms.ts` — `permsEnforced()` / `crontabAvailable()` probes: some hosts
