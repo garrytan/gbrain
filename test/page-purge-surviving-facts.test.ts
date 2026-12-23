@@ -1,0 +1,290 @@
+/**
+ * Page purge must not destroy surviving facts owned by other live pages:
+ *
+ * 1. Explicit `delete_page --purge` must not write a `fact_purges` tombstone (or mirror
+ *    entry) for a claim that still has a live, non-rederive-marked copy outside the purged
+ *    page for the covered subject — otherwise `dropPurgedFenceRows` strips the surviving
+ *    fact on read, drops it from the other page's file on the next edit, and blocks
+ *    `remember` with `purged_content`. Unique claims on the purged page and purely derived
+ *    facts scrubbed from other pages remain tombstoned.
+ * 2. Managed 72-hour retention purge (`purgeDeletedPagesCoordinated`) must keep ontology
+ *    observations (`dimension IS NOT NULL AND row_num IS NULL`) about another live entity
+ *    whose `source_markdown_slug` merely names the expired note, matching unmanaged
+ *    `expireFactsOfGonePages`.
+ *
+ * Dual-engine (PGLite + Postgres via `testBackends()`) and includes `remote: true` reads.
+ */
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
+import { purgeMirrorPath, readPurgeMirror } from '../src/core/belief/purge-mirror.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { testBackends } from './helpers/test-backends.ts';
+
+const pageDoc = (type: string, title: string, body: string) =>
+  `---\ntype: ${type}\ntitle: ${title}\n---\n# ${title}\n\n${body}\n`;
+
+const textOf = (out: { content: Array<{ text: string }> }) =>
+  out.content.map(c => c.text).join('\n');
+
+async function fixtureSql(engine: BrainEngine, sql: string, params: unknown[]): Promise<void> {
+  await engine.transaction(async tx => {
+    await tx.executeRaw('SET LOCAL session_replication_role = replica');
+    await tx.executeRaw(sql, params);
+  });
+}
+
+async function callLocal(engine: BrainEngine, op: string, params: Record<string, unknown>) {
+  const out = await dispatchToolCall(engine, op, params, {
+    remote: false,
+    sourceId: 'default',
+    writeWaitMs: 30_000,
+  } as never) as { isError?: boolean; content: Array<{ text: string }> };
+  if (out.isError) throw new Error(`${op}: ${textOf(out)}`);
+  return textOf(out);
+}
+
+async function callRemote(engine: BrainEngine, token: string, op: string, params: Record<string, unknown>) {
+  const provider = new GBrainOAuthProvider({
+    sql: sqlQueryForEngine(engine),
+    transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))),
+  });
+  const auth = await provider.verifyAccessToken(token) as unknown as AuthInfo;
+  return dispatchToolCall(engine, op, params, {
+    remote: true,
+    transport: 'http',
+    auth,
+    sourceId: auth.sourceId ?? 'default',
+    takesHoldersAllowList: ['world'],
+    sessionId: 'page-purge-surviving-facts',
+    writeWaitMs: 30_000,
+  } as never) as Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+}
+
+const putManaged = (ctx: OperationContext, slug: string, content: string, rev?: string) =>
+  submitPageMutation(ctx, {
+    operation: 'put_page',
+    params: {
+      slug,
+      source_id: 'default',
+      request_id: randomUUID(),
+      content,
+      ...(rev ? { expected_revision: rev } : {}),
+    },
+  });
+
+async function deleteManaged(engine: BrainEngine, ctx: OperationContext, slug: string, purge: boolean) {
+  const snap = await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true });
+  return submitPageMutation(ctx, {
+    operation: 'delete_page',
+    params: {
+      slug,
+      source_id: 'default',
+      request_id: randomUUID(),
+      expected_revision: snap!.revision,
+      ...(purge ? { purge: true } : {}),
+    },
+  });
+}
+
+for (const kind of testBackends()) {
+  const opts = kind === 'postgres' ? { databaseUrl: process.env.DATABASE_URL! } : {};
+
+  describe(`page purge preserves surviving facts on other pages (${kind})`, () => {
+    test('explicit delete --purge keeps a duplicate live fact saved on another person page while tombstoning unique and purely-derived claims', () =>
+      managedBrain(async ({ engine, ctx, root }) => {
+        __resetPrivateVisibilityCacheForTests();
+        const ALICE = 'people/alice-example';
+        const BOB = 'people/bob-example';
+        const CHAT = 'chats/2026-09-01-example';
+        const SHARED_CLAIM = 'Alice Example prefers morning meetings.';
+        const UNIQUE_CLAIM = 'Chat only scheduling detail alpha.';
+        const WILDCARD_SHARED = 'Acme Example hosts quarterly reviews in March.';
+        const DERIVED_ONLY = 'Alice Example joined the harbor working group.';
+        const OTHER_SUBJECT_CLAIM = 'Bob Example works in Portland.';
+
+        await putManaged(ctx, ALICE, pageDoc('person', 'Alice Example', 'Notes.'));
+        await putManaged(ctx, BOB, pageDoc('person', 'Bob Example', 'Bob notes.'));
+        await putManaged(ctx, CHAT, pageDoc('conversation', 'Chat', 'A synthetic chat.'));
+
+        await callLocal(engine, 'remember', {
+          fact: SHARED_CLAIM,
+          entity: ALICE,
+          provenance: 'user stated directly',
+          visibility: 'world',
+        });
+        await callLocal(engine, 'remember', {
+          fact: WILDCARD_SHARED,
+          entity: ALICE,
+          provenance: 'user stated directly',
+          visibility: 'world',
+        });
+        await callLocal(engine, 'remember', {
+          fact: DERIVED_ONLY,
+          entity: ALICE,
+          provenance: 'derived from chat',
+          visibility: 'world',
+        });
+
+        // Link DERIVED_ONLY on Alice solely to CHAT so scrubDerivedPageFacts expires it.
+        const [chatPage] = await engine.executeRaw<{ id: number }>(
+          'SELECT id FROM pages WHERE source_id = $1 AND slug = $2', ['default', CHAT],
+        );
+        const [derivedFact] = await engine.executeRaw<{ id: number }>(
+          'SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND fact = $3',
+          ['default', ALICE, DERIVED_ONLY],
+        );
+        await engine.transaction(tx => recordDerivationInputs(
+          tx,
+          { table: 'facts', id: Number(derivedFact!.id), sourceId: 'default' },
+          [{ table: 'pages', id: Number(chatPage!.id) }],
+        ));
+
+        // Duplicate, wildcard-duplicate, unique, derived-duplicate, and different-subject facts filed on CHAT.
+        await fixtureSql(engine, `INSERT INTO facts
+          (source_id, entity_slug, fact, kind, visibility, notability, source, source_markdown_slug, row_num, valid_from)
+          VALUES
+            ('default', $1, $2, 'fact', 'world', 'high', 'cli:extract-conversation-facts', $3, 1, now()),
+            ('default', $1, $4, 'fact', 'world', 'high', 'cli:extract-conversation-facts', $3, 2, now()),
+            ('default', NULL, $5, 'fact', 'world', 'high', 'cli:extract-conversation-facts', $3, 3, now()),
+            ('default', $1, $6, 'fact', 'world', 'high', 'cli:extract-conversation-facts', $3, 4, now()),
+            ('default', $7, $8, 'fact', 'world', 'high', 'cli:extract-conversation-facts', $3, 5, now())`,
+          [ALICE, SHARED_CLAIM, CHAT, UNIQUE_CLAIM, WILDCARD_SHARED, DERIVED_ONLY, BOB, OTHER_SUBJECT_CLAIM]);
+
+        const token = (await mintLegacyToken(engine, {
+          name: 'reader',
+          scopes: ['read', 'write'],
+          takesHolders: ['world'],
+          sourceGrant: ['default'],
+        })).token;
+
+        await deleteManaged(engine, ctx, CHAT, true);
+
+        // Surviving claims must NOT be tombstoned; unique, different-subject, and purely-derived claims MUST be.
+        const tombs = await engine.executeRaw<{ subject: string; fact_hash: string }>(
+          'SELECT subject, fact_hash FROM fact_purges WHERE source_id = $1', ['default'],
+        );
+        const fp = async (claim: string) =>
+          (await engine.executeRaw<{ h: string }>('SELECT gbrain_fact_fingerprint($1) AS h', [claim]))[0]!.h;
+        const tombSet = new Set(tombs.map(t => `${t.subject}:${t.fact_hash}`));
+        expect(tombSet.has(`${ALICE}:${await fp(SHARED_CLAIM)}`)).toBe(false);
+        expect(tombSet.has(`*:${await fp(WILDCARD_SHARED)}`)).toBe(false);
+        expect(tombSet.has(`${ALICE}:${await fp(UNIQUE_CLAIM)}`)).toBe(true);
+        expect(tombSet.has(`${BOB}:${await fp(OTHER_SUBJECT_CLAIM)}`)).toBe(true);
+        expect(tombSet.has(`${ALICE}:${await fp(DERIVED_ONLY)}`)).toBe(true);
+
+        // Purge mirror intent must also omit the skipped tombstones so restore replay stays consistent.
+        const mirrorIntents = (readPurgeMirror(purgeMirrorPath()) ?? []).filter(l => l.kind === 'intent' && l.scope === 'page' && l.slug === CHAT);
+        if (mirrorIntents.length) {
+          const mirrored = new Set(mirrorIntents.flatMap(i => i.facts.map(f => `${f.subject}:${f.fact_hash}`)));
+          expect(mirrored.has(`${ALICE}:${await fp(SHARED_CLAIM)}`)).toBe(false);
+          expect(mirrored.has(`*:${await fp(WILDCARD_SHARED)}`)).toBe(false);
+          expect(mirrored.has(`${ALICE}:${await fp(UNIQUE_CLAIM)}`)).toBe(true);
+        }
+
+        // Local snapshot and remote get_page both still see Alice's surviving facts.
+        const snapAfter = (await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!;
+        expect(snapAfter.page.compiled_truth).toContain(SHARED_CLAIM);
+        expect(snapAfter.page.compiled_truth).toContain(WILDCARD_SHARED);
+        expect(snapAfter.page.compiled_truth).not.toContain(DERIVED_ONLY);
+
+        const remotePage = await callRemote(engine, token, 'get_page', { slug: ALICE });
+        expect(remotePage.isError).not.toBe(true);
+        expect(textOf(remotePage)).toContain(SHARED_CLAIM);
+        expect(textOf(remotePage)).toContain(WILDCARD_SHARED);
+
+        // Unrelated edit to Alice's page keeps her surviving facts on disk and in DB.
+        const edited = pageDoc('person', 'Alice Example', 'x').replace('x\n', '')
+          + snapAfter.page.compiled_truth.replace(/^# Alice Example\s*/, '').replace('Notes.', 'Notes. Updated.');
+        await putManaged(ctx, ALICE, edited, snapAfter.revision);
+        expect(readFileSync(join(root, `${ALICE}.md`), 'utf8')).toContain(SHARED_CLAIM);
+        expect(readFileSync(join(root, `${ALICE}.md`), 'utf8')).toContain(WILDCARD_SHARED);
+        expect((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page.compiled_truth).toContain(SHARED_CLAIM);
+
+        await runExtractFacts(engine, { sourceId: 'default', brainDir: root } as never);
+        expect(readFileSync(join(root, `${ALICE}.md`), 'utf8')).toContain(SHARED_CLAIM);
+
+        // Re-saving Alice's surviving fact is NOT refused with purged_content (local and remote).
+        const localRemember = await dispatchToolCall(engine, 'remember', {
+          fact: SHARED_CLAIM,
+          entity: ALICE,
+          provenance: 'confirmed again',
+          visibility: 'world',
+        }, { remote: false, sourceId: 'default', writeWaitMs: 30_000 } as never) as { isError?: boolean; content: Array<{ text: string }> };
+        expect(localRemember.isError).not.toBe(true);
+        expect(textOf(localRemember)).not.toContain('purged_content');
+
+        const remoteRemember = await callRemote(engine, token, 'remember', {
+          fact: SHARED_CLAIM,
+          entity: ALICE,
+          provenance: 'remote confirmed',
+          visibility: 'world',
+        });
+        expect(textOf(remoteRemember)).not.toContain('purged_content');
+      }, opts), 180_000);
+
+    test('managed retention purge keeps ontology observations about another live person sourced from the deleted note', () =>
+      managedBrain(async ({ engine, ctx }) => {
+        __resetPrivateVisibilityCacheForTests();
+        const DAN = 'people/dan-example';
+        const NOTE = 'notes/intro-example';
+
+        await putManaged(ctx, DAN, pageDoc('person', 'Dan Example', 'Dan notes.'));
+        await putManaged(ctx, NOTE, pageDoc('note', 'Intro Note', 'A synthetic note.'));
+        await callLocal(engine, 'remember', {
+          fact: 'Intro note temporary detail.',
+          entity: NOTE,
+          provenance: 'fixture',
+          visibility: 'world',
+        });
+        await callLocal(engine, 'ontology_propose', {
+          entity: DAN,
+          dimension: 'employer',
+          value: 'Acme Example',
+          source: NOTE,
+          confidence: 0.9,
+          visibility: 'world',
+        });
+
+        const token = (await mintLegacyToken(engine, {
+          name: 'reader',
+          scopes: ['read'],
+          takesHolders: ['world'],
+          sourceGrant: ['default'],
+        })).token;
+
+        await deleteManaged(engine, ctx, NOTE, false);
+        const purged = await purgeDeletedPagesCoordinated(engine, 0);
+        expect(purged.slugs).toContain(NOTE);
+
+        // Dan's ontology observation survives; the note's own filed fact is swept.
+        const obs = await engine.executeRaw<{ entity_slug: string; value: string }>(
+          "SELECT entity_slug, value FROM facts WHERE source_id = 'default' AND dimension = 'employer' AND expired_at IS NULL",
+        );
+        expect(obs).toEqual([{ entity_slug: DAN, value: 'Acme Example' }]);
+
+        const noteFacts = await engine.executeRaw<{ fact: string }>(
+          "SELECT fact FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND dimension IS NULL",
+          [NOTE],
+        );
+        expect(noteFacts).toEqual([]);
+
+        // Remote reader still sees Dan's surviving observation.
+        const remoteRecall = await callRemote(engine, token, 'recall', { entity: DAN });
+        expect(remoteRecall.isError).not.toBe(true);
+        expect(textOf(remoteRecall)).toContain('Acme Example');
+      }, opts), 180_000);
+  });
+}
