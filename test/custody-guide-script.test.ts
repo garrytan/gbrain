@@ -324,6 +324,13 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     }
   }, 60_000);
 
+  test('a folder with the working name that is there already is not called its own', async () => {
+    const m = machine(), { key } = await m.init(), saved = join(m.root, 'saved.key'), folder = join(m.root, 'opened'), note = join(`${folder}.unfinished`, 'note'); writeFileSync(saved, key, { mode: 0o600 });
+    const file = saveAs(m, (await bundleOf(key, [{ id: 'a', value: Buffer.from('value'), version: `cu_${'0'.repeat(16)}` }])).bytes); mkdirSync(dirname(note)); writeFileSync(note, 'mine');
+    const done = spawnSync('python3', ['-I', SCRIPT, file, saved, folder], { env: { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home }, encoding: 'utf8' });
+    expect([done.status, done.stderr.includes('Delete it only after you looked into it, because something else can have put it there. Move away what you want to keep.'), readFileSync(note, 'utf8'), existsSync(folder)]).toEqual([1, true, 'mine', false]);
+  });
+
   test('a finished file that another program shortens stays, and the folder never gets its name', async () => {
     const m = machine(); const { key } = await m.init();
     const file = saveAs(m, (await bundleOf(key, ['a', 'b'].map((id, index) => ({ id, value: Buffer.from(`value ${index}`), version: `cu_${String(index).padStart(16, '0')}` })))).bytes), saved = saveAs(m, Buffer.from(key)), env = { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home };

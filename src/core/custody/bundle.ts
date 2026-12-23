@@ -578,6 +578,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       if (made?.drop()) try { writeState(dirs, next = { ...next, readable_pending: null }); } catch { /* silent-read-ok: the next command sees that the folder is gone, and ends the record */ }
       left = made && isThere(made.path) ? made.path : null;
       others = left ? made!.others() : [];
+      if (others.length > 0) try { writeState(dirs, next = { ...next, readable_pending: { ...next.readable_pending!, files: next.readable_pending!.files.map(file => others.includes(join(left!, 'files', file.id)) ? { ...file, other: true } : file) } }); } catch { /* silent-read-ok: this answer names them */ }
     };
     let committed = false;
     const restoreAll = (): Promise<void> => withRestoreRecord(dirs, source, input.only, async () => {
@@ -613,7 +614,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
         reachedStep('exported');
         await throwIfStopped();
         // Something of another program in there, or a file that was changed or moved, is no success: the owner is told to delete the folder as a whole.
-        if (!made!.isWhole() || !outputs.every(isAsWritten)) return drop();
+        if (!made!.isWhole() || !isThere(join(folder.path, 'files')) || !outputs.every(file => isAsWritten(file))) return drop();
         // Last of all. Until this is saved, whatever is left is on the record. From then on the restore has succeeded, and nothing is deleted.
         settled = true;
         recordReadable(dirs, folder.path);

@@ -33,7 +33,7 @@ export function requireNoReadable({ readable_pending: pending }: CustodyState): 
 
 /** One of these can be another program's file that arrived at the last moment, so its owner has to be able to find it. */
 export const movedText = (moved: readonly Moved[]): string => moved.length === 0 ? '' : ` gbrain had moved this aside to check it, and it can be another program's file, so look at it first: ${moved.map(item => `${shellPath(item.path)}, which was called ${shellPath(item.was)}`).join('; ')}.`;
-export interface ReadableLeft { folder: string; files: string[]; /** Why they may not be this home's. */ away: Away }
+export interface ReadableLeft { folder: string; files: string[]; /** Those that another program changed or replaced. */ others: string[]; /** Why they may not be this home's. */ away: Away }
 /** What is still there, for a command that only reads. Null while the restore itself is running. */
 export function readableLeft(dirs: CustodyDirs): ReadableLeft | null {
   const statePath = join(dirs.custody, 'state.json');
@@ -43,7 +43,7 @@ export function readableLeft(dirs: CustodyDirs): ReadableLeft | null {
   if (exists && !lock) return null;
   try {
     const pending = recordAt(statePath)?.readable_pending;
-    return pending && isThere(pending.folder) ? { folder: pending.folder, files: present(pending), away: awayFrom(dirs, pending.home) } : null;
+    return pending && isThere(pending.folder) ? { folder: pending.folder, files: present(pending), others: pending.files.filter(file => file.other).map(file => join(pending.folder, 'files', file.id)).filter(isThere), away: awayFrom(dirs, pending.home) } : null;
   } finally { lock?.release(); }
 }
 
@@ -73,11 +73,11 @@ export const leftoverNotice = (left: Leftover): Notice => ({ code: 'custody_left
 
 export function readableNotice(left: ReadableLeft): Notice {
   const moved = movedText(movedIn(left.folder));
-  const names = left.files.map(shellPath).join(' '), folders = `rmdir -- ${shellPath(join(left.folder, 'files'))} ${shellPath(left.folder)}`;
+  const own = left.files.filter(path => !left.others.includes(path)), names = left.files.map(shellPath).join(' '), folders = `rmdir -- ${shellPath(join(left.folder, 'files'))} ${shellPath(left.folder)}`;
   const message = left.away ? `This gbrain folder is a copy, or its disk cannot show that it is not. Another one may have written these readable files: ${names || shellPath(left.folder)}.${moved} If there is no other, look at them and delete them yourself. To stop naming them, run ${END}. That deletes nothing.`
     : left.files.length === 0 ? `A restore with --write-files stopped before it finished. No readable file of it is left, only its folder ${shellPath(left.folder)}. To delete that: ${folders}`
-    : `A restore with --write-files stopped before it finished. These files can be read by any program that runs as you: ${names}. gbrain does not delete them, because it cannot show any more that they are the ones that it wrote.${moved} Look at them. To delete them: rm -- ${names} && ${folders}. The encrypted copies stay.`;
-  return { code: 'custody_restore_partial', message, detail: { folder: left.folder, files: left.files, fix: left.away ? END : null } };
+    : `A restore with --write-files stopped before it finished. These files can be read by any program that runs as you: ${names}. gbrain does not delete them, because it cannot show any more that they are the ones that it wrote.${left.others.length ? ` Another program changed or replaced this, so move it to another folder first: ${left.others.map(shellPath).join(' ')}.` : ''}${moved} Look at each one first, because another program can have changed or replaced it. To delete them: ${own.length ? `rm -- ${own.map(shellPath).join(' ')} && ` : ''}${folders}. The encrypted copies stay.`;
+  return { code: 'custody_restore_partial', message, detail: { folder: left.folder, files: left.files, others: left.others, fix: left.away ? END : null } };
 }
 
 /** The owner ends the notice about files that another copy of this home may have written. They stay where they are. */

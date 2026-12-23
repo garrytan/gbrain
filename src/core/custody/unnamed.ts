@@ -78,7 +78,7 @@ export function emptyFile(folder: string): number {
   if (!dropEmpty(at, fd)) { closeSync(fd); throw emptyLeft(at); }
   return fd;
 }
-const emptyLeft = (at: string): Error => custodyError('custody_storage_error', `gbrain made an empty file to try that disk and could not delete it: ${shellPath(at)}. It holds nothing. Nothing else was written.`, { next: `Look at it, and delete it with: rm -- ${shellPath(at)}` });
+const emptyLeft = (at: string): Error => custodyError('custody_storage_error', `gbrain made an empty file to try that disk and could not delete it: ${shellPath(at)}. It was empty when gbrain made it. Nothing else was written.`, { next: `Look at it. When it is still empty, delete it with: rm -- ${shellPath(at)}` });
 function openEmpty(folder: string, name: Name): number | null {
   if (process.platform === 'linux') {
     const fd = openNameless(folder);

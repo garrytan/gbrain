@@ -138,7 +138,7 @@ export function placeNew(from: string, to: string, itself = false): boolean {
   if (linked === 'moved') unlinkSync(from); else deleteSeen(from, from, bytes => bytes.equals(readFileSync(to)), () => unlinkSync(from));
   return true;
 }
-const isSealedAs = (path: string, digest: string | null): boolean => { try { return digest !== null && digestAt(path) === digest; } catch (error) { if (error instanceof ChangeConflictError) return false; throw error; } };
+export const isSealedAs = (path: string, digest: string | null): boolean => { try { return digest !== null && digestAt(path) === digest; } catch (error) { if (error instanceof ChangeConflictError) return false; throw error; } };
 /** Gives a file its old name back, and says where it is now. */
 const giveBack = (aside: string, was: string): ChangeConflictError => {
   onStep(`back ${was}`);
@@ -183,6 +183,18 @@ export function fileInTheWay(state: CustodyState): string | null {
   return null;
 }
 
+/** Puts a copy of a staged file at its name. The staged one stays until the change is finished, so nothing is lost when another program writes over the new one at once. */
+function placeCopy(staged: string, target: string, bytes: Buffer): boolean {
+  const copy = join(dirname(staged), `put-${randomBytes(4).toString('hex')}-${basename(staged)}`);
+  writeNewPrivateFile(copy, bytes);
+  onStep(`put ${target}`);
+  return placeNew(copy, target);
+}
+/** The file that a change put in place has to be there, and one that it removed has to be gone, before a copy of it goes. */
+function requirePlaced(file: PendingChange['files'][number]): void {
+  if (digestAt(file.target) !== file.new_sha256) throw new ChangeConflictError(file.target);
+}
+
 /** Step 3. Returns the state with nothing left to apply. */
 export function finishChange(dirs: CustodyDirs, state: CustodyState): CustodyState {
   const pending = state.applying;
@@ -195,7 +207,8 @@ export function finishChange(dirs: CustodyDirs, state: CustodyState): CustodySta
     const now = digestAt(file.target);
     if (now !== file.new_sha256) {
       onStep(`place ${file.target}`);
-      if (file.staged !== null && digestAt(file.staged) !== file.new_sha256) throw new ChangeConflictError(file.staged);
+      const bytes = file.staged === null || digestAt(file.staged) === null ? null : readFileSync(file.staged);
+      if (file.staged !== null && (bytes === null || sealedDigest(bytes) !== file.new_sha256)) throw new ChangeConflictError(file.staged);
       if (now !== null) {
         const folder = stagingFolder(dirs, file.target, pending.op);
         mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -203,28 +216,31 @@ export function finishChange(dirs: CustodyDirs, state: CustodyState): CustodySta
       }
       if (file.staged !== null) {
         mkdirSync(dirname(file.target), { recursive: true, mode: 0o700 });
-        onStep(`put ${file.target}`);
-        if (!placeNew(file.staged, file.target)) throw new ChangeConflictError(file.target);
+        if (!placeCopy(file.staged, file.target, bytes!)) throw new ChangeConflictError(file.target);
       }
     }
     touched.add(dirname(file.target));
   }
   onStep('sync placed');
   for (const folder of touched) flushDirectory(folder);
+  for (const file of pending.files) requirePlaced(file);
   // The old files that were moved out of the way go while the record still knows them. One that changed since isn't the old one any more.
   // Each is looked at again right before its own turn, because dropping the ones before it took time.
   for (const { path, was } of leftAside(dirs, state)) throw giveBack(path, was);
   for (const file of pending.files) for (const path of movedAside(dirs, file.target, pending.op)) {
     if (!isSealedAs(path, file.old_sha256)) { if (lstatSync(path, { throwIfNoEntry: false })) throw giveBack(path, file.target); continue; }
     onStep(`drop ${path}`);
+    requirePlaced(file);
     dropAside(path, file.target, isSealed(file.old_sha256!));
   }
   const done: CustodyState = { ...state, applying: null };
   onStep('clear');
+  for (const file of pending.files) requirePlaced(file);
   writeState(dirs, done);
   onStep('sweep');
   const known = new Set(pending.files.flatMap(file => [file.old_sha256, file.new_sha256]));
-  removeStaging(dirs, pending.op, bytes => known.has(sealedDigest(bytes)));
+  const isPlaced = (digest: string): boolean => pending.files.every(file => file.new_sha256 !== digest || isSealedAs(file.target, digest));
+  removeStaging(dirs, pending.op, bytes => bytes.length === 0 || known.has(sealedDigest(bytes)) && isPlaced(sealedDigest(bytes)));
   return done;
 }
 

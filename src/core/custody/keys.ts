@@ -132,7 +132,8 @@ export function writeKeyFile(path: string, identity: string): void {
     fsyncSync(fd);
   } finally { file!.end(); }
   reachedStep(`check ${path}`);
-  if (readFileSync(path, 'latin1') !== `${identity}\n`) throw custodyError('custody_storage_error', 'The key file did not read back as written.');
+  const back = readPrivateKeyFile(path);
+  if (!Buffer.isBuffer(back) || !back.equals(line)) throw custodyError('custody_storage_error', 'The key file did not read back as written.');
   flushDirectory(folder);
   if (created) flushDirectory(dirname(created));
 }

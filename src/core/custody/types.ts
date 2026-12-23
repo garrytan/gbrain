@@ -81,7 +81,7 @@ export interface CustodyState {
   /** Null for the usual folder beside this record, so a moved home still works. */
   creds_dir: string | null;
   /** The folder of `--write-files` while it is being filled. What a crash leaves in it is deleted by the next command. */
-  readable_pending: { /** Which home wrote them. In a copy of that home they are not this one's to delete. */ home: string; folder: string; files: Array<{ id: string; version_id: string }> } | null;
+  readable_pending: { /** Which home wrote them. In a copy of that home they are not this one's to delete. */ home: string; folder: string; files: Array<{ id: string; version_id: string; /** Another program changed or replaced it. */ other?: true }> } | null;
   /** Stores moved aside whose whole content was stored here again. They never count as waiting again, whatever is dropped later. */
   settled_sets: string[];
   managed_inventory: 'known' | 'unknown';

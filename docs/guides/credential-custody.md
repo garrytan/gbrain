@@ -402,7 +402,7 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`a1aeb55bba60204f7019459d2fcd1a4a4ac166992675144959b56a66750092cb`. **Save the script and this page with
+`cd40306201f993e48b8fb1162093f3aaea234b83a2346403e5b2156a9d58022e`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved

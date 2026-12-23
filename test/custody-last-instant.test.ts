@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { __setLeasesForTest } from '../src/core/custody/alone.ts';
@@ -481,6 +481,80 @@ describe('what only looks like gbrain\'s own work', () => {
     const write = opens(join(folder, readdirSync(folder)[0]!)), done = await m.run(['auto-backup', 'off']);
     expect([done.exit, done.out.includes(folder), await strict(m), (await m.run(['status'])).json.leftovers.map((item: any) => item.path)]).toEqual([0, true, 1, [folder]]);
     write(); expect(written(m.gbrain)).toHaveLength(1); await says(m, folder);
+  });
+});
+
+describe('what a change has just put in place', () => {
+  const put = (id: string): string[] => ['put', id, '--type', 'secret_file', '--stdin'], over = ['--replace', '--accept-loss'], value = async (m: Machine, id: string, key: string): Promise<string> => { const to = join(m.root, `got-${Math.random()}`); await m.run(['get', id, '--recovery-key-stdin', '--out', to], piped(key)); return readFileSync(to, 'utf8'); };
+  /** Two credentials, one of them with an older version, and a new recovery key when the command makes one. */
+  const cases = {
+    'machine-key new': { args: () => ['machine-key', 'new', '--recovery-key-stdin'], io: (key: string) => piped(key) },
+    'recovery rotate': { args: (m: Machine) => ['recovery', 'rotate', '--recovery-out', join(m.root, 'next.key')], io: () => owner },
+    'put --replace': { args: () => [...put('one'), ...over], io: () => piped('a third value') },
+    'put': { args: () => put('three'), io: () => piped('three') },
+  };
+  for (const [name, { args, io }] of Object.entries(cases)) for (const step of name === 'put' ? ['sync placed', 'clear'] : ['sync placed', /^drop /, 'clear']) test(`${name}: another program's change of it (${step}) never costs a copy, and the change is finished later`, async () => {
+    for (const how of ['written over', 'replaced', 'moved away']) {
+      const { m, key } = await stored(); await m.run([...put('one'), ...over], piped('a second value')); await m.run(put('two'), piped('two'));
+      let target = '';
+      const reached = await at(step, () => {
+        target = m.state().applying.files.map((file: any) => join(file.target.startsWith('creds/') ? m.creds : m.custody, file.target.slice(file.target.indexOf('/') + 1))).filter((path: string) => existsSync(path)).at(-1);
+        if (how === 'written over') writeFileSync(target, THEIRS); else if (how === 'replaced') theirs(target); else renameSync(target, join(m.root, 'elsewhere'));
+      }, () => m.run(args(m), io(key)));
+      expect([how, reached.exit, reached.json.code, reached.json.reason, reached.json.changed, reached.out.includes(target)]).toEqual([how, 1, 'custody_entry_damaged', 'file_in_the_way', 'partial', true]);
+      if (how !== 'moved away') { expect(readFileSync(target, 'utf8')).toBe(THEIRS); renameSync(target, join(m.root, 'elsewhere')); }
+      expect([how, (await m.run(['auto-backup', 'off'])).exit, m.state().applying, (await m.run(['status'])).json.leftovers, files(m.gbrain).filter(path => /staged|checking/.test(path))]).toEqual([how, 0, null, [], []]);
+      const next = existsSync(join(m.root, 'next.key')) ? readFileSync(join(m.root, 'next.key'), 'utf8') : key;
+      expect([how, await value(m, 'one', next), await value(m, 'two', next), name === 'put' ? await value(m, 'three', next) : 'three']).toEqual([how, name === 'put --replace' ? 'a third value' : 'a second value', 'two', 'three']); cleanMachines();
+    }
+  }, 60_000);
+
+  test('a new store of which another program changed a file is not called complete, and the next preview gives the steps', async () => {
+    for (const how of ['written over', 'moved away']) {
+      const { m, key, apply } = await ready(), work = apply.filter(word => word !== '--write-files' && word !== join(m.root, 'opened')).slice(0, -3), plan = async (): Promise<string[]> => [...work, '--apply', '--expect', (await m.run(work, piped(key))).json.hash]; let target = '';
+      const done = await at('new_published', () => { target = files(join(m.custody, 'versions'))[0]!; if (how === 'written over') writeFileSync(target, THEIRS); else renameSync(target, join(m.root, 'elsewhere')); }, async () => m.run(await plan(), piped(key)));
+      expect([how, done.exit, done.json.code, done.json.changed, done.out.includes(target)]).toEqual([how, 1, 'custody_storage_error', 'partial', true]);
+      const preview = await m.run(work, piped(key));
+      expect([how, preview.json.conflicts.map((item: any) => item.reason), preview.out.includes('init --start-over --use-existing'), (await m.run(['status'])).json.invalid]).toEqual([how, ['damaged_here'], true, 1]); cleanMachines();
+    }
+  });
+
+  test('a new key whose file was replaced by a link is refused', async () => {
+    const m = machine(), done = await at(/^check .*recovery\.key$/, name => { const path = name.slice(6); renameSync(path, join(m.root, 'moved.key')); symlinkSync(join(m.root, 'moved.key'), path); }, () => m.run(['init', '--recovery-out', join(m.root, 'recovery.key')]));
+    expect([done.exit, done.json.code]).toEqual([1, 'custody_storage_error']);
+  });
+
+  test('a file of the old store that is gone when starting over is named', async () => {
+    const { m, key } = await stored(), file = join(m.creds, 'one.yaml.age');
+    const done = await at('switch_recorded', () => renameSync(file, join(m.root, 'elsewhere')), () => m.run(['init', '--start-over', '--use-existing', '--recovery-key-stdin'], piped(key)));
+    expect([done.exit, done.json.changed, done.out.includes(file), (await m.run(['status'])).json.credentials, existsSync(join(m.root, 'elsewhere'))]).toEqual([1, 'partial', true, 0, true]);
+  });
+
+  test('a copy that takes the place of a removed file is not called removed', async () => {
+    const { m, key } = await stored(), file = join(m.creds, 'one.yaml.age'), bytes = readFileSync(file), args = ['remove', 'one', '--accept-loss'], { hash } = (await m.run(args, owner)).json;
+    const done = await at(`moved ${file}`, () => writeFileSync(file, bytes, { mode: 0o600 }), () => m.run([...args, '--apply', '--expect', hash], owner));
+    expect([done.exit, done.out.includes(file), readFileSync(file).equals(bytes)]).toEqual([1, true, true]);
+    expect([(await m.run(['auto-backup', 'off'])).exit, existsSync(file), m.state().applying]).toEqual([0, false, null]);
+    await m.run(put('two'), piped('two')); await m.run(['init', '--start-over', '--use-existing', '--recovery-key-stdin'], piped(key));
+    const name = readdirSync(m.gbrain).find(item => item.startsWith('custody.old-'))!, old = join(m.gbrain, name), remove = ['remove', '--old-set', name, '--accept-loss'], preview = (await m.run(remove, owner)).json.hash;
+    const again = await at(`moved ${old}`, () => { mkdirSync(old); writeFileSync(join(old, 'state.json'), THEIRS); }, () => m.run([...remove, '--apply', '--expect', preview], owner));
+    expect([again.exit === 0, again.out.includes(old), readFileSync(join(old, 'state.json'), 'utf8')]).toEqual([false, true, THEIRS]);
+  });
+});
+
+describe('the line that deletes a file', () => {
+  test('is never given for an output that another program replaced', async () => {
+    const { m, out, key, get } = await stored(), failed = await at(`sync ${dirname(out)}`, () => { theirs(out); throw Object.assign(new Error('stub'), { code: 'EIO' }); }, () => m.run(get, piped(key)));
+    expect([failed.exit, failed.out.includes(out), failed.out.includes(`rm -- ${out}`), failed.out.includes('is complete'), readFileSync(out, 'utf8')]).toEqual([1, true, false, false, THEIRS]);
+    const pack = join(m.root, 'o', 'b.age'); __setUnnamedForTest(false, false);
+    const backup = await at(`sync ${pack}`, () => { theirs(pack); throw Object.assign(new Error('stub'), { code: 'EIO' }); }, () => m.run(['backup', '--out', pack]));
+    expect([backup.exit, backup.out.includes(pack), backup.out.includes(`rm -- ${pack}`), readFileSync(pack, 'utf8')]).toEqual([1, true, false, THEIRS]);
+  });
+
+  test('leaves out a readable file that another program replaced, in the answer and in every later command', async () => {
+    const { m, key, folder, apply } = await ready(), file = join(folder, 'files', 'one'), other = join(folder, 'files', 'two');
+    const done = await at('exported', () => { theirs(file); }, () => m.run(apply, piped(key)));
+    for (const text of [done.out, ...(await Promise.all([m.text(['status']), m.text(['list'])])).map(said => said.out + said.err)]) expect([text.includes(file), text.includes(other), / rm -- [^&]*files\/one/.test(text)]).toEqual([true, true, false]);
   });
 });
 

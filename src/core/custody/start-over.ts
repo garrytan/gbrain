@@ -17,6 +17,7 @@ import { newRecoveryKey, openMachineKey, writeKeyFile } from './keys.ts';
 import { withNewKey } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { settleReadable } from './readable.ts';
+import { shellPath } from './shown.ts';
 import { turnMatchKeys, type MatchList } from './recognition.ts';
 import { buildingName, finishOrExplain, finishSwitch, movedCredentials, readState, recordAt, sealedFilesIn, stagedFoldersIn, storeStatus, sweepStaged, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
 import type { CustodyState } from './types.ts';
@@ -65,7 +66,9 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     };
     try { await (out ? withNewKey(dirs, { recovery_key: { id: recovery.id, path: out.path } }, commit) : commit()); }
     catch (error) { if (!existsSync(switchPath(dirs))) await sweepStaged(dirs); throw error; }
-    finishSwitch(dirs);
-    return { recovery_id: recovery.id, recovery_out: out?.path ?? null, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed, previous_folder: folder, previous_folders: [folder, ...(beside.startsWith(folder) ? [] : [beside])], auto_backup: state.auto_backup, managed_inventory: state.managed_inventory };
+    const gone = finishSwitch(dirs);
+    const result = { recovery_id: recovery.id, recovery_out: out?.path ?? null, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed, previous_folder: folder, previous_folders: [folder, ...(beside.startsWith(folder) ? [] : [beside])], auto_backup: state.auto_backup, managed_inventory: state.managed_inventory };
+    if (gone.length > 0) throw custodyError('custody_storage_error', `The new store is ready, and the old one is in ${shellPath(folder)}. But this was not there any more when the old store was moved: ${gone.map(shellPath).join(' ')}. Another program moved or deleted it at the same time.`, { changed: 'partial', next: 'Look for those files, and put them with the old store. They open only with its keys.', detail: { ...result } });
+    return result;
   });
 }

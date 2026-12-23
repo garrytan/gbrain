@@ -193,9 +193,10 @@ function requireNoRowsBeside(path: string): void {
   const beside = rowsBeside(path);
   if (beside) throw custodyError('custody_destination_unsafe', `${shellPath(beside)} holds rows of a database at the output path, which would be mixed into this file. Nothing was written.`, { reason: 'database_in_use', next: 'Close the program that uses the database. If that file is still there then, move it away with the old database that it belongs to, or write to a new path instead.', detail: { field: 'out' } });
 }
-function requireStill(file: Written[number], secret = ''): void {
+/** With `part` a file that is cut short, as after a full disk, counts as gbrain's too. */
+function requireStill(file: Written[number], secret = '', part = false): void {
   const at = shellPath(file.path);
-  if (!isAsWritten(file)) throw custodyError('custody_storage_error', `The file was written, but what is at ${at} now is something else. Another program changed, moved or replaced it at the same time. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: `Look at ${at} and move it to another folder.${secret} Then run the same command again.` });
+  if (!isAsWritten(file, part)) throw custodyError('custody_storage_error', `The file was written, but what is at ${at} now is something else. Another program changed, moved or replaced it at the same time. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: `Look at ${at} and move it to another folder.${secret} Then run the same command again.` });
 }
 /** Rows that arrived since the first look are no success. They are looked for first, because a reader that merges them into the file deletes them. */
 function requireAsWritten(file: Written[number]): void {
@@ -205,10 +206,10 @@ function requireAsWritten(file: Written[number]): void {
 }
 type Written = ReadonlyArray<{ path: string; bytes: Uint8Array }>;
 /** Whether the file at a path is one with exactly these bytes. */
-export function isAsWritten({ path, bytes }: Written[number]): boolean {
+export function isAsWritten({ path, bytes }: Written[number], part = false): boolean {
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return false; } // silent-read-ok: it is named then
-  try { const now = fstatSync(fd); return now.isFile() && now.size === bytes.length && readFileSync(fd).equals(bytes); } catch { return false; } finally { closeSync(fd); } // silent-read-ok: it is named then
+  try { const now = fstatSync(fd); return now.isFile() && (part ? now.size <= bytes.length : now.size === bytes.length) && readFileSync(fd).equals(bytes.subarray(0, now.size)); } catch { return false; } finally { closeSync(fd); } // silent-read-ok: it is named then
 }
 /** Names what gbrain did not make in a folder that the owner is told to delete. */
 export const othersText = (paths: readonly string[]): string => paths.length === 0 ? '' : ` This is there too, or is not what gbrain wrote any more: ${paths.map(shellPath).join(' ')}. It can belong to another program and be its only copy, so move it to another folder before you delete or open anything there.`;
@@ -259,6 +260,7 @@ export async function writeSealed(dirs: CustodyDirs, path: string, bytes: Uint8A
       try { writeNewPrivateFile(path, bytes); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') exists();
+        requireStill({ path, bytes }, '', true);
         throw custodyError('custody_storage_error', `The backup could not be written completely, so the file at ${shellPath(path)} is not whole. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: `Delete it with: rm -- ${shellPath(path)}. Then check the disk, and run the backup again.` });
       }
       return;
@@ -282,6 +284,7 @@ export async function writeOutput(path: string, bytes: Uint8Array, mode: number)
   try { await writeOutputs([{ path, bytes }], { mode, named }); }
   catch (error) {
     if (named.size === 0 || isCustodyError(error)) throw error;
+    requireAsWritten({ path, bytes });
     throw custodyError('custody_storage_error', `The file is complete at ${shellPath(path)}, but the disk failed right after that, so it may not survive a power cut. It can be read by any program that runs as you. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: `Check the disk, and look at the file. To delete it: rm -- ${shellPath(path)}` });
   }
 }

@@ -12,7 +12,7 @@ import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { isOpenElsewhere } from './alone.ts';
-import { ChangeConflictError, digestAt, dropFrom, dropSealed, finishChange, fromRecord, locateSealed, newFiles, placeNew, recordText, removeEmpty, STORED_PATH, reachedStep, statePath, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
+import { ChangeConflictError, digestAt, dropFrom, dropSealed, finishChange, fromRecord, isSealedAs, locateSealed, newFiles, placeNew, recordText, removeEmpty, STORED_PATH, reachedStep, statePath, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex, sealedDigest } from './envelope.ts';
 import { custodyError } from './errors.ts';
 import { holdFolder, isHolding } from './made.ts';
@@ -153,8 +153,10 @@ export const awayFrom = (dirs: Pick<CustodyDirs, 'home'>, stamp: string): Away =
 export const nameAway = (dirs: Pick<CustodyDirs, 'home'>, name: string): Away => awayFrom(dirs, name.slice(-16));
 
 /** Finishes the folder moves of `init --start-over`. Each is skipped when it was already made. Call only under the lock. */
-export function finishSwitch(dirs: CustodyDirs): void {
-  if (!existsSync(switchPath(dirs))) return;
+/** Returns the files of the old store that were neither where they had been nor where they go. */
+export function finishSwitch(dirs: CustodyDirs): string[] {
+  const gone: string[] = [];
+  if (!existsSync(switchPath(dirs))) return gone;
   let record: SwitchRecord;
   try { record = JSON.parse(readFileSync(switchPath(dirs), 'utf8')) as SwitchRecord; } catch { return unusable('malformed', 'The record of an unfinished start-over cannot be read.'); }
   const building = join(dirs.home, record.building);
@@ -165,7 +167,7 @@ export function finishSwitch(dirs: CustodyDirs): void {
     if (!existsSync(previous)) { if (existsSync(dirs.custody)) renameSync(dirs.custody, previous); else mkdirSync(previous, { mode: 0o700 }); }
     const to = movedCredentials(dirs, record.previous);
     mkdirSync(to, { recursive: true, mode: 0o700 });
-    for (const name of record.credentials) if (existsSync(join(dirs.creds, name))) { if (!placeNew(join(dirs.creds, name), join(to, name))) inTheWay(join(to, name)); reachedStep('switch_credential'); }
+    for (const name of record.credentials) if (existsSync(join(dirs.creds, name))) { if (!placeNew(join(dirs.creds, name), join(to, name))) inTheWay(join(to, name)); reachedStep('switch_credential'); } else if (!existsSync(join(to, name))) gone.push(join(dirs.creds, name));
     flushDirectory(to); flushDirectory(dirname(to));
     if (existsSync(dirs.creds)) flushDirectory(dirs.creds);
     flushDirectory(dirs.home);
@@ -175,6 +177,7 @@ export function finishSwitch(dirs: CustodyDirs): void {
   }
   unlinkSync(switchPath(dirs));
   flushDirectory(dirs.home);
+  return gone;
 }
 
 /** What an earlier store left behind. Any of it means the store is damaged, never that this home is new. */
@@ -360,6 +363,7 @@ export async function sweepStaged(dirs: CustodyDirs): Promise<void> {
 /** The same when the file arrived while this command was making its own change. A saved change waits for the owner to move that file. */
 function arrivedMeanwhile(dirs: CustodyDirs, { path, was }: ChangeConflictError): never {
   if (!recordAt(statePath(dirs))?.applying) return inTheWay(path, was);
+  if (!was && !lstatSync(path, { throwIfNoEntry: false })) throw custodyError('custody_entry_damaged', `Another program moved or deleted ${shellPath(path)} right after this change had put it there. The change is saved, but not finished.`, { reason: 'file_in_the_way', changed: 'partial', next: 'Run gbrain custody backup or any other command that writes, which puts it there again and finishes the change.', detail: { path, was } });
   throw custodyError('custody_entry_damaged', `Another program put a file where this change writes, or still has one open there. gbrain kept that file. The change is saved, but not finished.${was ? ` The file was called ${shellPath(was)}, and another one has that name now.` : ''}`, { reason: 'file_in_the_way', changed: 'partial', next: `Move ${shellPath(path)} to another private folder, and keep it until you know what it is. Then run gbrain custody backup or any other command that writes, which finishes the change.`, detail: { path, was } });
 }
 const inTheWay = (path: string, was: string | null = null): never => { throw custodyError('custody_entry_damaged', `A file that this store did not write, or that another program still has open, is where the change would write or delete, so nothing was done.${was ? ` It was called ${shellPath(was)}, and another file has that name now.` : ''}`, { reason: 'file_in_the_way', next: `Move ${shellPath(path)} to another private folder, and keep it until you know what it is. Then run the same command again.`, detail: { path } }); };
@@ -423,7 +427,9 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineI
     renameSync(building, dirs.custody);
     flushDirectory(dirs.home);
     reachedStep('new_published');
-    return finishChange(dirs, next);
+    const done = finishChange(dirs, next), wrong = files.versions.filter(file => !isSealedAs(versionPath(dirs, file.versionId), sealedDigest(file.bytes))).map(file => versionPath(dirs, file.versionId));
+    if (wrong.length > 0) throw custodyError('custody_storage_error', `The new store is in place, but this is not what gbrain wrote there any more: ${wrong.map(shellPath).join(' ')}. Another program changed, moved or replaced it at the same time.`, { changed: 'partial', next: 'Keep every backup. Preview gbrain custody restore again with the one that you used: it changes nothing and prints the exact steps.' });
+    return done;
   } catch (error) {
     // What a trial restore made is looked at and deleted with its folder.
     if (existsSync(building) && !isHolding()) {

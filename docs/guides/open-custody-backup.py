@@ -297,7 +297,7 @@ def write(folder, files):
     try:
         os.mkdir(work, 0o700, dir_fd=parent)
     except FileExistsError:
-        stop(f"an earlier run was cut off. {shown(path)} can hold readable secrets. Delete it, then run this again.")
+        stop(f"an earlier run was cut off. {shown(path)} can hold readable secrets. Delete it only after you looked into it, because something else can have put it there. Move away what you want to keep. Then run this again.")
     place = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         need(private(place), "that disk doesn't keep a folder to your account. Name a new folder on this computer's own disk.")
