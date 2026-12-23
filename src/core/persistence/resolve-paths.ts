@@ -43,6 +43,7 @@ import { embeddingsDisabled } from '../embedding-disabled.ts';
 import { embeddingStateFix, type EmbeddingState } from '../embedding-state.ts';
 import { PAGE_SEARCHABLE, readPageSearchability } from '../page-searchability.ts';
 import { loadSyncEligibility, syncGit } from './sync-discovery.ts';
+import { sourceDeletedSql } from './source-delete-hold.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { readBlobContents } from './sync-blobs.ts';
 import { readGitHold } from './sync-holds.ts';
@@ -115,8 +116,11 @@ function headCommit(gitRoot: string): string | null {
 
 const readFix = (why: string, argv: string[], verify: string[]): Action => ({ argv, consent: [], actor: 'agent', requires_exclusive: false, why, verify: { argv: verify }, docs: DOCS });
 
-/** Resolves `paths` of one source; refuses more than RESOLVE_PATHS_MAX paths and a source without a local Git checkout. */
-export async function resolveSourcePaths(engine: BrainEngine, sourceId: string, paths: string[], policy?: PageReadPolicy): Promise<ResolvedPaths> {
+/**
+ * Resolves `paths` of one source; refuses more than RESOLVE_PATHS_MAX paths and a source without a local Git checkout.
+ * `hideSourceDeleted` (#13632): a page hidden because its item is gone at the source reads as one the caller may not see.
+ */
+export async function resolveSourcePaths(engine: BrainEngine, sourceId: string, paths: string[], policy?: PageReadPolicy, hideSourceDeleted = false): Promise<ResolvedPaths> {
   if (!paths.length) throw opError('invalid_params', 'Pass at least one file path.', 'Name the repo-relative paths a commit changed, for example projects/acme-example/index.md.');
   if (paths.length > RESOLVE_PATHS_MAX) throw opError('invalid_params', `At most ${RESOLVE_PATHS_MAX} paths per call (got ${paths.length}).`, 'Split the paths into batches.');
   const [source] = await engine.executeRaw<{ local_path: string | null; last_commit: string | null; config: Record<string, unknown> | null; archived: boolean | null }>(
@@ -162,7 +166,7 @@ export async function resolveSourcePaths(engine: BrainEngine, sourceId: string, 
   const origins = normalized.map(p => p.origin);
   const pageParams: unknown[] = [sourceId, origins];
   const pages = await engine.executeRaw<{ id: number; slug: string; source_path: string; deleted: boolean; readable: boolean }>(
-    `SELECT id, slug, source_path, deleted_at IS NOT NULL AS deleted, COALESCE(${pageReadFilter('pages', policy, pageParams)}, false) AS readable
+    `SELECT id, slug, source_path, deleted_at IS NOT NULL AS deleted, COALESCE(${pageReadFilter('pages', policy, pageParams)}, false)${hideSourceDeleted ? ` AND NOT ${sourceDeletedSql('pages')}` : ''} AS readable
        FROM pages WHERE source_id=$1 AND source_path = ANY($2::text[]) ORDER BY deleted_at IS NOT NULL, id DESC`, pageParams);
   const byOrigin = new Map<string, typeof pages[number]>();
   const hidden = new Set<string>();

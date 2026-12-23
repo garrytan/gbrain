@@ -61,6 +61,7 @@ import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
 import type { GoogleSourceConfig } from '../google/types.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
+import { softDeleteSourcePagesInTransaction } from './source-delete-tombstones.ts';
 import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 
 interface ConnectorLease { handle: DbLockHandle; signal: AbortSignal; }
@@ -1381,8 +1382,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     file: deleteFile, ...databaseOnlyPublication(row, deleteFile),
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
-        await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await tx.softDeletePage(row.slug, { sourceId: row.source_id });
+        await softDeleteSourcePagesInTransaction(tx, row.source_id, [row.slug], { deletedBy: p.connector, versionFirst: true });
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };

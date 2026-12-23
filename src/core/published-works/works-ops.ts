@@ -324,7 +324,7 @@ export async function worksFeedsRemove(
       for (const [k, w] of Object.entries(state.works)) {
         const remaining = w.memberships.filter((m) => m !== feedId);
         if (w.memberships.includes(feedId) && remaining.length === 0) {
-          await deleteConnectorPage(ctx, w.rel_path, `published-works(${sourceId}): remove feed ${feedId} page ${w.slug}`, `published-works:${sourceId}:feed_removed`, { soft: true });
+          await deleteConnectorPage(ctx, w.rel_path, `published-works(${sourceId}): remove feed ${feedId} page ${w.slug}`, `published-works:${sourceId}:feed_removed`);
           delete state.works[k];
           removedPages++;
         } else {
@@ -353,7 +353,7 @@ export async function worksFeedsRemove(
       for (const [k, w] of Object.entries(state.works)) {
         const remaining = w.memberships.filter((m) => m !== feedId);
         if (w.memberships.includes(feedId) && remaining.length === 0) {
-          await deleteConnectorPage(ctx, w.rel_path, `published-works(${sourceId}): remove feed ${feedId} page ${w.slug}`, `published-works:${sourceId}:feed_removed`, { soft: true });
+          await deleteConnectorPage(ctx, w.rel_path, `published-works(${sourceId}): remove feed ${feedId} page ${w.slug}`, `published-works:${sourceId}:feed_removed`);
           delete state.works[k];
           removedPages++;
         } else {
@@ -844,7 +844,7 @@ export async function worksRemove(
       await writeDurableSuppressions(engine, sourceId, sourceMeta.incarnation, state.suppressions, assertLease);
       const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
       const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND, record: cfg.record, dir: cfg.dir };
-      await deleteConnectorPage(ctx, rec.rel_path, `published-works(${sourceId}): remove ${rec.slug}`, `published-works:${sourceId}:removed`, { soft: true });
+      await deleteConnectorPage(ctx, rec.rel_path, `published-works(${sourceId}): remove ${rec.slug}`, `published-works:${sourceId}:removed`);
       delete state.works[rec.work_key];
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return {

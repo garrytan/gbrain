@@ -106,7 +106,10 @@ its summary arrives, or after 48 hours without one.
 When a meeting changes upstream, its page is updated and the facts extracted
 from the old version are retired (struck where they are fenced, and expired
 in the database). When a meeting inside the lookback window is deleted
-upstream, its page is deleted and its facts are retired the same way.
+upstream, its page is hidden at once, its facts are retired the same way, and
+the page is erased after 72 hours. If you had added something to it, it stays
+stored and hidden until you decide
+([Deleted at the source](memory-boundaries.md#deleted-at-the-source)).
 
 ## Slack channels
 
@@ -204,7 +207,9 @@ lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside
 the lookback) is rebuilt whole, and the facts extracted from the old page are
-retired. A day emptied upstream is deleted and its facts are retired. Renaming
+retired. A day emptied upstream is hidden, its facts are retired, and it's
+erased after 72 hours unless you had added something to it
+([Deleted at the source](memory-boundaries.md#deleted-at-the-source)). Renaming
 a channel changes the title of pages rebuilt after the rename, never their
 path.
 

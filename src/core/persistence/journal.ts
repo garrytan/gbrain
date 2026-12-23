@@ -43,11 +43,9 @@ import { BACKOFF_ELAPSED, transientDatabaseFailure } from './transient-retry.ts'
 import { publicationDeadlinePassed } from './publication-deadline.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { sameAttestedActor } from '../access/member-facts.ts';
-import {
-  isTerminal, principalKey, requestPrincipal, recoveryFiles,
-  type JournalLimits, type Principal, type RecoveryRecord, type RequestState,
-  type SqlEngine, type WriteAuthority, type WriteRequest,
-} from './model.ts';
+import { recordSourceDeleteReceipts } from './source-delete-hold.ts';
+import { isTerminal, principalKey, requestPrincipal, recoveryFiles,
+  type JournalLimits, type Principal, type RecoveryRecord, type RequestState, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
 import type { CompletedWriteRow, WriteCompletion } from '../engine-sql/persistence-journal.ts';
 
 export interface WriteAdmission {
@@ -1403,6 +1401,7 @@ export async function compactReceipt(engine: BrainEngine, row: Pick<WriteRequest
     if (current.open_pass) return { skipped: 'open_sync_pass' };
     if (await newestSyncReceipt(tx, current)) return { skipped: 'newest_sync_receipt' };
     const [effects] = await tx.executeRaw<{ bytes: string }>(`SELECT COALESCE(SUM(${EFFECT_BYTES_SQL}),0)::text AS bytes FROM persistence_effects WHERE request_id=$1::uuid`, [row.id]);
+    if ((current.intent as { kind?: unknown } | null)?.kind === 'connector_v2_delete') await recordSourceDeleteReceipts(tx, row.id);
     const retained = Math.min(Number(current.terminal_reservation), retainedReceiptBytes(current, { stage: 'compacted', effects: Number(effects.bytes) }));
     const freed = Number(current.terminal_reservation) - retained;
     await preservePhantomTombstoneForCompactedReceipt(tx, current);

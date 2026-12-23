@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
+import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
@@ -84,7 +86,7 @@ const kinds: Record<string, (engine: BrainEngine, source: string, dir: string, b
     let gone = false;
     const fetcher = githubFetch();
     const fetchImpl = async (url: string) => body && new URL(url).pathname.endsWith('/issues/1') ? json({ ...issueFixture, body }) : fetcher(url);
-    return { config: githubConfig, item: { gone: () => { gone = true; },
+    return { config: githubConfig, item: { gone: () => { gone = true; }, back: () => { gone = false; },
       sync: () => runGitHubSync(engine, source, parseGitHubSourceConfig(githubConfig, dir),
         { ...options, sourceId: source, githubItem: { repo: 'acme-example/app', number: 1, kind: 'issue', ...(gone ? { deleted: true } : {}) } }, fetchImpl) } };
   },
@@ -116,7 +118,7 @@ async function withBrain(kind: string, open: OpenBrain, run: (b: Brain) => Promi
         const file = join(dir, item0.source_path ?? `${item0.slug}.md`);
         expect(existsSync(file)).toBe(true);
         await run({ engine, source, item, file, slug: item0.slug, livePages: async () => Number((await engine.executeRaw<{ n: number }>(
-          'SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2', [source, item0.slug]))[0]!.n) });
+          'SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [source, item0.slug]))[0]!.n) });
       } finally { await close(); }
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -181,11 +183,13 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
       await goes(b);
     });
     on('the page and its file stay together when the database refuses the deletion, and the next sync takes both', kind, async b => {
-      const kept = bytes(b.file), deletePages = b.engine.deletePages;
-      b.engine.deletePages = async () => { throw new Error('the database is away'); };
+      const kept = bytes(b.file);
+      // GitHub's deletion hides the page's row (#13632), Google's removes it: the database refuses both.
+      await b.engine.executeRaw(`CREATE FUNCTION refuse_page_deletion() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the database is away'; END $$`);
+      await b.engine.executeRaw('CREATE TRIGGER refuse_page_deletion BEFORE DELETE OR UPDATE OF deleted_at ON pages FOR EACH ROW EXECUTE FUNCTION refuse_page_deletion()');
       b.item.gone();
       const { printed } = await printedBy(() => b.item.sync().catch(() => {}));
-      b.engine.deletePages = deletePages;
+      await b.engine.executeRaw('DROP TRIGGER refuse_page_deletion ON pages');
       expect(await b.livePages()).toBe(1);
       expect(bytes(b.file)).toBe(kept);
       expect(printed.join('\n')).not.toContain('left the brain');
@@ -289,7 +293,10 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
       const read = b.engine.executeRaw.bind(b.engine);
       b.engine.executeRaw = (async (sql: string, ...rest: never[]) => {
         const rows = await (read as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
-        if (sql.includes('FROM page_versions v JOIN pages p') && !readFileSync(b.file, 'utf8').includes(NOTE)) appendFileSync(b.file, NOTE);
+        if (sql.includes('FROM page_versions v JOIN pages p') && !readFileSync(b.file, 'utf8').includes(NOTE)) {
+          appendFileSync(b.file, NOTE);
+          Reflect.deleteProperty(b.engine, 'executeRaw'); // a transaction inherits it, and this one runs outside of it
+        }
         return rows;
       }) as typeof b.engine.executeRaw;
       expect(await removal(b)).toContain('stays: it changed during the sync.');
@@ -369,5 +376,44 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
     await b.item.sync();
     expect(await b.livePages()).toBe(1);
     expect(existsSync(b.file)).toBe(true);
+  });
+
+  // Its hidden page (#13632) holds every word a comparison can see, but not the comment, and the notes only as history.
+  for (const [what, edit] of [['a comment in the frontmatter', async (b: Brain) => writeFileSync(b.file, readFileSync(b.file, 'utf8').replace(/\n/, '\n# ask before Friday\n'))],
+    ['notes that were also saved into the page', async (b: Brain) => { appendFileSync(b.file, NOTE); await put(b); }]] as const) on(`an issue that comes back does not touch a kept file with ${what}`, ISSUE, async b => {
+    await edit(b);
+    const kept = bytes(b.file);
+    await removal(b);
+    b.item.back!();
+    const { printed } = await printedBy(() => b.item.sync().catch((error: Error) => console.error(error.message)));
+    expect(bytes(b.file)).toBe(kept);
+    expect(printed.join('')).toContain('Move or delete the file');
+    rmSync(b.file);
+    await b.item.sync();
+    expect(await b.livePages()).toBe(1);
+    expect(existsSync(b.file)).toBe(true);
+  });
+  on('an issue that comes back does not touch a kept file while a cleanup erases its hidden page', ISSUE, async b => {
+    for (const n of [1, 2]) await importFromContent(b.engine, `notes/filler-${n}`, `---\ntitle: Filler ${n}\n---\nfiller ${n}\n`, { sourceId: b.source, noEmbed: true });
+    writeFileSync(b.file, readFileSync(b.file, 'utf8').replace(/\n/, '\n# ask before Friday\n'));
+    const kept = bytes(b.file);
+    await removal(b);
+    const rows = async () => (await b.engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [b.source, b.slug])).length;
+    expect(await rows()).toBe(1);
+    const read = b.engine.executeRaw.bind(b.engine);
+    let purged = 0;
+    b.engine.executeRaw = (async (sql: string, ...rest: never[]) => {
+      const found = await (read as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
+      if (!sql.includes('FROM page_versions v JOIN pages p')) return found;
+      Reflect.deleteProperty(b.engine, 'executeRaw');
+      purged = (await purgeDeletedPagesForCycle(b.engine, 0)).count;
+      return found;
+    }) as typeof b.engine.executeRaw;
+    b.item.back!();
+    const { printed } = await printedBy(() => b.item.sync().catch((error: Error) => console.error(error.message)));
+    expect(purged).toBe(1);
+    expect(bytes(b.file)).toBe(kept);
+    expect(await rows()).toBe(0);
+    expect(printed.join('')).toContain('Move or delete the file');
   });
 });

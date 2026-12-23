@@ -34,16 +34,12 @@ const REVIEWED: Record<string, { count: number; why: string }> = {
   'src/core/engine.ts': { count: 1, why: 'doc comment of deletePages' },
   'src/core/engine-constants.ts': { count: 1, why: 'doc comment of the batch bound' },
   'src/core/bootstrap/verify.ts': { count: 1, why: 'unmanaged brains only; a managed brain removes its probe pages through delete_page --purge' },
-  'src/core/transcripts/ingest.ts': { count: 1, why: 'unmanaged brains only; a managed brain deletes stale parts through the coordinator' },
-  'src/core/transcripts/archive.ts': { count: 1, why: 'repo-less database mode only; a managed brain deletes stale day parts through the coordinator and a repo brain removes the files and syncs' },
   'src/core/persistence/purge-deleted.ts': { count: 1, why: 'unmanaged retention (expireRecordedTombstones); a managed brain purges through delete_page --purge' },
   'src/commands/migrate-engine.ts': { count: 1, why: 'engine migration copy, outside any source write' },
-  'src/core/github-source.ts': { count: 2, why: 'GitHub connector source, not a managed Git checkout' },
   'src/core/google/google-source.ts': { count: 1, why: 'Google connector source' },
   'src/core/google/sweep-shared.ts': { count: 1, why: 'Google connector sweep' },
   'src/core/persistence/source-lifecycle.ts': { count: 1, why: 'managed remove/purge retire batches (#7702/#8905): the whole source is being removed under its topology locks, and the final transaction deletes its row and bindings, ending the incarnation every deletion marker (op_checkpoints, keyed on source, incarnation and origin, with no cascade) is scoped to; the single-transaction cascade these batches split wrote no markers either, and a page an interrupted run left behind is re-imported at worst until the rerun finishes the removal' },
   'src/core/engine-sql/topology-store.ts': { count: 1, why: 'the source-lifecycle topology store removes a whole retiring source under its topology locks, then scrubs captured page images; as with source-lifecycle.ts, this ends the incarnation rather than deleting one origin that must receive an origin-deleted marker' },
-  'src/core/connectors/api-source.ts': { count: 1, why: 'Fireflies/Slack connector source, unmanaged only; a managed source deletes through ManagedConnectorSync' },
 };
 
 function scan(pattern: RegExp): Map<string, number[]> {
@@ -79,11 +75,13 @@ test('the deleters a managed Git source reaches write the deletion marker right 
 
 test('#13375: a connector asks to keep its pages before every delete', () => {
   const found = scan(/\.deletePages\(/g);
-  for (const path of ['src/core/github-source.ts', 'src/core/google/google-source.ts', 'src/core/google/sweep-shared.ts', 'src/core/connectors/api-source.ts']) {
+  for (const path of ['src/core/google/google-source.ts', 'src/core/google/sweep-shared.ts']) {
     const lines = readFileSync(join(ROOT, path), 'utf8').split('\n');
     const hits = found.get(path) ?? [];
     expect(hits).not.toEqual([]);
     for (const line of hits) expect({ path, line: line + 1, asked: lines.slice(Math.max(0, line - 5), line + 1).some(prior => prior.includes('if (!await keepDeletedPages(')) })
       .toEqual({ path, line: line + 1, asked: true });
   }
+  // #13632: these two only hide a page, through softDeleteSourcePages, which keeps it the same way.
+  for (const path of ['src/core/github-source.ts', 'src/core/connectors/api-source.ts']) expect(found.has(path)).toBe(false);
 });

@@ -19,6 +19,7 @@ import { identityDowngradePurgeHold } from '../engine-sql/identity-downgrade-pur
 import { isPhantomResidueTombstone, listLegacyPhantomRepointIds, lockDeletedPhantomPageRow, PHANTOM_RESIDUE_HELD_CODE, phantomResidueHeld, readPhantomResidueTombstones, readPhantomUnrepointableDerivedTargets, repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
 import { atomRetirementPurgeHold } from './atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from './derived-retirement-hold.ts';
+import { recordSourceDeleteReceipts, sourceDeletePurgeHold } from './source-delete-hold.ts';
 import { faultPoint } from './fault-points.ts';
 import { clearDerivedOriginParks, DERIVED_ORIGIN_PARKED_CODE, derivedOriginPurgeHold, pruneOwedPurges, readDerivedOriginParks, readOwedPurges, recordOwedPurge, releaseStaleHolds, type DerivedOriginPark } from './derived-origin-hold.ts';
 import type { CarryForecast } from '../repair/origin-carry.ts';
@@ -284,7 +285,7 @@ interface RecordedTombstone { id: number; source_id: string; slug: string; delet
 async function recordedTombstones(engine: BrainEngine, hours: string, released: readonly number[] = []): Promise<RecordedTombstone[]> {
   const rows = await engine.executeRaw<{ id: number; source_id: string; slug: string; deleted_us: string }>(`SELECT p.id, p.source_id, p.slug,
       floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p
-    WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')} AND (${derivedOriginPurgeHold('p')} OR p.id = ANY($2::int[]))
+    WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')} AND ${sourceDeletePurgeHold('p')} AND (${derivedOriginPurgeHold('p')} OR p.id = ANY($2::int[]))
       AND EXISTS (SELECT 1 FROM belief_events e WHERE e.source_id = p.source_id AND e.subject_kind = 'coverage')
     ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`, [hours, [...released]]);
   const parks = rows.length ? await readPurgeParks(engine) : new Map<string, PurgePark>();
@@ -341,7 +342,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
         return withBeliefBatch(tx, { sourceId: row.source_id, slugs, publicationId, op: 'purge_deleted_pages', hardDeleteEvent: 'page.expired', report },
           async () => {
             out.reparked.push(...await parkUncarriedInPurge(tx, [row.id]));
-            const eligible = await tx.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
+            const eligible = await tx.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${sourceDeletePurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) FOR UPDATE`,
               [row.id, hours, only ? row.deleted_us : null]);
             if (!eligible.length) return false;
@@ -391,7 +392,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               for (const [k, v] of Object.entries(scrub.scrubbedBySlug)) { const list = rebuiltTargets.scrubbedBySlug[k] ?? []; list.push(...v); rebuiltTargets.scrubbedBySlug[k] = list; }
             }
             const secrets = await pageSecretOccurrences(tx, [row.id]);
-            const gone = await tx.executeRaw<{ source_id: string; slug: string; deleted_at: string }>(`DELETE FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
+            const gone = await tx.executeRaw<{ source_id: string; slug: string; deleted_at: string }>(`DELETE FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${sourceDeletePurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) RETURNING source_id, slug, deleted_at::text AS deleted_at`,
               [row.id, hours, only ? row.deleted_us : null]);
             await expireGonePageFacts(tx, gone);
@@ -486,7 +487,7 @@ export interface PurgeSelection {
  */
 export function purgeHoldsSql(page: string, source: string, released?: string): string {
   const origin = released ? `(${derivedOriginPurgeHold(page)} OR ${page}.id = ANY(${released}))` : derivedOriginPurgeHold(page);
-  return `NOT ${source}.archived AND ${identityDowngradePurgeHold(page)} AND ${atomRetirementPurgeHold(page)} AND ${derivedRetirementPurgeHold(page)} AND ${origin}`;
+  return `NOT ${source}.archived AND ${identityDowngradePurgeHold(page)} AND ${atomRetirementPurgeHold(page)} AND ${derivedRetirementPurgeHold(page)} AND ${sourceDeletePurgeHold(page)} AND ${origin}`;
 }
 
 /**
@@ -511,7 +512,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
     // The engine's preview keeps every parked origin; the ones the run frees are read here under the purge's other holds.
     const released = release.length ? (await engine.executeRaw<{ slug: string; source_id: string; deleted_at: Date | string }>(`SELECT p.slug, p.source_id, p.deleted_at FROM pages p
       WHERE p.id = ANY($1::int[]) AND p.id <> ALL($2::int[]) AND p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($3 || ' hours')::interval
-        AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')}`,
+        AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')} AND ${sourceDeletePurgeHold('p')}`,
       [release, excludeIds, String(Math.max(0, Math.floor(olderThanHours)))])).map(row => ({ slug: row.slug, source_id: row.source_id, deleted_at: new Date(row.deleted_at) }))
       .filter(row => !(preview.pages ?? []).some(page => page.source_id === row.source_id && page.slug === row.slug)) : [];
     const enriched = await withDeletedUs(engine, [...(preview.pages ?? []), ...released].sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime() || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)));
@@ -722,6 +723,7 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
 /** Cycle purge phase wrapper: turns a >50% bulk-purge abort into a warn result so sibling retention steps still run. */
 export async function purgeDeletedPagesForCycle(engine: BrainEngine, olderThanHours: number): Promise<DeletedPagePurge> {
   try {
+    await recordSourceDeleteReceipts(engine);
     return await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true });
   } catch (e) {
     if (e instanceof OperationError && e.code === 'bulk_purge_aborted') {
@@ -1029,6 +1031,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
             AND ${identityDowngradePurgeHold('pages')}
             AND ${atomRetirementPurgeHold('pages')}
             AND ${derivedRetirementPurgeHold('pages')}
+            AND ${sourceDeletePurgeHold('pages')}
             AND ${derivedOriginPurgeHold('pages')}
             AND NOT (id = ANY($2::int[]))
           ORDER BY source_id, slug`,
@@ -1067,6 +1070,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
             AND ${identityDowngradePurgeHold('pages')}
             AND ${atomRetirementPurgeHold('pages')}
             AND ${derivedRetirementPurgeHold('pages')}
+            AND ${sourceDeletePurgeHold('pages')}
             AND ${derivedOriginPurgeHold('pages')}
             AND NOT (id = ANY($2::int[]))
             AND ($3::int[] IS NULL OR id = ANY($3::int[]))

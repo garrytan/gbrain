@@ -365,6 +365,8 @@ export interface PageFilters {
    * the 72h window before the autopilot purge phase hard-deletes them.
    */
   includeDeleted?: boolean;
+  /** With `includeDeleted`: leave out pages whose item is gone at the source (persistence/source-delete-hold.ts), for a caller who may not see that they exist. */
+  excludeSourceDeleted?: boolean;
   /**
    * v0.29: ORDER BY enum. Default `updated_desc` matches pre-v0.29 behavior
    * (engines hardcoded `ORDER BY updated_at DESC`). New options: `updated_asc`,

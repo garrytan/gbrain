@@ -1014,6 +1014,485 @@ var init_doctor_reads = __esm(() => {
   DOCTOR_READ_MEMBERS = ["countPageChildOrphans"];
 });
 
+// src/core/engine-sql/fragment.ts
+function isFragment(value) {
+  return typeof value === "object" && value !== null && FRAGMENT in value;
+}
+function isTrusted(value) {
+  return typeof value === "object" && value !== null && TRUSTED in value;
+}
+function sqlFragment(template, ...args) {
+  const strings = [template[0]];
+  const values = [];
+  args.forEach((arg, i) => {
+    const next = template[i + 1];
+    if (isTrusted(arg)) {
+      strings[strings.length - 1] += arg[TRUSTED] + next;
+      return;
+    }
+    if (isFragment(arg)) {
+      strings[strings.length - 1] += arg.strings[0];
+      for (let k = 0;k < arg.values.length; k++) {
+        values.push(arg.values[k]);
+        strings.push(arg.strings[k + 1]);
+      }
+      strings[strings.length - 1] += next;
+      return;
+    }
+    values.push(arg);
+    strings.push(next);
+  });
+  return { [FRAGMENT]: true, strings, values };
+}
+function trustedSql(text) {
+  return { [TRUSTED]: text };
+}
+function renderFragment(fragment) {
+  let text = fragment.strings[0];
+  for (let i = 0;i < fragment.values.length; i++)
+    text += `$${i + 1}` + fragment.strings[i + 1];
+  return { text, params: [...fragment.values] };
+}
+var FRAGMENT, TRUSTED;
+var init_fragment = __esm(() => {
+  FRAGMENT = Symbol("gbrain.engine-sql.fragment");
+  TRUSTED = Symbol("gbrain.engine-sql.trusted");
+});
+
+// src/core/facts/gone-page-facts.ts
+var PAGE_EXTRACTION_SOURCE_LIST;
+var init_gone_page_facts = __esm(() => {
+  PAGE_EXTRACTION_SOURCE_LIST = ["mcp:put_page", "sync:import", "file_upload", "code_import"];
+});
+
+// src/core/facts/provenance-slug-sql.ts
+function tableReadableUnderRlsSql(table, aliasPrefix, opts) {
+  const pol = `${aliasPrefix}pol`;
+  const r = `${aliasPrefix}r`;
+  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
+  return `(NOT pg_catalog.row_security_active('${table}') OR COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
+}
+function tablesReadableUnderRlsSql(tables, aliasPrefix, opts) {
+  const t = `${aliasPrefix}t`;
+  const pol = `${aliasPrefix}p`;
+  const r = `${aliasPrefix}r`;
+  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
+  const list = tables.map((n) => `'${n}'`).join(",");
+  return `NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${list}]::text[]) AS ${t}(rel) WHERE pg_catalog.row_security_active(${t}.rel) AND NOT COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = ${t}.rel::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
+}
+function factProvenanceSlugSql(f) {
+  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
+  return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
+}
+function factDerivationInputPagesExistSql(alias = "elig_di_any") {
+  return `EXISTS (SELECT 1 FROM derivation_inputs ${alias} WHERE ${alias}.derived_table = 'facts' AND ${alias}.input_table = 'pages' LIMIT 1)`;
+}
+function factDerivationInputPageMatchSql(diAlias, pageAlias) {
+  return `(${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) OR (NOT (${diAlias}.input_id ~ '^[0-9]{1,18}$') AND strpos(${diAlias}.input_id, ':') > 1 AND strpos(${diAlias}.input_id, ':') < length(${diAlias}.input_id) AND ${pageAlias}.source_id = split_part(${diAlias}.input_id, ':', 1) AND ${pageAlias}.slug = substr(${diAlias}.input_id, strpos(${diAlias}.input_id, ':') + 1)))`;
+}
+function factDerivationInputPageJoinSql(factAlias, diAlias, pageAlias, opts) {
+  const join = opts?.leftJoin ? "LEFT JOIN" : "JOIN";
+  return `FROM derivation_inputs ${diAlias} ${join} pages ${pageAlias} ON ${factDerivationInputPageMatchSql(diAlias, pageAlias)} WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
+}
+function factRenamedOriginPageArmsSql(factAlias, pageAlias, pageCond, prefix = "elig_rn", extraGuardSql, includeRlsGuard = true) {
+  const prov = factProvenanceSlugSql(factAlias);
+  const guard = extraGuardSql ? `${extraGuardSql} AND ` : "";
+  return [
+    ...includeRlsGuard ? [`SELECT 1 WHERE NOT ${RENAME_TABLES_READABLE_SQL}`] : [],
+    `SELECT 1 FROM slug_aliases ${prefix}a JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}a.source_id AND ${pageAlias}.slug = ${prefix}a.canonical_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_aliases ${prefix}a_any LIMIT 1) AND ${prefix}a.source_id = ${factAlias}.source_id AND ${prefix}a.alias_slug = ${prov} AND ${pageCond}`,
+    `SELECT 1 FROM slug_rename_history ${prefix}h JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}h.source_id AND ${pageAlias}.slug = ${prefix}h.new_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_rename_history ${prefix}h_any LIMIT 1) AND ${prefix}h.source_id = ${factAlias}.source_id AND ${prefix}h.old_slug = ${prov} AND ${pageCond}`
+  ];
+}
+var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
+var init_provenance_slug_sql = __esm(() => {
+  PAGES_READABLE_SQL = tableReadableUnderRlsSql("pages", "elig_pg", { allowRestrictive: true });
+  FACTS_READABLE_SQL = tableReadableUnderRlsSql("facts", "elig_ft", { allowRestrictive: true });
+  SOURCES_READABLE_SQL = tableReadableUnderRlsSql("sources", "elig_src", { allowRestrictive: true });
+  DERIVATION_INPUTS_READABLE_SQL = tableReadableUnderRlsSql("derivation_inputs", "elig_di");
+  SLUG_ALIASES_READABLE_SQL = tableReadableUnderRlsSql("slug_aliases", "elig_sa");
+  SLUG_RENAME_HISTORY_READABLE_SQL = tableReadableUnderRlsSql("slug_rename_history", "elig_srh");
+  RENAME_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["slug_aliases", "slug_rename_history"], "elig_rn");
+  ORIGIN_AUX_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_ox");
+  FACT_PROJECTION_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["fact_withdrawals", "needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fp");
+  FACT_REDERIVE_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fr");
+  ACCESS_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["access_rules", "access_pending_coverage", "access_policy_state"], "elig_ac");
+});
+
+// src/core/fence-shared.ts
+function parseRowCells(line) {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("|") || !trimmed.includes("|", 1))
+    return null;
+  const inner = trimmed.replace(/^\|/, "").replace(/\|$/, "");
+  const cells = [];
+  let cell = "";
+  for (let i = 0;i < inner.length; i++) {
+    const char = inner[i];
+    if (char === "\\" && inner[i + 1] === "|") {
+      cell += "|";
+      i += 1;
+    } else if (char === "|") {
+      cells.push(cell.trim());
+      cell = "";
+    } else {
+      cell += char;
+    }
+  }
+  cells.push(cell.trim());
+  return cells.map(decodeFenceCell);
+}
+function decodeFenceCell(cell) {
+  return cell.replace(/<br\s*\/?>/gi, `
+`).replace(ENCODED_MARKER_RE, (_m, amps, kind, edge) => amps === "" ? `gbrain:${kind}:${edge}` : `gbrain&${amps.slice("amp;".length)}#58;${kind}:${edge}`);
+}
+function encodeFenceMarkers(s) {
+  return s.replace(BARE_OR_ENCODED_MARKER_RE, (_m, mid, kind, edge) => mid === ":" ? `gbrain&#58;${kind}:${edge}` : `gbrain&amp;${mid.slice(1)}${kind}:${edge}`);
+}
+function isSeparatorRow(cells) {
+  return cells.every((c) => /^[-:\s]+$/.test(c)) && cells.length > 0;
+}
+function editTableRows(inner, rowNums, numberAt, replacement) {
+  const lines = inner.split(`
+`);
+  let header;
+  return lines.flatMap((line, i) => {
+    const cells = parseRowCells(line);
+    if (!cells || isSeparatorRow(cells))
+      return [line];
+    if (!header) {
+      header = cells;
+      return [line];
+    }
+    const rowNum = parseInt(cells[numberAt(header)] ?? "", 10);
+    if (!rowNums.has(rowNum))
+      return [line];
+    if (replacement)
+      return [replacement(rowNum, header.length) + (line.endsWith("\r") ? "\r" : "")];
+    return i === lines.length - 1 ? [""] : [];
+  }).join(`
+`);
+}
+function stripStrikethrough(s) {
+  const m = s.match(/^~~([\s\S]+?)~~$/);
+  if (m)
+    return { text: m[1].trim(), struck: true };
+  return { text: s, struck: false };
+}
+function parseStringCell(raw) {
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : undefined;
+}
+function parsePlainNumberCell(raw) {
+  const trimmed = raw.trim();
+  if (!PLAIN_NUMBER_RE.test(trimmed))
+    return;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : undefined;
+}
+function escapeFenceCell(s) {
+  return encodeFenceMarkers(s.replace(/\|/g, "\\|").replace(/\r\n?|\n/g, "<br>"));
+}
+var BARE_OR_ENCODED_MARKER_RE, ENCODED_MARKER_RE, PLAIN_NUMBER_RE;
+var init_fence_shared = __esm(() => {
+  BARE_OR_ENCODED_MARKER_RE = /gbrain(:|&(?:amp;)*#58;)(facts|takes):(begin|end)/g;
+  ENCODED_MARKER_RE = /gbrain&((?:amp;)*)#58;(facts|takes):(begin|end)/g;
+  PLAIN_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+});
+
+// src/core/fence-scan.ts
+function scanMarkdownCode(markdown) {
+  const { fenced, unclosedAt, mispaired, hasCR } = walkMarkdownCode(markdown);
+  return { body: markdown, fenced: mispaired || unclosedAt !== -1 ? [] : fenced, unclosedAt, hasCR, line: null };
+}
+function walkMarkdownCode(markdown) {
+  const fenced = [];
+  const len = markdown.length;
+  const hasCR = markdown.includes("\r");
+  const eol = { s: markdown, cr: hasCR ? -1 : Infinity };
+  let mispaired = false;
+  let start = 0;
+  while (start <= len) {
+    const end = lineEnd(eol, start);
+    const next = lineNext(markdown, end);
+    const open = fenceOpenerAt(markdown, start, end);
+    if (open) {
+      let s = next;
+      let closedAt = -1;
+      while (s <= len) {
+        const e = lineEnd(eol, s);
+        if (closesFence(markdown, s, e, open)) {
+          closedAt = lineNext(markdown, e);
+          break;
+        }
+        if (!mispaired && opensFenceAsLong(markdown, s, e, open))
+          mispaired = true;
+        s = lineNext(markdown, e);
+      }
+      if (closedAt !== -1) {
+        fenced.push([start, Math.min(closedAt, len)]);
+        start = closedAt;
+        continue;
+      }
+      return { fenced, unclosedAt: start, mispaired, hasCR };
+    }
+    start = next;
+  }
+  return { fenced, unclosedAt: -1, mispaired, hasCR };
+}
+function codeEndAt(map, at) {
+  const fencedEnd = insideRange(map.fenced, at);
+  if (fencedEnd !== -1)
+    return fencedEnd;
+  return inlineCodeEndAt(map, at);
+}
+function inlineCodeEndAt(map, at) {
+  const s = map.body;
+  let line = map.line;
+  if (!line || at < line.start || at > line.end) {
+    let start = s.lastIndexOf(`
+`, at - 1) + 1;
+    let end = s.indexOf(`
+`, at);
+    if (end === -1)
+      end = s.length;
+    if (map.hasCR) {
+      for (let k = start;k < at; k++)
+        if (s[k] === "\r")
+          start = k + 1;
+      for (let k = at;k < end; k++)
+        if (s[k] === "\r") {
+          end = k;
+          break;
+        }
+    }
+    const text = s.slice(start, end);
+    const spans = [];
+    if (text.includes("`")) {
+      pushInlineCodeRanges(text, 0, text.length, spans);
+      for (const span of spans) {
+        span[0] += start;
+        span[1] += start;
+      }
+    }
+    line = map.line = { start, end, spans };
+  }
+  return insideRange(line.spans, at);
+}
+function lineEnd(c, start) {
+  const nlAt = c.s.indexOf(`
+`, start);
+  const nl = nlAt === -1 ? c.s.length : nlAt;
+  if (c.cr === Infinity)
+    return nl;
+  if (c.cr < start) {
+    const at = c.s.indexOf("\r", start);
+    c.cr = at === -1 ? Infinity : at;
+  }
+  return c.cr < nl ? c.cr : nl;
+}
+function lineNext(s, end) {
+  if (end >= s.length)
+    return s.length + 1;
+  return s[end] === "\r" && s[end + 1] === `
+` ? end + 2 : end + 1;
+}
+function fenceRunStart(s, start, end) {
+  let p = start;
+  while (p < end && p - start < 3 && s[p] === " ")
+    p++;
+  return p < end && (s[p] === "`" || s[p] === "~") ? p : -1;
+}
+function fenceOpenerAt(s, start, end) {
+  const p = fenceRunStart(s, start, end);
+  if (p === -1)
+    return null;
+  const c = s[p];
+  let q = p;
+  while (q < end && s[q] === c)
+    q++;
+  if (q - p < 3)
+    return null;
+  for (let k = q;k < end; k++) {
+    const ch = s[k];
+    if (c === "`" && ch === "`" || ch === "\r" || ch === "\u2028" || ch === "\u2029")
+      return null;
+  }
+  return s.slice(p, q);
+}
+function opensFenceAsLong(s, start, end, opener) {
+  const inner = fenceOpenerAt(s, start, end);
+  return !!inner && inner[0] === opener[0] && inner.length >= opener.length;
+}
+function closesFence(s, start, end, opener) {
+  const p = fenceRunStart(s, start, end);
+  if (p === -1 || s[p] !== opener[0])
+    return false;
+  let q = p;
+  while (q < end && s[q] === opener[0])
+    q++;
+  if (q - p < opener.length)
+    return false;
+  for (let k = q;k < end; k++)
+    if (s[k] !== " " && s[k] !== "\t")
+      return false;
+  return true;
+}
+function pushInlineCodeRanges(s, start, end, out) {
+  let k = start;
+  while (k < end) {
+    k = s.indexOf("`", k);
+    if (k === -1 || k >= end)
+      return;
+    let run = k;
+    while (run < end && s[run] === "`")
+      run++;
+    const len = run - k;
+    let escaped = 0;
+    for (let b = k - 1;b >= start && s[b] === "\\"; b--)
+      escaped++;
+    if (escaped % 2 === 1) {
+      k = run;
+      continue;
+    }
+    let close = -1;
+    for (let c = run;c < end; ) {
+      c = s.indexOf("`", c);
+      if (c === -1 || c >= end)
+        break;
+      let r = c;
+      while (r < end && s[r] === "`")
+        r++;
+      if (r - c === len) {
+        close = c;
+        break;
+      }
+      c = r;
+    }
+    if (close === -1) {
+      k = run;
+      continue;
+    }
+    out.push([k, close + len]);
+    k = close + len;
+  }
+}
+function insideRange(ranges, at) {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = lo + hi >> 1;
+    const [s, e] = ranges[mid];
+    if (at < s)
+      hi = mid - 1;
+    else if (at >= e)
+      lo = mid + 1;
+    else
+      return e;
+  }
+  return -1;
+}
+function indexOfOutsideCode(body, needle, fromIndex = 0, code) {
+  let at = body.indexOf(needle, fromIndex);
+  if (at === -1)
+    return -1;
+  code ??= scanMarkdownCode(body);
+  for (let skip = codeEndAt(code, at);skip !== -1; skip = codeEndAt(code, at)) {
+    at = body.indexOf(needle, skip);
+    if (at === -1)
+      return -1;
+  }
+  return at;
+}
+function locateOutsideCode(body, begin, end, code) {
+  if (!body.includes(begin) && !body.includes(end))
+    return { beginIdx: -1, endIdx: -1 };
+  code ??= scanMarkdownCode(body);
+  const beginIdx = indexOfOutsideCode(body, begin, 0, code);
+  return { beginIdx, endIdx: indexOfOutsideCode(body, end, beginIdx + begin.length, code) };
+}
+function protectedRegions(body, pairs) {
+  const regions = [];
+  const markers = pairs.flatMap((p) => [p.begin, p.end]);
+  let code;
+  let open = null;
+  const next = markers.map((m) => body.indexOf(m));
+  for (let from = 0;; ) {
+    let at = -1;
+    let token = "";
+    for (let i = 0;i < markers.length; i++) {
+      if (next[i] !== -1 && next[i] < from)
+        next[i] = body.indexOf(markers[i], from);
+      const hit = next[i];
+      if (hit !== -1 && (at === -1 || hit < at || hit === at && markers[i].length > token.length)) {
+        at = hit;
+        token = markers[i];
+      }
+    }
+    if (at === -1)
+      break;
+    from = at + token.length;
+    code ??= scanMarkdownCode(body);
+    const read = codeEndAt(code, at) === -1;
+    if (!open) {
+      const pair = pairs.findIndex((p) => p.begin === token);
+      if (pair !== -1)
+        open = { pair, start: at, read };
+      continue;
+    }
+    const isEnd = token === pairs[open.pair].end;
+    if (open.read && !read && isEnd)
+      continue;
+    if (!isEnd)
+      return { regions, truncatedAt: open.start };
+    regions.push({ pair: open.pair, start: open.start, end: at + token.length, read: open.read });
+    open = null;
+  }
+  return { regions, truncatedAt: open ? open.start : -1 };
+}
+var MAX_FENCES_PER_PAGE;
+var init_fence_scan = __esm(() => {
+  MAX_FENCES_PER_PAGE = Number.parseInt(process.env.GBRAIN_MAX_FENCES_PER_PAGE || "100", 10);
+});
+
+// src/core/links-fence.ts
+var MANAGED_LINK_SOURCES;
+var init_links_fence = __esm(() => {
+  init_fence_shared();
+  init_fence_scan();
+  MANAGED_LINK_SOURCES = ["markdown", "frontmatter", "mentions", "wikilink-resolved", "mcp-remote-mention"];
+});
+
+// src/core/persistence/importer-vias.ts
+var TRUSTED_IMPORTER_VIAS;
+var init_importer_vias = __esm(() => {
+  TRUSTED_IMPORTER_VIAS = ["cli:transcripts-ingest", "cli:transcripts-archive"];
+});
+
+// src/core/persistence/derived-origin-hold.ts
+var DELETED_US = (alias) => `floor(extract(epoch FROM ${alias}.deleted_at)*1000000)::bigint::text`, OWED_TOMBSTONE;
+var init_derived_origin_hold = __esm(() => {
+  OWED_TOMBSTONE = `EXISTS (SELECT 1 FROM pages p WHERE p.id::text = o.fingerprint AND p.deleted_at IS NOT NULL AND ${DELETED_US("p")} = o.completed_keys->0->>'deleted_us')`;
+});
+
+// src/core/persistence/source-delete-hold.ts
+var list = (values) => values.map((value) => `'${value}'`).join(","), channel = (alias) => `COALESCE(${alias}.write_origin->>'channel','')`, RECORDS_READABLE_SQL, TAKES_SQL = (alias) => `FROM takes sdk WHERE sdk.page_id = ${alias}.id AND ${channel("sdk")} NOT LIKE 'connector:%'`, TIMELINE_SQL = (alias) => `FROM timeline_entries sdl WHERE sdl.page_id = ${alias}.id AND sdl.event_page_id IS NULL
+      AND ${channel("sdl")} NOT LIKE 'connector:%' AND ${channel("sdl")} NOT IN ('derive:chronicle','derive:meeting_timeline')`, FACTS_SQL = (alias) => `FROM facts sdf WHERE sdf.source_id = ${alias}.source_id AND sdf.expired_at IS NULL
+      AND (sdf.source_markdown_slug = ${alias}.slug OR (sdf.source_markdown_slug IS NULL AND sdf.entity_slug = ${alias}.slug))
+      AND (${channel("sdf")} IN ('cli:remember','mcp:remember') OR (${channel("sdf")} NOT LIKE 'connector:%'
+        AND COALESCE(sdf.source_session,'') <> 'connector:' || ${alias}.source_id || ':' || ${alias}.slug
+        AND COALESCE(sdf.source,'') NOT IN (${list([...PAGE_EXTRACTION_SOURCE_LIST, "sweep:corpus"])}) AND COALESCE(sdf.source,'') NOT LIKE 'cli:extract-conversation-facts%'
+        AND split_part(COALESCE(sdf.context,''), ' ', 1) <> ${alias}.slug))`, TAGS_SQL = (alias) => `FROM tags sdg WHERE sdg.page_id = ${alias}.id AND sdg.tag_source = 'added'`, LINKS_SQL = (alias) => `FROM links sdn WHERE ${alias}.id IN (sdn.from_page_id, sdn.to_page_id) AND COALESCE(sdn.link_source,'markdown') NOT IN (${list(MANAGED_LINK_SOURCES)})`, ADDED_SQL, ADDED_KINDS;
+var init_source_delete_hold = __esm(() => {
+  init_gone_page_facts();
+  init_provenance_slug_sql();
+  init_links_fence();
+  init_importer_vias();
+  init_derived_origin_hold();
+  RECORDS_READABLE_SQL = tablesReadableUnderRlsSql(["op_checkpoints", "persistence_requests"], "sdp", { allowRestrictive: true });
+  ADDED_SQL = { takes: TAKES_SQL, timeline_entries: TIMELINE_SQL, facts: FACTS_SQL, tags: TAGS_SQL, links: LINKS_SQL };
+  ADDED_KINDS = Object.keys(ADDED_SQL);
+});
+
 // src/core/engine-sql/doctor-derived.ts
 var DOCTOR_DERIVED_MEMBERS, ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIALIZED (
       SELECT p.id, p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
@@ -1215,6 +1694,8 @@ var DOCTOR_DERIVED_MEMBERS, ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIAL
       OFFSET 0
     ) bulk WHERE (SELECT count(*) FROM retired) > 64`, ATOM_RETIREMENTS_SQL, ATOM_RETIREMENTS_COVERED_SQL;
 var init_doctor_derived = __esm(() => {
+  init_fragment();
+  init_source_delete_hold();
   DOCTOR_DERIVED_MEMBERS = [
     "readIgnoredPrivacyLabelCounts",
     "countSafeIndexPending",
@@ -1250,51 +1731,6 @@ var init_doctor_derived = __esm(() => {
         FROM (${ATOM_RETIREMENTS_CTE_SQL}) c JOIN pages p ON p.id=c.id
        WHERE c.restorable GROUP BY p.source_id ORDER BY p.source_id COLLATE "C"`;
   ATOM_RETIREMENTS_COVERED_SQL = `SELECT count(*)::int AS count FROM (${ATOM_RETIREMENTS_CTE_SQL}) c WHERE c.restorable AND c.ledger_generation IS NOT NULL`;
-});
-
-// src/core/engine-sql/fragment.ts
-function isFragment(value) {
-  return typeof value === "object" && value !== null && FRAGMENT in value;
-}
-function isTrusted(value) {
-  return typeof value === "object" && value !== null && TRUSTED in value;
-}
-function sqlFragment(template, ...args) {
-  const strings = [template[0]];
-  const values = [];
-  args.forEach((arg, i) => {
-    const next = template[i + 1];
-    if (isTrusted(arg)) {
-      strings[strings.length - 1] += arg[TRUSTED] + next;
-      return;
-    }
-    if (isFragment(arg)) {
-      strings[strings.length - 1] += arg.strings[0];
-      for (let k = 0;k < arg.values.length; k++) {
-        values.push(arg.values[k]);
-        strings.push(arg.strings[k + 1]);
-      }
-      strings[strings.length - 1] += next;
-      return;
-    }
-    values.push(arg);
-    strings.push(next);
-  });
-  return { [FRAGMENT]: true, strings, values };
-}
-function trustedSql(text) {
-  return { [TRUSTED]: text };
-}
-function renderFragment(fragment) {
-  let text = fragment.strings[0];
-  for (let i = 0;i < fragment.values.length; i++)
-    text += `$${i + 1}` + fragment.strings[i + 1];
-  return { text, params: [...fragment.values] };
-}
-var FRAGMENT, TRUSTED;
-var init_fragment = __esm(() => {
-  FRAGMENT = Symbol("gbrain.engine-sql.fragment");
-  TRUSTED = Symbol("gbrain.engine-sql.trusted");
 });
 
 // src/core/engine-sql/persistence-effect-scans.ts
@@ -5217,342 +5653,6 @@ var init_folder_rules = __esm(() => {
   RULE_KEYS = new Set(["id", "prefix", "slug", "readable_by", "covers_derived"]);
 });
 
-// src/core/fence-shared.ts
-function parseRowCells(line) {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith("|") || !trimmed.includes("|", 1))
-    return null;
-  const inner = trimmed.replace(/^\|/, "").replace(/\|$/, "");
-  const cells = [];
-  let cell = "";
-  for (let i = 0;i < inner.length; i++) {
-    const char = inner[i];
-    if (char === "\\" && inner[i + 1] === "|") {
-      cell += "|";
-      i += 1;
-    } else if (char === "|") {
-      cells.push(cell.trim());
-      cell = "";
-    } else {
-      cell += char;
-    }
-  }
-  cells.push(cell.trim());
-  return cells.map(decodeFenceCell);
-}
-function decodeFenceCell(cell) {
-  return cell.replace(/<br\s*\/?>/gi, `
-`).replace(ENCODED_MARKER_RE, (_m, amps, kind, edge) => amps === "" ? `gbrain:${kind}:${edge}` : `gbrain&${amps.slice("amp;".length)}#58;${kind}:${edge}`);
-}
-function encodeFenceMarkers(s) {
-  return s.replace(BARE_OR_ENCODED_MARKER_RE, (_m, mid, kind, edge) => mid === ":" ? `gbrain&#58;${kind}:${edge}` : `gbrain&amp;${mid.slice(1)}${kind}:${edge}`);
-}
-function isSeparatorRow(cells) {
-  return cells.every((c) => /^[-:\s]+$/.test(c)) && cells.length > 0;
-}
-function editTableRows(inner, rowNums, numberAt, replacement) {
-  const lines = inner.split(`
-`);
-  let header;
-  return lines.flatMap((line, i) => {
-    const cells = parseRowCells(line);
-    if (!cells || isSeparatorRow(cells))
-      return [line];
-    if (!header) {
-      header = cells;
-      return [line];
-    }
-    const rowNum = parseInt(cells[numberAt(header)] ?? "", 10);
-    if (!rowNums.has(rowNum))
-      return [line];
-    if (replacement)
-      return [replacement(rowNum, header.length) + (line.endsWith("\r") ? "\r" : "")];
-    return i === lines.length - 1 ? [""] : [];
-  }).join(`
-`);
-}
-function stripStrikethrough(s) {
-  const m = s.match(/^~~([\s\S]+?)~~$/);
-  if (m)
-    return { text: m[1].trim(), struck: true };
-  return { text: s, struck: false };
-}
-function parseStringCell(raw) {
-  const trimmed = raw.trim();
-  return trimmed ? trimmed : undefined;
-}
-function parsePlainNumberCell(raw) {
-  const trimmed = raw.trim();
-  if (!PLAIN_NUMBER_RE.test(trimmed))
-    return;
-  const n = Number(trimmed);
-  return Number.isFinite(n) ? n : undefined;
-}
-function escapeFenceCell(s) {
-  return encodeFenceMarkers(s.replace(/\|/g, "\\|").replace(/\r\n?|\n/g, "<br>"));
-}
-var BARE_OR_ENCODED_MARKER_RE, ENCODED_MARKER_RE, PLAIN_NUMBER_RE;
-var init_fence_shared = __esm(() => {
-  BARE_OR_ENCODED_MARKER_RE = /gbrain(:|&(?:amp;)*#58;)(facts|takes):(begin|end)/g;
-  ENCODED_MARKER_RE = /gbrain&((?:amp;)*)#58;(facts|takes):(begin|end)/g;
-  PLAIN_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
-});
-
-// src/core/fence-scan.ts
-function scanMarkdownCode(markdown) {
-  const { fenced, unclosedAt, mispaired, hasCR } = walkMarkdownCode(markdown);
-  return { body: markdown, fenced: mispaired || unclosedAt !== -1 ? [] : fenced, unclosedAt, hasCR, line: null };
-}
-function walkMarkdownCode(markdown) {
-  const fenced = [];
-  const len = markdown.length;
-  const hasCR = markdown.includes("\r");
-  const eol = { s: markdown, cr: hasCR ? -1 : Infinity };
-  let mispaired = false;
-  let start = 0;
-  while (start <= len) {
-    const end = lineEnd(eol, start);
-    const next = lineNext(markdown, end);
-    const open = fenceOpenerAt(markdown, start, end);
-    if (open) {
-      let s = next;
-      let closedAt = -1;
-      while (s <= len) {
-        const e = lineEnd(eol, s);
-        if (closesFence(markdown, s, e, open)) {
-          closedAt = lineNext(markdown, e);
-          break;
-        }
-        if (!mispaired && opensFenceAsLong(markdown, s, e, open))
-          mispaired = true;
-        s = lineNext(markdown, e);
-      }
-      if (closedAt !== -1) {
-        fenced.push([start, Math.min(closedAt, len)]);
-        start = closedAt;
-        continue;
-      }
-      return { fenced, unclosedAt: start, mispaired, hasCR };
-    }
-    start = next;
-  }
-  return { fenced, unclosedAt: -1, mispaired, hasCR };
-}
-function codeEndAt(map, at) {
-  const fencedEnd = insideRange(map.fenced, at);
-  if (fencedEnd !== -1)
-    return fencedEnd;
-  return inlineCodeEndAt(map, at);
-}
-function inlineCodeEndAt(map, at) {
-  const s = map.body;
-  let line = map.line;
-  if (!line || at < line.start || at > line.end) {
-    let start = s.lastIndexOf(`
-`, at - 1) + 1;
-    let end = s.indexOf(`
-`, at);
-    if (end === -1)
-      end = s.length;
-    if (map.hasCR) {
-      for (let k = start;k < at; k++)
-        if (s[k] === "\r")
-          start = k + 1;
-      for (let k = at;k < end; k++)
-        if (s[k] === "\r") {
-          end = k;
-          break;
-        }
-    }
-    const text = s.slice(start, end);
-    const spans = [];
-    if (text.includes("`")) {
-      pushInlineCodeRanges(text, 0, text.length, spans);
-      for (const span of spans) {
-        span[0] += start;
-        span[1] += start;
-      }
-    }
-    line = map.line = { start, end, spans };
-  }
-  return insideRange(line.spans, at);
-}
-function lineEnd(c, start) {
-  const nlAt = c.s.indexOf(`
-`, start);
-  const nl = nlAt === -1 ? c.s.length : nlAt;
-  if (c.cr === Infinity)
-    return nl;
-  if (c.cr < start) {
-    const at = c.s.indexOf("\r", start);
-    c.cr = at === -1 ? Infinity : at;
-  }
-  return c.cr < nl ? c.cr : nl;
-}
-function lineNext(s, end) {
-  if (end >= s.length)
-    return s.length + 1;
-  return s[end] === "\r" && s[end + 1] === `
-` ? end + 2 : end + 1;
-}
-function fenceRunStart(s, start, end) {
-  let p = start;
-  while (p < end && p - start < 3 && s[p] === " ")
-    p++;
-  return p < end && (s[p] === "`" || s[p] === "~") ? p : -1;
-}
-function fenceOpenerAt(s, start, end) {
-  const p = fenceRunStart(s, start, end);
-  if (p === -1)
-    return null;
-  const c = s[p];
-  let q = p;
-  while (q < end && s[q] === c)
-    q++;
-  if (q - p < 3)
-    return null;
-  for (let k = q;k < end; k++) {
-    const ch = s[k];
-    if (c === "`" && ch === "`" || ch === "\r" || ch === "\u2028" || ch === "\u2029")
-      return null;
-  }
-  return s.slice(p, q);
-}
-function opensFenceAsLong(s, start, end, opener) {
-  const inner = fenceOpenerAt(s, start, end);
-  return !!inner && inner[0] === opener[0] && inner.length >= opener.length;
-}
-function closesFence(s, start, end, opener) {
-  const p = fenceRunStart(s, start, end);
-  if (p === -1 || s[p] !== opener[0])
-    return false;
-  let q = p;
-  while (q < end && s[q] === opener[0])
-    q++;
-  if (q - p < opener.length)
-    return false;
-  for (let k = q;k < end; k++)
-    if (s[k] !== " " && s[k] !== "\t")
-      return false;
-  return true;
-}
-function pushInlineCodeRanges(s, start, end, out) {
-  let k = start;
-  while (k < end) {
-    k = s.indexOf("`", k);
-    if (k === -1 || k >= end)
-      return;
-    let run = k;
-    while (run < end && s[run] === "`")
-      run++;
-    const len = run - k;
-    let escaped = 0;
-    for (let b = k - 1;b >= start && s[b] === "\\"; b--)
-      escaped++;
-    if (escaped % 2 === 1) {
-      k = run;
-      continue;
-    }
-    let close = -1;
-    for (let c = run;c < end; ) {
-      c = s.indexOf("`", c);
-      if (c === -1 || c >= end)
-        break;
-      let r = c;
-      while (r < end && s[r] === "`")
-        r++;
-      if (r - c === len) {
-        close = c;
-        break;
-      }
-      c = r;
-    }
-    if (close === -1) {
-      k = run;
-      continue;
-    }
-    out.push([k, close + len]);
-    k = close + len;
-  }
-}
-function insideRange(ranges, at) {
-  let lo = 0;
-  let hi = ranges.length - 1;
-  while (lo <= hi) {
-    const mid = lo + hi >> 1;
-    const [s, e] = ranges[mid];
-    if (at < s)
-      hi = mid - 1;
-    else if (at >= e)
-      lo = mid + 1;
-    else
-      return e;
-  }
-  return -1;
-}
-function indexOfOutsideCode(body, needle, fromIndex = 0, code) {
-  let at = body.indexOf(needle, fromIndex);
-  if (at === -1)
-    return -1;
-  code ??= scanMarkdownCode(body);
-  for (let skip = codeEndAt(code, at);skip !== -1; skip = codeEndAt(code, at)) {
-    at = body.indexOf(needle, skip);
-    if (at === -1)
-      return -1;
-  }
-  return at;
-}
-function locateOutsideCode(body, begin, end, code) {
-  if (!body.includes(begin) && !body.includes(end))
-    return { beginIdx: -1, endIdx: -1 };
-  code ??= scanMarkdownCode(body);
-  const beginIdx = indexOfOutsideCode(body, begin, 0, code);
-  return { beginIdx, endIdx: indexOfOutsideCode(body, end, beginIdx + begin.length, code) };
-}
-function protectedRegions(body, pairs) {
-  const regions = [];
-  const markers = pairs.flatMap((p) => [p.begin, p.end]);
-  let code;
-  let open = null;
-  const next = markers.map((m) => body.indexOf(m));
-  for (let from = 0;; ) {
-    let at = -1;
-    let token = "";
-    for (let i = 0;i < markers.length; i++) {
-      if (next[i] !== -1 && next[i] < from)
-        next[i] = body.indexOf(markers[i], from);
-      const hit = next[i];
-      if (hit !== -1 && (at === -1 || hit < at || hit === at && markers[i].length > token.length)) {
-        at = hit;
-        token = markers[i];
-      }
-    }
-    if (at === -1)
-      break;
-    from = at + token.length;
-    code ??= scanMarkdownCode(body);
-    const read = codeEndAt(code, at) === -1;
-    if (!open) {
-      const pair = pairs.findIndex((p) => p.begin === token);
-      if (pair !== -1)
-        open = { pair, start: at, read };
-      continue;
-    }
-    const isEnd = token === pairs[open.pair].end;
-    if (open.read && !read && isEnd)
-      continue;
-    if (!isEnd)
-      return { regions, truncatedAt: open.start };
-    regions.push({ pair: open.pair, start: open.start, end: at + token.length, read: open.read });
-    open = null;
-  }
-  return { regions, truncatedAt: open ? open.start : -1 };
-}
-var MAX_FENCES_PER_PAGE;
-var init_fence_scan = __esm(() => {
-  MAX_FENCES_PER_PAGE = Number.parseInt(process.env.GBRAIN_MAX_FENCES_PER_PAGE || "100", 10);
-});
-
 // src/core/cjk.ts
 function hasCJK(s) {
   return CJK_RANGES_REGEX.test(s);
@@ -6253,59 +6353,6 @@ var JSONB_PARAM;
 var init_executor = __esm(() => {
   JSONB_PARAM = Symbol("gbrain.engine-sql.jsonb");
 });
-// src/core/facts/provenance-slug-sql.ts
-function tableReadableUnderRlsSql(table, aliasPrefix, opts) {
-  const pol = `${aliasPrefix}pol`;
-  const r = `${aliasPrefix}r`;
-  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
-  return `(NOT pg_catalog.row_security_active('${table}') OR COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
-}
-function tablesReadableUnderRlsSql(tables, aliasPrefix, opts) {
-  const t = `${aliasPrefix}t`;
-  const pol = `${aliasPrefix}p`;
-  const r = `${aliasPrefix}r`;
-  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
-  const list = tables.map((n) => `'${n}'`).join(",");
-  return `NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${list}]::text[]) AS ${t}(rel) WHERE pg_catalog.row_security_active(${t}.rel) AND NOT COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = ${t}.rel::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
-}
-function factProvenanceSlugSql(f) {
-  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
-  return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
-}
-function factDerivationInputPagesExistSql(alias = "elig_di_any") {
-  return `EXISTS (SELECT 1 FROM derivation_inputs ${alias} WHERE ${alias}.derived_table = 'facts' AND ${alias}.input_table = 'pages' LIMIT 1)`;
-}
-function factDerivationInputPageMatchSql(diAlias, pageAlias) {
-  return `(${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) OR (NOT (${diAlias}.input_id ~ '^[0-9]{1,18}$') AND strpos(${diAlias}.input_id, ':') > 1 AND strpos(${diAlias}.input_id, ':') < length(${diAlias}.input_id) AND ${pageAlias}.source_id = split_part(${diAlias}.input_id, ':', 1) AND ${pageAlias}.slug = substr(${diAlias}.input_id, strpos(${diAlias}.input_id, ':') + 1)))`;
-}
-function factDerivationInputPageJoinSql(factAlias, diAlias, pageAlias, opts) {
-  const join = opts?.leftJoin ? "LEFT JOIN" : "JOIN";
-  return `FROM derivation_inputs ${diAlias} ${join} pages ${pageAlias} ON ${factDerivationInputPageMatchSql(diAlias, pageAlias)} WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
-}
-function factRenamedOriginPageArmsSql(factAlias, pageAlias, pageCond, prefix = "elig_rn", extraGuardSql, includeRlsGuard = true) {
-  const prov = factProvenanceSlugSql(factAlias);
-  const guard = extraGuardSql ? `${extraGuardSql} AND ` : "";
-  return [
-    ...includeRlsGuard ? [`SELECT 1 WHERE NOT ${RENAME_TABLES_READABLE_SQL}`] : [],
-    `SELECT 1 FROM slug_aliases ${prefix}a JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}a.source_id AND ${pageAlias}.slug = ${prefix}a.canonical_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_aliases ${prefix}a_any LIMIT 1) AND ${prefix}a.source_id = ${factAlias}.source_id AND ${prefix}a.alias_slug = ${prov} AND ${pageCond}`,
-    `SELECT 1 FROM slug_rename_history ${prefix}h JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}h.source_id AND ${pageAlias}.slug = ${prefix}h.new_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_rename_history ${prefix}h_any LIMIT 1) AND ${prefix}h.source_id = ${factAlias}.source_id AND ${prefix}h.old_slug = ${prov} AND ${pageCond}`
-  ];
-}
-var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
-var init_provenance_slug_sql = __esm(() => {
-  PAGES_READABLE_SQL = tableReadableUnderRlsSql("pages", "elig_pg", { allowRestrictive: true });
-  FACTS_READABLE_SQL = tableReadableUnderRlsSql("facts", "elig_ft", { allowRestrictive: true });
-  SOURCES_READABLE_SQL = tableReadableUnderRlsSql("sources", "elig_src", { allowRestrictive: true });
-  DERIVATION_INPUTS_READABLE_SQL = tableReadableUnderRlsSql("derivation_inputs", "elig_di");
-  SLUG_ALIASES_READABLE_SQL = tableReadableUnderRlsSql("slug_aliases", "elig_sa");
-  SLUG_RENAME_HISTORY_READABLE_SQL = tableReadableUnderRlsSql("slug_rename_history", "elig_srh");
-  RENAME_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["slug_aliases", "slug_rename_history"], "elig_rn");
-  ORIGIN_AUX_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_ox");
-  FACT_PROJECTION_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["fact_withdrawals", "needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fp");
-  FACT_REDERIVE_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fr");
-  ACCESS_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["access_rules", "access_pending_coverage", "access_policy_state"], "elig_ac");
-});
-
 // src/core/quarantine.ts
 function quarantineFilterFragment(pageAlias) {
   return `NOT (COALESCE(${pageAlias}.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')`;
@@ -12120,16 +12167,16 @@ var init_sanitize = __esm(() => {
 });
 
 // src/core/persistence/content-author-schema.ts
-var TRUSTED_IMPORTER_VIAS, CONNECTOR_AUTHOR_KINDS, CONNECTOR_AUTHOR_PREFIX = "connector:", LEGACY_AUTHOR_PREFIX = "legacy:", EXACT_AUTHOR_MARK = "gbrain:exact-author", REMOTE_PRINCIPAL_KINDS, METADATA_OPERATIONS, IMPORT_OPERATIONS, NON_TEXT_FRONTMATTER_KEYS, list = (values) => values.map((value) => `'${value}'`).join(","), NON_TEXT_FRONTMATTER_KEYS_SQL, textFrontmatterSql = (fm) => `CASE WHEN jsonb_typeof(${fm}) = 'object' THEN ${fm} - ${NON_TEXT_FRONTMATTER_KEYS_SQL} ELSE ${fm} END`, strip = (row) => textFrontmatterSql(`${row}.frontmatter`), text = (row) => `(${row}.type, ${row}.title, ${row}.compiled_truth, ${row}.timeline, ${row}.body_generation, ${strip(row)})`, CONTENT_AUTHOR_FUNCTION_SQL, CONTENT_AUTHOR_BACKFILL_SQL, CONTENT_AUTHOR_SCHEMA_SQL;
+var CONNECTOR_AUTHOR_KINDS, CONNECTOR_AUTHOR_PREFIX = "connector:", LEGACY_AUTHOR_PREFIX = "legacy:", EXACT_AUTHOR_MARK = "gbrain:exact-author", REMOTE_PRINCIPAL_KINDS, METADATA_OPERATIONS, IMPORT_OPERATIONS, NON_TEXT_FRONTMATTER_KEYS, list2 = (values) => values.map((value) => `'${value}'`).join(","), NON_TEXT_FRONTMATTER_KEYS_SQL, textFrontmatterSql = (fm) => `CASE WHEN jsonb_typeof(${fm}) = 'object' THEN ${fm} - ${NON_TEXT_FRONTMATTER_KEYS_SQL} ELSE ${fm} END`, strip = (row) => textFrontmatterSql(`${row}.frontmatter`), text = (row) => `(${row}.type, ${row}.title, ${row}.compiled_truth, ${row}.timeline, ${row}.body_generation, ${strip(row)})`, CONTENT_AUTHOR_FUNCTION_SQL, CONTENT_AUTHOR_BACKFILL_SQL, CONTENT_AUTHOR_SCHEMA_SQL;
 var init_content_author_schema = __esm(() => {
   init_utils();
-  TRUSTED_IMPORTER_VIAS = ["cli:transcripts-ingest", "cli:transcripts-archive"];
+  init_importer_vias();
   CONNECTOR_AUTHOR_KINDS = ["google", "imessage", "meetings"];
   REMOTE_PRINCIPAL_KINDS = ["oauth_client", "legacy_token", "local_stdio"];
   METADATA_OPERATIONS = ["add_tag", "remove_tag"];
   IMPORT_OPERATIONS = ["put_page", "submit_job"];
   NON_TEXT_FRONTMATTER_KEYS = [...HASH_EPHEMERAL_FRONTMATTER_KEYS, "tags"];
-  NON_TEXT_FRONTMATTER_KEYS_SQL = `ARRAY[${list(NON_TEXT_FRONTMATTER_KEYS)}]::text[]`;
+  NON_TEXT_FRONTMATTER_KEYS_SQL = `ARRAY[${list2(NON_TEXT_FRONTMATTER_KEYS)}]::text[]`;
   CONTENT_AUTHOR_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_guard_content_author() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
 DECLARE
   declared boolean := NEW.content_author IS NOT NULL AND NEW.content_author_hash IS NULL;
@@ -12152,37 +12199,37 @@ BEGIN
 END $fn$`;
   CONTENT_AUTHOR_BACKFILL_SQL = `WITH remote_requests AS MATERIALIZED (
   SELECT r.source_id, r.slug, r.page_id FROM persistence_requests r
-   WHERE r.principal_kind IN (${list(REMOTE_PRINCIPAL_KINDS)}) AND r.state = 'committed' AND r.operation NOT IN (${list(METADATA_OPERATIONS)})
+   WHERE r.principal_kind IN (${list2(REMOTE_PRINCIPAL_KINDS)}) AND r.state = 'committed' AND r.operation NOT IN (${list2(METADATA_OPERATIONS)})
      AND (r.outcome->>'noop') IS DISTINCT FROM 'true'
 ), remote_versions AS MATERIALIZED (
   SELECT v.page_id FROM page_versions v LEFT JOIN persistence_requests r ON r.id = v.write_request_id
-   WHERE v.write_principal_kind IN (${list(REMOTE_PRINCIPAL_KINDS)}) AND (r.id IS NULL OR r.operation NOT IN (${list(METADATA_OPERATIONS)}))
+   WHERE v.write_principal_kind IN (${list2(REMOTE_PRINCIPAL_KINDS)}) AND (r.id IS NULL OR r.operation NOT IN (${list2(METADATA_OPERATIONS)}))
   UNION
   SELECT v.page_id FROM page_versions v LEFT JOIN persistence_requests r ON r.id = v.archived_write_request_id
-   WHERE v.archived_principal_kind IN (${list(REMOTE_PRINCIPAL_KINDS)}) AND (r.id IS NULL OR r.operation NOT IN (${list(METADATA_OPERATIONS)}))
+   WHERE v.archived_principal_kind IN (${list2(REMOTE_PRINCIPAL_KINDS)}) AND (r.id IS NULL OR r.operation NOT IN (${list2(METADATA_OPERATIONS)}))
 ), candidates AS MATERIALIZED (
   SELECT p.id, p.content_hash AS hash, p.knowledge_revision AS revision, r.id AS request_id, r.principal_kind, r.operation,
          r.intent IS NOT NULL AS has_intent, r.intent->>'ingested_via' AS intent_via, r.intent->>'kind' AS intent_kind, p.revision_write_request_id, p.revision_principal_kind,
          p.ingested_at >= p.updated_at AS untouched,
-         CASE WHEN p.ingested_via IN (${list(TRUSTED_IMPORTER_VIAS)}) THEN p.ingested_via
-              WHEN p.ingested_via IS NULL AND s.config->>'kind' IN (${list(CONNECTOR_AUTHOR_KINDS)}) THEN '${CONNECTOR_AUTHOR_PREFIX}' || (s.config->>'kind') END AS base,
-         s.config->>'kind' IN (${list(CONNECTOR_AUTHOR_KINDS)}) AS connector_source, s.config->>'kind' AS kind
+         CASE WHEN p.ingested_via IN (${list2(TRUSTED_IMPORTER_VIAS)}) THEN p.ingested_via
+              WHEN p.ingested_via IS NULL AND s.config->>'kind' IN (${list2(CONNECTOR_AUTHOR_KINDS)}) THEN '${CONNECTOR_AUTHOR_PREFIX}' || (s.config->>'kind') END AS base,
+         s.config->>'kind' IN (${list2(CONNECTOR_AUTHOR_KINDS)}) AS connector_source, s.config->>'kind' AS kind
     FROM pages p JOIN sources s ON s.id = p.source_id
     LEFT JOIN persistence_requests r ON r.id = p.revision_write_request_id
    WHERE p.content_author IS NULL AND p.content_hash IS NOT NULL
-     AND (p.ingested_via IN (${list(TRUSTED_IMPORTER_VIAS)}) OR s.config->>'kind' IN (${list(CONNECTOR_AUTHOR_KINDS)}) OR r.intent->>'ingested_via' IN (${list(TRUSTED_IMPORTER_VIAS)}))
-     AND (p.revision_principal_kind IS NULL OR p.revision_principal_kind NOT IN (${list(REMOTE_PRINCIPAL_KINDS)}))
+     AND (p.ingested_via IN (${list2(TRUSTED_IMPORTER_VIAS)}) OR s.config->>'kind' IN (${list2(CONNECTOR_AUTHOR_KINDS)}) OR r.intent->>'ingested_via' IN (${list2(TRUSTED_IMPORTER_VIAS)}))
+     AND (p.revision_principal_kind IS NULL OR p.revision_principal_kind NOT IN (${list2(REMOTE_PRINCIPAL_KINDS)}))
      AND NOT EXISTS (SELECT 1 FROM remote_requests x WHERE x.page_id = p.id)
      AND NOT EXISTS (SELECT 1 FROM remote_requests x WHERE x.source_id = p.source_id AND x.slug = p.slug)
      AND NOT EXISTS (SELECT 1 FROM remote_versions x WHERE x.page_id = p.id)
 ), legacy AS (
   SELECT c.id, c.hash, c.revision, CASE
       WHEN c.request_id IS NOT NULL AND c.principal_kind IS DISTINCT FROM 'local_cli' THEN NULL
-      WHEN c.request_id IS NOT NULL AND c.intent_via IN (${list(TRUSTED_IMPORTER_VIAS)}) THEN c.intent_via
+      WHEN c.request_id IS NOT NULL AND c.intent_via IN (${list2(TRUSTED_IMPORTER_VIAS)}) THEN c.intent_via
       WHEN c.request_id IS NOT NULL AND c.operation = 'submit_job' AND c.intent_kind = 'connector_v2_import' AND c.connector_source
         THEN '${CONNECTOR_AUTHOR_PREFIX}' || c.kind
-      WHEN c.request_id IS NOT NULL AND c.has_intent AND c.operation NOT IN (${list(METADATA_OPERATIONS)}) THEN NULL
-      WHEN c.request_id IS NOT NULL AND c.operation NOT IN (${list([...METADATA_OPERATIONS, ...IMPORT_OPERATIONS])}) THEN NULL
+      WHEN c.request_id IS NOT NULL AND c.has_intent AND c.operation NOT IN (${list2(METADATA_OPERATIONS)}) THEN NULL
+      WHEN c.request_id IS NOT NULL AND c.operation NOT IN (${list2([...METADATA_OPERATIONS, ...IMPORT_OPERATIONS])}) THEN NULL
       WHEN c.request_id IS NULL AND c.revision_write_request_id IS NOT NULL
         THEN CASE WHEN c.revision_principal_kind IS NOT DISTINCT FROM 'local_cli' THEN c.base END
       WHEN c.request_id IS NULL AND c.untouched THEN c.base
@@ -14399,14 +14446,6 @@ var init_member_facts = __esm(() => {
   init_principals();
   init_contract();
   init_sync();
-});
-
-// src/core/links-fence.ts
-var MANAGED_LINK_SOURCES;
-var init_links_fence = __esm(() => {
-  init_fence_shared();
-  init_fence_scan();
-  MANAGED_LINK_SOURCES = ["markdown", "frontmatter", "mentions", "wikilink-resolved", "mcp-remote-mention"];
 });
 
 // src/core/write-gate-binding.ts
@@ -23847,7 +23886,7 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
     return null;
   if (!await learningTablePresent(engine))
     return null;
-  const [row] = await engine.executeRaw(`SELECT count(*)::int AS n, count(*) FILTER (WHERE kind IN (${list2(QUESTION_KINDS)}))::int AS q,
+  const [row] = await engine.executeRaw(`SELECT count(*)::int AS n, count(*) FILTER (WHERE kind IN (${list3(QUESTION_KINDS)}))::int AS q,
             (array_agg(run_id::text ORDER BY created_at DESC, id DESC))[1] AS run_id
        FROM learning_items WHERE source_id = $1 AND state = 'pending' AND shown_at IS NULL AND created_at >= $2::timestamptz`, [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()]);
   const count = Number(row?.n ?? 0);
@@ -23862,7 +23901,7 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
     text: `[gbrain] Nightly learning: the brain has ${things} to show the user${questions ? ` (${questions} need a yes or no)` : ""}. ` + `Say "I learned ${things} last night; want them?" and, if they say yes, call the learned tool.`
   };
 }
-var LEARNING_PUSH_KEY = "learning.note.push", list2 = (values) => values.map((v) => `'${v}'`).join(", ");
+var LEARNING_PUSH_KEY = "learning.note.push", list3 = (values) => values.map((v) => `'${v}'`).join(", ");
 var init_push = __esm(() => {
   init_engine_capabilities();
   init_kinds();

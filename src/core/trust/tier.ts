@@ -155,6 +155,8 @@ export interface WriteOrigin {
   /** The agent's declared `content_origin` (validated at admission); `user_said` changes the read label, never the tier. */
   content_origin?: ContentOrigin;
   connector?: string;
+  /** The transcript importer that saved this text as a page edit (`cli:transcripts-ingest`, `cli:transcripts-archive`). */
+  importer?: string;
   source_uri?: string;
   request_id?: string;
   /** #7656: an index-existing trust release whose preview showed and bound the cell fields it raised (doctor trust_release_unpreviewed_fields). */

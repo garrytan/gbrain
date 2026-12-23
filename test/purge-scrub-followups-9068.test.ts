@@ -67,14 +67,14 @@ const candidate = (query: string, slugs: string[], sources: string[]): EvalCandi
 const capturedSlugs = async (engine: BrainEngine, query: string) =>
   (await engine.executeRaw<{ retrieved_slugs: string[] }>('SELECT retrieved_slugs FROM eval_candidates WHERE query = $1', [query])).map(r => r.retrieved_slugs);
 
-async function page(engine: BrainEngine, sourceId: string, slug: string) {
+async function page(engine: BrainEngine, sourceId: string, slug: string, content_author?: string) {
   await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING', [sourceId]);
-  await importFromContent(engine, slug, `---\ntitle: ${slug}\ntype: note\n---\n# ${slug}\n\nBody text ${randomUUID()}.\n`, { noEmbed: true, sourceId });
+  await importFromContent(engine, slug, `---\ntitle: ${slug}\ntype: note\n---\n# ${slug}\n\nBody text ${randomUUID()}.\n`, { noEmbed: true, sourceId, ...(content_author ? { content_author } : {}) });
 }
 
 /** The page and OTHER in `sourceId`, and every store that names the page (traces). */
-async function traced(engine: BrainEngine, sourceId: string, slug: string) {
-  await page(engine, sourceId, slug);
+async function traced(engine: BrainEngine, sourceId: string, slug: string, contentAuthor?: string) {
+  await page(engine, sourceId, slug, contentAuthor);
   await traces(engine, sourceId, slug);
 }
 
@@ -228,7 +228,7 @@ describe('#9068 the batch hard delete scrubs what names the page', () => {
   test('the connector delete (deletePages) scrubs the source\'s rows and leaves other sources and pages', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const engine of engines) {
       const slug = 'notes/connector-item';
-      for (const sourceId of ['default', 'source-b']) await traced(engine, sourceId, slug);
+      for (const sourceId of ['default', 'source-b']) await traced(engine, sourceId, slug, 'connector:meetings');
       const solo = `connector solo ${randomUUID()}`, shared = `connector shared ${randomUUID()}`;
       await engine.logEvalCandidate(candidate(solo, [slug, OTHER], ['default']));
       await engine.logEvalCandidate(candidate(shared, [slug, OTHER], ['default', 'source-b']));
@@ -236,6 +236,8 @@ describe('#9068 the batch hard delete scrubs what names the page', () => {
       await deleteConnectorPage({ engine, sourceId: 'default', managed: null, summary, label: 'Meetings', tag: 'meetings', record: 'database', dir: null },
         `${slug}.md`, 'delete', 'deleted upstream');
       expect(summary.deleted).toBe(1);
+      // #13632: the delete hides the page; the retention purge erases it with its rows.
+      expect((await engine.purgeDeletedPages(0)).slugs).toEqual([slug]);
       expect({ engine: engine.kind, residue: await residue(engine, 'default', slug) }).toEqual({ engine: engine.kind, residue: NONE });
       expect(await residue(engine, 'source-b', slug)).toEqual({ retrieval_event_pages: 1, retrieval_event_links: 1, retrieval_feedback: 2, retrieval_weights: 2,
         context_volunteer_events: 1, mention_gazetteer_entries: 1 });
@@ -273,6 +275,7 @@ describe('#9068 the transcript stale-part delete scrubs what names the part', ()
       const query = `stale part ${randomUUID()}`;
       await engine.logEvalCandidate(candidate(query, [stale, OTHER], ['default']));
       expect((await ingest(session(dir, id, 2))).partsDeleted).toBe(parts - 1);
+      expect((await engine.purgeDeletedPages(0)).slugs).toContain(stale);
       expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id = 'default' AND slug = $1`, [stale])).toHaveLength(0);
       expect({ engine: engine.kind, residue: await residue(engine, 'default', stale) }).toEqual({ engine: engine.kind, residue: NONE });
       expect(await capturedSlugs(engine, query)).toEqual([[OTHER]]);

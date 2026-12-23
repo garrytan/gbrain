@@ -56,8 +56,10 @@ import { assertInlineBody } from './page-body/page-shape.ts';
 import { OperationError } from './ops/contract.ts';
 import { isWriteThroughDisabled } from './write-through.ts';
 import { isSourceDbOnlySlug } from './persistence/source-storage.ts';
-import { keepDeletedPages } from './persistence/sync-delete-tombstones.ts';
 import { neutralizeOutsideText } from './outside-content.ts';
+import { CONNECTOR_AUTHOR_PREFIX } from './persistence/content-author-schema.ts';
+import { softDeleteSourcePages } from './persistence/source-delete-tombstones.ts';
+import { markUnclearText } from './persistence/source-delete-hold.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -953,7 +955,8 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   if (existing) assertInlineBody(existing, 'GitHub connector materialization');
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
   if (databaseOnly) return { ...await importPage(deps, filePath, activePack, rel, content), created: !existing };
-  const guard = await replaceableFile(deps.engine, deps.sourceId, slug, filePath);
+  // A file left by a deletion at the source holds the user's own text (#13395), so the item's hidden page must not vouch for it.
+  const guard = await replaceableFile(deps.engine, deps.sourceId, slug, filePath, undefined, { skipGoneAtSource: true });
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
@@ -990,13 +993,11 @@ async function importPage(
 ): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped' }> {
   const { importFile, importFromContent } = await import('./import-file.ts');
   const rel = relPathOverride ?? relative(deps.cfg.dir, filePath).replace(/\\/g, '/');
-  const opts = {
-    noEmbed: true, // embeddings handled by the size gate below, like sync
-    sourceId: deps.sourceId,
-    activePack,
-  };
+  const opts = { noEmbed: true, sourceId: deps.sourceId, activePack }; // embeddings handled by the size gate below, like sync
+  // importFile names no connector, so it can't tell that a source is about to replace this text.
+  if (content === undefined) await markUnclearText(deps.engine, deps.sourceId, slugifyPath(rel));
   const result = content === undefined ? await importFile(deps.engine, filePath, rel, opts)
-    : await importFromContent(deps.engine, slugifyPath(rel), content, { ...opts, sourcePath: rel, preserveGateMarkers: true, holdNoncanonicalPrivate: true });
+    : await importFromContent(deps.engine, slugifyPath(rel), content, { ...opts, content_author: `${CONNECTOR_AUTHOR_PREFIX}github`, sourcePath: rel, preserveGateMarkers: true, holdNoncanonicalPrivate: true });
   if (result.status === 'error' || result.error) {
     throw new Error(result.error ?? `Import failed for ${rel}`);
   }
@@ -1050,7 +1051,7 @@ async function deleteStalePages(
     // We own these files (unlike git sources): remove them so a re-add of
     // the same number starts from a clean page.
     const removeFiles = await planItemFileRemovals(deps, batch.flatMap(slug => bySlug.get(slug) ? [{ relPath: bySlug.get(slug)!, slugs: [slug] }] : []));
-    if (!await keepDeletedPages(deps.engine, deps.sourceId, batch)) await deps.engine.deletePages(batch, { sourceId: deps.sourceId });
+    await softDeleteSourcePages(deps.engine, deps.sourceId, batch, { deletedBy: 'github' });
     removeFiles();
   }
   summary.deleted += plan.staleSlugs.length;
@@ -1422,7 +1423,7 @@ async function refreshSingleItem(
     }
     const removeFile = await planItemFileRemovals(deps, [{ relPath: relative(deps.cfg.dir, filePath).replace(/\\/g, '/'), slugs: [slug] }]);
     if (rows.length > 0) {
-      if (!await keepDeletedPages(deps.engine, deps.sourceId, [slug])) await deps.engine.deletePages([slug], { sourceId: deps.sourceId });
+      await softDeleteSourcePages(deps.engine, deps.sourceId, [slug], { deletedBy: 'github' });
       summary.deleted += rows.length;
     }
     removeFile();

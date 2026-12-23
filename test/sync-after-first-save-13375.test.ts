@@ -36,6 +36,7 @@ import { acquireWorktree, getWorktreeBinding } from '../src/core/persistence/own
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { keepingDeletions, SYNC_DELETE_TOMBSTONE_OP } from '../src/core/persistence/sync-delete-tombstones.ts';
+import { SOURCE_DELETE_TOMBSTONE_OP } from '../src/core/persistence/source-delete-hold.ts';
 import { loadActivationPendingSourceIds } from '../src/core/sync-policy.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -429,7 +430,7 @@ describe('sync after the first save on a brain with managed writing off (#13375)
   const purgeAfter73Hours = async (engine: BrainEngine) => {
     await engine.executeRaw("UPDATE pages SET deleted_at = deleted_at - interval '73 hours' WHERE deleted_at IS NOT NULL");
     await engine.executeRaw(`UPDATE op_checkpoints c SET completed_keys = jsonb_set(c.completed_keys, '{0,deleted_at}', to_jsonb(p.deleted_at)) FROM pages p
-      WHERE c.op=$1 AND p.id::text = c.fingerprint AND p.deleted_at IS NOT NULL`, [SYNC_DELETE_TOMBSTONE_OP]);
+      WHERE c.op IN ($1, $2) AND p.id::text = c.fingerprint AND p.deleted_at IS NOT NULL`, [SYNC_DELETE_TOMBSTONE_OP, SOURCE_DELETE_TOMBSTONE_OP]);
     return purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
   };
 
@@ -515,7 +516,7 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     expect((await purgeAfter73Hours(engine)).slugs).toEqual([]);
   }), TIMEOUT);
 
-  test('a connector keeps what it deletes under a claim no record explains, and deletes as before under a recorded one', () => brain({ git: true }, async b => {
+  test('a connector keeps what it deletes under a claim no record explains, and hides as before under a recorded one', () => brain({ git: true }, async b => {
     const { engine, home } = b;
     const dir = join(home, 'widgets'); mkdirSync(dir);
     await engine.executeRaw("INSERT INTO sources (id, name, local_path) VALUES ('widgets', 'widgets', $1)", [dir]);
@@ -538,7 +539,11 @@ describe('sync after the first save on a brain with managed writing off (#13375)
 
     await engine.setConfig(CLAIM_ORIGINS_KEY, JSON.stringify({ [(await getWorktreeBinding(engine, 'widgets'))!.source_incarnation]: 'save' }));
     expect((await gone(2)).deleted).toBe(1);
-    expect(await engine.executeRaw("SELECT slug FROM pages WHERE source_id='widgets' ORDER BY slug")).toEqual([{ slug: 'gh/acme-example/widgets/1' }]);
+    // #13632: a page the user saved himself is hidden and held for that alone; nothing asks to review the sync.
+    expect(await engine.getPage('gh/acme-example/widgets/2', { sourceId: 'widgets' })).toBeNull();
+    const held = await purgeAfter73Hours(engine);
+    expect([held.slugs, held.blocked]).toEqual([[], []]);
+    expect(await engine.executeRaw("SELECT slug FROM pages WHERE source_id='widgets' AND deleted_at IS NOT NULL")).toEqual([{ slug: 'gh/acme-example/widgets/2' }]);
   }), TIMEOUT);
 
   test('every other connector delete keeps its pages the same way', () => brain({ git: true }, async b => {
@@ -552,7 +557,7 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     await keepingDeletions(true, async () => {
       await deletePageByRelPath({ engine, sourceId: 'default', managed: null, cfg: { dir: home } } as unknown as GoogleSyncDeps, 'calendar/event-one.md', { deleted: 0 } as GoogleSyncSummary);
       await deleteConnectorPage(ctx, 'meetings/meeting-one.md', 'remove', 'gone');
-      await deleteConnectorPage(ctx, 'contacts/contact-one.md', 'remove', 'gone', { soft: true });
+      await deleteConnectorPage(ctx, 'contacts/contact-one.md', 'remove', 'gone');
     });
     const kept = await purgeAfter73Hours(engine);
     expect(kept.slugs).toEqual([]);

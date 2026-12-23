@@ -15,6 +15,9 @@ export function assertPurgeParams(params: Record<string, unknown>, remote: boole
   if (params.concept_hold !== undefined && (params.retention !== true || remote !== false)) {
     throw opError('invalid_params', 'concept_hold is internal to the concept rebuild\'s retention purge.', 'Omit concept_hold; concept synthesis sets it.');
   }
+  if (params.source_deleted !== undefined && (typeof params.source_deleted !== 'string' || params.purge === true || remote !== false)) {
+    throw opError('invalid_params', 'source_deleted is internal to an importer whose item is gone at the source.', 'Omit source_deleted; the importer sets it.');
+  }
   if (params.automatic_retention !== undefined && (params.automatic_retention !== true || params.retention !== true || remote !== false)) {
     throw opError('invalid_params', 'automatic_retention is internal to the trusted local automatic retention purge.', 'Omit automatic_retention; automatic maintenance sets it.');
   }
