@@ -308,13 +308,10 @@ async function resolveDeferredReservedTwins(
   }
 }
 
-async function matchHeldUndoneRename(engine: BrainEngine, level: ShadowLevel, entry: ShadowPath, undoneOrigins: ReadonlyMap<string, SyncRename>,
-  gitRenames: () => Promise<{ map: Map<string, { from: string; identityHead?: string }> | null }>): Promise<SyncRename | undefined> {
+async function matchHeldUndoneRename(engine: BrainEngine, level: ShadowLevel, entry: ShadowPath, undoneOrigins: ReadonlyMap<string, SyncRename>): Promise<SyncRename | undefined> {
   const fromApply = undoneOrigins.get(entry.path);
   if (fromApply) return fromApply;
-  if (!level.heldUndoneRenames.length) return undefined;
-  const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldUndoneRenames.find(row => row.path === path)?.rename;
-  const held = heldAt(entry.path) ?? heldAt((await gitRenames()).map?.get(entry.path)?.from);
+  const held = level.heldUndoneRenames.find(row => row.path === entry.path)?.rename;
   if (!held) return undefined;
   const origin = await engine.readPageSnapshot(held.slug, { sourceId: level.sourceId, includeDeleted: true });
   return origin && origin.page.id === held.pageId && origin.page.deleted_at == null && origin.page.source_path != null
@@ -399,7 +396,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const importByPath = new Map(imports.map(entry => [entry.path, entry]));
   const gitRenames = () => renames ??= (async () => {
     const reservedDest = new Map<string, string>();
-    if (!deleteEntries.size && !level.heldRenames.length && !level.heldUndoneRenames.length) return { map: null, reservedDest };
+    if (!deleteEntries.size && !level.heldRenames.length) return { map: null, reservedDest };
     const result = await readPassGitRenames(engine, level);
     downgrades.push(...result.downgrades);
     if (result.map) {
@@ -423,7 +420,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     }
     return null;
   };
-  const matchHeldUndone = (entry: ShadowPath) => matchHeldUndoneRename(engine, level, entry, undoneOrigins, gitRenames);
+  const matchHeldUndone = (entry: ShadowPath) => matchHeldUndoneRename(engine, level, entry, undoneOrigins);
   const matchLiveRename = async (entry: ShadowPath): Promise<{ gone: ShadowPath; identityHead?: string; deferred?: undefined; reserved?: undefined } | { gone?: undefined; deferred: ShadowPath; reserved: string } | null> => {
     const moved = (leavingAt.get(entry.state.level ?? '') ?? []).filter(gone => deleteEntries.has(gone.path) && !renamed.has(gone.path));
     const twins = twinsAt.get(entry.state.level) ?? 0;

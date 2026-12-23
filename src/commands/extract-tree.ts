@@ -320,7 +320,7 @@ export async function loadPreservedLinkTargets(
   let heldOrigins = new Set<string>();
   try {
     const listed = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
-    heldOrigins = new Set((listed[0]?.holds ?? []).flatMap(record => { const r = record.meta.rename_from ?? record.meta.undone_from; return r ? [r.sourcePath] : []; }));
+    heldOrigins = new Set((listed[0]?.holds ?? []).flatMap(record => [record.meta.rename_from, record.meta.undone_from].flatMap(r => r ? [r.sourcePath] : [])));
   } catch (err) {
     rethrowCapabilityRefusal(err);
     if (!isMissingSchemaObject(err, 'table', ['op_checkpoints', 'sources'])) throw err;

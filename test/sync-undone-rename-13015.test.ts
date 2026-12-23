@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
@@ -430,5 +430,74 @@ for (const backend of testBackends()) describe(`${backend}: an undone rename bri
     expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
     expect((await survivedById(b, newer)).n).toBe(1);
     expect(await versionCount(b, newer)).toBeGreaterThanOrEqual(versionsBefore);
+  }), 240_000);
+
+  test('p15-ov1: restored copy of a deleted page does not steal an origin away from a confirmed Git move to another destination', brain({ [OLD]: PLAN }, async b => {
+    const old = await idOf(b, 'notes/old');
+    await b.git('rm', '-q', OLD); await b.land();
+    b.write(NEW, PLAN); await b.land();
+    const src = await idOf(b, 'notes/new');
+    await attachRaw(b, 'notes/new', 'git-move-owner');
+    b.write(OLD, PLAN); await b.commit();
+    await b.git('mv', NEW, NEWER);
+    b.write(NEWER, EDITED);
+    expect(await b.sync({ workingTree: true })).toMatchObject({ renamed: 1, deleted: 0 });
+    expect(await b.kept('notes/newer')).toEqual({ id: src, raw: 1, grades: 0 });
+    expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
+  }), 240_000);
+
+  test('p15-ov2: split undo under sync.max_deletes=0 still protects distinct tag-only page versions from automatic purge', brain({ [OLD]: PLAN }, async b => {
+    const old = await idOf(b, 'notes/old');
+    await b.git('rm', '-q', OLD); await b.land();
+    b.write(NEW, PLAN); await b.land();
+    const copy = await idOf(b, 'notes/new');
+    await clearRecords(b, copy);
+    b.write(NEW, PLAN.replace('title: Plan\n', 'title: Plan\ntags: [first-tag]\n')); await b.land();
+    b.write(NEW, PLAN.replace('title: Plan\n', 'title: Plan\ntags: [first-tag, second-tag]\n')); await b.land();
+    const versionsBefore = await versionCount(b, copy);
+    expect(versionsBefore).toBeGreaterThanOrEqual(2);
+    await b.git('mv', NEW, OLD); await b.commit();
+    await b.engine.setConfig('sync.max_deletes', '0');
+    await b.sync();
+    expect(await b.pages()).toContain(`${old} notes/old`);
+    expect(await b.pages()).toContain(`${copy} notes/new`);
+    await b.engine.setConfig('sync.max_deletes', '50');
+    await b.sync({ full: true });
+    expect(await b.pages()).toContain(`[${copy} notes/new]`);
+    const heldRows = await readUnreviewedSyncTombstones(b.engine, 0);
+    expect(heldRows.some(r => r.id === copy && r.has_live_twin)).toBe(true);
+    expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
+    expect((await survivedById(b, copy)).n).toBe(1);
+    expect(await versionCount(b, copy)).toBeGreaterThanOrEqual(versionsBefore);
+  }), 240_000);
+
+  test('p15-rt1: sync-deleted page brought back by a commit still revives in committed mode when absent from disk', brain({ [OLD]: PLAN }, async b => {
+    const old = await idOf(b, 'notes/old');
+    await b.git('rm', '-q', OLD); await b.land();
+    b.write(OLD, PLAN); await b.commit();
+    const root = (await b.git('rev-parse', '--show-toplevel')).trim();
+    unlinkSync(join(root, OLD));
+    await b.sync();
+    expect(await b.pages()).toContain(`${old} notes/old`);
+    const holds = (await readGitSourceHolds(b.engine, { sourceIds: ['default'] }))[0]?.holds ?? [];
+    expect(holds).toHaveLength(0);
+  }), 240_000);
+
+  test('p15-rt2: dirty undone destination held during sync.admission=imports_only records undone_from and keeps origin live once admission resumes', brain({ [OLD]: PLAN, [NEW]: OTHER }, async b => {
+    const old = await idOf(b, 'notes/old'), newer = await idOf(b, 'notes/new');
+    await damagedByOlderGbrain(b, EDITED);
+    await clearRecords(b, newer);
+    await b.git('mv', NEW, OLD); await b.commit();
+    b.write(OLD, `${EDITED}\nPaused dirty edit.\n`);
+    await b.engine.setConfig('sync.admission', 'imports_only');
+    await b.sync();
+    const holds = (await readGitSourceHolds(b.engine, { sourceIds: ['default'] }))[0]?.holds ?? [];
+    expect(holds).toHaveLength(1);
+    expect(holds[0]).toMatchObject({ path: OLD, code: 'worktree_dirty' });
+    expect((holds[0]!.meta as { undone_from?: { pageId: number } }).undone_from?.pageId).toBe(newer);
+    await b.engine.setConfig('sync.admission', 'normal');
+    await b.sync();
+    expect(await b.pages()).toContain(`${newer} notes/new`);
+    expect(await b.pages()).toContain(`[${old} notes/old]`);
   }), 240_000);
 });

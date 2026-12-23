@@ -465,12 +465,12 @@ async function resolveTombstoneRenameTargets(
       destDirty = dirty !== null && !CLEAN_TOMBSTONE_DIRTY.has(dirty);
     }
     if (destDirty) settleAs(candidate.entry, { cls: 'dirty', settled: false, action: 'hold', classAction: 'repair', state: undefined, side: undefined, restored: undefined });
+    undoneOrigins.set(candidate.entry.path, { sourcePath: passEntryPaths(level, orig.path).sourcePath, slug: orig.slug, pageId: livePageId, revision: orig.revision });
     if (candidate.entry.result.inFlight || candidate.entry.state.openWork || orig.result.inFlight || orig.state.openWork) {
       confirmedOrigins.add(originPath);
       return true;
     }
     if (input.admission === 'normal') {
-      undoneOrigins.set(candidate.entry.path, { sourcePath: passEntryPaths(level, orig.path).sourcePath, slug: orig.slug, pageId: livePageId, revision: orig.revision });
       confirmedOrigins.add(originPath);
       settleAs(orig, { settled: false, action: 'hold', classAction: 'repair' });
     }
@@ -570,10 +570,11 @@ async function resolveTombstoneRenameTargets(
       if (!isEligibleCandidate(candidate)) continue;
       const { entry } = candidate;
       const exact = leavingAt.get(entry.state.level ?? '') ?? [];
-      if (exact.length === 1 && !claimedOrigins.has(exact[0]!.path) && (twinsAt.get(entry.state.level) ?? 0) === 1 && !await undoes(candidate, exact[0]!.path)) {
+      if (exact.length === 1 && !claimedOrigins.has(exact[0]!.path) && (twinsAt.get(entry.state.level) ?? 0) === 1) {
         const reserved = gitReservedDest.get(exact[0]!.path);
-        if (!reserved || reserved === entry.path || losingClaimPaths.has(reserved)) await applyMatch(candidate, exact[0]!.path);
-        else deferredReserved.push({ candidate, originPath: exact[0]!.path, reserved });
+        if (!reserved || reserved === entry.path || losingClaimPaths.has(reserved)) {
+          if (!await undoes(candidate, exact[0]!.path)) await applyMatch(candidate, exact[0]!.path);
+        } else deferredReserved.push({ candidate, originPath: exact[0]!.path, reserved });
       }
     }
     for (let progressed = true; progressed && deferredReserved.length;) {
@@ -581,7 +582,11 @@ async function resolveTombstoneRenameTargets(
       for (let i = deferredReserved.length - 1; i >= 0; i--) {
         const { candidate, originPath, reserved } = deferredReserved[i]!;
         if (!isEligibleCandidate(candidate) || claimedOrigins.has(originPath)) { deferredReserved.splice(i, 1); continue; }
-        if (losingClaimPaths.has(reserved)) { deferredReserved.splice(i, 1); await applyMatch(candidate, originPath); progressed = true; }
+        if (losingClaimPaths.has(reserved)) {
+          deferredReserved.splice(i, 1);
+          if (!await undoes(candidate, originPath)) await applyMatch(candidate, originPath);
+          progressed = true;
+        }
       }
     }
   };

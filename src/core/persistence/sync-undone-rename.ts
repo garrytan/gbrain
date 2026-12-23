@@ -125,7 +125,7 @@ export function undoesRename(engine: BrainEngine, level: Level, deletedId: numbe
                 CASE WHEN EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = l.id) THEN
                   EXISTS (
                     SELECT 1 FROM (
-                      SELECT content_hash, compiled_truth, timeline, title, type, frontmatter
+                      SELECT content_hash, compiled_truth, timeline, title, type, frontmatter, tags
                         FROM page_versions WHERE page_id = l.id ORDER BY id ASC LIMIT 1
                     ) v0
                     WHERE v0.content_hash = d.content_hash
@@ -134,7 +134,10 @@ export function undoesRename(engine: BrainEngine, level: Level, deletedId: numbe
                            AND COALESCE(v0.timeline, '') = COALESCE(d.timeline, '')
                            AND COALESCE(v0.title, '') = COALESCE(d.title, '')
                            AND COALESCE(v0.type, '') = COALESCE(d.type, '')
-                           AND COALESCE(v0.frontmatter, '{}'::jsonb) = COALESCE(d.frontmatter, '{}'::jsonb))
+                           AND COALESCE(v0.frontmatter, '{}'::jsonb) = COALESCE(d.frontmatter, '{}'::jsonb)
+                           AND (jsonb_typeof(v0.tags) IS DISTINCT FROM 'array'
+                                OR COALESCE((SELECT array_agg(DISTINCT vt ORDER BY vt) FROM jsonb_array_elements_text(v0.tags) AS vt), ARRAY[]::text[])
+                                 = COALESCE((SELECT array_agg(DISTINCT dt.tag ORDER BY dt.tag) FROM tags dt WHERE dt.page_id = d.id), ARRAY[]::text[])))
                   )
                 ELSE l.content_hash = d.content_hash
                 END

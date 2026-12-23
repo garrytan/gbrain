@@ -555,7 +555,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const retry = new Set(company ? [] : await readGitHoldRetryPaths(engine, sourceId, incarnation));
   const toGitPath = (path: string) => scope ? `${scope}/${path}` : path;
   const holdByPath = new Map(holds.map(hold => [hold.path, hold]));
-  const holdRenameOrigins = new Set(holds.flatMap(hold => { const r = hold.meta.rename_from ?? hold.meta.undone_from; return r ? [syncOriginPath(r.sourcePath)] : []; }));
+  const holdRenameOrigins = new Set(holds.flatMap(hold => [hold.meta.rename_from, hold.meta.undone_from].flatMap(r => r ? [syncOriginPath(r.sourcePath)] : [])));
   // #5032: a ':' path has no file on Windows. Each eligible one gets a named
   // refusal and takes no part in this run, including the origin checks below.
   // A deletion or rename touching one is refused on both sides, so the page
