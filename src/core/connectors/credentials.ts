@@ -86,9 +86,9 @@ function ensureDir(gbrainHome?: string): void {
   }
 }
 
-function writeCredentialAtomic(target: string, cred: ConnectorCredential, gbrainHome?: string): void {
+function writeCredentialAtomic(target: string, cred: ConnectorCredential, assertHeld: () => void, gbrainHome?: string): void {
   ensureDir(gbrainHome);
-  atomicWriteFileSync(target, JSON.stringify(cred, null, 2) + '\n', { mode: 0o600 });
+  atomicWriteFileSync(target, JSON.stringify(cred, null, 2) + '\n', { mode: 0o600, afterStagingFlush: assertHeld });
 }
 
 function unlinkCredentialFile(target: string): boolean {
@@ -114,8 +114,8 @@ export function saveCredential(cred: ConnectorCredential, gbrainHome?: string): 
   ensureDir(gbrainHome);
   const target = credentialPath(cred.provider, gbrainHome);
   assertSecretFileUncommitted(target);
-  withVaultLock(target, () => {
-    writeCredentialAtomic(target, withNextGeneration(cred, gbrainHome), gbrainHome);
+  withVaultLock(target, (assertHeld) => {
+    writeCredentialAtomic(target, withNextGeneration(cred, gbrainHome), assertHeld, gbrainHome);
   });
 }
 
@@ -129,8 +129,8 @@ export async function saveCredentialAsync(
   assertSecretFileUncommitted(target);
   await withVaultLockAsync(
     target,
-    () => {
-      writeCredentialAtomic(target, withNextGeneration(cred, opts?.gbrainHome), opts?.gbrainHome);
+    (assertHeld) => {
+      writeCredentialAtomic(target, withNextGeneration(cred, opts?.gbrainHome), assertHeld, opts?.gbrainHome);
     },
     opts?.waitMs,
   );
@@ -151,7 +151,7 @@ export async function commitConnectorCredentialAsync(
   if (!opts?.preserveGeneration) assertSecretFileUncommitted(target);
   return withVaultLockAsync(
     target,
-    () => {
+    (assertHeld) => {
       const existing = loadCredential(cred.provider, opts?.gbrainHome);
       const currentGen = existing ? (existing.grantGeneration ?? 0) : null;
       if (opts?.expectedGeneration !== undefined && currentGen !== opts.expectedGeneration) {
@@ -174,7 +174,7 @@ export async function commitConnectorCredentialAsync(
             grantGeneration: nextGen,
           }
         : { ...cred, grantGeneration: nextGen };
-      writeCredentialAtomic(target, saved, opts?.gbrainHome);
+      writeCredentialAtomic(target, saved, assertHeld, opts?.gbrainHome);
       return saved;
     },
     opts?.waitMs,
@@ -198,9 +198,10 @@ export function loadCredential(provider: CredentialProviderName, gbrainHome?: st
 export function deleteCredential(provider: CredentialProviderName, gbrainHome?: string): boolean {
   ensureDir(gbrainHome);
   const target = credentialPath(provider, gbrainHome);
-  return withVaultLock(target, () => {
+  return withVaultLock(target, (assertHeld) => {
     const existing = loadCredential(provider, gbrainHome);
     const watermark = readGenerationWatermark(provider, gbrainHome);
+    assertHeld();
     const deleted = unlinkCredentialFile(target);
     if (deleted) {
       writeGenerationWatermark(provider, Math.max(existing?.grantGeneration ?? 1, watermark), gbrainHome);
@@ -218,7 +219,7 @@ export async function deleteCredentialAsync(
   const target = credentialPath(provider, opts?.gbrainHome);
   return withVaultLockAsync(
     target,
-    () => {
+    (assertHeld) => {
       const existing = loadCredential(provider, opts?.gbrainHome);
       if (opts?.expectedGeneration !== undefined) {
         const currentGen = existing ? (existing.grantGeneration ?? 0) : null;
@@ -230,6 +231,7 @@ export async function deleteCredentialAsync(
         }
       }
       const watermark = readGenerationWatermark(provider, opts?.gbrainHome);
+      assertHeld();
       const deleted = unlinkCredentialFile(target);
       if (deleted) {
         writeGenerationWatermark(provider, Math.max(existing?.grantGeneration ?? 1, watermark), opts?.gbrainHome);
