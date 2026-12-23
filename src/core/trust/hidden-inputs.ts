@@ -82,7 +82,7 @@ function runs(row: string): string[] {
  * shows (`sanitizeRemoteBody`) and a take held by world, and the text after a fence that doesn't end. A table row is
  * given as its number and claim, so that cells which every row has don't count, unless it has more cells than its header.
  */
-function hiddenLines(body: string, held: ReadonlySet<number> | undefined): string[] {
+export function hiddenLines(body: string, held?: ReadonlySet<number>): string[] {
   const lines = (text: string, open: ReadonlyArray<{ rowNum: number; claim: string }> = [], reserved: readonly number[] = []) => {
     let [claim, width] = [1, Infinity];
     return text.replace(FENCE_MARKER_RE, '').split('\n').flatMap(line => {

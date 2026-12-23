@@ -20,24 +20,27 @@ export async function atomFenceRowsCheck(engine: BrainEngine, sourceIds?: string
     const bySource: Array<{ source_id: string; count: number }> = [];
     let originUnread = 0;
     let eventsUnmatched = 0;
+    let notesAddedTo = 0;
     const deletedBySource: Array<{ source_id: string; count: number }> = [];
     for (const source of sources) {
       const scan = await findAtomFenceRows(engine, [source], { timeoutMs: PLAN_STATEMENT_MS });
       originUnread += scan.origin_unread;
       eventsUnmatched += scan.unmatched.length;
+      notesAddedTo += scan.notes.length;
       if (scan.deleted.length) deletedBySource.push({ source_id: source, count: scan.deleted.length });
       if (scan.atoms.length) bySource.push({ source_id: source, count: scan.atoms.length });
     }
     const count = bySource.reduce((sum, row) => sum + row.count, 0);
     const deleted = deletedBySource.reduce((sum, row) => sum + row.count, 0);
-    const details = { count, by_source: bySource, origin_unread: originUnread, ...(eventsUnmatched ? { events_unmatched: eventsUnmatched } : {}), ...(deleted ? { events_deleted: deleted } : {}), repair: 'atom-fence-rows', docs: DOCS };
+    const details = { count, by_source: bySource, origin_unread: originUnread, ...(eventsUnmatched ? { events_unmatched: eventsUnmatched } : {}), ...(deleted ? { events_deleted: deleted } : {}), ...(notesAddedTo ? { notes_added_to: notesAddedTo } : {}), repair: 'atom-fence-rows', docs: DOCS };
     const uncertain = [
       ...(eventsUnmatched ? [`${eventsUnmatched} event(s), loop(s) or synthesis page(s) come from such rows or a page that holds them and repeat none word for word, but may in other words`] : []),
       ...(originUnread ? [`${originUnread} atom(s), event(s) or loop(s) come from pages stored in segments and were not compared`] : []),
     ].join('; ');
+    const notes = notesAddedTo ? ` The dream cycle added text to ${notesAddedTo} note(s) from a conversation other readers don't get. gbrain repair atom-fence-rows --source <id> --json lists them and leaves them as they are; the user decides about each one.` : '';
     const open = uncertain ? ` Not certain: ${uncertain}. ${eventsUnmatched ? 'gbrain repair atom-fence-rows --source <id> --json lists the ones to read.' : 'Nothing lists those; read them yourself if their pages hold private rows.'}` : '';
     if (!count && !deleted) {
-      return { name, status: 'ok', details, message: `Nothing gbrain wrote for other readers carries a fence row they don't get${uncertain ? ' word for word' : ''}.${open}` };
+      return { name, status: 'ok', details, message: `Nothing gbrain wrote for other readers carries a fence row they don't get${uncertain ? ' word for word' : ''}.${open}${notes}` };
     }
     const preview = ['gbrain', 'repair', 'atom-fence-rows', '--source', (bySource[0] ?? deletedBySource[0])!.source_id, '--json'];
     const found = [
@@ -48,7 +51,7 @@ export async function atomFenceRowsCheck(engine: BrainEngine, sourceIds?: string
         + `(${deletedBySource.map(row => `${row.source_id}: ${row.count}`).join('; ')}); restore one to narrow it.`] : []),
     ].join(' ');
     return { name, status: 'warn', details,
-      message: `${found}${open}`,
+      message: `${found}${open}${notes}`,
       fix: agentFix(preview, 'Lists each one with its source page and the fence row kinds and numbers it carries, and prints the apply command bound to that set; '
         + 'it writes nothing. Hiding them is the user\'s call: show them the preview before running the apply.', name, { docs: DOCS }) };
   } catch (error) {

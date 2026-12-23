@@ -814,6 +814,7 @@ src/core/trust/held-removals.ts	heldRow	sql	SEGW	inline body only; acceptHeldRem
 src/core/trust/hidden-inputs.ts	quotesHiddenRows	field	INLINE	reads the inline text of the few pages one prompt quoted, only when it names a fence; a segmented page (compiled_truth NULL) is never read and counts as hidden when all of it or a fence marker was in the prompt
 src/core/trust/hidden-inputs.ts	quotesHiddenRows	sql	INLINE	reads the inline text of the few pages one prompt quoted, only when it names a fence; a segmented page (compiled_truth NULL) is never read and counts as hidden when all of it or a fence marker was in the prompt
 src/core/trust/label-lowerings.ts	listLabelLowerings	sql	INLINE	read-only listing compares inline bodies in SQL (no body leaves the database); a segmented page or version (compiled_truth NULL) is classed unreadable
+src/core/trust/origin-pages.ts	originsAsRead	sql	INLINE	compares a hash of the inline body in SQL (no body leaves the database); a segmented page (compiled_truth NULL) never matches and counts as hidden
 src/core/trust/page-handlers.ts	markdownWithoutMarker	call:serializeMarkdown	SEGW	
 src/core/trust/page-handlers.ts	markdownWithoutMarker	field	SEGW	
 src/core/trust/page-handlers.ts	plannedProvenanceRestore	call:serializeMarkdown	SEGW	refuses a segmented page (assertInlineBody); gbrain repair provenance lists segmented pages needs_review

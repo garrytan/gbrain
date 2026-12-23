@@ -515,7 +515,7 @@ export async function postprocessManagedSynthesis(
     let restrictedOutput = false;
     try { await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, output.request)); } catch (error) {
       if (error instanceof OperationError && error.code === 'page_not_found'
-        && isLocalDreamChild(output.request, authority) && !await hasLiveStdioMemberBinding(engine)) {
+        && isLocalDreamChild(output.request, authority) && (Array.isArray(output.request.intent?.origin_pages) || !await hasLiveStdioMemberBinding(engine))) {
         await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, output.request, false, { pageVisibility: false }));
         await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, { ...output.request, operation: 'submit_job', authority: authority.writer }));
         restrictedOutput = true;

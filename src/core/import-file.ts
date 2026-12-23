@@ -55,6 +55,7 @@ import { addPageTags } from './page-state/tags.ts';
 import { computeEffectiveDate, fallbackCreatedAt, isValidTimeZone } from './effective-date.ts';
 import { MARKDOWN_CHUNKER_VERSION } from './chunkers/recursive.ts';
 import { logSlugFallback } from './audit-slug-fallback.ts';
+import { limitToOrigins, type OriginPage } from './trust/origin-pages.ts';
 import { isEmbedSkipped } from './embed-skip.ts';
 import {
   buildContextualPrefix,
@@ -314,6 +315,7 @@ export async function importFromContent(
      * (`stripGateOwnedMarkers`, import-screen.ts). Local put_page does not.
      */
     preserveGateMarkers?: boolean;
+    originPages?: readonly OriginPage[]; // the pages this page is written from (limitToOrigins)
     /**
      * Threaded to `tx.putPage` as its empty-overwrite escape hatch (the
      * engine refuses to blank a non-empty body otherwise). Only two callers
@@ -430,6 +432,7 @@ export async function importFromContent(
     const existing = opts.prepare ? existingSnapshot?.page ?? null : await materializedPage(engine, await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true }));
     if (opts.expectedBaseRevision !== undefined) assertPageRevision(existing ? { revision: existing.knowledge_revision! } : null, { expectedRevision: opts.expectedBaseRevision });
     if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
+    await limitToOrigins(engine, slug, parsed.frontmatter, existing?.deleted_at ? null : existing?.frontmatter, opts.originPages, sourceId);
     if (opts.preserveDbOnlyFences === true && existing && !existing.deleted_at) carryStoredDbOnlyLabels(parsed.frontmatter, existing.frontmatter);
 
     const collisionOwner = collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath);

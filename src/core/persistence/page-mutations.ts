@@ -746,6 +746,8 @@ export async function preparePageAdmission(ctx: OperationContext,
     intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug);
   }
   if (input.operation === 'put_page') await normalizeSubagentPageInput(ctx, intent);
+  delete intent.origin_pages; // Server-set only: the pages a trusted child writes from.
+  if (input.operation === 'put_page' && ctx.viaSubagent === true && ctx.originPages?.length) intent.origin_pages = ctx.originPages;
   const typeWarning = input.operation === 'put_page' && input.managedFileImport !== true
     ? await undeclaredPageTypeWarning(ctx, { ...intent, slug }, sourceId) : null;
   if (input.operation === 'capture' && ctx.remote !== false && typeof p.content === 'string') {

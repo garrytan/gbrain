@@ -1252,8 +1252,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   }
   const storedTier = snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   // Detect an exact canonical no-op before ingestion can invoke any provider.
-  // Revision/identity checks above still apply to stale identical replacements.
-  if (snapshot && (snapshot.page.deleted_at != null) === targetDeleted && typeof content === 'string') {
+  // Revision/identity checks above still apply to stale identical replacements. A page with origins goes on to the import, which may close it.
+  if (snapshot && (snapshot.page.deleted_at != null) === targetDeleted && typeof content === 'string' && !Array.isArray(p.origin_pages)) {
     const incoming = parseMarkdown(content,row.slug,{ activePack });
     resolveParsedSubtype(incoming, snapshot.page);
     const tags = versionTags ?? [...new Set([...snapshot.tags,...incoming.tags])].sort();
@@ -1282,7 +1282,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const result = await importFromContent(engine, row.slug, content, {
     ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, restoreHeldRows: p.keep_hidden_rows === true || !await storedWriterReadsHeld(engine, row.authority), householdOwner: () => storedWriterReadsHeld(engine, row.authority), activePack, fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
     segmentedOwner: { kind: row.operation === 'edit_page' ? 'edit' : 'put', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: observedRevision },
-    ...(lean ? { existingSnapshot: snapshot } : {}),
+    ...(lean ? { existingSnapshot: snapshot } : {}), ...(Array.isArray(p.origin_pages) ? { originPages: p.origin_pages as import('../trust/origin-pages.ts').OriginPage[] } : {}),
     // #6259: only owner-tier intents keep gate-owned markers; an ordinary put_page, local or remote, has them stripped.
     preserveGateMarkers: !row.authority.remote && row.operation !== 'capture' && (p.kind === 'managed_maintenance_page' || p.kind === 'managed_quarantine_clear'),
     forceRechunk: row.operation === 'restore_page' || row.operation === 'revert_version',

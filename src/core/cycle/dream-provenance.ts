@@ -4,7 +4,9 @@ import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { privatePagesFilterFragment, readHonorAliases, withoutCallerAccess } from '../search/private-visibility.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { originsHidden } from '../trust/origin-pages.ts';
 import { derivedMaintenanceTransaction } from '../trust/taint.ts';
+import { conversationPageRef } from './transcript-discovery.ts';
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
 
 /**
@@ -37,11 +39,15 @@ export async function stampDreamProvenance(
     // failures and must not swallow the cancellation unwind.
     throwIfAborted(signal, '[dream] synthesize provenance');
     try {
+      // A child an earlier version queued wrote its page without the limits of its conversation.
+      const origin = raw_source ? conversationPageRef(raw_source) : null;
+      const hidden = origin !== null && await originsHidden(engine, [origin], source_id);
       const stamp = (tx: BrainEngine) => executeRawJsonb(
         tx,
         `UPDATE pages
             SET frontmatter = (COALESCE(frontmatter, '{}'::jsonb) - CASE WHEN $5::boolean THEN 'seat' ELSE '' END)
-                              || $6::jsonb
+                              || CASE WHEN $6::boolean AND NOT COALESCE(frontmatter, '{}'::jsonb) ? 'visibility' THEN '{"visibility":"private"}'::jsonb ELSE '{}'::jsonb END
+                              || $7::jsonb
                               || jsonb_build_object(
                                    'dream_cycle_date',
                                    COALESCE(NULLIF(frontmatter->>'dream_created_cycle_date', ''), NULLIF(frontmatter->>'dream_cycle_date', ''), $3),
@@ -55,7 +61,7 @@ export async function stampDreamProvenance(
         // C-8: a page that existed before the child's first write to it is
         // not dream output; stamping it would hide it from extract_facts
         // and transcript discovery forever.
-        [slug, source_id, cycleDate, first_write_at?.toISOString() ?? null, seat === null],
+        [slug, source_id, cycleDate, first_write_at?.toISOString() ?? null, seat === null, hidden],
         // #1978 raw-source persistence: record the transcript path the
         // synthesis was derived from, so `gbrain doctor` (raw_provenance
         // check) can verify every generated page carries a raw trace.

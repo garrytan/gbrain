@@ -43,7 +43,6 @@ const HIDES = 'saves its page as private when it read a hidden row';
 const KEEPS_CLASS = 'stores its answer as private as what it read';
 const OWNER = "the owner's own tool, shows its answer to the person who ran it";
 const ON_ROW = 'stores its answer on the row it read, which keeps its readers';
-const CONVERSATIONS = 'reads conversations';
 const NO_PAGE = 'reads no page, or gives back a label or score only';
 const HANDED = 'gets its text from a caller in this list or from the page it writes back to';
 
@@ -58,7 +57,7 @@ const CALLERS: Record<string, string> = {
   'src/core/brainstorm/orchestrator.ts': HIDES,
   'src/core/cycle/extract-atoms.ts': KEEPS_CLASS,
   'src/core/cycle/synthesize-concepts.ts': KEEPS_CLASS,
-  'src/core/cycle/synthesize.ts': CONVERSATIONS,
+  'src/core/cycle/synthesize.ts': KEEPS_CLASS,
   'src/core/questions/refresh.ts': KEEPS_CLASS,
   'src/commands/enrich.ts': KEEPS_CLASS,
   'src/core/facts/extract.ts': HANDED,

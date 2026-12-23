@@ -1242,6 +1242,7 @@ src/core/trust/held-removals.ts	execute_raw	4
 src/core/trust/hidden-inputs.ts	execute_raw	2	whether an input of a written page is hidden from other readers, and the inline text of the pages a prompt quoted raw; the predicate is shared as SQL text with the raw scans of repair/atom-fence-rows.ts and converts with them
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/trust/label-lowerings.ts	execute_raw	1
+src/core/trust/origin-pages.ts	execute_raw	4	lists the refused page writes of one run's own synthesis children, and finds the conversation of a child an earlier version queued from its job key; minion_jobs and subagent_tool_executions have no typed engine member
 src/core/trust/marker-repair.ts	execute_raw	4
 src/core/trust/min-trust.ts	execute_raw	3
 src/core/trust/owner-actions.ts	execute_raw	8	7 to 8: #11935 countHolds adapter for exact review totals without adding a new BrainEngine method; converts with trust domain

@@ -657,6 +657,11 @@ export interface SubagentHandlerData {
    */
   dream_output?: DreamOutputSpec;
   /**
+   * The brain pages this child writes from (a synthesis child's conversation page). Its put_page stores a page that is
+   * no more open than they are. Trusted field (PROTECTED_JOB_NAMES); a delegated (remote-owned) job ignores it.
+   */
+  origin_pages?: Array<{ source_id: string; slug: string; hidden?: boolean }>;
+  /**
    * #7850: the session-corpus file a dream synthesis child writes for, the corpus dir and the source incarnation discovery
    * resolved it to. The child resolves the file again (read-only) before any model call and refuses
    * (`session_source_changed: <reason>`) when the session no longer resolves to `source_id` or the incarnation changed; a

@@ -687,6 +687,11 @@ export interface OperationContext {
    */
   deferEmbeds?: boolean;
   /**
+   * The pages a trusted child's put_page writes from. The page it writes is no more open than they are. Set only from
+   * trusted job data, never from arguments.
+   */
+  originPages?: readonly { source_id: string; slug: string; hidden?: boolean }[];
+  /**
    * #5232: how long a coordinated write waits for its commit before returning
    * `write_pending` with its receipt. Unset keeps the agent default (5 s);
    * CLI entry points and the resident owner's CLI lane set it

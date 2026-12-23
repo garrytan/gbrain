@@ -20,6 +20,7 @@ import { stampRowTrust } from '../eligibility/stamp.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
 import { withScopedEngineRead } from './scoped-raw-read.ts';
 import { unquoteTranscriptText } from '../search/transcript-quote.ts';
+import { assertTimelineTakesOrigins } from '../trust/origin-pages.ts';
 import {
   enforceSubagentSlugFence,
   enforceClientSlugFence,
@@ -69,6 +70,7 @@ const add_timeline_entry: Operation = {
     enforceSubagentSlugFence(ctx, p.slug as string, 'add_timeline_entry');
     enforceClientSlugFence(ctx, p.slug as string, 'add_timeline_entry');
     if (ctx.dryRun) return { dry_run: true, action: 'add_timeline_entry', slug: p.slug };
+    if (ctx.viaSubagent === true) await assertTimelineTakesOrigins(ctx.engine, String(p.slug), ctx.originPages, ctx.sourceId);
     assertTimelineDate(ctx, p.date);
     // #8377: an entry an agent copied out of a quoted read (get_timeline, chronicle) is stored without the fence, so its replay key matches; #8384: its source too.
     const unquote = (v: unknown) => typeof v === 'string' && ctx.remote !== false ? unquoteTranscriptText(v, normalizeSlug(String(p.slug))) : v;

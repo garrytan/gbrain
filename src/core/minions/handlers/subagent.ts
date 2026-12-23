@@ -98,6 +98,7 @@ import { randomUUIDv7 } from 'bun';
 import { snapshotFromJob } from '../delegated-policy.ts';
 import { applyDelegatedData, guardDelegatedTools } from '../delegated-tools.ts';
 import { withDelegatedSpend } from '../delegated-spend.ts';
+import { childOriginPages } from '../../trust/origin-pages.ts';
 import { invokeAI, sdkInvocationUsage, hasAIInvocationGuard } from '../../ai/invocation-guard.ts';
 import { chatInvocation } from '../../ai/guarded-generation.ts';
 import { resolveChatPerTurnTimeoutMs } from '../handler-timeouts.ts';
@@ -495,11 +496,11 @@ export function makeSubagentHandler(deps: SubagentDeps) {
     }
 
     // Build the tool registry bound to THIS job as the owning subagent.
-    // brain_id (per-call brain override; children inherit parent's unless
-    // they set their own) and allowed_slug_prefixes (v0.23 trusted-workspace
-    // allow-list — flows through buildBrainTools → the put_page schema
-    // description AND the OperationContext, so the model's tool schema and
-    // the server-side check stay in sync).
+    // brain_id (per-call brain override; children inherit parent's unless they set
+    // their own) and allowed_slug_prefixes (v0.23 trusted-workspace allow-list — flows
+    // through buildBrainTools → the put_page schema description AND the OperationContext,
+    // so the model's tool schema and the server-side check stay in sync).
+    const originPages = submitted ? undefined : await childOriginPages(engine, ctx.id, data);
     const registry = deps.toolRegistry ?? buildBrainTools({
       subagentId: ctx.id,
       engine,
@@ -507,7 +508,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       brainId: data.brain_id,
       allowedSlugPrefixes: data.allowed_slug_prefixes,
       // #1586: cycle-resolved source scope for tool-call OperationContexts.
-      sourceId: data.source_id, readBudgetBytes: data.read_budget_bytes, stageWrites: data.stage_writes === true && !submitted, // GBRA-60: trusted local jobs only
+      sourceId: data.source_id, readBudgetBytes: data.read_budget_bytes, originPages, stageWrites: data.stage_writes === true && !submitted, // GBRA-60: trusted local jobs only
     });
     const selectedTools = selectAllowedTools(registry, data.allowed_tools);
     const guardTools = (tools: ToolDef[], deferEmbeds = false) => guardDelegatedTools(engine, config, submitted, ctx.id, tools, deps.toolRegistry !== undefined, deferEmbeds);
@@ -573,7 +574,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
           brainId: data.brain_id,
           allowedSlugPrefixes: data.allowed_slug_prefixes,
           sourceId: data.source_id,
-          deferEmbeds: true, readBudgetBytes: data.read_budget_bytes,
+          deferEmbeds: true, readBudgetBytes: data.read_budget_bytes, originPages,
         };
         const oneshotRegistry = deps.toolRegistry ?? buildBrainTools(oneshotToolOpts);
         // Honor allowed_tools EXACTLY like the loop registry — a submitter

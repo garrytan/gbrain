@@ -2281,6 +2281,9 @@ What is listed:
   of the page can read them too.
 - **Saved think answers, drift reports and brainstorm pages** that were made
   from such a row or from a page other readers can't open.
+- **Pages the dream cycle made** from a conversation page that other readers
+  can't open (`visibility: private`, a readers list or a folder rule), or that
+  holds such a row. One you gave a readers list of its own isn't listed.
 
 A think answer, a drift report or a brainstorm page is also listed when one of
 its saved versions repeats such a row. A version that is itself private doesn't
@@ -2288,8 +2291,12 @@ count.
 
 The preview names each item with its source page and the rows (`facts row 2`,
 `takes row 1`) or the stored rows it was made from (`takes #12`), never their
-text, and changes nothing. Three groups are counted and not changed:
+text, and changes nothing. Four groups are counted and not changed:
 
+- `notes_added_to`: notes that were there before and that the dream cycle added
+  text to from such a conversation. The preview names each one with the
+  conversation. Hiding it would take it away from the people who read it, so
+  decide for each: remove the added text, or set `visibility: private`.
 - `events_unmatched`: events and loops whose page holds such rows but that repeat
   none of them word for word, saved answers and brainstorm pages made from such a
   page that repeat none, and those whose inputs are gone or were never recorded. A model may have used other words, which no text match finds.

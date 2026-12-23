@@ -23,6 +23,8 @@ import { withoutOffPeriodTurns } from '../context/capture-consent.ts';
 import { readSeatSidecar } from '../context/seat.ts';
 import { corpusFileSpeaker } from '../context/session-speaker.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
+import { hiddenLines } from '../trust/hidden-inputs.ts';
+import type { OriginPage } from '../trust/origin-pages.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 
@@ -41,6 +43,8 @@ export interface DiscoveredTranscript {
   seat?: string;
   /** #8080: the agent that wrote the session's user turns (its `.speaker.json` sidecar); absent means the owner. */
   speaker?: string;
+  /** The conversation page (`gbrain-page://…`) that holds this file's text, when one does. */
+  pagePath?: string;
 }
 
 interface TranscriptDateFilter {
@@ -538,6 +542,20 @@ function transcriptSpeaker(filePath: string): { speaker?: string } {
 
 export const CONVERSATION_PAGE_URI_PREFIX = 'gbrain-page://';
 
+/** The page a conversation-page transcript was read from, or null for a corpus file. */
+export function conversationPageRef(filePath: string): { source_id: string; slug: string } | null {
+  if (!filePath.startsWith(CONVERSATION_PAGE_URI_PREFIX)) return null;
+  const rest = filePath.slice(CONVERSATION_PAGE_URI_PREFIX.length);
+  const cut = rest.indexOf('/');
+  return { source_id: rest.slice(0, cut), slug: rest.slice(cut + 1) };
+}
+
+/** The child-job field that names the conversation page a transcript's text is stored on; empty for a file alone. */
+export function originPagesOf(transcript: DiscoveredTranscript): { origin_pages?: OriginPage[] } {
+  const page = conversationPageRef(transcript.pagePath ?? transcript.filePath);
+  return page ? { origin_pages: [{ ...page, ...(hiddenLines(transcript.content).length ? { hidden: true } : {}) }] } : {};
+}
+
 export interface ConversationPageDiscoverOpts extends TranscriptDateFilter {
   sourceId: string;
   minChars?: number;
@@ -648,7 +666,8 @@ export async function withConversationPages(
     selfCaptureSessionIds: claudeCliSelfSessionIds(),
   });
   const seen = new Set(corpus.map((t) => t.contentHash));
-  return [...corpus, ...pages.filter((p) => !seen.has(p.contentHash))];
+  const pagePaths = new Map(pages.map((p) => [p.contentHash, p.filePath]));
+  return [...corpus.map((t) => ({ ...t, ...(pagePaths.has(t.contentHash) ? { pagePath: pagePaths.get(t.contentHash)! } : {}) })), ...pages.filter((p) => !seen.has(p.contentHash))];
 }
 
 /**
