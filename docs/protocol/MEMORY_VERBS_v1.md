@@ -422,10 +422,9 @@ fact's text came from. `tool_output` (a web page, email, file or other tool's
 text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
 it at the agent tier (`agent_written`), so `user_said` never confers owner
 authority. Any other value is `invalid_params` listing the accepted values.
-Optional, and safety never depends on it. Like `replaces`, it is advertised on
-the verbs and full surfaces but left out of the starter surface's schema (to
-keep that tool list inside its size budget); a starter client that passes it
-is still honored. `put_page` and `capture` take the same parameter.
+Optional, and safety never depends on it. `remember` lists it on every
+surface, and each `items[]` entry takes its own. `put_page` and `capture` take
+the same parameter, listed on the full surface only.
 
 #### remember entity attribution fields (additive)
 
