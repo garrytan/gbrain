@@ -8,6 +8,7 @@ important: data-loss
 ### Fixed
 - `gbrain import` no longer replaces a file in the brain's folder that holds text gbrain has not read yet. That text was on no page and in no history, so it was gone for good. Such a file is now refused by name, also with `--fresh` and when you import one file, and the rest of the folder imports. Reported by @DaCal90 (#13720).
 - The message names the command that reads the file first: `gbrain import <the brain's file> --source <id>`. After that, import your folder again. `gbrain sync` does not read such an edit while it is uncommitted, or in a folder without Git.
-- A `trust_tier` or `embed_skip` line you add to the brain's own copy of a note stays when you import the folder again. Before, the next import took it off the page, even when the folder had not changed. It still goes when the file's text replaces a text that was changed in the brain.
+- A `trust_tier` or `embed_skip` line you add to the brain's own copy of a note stays when you import the folder again. Before, the next import took it off the page, even when the folder had not changed.
+- A page that keeps something an agent wrote also keeps its trust label when a folder import brings the rest from your file.
 
 Text an earlier import overwrote this way is not restored by this fix. Look for it in your own backups or in Git.

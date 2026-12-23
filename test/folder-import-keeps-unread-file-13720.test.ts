@@ -164,6 +164,24 @@ for (const backend of testBackends()) describe(`a file of the brain that gbrain 
     }
   });
 
+  brain('what an agent wrote stays at its trust when the file replaces the text around it and the page is read from the file of the brain', async f => {
+    const agent = { ...f.ctx, remote: true };
+    const tier = async () => (await f.engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE slug = $1', [PAGE]))[0]!.trust_tier;
+    for (const [n, add] of [(text: string) => withLine(text, 'nickname: Al'), (text: string) => `${text.trimEnd()}\n\n<!-- timeline -->\n\n- **2026-12-01** | Alice moved.\n`].entries()) {
+      const { revision } = (await f.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!;
+      await operationsByName.put_page!.handler(agent, { slug: PAGE, content: add(f.own().replace('sales', 'support').replace(/office \d/, 'support')), expected_revision: revision, request_id: randomUUID() });
+      expect(await tier()).toBe('agent_written');
+      for (const [m, stated] of [NOTE, withLine(NOTE, 'trust_tier: tool_observed')].entries()) {
+        f.save(FILE, stated.replace('sales', `office ${n}${m}`));
+        expect((await f.run(f.dir, '--fresh')).refused).toEqual([]);
+        expect(await f.text()).toContain(`office ${n}${m}`);
+        f.save(FILE, f.own().replace('Alice runs', 'Alice Example runs'), f.root);
+        expect((await f.run(join(f.root, FILE))).counts.imported).toBe(1);
+        expect(await tier()).toBe('agent_written');
+      }
+    }
+  });
+
   brain('keeps a new note that has no page yet', async f => {
     f.save('inbox.md', '# Inbox\n\nCall the printer.\n', f.root);
     f.save('inbox.md', '# Inbox\n\nAnother inbox.\n');

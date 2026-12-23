@@ -249,11 +249,13 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
     const { title, type, ...frontmatter } = merged.fields as { title: string; type: ParsedPage['type'] } & Fields;
     file.title = title; file.type = type;
     // Markers come with the text they describe: the page's own when its text stays, and beside the file's text when anything an agent wrote does.
-    // One set in the brain without changing the text is about the page, so it stays too. A marker the file states still counts, but it never raises such a trust label.
+    // One set in the brain without changing the text is about the page, so it stays too. A marker the file states still counts, but it never raises such a trust label,
+    // or the one of a page that keeps anything written in the brain (its stored tier stays low as well, import-prepare.ts).
     const tables = PARTS.slice(PARTS.indexOf('facts')).some(part => kept.has(part)), own: Fields = page.frontmatter ?? {};
     const sameText = brain.text === (base ? base.page.text : read.file.text);
     for (const key of MARKER_KEYS) {
-      const mine = own[key], theirs = file.frontmatter[key], set = mine !== undefined && sameText && setByHand(own, key) && !leftBy(base, own, key);
+      const mine = own[key], theirs = file.frontmatter[key], kin = key === 'trust_tier' && (tables || merged.kept);
+      const set = mine !== undefined && setByHand(own, key) && (kin || sameText && !leftBy(base, own, key));
       // A `trust_tier` that is no tier says nothing.
       const silent = theirs === undefined || key === 'trust_tier' && !isTrustTier(theirs);
       const stays = silent ? mine !== undefined && (tables || set) : set && isTrustTier(mine) && isTrustTier(theirs) && compareTrust(mine, theirs) < 0;
