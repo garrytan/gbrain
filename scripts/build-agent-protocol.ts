@@ -145,15 +145,14 @@ export const TRANSCRIPTS: readonly Transcript[] = [
     golden: 'confirmation-required.json',
     transport: 'cli',
     expectNext: 'ask_user',
-    setting: 'An agent runs remediation from a non-interactive shell without `--yes` or `--max-usd`.',
+    setting: 'An agent runs remediation from a non-interactive shell without `--yes` or `--max-usd`, and the estimate is above `sync.cost_gate_min_usd` ($0.50 by default).',
     call: 'gbrain doctor --remediate --json',
     after: (doc) => {
       const fix = doc.fix as Json;
       const preview = (doc.preview as Json | null)?.command;
       return `Nothing ran and the command exited 3. The agent reads \`fix.next: ${fix.next}\`, relays \`user_message\` `
         + `("${doc.user_message}") and stops. It may offer the read-only preview \`${preview}\`. `
-        + `Only after the user agrees does it run \`${fix.command}\`. Passing \`--yes\` on its own would be a consent violation `
-        + 'even though gbrain cannot tell the difference.';
+        + `If the user agrees, it runs \`${fix.command}\`.`;
     },
   },
   {

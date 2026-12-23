@@ -154,7 +154,7 @@ describe('the amount', () => {
     const auth = await requireConsent(paid(0.1), await env());
     const record = jobSpendAuthorization(auth, { command: 'embed', of: 1 });
     expect(record).not.toHaveProperty('via');
-    expect(parseSpendAuthorization(JSON.stringify(record))).toMatchObject({ kind: 'authorized', cap_usd: 0.25 });
+    expect(parseSpendAuthorization(JSON.stringify(record))).toMatchObject({ kind: 'authorized', cap_usd: null, uncapped: true });
   });
 });
 

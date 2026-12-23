@@ -105,7 +105,7 @@ The result is one content block. The agent reads `code: invalid_params` and `fix
 
 ### 2. Paid work without approval on the CLI: `ask_user`, exit 3
 
-An agent runs remediation from a non-interactive shell without `--yes` or `--max-usd`.
+An agent runs remediation from a non-interactive shell without `--yes` or `--max-usd`, and the estimate is above `sync.cost_gate_min_usd` ($0.50 by default).
 
 ```bash
 gbrain doctor --remediate --json
@@ -118,35 +118,33 @@ stdout (`--json`):
   "status": "confirmation_required",
   "error": "confirmation_required",
   "code": "confirmation_required",
-  "message": "doctor --remediate needs the user's approval before it runs; nothing was changed.",
-  "suggestion": "Ask the user: Fixing your brain's health will cost about $0.40 in embedding calls. OK to proceed? If they agree, run: gbrain doctor --remediate --max-usd 0.60 --yes --brain host",
+  "message": "doctor --remediate needs the user's approval before it runs; nothing was changed. GBrain asks when the estimate is above $0.50 or unknown (setting sync.cost_gate_min_usd).",
+  "suggestion": "Ask the user: Fixing your brain's health will cost about $0.80 in embedding calls. OK to proceed? If they agree, run: gbrain doctor --remediate --yes --brain host\nIf the user does not want to be asked again, run: gbrain config set sync.cost_gate_min_usd off",
   "effects": [
     "paid"
   ],
   "actor": "agent",
-  "why": "Remediation re-embeds 120 stale pages through the configured provider.",
-  "risk": "Spends up to the cap on embedding calls; no data is deleted.",
-  "est_usd": 0.4,
-  "user_message": "Fixing your brain's health will cost about $0.40 in embedding calls. OK to proceed?",
+  "why": "Remediation re-embeds 240 stale pages through the configured provider.",
+  "risk": "Spends about $0.80 on embedding calls; no data is deleted.",
+  "est_usd": 0.8,
+  "user_message": "Fixing your brain's health will cost about $0.80 in embedding calls. OK to proceed?",
   "fix": {
     "argv": [
       "gbrain",
       "doctor",
       "--remediate",
-      "--max-usd",
-      "0.60",
       "--yes",
       "--brain",
       "host"
     ],
-    "command": "gbrain doctor --remediate --max-usd 0.60 --yes --brain host",
+    "command": "gbrain doctor --remediate --yes --brain host",
     "consent": [
       "paid"
     ],
     "actor": "agent",
     "next": "ask_user",
-    "why": "Remediation re-embeds 120 stale pages through the configured provider.",
-    "user_message": "Fixing your brain's health will cost about $0.40 in embedding calls. OK to proceed?",
+    "why": "Remediation re-embeds 240 stale pages through the configured provider.",
+    "user_message": "Fixing your brain's health will cost about $0.80 in embedding calls. OK to proceed?",
     "requires_exclusive": false,
     "preview_argv": [
       "gbrain",
@@ -188,21 +186,21 @@ Without `--json`, the same refusal prints as an `[AGENT]` block:
 
 ```text
 [AGENT]
-ask: Fixing your brain's health will cost about $0.40 in embedding calls. OK to proceed?
-why: Remediation re-embeds 120 stale pages through the configured provider.
-risk: Spends up to the cap on embedding calls; no data is deleted.
+ask: Fixing your brain's health will cost about $0.80 in embedding calls. OK to proceed?
+why: Remediation re-embeds 240 stale pages through the configured provider.
+risk: Spends about $0.80 on embedding calls; no data is deleted.
 consent: paid
 actor: agent
 next: ask_user
-if_yes: gbrain doctor --remediate --max-usd 0.60 --yes --brain host — To stop asking for runs under a limit the user picks: gbrain config set consent.preapprove.paid.max_usd_per_run '<usd>'
+if_yes: gbrain doctor --remediate --yes --brain host — To stop asking for runs under a limit the user picks: gbrain config set consent.preapprove.paid.max_usd_per_run '<usd>'
 if_no: Nothing runs; nothing was changed. To look first (read-only): gbrain doctor --remediation-plan --json --brain host
 [SHOW USER]
-Fixing your brain's health will cost about $0.40 in embedding calls. OK to proceed?
+Fixing your brain's health will cost about $0.80 in embedding calls. OK to proceed?
 [/SHOW USER]
 [/AGENT]
 ```
 
-Nothing ran and the command exited 3. The agent reads `fix.next: ask_user`, relays `user_message` ("Fixing your brain's health will cost about $0.40 in embedding calls. OK to proceed?") and stops. It may offer the read-only preview `gbrain doctor --remediation-plan --json --brain host`. Only after the user agrees does it run `gbrain doctor --remediate --max-usd 0.60 --yes --brain host`. Passing `--yes` on its own would be a consent violation even though gbrain cannot tell the difference.
+Nothing ran and the command exited 3. The agent reads `fix.next: ask_user`, relays `user_message` ("Fixing your brain's health will cost about $0.80 in embedding calls. OK to proceed?") and stops. It may offer the read-only preview `gbrain doctor --remediation-plan --json --brain host`. If the user agrees, it runs `gbrain doctor --remediate --yes --brain host`.
 
 ### 3. An empty recall with a notice: `tell_user_to_run`
 
