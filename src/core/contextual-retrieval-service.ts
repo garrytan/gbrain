@@ -52,12 +52,15 @@ import {
   wrapChunkForEmbedding,
 } from './embedding-context.ts';
 import {
+  buildChunkPrompt,
+  buildPagePrompt,
   DEFAULT_SYNOPSIS_MODEL,
   estimateSynopsisCallUsd,
   generatePerChunkSynopsis,
   segmentSynopsisWindows,
   SYNOPSIS_MAX_TOKENS,
   SYNOPSIS_PROMPT_VERSION,
+  SYNOPSIS_SYSTEM_PROMPT,
   SYNOPSIS_DOC_MAX_CHARS,
   type GeneratePerChunkSynopsisResult,
 } from './page-summary.ts';
@@ -78,7 +81,7 @@ import { embeddingInputHash, synopsisDocumentHash, type EmbeddingTier } from './
 import { currentEmbeddingSignature } from './embedding.ts';
 import { estimatePageEmbedUsd, meterPaidCall } from './page-embedding-budget.ts';
 import { segmentSynopsisLead } from './page-body/segment-synopsis.ts';
-import { keepingPaidSynopses, type PaidSynopses } from './paid-synopses.ts';
+import { dropPaidSynopses, keepingPaidSynopses, type PaidSynopses } from './paid-synopses.ts';
 
 /**
  * v3 = chunks embed with optional contextual retrieval wrapper. The
@@ -380,7 +383,9 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
         }
         return true;
       });
-      return installed ? null : superseded;
+      if (!installed) return superseded;
+      await dropPaidSynopses(args.engine, page.id);
+      return null;
     } catch (err) {
       return { kind: 'transient_error', cause: 'db', detail: err instanceof Error ? err.message : String(err) };
     }
@@ -464,7 +469,6 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
       // ── PHASE 2: single DB transaction ───────────────────────────
       const failure = await publish(attemptMode, corpus_generation, phase1.embeddedChunks);
       if (failure) return failure;
-      if (resolution.mode === 'per_chunk_synopsis') await args.engine.retireSegmentDerivations(page.id, [], { kind: 'synopsis' });
 
       if (fallbackReason != null) {
         return {
@@ -837,7 +841,7 @@ async function buildWrappedChunkText(opts: {
       leaseAcquired = true;
     }
     await assertEmbeddingSendAllowed(args.engine);
-    synopsisResult = await opts.paid.get([SYNOPSIS_PROMPT_VERSION, synopsisModel, synopsisMaxTokens ?? null, title, sourceText, c.chunk_text], () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
+    synopsisResult = await opts.paid.get([synopsisModel, synopsisMaxTokens ?? null, SYNOPSIS_SYSTEM_PROMPT, buildPagePrompt(title, sourceText), buildChunkPrompt(c.chunk_text)], () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
       documentText: sourceText,
       chunkText: c.chunk_text,
       pageTitle: title,

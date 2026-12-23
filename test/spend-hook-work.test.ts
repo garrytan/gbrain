@@ -27,6 +27,7 @@ import { MinionWorker } from '../src/core/minions/worker.ts';
 import { reembedPageWithContextualRetrieval } from '../src/core/contextual-retrieval-service.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { generatePerChunkSynopsis } from '../src/core/page-summary.ts';
+import { keepingPaidSynopses } from '../src/core/paid-synopses.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -190,9 +191,27 @@ for (const kind of testBackends()) {
       await expect(reembed()).rejects.toMatchObject({ code: 'spend_hook_stop' });
       expect(summaries).toBe(chunks);
       hook.reset();
+      // Once the page is done, a failed clean-up of the kept summaries doesn't make the job do it all again.
+      const retire = engine.retireSegmentDerivations.bind(engine);
+      engine.retireSegmentDerivations = async () => { engine.retireSegmentDerivations = retire; throw new Error('the connection dropped'); };
       expect(await reembed()).toMatchObject({ kind: 'success', mode_applied: 'per_chunk_synopsis', chunks_embedded: chunks });
+      expect({ summaries, kept: await kept() }).toEqual({ summaries: chunks, kept: 1 });
+      expect(await reembed()).toMatchObject({ kind: 'success' });
       expect({ summaries, kept: await kept() }).toEqual({ summaries: chunks, kept: 0 });
     }), 60_000);
+
+    test('a kept summary is found by the request that was paid for, and is kept in a form the database takes', async () => {
+      const [{ id }] = await engine.executeRaw<{ id: number }>("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline) VALUES ('default', 'notes/kept', 'note', 'Kept', 'x', '') RETURNING id") as [{ id: number }];
+      let asked = 0;
+      const pay = async () => { asked++; return { kind: 'success' as const, synopsis: 'Half an emoji \ud83d' }; };
+      const stop = Object.assign(new Error('the day is full'), { code: 'spend_hook_stop' });
+      await expect(keepingPaidSynopses(engine, id, 1, async paid => { await paid.get(['prompt A'], pay); throw stop; })).rejects.toBe(stop);
+      await keepingPaidSynopses(engine, id, 1, async paid => {
+        expect(await paid.get(['prompt A'], pay)).toEqual({ kind: 'success', synopsis: 'Half an emoji \ufffd' });
+        await paid.get(['prompt B'], pay);
+      });
+      expect(asked).toBe(2);
+    });
 
     test('a stopped cycle phase is skipped and the next one still runs', () => withEnv(ENV, () => withSpendRun({ id: 'cycle:1' }, async () => {
       const ask = async () => { await chat({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 }); return { phase: 'synthesize', status: 'ok', duration_ms: 0, summary: 'done', details: {} } as never; };

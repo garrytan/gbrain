@@ -15,14 +15,20 @@ export class PaidSynopses {
   private readonly used = new Map<string, string>();
   constructor(private readonly earlier: Readonly<Record<string, string>>) {}
 
-  /** `input` is everything the synopsis was made from. A failed `pay` keeps nothing. */
+  /** `input` is the request as it is sent. A failed `pay` keeps nothing. */
   async get<R extends { kind: string }>(input: unknown, pay: () => Promise<R>): Promise<R | { kind: 'success'; synopsis: string }> {
     const key = sha256(JSON.stringify(input));
     const result = Object.hasOwn(this.earlier, key) ? { kind: 'success' as const, synopsis: this.earlier[key]! } : await pay();
-    if (result.kind === 'success') this.used.set(key, (result as { synopsis: string }).synopsis);
+    if (result.kind === 'success') this.used.set(key, (result as { synopsis: string }).synopsis.replaceAll('\0', '').toWellFormed()); // what the database accepts
     return result;
   }
   all(): Record<string, string> { return { ...this.earlier, ...Object.fromEntries(this.used) }; }
+}
+
+/** After the page's vectors are saved. A failure here must not repeat that work, so it's only reported. */
+export async function dropPaidSynopses(engine: BrainEngine, pageId: number): Promise<void> {
+  await engine.retireSegmentDerivations(pageId, [], { kind: 'synopsis' })
+    .catch(failed => console.error(`[synopsis] The summaries kept for a stopped run couldn't be removed; the page's next run removes them: ${(failed as Error).message}`));
 }
 
 export async function keepingPaidSynopses<T>(engine: BrainEngine, pageId: number, version: number, run: (paid: PaidSynopses) => Promise<T>): Promise<T> {
