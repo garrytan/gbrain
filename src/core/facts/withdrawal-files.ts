@@ -16,7 +16,8 @@
  *
  * Reading: every sync loads the files committed at HEAD before it imports a page, so the insert guard and the read overlay
  * meet them, and again after a pull. Writing: after a forget commits and at the end of a sync, the rows without a file get
- * one, in one local commit that names only these files (as the dream cycle commits its files, cycle/derived-write-through.ts).
+ * one, in one local commit that names only these files: through the door under the writer lock on a managed source
+ * (persistence/git-door.ts), else as the dream cycle commits its files (cycle/derived-write-through.ts).
  * A read-only mirror, a checkout fed from another writer's remote and a brain with `sync.write_through` off get none.
  *
  * Not written: a subject under `storage.db_only`, and a claim whose subject or origin page is private and has no file in
@@ -25,7 +26,7 @@
  * `gbrain sources git-gap` counts what has a file, what the next sync will write and what stays in the database, by reason.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { JSON_SCHEMA } from 'js-yaml';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
@@ -33,15 +34,15 @@ import { sourcePolicyRoot } from '../access/policy-git.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
-import { commitAndPush, commitPathsLocked } from '../git/commit-push.ts';
+import { commitPathsLocked } from '../git/commit-push.ts';
 import { hardenedGitStream } from '../hardened-git.ts';
 import { maintenanceAttribution, withWriteAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
-import { managedFilesystemRootFor, refreshManagedFilesystemRoots } from '../persistence/filesystem-guard.ts';
 import { declaredPathClass } from '../persistence/git-declared.ts';
+import { commitThroughDoor } from '../persistence/git-door.ts';
 import { foreignCheckout } from '../persistence/git-durability-policy.ts';
 import { ignoredPaths, readBlobs, type TreeBlob } from '../persistence/git-gap.ts';
-import { getWorktreeBinding, managedPersistenceEnabled } from '../persistence/ownership.ts';
+import { acquireWorktree, getWorktreeBinding, managedPersistenceEnabled, type WorktreeBinding } from '../persistence/ownership.ts';
 import { privacyPartSql, readHonorAliases } from '../search/private-visibility.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
@@ -74,6 +75,7 @@ export function parseWithdrawal(text: string, path: string): FiledWithdrawal | n
   const match = /^---\r?\n([\s\S]*?)\r?\n?---\s*$/.exec(text);
   if (!match) return null;
   let fields: Record<string, unknown>;
+  // silent-read-ok: not YAML means not a withdrawal file; the caller reports its path as invalid
   try { fields = loadBoundedYaml(match[1]!, { schema: JSON_SCHEMA }) as Record<string, unknown>; } catch { return null; }
   if (!fields || typeof fields !== 'object') return null;
   const { visibility, subject, fingerprint, withdrawn_on: day } = fields;
@@ -152,8 +154,8 @@ export async function loadWithdrawalFiles(engine: BrainEngine, sourceId: string,
 /**
  * Why each of `rows` may not be named in the repository, by its index; a row without an entry may. `private_page`: its
  * subject, or a page a fact it covers came from, is private and has no committed file (in a `canonical: git` source no
- * private page has one). `origin_unknown`, for such a source only: that page, or the fact, is gone, so nothing says whether
- * it was private.
+ * private page has one). `origin_unknown`, for such a source only: the fact is gone, or the page it was on, or its subject
+ * has no page and the fact no row on one, so nothing says whether they were private.
  */
 async function privateReasons(engine: BrainEngine, sourceId: string, rows: readonly FiledWithdrawal[], strict: boolean): Promise<Map<number, 'private_page' | 'origin_unknown'>> {
   await readHonorAliases(engine);
@@ -162,8 +164,7 @@ async function privateReasons(engine: BrainEngine, sourceId: string, rows: reado
   const page = (slug: string) => `EXISTS (SELECT 1 FROM pages known WHERE known.source_id = $1 AND known.slug = ${slug})`;
   const unknown = `NOT EXISTS (SELECT 1 FROM facts f WHERE ${covered})
       OR EXISTS (SELECT 1 FROM facts f WHERE ${covered} AND f.source_markdown_slug IS NOT NULL AND NOT ${page('f.source_markdown_slug')})
-      OR (NOT ${page('w.subject')} AND (EXISTS (SELECT 1 FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.slug = w.subject)
-        OR EXISTS (SELECT 1 FROM page_purges pg WHERE pg.source_id = $1 AND pg.slug = w.subject)))`;
+      OR (w.subject <> '*' AND NOT ${page('w.subject')} AND NOT EXISTS (SELECT 1 FROM facts f WHERE ${covered} AND ${page('f.source_markdown_slug')}))`;
   const found = await engine.executeRaw<{ n: number; reason: 'private_page' | 'origin_unknown' | null }>(`SELECT w.n, CASE
       WHEN EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = w.subject AND NOT ${open('p')})
         OR EXISTS (SELECT 1 FROM facts f WHERE ${covered} AND NOT ${factProvenancePagesAllowedSql('f', open('pp'))}) THEN 'private_page'
@@ -179,7 +180,7 @@ export type WithdrawalKeptReason = 'no_checkout' | 'write_through_off' | 'mirror
 export interface WithdrawalFileCounts { in_git: number; to_commit: number; kept_in_database: Partial<Record<WithdrawalKeptReason, number>> }
 
 /** The rows that have no committed file and may have one, and the counts of all others. Null when Git cannot answer. Writes nothing. */
-async function planWithdrawalFiles(engine: BrainEngine, sourceId: string, root: string | null): Promise<{ rows: FiledWithdrawal[]; counts: WithdrawalFileCounts } | null> {
+async function planWithdrawalFiles(engine: BrainEngine, sourceId: string, root: string | null): Promise<{ rows: FiledWithdrawal[]; counts: WithdrawalFileCounts; binding?: WorktreeBinding } | null> {
   const stored = await storedWithdrawals(engine, sourceId);
   const counts: WithdrawalFileCounts = { in_git: 0, to_commit: 0, kept_in_database: {} };
   if (!stored.size) return { rows: [], counts };
@@ -194,11 +195,12 @@ async function planWithdrawalFiles(engine: BrainEngine, sourceId: string, root: 
   if (!rows.length) return { rows, counts };
   const source = (await engine.listAllSources()).find(candidate => candidate.id === sourceId);
   const config = parseSourceConfig(source?.config);
+  let binding: WorktreeBinding | undefined;
   if (!root) keep('no_checkout');
   else if (await isWriteThroughDisabled(engine)) keep('write_through_off');
   else if (!source || config.mirror_read_only === true || config.mirror_read_only === 'true') keep('mirror_source');
   else if (await managedPersistenceEnabled(engine)) {
-    const binding = await getWorktreeBinding(engine, sourceId);
+    binding = await getWorktreeBinding(engine, sourceId) ?? undefined;
     if (!binding?.local_path || await foreignCheckout(engine, sourceId, binding)) keep('other_writer');
   }
   if (!root || !rows.length) return { rows, counts };
@@ -215,7 +217,7 @@ async function planWithdrawalFiles(engine: BrainEngine, sourceId: string, root: 
     keep('git_ignored', rows.filter(row => !ignored.ignored.has(withdrawalPath(row))));
   }
   counts.to_commit = rows.length;
-  return { rows, counts };
+  return { rows, counts, binding };
 }
 
 /** What the next sync would do with the source's withdrawals (`gbrain sources git-gap`); null when Git cannot answer. */
@@ -229,20 +231,24 @@ export async function writeWithdrawalFiles(engine: BrainEngine, sourceId: string
   if (!plan) throw new Error(`Git could not list ${WITHDRAWALS_DIR} in ${root}.`);
   const { rows } = plan;
   if (!rows.length) return 0;
-  const paths = rows.map(row => {
-    const rel = withdrawalPath(row), path = join(root, rel);
-    for (const dir of ['.gbrain', WITHDRAWALS_DIR, dirname(rel)]) {
-      const at = lstatSync(join(root, dir), { throwIfNoEntry: false });
-      if (at && !at.isDirectory()) throw new Error(`${dir} in ${root} is not a folder`);
-    }
-    mkdirSync(dirname(path), { recursive: true });
-    if (!existsSync(path)) writeFileSync(path, serializeWithdrawal(row), { flag: 'wx' });
-    return path;
-  });
-  await refreshManagedFilesystemRoots(engine);
-  const message = `gbrain: record ${rows.length} forgotten fact(s)`;
-  if (managedFilesystemRootFor(root)) commitAndPush({ repo: root, cwd: root, paths, message, lockWaitMs: LOCK_WAIT_MS });
-  else commitPathsLocked(root, paths, message, { lockWaitMs: LOCK_WAIT_MS });
+  const { binding } = plan;
+  const lock = binding ? await acquireWorktree(binding, LOCK_WAIT_MS, undefined, engine, { yieldLanes: true }) : null;
+  if (binding && !lock) throw new Error(`Another write held the checkout ${root} for ${LOCK_WAIT_MS / 1000} s.`);
+  try {
+    const files = rows.map(row => {
+      const rel = withdrawalPath(row), path = join(root, rel), bytes = serializeWithdrawal(row);
+      for (const dir of ['.gbrain', WITHDRAWALS_DIR, dirname(rel)]) {
+        const at = lstatSync(join(root, dir), { throwIfNoEntry: false });
+        if (at && !at.isDirectory()) throw new Error(`${dir} in ${root} is not a folder`);
+      }
+      mkdirSync(dirname(path), { recursive: true });
+      rmSync(path, { force: true });
+      writeFileSync(path, bytes, { flag: 'wx' });
+      return { path, planned: createHash('sha256').update(bytes).digest('hex') };
+    });
+    if (lock) await commitThroughDoor(root, files, lock);
+    else commitPathsLocked(root, files.map(file => file.path), `gbrain: record ${rows.length} forgotten fact(s)`, { lockWaitMs: LOCK_WAIT_MS });
+  } finally { await lock?.release(); }
   return rows.length;
 }
 

@@ -438,7 +438,7 @@ These withdrawals stay in the database only, and `git-gap` counts them by reason
 | Reason | Which |
 |---|---|
 | `private_page` | The page, or the page the fact came from, is private and has no file in Git. On a `canonical: git` source that is every private page. |
-| `origin_unknown` | On a `canonical: git` source: the page or the fact is gone from the database, so GBrain can't tell any more whether it was private. |
+| `origin_unknown` | On a `canonical: git` source: the fact or its page is gone from the database, or the fact is about a name without a page and isn't on any page. GBrain can't tell whether it was private. |
 | `db_only_prefix` | The page is under a `storage.db_only` folder. |
 | `git_ignored` | The repository's `.gitignore` covers `.gbrain/`. |
 | `mirror_source`, `other_writer` | GBrain doesn't write this checkout. |
