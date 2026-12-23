@@ -36,9 +36,12 @@ import { isOwnMark } from './corpus-marks.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
+import type { EchoDictionary, RedactOpts, redactFindings } from '../secret-scan.ts';
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
 import { classifyNoiseTurn, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { LibraryMarkTracker, withheldText } from '../libraries/session-mark.ts';
+import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /** Length of the hex content-hash slice in segment filenames. */
 /**
@@ -229,6 +232,13 @@ export function splitByBoundaries(
   return { windows, remainder: turns.slice(prev) };
 }
 
+/** The turns as redacted corpus text. Withheld replies aren't in the file, so the scan reads them here, with the transcript rules. */
+export function redactCorpusText(scan: typeof import('../secret-scan.ts'), turns: WindowTurn[], opts: RedactOpts = {}): ReturnType<typeof redactFindings> {
+  const echoValues: EchoDictionary = new Map();
+  for (const text of turns.flatMap(withheldText)) scan.planRedaction(text, { ...scan.TRANSCRIPT_LANE_SCAN_OPTS, echoValues });
+  return scan.redactFindings(toCorpusText(turns), { ...opts, echoValues });
+}
+
 /**
  * Render a window to redacted corpus text. Returns null when the secret
  * scanner is unavailable — a SEGMENT is never written unscanned (unlike the
@@ -240,10 +250,9 @@ export async function renderSegmentText(
   turns: WindowTurn[],
 ): Promise<{ text: string; redactions: number } | null> {
   if (!turns.length) return { text: '', redactions: 0 };
-  const text = toCorpusText(turns);
   try {
     const scan = await import('../secret-scan.ts');
-    const redacted = scan.redactFindings(text);
+    const redacted = redactCorpusText(scan, turns);
     return { text: redacted.text, redactions: redacted.redactions.length };
   } catch {
     return null;
@@ -349,6 +358,7 @@ export function readOpenclawBoundaryTail(
 ): OpenclawBoundaryTail | null {
   const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? 2 * 1024 * 1024));
   let raw: string;
+  let skippedBytes = 0;
   try {
     const size = statSync(path).size;
     if (size <= maxBytes) {
@@ -359,6 +369,7 @@ export function readOpenclawBoundaryTail(
         const buf = Buffer.alloc(maxBytes);
         const n = readSync(fd, buf, 0, maxBytes, size - maxBytes);
         raw = buf.subarray(0, n).toString('utf8');
+        skippedBytes = size - n;
       } finally {
         closeSync(fd);
       }
@@ -366,6 +377,8 @@ export function readOpenclawBoundaryTail(
   } catch {
     return null;
   }
+  const library = new LibraryMarkTracker();
+  if (skippedBytes > 0) observeSkippedRange(path, 0, skippedBytes, library);
   const entries: unknown[] = [];
   for (const line of raw.split('\n')) {
     const t = line.trim();
@@ -376,10 +389,10 @@ export function readOpenclawBoundaryTail(
       continue; // includes a tail read's partial first line
     }
   }
-  return mapOpenclawEntries(entries);
+  return mapOpenclawEntries(entries, library);
 }
 
-export type OpenclawBoundaryTail = { turns: WindowTurn[]; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[] };
+export type OpenclawBoundaryTail = { turns: WindowTurn[]; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[]; libraryMarked?: true };
 
 /**
  * #6316: OpenClaw 2026.9.x keeps transcripts in its SQLite store and passes
@@ -403,10 +416,12 @@ export function readOpenclawEventsTail(events: unknown[], opts: { maxBytes?: num
     bytes += size;
     start--;
   }
-  return mapOpenclawEntries(events.slice(start));
+  const library = new LibraryMarkTracker();
+  for (let i = 0; i < start && !library.marked; i++) library.observe(events[i]);
+  return mapOpenclawEntries(events.slice(start), library);
 }
 
-function mapOpenclawEntries(entries: unknown[]): OpenclawBoundaryTail | null {
+function mapOpenclawEntries(entries: unknown[], library: LibraryMarkTracker): OpenclawBoundaryTail | null {
   const turns: WindowTurn[] = [];
   const boundaryTurnIndexes: number[] = [];
   // Memorable integration: tool calls stamped with the turn slot they sit at
@@ -418,6 +433,7 @@ function mapOpenclawEntries(entries: unknown[]): OpenclawBoundaryTail | null {
   const toolCallTurnIndexes: number[] = [];
   let mappedAnything = false;
   for (const entry of entries) {
+    library.observe(entry);
     const mapped = mapOpenclawLine(entry);
     if (mapped.kind === 'message' || mapped.kind === 'skip') {
       for (const c of mapped.toolCalls ?? []) {
@@ -432,10 +448,10 @@ function mapOpenclawEntries(entries: unknown[]): OpenclawBoundaryTail | null {
       boundaryTurnIndexes.push(turns.length);
     } else if (mapped.kind === 'message') {
       mappedAnything = true;
-      turns.push({ role: mapped.message.role, text: mapped.message.text });
+      turns.push(library.keep({ role: mapped.message.role, text: mapped.message.text }));
     }
   }
-  return mappedAnything ? { turns, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes } : null;
+  return mappedAnything ? { turns, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...(library.marked ? { libraryMarked: true as const } : {}) } : null;
 }
 
 /**
