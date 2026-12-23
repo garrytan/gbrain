@@ -120,7 +120,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
     });
     return { kind: 'held', outcome: outcome as Extract<PublishOutcome, { state: 'held' }> };
   }
-  if (plan.kind === 'unchanged' && (!proposal.length || adapter.publishesInPlace)) {
+  if (plan.kind === 'unchanged' && (!proposal.length || adapter.publishesInPlace || Boolean(plan.mismatched?.length))) {
     return { kind: 'unchanged', edited, protectedKeys: plan.protectedKeys, ...(plan.mismatched?.length ? { mismatched: plan.mismatched } : {}) };
   }
   const retires = plan.kind === 'publish' ? plan.retires : [];

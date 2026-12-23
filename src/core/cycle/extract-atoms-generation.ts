@@ -166,7 +166,7 @@ export async function isUserEditedExistingAtom(
   );
   if (!meta) return false;
   if (!meta.not_user_curated) return true;
-  if (meta.channel !== 'derive:atoms' && meta.had_extractor_version) return true;
+  if (meta.channel === null && meta.had_extractor_version) return true;
   if (meta.live_hash !== null && !pageIdentityHashesIgnoringVisibility({ ...snap.page, tags: snap.tags }).includes(meta.live_hash)) return true;
   return false;
 }

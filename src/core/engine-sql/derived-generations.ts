@@ -39,7 +39,7 @@ export async function clearTieHeldGenerationRows(raw: EngineRawRead, sourceId: s
 }
 
 /** Static predicate over alias `p`: machine-written or trust-backfill/claim/relower origin without an owner decision. */
-export const ATOM_TRUST_PRESERVED_VISIBILITY_SQL = `(p.write_origin->>'channel' = 'derive:atoms' OR (p.write_origin->>'channel' IN ('trust_backfill', 'trust_claim', 'trust_relower') AND NOT (p.write_origin ? 'owner_decision')))`;
+export const ATOM_TRUST_PRESERVED_VISIBILITY_SQL = `(p.write_origin->>'channel' IN ('derive:atoms', 'trust_backfill', 'trust_claim', 'trust_relower') AND NOT (p.write_origin ? 'owner_decision'))`;
 
 /** Static predicate over alias `p`: origin-unknown (NULL) or non-owner machine/trust-backfill write origin. */
 export const ATOM_MACHINE_OR_UNKNOWN_ORIGIN_SQL = `(p.write_origin IS NULL OR ${ATOM_TRUST_PRESERVED_VISIBILITY_SQL})`;

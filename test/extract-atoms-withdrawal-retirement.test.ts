@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { countExtractAtomsBacklog, runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
@@ -2089,6 +2090,135 @@ for (const engineKind of ENGINE_KINDS) {
         expect(await remoteReadsToken(engine, sourceId, target.slug, WITHDRAWN_TOKEN)).toBe(false);
         expect(await countExtractAtomsBacklog(engine, sourceId)).toBe(0);
       } finally {
+        await setManaged(engine, false);
+      }
+    }, 120_000);
+
+    test('managed non-empty unchanged-carried mismatch keeps recorded withdrawn atom in the live ledger and retires it on run 2', async () => {
+      const engine = getEngine();
+      try {
+        await setManaged(engine, true);
+        const sourceId = await seedSource(engine, true, SOURCE_BODY);
+        // Extract Verify (no quote -> identical on Run 1, puts=[]) + Claim WITHDRAWN_TOKEN so Run 1 hits plan.kind === 'unchanged' with plan.mismatched non-empty.
+        expect((await runExtract(engine, sourceId, stubModel('full', [WITHDRAWN_TOKEN]))).status).toBe('ok');
+        const target = (await liveAtoms(engine, sourceId)).find(a => a.frontmatter.source_quote === WITHDRAWN_TOKEN)!;
+        expect(target).toBeTruthy();
+
+        // Backfill write_origin to trust_backfill and drop prior versions / receipt content so if Run 1 wrongly drops
+        // target from derived_generation_items (carried: []), Run 2 loses legacyEvidence permanently.
+        await withUnmanagedSql(engine, true, async () => {
+          await runTrustBackfill(engine, { sourceId });
+          await engine.executeRaw('DELETE FROM page_versions WHERE page_id = (SELECT id FROM pages WHERE source_id = $1 AND slug = $2)', [sourceId, target.slug]);
+          await engine.executeRaw(`UPDATE persistence_requests SET intent = intent - 'content' WHERE source_id = $1 AND slug = $2`, [sourceId, target.slug]);
+        });
+        await withdrawClaim(engine, sourceId, true, WITHDRAWN_CLAIM);
+
+        const origReadItems = atomGenerationAdapter.readItems;
+        let touchedDuringRun1 = false;
+        atomGenerationAdapter.readItems = async (db, key, itemKeys, context) => {
+          // Wait for planManagedGeneration's full-set readItems call (after withdrawnPublishHints captured retireExpect).
+          if (!touchedDuringRun1 && key.sourceId === sourceId && itemKeys.length > 1 && itemKeys.includes(target.slug)) {
+            touchedDuringRun1 = true;
+            await withUnmanagedSql(db, true, () => db.executeRaw(
+              `UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb, write_origin = '{"channel":"trust_relower"}'::jsonb WHERE source_id = $1 AND slug = $2`,
+              [sourceId, target.slug],
+            ));
+          }
+          return origReadItems(db, key, itemKeys, context);
+        };
+        try {
+          expect((await runExtract(engine, sourceId, stubModel('full', [WITHDRAWN_TOKEN]))).status).toBe('ok');
+        } finally {
+          atomGenerationAdapter.readItems = origReadItems;
+        }
+        expect(touchedDuringRun1).toBe(true);
+
+        // Run 1 must return unchanged without activating a generation that evicts target from derived_generation_items.
+        const carriedRows = await engine.executeRaw<{ item_key: string }>(
+          `SELECT i.item_key FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id
+            WHERE g.source_id = $1 AND g.kind = 'atom' AND g.state = 'live' AND i.item_key = $2 AND i.action IN ('published','kept','adopted','revived')`,
+          [sourceId, target.slug],
+        );
+        expect(carriedRows.length).toBe(1);
+        expect(await countExtractAtomsBacklog(engine, sourceId)).toBeGreaterThan(0);
+
+        // Run 2 retries cleanly, retires the withdrawn atom, and clears backlog to 0.
+        expect((await runExtract(engine, sourceId, stubModel('full', [WITHDRAWN_TOKEN]))).status).toBe('ok');
+        expect(await remoteReadsToken(engine, sourceId, target.slug, WITHDRAWN_TOKEN)).toBe(false);
+        expect(await countExtractAtomsBacklog(engine, sourceId)).toBe(0);
+      } finally {
+        await setManaged(engine, false);
+      }
+    }, 120_000);
+
+    test('withdrawing a claim removes an already-saved pre-ledger atom from get_page, search, query, recall, and disk, and the next full sync does not resurrect it', async () => {
+      const engine = getEngine();
+      const repoDir = join(scratch, `e2e-sync-${++seq}`);
+      mkdirSync(join(repoDir, 'notes'), { recursive: true });
+      const prevWt = await engine.getConfig('cycle.extract_atoms.write_through').catch(() => null);
+      const remoteText = async (tool: 'search' | 'query' | 'recall', args: Record<string, unknown>) => {
+        const res = await dispatchToolCall(engine, tool, args, {
+          remote: true, transport: 'stdio', sourceId, takesHoldersAllowList: ['world'],
+        });
+        expect(res.isError).not.toBe(true);
+        return res.content.map(c => ('text' in c ? c.text : '')).join('\n');
+      };
+      const sourceId = `awr-e2e-${++seq}`;
+      const sourceFile = join(repoDir, `${SOURCE_SLUG}.md`);
+      try {
+        await setManaged(engine, false);
+        await engine.setConfig('cycle.extract_atoms.write_through', 'true');
+        await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2)', [sourceId, repoDir]);
+        writeFileSync(sourceFile, serializeMarkdown({ visibility: 'world' }, SOURCE_BODY, '', { type: 'note', title: 'Launch review', tags: [] }), 'utf8');
+        await performSync(engine, { sourceId, repoPath: repoDir, noPull: true, noEmbed: true, noExtract: true });
+
+        // Extract atoms (creating both DB rows and write-through markdown files on disk).
+        expect((await runExtract(engine, sourceId, stubModel('full'))).status).toBe('ok');
+        const quoted = (await liveAtoms(engine, sourceId)).find(a => a.frontmatter.source_quote === WITHDRAWN_TOKEN)!;
+        const retained = (await liveAtoms(engine, sourceId)).find(a => a.frontmatter.source_quote !== WITHDRAWN_TOKEN)!;
+        expect(quoted).toBeTruthy();
+        expect(retained).toBeTruthy();
+        const atomFile = join(repoDir, `${quoted.slug}.md`);
+        expect(existsSync(atomFile)).toBe(true);
+
+        // Simulate an already-saved pre-ledger brain: remove generation ledger + extract_atoms_page_state while keeping
+        // the saved atom row in DB and its .md file on disk.
+        await engine.executeRaw('DELETE FROM derived_generation_items WHERE generation_id IN (SELECT id FROM derived_generations WHERE source_id = $1)', [sourceId]);
+        await engine.executeRaw('DELETE FROM derived_generations WHERE source_id = $1', [sourceId]);
+        await engine.executeRaw('DELETE FROM extract_atoms_page_state WHERE source_incarnation = (SELECT incarnation FROM sources WHERE id = $1)', [sourceId]);
+
+        // Before withdrawal: visible via get_page, search, query, and recall.
+        expect(await remoteReadsToken(engine, sourceId, quoted.slug, WITHDRAWN_TOKEN)).toBe(true);
+        expect(await remoteText('search', { query: WITHDRAWN_TOKEN, match: 'keyword', fields: 'full', limit: 20 })).toContain(WITHDRAWN_TOKEN);
+        expect(await remoteText('query', { query: WITHDRAWN_TOKEN, expand: false })).toContain(WITHDRAWN_TOKEN);
+        expect(await remoteText('recall', { query: WITHDRAWN_TOKEN })).toContain(WITHDRAWN_TOKEN);
+
+        // Withdraw the claim, remove it from the source note on disk, sync the updated note, and re-extract.
+        await withdrawClaim(engine, sourceId, false, WITHDRAWN_CLAIM);
+        const postWithdrawBody = `${BASE_PROSE}\n\n${renderFactsTable([factRow(1, RETAINED_CLAIM)])}`;
+        writeFileSync(sourceFile, serializeMarkdown({ visibility: 'world' }, postWithdrawBody, '', { type: 'note', title: 'Launch review', tags: [] }), 'utf8');
+        await performSync(engine, { sourceId, repoPath: repoDir, noPull: true, noEmbed: true, noExtract: true });
+        expect((await runExtract(engine, sourceId, stubModel('full'))).status).toBe('ok');
+
+        // Gone from disk, atom page, search, query, and recall.
+        expect(existsSync(atomFile)).toBe(false);
+        expect(await remoteReadsToken(engine, sourceId, quoted.slug, WITHDRAWN_TOKEN)).toBe(false);
+        expect(await remoteText('search', { query: WITHDRAWN_TOKEN, match: 'keyword', fields: 'full', limit: 20 })).not.toContain(WITHDRAWN_TOKEN);
+        expect(await remoteText('query', { query: WITHDRAWN_TOKEN, expand: false })).not.toContain(WITHDRAWN_TOKEN);
+        expect(await remoteText('recall', { query: WITHDRAWN_TOKEN })).not.toContain(WITHDRAWN_TOKEN);
+
+        // Next full sync must NOT resurrect the retired atom or re-expose the withdrawn claim anywhere.
+        await performSync(engine, { sourceId, repoPath: repoDir, noPull: true, noEmbed: true, noExtract: true, full: true });
+        expect(existsSync(atomFile)).toBe(false);
+        expect((await liveAtoms(engine, sourceId)).map(a => a.slug)).not.toContain(quoted.slug);
+        expect((await liveAtoms(engine, sourceId)).map(a => a.slug)).toContain(retained.slug);
+        expect(await remoteReadsToken(engine, sourceId, quoted.slug, WITHDRAWN_TOKEN)).toBe(false);
+        expect(await remoteText('search', { query: WITHDRAWN_TOKEN, match: 'keyword', fields: 'full', limit: 20 })).not.toContain(WITHDRAWN_TOKEN);
+        expect(await remoteText('query', { query: WITHDRAWN_TOKEN, expand: false })).not.toContain(WITHDRAWN_TOKEN);
+        expect(await remoteText('recall', { query: WITHDRAWN_TOKEN })).not.toContain(WITHDRAWN_TOKEN);
+      } finally {
+        if (prevWt === null) await engine.executeRaw("DELETE FROM config WHERE key = 'cycle.extract_atoms.write_through'");
+        else await engine.setConfig('cycle.extract_atoms.write_through', prevWt);
         await setManaged(engine, false);
       }
     }, 120_000);
