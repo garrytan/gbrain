@@ -347,6 +347,7 @@ for (const backend of testBackends()) {
         'after blank lines at the top': `\n\n${note(['house']).replace('title: Garden', REMINDER)}`,
         'after a byte order mark and a blank line': `\uFEFF\n${note(['house']).replace('title: Garden', REMINDER)}`,
         'after a blank line, a byte order mark and an odd space': `\n\uFEFF\n\u00A0\n${note(['house']).replace('title: Garden', REMINDER)}`,
+        'after an odd space and very many blank lines': `\n\u00A0\n${'\n'.repeat(1_800_000)}${note(['house']).replace('title: Garden', REMINDER)}`,
         'in a block over 1 MiB': note(['house']).replace('title: Garden', `${REMINDER}\n# ${'p'.repeat(1024 * 1024)}`),
         'in a block opened with ---yaml': note(['house']).replace('---', '---yaml').replace('title: Garden', REMINDER),
         'right after a quote': note(['house']).replace('title: Garden', `title: "Garden"${REMINDER.slice(REMINDER.indexOf('#'))}`),
