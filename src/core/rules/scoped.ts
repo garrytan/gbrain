@@ -6,6 +6,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { readEnforcement } from '../policy/enforcement.ts';
 import { personalBrainEligibility } from '../facts/brain-eligibility.ts';
 import type { ScopedTreatment } from './scoped-treatment.ts';
 import { canonicalRuleRef, captureScopedCorrection, claimFingerprintKey, findActiveScopedCorrection, resolveOwnerDirectRules, sanitizeRuleText, tokenizeStem, type NaturalCaptureInput, type NaturalCaptureResult } from '../facts/scoped-correction-capture.ts';
@@ -63,7 +64,10 @@ export async function planScopedCorrection(engine: BrainEngine, r: ScopedRule): 
   if (same) throw opError('correction_not_saved', `You already saved these exact words (fact #${same.fact_id}). Nothing was saved.`, `To save them with other settings, pass --replaces ${same.fact_id}.`, { reason: 'already_saved' });
   const plan = await captureScopedCorrection(engine, saveInput(r), { preview: true });
   if (plan.status !== 'created' && plan.status !== 'superseded') throw refused(plan);
-  if (plan.status === 'superseded') return (plan.candidates ?? []).map(c => `Replaces fact #${c.fact_id}: ${c.claim}`);
+  if (plan.status === 'superseded') {
+    const enforced = (await readEnforcement(engine)).mode === 'enforced';
+    return (plan.candidates ?? []).map(c => `Replaces fact #${c.fact_id}: ${c.claim}${enforced && c.disposition !== 'allow' ? ' (while enforcement is on, its hold on sends stays until you also run gbrain policy release)' : ''}`);
+  }
   return similar.slice(0, 3).map(c => `Also saved, and kept: fact #${c.fact_id} "${c.claim}" (to replace it instead, cancel and add --replaces ${c.fact_id})`);
 }
 

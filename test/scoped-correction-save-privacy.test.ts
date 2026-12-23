@@ -15,7 +15,10 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { CONFIRM_CODE_LENGTH, type TerminalProbe } from '../src/core/policy/authority.ts';
+import { setEnforcement } from '../src/core/policy/enforcement.ts';
+import { heldSavedRules } from '../src/core/policy/saved-rules.ts';
 import { approveRule, localRulesCtx, retireRule, runCorrect } from '../src/core/rules/correct.ts';
+import { planScopedCorrection } from '../src/core/rules/scoped.ts';
 import { rulesSectionFor } from '../src/core/rules/section.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
@@ -117,6 +120,18 @@ for (const kind of testBackends()) for (const managed of [false, true]) describe
     expect(await quiet(() => retireRule(engine, saved.rule_id))).toMatchObject({ retired: true, withdrawn_fact_ids: [Number(saved.scoped.fact_id)] });
     expect((await factsWith(SECRET)).some(f => f.live)).toBe(false);
     expect(await ownTurn(ASK)).not.toContain(SECRET);
+  }, 60_000);
+
+  test('while enforcement is on, replacing a send rule says that the old hold stays until it is released', async () => {
+    const old = await save('Draft the picnic invitation first.', { sends: 'draft-only' });
+    const id = Number(old.scoped.fact_id);
+    const plan = () => planScopedCorrection(engine, { id: 'me/picnic-new', source_id: 'default', text: 'Send the picnic invitation at noon.', entity: null, treatment: { disposition: 'allow', action_class: 'guidance', provenance: 'chat', replaces: id } });
+    expect(await plan()).toEqual([`Replaces fact #${id}: Draft the picnic invitation first.`]);
+    await quiet(() => setEnforcement(engine, 'enforced', { probe: OWNER_TTY }));
+    expect((await plan())[0]).toContain('its hold on sends stays until you also run gbrain policy release');
+    expect((await save('Send the picnic invitation at noon.', { replaces: String(id) })).state).toBe('committed');
+    expect((await heldSavedRules(engine)).map(r => r.item.fact_id)).toEqual([id]);
+    await quiet(() => setEnforcement(engine, 'advisory', { probe: OWNER_TTY }));
   }, 60_000);
 
   test('someone the owner adds later reads none of it, and it stops showing', async () => {
