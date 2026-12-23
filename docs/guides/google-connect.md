@@ -594,7 +594,8 @@ skipped silently:
   check;
 - the sync summary prints the held count and the retry command;
 - for Gmail, `gbrain waiting` returns `completeness: "partial"` and names each
-  held thread from the last 14 days (or with an unknown date).
+  held thread from the last 14 days (or with an unknown date). It is partial
+  too while saved mail was not read for promises (`unread_mail`).
 
 Contacts and Calendar items are held the same way, keyed
 `contact:<resource name>` and `event:<calendar id>:<event id>`. One failing

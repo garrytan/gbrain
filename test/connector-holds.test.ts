@@ -142,6 +142,8 @@ test('Gmail holds (managed and unmanaged): held after 3 runs, the floor passes i
   const { readConnectorSourceStatuses, connectorStatusLines } = await import('../src/core/persistence/connector-status.ts');
   const { connectorHeldItemsCheck } = await import('../src/commands/doctor/checks/connector-holds.ts');
   for (const engine of engines) for (const managed of [false, true]) {
+    // This test is about holds: without a model key the imported mail would keep `waiting` partial by itself (#13281).
+    await engine.setConfig('loops.extraction_enabled', 'false');
     const f = await gmailSource(engine, managed);
     const fx = fakeGmail(account);
     addThread(fx, 'a1b2c3d4e5f60101', Date.now() - 2 * 3_600_000);
@@ -194,6 +196,7 @@ test('Gmail holds (managed and unmanaged): held after 3 runs, the floor passes i
     expect((await waiting(engine, f.id)).completeness).toBe('complete');
     expect(await engine.executeRaw("SELECT 1 FROM op_checkpoints WHERE op='connector-hold-retry'")).toEqual([]);
     expect((await retryHeld(engine, f.id)).next_action).toBe(`No held items for ${f.id}.`);
+    await engine.unsetConfig('loops.extraction_enabled');
   }
 }), 240_000);
 
