@@ -60,13 +60,13 @@ const pgliteCopy = async () => {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-import-13398-')), engine = await connectTemplateBrain(join(dir, 'brain'));
   return { engine, close: async () => { await engine.disconnect(); rmSync(dir, { recursive: true, force: true }); } };
 };
-/** A managed brain and a folder of notes registered as a source the way `gbrain sources add --path` does; `git` commits the folder first. */
+/** A managed brain and a folder of notes registered as a source the way `gbrain sources add --path` does; `git` commits the folder first and gives it the identity gbrain's own commits need. */
 const vault = (url: string | undefined, files: Record<string, string>, run: (v: Vault) => Promise<void>, git = false) => managedBrain(async brain => {
   const dir = join(brain.root, '..', 'vault');
   mkdirSync(dir);
   const write = (path: string, text: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); return join(dir, path); };
   for (const [path, text] of Object.entries(files)) write(path, text);
-  if (git) { inGit(dir, 'init', '-q'); inGit(dir, 'add', '.'); inGit(dir, 'commit', '-qm', 'notes'); }
+  if (git) { inGit(dir, 'init', '-q'); inGit(dir, 'config', 'user.name', 'Example'); inGit(dir, 'config', 'user.email', 'example@example.com'); inGit(dir, 'add', '.'); inGit(dir, 'commit', '-qm', 'notes'); }
   expect(await runManagedSourceLifecycle(brain.engine, { operation: 'add', sourceId: S, path: dir })).toMatchObject({ state: 'committed' });
   await run({ ...brain, dir, write, read: path => readFileSync(join(dir, path), 'utf8'), sync: () => performSync(brain.engine, { sourceId: S, noPull: true, noEmbed: true }) });
 }, { open: url ? () => templates.get(url)!.clone() : pgliteCopy });
