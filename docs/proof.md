@@ -418,7 +418,7 @@ seeds 31–40) on synthetic fictional-company worlds, plus keyless write-path ov
 ## 7. Automatic person and company dedupe
 
 `gbrain dedupe auto --apply` and `gbrain dedupe reconcile` on two synthetic worlds of 2,106 pages each, built to cause
-false merges. Both worlds and both releases (`v0.60.883.0` and `v0.60.881.0`, Stable that day) gave the same counts.
+false merges and imported without embeddings (`--no-embed`). Both worlds and both releases (`v0.60.883.0` and `v0.60.881.0`, Stable that day) gave the same counts.
 
 - **Right links:** **77 of 77** (95% interval 95.2% to 100.0%): 60 of 60 people and 17 of 17 companies.
 - **False merges:** **0 of 676** lookalike pairs (95% interval 0.0% to 0.6%).
@@ -547,8 +547,8 @@ models ran 10 sessions of three questions each with pointers, without them, and 
 and 270 questions in all. The sessions ran in the test's own runner, which calls gbrain's context code, not inside
 OpenClaw.
 
-**All numbers in this section: measured with keyword search only; with embeddings not measured yet.** With embeddings the saving may be smaller, so don't
-quote it as a general one.
+**All numbers in this section: measured with keyword search only; with embeddings not measured yet.** With
+embeddings the saving may be smaller, so don't quote it as a general one.
 
 | Model | Cost per session: on | Off | Exact answers: on | Off | Tool calls per question: on | Off |
 |---|---:|---:|---:|---:|---:|---:|
@@ -576,8 +576,8 @@ quote it as a general one.
   setups with `hooks.allowModelRequest: true` (from OpenClaw 2026.12.4 also `hooks.allowConversationAccess: true` or
   accepted `contracts.conversationAccess: ["read"]`). Elsewhere it falls back to `legacy`, so private context isn't saved
   into transcripts without the user's yes.
-- **Without that permission you don't get this saving.** In the December 10 run, on earlier models, `legacy` cost more per
-  exact answer than no pointers on all three models.
+- **Without that permission you don't get this saving.** In the December 10 run, on earlier models and also with
+  keyword search only, `legacy` cost more per exact answer than no pointers on all three models.
 - **Limits:** a regression check on a public set that earlier runs used. Every question has one page with the whole answer,
   which is where pointers help most. Differences in accuracy under about 10 points don't show with 90 questions. This run
   has no `legacy` arm. The models are new, so don't compare these numbers with the

@@ -1,5 +1,5 @@
 <!-- readme-edit: the benchmark table is split into results on the newest models and results on earlier ones -->
-**The README and proof page show three benchmarks on the newest models, apart from the older ones.**
+**The README and proof page show the first benchmarks on the newest models, apart from the older ones.**
 
 ### Documentation
 - The planted-false-claims result (7.3% against 23.3%) is withdrawn from the README and the proof page. The test had `write_gate.external_mode` on `quarantine` and `trust.agent_activation` on `suppress`, which is stricter than gbrain's defaults, so it doesn't show what a normal install does. It comes back when it has been measured with the defaults.
