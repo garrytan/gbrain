@@ -26,7 +26,7 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetirement, requestReceiptFix, type FenceFactAppend } from '../facts/fence-fact-append.ts';
 import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { tightenToPage } from '../facts/visibility.ts';
-import { isHoldingSlug } from '../facts-fence.ts';
+import { claimMarks, isHoldingSlug } from '../facts-fence.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { attestedShareRefused, MEMBER_PAGE_PREFIX, memberPageFrontmatter, memberPageIsOwn, memberPageNotOwned, onOwnedMemoryPageSql, scopePageFrontmatter, scopePageIsShared, scopePageNotShared } from '../access/member-facts.ts';
 import { claimColumns, storedClaim } from '../facts/typed-claim.ts';
@@ -65,12 +65,13 @@ function outcome(id: number, status: 'inserted' | 'duplicate' | 'superseded', en
 export async function activeUnlinkedCopy(engine: BrainEngine, sourceId: string, input: SingleFactIntent, excludePrivate: boolean): Promise<number | null> {
   // GST-359 C2: a member's fact links only its own page's unlinked copy; no other write links one on a member page.
   if (excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
-  const run = () => engine.executeRaw<{ id: number }>(`SELECT id FROM facts
+  const run = () => engine.executeRaw<{ id: number; fact: string }>(`SELECT id, fact FROM facts
     WHERE source_id=$1 AND visibility=$2 AND entity_slug IS NULL AND expired_at IS NULL
       AND (valid_until IS NULL OR valid_until > now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, excludePrivate)}
       AND ${input.page_slug ? 'source_markdown_slug=$4' : `($4::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
-    ORDER BY id DESC LIMIT 1`, [sourceId, input.visibility, input.fact, input.page_slug ?? null]);
-  const [row] = await (excludePrivate ? withEngineScope(engine, run) : run());
+    ORDER BY id DESC LIMIT 50`, [sourceId, input.visibility, input.fact, input.page_slug ?? null]);
+  const marks = claimMarks(input.fact);
+  const row = (await (excludePrivate ? withEngineScope(engine, run) : run())).find(copy => claimMarks(copy.fact) === marks);
   return row ? Number(row.id) : null;
 }
 

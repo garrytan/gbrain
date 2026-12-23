@@ -39,7 +39,7 @@ import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
-import { sameClaimText } from '../facts-fence.ts';
+import { claimMarks, sameClaimText } from '../facts-fence.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import {
@@ -297,7 +297,8 @@ export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'
 /** The exact-fingerprint drop rule (one bounded indexed read). */
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
   const visibilities = candidate.visibility === 'world' ? ['world'] : ['world', 'private'];
-  const rows = await scope.engine.executeRaw<{ id: number; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
+  const marks = claimMarks(candidate.fact);
+  const rows = (await scope.engine.executeRaw<{ id: number; fact: string; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
     `WITH cand AS MATERIALIZED (
       SELECT *
       FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
@@ -306,10 +307,11 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
         AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
         AND NOT ${onOwnedMemoryPageSql('facts')}
     )
-    SELECT id,entity_slug,source,source_session,created_at FROM cand facts
+    SELECT id,fact,entity_slug,source,source_session,created_at FROM cand facts
     WHERE ${projectionEligibleSql('facts', 'facts', undefined)}
     ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
-    [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]);
+    [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]))
+    .filter(row => claimMarks(row.fact) === marks);
   const conversation = canonicalConversationKey(scope.sessionId);
   const anchor = scope.anchor;
   const recent = anchor === null ? rows : rows.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
@@ -417,7 +419,7 @@ export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: s
 
 /**
  * V2 hot-memory collapse: one representative (the newest row) per
- * (fingerprint, entity) group; groups of different entities merge only when
+ * (fingerprint, marks, entity) group (`claimMarks`); groups of different entities merge only when
  * the claim names one of them. Input order is preserved by representative.
  * A group holding claims from two different known speakers (user and
  * assistant) also splits by speaker, so one never hides the other.
@@ -426,7 +428,7 @@ export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: s
 export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainEngine, sourceId: string, rows: R[], members?: Map<number, number>, scope?: CollapseReadScope): Promise<CollapsedHotFact<R>[]> {
   const byFingerprint = new Map<string, R[]>();
   for (const row of rows) {
-    const key = row.fact_fingerprint ?? `id:${row.id}`;
+    const key = row.fact_fingerprint ? `${row.fact_fingerprint}\u0000${claimMarks(row.fact)}` : `id:${row.id}`;
     byFingerprint.set(key, [...(byFingerprint.get(key) ?? []), row]);
   }
   const multiEntity = [...byFingerprint.values()].filter(group => new Set(group.map(r => r.entity_slug)).size > 1);

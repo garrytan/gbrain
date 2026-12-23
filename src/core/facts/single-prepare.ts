@@ -18,7 +18,7 @@ import { ownerMemberId } from '../access/owner.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { callerMember, factOriginAllowedOnTargetSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
-import { isHoldingSlug, sameClaimText } from '../facts-fence.ts';
+import { claimMarks, isHoldingSlug, sameClaimText } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
@@ -176,10 +176,11 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
   )
   SELECT * FROM cand facts WHERE ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}
   ORDER BY fact=$4 DESC, id LIMIT ${EXACT_MATCH_LIMIT}`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
-  // The fingerprint ignores case and most punctuation, so "is -5" matches "is 5". A save nobody asked for would lose the
-  // second fact there, so it drops identical text only (#13216); `remember` answers with the saved fact and stays as is.
-  const exact = matches.length && opts.dropOnly && (opts.dedupVetoMode ?? await readDedupVetoMode(engine)) === 'on'
-    ? matches.find(match => sameClaimText(match.fact, input.fact)) : matches[0];
+  // The fingerprint ignores case and punctuation, so "is -5" matches "is 5" and only the marks tell them apart. A save
+  // nobody asked for drops identical text only (#13216).
+  const textOnly = matches.length > 0 && opts.dropOnly && (opts.dedupVetoMode ?? await readDedupVetoMode(engine)) === 'on';
+  const marks = claimMarks(input.fact);
+  const exact = matches.find(match => textOnly ? sameClaimText(match.fact, input.fact) : claimMarks(match.fact) === marks);
   if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
@@ -206,8 +207,9 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       const threshold = (await readSupersessionThreshold(engine, embeddingModel, embedding.length)).threshold;
       const top = scored[0]!;
       // Preserve manual same-kind supersession on the highest-cosine candidate only (B1).
+      // A fact that differs only in its marks ("-5" beside "5") is another fact, not an older version (#13216).
       if (opts.dropOnly !== true && top.candidate.kind === input.kind) {
-        if (cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
+        if (!matches.some(match => Number(match.id) === top.candidate.id) && cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
           return { status: 'superseded', candidate: top.candidate };
         }
       } else {

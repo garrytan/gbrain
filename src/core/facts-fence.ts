@@ -544,6 +544,22 @@ export function sameClaimText(a: string, b: string): boolean {
   return normalizeClaimWhitespace(a) === normalizeClaimWhitespace(b);
 }
 
+/** `<`, `>`, `!=`, `$`, `%`, a minus or `~` before a number, and `-`, `/`, `:`, `*`, `^` or `,` between two digits. */
+const CLAIM_MARKS = /[<>]=?|!=|[$%]|(?<=\d\s*)[-\u2013/:*^](?=\s*\d)|(?<=\d),(?=\d)|(?<![\p{L}\p{N}])[-\u2013~](?=\s*\$?\s*\.?\d)/gu;
+
+/**
+ * The marks in a claim that change a number or a comparison, each with its place among the letters, digits and symbols.
+ * `gbrain_fact_fingerprint` turns them into spaces, so "is -5" and "is 5", or "< 5%" and "> 5%", share a fingerprint and
+ * are still two facts (#13216). Text that differs only in other punctuation, capitals or spacing has the same marks.
+ */
+export function claimMarks(claim: string): string {
+  let marks = '';
+  for (const { 0: mark, index } of claim.matchAll(CLAIM_MARKS)) {
+    marks += `${claim.slice(0, index).replace(/[\s\p{P}\p{S}]/gu, '').length}${mark === '\u2013' ? '-' : mark} `;
+  }
+  return marks;
+}
+
 /**
  * #6650: why a parsed fence cell does not read back as the legacy fact the
  * fact-fence adoption assigns to it, or null when it does. The planner runs it

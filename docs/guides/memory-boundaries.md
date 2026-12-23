@@ -532,6 +532,9 @@ A forget matches the claim without regard to capitals and punctuation. If anothe
 fact differs only there, such as "is 5 degrees" beside "is -5 degrees", the forget
 stops, changes nothing and names that fact's id. To end both, run it
 again with those ids, `gbrain forget <id> --also <id,id>` (`also` in the tools).
+To keep the other fact, first save it in other words with `remember` and
+`replaces`, such as "is plus 5 degrees". Once "is -5 degrees" is forgotten, "is 5
+degrees" counts as forgotten too: `remember` refuses it.
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, the sweep)
 skips a candidate whose exact claim was forgotten in that source and visibility

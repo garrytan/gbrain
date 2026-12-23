@@ -82,6 +82,7 @@ import { maintenanceCallerPreflight, maintenancePreflight, submitDatabaseMainten
 import { loadConfig } from '../config.ts';
 import { waitForWrite } from '../persistence/service.ts';
 import { catalogueError } from '../error-catalogue.ts';
+import { claimMarks } from '../facts-fence.ts';
 import { AUDIT_ROW_SOURCES, CONVERSATION_EXTRACTOR_VERSION, CONVERSATION_FACTS_SOURCE_PREFIX, NON_EXTRACTABLE_AUDIT_SOURCE, outcomeMarkerSql, TERMINAL_AUDIT_SOURCE, stampExtractorVersion } from './audit-sources.ts';
 import { ALLOWED_TYPES, pageTypesForAllowed, type AllowedType } from './conversation-types.ts';
 import { withWriteTrust } from '../persistence/context.ts';
@@ -854,15 +855,15 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
   const rowValidFrom = rows.map(row => row.valid_from ? new Date(row.valid_from).toISOString() : null);
   // #7438 / #10895: in one pass, skip facts tombstoned by fact_purges or already superseded in DB on this page
   // (matching occurrence valid_from across world <-> private visibility replays; undo clears superseded_by).
-  const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>(`SELECT n.ord,
+  const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; superseded_facts: string[] | null }>(`SELECT n.ord,
       EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
         AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
-      EXISTS (SELECT 1 FROM facts f
+      ARRAY(SELECT f.fact FROM facts f
         WHERE f.source_id=$1 AND f.source_markdown_slug=$6
           AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
           AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
           AND f.valid_from IS NOT DISTINCT FROM n.valid_from
-          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)) AS is_superseded
+          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)) AS superseded_facts
     FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $7::timestamptz[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, valid_from, ord)
     WHERE NOT ${outcomeMarkerSql('n')}`,
   [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug, rowValidFrom]);
@@ -871,7 +872,7 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
   for (const match of blocked) {
     const idx = Number(match.ord) - 1;
     const pFlag = match.is_purged === true || (match.is_purged as unknown) === 't';
-    const sFlag = match.is_superseded === true || (match.is_superseded as unknown) === 't';
+    const sFlag = (match.superseded_facts ?? []).some(fact => claimMarks(fact) === claimMarks(rowFacts[idx]!));
     if (pFlag) purged.add(idx);
     else if (sFlag) superseded.add(idx);
   }

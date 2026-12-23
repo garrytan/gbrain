@@ -511,6 +511,7 @@ test/facts-subject-infer-10895.test.ts
 test/facts-subject-infer-7405.test.ts
 test/facts-unknown-event-date-10288.test.ts
 test/facts/idf-veto-integration.test.ts
+test/facts/number-marks-13216.test.ts
 test/facts/real-change-ends-old-fact-13216.test.ts
 test/facts/same-claim-text-13216.test.ts
 test/federated-local-reads-12126.test.ts
