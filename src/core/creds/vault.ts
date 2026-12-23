@@ -32,7 +32,7 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { gbrainPath } from '../config.ts';
 import { CredentialError } from './errors.ts';
 import { assertSecretFileUncommitted } from './git-guard.ts';
-import { backUpNewKey, decryptVaultFile, encryptVaultFile, isRemoteSignIn, openSealed, removeStoppedWrites, replaceFile, sealForSave, type EncryptResult, type EncryptWhen, type VaultSeal } from './vault-custody.ts';
+import { backUpStoredKey, decryptVaultFile, encryptVaultFile, isRemoteSignIn, openSealed, removeStoppedWrites, replaceFile, sealForSave, type EncryptResult, type EncryptWhen, type VaultSeal } from './vault-custody.ts';
 import { openHere, parseSealedVault, sealVault } from './vault-seal.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -734,9 +734,7 @@ export class FileVaultBackend implements GrantVault {
     let seal = this.seals.get(shape);
     if (!seal) {
       if (parseSealedVault(old)) throw new CredentialError('creds_internal', ' (refusing to write an encrypted file without its encryption)');
-      const made = await sealForSave(this.path, old.trim() !== '');
-      seal = made?.seal;
-      this.newKey ||= made?.new_key ?? false;
+      seal = await sealForSave(this.path, old.trim() !== '') ?? undefined;
     }
     const next = seal ? sealVault(text, seal) : text;
     const allowed = Object.values(shape.credentials).flatMap(e => e.meta.use_allowed_at ? [[e.id, e.meta.use_allowed_at]] : []);
@@ -748,14 +746,10 @@ export class FileVaultBackend implements GrantVault {
     if (seal) removeStoppedWrites(this.path);
   }
 
-  private newKey = false;
-  /** Runs a change under the vault lock. A key that it put into the encrypted store is backed up after the lock is free. */
+  /** Runs a change under the vault lock. A key that is in no backup of the encrypted store yet is backed up after the lock is free. */
   private async locked<T>(change: () => Promise<T>): Promise<T> {
     const done = await withVaultLockAsync(this.path, change);
-    if (this.newKey) {
-      this.newKey = false;
-      await backUpNewKey(this.path);
-    }
+    await backUpStoredKey(this.path);
     return done;
   }
 

@@ -42,16 +42,17 @@ function savedKeysIn(root: string): { saved_keys?: BackupMetadata['saved_keys'];
   const name = 'The saved keys (.gbrain/credentials.json)', path = join(root, '.gbrain', 'credentials.json');
   const raw = existsSync(path) ? readFileSync(path, 'utf8') : '';
   if (raw.trim() === '') return { said: [] };
-  let file: string | null;
-  try { file = sealedForBackup(raw); } catch { return { said: [`${name} are not included, because the encrypted file is damaged. Keep every older copy of it, and run gbrain creds encrypt for the reason.`] }; }
-  if (file === null) return { said: [`${name} are not included, because they are not encrypted here. Set up gbrain custody to include them.`] };
+  let sealed: ReturnType<typeof sealedForBackup>;
+  try { JSON.parse(raw); sealed = sealedForBackup(raw); } catch { return { said: [`${name} are not included, because the file is damaged. Keep every older copy of it, and run gbrain creds encrypt for the reason.`] }; }
+  if (sealed === null) return { said: [`${name} are not included, because they are not encrypted here. Set up gbrain custody to include them.`] };
+  const { text: file, checked } = sealed;
   if (file.length > MAX_SAVED_KEYS_CHARS) return { said: [`${name} are not included, because the encrypted file is larger than 4 MiB. Copy it yourself.`] };
-  return { saved_keys: { file, sha256: sha256(file) }, said: [`${name} are included encrypted. The key that opens them is not. Make a backup of it with gbrain custody backup, and keep the recovery key.`] };
+  return { saved_keys: { file, sha256: sha256(file) }, said: [`${name} are included encrypted. The key that opens them is not. Make a backup of it with gbrain custody backup, and keep the recovery key.${checked ? '' : ' GBrain could not check that they open, because this computer\'s machine key does not open them. Keep every older copy until a restore has worked.'}`] };
 }
 function validSavedKeys(value: unknown): boolean {
   const { file, sha256: digest } = (value ?? {}) as { file?: unknown; sha256?: unknown };
   if (typeof file !== 'string' || file.length > MAX_SAVED_KEYS_CHARS || digest !== sha256(file)) return false;
-  try { return sealedForBackup(file) === file; } catch { return false; }
+  try { return sealedForBackup(file)?.text === file; } catch { return false; }
 }
 
 const EXCLUDED_DIRECTORIES = new Set([

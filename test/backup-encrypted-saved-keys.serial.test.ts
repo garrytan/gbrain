@@ -81,10 +81,21 @@ test('an archive with changed saved keys is refused', async () => {
 
 test('a damaged saved-keys file is not passed on', async () => {
   const good = JSON.parse(readFileSync(file(a.home), 'utf8'));
-  for (const [index, body] of ['', good.body.slice(0, -8)].entries()) {
-    writeFileSync(file(a.home), JSON.stringify({ ...good, body }));
+  writeFileSync(join(a.root, 'good.json'), JSON.stringify(good));
+  const broken = [JSON.stringify({ ...good, body: '' }), JSON.stringify({ ...good, body: good.body.slice(0, -8) }), JSON.stringify(good).slice(0, -20)];
+  for (const [index, text] of broken.entries()) {
+    writeFileSync(file(a.home), text);
     const { manifest } = await createPgliteBackup({ output: join(a.root, `damaged-${index}.gbrain-backup`), root: a.home });
     expect(manifest).not.toHaveProperty('saved_keys');
-    expect((manifest as unknown as { omitted: string[] }).omitted.join('\n')).toContain('encrypted file is damaged');
+    expect((manifest as unknown as { omitted: string[] }).omitted.join('\n')).toContain('the file is damaged');
   }
+}, 120_000);
+
+test('saved keys that this computer cannot open go along and are named as not checked', async () => {
+  const kept = readFileSync(join(a.root, 'good.json'), 'utf8');
+  writeFileSync(file(a.home), kept);
+  rmSync(a.keys, { recursive: true });
+  const { manifest } = await createPgliteBackup({ output: join(a.root, 'unchecked.gbrain-backup'), root: a.home });
+  expect(manifest).toHaveProperty('saved_keys');
+  expect((manifest as unknown as { omitted: string[] }).omitted.join('\n')).toContain('could not check that they open');
 }, 120_000);

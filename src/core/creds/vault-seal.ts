@@ -62,13 +62,13 @@ export function parseSealedVault(raw: string): SealedVaultFile | null {
 
 /**
  * The encrypted file without the copy of its key that this computer's machine key opens. A restored one therefore stays
- * closed until its owner accepts the restored key, also on the computer it came from. Throws for a damaged one.
+ * closed until its owner accepts the restored key, also on the computer it came from. `checked` is false when the key isn't here to open it. Throws for a damaged one.
  */
-export function sealedForBackup(raw: string): string | null {
+export function sealedForBackup(raw: string): { text: string; checked: boolean } | null {
   const file = parseSealedVault(raw);
   if (!file) return null;
-  openHere(file); // refuses a changed body when the key is here
-  return JSON.stringify({ ...file, machine_key: { id: '', path: '' }, locked_key: '' }, null, 2) + '\n';
+  const checked = openHere(file) !== null; // refuses a changed body when the key is here
+  return { text: JSON.stringify({ ...file, machine_key: { id: '', path: '' }, locked_key: '' }, null, 2) + '\n', checked };
 }
 
 const damaged = (): CredentialError => new CredentialError('vault_key_unavailable', ' (the encrypted file is damaged)');

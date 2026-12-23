@@ -40,7 +40,7 @@ import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
 import { requireUnnamed } from '../core/custody/unnamed.ts';
 import { CredentialError } from '../core/creds/errors.ts';
-import { mayNeedStoredKey, savedKeysProblem } from '../core/creds/vault-custody.ts';
+import { backUpStoredKey, mayNeedStoredKey, savedKeysProblem } from '../core/creds/vault-custody.ts';
 import { SAVED_KEYS_ID } from '../core/creds/vault-seal.ts';
 import { credentialsPath, FileVaultBackend, withVaultLockAsync } from '../core/creds/vault.ts';
 import { ownerWriteAgentMarker, promptLineStderr, readHidden, readStdinBounded } from '../core/interaction.ts';
@@ -221,8 +221,10 @@ async function autoUpload(run: Run): Promise<Notice[]> {
 /** Encrypts the saved keys once the recovery key is confirmed, or brings the key that opens them up to date. The command that changed the store has succeeded either way. */
 async function tendSavedKeys(run: Run, when: 'first' | 'repair'): Promise<Notice[]> {
   try {
-    const { status, new_key } = await new FileVaultBackend().encrypt(when);
-    const uploaded = new_key ? [{ code: 'custody_saved_keys_new_key', message: 'The store now holds a key for the saved keys that no earlier backup has. Make a new backup with gbrain custody backup, unless storage is set up.' }, ...await autoUpload(run)] : [];
+    const status = await new FileVaultBackend().encrypt(when);
+    const backup = await backUpStoredKey(credentialsPath(), run.target);
+    const uploaded = backup === 'failed' ? [{ code: 'custody_backup_failed', message: 'The backup of the key that opens the saved keys did not complete. Run gbrain custody backup to see why.' }]
+      : backup === 'no_storage' ? [{ code: 'custody_saved_keys_not_backed_up', message: 'No backup holds the key that opens the saved keys yet. Make one with gbrain custody backup, and keep it away from this computer.' }] : [];
     return status === 'encrypted' ? [{ code: 'custody_saved_keys_encrypted', message: 'The saved keys in credentials.json are now encrypted too. An older gbrain refuses that file; gbrain creds decrypt writes it back.' }, ...uploaded] : uploaded;
   } catch (error) {
     return [{ code: 'custody_saved_keys_not_encrypted', message: `The saved keys in credentials.json could not be encrypted or opened with the key in use now (${error instanceof CredentialError ? error.code : 'unexpected error'}). Nothing was lost. Run gbrain creds encrypt to try again.` }];
