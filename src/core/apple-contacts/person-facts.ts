@@ -349,7 +349,7 @@ async function followRenames(engine: BrainEngine, applied: AppliedFactsByPage, i
     // A rename that found the new name already imported keeps that page's id, and leaves the alias.
     const renamed = new Map((await engine.executeRaw<Row>(`SELECT p.id, p.source_id, p.slug, a.alias_slug AS was FROM slug_aliases a JOIN pages p ON p.source_id=a.source_id AND p.slug=a.canonical_slug AND p.deleted_at IS NULL
       WHERE a.notes='rename' AND a.alias_slug=ANY($1::text[])`, [elsewhere.map(([page]) => page.split('\t')[1])])).map(p => [pageKey({ source_id: p.source_id, slug: p.was! }), p]));
-    const moved = elsewhere.flatMap(([page, last]) => { const to = now.get(last.page!) ?? renamed.get(page); return to ? [{ page, last, to }] : ids.has(page) ? [{ page, last, to: null }] : []; });
+    const moved = elsewhere.flatMap(([page, last]): Array<{ page: string; last: AppliedFacts; to: Row | null }> => { const to = now.get(last.page!) ?? renamed.get(page); return to ? [{ page, last, to }] : ids.has(page) ? [{ page, last, to: null }] : []; });
     for (const { page } of moved) delete applied[page];
     for (const { last, to } of moved) if (to) applied[pageKey(to)] ??= { ...last, page: Number(to.id) };
   }
