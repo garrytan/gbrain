@@ -113,11 +113,11 @@ for (const backend of testBackends()) for (const bound of [false, true]) {
 
 const brainOn = (backend: string) => ({ databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
 /** Waits for everything a write starts, since a receipt is right to say `incomplete` until its links and facts are done too. */
-const settle = async (engine: BrainEngine) => {
+const settle = async (engine: BrainEngine, sourceId = 'default') => {
   const deadline = performance.now() + testWaitMs(60_000);
   for (;;) {
-    await settleManagedGitEffects(engine);
-    const open = await engine.executeRaw<{ kind: string; state: string }>("SELECT kind, state FROM persistence_effects WHERE source_id = 'default' AND state <> 'committed'");
+    await settleManagedGitEffects(engine, sourceId);
+    const open = await engine.executeRaw<{ kind: string; state: string }>("SELECT kind, state FROM persistence_effects WHERE source_id = $1 AND state <> 'committed'", [sourceId]);
     if (open.length === 0) break;
     if (performance.now() > deadline) throw new Error(`effects still open after the wait: ${JSON.stringify(open)}`);
     await Bun.sleep(50);
@@ -388,7 +388,7 @@ for (const backend of testBackends()) {
       await failedRow(issue(1));
       expect(await receipt(engine, f.id, [issue(2)])).toEqual(passes(2) as never);
       await run();
-      await drainProjections(engine, {});
+      await settle(engine, f.id);
       expect(await receipt(engine, f.id, [issue(1)])).toEqual(passes(1) as never);
       // The saved import still counts once it is compacted itself.
       await journal(engine, "UPDATE persistence_requests SET completed_at = now() - interval '40 days' WHERE source_id = $1", [f.id]);
