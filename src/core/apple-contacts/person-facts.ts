@@ -19,8 +19,8 @@ import type { OperationContext } from '../ops/contract.ts';
 import { canonicalPhone } from '../phone-key.ts';
 import { retireConnectorFacts } from '../persistence/connector-fact-retirement.ts';
 import { CONNECTOR_KINDS_SQL } from '../persistence/connector-kinds.ts';
-import { decidedSets } from '../entities/identity-decisions.ts';
-import { APPLE_CONTACTS_LINK_ORIGIN, exactPersonMatches, linkContactPage } from './identity-match.ts';
+import { identityEmailKey } from '../ops/whois.ts';
+import { APPLE_CONTACTS_LINK_ORIGIN, exactPersonMatches, linkContactPage, strings } from './identity-match.ts';
 import { APPLE_CONTACT_ID_KEY } from './types.ts';
 
 /** op_checkpoints row (fingerprint = source id) of gbrain before #13336: each person page and the contact behind its facts. Read once, for the first AppliedFacts. */
@@ -181,7 +181,7 @@ export async function retirePersonFactsBeforeRemove(engine: BrainEngine, sourceI
 export interface AppliedFacts { contact: string; claims: string[]; /** The saved state did not hold the contact's group names. */ groupsUnknown?: true }
 export type AppliedFactsByPage = Record<string, AppliedFacts>;
 
-interface LinkedContact { id: string; emails: string[]; phones: string[]; claims: string[]; groupsUnknown: boolean }
+interface LinkedContact { id: string; slug: string; /** Another writer (the owner, a dedupe) made the link, and it stays whatever the contact says. */ linkedByOther: boolean; emails: string[]; phones: string[]; claims: string[]; groupsUnknown: boolean }
 interface PersonFactsView { linked: Map<string, LinkedContact[]>; rows: Map<string, string[]> }
 
 const claimKey = (claim: string) => createHash('sha256').update(claim.replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex').slice(0, 16);
@@ -205,18 +205,31 @@ export function contactPageKey(frontmatter: Record<string, unknown>): string {
 /** A contact's group names, or null when the source has not kept those that go with the page as it is. */
 type GroupsOf = (contactId: string, pageKey: string) => string[] | null;
 
-function contactOf(row: ContactRow, countryCode: string, groupsOf: GroupsOf): LinkedContact {
+function contactOf(row: ContactRow, countryCode: string, groupsOf: GroupsOf, linkedByOther: boolean): LinkedContact {
   const fm = typeof row.frontmatter === 'string' ? JSON.parse(row.frontmatter) as Record<string, unknown> : row.frontmatter;
   const emails = list(fm.emails), phones = list(fm.phones), groups = groupsOf(row.id, contactPageKey(fm));
   const text = (v: unknown) => (typeof v === 'string' ? v : null);
-  return { id: row.id, emails, phones, groupsUnknown: groups === null,
+  return { id: row.id, slug: row.slug, linkedByOther, emails, phones, groupsUnknown: groups === null,
     claims: personClaims(safePersonFields({ company: text(fm.company), jobTitle: text(fm.role), groups: groups ?? [] }, emails, phones, countryCode)) };
+}
+
+/** A page's emails and phones as exact identity matching compares them. */
+function exactKeys(fm: Record<string, unknown>, countryCode: string): Set<string> {
+  return new Set([...[fm.email, fm.emails].flatMap(strings).map(v => identityEmailKey(v)), ...[fm.phone, fm.phones].flatMap(strings).map(v => canonicalPhone(v, countryCode))].filter((k): k is string => !!k));
+}
+
+/** The one person page a contact matches now, by the rule that links it, or null. */
+async function onlyMatch(engine: BrainEngine, contactsSourceId: string, c: LinkedContact, countryCode: string): Promise<string | null> {
+  if (c.linkedByOther && (await linkContactPage(engine, contactsSourceId, c.slug, c.emails, c.phones, countryCode, { dryRun: true })).outcome !== 'one') return null;
+  const { pages } = await exactPersonMatches(engine, contactsSourceId, c.emails, c.phones, countryCode);
+  return pages.length === 1 && pages[0]!.slug.startsWith('people/') ? pageKey(pages[0]!) : null;
 }
 
 /**
  * Every person page this source's contact pages fill, with those contacts (oldest first), and every active row this
- * source wrote on a live page. A contact this source linked fills the page it is linked to; one another writer linked
- * (the owner, a dedupe) keeps that link whatever it says, so it fills the page it matches now, if any. One table per read, joined here: an embedded database that was never analyzed
+ * source wrote on a live page. A contact this source linked fills the page it is linked to. One another writer linked
+ * keeps that link whatever it says, so it fills a linked page only while they share an email or a phone, else the page
+ * it matches now. One table per read, joined here: an embedded database that was never analyzed
  * plans the joined statement as nested loops, a minute at 10,000 contacts.
  */
 async function readPersonFactsView(engine: BrainEngine, contactsSourceId: string, countryCode: string, groupsOf: GroupsOf): Promise<PersonFactsView> {
@@ -224,9 +237,8 @@ async function readPersonFactsView(engine: BrainEngine, contactsSourceId: string
   const contacts = await engine.executeRaw<ContactRow & { page_id: number }>(
     `SELECT ${CONTACT_COLUMNS}, c.id AS page_id FROM pages c WHERE c.source_id=$1 AND c.deleted_at IS NULL AND c.frontmatter ? '${APPLE_CONTACT_ID_KEY}'`, [contactsSourceId]);
   const links = await engine.executeRaw<{ page_id: number; entity_id: string; established_by: string }>('SELECT page_id, entity_id, established_by FROM entity_identities WHERE source_id=$1', [contactsSourceId]);
-  const own = new Map(links.filter(r => r.established_by === APPLE_CONTACTS_LINK_ORIGIN).map(r => [Number(r.page_id), r.entity_id]));
-  const elsewhere = new Set(links.filter(r => r.established_by !== APPLE_CONTACTS_LINK_ORIGIN).map(r => Number(r.page_id)));
-  const apart = elsewhere.size ? decidedSets(await engine.listIdentityDecisions()).apart : [];
+  const own = new Map(links.map(r => [Number(r.page_id), r.entity_id]));
+  const byOther = new Map(links.filter(r => r.established_by !== APPLE_CONTACTS_LINK_ORIGIN).map(r => [Number(r.page_id), r.entity_id]));
   const readable = new Set((await engine.executeRaw<{ id: string }>(`SELECT id FROM sources WHERE archived IS NOT TRUE AND COALESCE(config->>'kind','') NOT IN (${CONNECTOR_KINDS_SQL})`)).map(r => r.id));
   const members = await engine.executeRaw<{ page_id: number; entity_id: string }>(
     'SELECT page_id, entity_id FROM entity_identities WHERE source_id<>$1 AND entity_id=ANY($2::text[])', [contactsSourceId, [...new Set(own.values())]]);
@@ -242,13 +254,20 @@ async function readPersonFactsView(engine: BrainEngine, contactsSourceId: string
     const page = pageOf.get(Number(m.page_id));
     if (page) people.set(m.entity_id, [...people.get(m.entity_id) ?? [], page]);
   }
+  const otherEntities = new Set(byOther.values());
+  const keysOf = new Map(byOther.size ? (await engine.executeRaw<{ source_id: string; slug: string; frontmatter: Record<string, unknown> | string }>(
+    "SELECT source_id, slug, jsonb_build_object('email',frontmatter->'email','emails',frontmatter->'emails','phone',frontmatter->'phone','phones',frontmatter->'phones') AS frontmatter FROM pages WHERE id=ANY($1::int[])",
+    [members.filter(m => pageOf.has(Number(m.page_id)) && otherEntities.has(m.entity_id)).map(m => Number(m.page_id))])).map(r => [pageKey(r), exactKeys(typeof r.frontmatter === 'string' ? JSON.parse(r.frontmatter) as Record<string, unknown> : r.frontmatter, countryCode)]) : []);
   for (const row of contacts.sort((a, b) => Number(a.page_id) - Number(b.page_id))) {
-    const byOther = elsewhere.has(Number(row.page_id)), pages = people.get(own.get(Number(row.page_id)) ?? '') ?? [];
-    if (!byOther && !pages.length) continue;
-    const contact = contactOf(row, countryCode, groupsOf);
-    if (byOther && (await linkContactPage(engine, contactsSourceId, row.slug, contact.emails, contact.phones, countryCode, { apart, dryRun: true })).outcome === 'one') {
-      const { pages: matched } = await exactPersonMatches(engine, contactsSourceId, contact.emails, contact.phones, countryCode);
-      if (matched.length === 1 && matched[0]!.slug.startsWith('people/')) { pages.push(pageKey(matched[0]!)); live.add(pageKey(matched[0]!)); }
+    let pages = people.get(own.get(Number(row.page_id)) ?? '') ?? [];
+    const linkedByOther = byOther.has(Number(row.page_id));
+    if (!pages.length && !linkedByOther) continue;
+    const contact = contactOf(row, countryCode, groupsOf, linkedByOther);
+    if (linkedByOther) {
+      const keys = exactKeys({ emails: contact.emails, phones: contact.phones }, countryCode);
+      pages = pages.filter(page => [...keysOf.get(page) ?? []].some(k => keys.has(k)));
+      const only = pages.length ? null : await onlyMatch(engine, contactsSourceId, contact, countryCode);
+      if (only) { pages = [only]; live.add(only); }
     }
     for (const page of pages) linked.set(page, [...linked.get(page) ?? [], contact]);
   }
@@ -311,10 +330,7 @@ export interface ReconcilePersonFacts {
 export async function reconcilePersonFacts(engine: BrainEngine, contactsSourceId: string, run: ReconcilePersonFacts): Promise<void> {
   const { applied } = run;
   const { linked, rows } = await readPersonFactsView(engine, contactsSourceId, run.countryCode, run.groupsOf);
-  const matches = async (c: LinkedContact, page: string) => {
-    const { pages } = await exactPersonMatches(engine, contactsSourceId, c.emails, c.phones, run.countryCode);
-    return pages.length === 1 && pageKey(pages[0]!) === page;
-  };
+  const matches = async (c: LinkedContact, page: string) => await onlyMatch(engine, contactsSourceId, c, run.countryCode) === page;
   /** A deleted page can be restored, and an archived source brought back: what was applied there still counts then. */
   const mayReturn = async (page: string) => (await engine.executeRaw(
     'SELECT 1 FROM pages p JOIN sources s ON s.id=p.source_id WHERE p.source_id=$1 AND p.slug=$2 AND (p.deleted_at IS NOT NULL OR s.archived)', page.split('\t'))).length > 0;
@@ -332,11 +348,12 @@ export async function reconcilePersonFacts(engine: BrainEngine, contactsSourceId
       else if (run.complete && !await mayReturn(page)) delete applied[page];
       continue;
     }
-    const current = contacts.find(c => c.id === last?.contact && (c.claims.length > 0 || c.groupsUnknown));
+    let current = contacts.find(c => c.id === last?.contact && (c.claims.length > 0 || c.groupsUnknown));
     if (current && !run.recheck && have.every(wantedBy(current)) && sameApplied(last, appliedOf(current))) continue;
     if (last?.contact && run.unsure(last.contact)) continue;
     // Rows nobody is on record for could be any contact's.
     if (!last?.contact && have.length && !contacts.length && run.unsure(null)) continue;
+    if (current?.linkedByOther && !await matches(current, page)) current = undefined;
     // The contact this page was filled from left it, and an incomplete run may not have read who fills it now.
     if (!current && have.length && !run.complete) continue;
     const contact = current ?? await first(contacts, page);

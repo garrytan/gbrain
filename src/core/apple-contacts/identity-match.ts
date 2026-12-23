@@ -64,7 +64,7 @@ const decoded = (value: unknown): unknown => {
   if (typeof value !== 'string' || !/^[[{"]/.test(value)) return value;
   try { return JSON.parse(value) as unknown; } catch { return value; }
 };
-const strings = (value: unknown): string[] => { const v = decoded(value); return (Array.isArray(v) ? v : [v]).filter((s): s is string => typeof s === 'string'); };
+export const strings = (value: unknown): string[] => { const v = decoded(value); return (Array.isArray(v) ? v : [v]).filter((s): s is string => typeof s === 'string'); };
 const refKey = (m: IdentityMemberRef) => `${m.source_id}\t${m.slug}`;
 
 /** The person pages (outside this source) whose email or phone equals one of the contact's, exactly, with the kinds of key that matched. */

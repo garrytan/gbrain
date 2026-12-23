@@ -86,6 +86,8 @@ written without a country code are read as `identity.phone_country_code` (defaul
 - **Your own changes stay.** A row you replaced, withdrew, purged or deleted from the page isn't written again while the
   contact says the same. A new company, job title or group in Contacts is written as usual. One exception: `--full` writes
   a line you deleted by hand from the page again.
+- **A contact you linked yourself** (`gbrain dedupe confirm`) gives the person page facts only while the two share an email
+  or phone. When that ends, the rows come off and your link stays.
 - **Two contacts for one person.** One contact fills the page, and the other's values aren't added beside it. When the
   first contact is gone, the second one fills the page.
 - **Facts an older gbrain missed.** Run `gbrain sync --source <id> --full` once: it reads every contact again, writes the
