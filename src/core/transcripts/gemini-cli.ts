@@ -428,6 +428,8 @@ class GeminiLog {
   private standIns = new Map<string, string | null>();
   /** Messages of a history written anew that match no turn: two turns can be sent as one. */
   private unmatched = new Set<string>();
+  /** Turns a history written anew left out: they were said before the ones it copies. */
+  private summed = new Set<string>();
   /** The ids the model is sent, in that order, stand-ins included: what a removal or a rewind refers to. */
   private sent: string[] = [];
   /** Each message as the log last wrote it, which a patch changes a part of. */
@@ -549,13 +551,10 @@ class GeminiLog {
 
   /** The model is no longer sent `ids`; of the messages `added` in their place, those that stand in for them go. */
   private replaceSent(ids: Iterable<string>, added: string[]): void {
-    const said = new Map<string, Array<string | null>>();
-    for (const id of ids) {
-      const what = this.sentText(id);
-      if (what) said.set(what, [...(said.get(what) ?? []), this.standIns.has(id) ? null : id]);
-    }
-    if (!said.size) return;
-    const turns = [...ids].map((id) => ({ id, what: this.sentText(id) })).filter(({ what }) => what);
+    // A copy says what the model was sent for the turn, or the whole turn.
+    const turns = [...ids].map((id) => ({ id, what: this.sentText(id), whole: saidBy(this.messages.get(id)) })).filter(({ what }) => what);
+    if (!turns.length) return;
+    const free = new Set(turns);
     /** Whether `what` is what turns of one speaker after `id` say together: then it copies those, not `id`. */
     const joinedAfter = (id: string, what: string) => turns.slice(turns.findIndex((turn) => turn.id === id) + 1).some((turn, i, later) => {
       const speaker = turn.what.slice(0, turn.what.indexOf(':') + 1);
@@ -571,8 +570,15 @@ class GeminiLog {
     const found = new Map<string, string | null>();
     // Latest first: the copies are of the latest turns, and an answer given twice is copied from its last place.
     for (let i = added.length - 1; i >= 0; i--) {
-      const original = isSummary(news[i], news[i + 1]) || isSummary(news[i - 1], news[i]) ? null : said.get(saidBy(news[i]))?.pop();
-      if (original !== undefined && !(original && joinedAfter(original, saidBy(news[i])))) found.set(added[i]!, original);
+      if (isSummary(news[i], news[i + 1]) || isSummary(news[i - 1], news[i])) {
+        found.set(added[i]!, null);
+        continue;
+      }
+      const what = saidBy(news[i]);
+      const turn = turns.findLast((one) => free.has(one) && (one.what === what || one.whole === what));
+      if (!turn || joinedAfter(turn.id, what)) continue;
+      free.delete(turn);
+      found.set(added[i]!, this.standIns.has(turn.id) ? null : turn.id);
     }
     for (const id of added) {
       const original = found.get(id);
@@ -583,6 +589,7 @@ class GeminiLog {
       this.standIns.set(id, original);
       this.messages.delete(id);
     }
+    if (added.length) for (const { id } of free) this.summed.add(id);
   }
 
   /** Whose rewind it is shows only in the record after it, so it waits for that one (`next`) or the end of the log. */
@@ -613,13 +620,17 @@ class GeminiLog {
     const still = new Set(this.sent.map(turnOf));
     const named = dropped.length ? ids.indexOf(dropped[0]!) : -1;
     const from = Math.max(named, ids.findLastIndex((id) => still.has(id) && says(id)) + 1);
-    const back = named < 0 ? [] : ids.slice(from).filter((id) => !still.has(id));
+    // So a turn left out before is not taken back, unless a copy that matches no turn says it with others.
+    const joined = dropped.filter((id) => this.unmatched.has(id)).map((id) => saidBy(this.messages.get(id)));
+    const isEarlier = (id: string) => this.summed.has(id) && !joined.some((what) => what.includes(saidBy(this.messages.get(id)).replace(/^\w+:/, '')));
+    const later = named < 0 ? [] : ids.slice(from).filter((id) => !still.has(id));
+    const back = later.filter((id) => !isEarlier(id));
     if (!byUser || at < 0) {
       if (at < 0 || back.some(says)) this.unclearRemovals++;
       return;
     }
     const goes = new Set(back);
-    if (dropped.some((id) => this.unmatched.has(id) || (says(id) && !goes.has(id)))) this.unclearRemovals++;
+    if (later.length > back.length || dropped.some((id) => this.unmatched.has(id) || (says(id) && !goes.has(id)))) this.unclearRemovals++;
     for (const id of back) {
       this.messages.delete(id);
     }

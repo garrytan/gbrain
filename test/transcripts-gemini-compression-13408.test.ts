@@ -159,6 +159,20 @@ describe('a Gemini CLI chat that compressed itself', () => {
       }
   });
 
+  test('a question asked twice is taken back at its last place, also when the model was sent a shortened one', async () => {
+    const call = (id: string, minute: number): Message => ({ id, timestamp: at(minute), type: 'gemini', content: [{ functionCall: { id: 't1', name: 'read_file', args: {} } }] });
+    const result = (id: string, minute: number): Message => ({ id, timestamp: at(minute), type: 'user', content: [{ functionResponse: { id: 't1', name: 'read_file', response: { output: 'owner: Alice' } } }] });
+    const chat = [say('m1', 1, 'user', 'Summarize the roadmap.'), say('m2', 2, 'gemini', 'The original deadline was May.'), say('m3', 3, 'user', 'Check the file.'), call('mt', 3), result('mr', 3),
+      say('m5', 5, 'user', 'Summarize the roadmap.'), say('m6', 6, 'gemini', 'Ship in June.')];
+    for (const asked of ['Summarize the roadmap.', 'Summarize …']) {
+      const copies = [summary('s1', 20), ack('a1', 20), call('ct', 20), result('cr', 20), say('c5', 20, 'user', asked), say('c6', 20, 'gemini', 'Ship in June.')];
+      for (const compress of [swap(chat.map(m => m.id), copies, 20), [{ $set: { messages: copies } }]]) {
+        const log = [...live(chat), { $patch: { id: 'm5', content: 'Summarize …' } }, ...compress];
+        expect(await turns([...log, { $rewindTo: 'c5' }, ...live(next)])).toEqual(said([...chat.slice(0, 3), ...next]));
+      }
+    }
+  });
+
   test('the copies of a long history are not turns, though each is written a moment after the one before', async () => {
     const chat = Array.from({ length: 200 }, (_, i) => ({ ...say(`l${i}`, 1, i % 2 ? 'gemini' : 'user', `${i % 2 ? 'Answer' : 'Question'} ${i}`), timestamp: new Date(Date.parse(at(1)) + i * 5_000).toISOString() }));
     const again = (of: Message[], from: number) => of.map((m, i) => ({ ...m, id: `c-${m.id}`, timestamp: new Date(Date.parse(at(40)) + (from + i) * 2).toISOString() }));
