@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { keepMovedPages, moveClaims, pathMoves, type MoveEvidence } from '../src/core/persistence/sync-pass-moves.ts';
+import { keepMovedPages, moveClaims, pathMoves, type MoveEvidence, type PathMoves } from '../src/core/persistence/sync-pass-moves.ts';
 import type { ShadowPath } from '../src/core/persistence/sync-pass.ts';
 
 const file = (path: string, level: string) => ({ path, state: { level } }) as ShadowPath;
@@ -29,8 +29,8 @@ test('10,000 moved pages, half of them with one text, are settled within 2 s; mo
 
 test('what the commits show about a moved file', () => {
   const claim = (file: ShadowPath, more: Partial<MoveEvidence>) => { const gone = page('old.md'), { git, bytes } = moveClaims([file], [gone], evidence(more))(gone); return [git, ...bytes]; };
-  const baseline = new Map([['old.md', 'A']]), moved = { added: [1], removed: [] }, renamed = (to: 'commit' | 'disk') => new Map([['new.md', { from: 'old.md', at: to }]]);
-  const removed = (commit: number, blob?: string) => ({ added: [], removed: [commit], ...(blob ? { blob } : {}) });
+  const baseline = new Map([['old.md', 'A']]), moved: PathMoves = { added: [1], removed: [] }, renamed = (to: 'commit' | 'disk') => new Map([['new.md', { from: 'old.md', at: to }]]);
+  const removed = (commit: number, blob?: string): PathMoves => ({ added: [], removed: [commit], ...(blob ? { blob } : {}) });
   const same = (moves: MoveEvidence['moves']) => claim(at('new.md', 'A'), { baseline, moves, git: renamed('commit') });
   // Moved in one commit, by way of a third name, or on disk.
   expect(same(new Map([['old.md', removed(1)], ['new.md', moved]]))).toEqual(['new.md', 'new.md']);
