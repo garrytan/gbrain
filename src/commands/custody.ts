@@ -425,7 +425,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (swapIsReadable()) await requireYes(run, 'This computer can write memory to an unencrypted disk (swap), and the open text could end up there. Open it anyway?');
     const self = selfInvocation();
     const done = await editCredential(custodyDirs(), {
-      id, type, tell, open: deps.open ?? ((name, text) => openInEditor(self, editor!.argv, name, text)), storage: await storageOf(run), heldElsewhere: heldElsewhere(run),
+      id, type, tell, open: deps.open ?? ((name, text) => openInEditor(self, editor!, name, text)), storage: await storageOf(run), heldElsewhere: heldElsewhere(run),
       agrees: async question => ['y', 'yes'].includes((await (deps.ask ?? (prompt => promptLineStderr(prompt)))(`${shown(question)} (yes/no) `))?.trim().toLowerCase() ?? ''),
     });
     const { left, ...result } = done, notices = [...(done.changed ? await autoUpload(run) : []), ...done.notices];

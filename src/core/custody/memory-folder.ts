@@ -2,8 +2,8 @@
  * A private folder that is only in memory, for text that an editor shows. On Linux it is a new folder on a disk that the
  * system keeps in memory. On macOS it is a small disk of its own, made and removed with the system's own tools.
  *
- * Only the process that made it deletes it, and only what gbrain or the editor made inside. A file that somebody saved there
- * under another name stays, with its folder, and is named. After a kill everything is only named.
+ * Only the process that made it deletes it, and only what is known to be gbrain's, the editor's or the system's. Every other
+ * file stays, with its folder, and is named. After a kill everything is only named.
  */
 import { spawnSync } from '../spawn.ts';
 import { randomBytes } from 'node:crypto';
@@ -22,18 +22,32 @@ const LOCK = 'lock';
 const TMPFS = 0x01021994, RAMFS = 0x858458f6;
 const SYSTEM_TOOLS = '/usr/bin:/bin:/usr/sbin:/sbin';
 
-/** Where the editor keeps files of its own, so that they can't be taken for anybody else's. */
-export const EDITOR_FILES = 'editor-files';
-/** `text`: the name of the file that was edited. `kept`: files that gbrain doesn't know. Then the folder stays too. */
+/** The editor's home is an empty file, so nothing can be saved in there, not even by the system's administrator. */
+export const EDITOR_HOME = 'editor-home';
+/** Where the editor puts its temporary folders. */
+export const EDITOR_TEMP = 'editor-temp';
+/** The file that was edited. `rescue`: whether its editor saves unsaved text beside it when it is ended. */
+export interface Text { name: string; rescue: boolean }
+/** `kept`: files that gbrain doesn't know. Then the folder stays too. */
 export interface Removed { gone: boolean; kept: string[] }
-export interface MemoryFolder { /** Where the text goes. */ path: string; /** What a later command names. */ root: string; remove(text: string): Removed }
+export interface MemoryFolder { /** Where the text goes. */ path: string; /** What a later command names. */ root: string; remove(text?: Text): Removed }
 
-/** Names that gbrain, the editors in `editor.ts` or macOS give to files of their own in this folder. */
-const isOurs = (name: string, text: string): boolean => [LOCK, EDITOR_FILES, text, `${text}~`, `#${text}#`, `.#${text}`, '4913', '.metadata_never_index', '.fseventsd', '.Trashes', '.TemporaryItems', '.DS_Store', '.Spotlight-V100', `._${text}`].includes(name)
-  || name.startsWith(`${text}.save`) || name.startsWith(`.${text}.sw`);
-function clear(folder: string, shown: string, text: string): string[] {
-  const kept: string[] = [];
-  for (const name of readdirSync(folder)) if (isOurs(name, text)) rmSync(join(folder, name), { recursive: true, force: true }); else kept.push(join(shown, name));
+const SYSTEM_FILES = MAC ? ['.metadata_never_index', '.fseventsd', '.Trashes', '.TemporaryItems', '.DS_Store', '.Spotlight-V100'] : [];
+/** Deletes what is known and gives the paths of the rest. The editors in `editor.ts` make no backup, swap or lock files. */
+function clear(folder: string, shown: string, text: Text | undefined): string[] {
+  const kept: string[] = [], temp = join(folder, EDITOR_TEMP);
+  const isRescue = (name: string): boolean => text?.rescue === true && name.startsWith(`${text.name}.save`) && /^(?:\.\d+)?$/.test(name.slice(text.name.length + 5));
+  for (const item of existsSync(temp) ? readdirSync(temp, { withFileTypes: true }) : []) {
+    // Vim's and Neovim's temporary folders, Neovim's socket, and what Emacs writes when it compiles its own library.
+    if (item.isDirectory() ? /^(?:v[^.]{6}|nvim\..+|libgccjit-.{6})$/.test(item.name) : item.isSocket() || /^emacs-async-comp-.+\.el$/.test(item.name)) rmSync(join(temp, item.name), { recursive: true, force: true });
+    else kept.push(join(shown, EDITOR_TEMP, item.name));
+  }
+  for (const name of readdirSync(folder)) {
+    const path = join(folder, name);
+    if (name === EDITOR_TEMP) { if (readdirSync(path).length === 0) rmdirSync(path); }
+    else if (name === text?.name || isRescue(name) || SYSTEM_FILES.includes(name) || [LOCK, EDITOR_HOME].includes(name) && lstatSync(path).size === 0) rmSync(path, { recursive: true, force: true });
+    else kept.push(join(shown, name));
+  }
   return kept;
 }
 
@@ -54,7 +68,7 @@ function onLinux(place: string): MemoryFolder | null {
   try { mkdirSync(path, { mode: 0o700 }); } catch { return null; } // silent-read-ok: a full or read-only place isn't used
   const fd = openFolder(path);
   const isIt = (): boolean => { const now = lstatSync(path, { bigint: true, throwIfNoEntry: false }), held = fstatSync(fd, { bigint: true }); return now?.ino === held.ino && now.dev === held.dev; };
-  const remove = (text: string): Removed => {
+  const remove = (text?: Text): Removed => {
     let kept: string[] = [];
     try {
       kept = clear(`/proc/self/fd/${fd}`, path, text);
@@ -65,7 +79,7 @@ function onLinux(place: string): MemoryFolder | null {
     return { gone, kept };
   };
   if (isPrivateFolder(path, fd)) return { path, root: path, remove };
-  remove(LOCK);
+  remove();
   return null;
 }
 
@@ -75,7 +89,7 @@ function onMac(place: string): MemoryFolder | null {
   mkdirSync(root, { mode: 0o700 });
   mkdirSync(path, { mode: 0o700 });
   const disk = DISK.exec(run('hdiutil', 'attach', '-nomount', 'ram://32768').out)?.[0] ?? null;
-  const remove = (text: string): Removed => {
+  const remove = (text?: Text): Removed => {
     let kept: string[] = [];
     try {
       if (isMounted(path)) {
@@ -96,7 +110,7 @@ function onMac(place: string): MemoryFolder | null {
     closeSync(fd);
     if (isPrivate) return { path, root, remove };
   }
-  remove(LOCK);
+  remove();
   return null;
 }
 const mountedFrom = (path: string): string | null => run('mount').out.split('\n').find(line => line.includes(` on ${path} (`) || line.includes(` on /private${path} (`))?.split(' on ')[0] ?? null;

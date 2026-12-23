@@ -215,14 +215,15 @@ test.skipIf(process.platform !== 'linux')('no place that is really in memory: no
 
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
 /** An editor for these tests. It passes for vim, shows the text, does what its commands say and then waits. */
+// On macOS nothing leads from a program that left its parent at once to the editor, so there it is only named.
 const EDITOR = `#!/bin/bash
 if [ "$1" = --version ]; then echo 'VIM - Vi IMproved 9.1 (a stand-in)'; exit 0; fi
 trap '' TERM HUP INT
 file="\${@: -1}"; cat "$file"
 while IFS= read -r -t 60 line; do case "$line" in
   save*) sed -i.old "s/on disk only/$(printf %s "\${line#save }")/" "$file"; rm -f "$file.old"; echo SAVED;;
-  helper) ( perl -e 'use POSIX "setsid"; setsid(); $SIG{$_} = "IGNORE" for qw(TERM HUP INT); $| = 1; print "HELPER $$.\\n"; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; open STDIN, "</dev/null"; open my $f, "<", "demo.yaml"; sleep 60' & );;
-  other) echo 'my own notes' > notes.txt; echo OTHER;;
+  helper) ${process.platform === 'darwin' ? '' : '( '}perl -e 'use POSIX "setsid"; setsid(); $SIG{$_} = "IGNORE" for qw(TERM HUP INT); $| = 1; print "HELPER $$.\\n"; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; open STDIN, "</dev/null"; open my $f, "<", "demo.yaml"; sleep 60' &${process.platform === 'darwin' ? '' : ' )'};;
+  other*) chmod -f u+w "\${line#other }"; echo 'my own notes' > "\${line#other }"; echo OTHER;;
   quit) exit 0;;
   crash) kill -9 $$;;
 esac; done
@@ -258,12 +259,29 @@ describe.skipIf(!ptySupported() || !['linux', 'darwin'].includes(process.platfor
     expect(canary.length).toBeGreaterThan(16);
   }, 60_000);
 
+  test.skipIf(!real.includes('nano'))('a real nano whose terminal closes leaves nothing of what was typed', async () => {
+    const { m, key, session, canary, beside, editor } = await openReal('nano'), ids = [beside(), editor()];
+    await session.waitForQuiet({ quietMs: 300 }); session.send('never saved'); await Bun.sleep(300);
+    process.kill(ids[1]!, 'SIGHUP'); await session.waitFor(/ended with an error|Use what it saved/, { timeoutMs: 20_000 });
+    if (/Use what it saved/.test(session.visible())) session.send('no\r');
+    expect(await session.waitForExit(20_000)).toBe(1);
+    expect([await until(() => editFolders().length === 0), ps().some(item => ids.includes(item.id)), await text(m, 'demo', key)]).toEqual([true, false, `${canary} on disk only\n`]);
+  }, 60_000);
+  test.skipIf(!real.includes('vim'))('a real vim can save nothing in the home it is given', async () => {
+    const { session } = await openReal('vim'), [folder] = editFolders(), inside = process.platform === 'darwin' ? join(folder!, 'disk') : folder!;
+    await session.waitForQuiet({ quietMs: 300 }); session.send(':w ~/draft\r'); await session.waitFor(/Can't open|E212/, { timeoutMs: 10_000 });
+    expect(readdirSync(inside).filter(name => !name.startsWith('.') && name !== 'lock').sort()).toEqual(['demo.yaml', 'editor-home', 'editor-temp']);
+    session.send('\r:q!\r');
+    expect([await session.waitForExit(20_000), editFolders()]).toEqual([0, []]);
+  }, 60_000);
+
   const parts = { gbrain: (open: Open) => open.session.pid()!, beside: (open: Open) => open.beside(), editor: (open: Open) => open.editor() };
   const cases = (['gbrain', 'beside', 'editor'] as const).flatMap(part => (['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGKILL'] as const).map(signal => [part, signal] as const));
   test.each(cases)('%s gets %s after a save: the version stays, and nothing is on disk or running', async (part, signal) => {
     const open = await openReal(), { m, key, session, canary } = open;
     session.send('helper\r'); await session.waitFor(/HELPER \d+\./, { timeoutMs: 10_000 });
     const helper = Number(/HELPER (\d+)\./.exec(session.visible())![1]);
+    if (process.platform === 'darwin') await Bun.sleep(2000);
     session.send('save other words\r'); await session.waitFor(/SAVED/, { timeoutMs: 10_000 });
     const [beside, editor, folders] = [open.beside(), open.editor(), editFolders()];
     expect([beside > 0, editor > 0, folders.length, leaks(m, canary)]).toEqual([true, true, 1, []]);
@@ -304,12 +322,15 @@ describe.skipIf(!ptySupported() || !['linux', 'darwin'].includes(process.platfor
   test('a file that somebody else saved there stays, with the text gone, and the edit says so', async () => {
     const { m, key, session, canary } = await openReal(), [folder] = editFolders();
     session.send('save other words\r'); await session.waitFor(/SAVED/, { timeoutMs: 10_000 });
-    session.send('other\r'); await session.waitFor(/OTHER/, { timeoutMs: 10_000 });
+    // Names that look like an editor's own files are no exception.
+    const names = ['notes.txt', 'demo.yaml.saved', 'demo.yaml.save', 'demo.yaml~', '.demo.yaml.swp', 'editor-home', 'lock', 'editor-temp/draft'];
+    for (const [index, name] of names.entries()) { session.send(`other ${name}\r`); await session.waitFor(new RegExp(`(?:OTHER[^]*){${index + 1}}`), { timeoutMs: 10_000 }); }
     session.send('quit\r');
     expect(await session.waitForExit(20_000)).toBe(1);
     const inside = process.platform === 'darwin' ? join(folder!, 'disk') : folder!;
-    expect([editFolders(), readdirSync(inside).filter(name => !name.startsWith('.')), readFileSync(join(inside, 'notes.txt'), 'utf8')]).toEqual([[folder!], ['notes.txt'], 'my own notes\n']);
-    expect([session.visible().replace(/\s/g, '').includes(join(inside, 'notes.txt')), await text(m, 'demo', key)]).toEqual([true, `${canary} other words\n`]);
+    const shown = session.visible().replace(/\s/g, '');
+    expect([editFolders(), existsSync(join(inside, 'demo.yaml')), await text(m, 'demo', key)]).toEqual([[folder!], false, `${canary} other words\n`]);
+    for (const name of names) expect([name, readFileSync(join(inside, name), 'utf8'), shown.includes(join(inside, name))]).toEqual([name, 'my own notes\n', true]);
     expect((await m.run(['status'])).json.leftovers).toMatchObject([{ kind: 'open_edit', path: folder! }]);
   }, 60_000);
 

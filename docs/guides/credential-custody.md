@@ -126,7 +126,8 @@ gbrain custody edit new-token --type secret_file    # makes a new one
 - If both gbrain processes are killed at once, the text stays in memory until a restart. Every later command names the folder and
   the line that deletes it.
 - gbrain never stops a program that the editor didn't start, also when it works in that folder. It names the program instead. On
-  macOS the folder then stays too, without the text.
+  macOS the folder then stays too, without the text, and a program that leaves the editor right after its start is only named as
+  well, because nothing there shows where it came from.
 - On Linux, memory can be written to swap. gbrain asks you first when that isn't encrypted.
 - **What gbrain can't rule out:** a computer that hibernates writes its whole memory to disk. On macOS a helper that an editor
   starts and that detaches itself at once can go on running with text in its memory. gbrain names it when it works in that folder.

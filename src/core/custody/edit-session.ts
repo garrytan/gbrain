@@ -14,12 +14,12 @@ import { closeSync, constants, createReadStream, fstatSync, mkdirSync, openSync,
 import { join } from 'node:path';
 import { registerSignalOwner } from '../process-cleanup.ts';
 import { systemCall } from './libc.ts';
-import { EDITOR_FILES, makeMemoryFolder, usersOf, type Removed } from './memory-folder.ts';
+import { EDITOR_HOME, EDITOR_TEMP, makeMemoryFolder, usersOf, type Removed } from './memory-folder.ts';
 import { whileEditing } from './stop.ts';
 
 /** The word that makes a `gbrain custody` process the one beside the editor. */
 export const BESIDE_EDITOR = '--beside-editor';
-interface Start { argv: string[]; name: string; text_b64: string }
+interface Start { argv: string[]; name: string; rescue: boolean; text_b64: string }
 export interface Edited {
   /** `failed`: the editor ended with an error. `stopped`: the edit was ended from outside. `unsafe`: it was never opened. */
   end: 'closed' | 'failed' | 'stopped' | 'unsafe';
@@ -68,11 +68,12 @@ function giveTerminalBack(settings: string): void {
   if (settings) terminal(settings);
   try { writeSync(2, '\x1b[?1049l\x1b[?2004l\x1b[?25h\x1b[0m\r\n'); } catch { /* silent-read-ok: the terminal is gone */ }
 }
-const homeIn = (folder: string): string => join(folder, EDITOR_FILES);
-/** Only what an editor needs to draw, so that no setting of the owner reaches it. Its own files would go to memory too. */
+const homeIn = (folder: string): string => join(folder, EDITOR_HOME);
+/** Only what an editor needs to draw, so that no setting of the owner reaches it. Temporary files go to memory too. */
 const quietEnv = (folder: string, given: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(Object.entries(given).filter(([name]) => /^(?:PATH|TERM|COLORTERM|TERMINFO|TERMINFO_DIRS|LANG|LC_[A-Z]+)$/.test(name))),
-  HOME: folder, TMPDIR: folder, XDG_CONFIG_HOME: folder, XDG_CACHE_HOME: folder, XDG_STATE_HOME: folder, XDG_DATA_HOME: folder, XDG_RUNTIME_DIR: folder, SHELL: '/bin/false',
+  ...Object.fromEntries(['HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME'].map(name => [name, homeIn(folder)])),
+  TMPDIR: join(folder, EDITOR_TEMP), XDG_RUNTIME_DIR: join(folder, EDITOR_TEMP), NVIM_LOG_FILE: '/dev/null', SHELL: '/bin/false',
 });
 /** More than any credential takes as text. */
 const MAX_TEXT_BYTES = 3 * 1024 * 1024;
@@ -108,10 +109,10 @@ export async function runBesideEditor(env: NodeJS.ProcessEnv): Promise<number> {
   const settings = terminal('-g'), known = new Set<string>(), file = join(folder.path, start.name);
   let editor: ChildProcess | null = null, code: number | null = null, result: Pick<Answer, 'end' | 'text_b64' | 'why'> = { end: 'stopped', text_b64: null, why: null };
   try {
-    try { mkdirSync(homeIn(folder.path), { mode: 0o700 }); writeFileSync(file, Buffer.from(start.text_b64, 'base64'), { mode: 0o600, flag: 'wx' }); }
+    try { writeFileSync(homeIn(folder.path), '', { mode: 0o400, flag: 'wx' }); mkdirSync(join(folder.path, EDITOR_TEMP), { mode: 0o700 }); writeFileSync(file, Buffer.from(start.text_b64, 'base64'), { mode: 0o600, flag: 'wx' }); }
     catch { result = { end: 'unsafe', text_b64: null, why: 'no_memory_folder' }; } // silent-read-ok: it is said in the answer
     if (!stop && result.end !== 'unsafe') {
-      editor = spawn(start.argv[0]!, [...start.argv.slice(1), start.name], { cwd: folder.path, env: quietEnv(homeIn(folder.path), env), stdio: ['inherit', 'inherit', 'inherit'] });
+      editor = spawn(start.argv[0]!, [...start.argv.slice(1), start.name], { cwd: folder.path, env: quietEnv(folder.path, env), stdio: ['inherit', 'inherit', 'inherit'] });
       const first = processes().find(item => item.id === editor!.pid);
       if (first) tell({ editor: keyOf(first) });
       const closed = new Promise<void>(resolve => { editor!.on('error', () => { code = 127; resolve(); }).on('exit', value => { code = value ?? 1; resolve(); }); });
@@ -133,12 +134,12 @@ export async function runBesideEditor(env: NodeJS.ProcessEnv): Promise<number> {
     const text = savedText(file);
     result = { end: stop ? 'stopped' : code === 0 ? 'closed' : 'failed', text_b64: text?.toString('base64') ?? null, why: text ? null : 'not_readable' };
   }
-  const processesLeft = [...new Set([...mine(known).map(item => item.id), ...(MAC ? usersOf(folder.path) : [])])], { gone, kept }: Removed = folder.remove(start.name);
+  const processesLeft = [...new Set([...mine(known).map(item => item.id), ...(MAC ? usersOf(folder.path) : [])])], { gone, kept }: Removed = folder.remove(start);
   return answer({ ...result, left: { folder: gone ? null : folder.root, processes: processesLeft, ...(kept.length ? { kept } : {}) } });
 }
 
 /** Shows text in the editor and gives back what was saved. `self` starts this program again. */
-export async function openInEditor(self: readonly string[], editor: readonly string[], name: string, text: Buffer): Promise<Edited> {
+export async function openInEditor(self: readonly string[], editor: { argv: readonly string[]; rescue: boolean }, name: string, text: Buffer): Promise<Edited> {
   const settings = terminal('-g');
   const child = spawn(self[0]!, [...self.slice(1), 'custody', BESIDE_EDITOR], { stdio: ['inherit', 'inherit', 'inherit', 'pipe', 'pipe'] });
   const to = child.stdio[3] as NodeJS.WritableStream & { destroy(): void }, from = child.stdio[4] as NodeJS.ReadableStream;
@@ -148,7 +149,7 @@ export async function openInEditor(self: readonly string[], editor: readonly str
   const done = await whileEditing(() => { child.kill('SIGTERM'); }, async () => {
     const closed = new Promise<void>(resolve => { child.on('error', () => resolve()).on('close', () => resolve()); });
     from.setEncoding('utf8'); from.on('data', part => { said += String(part); });
-    to.write(`${JSON.stringify({ argv: [...editor], name, text_b64: text.toString('base64') } satisfies Start)}\n`);
+    to.write(`${JSON.stringify({ argv: [...editor.argv], name, rescue: editor.rescue, text_b64: text.toString('base64') } satisfies Start)}\n`);
     await closed;
     to.destroy();
     return lines().find((line): line is Answer => line.end !== undefined);

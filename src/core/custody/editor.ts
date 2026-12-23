@@ -12,7 +12,7 @@ const VIM = 'silent! set nobackup nowritebackup noswapfile noundofile nomodeline
 const OPTIONS: Record<Kind, readonly string[]> = {
   vim: ['-Z', '-N', '-X', '-n', '-u', 'NONE', '-U', 'NONE', '-i', 'NONE', '--noplugin', '--cmd', VIM],
   nvim: ['--clean', '-n', '-i', 'NONE', '-u', 'NONE', '--noplugin', '--cmd', `${VIM} | silent! set shell=/usr/bin/false shada=`],
-  // `-R` also turns off suspending and every other file, and `-I` the settings.
+  // `-R` also turns off suspending and saving under another name, and `-I` the settings.
   nano: ['-R', '-I'],
   emacs: ['-Q', '-nw', '--eval', '(setq make-backup-files nil auto-save-default nil auto-save-list-file-prefix nil create-lockfiles nil enable-local-variables nil kill-emacs-hook nil)'],
 };
@@ -25,13 +25,13 @@ function kindOf(path: string, PATH: string): Kind | null {
 }
 const NAMES = ['vim', 'nvim', 'vi', 'nano', 'emacs'];
 
-export interface Editor { argv: string[]; name: string; /** What the owner's settings ask for, when that one can't be used. */ instead: string | null }
+export interface Editor { argv: string[]; name: string; /** Whether it saves unsaved text beside the file when it is ended. */ rescue: boolean; /** What the owner's settings ask for, when that one can't be used. */ instead: string | null }
 /** The owner's editor when it is one of these, otherwise the first of them that is installed. Null when none is. */
 export function pickEditor({ PATH = '', VISUAL, EDITOR }: NodeJS.ProcessEnv): Editor | null {
   const wanted = VISUAL || EDITOR || '', asked = basename(wanted.trim().split(/\s+/)[0] ?? '');
   for (const name of [...(NAMES.includes(asked) ? [asked] : []), ...NAMES]) {
     const found = Bun.which(name, { PATH }), path = found && realpathSync(found), kind = path && kindOf(path, PATH);
-    if (path && kind) return { argv: [path, ...OPTIONS[kind]], name: kind, instead: asked && asked !== name ? asked : null };
+    if (path && kind) return { argv: [path, ...OPTIONS[kind]], name: kind, rescue: kind === 'nano', instead: asked && asked !== name ? asked : null };
   }
   return null;
 }
