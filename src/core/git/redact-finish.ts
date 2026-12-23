@@ -2,7 +2,7 @@
  * GST-2988 PR 2: the database half of a publish redaction (redact-unpushed.ts) and its upkeep.
  *
  * The route itself needs no database: it seals originals into this machine's encrypted spool (redact-unpushed.ts `spoolSealer`, D9), which
- * also leaves values the owner restored (spool.ts allowedLocally). `settlePublishRedactions` drains the spool into the
+ * also leaves values the owner restored (spool.ts restoredMatcher). `settlePublishRedactions` drains the spool into the
  * store as soon as a brain is at hand (the owner right after its push, maintenance otherwise). Each route appends its old-to-new commit map to `<git common dir>/gbrain/redactions.jsonl`;
  * `finishRedactions` applies an entry once a brain is at hand: `sources.last_commit` follows the rebuilt commit, and
  * every page whose file was redacted gets the same field redaction in the database (repair/secret-spans.ts
@@ -19,7 +19,7 @@ import type { BrainEngine } from '../engine.ts';
 import { execFileSync } from '../spawn.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { resolveSlugForPath } from '../sync.ts';
-import { drainSpool, undrainedCount } from '../secret-store/spool.ts';
+import { drainSpool, refreshAllowedCache, undrainedCount } from '../secret-store/spool.ts';
 import { ledgerLocation } from './commit-ledger.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 import { BACKUP_KEEP_DAYS, BACKUP_REF_PREFIX, onPushMode, REDACTIONS_FILE } from './redact-unpushed.ts';
@@ -27,21 +27,37 @@ import { BACKUP_KEEP_DAYS, BACKUP_REF_PREFIX, onPushMode, REDACTIONS_FILE } from
 const canonical = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
 const inside = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 
-/** Sources whose checkout is `root`, inside it, or holds it (the sources table and this host's worktree bindings), nearest first. */
-async function sourceRoots(engine: BrainEngine, root: string): Promise<Array<{ id: string; path: string }>> {
-  const target = canonical(root);
+/** Every checkout a source records: the sources table and this host's worktree bindings. */
+async function checkoutPaths(engine: BrainEngine): Promise<Array<{ id: string; local_path: string }>> {
   const rows = await engine.executeRaw<{ id: string; local_path: string }>('SELECT id, local_path FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE ORDER BY id');
   try {
     rows.push(...await engine.executeRaw<{ id: string; local_path: string }>(`SELECT s.source_id AS id, h.local_path FROM persistence_host_bindings h
       JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY s.source_id`));
   } catch { /* a brain without persistence bindings */ }
+  return rows;
+}
+
+/** The Git repositories (common dirs) on this machine that each source's checkouts belong to. */
+export async function sourceRepositories(engine: BrainEngine): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  for (const { id, local_path } of await checkoutPaths(engine)) {
+    const common = ledgerLocation(local_path)?.common;
+    if (common && !out.get(id)?.includes(common)) out.set(id, [...(out.get(id) ?? []), common]);
+  }
+  return out;
+}
+
+/** Sources whose checkout is `root`, inside it, or holds it, nearest first. */
+async function sourceRoots(engine: BrainEngine, root: string): Promise<Array<{ id: string; path: string }>> {
+  const target = canonical(root);
   const out = new Map<string, string>();
-  for (const row of rows) {
+  for (const row of await checkoutPaths(engine)) {
     const path = canonical(row.local_path);
     if ((inside(path, target) || inside(target, path)) && !out.has(row.id)) out.set(row.id, path);
   }
   return [...out].map(([id, path]) => ({ id, path })).sort((a, b) => Number(b.path === target) - Number(a.path === target) || a.id.localeCompare(b.id));
 }
+
 /** The source whose checkout holds `path` (relative to `root`) most closely, else the first source of `root`. */
 export async function sourceForPath(engine: BrainEngine, root: string, path: string | null): Promise<string | null> {
   const sources = await sourceRoots(engine, root);
@@ -155,11 +171,11 @@ export function pruneBackupRefs(root: string, now = Date.now()): number {
   return deleted;
 }
 
-/** The bookkeeping_gc step: spool, pending redactions, old backup refs, and (redact mode) parked secret pushes. Never throws. */
+/** The bookkeeping_gc step: spool and the restored values' mirror, pending redactions, old backup refs, and (redact mode) parked secret pushes. Never throws. */
 export async function secretPublishMaintenance(engine: BrainEngine): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
   const add = (key: string, n: number) => { if (n) out[key] = (out[key] ?? 0) + n; };
-  try { const spool = await drainSpool(engine); add('secret_spool_moved', spool.moved); add('secret_spool_remaining', spool.remaining); } catch { /* a store migration not applied yet */ }
+  try { const spool = await drainSpool(engine); add('secret_spool_moved', spool.moved); add('secret_spool_remaining', spool.remaining); await refreshAllowedCache(engine); } catch { /* a store migration not applied yet */ }
   try { if (await (await import('../secret-store/backup.ts')).backupIfDue(engine)) add('secret_store_backups', 1); } catch { /* a store migration not applied yet */ }
   let roots: string[] = [];
   try {

@@ -47,7 +47,7 @@ import { NAMED_SECRET_RULES, SCAN_MAX_FILE_BYTES, scanTextSpans } from '../secre
 import { copySpans, outsideMarkers } from '../secret-spans.ts';
 import { pathAllowlisted, ruleAllowEntry, SCAN_ALLOW_FILENAME } from '../secret-scan-allowlist.ts';
 import { markerOf } from '../secret-store/store.ts';
-import { addSpoolOccurrences, allowedLocally, spoolOnce, type SpoolOccurrence } from '../secret-store/spool.ts';
+import { addSpoolOccurrences, restoredMatcher, spoolOnce, type SpoolOccurrence } from '../secret-store/spool.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { heldCommits, ledgerLocation, recordCommit } from './commit-ledger.ts';
 import { acquireCommitLock, assertNoOperationInProgress, PUBLISH_LOCK_NAME } from './commit-push.ts';
@@ -103,7 +103,7 @@ export interface Sealer {
 export function spoolSealer(root: string, sourceId: string | null): Sealer {
   const ids = new Set<string>();
   return {
-    allowed: allowedLocally,
+    allowed: restoredMatcher(root, { unplaced: true }),
     seal: (rule, value) => { const sealed = spoolOnce({ root, sourceId, rule, value }); ids.add(sealed.id); return sealed; },
     record: occurrences => {
       const byId = new Map<string, SpoolOccurrence[]>();
@@ -216,8 +216,8 @@ const utf8 = (data: Buffer): string | null => { try { return new TextDecoder('ut
 interface Plan {
   root: string; top: string; prefix: string; branch: string; head: string; base: string; format: 'sha1' | 'sha256'; idBytes: number;
   commits: Commit[]; scan: RangeScan; allowlist: string[]; trees: Map<string, Entry[]>; baseTree: string | null; parentTrees: Map<string, string>;
-  /** Fingerprints of values the owner restored: left in place, so the scan of the rebuilt range accepts them. */
-  allowedFingerprints: string[];
+  /** A value the owner restored: left in place, so every scan of the range accepts it. */
+  allowed: (value: string) => boolean;
   touched: Set<string>; held: Map<string, HeldReason>; dropped: Set<string>;
   blobs: Map<string, { path: string; blob: string; data: Buffer; text: string; spans: Span[]; first: string }>;
   messages: Map<string, { split: number; text: string; spans: Span[] }>; values: Map<string, string>;
@@ -242,7 +242,7 @@ function plan(root: string, base: string, deadline: number, allowed: (value: str
   const allowPath = `${prefix}${SCAN_ALLOW_FILENAME}`;
   const allowText = base ? run(root, ['cat-file', 'blob', `${base}:${allowPath}`], deadline, { allowFail: true }) : null;
   const allowlist = allowText?.status === 0 ? allowText.stdout.toString('utf8').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')) : [];
-  const scan = scanRange(root, base, head, deadline - Date.now(), undefined, { allowlist });
+  const scan = scanRange(root, base, head, deadline - Date.now(), undefined, { allowlist, restored: allowed });
   if (scan.timed_out) throw new OverBudget();
   if (scan.unreadable !== undefined) throw rangeSecretRefusal(root, base, head, scan)!;
   if (!scan.findings.length && !scan.unscanned.length && !scan.gate_changes.length) return null;
@@ -326,12 +326,7 @@ function plan(root: string, base: string, deadline: number, allowed: (value: str
   }
   const values = new Map<string, string>();
   for (const spans of [...own.values(), ...ownMessage.values()]) for (const s of spans) if (!values.has(s.value)) values.set(s.value, s.rule);
-  const allowedFingerprints: string[] = [];
-  for (const value of [...values.keys()]) {
-    if (!allowed(value)) continue;
-    values.delete(value);
-    allowedFingerprints.push(`sha256:${createHash('sha256').update(value).digest('hex').slice(0, 16)}`);
-  }
+  for (const value of [...values.keys()]) if (allowed(value)) values.delete(value);
   const keep = (spans: Span[]) => keepKnown(spans, values);
   for (const [key, b] of blobs) b.spans = keep(own.get(key) ?? []);
   for (const [sha, m] of messages) m.spans = keep(ownMessage.get(sha) ?? []);
@@ -339,7 +334,7 @@ function plan(root: string, base: string, deadline: number, allowed: (value: str
   for (const target of [...blobs.values(), ...messages.values()]) target.spans = spansIn(target.text, target.spans, known);
   const hash = createHash('sha256').update(JSON.stringify(['redact-unpushed-v1', head, base, commits.length,
     scan.findings.map(f => [f.commit, f.path, f.line, f.pattern, f.fingerprint]).sort(), [...held].sort()])).digest('hex').slice(0, 16);
-  return { root, top, prefix, branch: text(branch), head, base, format, idBytes, commits, scan, allowlist, trees, baseTree, parentTrees, allowedFingerprints, touched, held, dropped, blobs, messages, values, known, hash };
+  return { root, top, prefix, branch: text(branch), head, base, format, idBytes, commits, scan, allowlist, trees, baseTree, parentTrees, allowed, touched, held, dropped, blobs, messages, values, known, hash };
 }
 
 function entryAt(trees: Map<string, Entry[]>, tree: string | null, path: string): Entry | null {
@@ -570,7 +565,7 @@ function rebuild(p: Plan, sealer: Sealer, deadline: number): RedactOutcome {
   const changedMap = Object.fromEntries([...map].filter(([old, next]) => old !== next));
   if (newHead === p.head) {
     // Every value is one the owner restored: nothing to rewrite, and the scan below accepts them.
-    const check = scanRange(p.root, p.base, p.head, Math.max(deadline - Date.now(), 1), undefined, { allowlist: [...p.allowlist, ...p.allowedFingerprints] });
+    const check = scanRange(p.root, p.base, p.head, Math.max(deadline - Date.now(), 1), undefined, { allowlist: p.allowlist, restored: p.allowed });
     if (check.timed_out) throw new OverBudget();
     const refusal = rangeSecretRefusal(p.root, p.base, p.head, check);
     if (refusal) throw refusal;
@@ -586,7 +581,7 @@ function rebuild(p: Plan, sealer: Sealer, deadline: number): RedactOutcome {
   }
   if (heldCommit) recordCommit(p.root, { sha: heldCommit, writer: 'redact_rebuild', ref: branchRef, held: true });
 
-  const check = scanRange(p.root, p.base, tip, Math.max(deadline - Date.now(), 1), undefined, { allowlist: [...p.allowlist, ...p.allowedFingerprints] });
+  const check = scanRange(p.root, p.base, tip, Math.max(deadline - Date.now(), 1), undefined, { allowlist: p.allowlist, restored: p.allowed });
   if (check.timed_out) throw new OverBudget();
   if (check.unreadable !== undefined || check.findings.length || check.unscanned.length || check.gate_changes.length) {
     const refusal = rangeSecretRefusal(p.root, p.base, tip, check);

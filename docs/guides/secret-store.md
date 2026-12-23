@@ -98,7 +98,8 @@ commits. This covers `gbrain git commit-push`, a managed worktree's page-write b
 publish. The details, and what is held back instead, are in
 [shared-checkout-git.md](shared-checkout-git.md#publish_secret_redacted).
 
-- Only the scanner's named rules redact. A value you restored with `gbrain secrets restore` is left alone.
+- Only the scanner's named rules redact. A value you restored with
+  `gbrain secrets restore` is left alone in the repository of the source you restored it in, and hidden in any other.
 - A reader of the remote sees `<REDACTED:<rule>:ss_<12 hex>>` in place of each value, in a file and in a commit message
   alike. Only the value is replaced: an AWS key id inside a presigned link becomes the marker and the rest of the URL
   stays, so the link stays readable (it no longer works, and an expired one did not anyway).

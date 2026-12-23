@@ -491,7 +491,7 @@ async function withLocalBrain<T>(fn: (engine: BrainEngine, signal: AbortSignal) 
  */
 async function runRedactUnpushed(p: Parsed): Promise<number> {
   const { redactUnpushed, spoolSealer } = await import('../core/git/redact-unpushed.ts');
-  const { allowedLocally } = await import('../core/secret-store/spool.ts');
+  const { restoredMatcher } = await import('../core/secret-store/spool.ts');
   if (p.apply && !p.expect) throw opError('commit_paths_invalid', '--apply needs --expect <hash> from the preview.', `Preview first: gbrain git redact-unpushed ${p.source ? `--source ${p.source}` : '--path <dir>'}`);
   let dir = p.path;
   if (!dir && p.source) {
@@ -504,7 +504,7 @@ async function runRedactUnpushed(p: Parsed): Promise<number> {
   try { base = execFileSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', '@{upstream}'], { stdio: ['ignore', 'pipe', 'ignore'], env: gitChildEnv({ ...GIT_ENV }) }).toString().trim(); } catch { /* no upstream: every unreached commit is unpushed */ }
   const target = p.source ? ['--source', p.source] : ['--path', repo];
   if (!p.apply) {
-    const preview = redactUnpushed(repo, { base, allowed: allowedLocally, sourceId: p.source ?? null });
+    const preview = redactUnpushed(repo, { base, allowed: restoredMatcher(repo, { unplaced: true }), sourceId: p.source ?? null });
     if (!preview) { emit(p.json, { repo, base, redact: false }, `nothing to redact: the unpushed commits in ${repo} hold no value the scan names`); return 0; }
     const apply = ['gbrain', 'git', 'redact-unpushed', ...target, '--apply', '--expect', preview.hash];
     emit(p.json, { ...preview, apply }, [`${preview.commits} unpushed commit(s) on ${preview.branch} would be rebuilt (preview ${preview.hash}); nothing was written`,

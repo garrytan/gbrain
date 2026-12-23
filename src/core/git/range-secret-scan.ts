@@ -5,7 +5,8 @@
  * commit removed is still in the pushed history), and for a merge commit the lines it adds that no parent has
  * (a conflict resolution). The workspace allowlist (`.gbrain-scan-allow` at the scanned root, below the repository's top
  * level for a managed root in a subfolder: path globs relative to that root, and fingerprints) applies. A value the owner
- * put back with `gbrain secrets restore` is accepted too, exactly that value and nothing around it.
+ * put back with `gbrain secrets restore` in a source of this repository is accepted too, exactly that value and nothing
+ * around it (`opts.restored` replaces that reading).
  * Findings carry the path, line, rule, fingerprint and commit, never the matched value.
  *
  * Only plumbing reads the commits (`rev-list`, `cat-file commit`, one `diff-tree --stdin --root --cc`), so no log, diff or
@@ -32,7 +33,8 @@ import { opError, type OperationError } from '../ops/contract.ts';
 import { shellQuote } from '../agent-output.ts';
 import { allowlistProblems, loadWorkspaceAllowlist, pathAllowlisted, SCAN_ALLOW_FILENAME, withoutRuleAllowed, type AllowlistProblem } from '../secret-scan-allowlist.ts';
 import { NAMED_SECRET_RULES, scanTextSpans, SCAN_MAX_FILE_BYTES, type SecretFinding } from '../secret-scan.ts';
-import { localAllowedMatcher } from '../secret-store/spool.ts';
+import { outsideMarkers } from '../secret-spans.ts';
+import { restoredMatcher } from '../secret-store/spool.ts';
 import { spawnSync } from '../spawn.ts';
 
 export interface RangeSecretFinding { path: string; commit: string; line: number; pattern: string; fingerprint: string }
@@ -161,7 +163,7 @@ function attributesNeutral(root: string, deadline: number): boolean {
  * the base: `opts.skip` leaves out commits a caller already scanned clean, and `opts.listed` collects the commits this scan covers.
  */
 export function scanRange(root: string, base: string, head: string, timeoutMs = DEFAULT_SCAN_TIMEOUT_MS, progress?: (line: string) => void,
-  opts: { allowlist?: string[]; skip?: ReadonlySet<string>; listed?: Set<string> } = {}): RangeScan {
+  opts: { allowlist?: string[]; skip?: ReadonlySet<string>; listed?: Set<string>; restored?: (value: string) => boolean } = {}): RangeScan {
   const started = Date.now();
   const deadline = started + timeoutMs;
   let reported = base ? started : 0, spoke = false;
@@ -174,9 +176,10 @@ export function scanRange(root: string, base: string, head: string, timeoutMs = 
   const allowlist = opts.allowlist ?? loadWorkspaceAllowlist(root);
   const problems = scanAllowProblems(allowlist);
   if (problems.length) scan.allowlist_problems = problems;
-  const restored = localAllowedMatcher();
+  const restored = opts.restored ?? restoredMatcher(root);
+  // A match around a store marker counts by the text beside the marker, as a redaction splits it.
   const hits = (text: string): SecretFinding[] => scanTextSpans(text, { allowlist })
-    .flatMap(({ start, end, finding }) => finding && !restored(text.slice(start, end)) ? [finding] : []);
+    .flatMap(({ start, end, finding }) => finding && !outsideMarkers(text, [{ start, end }]).every(part => restored(text.slice(part.start, part.end))) ? [finding] : []);
   let allowFile = SCAN_ALLOW_FILENAME, prefix = '';
   const allowed = (path: string) => path.startsWith(prefix) && pathAllowlisted(path.slice(prefix.length), allowlist);
   const scanned = (path: string, commit: string, text: string, lineAt: (line: number) => number = line => line) => {

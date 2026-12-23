@@ -16,7 +16,7 @@ import { readManagedMode } from '../persistence/managed-mode.ts';
 import { resealAfterRestore, restoreMarkersOnPage } from '../repair/secret-spans.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { markedFiles, restoreFiles, type FileSet, type FilesResult } from './restore-files.ts';
-import { readSpool } from './spool.ts';
+import { readSpool, storeIdOf } from './spool.ts';
 import { entryRow, markerOf, occurrencesOf, openEntry, secretsAudit } from './store.ts';
 
 export interface RestorePreview {
@@ -40,8 +40,9 @@ function markersOf(id: string): RegExp {
 }
 
 /** The pages and files a restore would change: recorded occurrences whose live page, or its file, still holds the marker. */
-export async function previewRestore(engine: BrainEngine, id: string): Promise<RestorePreview> {
+export async function previewRestore(engine: BrainEngine, given: string): Promise<RestorePreview> {
   requireLegacyPart5Sql(engine, 'readRestorePageHit');
+  const id = storeIdOf(given);
   const row = await entryRow(engine, id);
   const value = openEntry(row);
   const marker = markersOf(id);
@@ -63,9 +64,9 @@ export async function previewRestore(engine: BrainEngine, id: string): Promise<R
 
 export interface RestoreResult { id: string; restored: Array<{ slug: string; markers: number; fields: string[] }>; skipped: Array<{ slug: string; reason: string }>; files: FilesResult; status: 'allowed' }
 
-export async function applyRestore(engine: BrainEngine, id: string, expect: string, actor: string): Promise<RestoreResult> {
+export async function applyRestore(engine: BrainEngine, given: string, expect: string, actor: string): Promise<RestoreResult> {
   requireLegacyPart5Sql(engine, 'markSecretEntryAllowed');
-  const preview = await previewRestore(engine, id);
+  const preview = await previewRestore(engine, given), id = preview.id;
   if (preview.hash !== expect) throw previewChangedError(expect, preview.command);
   const row = await entryRow(engine, id);
   const marker = markersOf(id), value = openEntry(row);

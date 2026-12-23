@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { gbrainPath } from '../config.ts';
 import { flushDirectory, flushFile } from '../fs-durable.ts';
+import { ledgerLocation } from '../git/commit-ledger.ts';
 import { opError } from '../ops/contract.ts';
 import { currentKey, keyById, macKeyOf } from './keyring.ts';
 
@@ -43,6 +44,9 @@ export function readSpool(): SpoolEntry[] {
     catch { return []; }
   });
 }
+
+/** The store's id for an id a marker names: a publish's marker carries its spool id, also when the store held the value under another. */
+export const storeIdOf = (id: string): string => readSpool().find(entry => entry.id === id)?.duplicate_of ?? id;
 
 function writeEntry(entry: SpoolEntry): void {
   mkdirSync(spoolDir(), { recursive: true, mode: 0o700 });
@@ -83,24 +87,28 @@ export function spoolOnce(input: { root: string; sourceId: string | null; rule: 
   }
 }
 
-/** Mirrors the store's restored values (key id and value MAC, never a value) for publishes without the database. */
+/** One restored value in allowed.json. `repos`: the Git repositories of the source it was restored in (absent: an older version wrote the row). */
+interface AllowedRow { key_id: string; value_mac: string; repos?: string[] }
+
+/** Mirrors the store's restored values (key id, value MAC and the source's repositories, never a value) for publishes without the database. */
 export async function refreshAllowedCache(engine: BrainEngine): Promise<void> {
-  const rows = await engine.executeRaw<{ key_id: string; value_mac: string }>("SELECT key_id,value_mac FROM secret_store WHERE status='allowed' ORDER BY key_id,value_mac");
+  const rows = await engine.executeRaw<{ key_id: string; value_mac: string; source_id: string }>("SELECT key_id,value_mac,source_id FROM secret_store WHERE status='allowed' ORDER BY key_id,value_mac,source_id");
+  const repositories = rows.length ? await (await import('../git/redact-finish.ts')).sourceRepositories(engine) : new Map<string, string[]>();
   mkdirSync(gbrainPath('secret-store'), { recursive: true, mode: 0o700 });
   const tmp = `${allowedFile()}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(rows.map(r => ({ key_id: r.key_id, value_mac: r.value_mac })))}\n`, { mode: 0o600 });
+  writeFileSync(tmp, `${JSON.stringify(rows.map((r): AllowedRow => ({ key_id: r.key_id, value_mac: r.value_mac, repos: repositories.get(r.source_id) ?? [] })))}\n`, { mode: 0o600 });
   renameSync(tmp, allowedFile());
 }
 
-/** Whether the owner restored a value (the allowed.json mirror), for many values: the mirror and its keys are read once, at the first call. */
-export function localAllowedMatcher(): (value: string) => boolean {
+/** Whether a value is one of the allowed.json rows `takes` accepts, for many values: the mirror and its keys are read once, at the first call. */
+function allowedMatcher(takes: (row: AllowedRow) => boolean): (value: string) => boolean {
   let macs: Array<{ key: Buffer; mac: string }> | null = null;
   const read = () => {
-    let rows: Array<{ key_id: string; value_mac: string }> = [];
+    let rows: AllowedRow[] = [];
     // silent-read-ok: without the mirror nothing counts as restored, so a push still hides the value
     try { rows = JSON.parse(readFileSync(allowedFile(), 'utf8')); } catch { return []; }
     const keys = new Map<string, Buffer | null>();
-    return !Array.isArray(rows) ? [] : rows.flatMap(row => {
+    return !Array.isArray(rows) ? [] : rows.filter(takes).flatMap(row => {
       if (!keys.has(row.key_id)) keys.set(row.key_id, keyById(row.key_id));
       const key = keys.get(row.key_id);
       return key ? [{ key, mac: row.value_mac }] : [];
@@ -109,10 +117,17 @@ export function localAllowedMatcher(): (value: string) => boolean {
   return value => (macs ??= read()).some(row => macOf(row.key, value) === row.mac);
 }
 
-/** True when the owner restored this value (the allowed.json mirror); false when there is no mirror. */
-export function allowedLocally(value: string): boolean {
-  return localAllowedMatcher()(value);
+/**
+ * Whether the owner restored a value in a source of the repository that holds `root`. A row that names no repository
+ * counts only with `unplaced`: a redaction leaves such a value alone, and a push check does not accept it.
+ */
+export function restoredMatcher(root: string, opts: { unplaced?: boolean } = {}): (value: string) => boolean {
+  let repo: string | undefined;
+  return allowedMatcher(row => row.repos ? row.repos.includes((repo ??= ledgerLocation(root)?.common ?? '')) : opts.unplaced === true);
 }
+
+/** True when the owner restored this value in any source (the allowed.json mirror); false when there is no mirror. */
+export const allowedLocally = (value: string): boolean => allowedMatcher(() => true)(value);
 
 /** Adds occurrences (the rebuilt commit and path a marker landed in) to a spooled entry. */
 export function addSpoolOccurrences(id: string, occurrences: SpoolOccurrence[]): void {

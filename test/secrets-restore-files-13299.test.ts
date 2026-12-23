@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { runSecrets } from '../src/commands/secrets.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { commitAndPush } from '../src/core/git/commit-push.ts';
@@ -17,11 +18,14 @@ import { scanRange, stagedScanPublishRefusal } from '../src/core/git/range-secre
 import { settlePublishRedactions } from '../src/core/git/redact-finish.ts';
 import { importFromFile } from '../src/core/import-file.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
+import { restoreFiles } from '../src/core/secret-store/restore-files.ts';
 import { applyRestore, previewRestore } from '../src/core/secret-store/restore.ts';
-import { spoolOnce } from '../src/core/secret-store/spool.ts';
+import { refreshAllowedCache, spoolOnce } from '../src/core/secret-store/spool.ts';
 import { seal } from '../src/core/secret-store/store.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -214,6 +218,83 @@ for (const backend of testBackends()) {
       rmSync(join(root, FILE)); symlinkSync('target.txt', join(root, FILE));
       expect((await restore(engine, id)).files.left).toMatchObject([{ reason: 'it is a symbolic link' }]);
       expect(text(root, 'notes/target.txt')).toBe(redacted);
+    }), 240_000);
+
+    test('plain checkout: a save that lands while the restore writes keeps its bytes', () => plain(async ({ engine, root }) => {
+      const { id } = await publishRedacted(engine, root);
+      const { files } = await previewRestore(engine, id);
+      expect(files.files).toMatchObject([{ keep: null }]);
+      const redacted = text(root);
+      const late = new (class extends RegExp {
+        [Symbol.replace](given: string, by: never): string {
+          appendFileSync(join(root, FILE), '\nA line saved just now.\n');
+          return super[Symbol.replace](given, by);
+        }
+      })(MARKER.source, 'g');
+      const out = await restoreFiles(engine, 'default', id, files, late, SAMPLE);
+      expect(text(root)).toBe(`${redacted}\nA line saved just now.\n`);
+      expect(out).toMatchObject({ restored: [], left: [{ slug: SLUG, reason: 'it changed since the preview' }] });
+    }), 240_000);
+
+    test('managed brain: a captured page restores the file its URI names, never a copy at the slug path', () => managed(async ({ engine, root }) => {
+      const { id } = await publishRedacted(engine, root);
+      const redacted = text(root), captured = join(root, 'inbox/captured-example.md');
+      const stamped = redacted.includes('\nslug:') ? redacted : redacted.replace('---\n', `---\nslug: ${SLUG}\n`);
+      const edited = `${stamped}\nA line only this file has.\n`;
+      mkdirSync(join(root, 'inbox'));
+      writeFileSync(captured, edited);
+      commitAll(root, 'capture');
+      await engine.transaction(async tx => withCoordinatedWrite(tx, ['default'], () =>
+        tx.executeRaw("UPDATE pages SET source_path=NULL, source_uri=$1 WHERE source_id='default' AND slug=$2", [pathToFileURL(captured).href, SLUG]), await maintenanceAttribution(tx)));
+
+      const out = await restore(engine, id);
+      expect(readFileSync(captured, 'utf8')).toBe(edited);
+      expect(text(root)).toBe(redacted);
+      expect(out.files).toMatchObject({ restored: [], left: [{ path: captured, reason: 'it differs from the page in more than the marker' }] });
+
+      writeFileSync(captured, stamped);
+      expect((await restore(engine, id)).files).toMatchObject({ restored: [{ path: captured }], left: [] });
+      expect(readFileSync(captured, 'utf8')).toContain(SAMPLE);
+      expect(text(root)).toBe(redacted);
+    }), 240_000);
+
+    test('a value restored in one source is still stopped in a push from another repository', () => plain(async ({ engine, root }) => {
+      const { id } = await publishRedacted(engine, root);
+      await restore(engine, id);
+      const other = join(root, '..', 'other');
+      initRepo(other);
+      await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('other','other',$1)", [other]);
+      await refreshAllowedCache(engine);
+      writeFileSync(join(other, FILE), PAGE); commitAll(other, 'a page of its own');
+      const remote = addRemote(other), base = git(other, 'rev-parse', 'origin/main');
+      expect(scanRange(other, base, 'HEAD').findings.map(f => f.path)).toEqual([FILE]);
+      await withEnv({ GBRAIN_SECRETS_ON_PUSH: 'refuse' }, async () => { expect(() => publish(other)).toThrow(/notes\/beta-example\.md/); });
+      expect(publish(other)).toBe('pushed');
+      expect(git(remote, 'log', '-p', 'main')).not.toContain(SAMPLE);
+
+      writeFileSync(join(root, FILE), PAGE); commitAll(root, 'restore the note');
+      expect(publish(root)).toBe('pushed');
+      expect(text(root)).toBe(PAGE);
+    }), 240_000);
+
+    test('two values the store already held: each restore finishes page and file, by the id the file shows', () => plain(async ({ engine, root }) => {
+      for (const value of [SAMPLE, OTHER]) await seal(engine, { sourceId: 'default', rule: 'earlier_rule', value });
+      commitAll(root, 'add a note');
+      addRemote(root);
+      expect(publish(root)).toBe('pushed');
+      await settlePublishRedactions(engine, root);
+      const [first, second] = [...text(root).matchAll(new RegExp(MARKER.source, 'g'))].map(m => m[2]!);
+      expect((await restore(engine, second!)).files).toMatchObject({ restored: [{ slug: SLUG }], left: [] });
+      expect(text(root)).toContain(OTHER);
+      expect((await restore(engine, first!)).files).toMatchObject({ restored: [{ slug: SLUG }], left: [] });
+      expect(text(root)).toBe(page('Beta Example', `First ${SAMPLE}, then ${OTHER}.`));
+    }, page('Beta Example', `First ${SAMPLE}, then ${OTHER}.`)), 240_000);
+
+    test('a managed checkout that is away is named as such', () => managed(async ({ engine, root }) => {
+      const { id } = await publishRedacted(engine, root);
+      renameSync(root, `${root}-away`);
+      try { expect((await previewRestore(engine, id)).files).toMatchObject({ managed: true, checkout: 'elsewhere', files: [] }); }
+      finally { renameSync(`${root}-away`, root); }
     }), 240_000);
 
     test('a value redacted before under another id or rule: page and file both get it back', () => plain(async ({ engine, root }) => {
