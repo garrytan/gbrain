@@ -13,7 +13,7 @@ import type { BrainEngine } from '../engine.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { mergeHiddenFactRows } from '../import-hidden-rows.ts';
 import { sanitizeText } from '../batch-rows.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseAllFactsFencesFor, parseFactsFenceFor } from '../facts-fence.ts';
 import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
 import { isSeparatorRow, parsePlainNumberCell, parseRowCells } from '../fence-shared.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -233,14 +233,18 @@ async function* readViews(engine: BrainEngine, row: WriterRow, { page, tags, rev
   yield EMPTY_HEAD + projectPageText({ compiled_truth: page.compiled_truth, timeline: page.timeline, fenceOverlay }, true).text;
 }
 
-/** Which of the `sent` sections a read of the page shows as they were sent. */
+/**
+ * Which of the `sent` sections a read of the page shows as they were sent. A section with a live facts table that does not
+ * parse is never one of them: put back, the table would be refused with its row and line, which its reader never saw.
+ */
 async function readUnchanged(engine: BrainEngine, row: WriterRow, snapshot: PageSnapshot, sent: Sections): Promise<[boolean, boolean]> {
   const same: [boolean, boolean] = [false, false];
   for await (const view of readViews(engine, row, snapshot)) {
     for (const [i, text] of sectionsOf(parseMarkdown(view, row.slug)).entries()) same[i] ||= text.trim() === sent[i]!.trim();
     if (same.every(Boolean)) break;
   }
-  return same;
+  const { page } = snapshot;
+  return [page.compiled_truth, page.timeline ?? ''].map((text, i) => same[i]! && parseAllFactsFencesFor(text, { slug: row.slug }).warnings.length === 0) as [boolean, boolean];
 }
 
 function hiddenTextRefusal(slug: string, deleted: boolean) {
@@ -266,10 +270,9 @@ export async function keepHiddenText(engine: BrainEngine, row: WriterRow, snapsh
   const unchanged = compared && !deleted && (row.operation === 'put_page' || row.operation === 'capture')
     ? await readUnchanged(engine, row, snapshot!, texts) : [false, false];
   // Once one section changes, preserveProtectedTakes checks both: a code fence in one can change how the takes fence of the other is read.
-  // A stored facts table that does not parse is not put back then: the import's refusal of the save says nothing about the table.
   const kept = (unchanged.every(Boolean) ? before : texts.map((text, i) => {
     const next = preserveProtectedTakes(text, before[i]!);
-    return unchanged[i] && parseFactsFenceFor(before[i]!, { slug: row.slug }).warnings.length === 0 ? before[i]! : next;
+    return unchanged[i] ? before[i]! : next;
   })) as Sections;
   const result = { compiled_truth: kept[0], timeline: kept[1] };
   if (!compared || unchanged.every(Boolean)) return result;
