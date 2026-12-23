@@ -231,6 +231,7 @@
       "argv": "book-mirror",
       "exitCode": 1,
       "stderr": [
+        "[gbrain notice fact_finding_moves_to_agent] gbrain book-mirror goes away on or after 2027-01-12; it still works until then. gbrain stops working out facts from text by itself and keeps storing and finding them. Instead: ask your agent to read the book in parts; your agent writes the page with `put_page`, one per chapter. docs/guides/facts-from-your-agent.md",
         "Error [requires_local_engine]: `gbrain book-mirror` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain book-mirror",
         "Why: book-mirror writes a local mirror from the brain host. Ask the host operator to run `gbrain book-mirror` on the brain host.",
@@ -777,6 +778,7 @@
       "argv": "notability-eval",
       "exitCode": 1,
       "stderr": [
+        "[gbrain notice fact_finding_moves_to_agent] gbrain notability-eval goes away on or after 2027-01-12; it still works until then. gbrain stops working out facts from text by itself and keeps storing and finding them. Instead: nothing; the filter it measures goes too. docs/guides/facts-from-your-agent.md",
         "Error [requires_local_engine]: `gbrain notability-eval` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain notability-eval",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"

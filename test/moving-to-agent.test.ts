@@ -15,7 +15,7 @@ const ROOT = join(import.meta.dir, '..');
 test('the calls that go say so, and their neighbours that stay say nothing', () => {
   for (const [command, ...args] of [
     ['agent', 'run', 'do it'], ['book-mirror', '--help'], ['extract-conversation-facts'], ['takes', 'propose'], ['dream', 'retriage'],
-    ['dream', '--phase', 'synthesize'], ['dream', '--phase=extract_atoms'], ['dream', '--drain'], ['jobs', 'submit', 'subagent'],
+    ['dream', '--phase', 'synthesize'], ['dream', '--phase', 'extract_atoms'], ['dream', '--drain'], ['jobs', 'submit', 'subagent'],
     ['config', 'set', 'auto_chronicle', 'true'], ['config', 'set', 'cycle.extract_atoms.budget_usd', '1'], ['config', 'set', 'facts.extraction_enabled', 'true'],
   ] as const) {
     const text = movingCommandText(command, args);

@@ -73,8 +73,8 @@ export function movingCommandText(command: string, args: readonly string[]): str
   const words = [command, `${command} ${args[0] ?? ''}`];
   for (const name of words) if (COMMANDS[name]) return text(`gbrain ${name}`, COMMANDS[name]!);
   if (command === 'dream') {
-    const at = args.findIndex(a => a === '--phase' || a.startsWith('--phase='));
-    const phase = at < 0 ? (args.includes('--drain') ? 'extract_atoms' : '') : args[at]!.includes('=') ? args[at]!.slice('--phase='.length) : args[at + 1] ?? '';
+    const at = args.indexOf('--phase');
+    const phase = at < 0 ? (args.includes('--drain') ? 'extract_atoms' : '') : args[at + 1] ?? '';
     if (PHASES[phase]) return text(`gbrain dream --phase ${phase}`, PHASES[phase]!);
   }
   if (command === 'jobs' && args[0] === 'submit' && JOBS.has(args[1] ?? '')) return text(`the ${args[1]} job`, COMMANDS['agent run']!);
