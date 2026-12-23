@@ -323,11 +323,11 @@ for (const backend of testBackends()) describe(`[${backend}] GST-2519: --untrack
   }, { databaseUrl, setup: declared }), 180_000);
 
   test('a folder whose page slugs fall outside the declared spelling, or that only HEAD still declares, refuses; no page is deleted', () => managedBrain(async ({ engine, root }) => {
-    const spaced = 'sources/Spaced Example/', slug = 'sources/spaced-example/one-example';
+    const spaced = 'sources/★/', slug = 'sources/one-example';
     writeFileSync(join(root, 'gbrain.yml'), `storage:\n  db_only:\n    - ${D}\n    - ${D2}\n    - ${spaced}\n`);
     writeFileSync(join(root, '.gitignore'), `${D}\n${spaced}\n`);
     put(root, `${spaced}one example.md`, page(slug, 'canary'));
-    commitFiles(root, ['gbrain.yml', '.gitignore', `${spaced}one example.md`], 'a db_only folder spelled with a space');
+    commitFiles(root, ['gbrain.yml', '.gitignore', `${spaced}one example.md`], 'a db_only folder whose name slugs leave out');
     await syncAll(engine);
     await strictSource(engine);
     const before = await rows(engine);

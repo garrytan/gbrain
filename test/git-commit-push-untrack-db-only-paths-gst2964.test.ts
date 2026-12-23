@@ -62,8 +62,8 @@ const changed = (root: string) => git(root, 'diff-tree', '-r', '--no-commit-id',
 
 const DIR = 'health/dedupe-backups/';
 const INSIDE = [`${DIR}backup-1.json`, `${DIR}backup-2.csv`, `${DIR}notes-example.md`, `${DIR}sub/deep.txt`, `${DIR}tool-example.ts`];
-const YML = `storage:\n  db_only:\n    - ${DIR}\n    - logs/run-example/\n    - sources/Spaced Example/\n`;
-const IGNORE = `${DIR}\nhealth/dedupe-backups-old/\nundeclared/\nsources/Spaced Example/\n`;
+const YML = `storage:\n  db_only:\n    - ${DIR}\n    - logs/run-example/\n    - sources/Spaced Example/\n    - sources/★/\n`;
+const IGNORE = `${DIR}\nhealth/dedupe-backups-old/\nundeclared/\nsources/Spaced Example/\nsources/★/\n`;
 
 /** A checkout (no remote) whose files were committed before gbrain.yml declared their folders db_only and .gitignore ignored them. */
 function declaredCheckout(): string {
@@ -76,6 +76,7 @@ function declaredCheckout(): string {
   put(root, 'logs/run-example/a.json', 'declared, not ignored\n');
   put(root, 'sources/Spaced Example/one example.md', page('sources/spaced-example/one-example', 'canary'));
   put(root, 'sources/Spaced Example/data.json', '{}\n');
+  put(root, 'sources/★/one example.md', page('sources/one-example', 'canary'));
   durableGitRepo(root, ['.']);
   put(root, 'gbrain.yml', YML);
   put(root, '.gitignore', IGNORE);
@@ -94,6 +95,7 @@ describe('GST-2964: untrackAdmitted matches a file by its path under the declare
     expect(untrackAdmitted(root, [DIR.slice(0, -1)], managedAt(root), noPages(root)).sort()).toEqual(INSIDE);
     expect(untrackAdmitted(root, [`${DIR}backup-1.json`], managedAt(root), noPages(root))).toEqual([`${DIR}backup-1.json`]);
     expect(untrackAdmitted(root, ['sources/Spaced Example/data.json'], managedAt(root), noPages(root))).toEqual(['sources/Spaced Example/data.json']);
+    expect(untrackAdmitted(root, ['sources/Spaced Example'], managedAt(root), noPages(root)).sort()).toEqual(['sources/Spaced Example/data.json', 'sources/Spaced Example/one example.md']);
   });
 
   test('a page root below the checkout reads gbrain.yml and the folder relative to that root', () => {
@@ -136,6 +138,17 @@ describe('GST-2964: untrackAdmitted matches a file by its path under the declare
     expect(JSON.parse(mixed.detail!)).toEqual({ paths: ['health/dedupe-backups-old/backup-0.json'] });
   });
 
+  test('a folder of another name refuses, also when its pages would have the declared folder\'s slugs', () => {
+    const root = declaredCheckout();
+    put(root, 'sources/spaced-example/report.csv', 'a,b\n');
+    git(root, 'add', '-f', 'sources/spaced-example/report.csv'); git(root, 'commit', '-qm', 'report');
+    writeFileSync(join(root, '.gitignore'), `${IGNORE}sources/spaced-example/\n`);
+    git(root, 'add', '.gitignore'); git(root, 'commit', '-qm', 'ignore');
+    const refused = refusalOf(() => untrackAdmitted(root, ['sources/spaced-example/report.csv'], managedAt(root), noPages(root)));
+    expect(refused.code).toBe('untrack_not_db_only');
+    expect(JSON.parse(refused.detail!)).toEqual({ paths: ['sources/spaced-example/report.csv'] });
+  });
+
   test('a path that climbs out of the folder with .. refuses', () => {
     const root = declaredCheckout();
     for (const path of [`${DIR}../dedupe-backups-old/backup-0.json`, `${DIR}../../notes/plain.json`, `${DIR}..`]) {
@@ -166,12 +179,27 @@ describe('GST-2964: untrackAdmitted matches a file by its path under the declare
   });
 
   test('a page file whose slug falls outside the declared spelling still refuses, with a fix about the slug spelling', () => {
-    const root = declaredCheckout();
-    const refused = refusalOf(() => untrackAdmitted(root, ['sources/Spaced Example'], managedAt(root), noPages(root)));
+    const root = join(scratch('git-root'), 'work');
+    mkdirSync(root);
+    put(root, `brain/${DIR}notes-example.md`, page(`brain/${DIR}notes-example`, 'canary'));
+    durableGitRepo(root, ['.']);
+    put(root, 'brain/gbrain.yml', `storage:\n  db_only:\n    - ${DIR}\n`);
+    put(root, '.gitignore', `brain/${DIR}\n`);
+    git(root, 'add', '.gitignore', 'brain/gbrain.yml'); git(root, 'commit', '-qm', 'declare');
+    const refused = refusalOf(() => untrackAdmitted(root, [`brain/${DIR.slice(0, -1)}`], managedAt(root), { ...noPages(join(root, 'brain')), slugRoot: 'git-root' }));
     expect(refused.code).toBe('untrack_not_db_only');
-    expect(JSON.parse(refused.detail!)).toEqual({ paths: ['sources/Spaced Example/one example.md'] });
-    expect(refused.suggestion).toContain('sources/spaced-example/');
+    expect(JSON.parse(refused.detail!)).toEqual({ paths: [`brain/${DIR}notes-example.md`] });
+    expect(refused.suggestion).toContain(`add brain/${DIR} under storage.db_only`);
     expect(refused.suggestion).not.toContain('add it under storage.db_only');
+  });
+
+  test('a page file in a folder whose name slugs leave out refuses, and its fix is to rename the folder', () => {
+    const root = declaredCheckout();
+    const refused = refusalOf(() => untrackAdmitted(root, ['sources/★'], managedAt(root), noPages(root)));
+    expect(refused.code).toBe('untrack_not_db_only');
+    expect(JSON.parse(refused.detail!)).toEqual({ paths: ['sources/★/one example.md'] });
+    expect(refused.suggestion).toContain('Rename the folder');
+    expect(refused.suggestion).not.toContain('add sources/ under');
   });
 });
 
