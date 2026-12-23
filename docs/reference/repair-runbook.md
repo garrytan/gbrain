@@ -3315,7 +3315,9 @@ normalizes to the same fingerprint (the rule `forget` uses: case, punctuation
 and runs of whitespace do not matter). The row in a page's Facts table is kept (the
 oldest one if several are), else the oldest row; every other copy gets
 `expired_at` and `superseded_by` pointing at it, so it leaves recall but is not
-deleted or withdrawn, and the claim can be saved again. Groups whose copies all
+deleted or withdrawn, and the claim can be saved again. Punctuation can change
+what a fact says ("is 5 degrees" and "is -5 degrees"), so the preview names each
+copy whose text differs from the kept fact; read those before you agree. Groups whose copies all
 sit on one entity are `same_entity`. Groups spread over several entities are
 `cross_entity`: they are listed, and retired only with `--include-cross-entity`
 (the kept row keeps its own entity). A copy that is a row of a page's Facts

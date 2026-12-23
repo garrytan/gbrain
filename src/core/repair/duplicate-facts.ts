@@ -35,6 +35,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
+import { differentStatement } from '../facts/withdrawal.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
 import { factsFenceView, hasRepeatedFactsFenceMarker, parseFactsFence, strikeFactRowInPage } from '../facts-fence.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -62,6 +63,8 @@ export interface DuplicateGroup {
   kept: DuplicateRow;
   /** Copies the apply retires. */
   retire: DuplicateRow[];
+  /** #13216: copies whose text differs from the kept row in capitals or punctuation, which can change what it says ("is 5", "is -5"). */
+  different?: number[];
   /** Fenced copies whose fence cannot name the kept row; listed, never retired. */
   held: DuplicateRow[];
   /** Fenced copies on a segmented page; listed as `segmented_page`, never retired. */
@@ -99,6 +102,7 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
     if (dup.entity_slug !== group.kept.entity_slug) group.class = 'cross_entity';
     const strikable = dup.fence_page === null || (group.kept.fence_page === dup.fence_page && group.kept.row_num !== null);
     (strikable ? group.retire : group.held).push(dup);
+    if (strikable && differentStatement(row.fact, group.claim)) (group.different ??= []).push(dup.id);
   }
   const fenced = groups.flatMap(g => g.retire.flatMap(r => r.fence_page ? [[g.source_id, r.fence_page]] : []));
   if (!fenced.length) return groups;
@@ -163,6 +167,7 @@ export const duplicateFactsRepair: RepairHandler = {
         const heldCross = g.class === 'cross_entity' && !includeCrossEntity;
         if (g.retire.length) listing.push({ item: where, class: heldCross ? 'cross_entity_held' : g.class,
           detail: `${keeps}; ${heldCross ? 'would supersede' : 'supersedes'} ${ids(g.retire)}`
+            + (g.different ? `; the text of ${g.different.map(id => `#${id}`).join(', ')} differs from the kept fact in capitals or punctuation, such as a minus sign, so read ${g.different.length === 1 ? 'both' : 'them'} first` : '')
             + (heldCross ? '; the copies sit on other entities, pass --include-cross-entity to retire them' : '') });
         if (g.held.length) listing.push({ item: where, class: 'fence_kept_elsewhere',
           detail: `${keeps}; the fence rows of ${ids(g.held)} cannot name a fact outside their page, so they are kept (forget or edit them in their page)` });

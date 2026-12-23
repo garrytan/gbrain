@@ -473,15 +473,18 @@ for (const backend of testBackends()) {
       expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was 5ms']);
     });
 
-    test('AS-BEFORE-2: recall shows two stored look-alikes as one, repair offers one of them, and forget or a fact purge ends both', async () => {
+    test('AS-BEFORE-2: recall shows two stored look-alikes as one; repair offers one of them and says that it differs, and since #13216 a forget ends both only when told to', async () => {
       const seed = async () => {
         await engine.executeRaw('DELETE FROM facts');
         return (await engine.insertFacts(['Clock drift was -5ms', 'Clock drift was 5ms'].map((fact, i) => ({ entity_slug: ALICE, fact, kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: ALICE, row_num: i + 1 })), { source_id: SRC })).ids;
       };
       let ids = await seed();
       expect((await recallActive(ALICE)).facts).toHaveLength(1);
-      expect((await findDuplicateFacts(engine, [SRC])).map(g => [g.class, g.retire.length])).toEqual([['same_entity', 1]]);
-      expect((await call('forget', { id: String(ids[0]) })).isError).toBe(false);
+      expect((await findDuplicateFacts(engine, [SRC])).map(g => [g.class, g.retire.length, g.different])).toEqual([['same_entity', 1, [Number(ids[1])]]]);
+      const refused = await call('forget', { id: String(ids[0]) });
+      expect([refused.isError, refused.text.includes('claim_similar')]).toEqual([true, true]);
+      expect(await activeFactsFor(ALICE)).toHaveLength(2);
+      expect((await call('forget', { id: String(ids[0]), also: [String(ids[1])] })).isError).toBe(false);
       expect(await activeFactsFor(ALICE)).toHaveLength(0);
       await engine.executeRaw('DELETE FROM fact_withdrawals');
       ids = await seed();

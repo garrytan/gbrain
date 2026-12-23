@@ -119,6 +119,14 @@ for (const backend of testBackends()) {
       expect((await repair([])).affected).toBe(0);
     });
 
+    test('#13216: the preview names a copy that may say something else, such as one with a minus sign', async () => {
+      const same = await fact('Bob Example uses vim.', 'people/bob-example', '2026-01-01');
+      await fact('Bob Example uses vim', 'people/bob-example', '2026-01-02');
+      const [five, minus] = [await fact('The temperature is 5 degrees.', 'people/bob-example', '2026-01-01'), await fact('The temperature is -5 degrees.', 'people/bob-example', '2026-01-02')];
+      const detail = (await repair([])).listing.map((l: { item: string; detail: string }) => [Number(l.item.split('#')[1]), /the text of (#\d+) differs/.exec(l.detail)?.[1] ?? null]);
+      expect(detail.sort((a: number[], b: number[]) => a[0]! - b[0]!)).toEqual([[same, null], [five, `#${minus}`]]);
+    });
+
     test('apply refuses a hash from another selection and keeps a copy that changed since the preview', async () => {
       const ids = [await fact('Bob Example uses vim.', 'people/bob-example', '2026-01-01'), await fact('Bob Example uses vim.', 'people/bob-example', '2026-01-02'),
         await fact('Bob Example uses vim.', 'people/bob-example', '2026-01-03')];

@@ -39,10 +39,11 @@ const V4_SCOPE_READ_OPS: ReadonlySet<string> = new Set(['entity', 'find_experts'
 /** The arguments v1 publishes per tool, frozen: later arguments appear from v2 on. */
 const V1_PARAMS: Record<string, readonly string[]> = { memory_recall: ['query', 'max_chars', 'acting_user'], memory_write: ['facts', 'idempotency_key', 'acting_user'] };
 /** The arguments v2 publishes per tool, frozen: #8694's query_keep appears from v3 on. */
-/** Params an op gained after v5 was published; v1 to v5 render without them (lane 3 P1: context_pack's profile; GST-4959: include_meta). */
+/** Params an op gained after v5 was published; v1 to v5 render without them (lane 3 P1: context_pack's profile; GST-4959: include_meta; #13216: forget_fact's also). */
 export const PARAMS_AFTER_V5: Record<string, readonly string[]> = {
   context_pack: ['profile', 'include_rules', 'at_risk', 'project'],
   entity: ['include_meta'],
+  forget_fact: ['also'],
   query: ['include_meta'],
   recall: ['include_meta'],
   search: ['include_meta'],

@@ -497,13 +497,6 @@
             "reason": {
               "type": "string",
               "description": "Optional reason; written to the fence row's context cell as \"forgotten: <reason>\". Default: \"forgotten\"."
-            },
-            "also": {
-              "type": "array",
-              "description": "After a claim_similar refusal: the ids of the other facts the user agreed to end with this one.",
-              "items": {
-                "type": "string"
-              }
             }
           },
           "required": [
