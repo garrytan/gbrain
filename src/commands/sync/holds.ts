@@ -359,21 +359,24 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
 }
 
 /**
- * #12406: a held rename is undone while its from-path is committed again with the page's own id, title and text, and the
- * file committed at its to-path shares none of them. This run then does not move the page onto that unrelated file. The hold
- * keeps the rename if the file is held again, so a later run decides anew. Short of this proof (either file missing or edited
- * since HEAD, a new file at the from-path, a page too large to compare) the rename applies as before.
+ * #12406: a held rename is undone once the file at its to-path is another page: it has another id, or it has none while the
+ * page's own id is back at the from-path. Without ids, once the from-path is committed again with the page's own title, and the
+ * file committed at the to-path shares neither its title nor its text. This run then does not move the page, its facts or its
+ * purges onto that unrelated file. The hold keeps the rename if the file is held again, so a later run decides anew. Short of
+ * this proof (a file missing, one without ids edited since HEAD, a page too large to compare) the rename applies as before.
  */
 export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds, root: string): Promise<void> {
   for (const [path, record] of holds.existing) {
     const origin = record.meta.rename_from;
-    if (!origin || isCodeFilePath(path) || ![origin.sourcePath, path].every(at => isUnchangedSinceHead(root, at))) continue;
+    if (!origin || isCodeFilePath(path)) continue;
     const page = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
-    if (page?.id !== origin.pageId || page.body_storage === 'segmented') continue;
+    if (page?.id !== origin.pageId) continue;
     const [before, now] = [origin.sourcePath, path].map(at => pageFacts(root, at));
-    const own = { id: page.frontmatter?.id ?? null, title: page.title, text: `${page.compiled_truth}\n${page.timeline ?? ''}` };
-    if (before && now && before.id === own.id && before.title === own.title && before.text === own.text
-      && (now.id === null || now.id !== own.id) && now.title !== own.title && now.text !== own.text) holds.undone.add(path);
+    const ownId = idText(page.frontmatter?.id);
+    if (!now || (ownId !== null && now.id === ownId)) continue;
+    if (ownId !== null && (now.id !== null || before?.id === ownId)) { holds.undone.add(path); continue; }
+    if (before && before.id === ownId && before.title === page.title && now.title !== page.title && page.body_storage !== 'segmented'
+      && now.text !== `${page.compiled_truth}\n${page.timeline ?? ''}` && [origin.sourcePath, path].every(at => isUnchangedSinceHead(root, at))) holds.undone.add(path);
   }
 }
 
@@ -386,13 +389,15 @@ export const owedMoves = (holds: LegacyHolds | null) => [...(holds?.existing.key
   return origin ? [{ from: origin.sourcePath, to, slug: origin.slug }] : [];
 });
 
+const idText = (id: unknown): string | null => id === undefined || id === null || id === '' ? null : String(id).trim();
+
 /** The id, title and text sync would import from the file at `path`; null when it is missing, too large or unreadable. */
-function pageFacts(root: string, path: string): { id: unknown; title: string; text: string } | null {
+function pageFacts(root: string, path: string): { id: string | null; title: string; text: string } | null {
   const filePath = fileUnderRoot(root, path);
   if (!filePath || typeof currentVersion(filePath) !== 'string') return null;
   try {
     const file = parseMarkdown(readImportContent(filePath)!.content, path);
-    return { id: file.frontmatter.id ?? null, title: file.title, text: `${file.compiled_truth}\n${file.timeline}` };
+    return { id: idText(file.frontmatter.id), title: file.title, text: `${file.compiled_truth}\n${file.timeline}` };
   } catch (error) { // silent-read-ok: a first line such as `--- draft` names a frontmatter language gbrain doesn't read (#13849); the import screen holds that file
     if (error instanceof FrontmatterLanguageError) return null;
     throw error;

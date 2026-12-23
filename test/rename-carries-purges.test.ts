@@ -349,21 +349,22 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
       if (mode.full || path === '💡') expect(await storedText(engine, slug)).toMatch(/Likes tea[\s\S]*One more line\./);
     }), 240_000);
 
-  for (const mode of MODES) test(`a page keeps its facts when a full sync held its move and another page then takes the new name (${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
-    const alice = (more = '') => `${file().replace('---\n', `---\nid: alice-example\nslug: ${PAGE}\n`)}${more}`;
+  for (const ids of ['with ids', 'without ids', 'with ids, and the old file gone'] as const) for (const first of MODES) for (const mode of MODES) test(`a page keeps its facts when its move was held and another page then takes the new name (${ids}, ${JSON.stringify(first)}, then ${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
+    const id = (name: string) => ids === 'without ids' ? '' : `id: ${name}-example\n`;
+    const alice = (more = '') => `${file().replace('---\n', `---\n${id('alice')}slug: ${PAGE}\n`)}${more}`;
     writeFileSync(join(root, `${PAGE}.md`), alice());
     git(root, 'commit', '-qam', 'an id and a slug line');
     await sync();
     await unfiled(engine, 'Alice keeps bees', PAGE);
     move(PAGE, RENAMED);
     git(root, 'commit', '-qam', 'move');
-    await sync({ full: true });
-    writeFileSync(join(root, `${PAGE}.md`), alice('\nOne more line.\n'));
-    writeFileSync(join(root, `${RENAMED}.md`), '---\ntype: person\nid: carol-example\ntitle: Carol Example\n---\n\nA different page.\n');
+    await sync(first);
+    if (!ids.endsWith('gone')) writeFileSync(join(root, `${PAGE}.md`), alice('\nOne more line.\n'));
+    writeFileSync(join(root, `${RENAMED}.md`), `---\ntype: person\n${id('carol')}title: Carol Example\n---\n\nA different page.\n`);
     git(root, 'add', '-A');
-    git(root, 'commit', '-qm', 'move undone, and another page');
+    git(root, 'commit', '-qm', 'another page at the new name');
     await sync(mode);
-    expect(await storedText(engine, PAGE)).toContain('One more line.');
+    if (!ids.endsWith('gone')) expect(await storedText(engine, PAGE)).toContain('One more line.');
     expect(await storedText(engine, RENAMED)).toContain('A different page.');
     expect(await contexts(engine)).toEqual({ 'Alice keeps bees': PAGE });
     expect(await guarded(engine)).toEqual([PAGE]);
