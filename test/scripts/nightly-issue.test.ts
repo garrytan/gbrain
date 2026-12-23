@@ -67,7 +67,7 @@ const issueWith = (state: 'open' | 'closed', record: Partial<IncidentRecord>, la
 
 describe('nightly-watch incidents', () => {
   test('the re-check of a failed macOS cell asks for the macOS cells, which a dispatch leaves out by default', () => {
-    const argv = (file: string, ...jobs: string[]) => dispatchArgv({ ...heavy().run, path: `.github/workflows/${file}` }, jobs.map(job => ({ job, step: 's', errors: [] }))).slice(3);
+    const argv = (file: string, ...jobs: string[]) => dispatchArgv({ ...heavy().run, path: `.github/workflows/${file}` }, jobs.map(job => ({ job, job_id: 1, step: 's', conclusion: 'failure', errors: [], files: [] }))).slice(3);
     expect(argv('test.yml', 'full-suite', 'native-locks / darwin-x64 / Bun 1.4.4')).toEqual(['test.yml', '--ref', 'master', '-f', 'macos=true']);
     expect(argv('test.yml', 'security-regressions (macos-26, 1.4.4)')).toEqual(['test.yml', '--ref', 'master', '-f', 'macos=true']);
     expect(argv('rust-engine.yml', 'Addon and Bun smoke / darwin-arm64')).toEqual(['rust-engine.yml', '--ref', 'master', '-f', 'macos=true']);
