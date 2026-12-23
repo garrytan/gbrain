@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { runPhaseConsolidate } from '../../src/core/cycle/phases/consolidate.ts';
+import { consolidationAdapter, factPreimages } from '../../src/core/generations/adapters/fact-rows.ts';
 import type { GenerationsSelection } from '../../src/core/generations/repair.ts';
 import { generationHeldCheck } from '../../src/commands/doctor/checks/generations.ts';
 import { resolveRepairScope, type RepairResult } from '../../src/core/repair/core.ts';
@@ -143,6 +144,16 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         expect(after).not.toEqual(merged);
         expect((await repair(engine, selection, preview.preview_hash)).outcomes ?? {}).not.toHaveProperty('restored');
         expect(await all()).toEqual(after);
+      });
+    }, 120_000);
+
+    test('a forget that lands while a restore runs wins', async () => {
+      await withBrain(databaseUrl, async engine => {
+        const ids = [await seed(engine, claim('board deck'), '2026-01-15T00:00:00Z')];
+        const [before] = await factPreimages(engine, 'default', ids);
+        await handleToolCall(engine, 'forget', { id: String(ids[0]), reason: 'the user asked' });
+        await expect(consolidationAdapter.restoreItem(engine, { sourceId: 'default' } as never, `fact:${ids[0]}`, { ...before })).rejects.toThrow('changed; nothing restored');
+        expect((await engine.executeRaw('SELECT 1 FROM facts WHERE id = $1 AND expired_at IS NOT NULL', [ids[0]])).length).toBe(1);
       });
     }, 120_000);
   });
