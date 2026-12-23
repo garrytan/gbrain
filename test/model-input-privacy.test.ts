@@ -171,6 +171,25 @@ for (const kind of testBackends()) {
       expectHidden(await others(slug));
     }, 60_000);
 
+    test('an empty readable_by keeps a page closed when gbrain writes it again', async () => {
+      await engine.setConfig('dream.drift.enabled', 'true');
+      await engine.addTimelineEntriesBatch(['a', 'b'].map(summary => ({ slug: NOTE, date: DAY, source: 'meeting', summary: `Reviewed ${summary}` })));
+      const writers: Array<() => Promise<string>> = [() => think('launch review', { anchor: NOTE }),
+        async () => { await runPhaseDrift(engine, { dryRun: false, auditPath: join(home, 'audit.jsonl'), judge: async () => ({ drifted: true, confidence: 0.9, reasoning: PRIVATE_ROW }) }); return `reports/drift-${DAY}`; },
+        async () => { expect((await persistSavedIdea(engine, { slug: 'wiki/ideas/empty', content: idea(PRIVATE_ROW), provenanceVia: 'brainstorm' })).dbSaved).toBe(true); return 'wiki/ideas/empty'; }];
+      for (const write of writers) {
+        const slug = await write();
+        expect(await read('get_page', { slug })).toContain(PRIVATE_ROW);
+        await mark(engine, slug, { readable_by: null });
+        for (const deleted of [false, true]) {
+          if (deleted) await engine.softDeletePage(slug, { sourceId: 'default' });
+          expect(await write()).toBe(slug);
+          expect([slug, await engine.executeRaw("SELECT deleted_at IS NULL AS live, frontmatter ? 'readable_by' AS has FROM pages WHERE slug=$1", [slug])]).toEqual([slug, [{ live: true, has: true }]]);
+          expect([slug, (await read('get_page', { slug })).includes(PRIVATE_ROW)]).toEqual([slug, false]);
+        }
+      }
+    }, 60_000);
+
     const idea = (text: string) => serializeMarkdown({ question: 'q', source_kind: 'brainstorm' }, text, '', { type: 'note', title: 'Launch ideas', tags: [] });
     test('an idea page keeps the label its page has when a run is resumed', async () => {
       const slug = 'wiki/ideas/launch';
@@ -182,6 +201,28 @@ for (const kind of testBackends()) {
       expect((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth).toContain('Idea two');
       expect(await labels(engine, slug)).toEqual(PRIVATE);
       expect(await read('get_page', { slug })).not.toContain('Idea');
+    }, 60_000);
+
+    test('a label set while an idea page is being saved stays, and the save says it did not happen', async () => {
+      const slug = 'wiki/ideas/race';
+      const save = (text: string) => persistSavedIdea(engine, { slug, content: idea(text), provenanceVia: 'brainstorm' });
+      expect((await save('Idea one')).dbSaved).toBe(true);
+      const readSnapshot = engine.readPageSnapshot;
+      engine.readPageSnapshot = async function (this: BrainEngine, ...args: Parameters<BrainEngine['readPageSnapshot']>) {
+        const snapshot = await readSnapshot.apply(this, args);
+        engine.readPageSnapshot = readSnapshot;
+        await mark(engine, slug, { visibility: 'private' });
+        return snapshot;
+      } as typeof engine.readPageSnapshot;
+      try {
+        const saved = await save('Idea two');
+        expect(saved.dbSaved).toBe(false);
+        expect(saved.dbError).toBeTruthy();
+      } finally { engine.readPageSnapshot = readSnapshot; }
+      expect(await labels(engine, slug)).toEqual(PRIVATE);
+      expect((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth).toContain('Idea one');
+      expect((await save('Idea two')).dbSaved).toBe(true);
+      expect(await labels(engine, slug)).toEqual(PRIVATE);
     }, 60_000);
 
     test('a managed brain keeps the labels of a saved answer, a drift report and an idea page', async () => {
@@ -205,6 +246,12 @@ for (const kind of testBackends()) {
           expect((await managed.getPage(slug, { sourceId: 'default' }))!.compiled_truth).toContain('The second text');
           expect([slug, await labels(managed, slug)]).toEqual([slug, PRIVATE]);
           expect(await others(slug)).not.toContain('The second text');
+          const closed = (await managed.readPageSnapshot(slug, { sourceId: 'default' }))!;
+          const { visibility: _private, ...rest } = closed.page.frontmatter ?? {};
+          await operationsByName.put_page!.handler(ctx, { slug, expected_revision: closed.revision, content: serializePageToMarkdown({ ...closed.page, frontmatter: { ...rest, readable_by: null } }, closed.tags) });
+          expect(await write('The third text')).toBe(slug);
+          expect((await managed.getPage(slug, { sourceId: 'default' }))!.compiled_truth).toContain('The third text');
+          expect(await others(slug)).not.toContain('The third text');
         }
       }, { ...(kind === 'postgres' ? { databaseUrl: requirePostgresTestDatabase() } : {}), setup: async ({ engine: managed }) => {
         const page = await managed.putPage(NOTE, { type: 'note', title: 'Launch', compiled_truth: WORLD_PAGE_BODY, timeline: '' }, { sourceId: 'default' });

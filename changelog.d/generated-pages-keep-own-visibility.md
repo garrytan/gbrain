@@ -10,7 +10,7 @@
 ### Fixed
 
 - A label stays when GBrain writes the page again. This covers a drift report on the same day, a repeated `gbrain think --save` and `gbrain brainstorm --resume`.
-- A loop hidden with `gbrain loops hide <id>` stays hidden when GBrain reads its thread again, until you run `gbrain loops share <id>`.
+- A loop hidden with `gbrain loops hide <id>` stays hidden when GBrain reads its thread again and finds the same loop. If the quoted sentence changes, it can still come back as a new loop.
 
 ### What to do
 

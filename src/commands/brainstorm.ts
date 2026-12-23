@@ -406,12 +406,14 @@ export async function persistSavedIdea(
 ): Promise<SaveOutcome> {
   const sourceId = args.sourceId ?? 'default';
   const wait = currentCliWriteWait();
-  const prior = await engine.readPageSnapshot(args.slug, { sourceId, includeDeleted: true });
-  const labels = keptReaderLabels(prior?.page);
-  const content = Object.keys(labels).length ? withLabels(args.content, labels) : args.content;
+  let content = args.content;
+  let prior: Awaited<ReturnType<BrainEngine['readPageSnapshot']>> = null;
   // G6: a managed brain refuses direct imports. put_page through the door publishes the file before the row; a --resume
   // overwrite binds to the revision it read (expected_revision), and the door's compare-before-replace guards the file.
   try {
+    prior = await engine.readPageSnapshot(args.slug, { sourceId, includeDeleted: true });
+    const labels = keptReaderLabels(prior?.page);
+    if (Object.keys(labels).length) content = withLabels(args.content, labels);
     if (await managedPersistenceEnabled(engine)) {
       const response = await submitPageMutation({ engine, config: loadConfig() ?? { engine: engine.kind } as never, remote: false, dryRun: false, sourceId,
         writeWaitMs: wait.waitMs,
@@ -442,6 +444,7 @@ export async function persistSavedIdea(
       sourceId,
       sourcePath: `${args.slug}.md`,
       holdNoncanonicalPrivate: true,
+      expectedBaseRevision: prior?.revision ?? null,
     });
     if (imported.refusal?.code === 'visibility_noncanonical') throw privateRequestRefusal({ slug: imported.slug, source_id: sourceId }, parseMarkdown(args.content, `${imported.slug}.md`).frontmatter);
     if (imported.refusal?.code === 'readers_noncanonical') {
