@@ -92,12 +92,16 @@ export async function checkCarriedTokens(carries: TokenCarry[]): Promise<void> {
 /**
  * What the record says about the apps' tokens before a new one exists. A first install says so, and the first token takes
  * that back. Otherwise an app whose earlier token the record cannot name gets an entry without an id, so a repeat of a
- * stopped run asks for the source again instead of taking it for a first install.
+ * stopped run asks for the source again instead of taking it for a first install. The skills policy of a token that is
+ * about to be replaced stays, so a repeat still knows what a change of policy adds.
  */
-export function tokensBeforeMint(prior: HarnessReceipt | null, run: { firstInstall: boolean; hosts: Host[]; name: string }, carries: Map<Host, TokenCarry>): Pick<HarnessReceipt, 'harness_tokens' | 'first_install'> {
-  if (run.firstInstall || prior?.first_install) return { harness_tokens: {}, first_install: true };
+export function tokensBeforeMint(prior: HarnessReceipt | null, run: { firstInstall: boolean; hosts: Host[]; name: string; skillsPolicy: HarnessReceipt['skills_policy'] }, carries: Map<Host, TokenCarry>): Pick<HarnessReceipt, 'harness_tokens' | 'first_install' | 'skills_policy'> {
+  if (run.firstInstall || prior?.first_install) return { harness_tokens: {}, first_install: true, skills_policy: run.skillsPolicy };
   const unnamed = run.hosts.filter(host => !carries.get(host)?.fromId);
-  return { harness_tokens: { ...prior?.harness_tokens, ...Object.fromEntries(unnamed.map(host => [host, { minted: false, name: run.name }])) } };
+  return {
+    harness_tokens: { ...prior?.harness_tokens, ...Object.fromEntries(unnamed.map(host => [host, { minted: false, name: run.name }])) },
+    skills_policy: [...carries.values()].some(carry => carry.fromId) ? prior?.skills_policy : run.skillsPolicy,
+  };
 }
 
 function sourcesUnknown(what: string, outcome = NOT_CHANGED): BootstrapError {

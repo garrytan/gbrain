@@ -1201,7 +1201,6 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   // The current token stays on the record until a new one replaces it, and so do the source and the skills policy it goes with.
   const current = flags.token === undefined && prior?.token.minted ? prior.token.id : undefined;
   const bindsTo = { source_id: hookSource ?? 'default', source_named: source !== undefined };
-  const replacesNamed = [...carries.values()].some(carry => carry.fromId);
   const receipt: HarnessReceipt = {
     harness_receipt_version: 1,
     created_at: new Date().toISOString(),
@@ -1217,8 +1216,8 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
       ...(current ? { id: current } : {}),
       ...(carriedPreviousIds.length > 0 ? { previous_ids: carriedPreviousIds } : {}),
     },
-    skills_policy: replacesNamed ? prior?.skills_policy : skillsPolicy,
-    ...(flags.token !== undefined ? { harness_tokens: { ...prior?.harness_tokens } } : tokensBeforeMint(prior, { firstInstall: priorState.state === 'absent', hosts, name: flags.tokenName }, carries)),
+    skills_policy: skillsPolicy,
+    ...(flags.token !== undefined ? { harness_tokens: { ...prior?.harness_tokens } } : tokensBeforeMint(prior, { firstInstall: priorState.state === 'absent', hosts, name: flags.tokenName, skillsPolicy }, carries)),
     shared_skills: [...(prior?.shared_skills ?? [])],
     targets,
   };

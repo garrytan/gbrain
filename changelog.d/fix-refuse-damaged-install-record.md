@@ -10,3 +10,5 @@ important: security
 - A repeated `gbrain bootstrap harness` keeps the Claude Code hooks on the source an earlier run named with `--source`.
 - A repeated `gbrain bootstrap harness` prints the settings of each app's token in one line, and stops before it changes anything when the brain cannot read those settings. The message names the command that settles it.
 - `gbrain bootstrap harness --remove` and `gbrain doctor` point to the same way on.
+
+<!-- behavior-change: harness_record_unreadable_stops -->
