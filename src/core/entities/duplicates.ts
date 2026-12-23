@@ -198,7 +198,8 @@ const STRONG_KEYS: ReadonlySet<KeyType> = new Set(['linkedin', 'github', 'domain
  * so "Acme" and "Acme Ltd" agree) and its strong key values (LinkedIn, GitHub, domain, declared ids), never the values
  * themselves. A "different" decision keeps its members' fingerprints, so the pair stays apart after a new slug, a move
  * to another source or a suffix added to the name; a page edited to new keys or another name is new evidence. A page
- * with no strong key has none, since its name alone would keep every namesake apart; its pair stays apart by slug.
+ * with no strong key has none, since its name alone would keep every namesake apart; its pair stays apart by slug,
+ * which follows a rename (membersNow).
  */
 export function pageFingerprint(type: EntityKind, name: string, keys: ReadonlyMap<string, PageKey>): string | null {
   const values = [...keys].filter(([, k]) => STRONG_KEYS.has(k.key)).flatMap(([id, k]) => [...k.values].map(v => `${id}=${v}`)).sort();

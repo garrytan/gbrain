@@ -112,6 +112,7 @@ test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
 test/consolidate-undated-chain-gst4049.test.ts
+test/contact-rename-keeps-decision-13325.test.ts
 test/contact-rows-drift-8109.test.ts
 test/conversation-facts-keep-quiet-gst3170.test.ts
 test/conversation-facts-outcome-marker-purge-7778.test.ts
@@ -138,6 +139,7 @@ test/decide/proposal-accept-pending-12216.serial.test.ts
 test/declared-lineage-visibility.test.ts
 test/dedupe-collapse.test.ts
 test/dedupe-contact-link-stays-rejectable-13278.test.ts
+test/dedupe-decision-follows-rename-13325.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
 test/delta-beliefs-link-context-2957.test.ts
 test/derived-facts-coverage-state.test.ts

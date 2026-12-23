@@ -27,7 +27,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { GBrainConfig } from '../../config.ts';
 import type { IdentityDecisionsRead, IdentityMemberRef } from '../../engine-sql/identity-decisions.ts';
 import { listEntityIdentities } from '../../entity-identity.ts';
-import { canonicalOf, committedDecisions, decidedSets, decisionId, forgetDecisions, identityHome, memberKey, recordDecisions, storeMismatch,
+import { apartNow, canonicalOf, committedDecisions, decidedSets, decisionId, forgetDecisions, identityHome, memberKey, recordDecisions, storeMismatch,
   unpublishableMembers, type DecisionInput, type RecordResult } from '../identity-decisions.ts';
 import { classifyPairs, type ClassifiedPair } from './classes.ts';
 import { exaSettings } from './exa.ts';
@@ -165,9 +165,12 @@ async function stillCollapsible(engine: BrainEngine, c: CollapsePlan): Promise<b
   const home = await identityHome(engine);
   const keys = members.map(memberKey);
   const ids = new Set([decisionId(members), ...members.map(m => decisionId([m]))]);
-  return ![...(await engine.listIdentityDecisions()).decisions, ...(home ? await committedDecisions(home, ids) : [])].some(d => {
+  const { decisions } = await engine.listIdentityDecisions();
+  const read = new Map(decisions.map(d => [d.decision_id, d.verdict]));
+  const unread = (home ? await committedDecisions(home, ids) : []).filter(d => read.get(d.decision_id) !== d.verdict);
+  return ![...decisions.map(d => ({ verdict: d.verdict, pages: apartNow(d) })), ...unread.map(d => ({ verdict: d.verdict, pages: d.members }))].some(d => {
     if (d.verdict !== 'different') return false;
-    const set = new Set(d.members.map(memberKey));
+    const set = new Set(d.pages.map(memberKey));
     return set.size === 1 ? keys.some(k => set.has(k)) : keys.every(k => set.has(k));
   });
 }

@@ -58,6 +58,9 @@ export function decisionId(members: readonly IdentityMemberRef[]): string {
   return createHash('sha256').update(sortMembers(members).map(memberKey).join('\n')).digest('hex').slice(0, 16);
 }
 
+/** A decision's pages by the names they have now (#13325). Its own `members` stay as recorded, since its id is a hash of them. */
+export const membersNow = (d: Pick<IdentityDecision, 'members' | 'members_now'>): IdentityMemberRef[] => d.members_now ?? d.members;
+
 export const decisionPath = (id: string) => `${IDENTITY_DIR}/${id}.md`;
 
 export function serializeDecision(d: DecisionInput & { decided_at: string }): string {
@@ -323,11 +326,33 @@ export type DecisionRecheck = (decisions: DecisionInput[], read: IdentityDecisio
 const RECHECK_ATTEMPTS = 3;
 
 /**
+ * What recording `decisions` does to older decisions whose pages were renamed since (#13325). One about the same pages is
+ * replaced. One whose recorded names now belong to other pages shares its id with the new decision, so it is recorded
+ * again under the names its pages have now instead of being written over.
+ */
+function renamedDecisions(read: IdentityDecisionsRead, decisions: readonly DecisionInput[]): { again: DecisionInput[]; replaced: string[] } {
+  const ids = new Set(decisions.map(d => decisionId(d.members)));
+  const held = new Set(read.decisions.map(d => d.decision_id));
+  const again: DecisionInput[] = [];
+  const replaced: string[] = [];
+  for (const d of read.decisions) {
+    if (!d.members_now || (d.members.length > 1 && sortMembers(d.members_now).length < 2)) continue;
+    const now = decisionId(d.members_now);
+    if (ids.has(now)) { if (!ids.has(d.decision_id)) replaced.push(d.decision_id); continue; }
+    if (!ids.has(d.decision_id) || held.has(now)) continue;
+    const at = d.canonical ? d.members.findIndex(m => memberKey(m) === memberKey(d.canonical!)) : -1;
+    again.push({ verdict: d.verdict, members: d.members_now, group_id: d.group_id, entity_id: d.entity_id, canonical: d.members_now[at] ?? null,
+      decided_by: d.decided_by, evidence: d.evidence });
+  }
+  return { again, replaced };
+}
+
+/**
  * Records decisions: on a brain with a home repository, the files first and then their projection; otherwise the rows.
  * pageFiles: on a brain with a home repository, new page files (repository-relative; refused if one exists) written and committed in the same
  * commit as the decisions, such as a person page a decision links; ignored on a brain without one.
  * recheck: see DecisionRecheck; on a brain with a home repository it never sees a decision whose file already exists, so
- * nothing recorded meanwhile (a reject of the same pages) is written over.
+ * nothing recorded meanwhile (a reject of the same pages) is written over. Without one, see renamedDecisions.
  */
 export async function recordDecisions(engine: BrainEngine, decisions: DecisionInput[], message: string, pageFiles: Array<{ path: string; text: string }> = [],
   opts: { recheck?: DecisionRecheck } = {}): Promise<RecordResult> {
@@ -335,11 +360,12 @@ export async function recordDecisions(engine: BrainEngine, decisions: DecisionIn
   const home = await identityHome(engine);
   const decidedAt = new Date().toISOString();
   const stamp = (ds: DecisionInput[]) => ds.map(d => ({ ...d, members: sortMembers(d.members), decided_at: decidedAt }));
-  const full = stamp(decisions);
+  const renamed = opts.recheck ? { again: [], replaced: [] } : renamedDecisions(read, decisions);
+  const full = stamp([...decisions, ...renamed.again]);
   if (!home) {
     if (read.decisions.some(d => d.origin === 'git')) throw storeMismatch(read.decisions);
     const row = (d: ReturnType<typeof stamp>[number]) => ({ ...d, decision_id: decisionId(d.members), origin: 'database' as const, home_source_id: null, git_blob: null });
-    if (!opts.recheck) return { store: 'database', home: null, applied: await engine.applyIdentityDecisions({ upsert: full.map(row) }) };
+    if (!opts.recheck) return { store: 'database', home: null, applied: await engine.applyIdentityDecisions({ upsert: full.map(row), remove: renamed.replaced }) };
     for (let attempt = 1; ; attempt++) {
       const now = attempt === 1 ? read : await engine.listIdentityDecisions();
       const kept = stamp(await opts.recheck(decisions, now));
@@ -360,7 +386,10 @@ export async function recordDecisions(engine: BrainEngine, decisions: DecisionIn
   }
   const files = (ds: typeof full) => [...pageFiles.map(f => ({ ...f, create: true as const })), ...ds.map(d => ({ path: decisionPath(decisionId(d.members)), text: serializeDecision(d) }))];
   if (!opts.recheck) {
-    const receipt = await commitDecisionFiles(home.root, files(full), message);
+    const inGit = renamed.replaced.filter(id => existsSync(join(home.root, decisionPath(id))));
+    const receipt = await commitDecisionFiles(home.root, [...files(full), ...inGit.map(id => ({ path: decisionPath(id), text: null }))], message);
+    const alone = renamed.replaced.filter(id => !inGit.includes(id));
+    if (alone.length) await engine.applyIdentityDecisions({ remove: alone });
     return { store: 'git', home, receipt, projection: await projectIdentityDecisions(engine, home) };
   }
   let recorded: string[] = [];
@@ -478,8 +507,8 @@ export async function fillDecisionEvidence(engine: BrainEngine): Promise<number>
   const bare = read.decisions.filter(d => d.verdict === 'different' && !d.evidence?.length);
   if (!bare.length) return 0;
   const { entityPagesOf } = await import('./duplicates.ts');
-  const pages = await entityPagesOf(engine, bare.flatMap(d => d.members));
-  const upsert = bare.map(d => ({ ...d, evidence: d.members.map(m => pages.get(`${m.source_id}\t${m.slug}`)?.fingerprint).filter((f): f is string => !!f) }))
+  const pages = await entityPagesOf(engine, bare.flatMap(membersNow));
+  const upsert = bare.map(d => ({ ...d, evidence: membersNow(d).map(m => pages.get(`${m.source_id}\t${m.slug}`)?.fingerprint).filter((f): f is string => !!f) }))
     .filter(d => d.evidence.length > 1);
   if (!upsert.length) return 0;
   const r = await engine.applyIdentityDecisions({ upsert, expectRevision: read.revision });
@@ -547,14 +576,24 @@ export async function canonicalOf(engine: BrainEngine, members: IdentityMemberRe
   return best;
 }
 
-/** The finder's view of the decisions: pairs kept apart, and member sets already decided as one. */
-export function decidedSets(read: IdentityDecisionsRead): { apart: IdentityMemberRef[][]; confirmed: IdentityMemberRef[][]; apartEvidence: string[][] } {
+/**
+ * The pages a "different" decision keeps apart. When renames and merges left one page of several, the recorded names stay:
+ * one page alone would read as "not a person" (NOT_A_PERSON).
+ */
+export function apartNow(d: IdentityDecision): IdentityMemberRef[] {
+  const now = sortMembers(membersNow(d));
+  return now.length > 1 || d.members.length === 1 ? now : d.members;
+}
+
+/** The finder's view of the decisions, by the names the pages have now: pairs kept apart (idOf names a set's decision), and member sets already decided as one. */
+export function decidedSets(read: IdentityDecisionsRead): { apart: IdentityMemberRef[][]; idOf: ReadonlyMap<IdentityMemberRef[], string>; confirmed: IdentityMemberRef[][]; apartEvidence: string[][] } {
+  const idOf = new Map(read.decisions.filter(d => d.verdict === 'different').map(d => [apartNow(d), d.decision_id]));
   return {
-    apart: read.decisions.filter(d => d.verdict === 'different').map(d => d.members),
+    apart: [...idOf.keys()], idOf,
     apartEvidence: read.decisions.filter(d => d.verdict === 'different' && d.evidence?.length).map(d => d.evidence!),
     confirmed: [...read.decisions.filter(d => d.verdict === 'same').reduce((byEntity, d) => {
       const key = d.entity_id ?? d.decision_id;
-      return byEntity.set(key, [...(byEntity.get(key) ?? []), ...d.members]);
+      return byEntity.set(key, [...(byEntity.get(key) ?? []), ...membersNow(d)]);
     }, new Map<string, IdentityMemberRef[]>()).values()],
   };
 }

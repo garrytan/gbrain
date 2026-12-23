@@ -78,7 +78,7 @@ export async function decideContacts(engine: BrainEngine, sourceId: string, choi
   const entries = choices.map(c => (c && typeof c === 'object' ? c as Record<string, unknown> : {}));
   const slugs = [...new Set(entries.map(e => e.contact_slug).filter((s): s is string => typeof s === 'string'))];
   const contacts = new Map((slugs.length ? await contactPages(engine, sourceId, slugs) : []).map(c => [c.slug, c]));
-  const apart = decidedSets(await engine.listIdentityDecisions()).apart;
+  const { apart, idOf } = decidedSets(await engine.listIdentityDecisions());
   const home = await identityHome(engine);
   const countryCode = parsePhoneCountryCode(await engine.getConfig(PHONE_COUNTRY_CODE_CONFIG_KEY));
   const taken = new Set<string>();
@@ -99,7 +99,7 @@ export async function decideContacts(engine: BrainEngine, sourceId: string, choi
     const contact = { source_id: sourceId, slug: row.slug };
     const key = memberKey(contact);
     const ignored = apart.find(set => set.length === 1 && memberKey(set[0]!) === key);
-    if (ignored && line.action !== 'ignore') { refuse('contact_ignored', `${line.contact_slug} is marked as not a person; undo that first: gbrain dedupe undo ${decisionId(ignored)}`); continue; }
+    if (ignored && line.action !== 'ignore') { refuse('contact_ignored', `${line.contact_slug} is marked as not a person; undo that first: gbrain dedupe undo ${idOf.get(ignored)}`); continue; }
     const current = (await listEntityIdentities(engine, { slug: row.slug, slugSourceId: sourceId })).find(m => m.slug === row.slug && m.source_id === sourceId) ?? null;
     const otherGroup = current && current.established_by !== GOOGLE_CONTACTS_LINK_ORIGIN ? current.entity_id : null;
     const p: Planned = { line, decisions: [], contact, unlinkFirst: false };
@@ -140,7 +140,7 @@ export async function decideContacts(engine: BrainEngine, sourceId: string, choi
         if (page.type !== 'person') { refuse('not_a_person_page', `${text(cand)} is a ${page.type} page, not a person page.`); continue; }
         people = setOf(cand);
         const apartSet = apart.find(set => set.some(m => memberKey(m) === key) && set.some(m => people.some(x => memberKey(x) === memberKey(m))));
-        if (apartSet) { refuse('rejected_pair', `${line.contact_slug} and ${text(cand)} are recorded as different people; undo that first: gbrain dedupe undo ${decisionId(apartSet)}`); continue; }
+        if (apartSet) { refuse('rejected_pair', `${line.contact_slug} and ${text(cand)} are recorded as different people; undo that first: gbrain dedupe undo ${idOf.get(apartSet)}`); continue; }
         person = people[0]!;
         let held: string | undefined;
         for (const m of [cand, ...people]) {
