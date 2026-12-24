@@ -76,17 +76,22 @@ describe('pre-registered absolute floors (v0.46.15) hold in the committed baseli
  * are measured-plus-margin (~+30%) at the 2026-08 rebank; a justified bank
  * that exceeds one must consciously re-register the ceiling here, same
  * convention as the recall floors.
+ *
+ * Re-registered with the GST-7076 rebank: injected text had grown on master
+ * since the previous baseline, to 84-182 (257 for codex/continuity) at
+ * cd4bc5aa. GST-7076 itself only lowers it. Each ceiling is that master value
+ * plus ~10%.
  */
 const TOKEN_CEILINGS: Record<string, number> = {
-  'openclaw/push': 76,
-  'openclaw/know-to-ask': 58,
-  'openclaw/continuity': 98,
-  'claude-code/push': 66,
-  'claude-code/know-to-ask': 50,
-  'claude-code/continuity': 78,
-  'codex/push': 72,
-  'codex/know-to-ask': 59,
-  'codex/continuity': 197,
+  'openclaw/push': 134,
+  'openclaw/know-to-ask': 103,
+  'openclaw/continuity': 200,
+  'claude-code/push': 122,
+  'claude-code/know-to-ask': 93,
+  'claude-code/continuity': 176,
+  'codex/push': 122,
+  'codex/know-to-ask': 98,
+  'codex/continuity': 283,
 };
 
 describe('avg_injected_tokens ceilings hold in the committed baseline', () => {

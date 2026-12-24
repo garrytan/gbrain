@@ -16,10 +16,11 @@
  */
 
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 import { findResolverFile } from '../resolver-filenames.ts';
+import { openUserFile } from '../user-file.ts';
 import { parseMarkdown } from '../markdown.ts';
 
 const MANAGED_BEGIN = '<!-- gbrain:skillpack:begin -->';
@@ -53,7 +54,8 @@ export function runScrubLegacy(opts: ScrubLegacyOptions): ScrubLegacyResult {
     return { resolverFile: null, removed: [], preserved: [], dryRun };
   }
 
-  const content = readFileSync(resolverFile, 'utf-8');
+  const file = openUserFile(resolverFile);
+  const content = file.text;
 
   // Determine "outside any current fence" ranges. After migrate-fence,
   // the markers should be gone — but defensively skip rows still
@@ -103,7 +105,7 @@ export function runScrubLegacy(opts: ScrubLegacyOptions): ScrubLegacyResult {
 
   if (!dryRun && removed.length > 0) {
     assertLegacySkillFilesystemWrite(resolverFile);
-    writeFileSync(resolverFile, outLines.join('\n'));
+    file.write(outLines.join('\n'));
   }
 
   return { resolverFile, removed, preserved, dryRun };

@@ -19,6 +19,6 @@ export function makeImportHandler(engine: BrainEngine): MinionHandler {
     if (result.errors > 0) {
       throw new Error(`Import failed for ${result.errors} file(s); fix rejected documents and retry the job.`);
     }
-    return { imported: true };
+    return { imported: true, ...(result.pending ? { pending: result.pending } : {}) };
   };
 }
