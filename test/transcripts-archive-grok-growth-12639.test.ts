@@ -689,9 +689,11 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
 
   /** The only archived day as a run leaves it when the coordinator published the page after the run ended. */
   const asPublishedLater = async () => {
-    const [row] = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+    const [row] = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
     const { hash, complete, ...accepted } = JSON.parse(row!.value) as Record<string, unknown>;
-    await engine.setConfig(row!.key, JSON.stringify({ ...accepted, pending: { requests: [], hash, complete } }));
+    const [request] = await engine.executeRaw<{ id: string }>(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent, intent_bytes, terminal_reservation, state, outcome)
+      SELECT 'local_cli', 'cli:example', gen_random_uuid(), 'put_page', id, incarnation, $1, 'example', '{"version":1,"remote":false}'::jsonb, '{}'::jsonb, 1, 16384, 'committed', '{}'::jsonb FROM sources WHERE id = 'conversations' RETURNING request_id::text AS id`, [accepted.slug]);
+    await engine.setConfig(row!.key, JSON.stringify({ ...accepted, pending: { requests: [request!.id], hash, complete } }));
   };
 
   test('a last turn an earlier release archived keeps its day when the same reply was given before', async () => {

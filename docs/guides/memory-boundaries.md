@@ -82,6 +82,27 @@ returns the rendered bullet, and editing or deleting that bullet in the page's
 Timeline section through `edit_page` (with `expected_revision`) refreshes or
 removes its row, because the page is the system of record for timeline rows.
 
+<a id="save-as-private"></a>
+## Save an answer or idea page as private
+
+GBrain saves an answer, idea page or drift report as private when something it was
+made from is private. A page made only from open ones has no `visibility` label, so
+everyone you added to that brain or source can read it. To keep that one for its
+owner too:
+
+| What writes the page | How to make it private |
+|---|---|
+| `gbrain think --save`, `gbrain brainstorm`, `gbrain lsd --save` | Add `--visibility private` |
+| An agent connected over MCP, where `think` never saves | Save the answer with `put_page` and `visibility: private` in its frontmatter |
+| The scheduled drift report (off by default) | `gbrain config set dream.drift.visibility private` |
+| [Pinned questions](pinned-questions.md) | Nothing to do: their pages are always the owner's |
+
+The label is stored together with the text, so the page is never open in between.
+It stays when GBrain writes the same page again, and a `--resume` of such a
+brainstorm run saves its page as private too. To share the page later, set
+`visibility: world` on it; if GBrain writes it again from something private, it
+becomes private again. A connection you let read private pages still reads it.
+
 <a id="remote-writes-private-facts"></a>
 ## Remote writes and private fact rows
 
@@ -431,12 +452,10 @@ recipe's base URL can point anywhere. A self-hosted embedding provider (and
 synopsis model) on hardware you control keeps restricted text in house for
 embedding and contextual retrieval only. Every other enabled provider, such as
 a reranker or a chat model, can still receive restricted text, so self-host or
-turn off each one that must not. The decision provider is stricter by default:
-while `decide.egress.private` is `deny` (the default), System One calls to
-TypeSafe withhold restricted pages, private facts and conversation text, except
-for the reranking slot and the fact and conversation items of a slot turned on
-by the key-aware default. An `llm:` decision provider, or setting
-`decide.egress.private allow`, removes that guard.
+turn off each one that must not. A decision provider follows the same rule.
+If you set `decide.egress.private deny`, System One calls to TypeSafe leave out
+restricted pages, private facts and conversation text, except for the reranking
+slot; an `llm:` decision provider is not covered by that setting.
 
 Reporting back through Wakeshift (off by default, owner opt-in) sends a watched
 job's, write request's or cron's id, status and times (and a removed member's
@@ -494,10 +513,12 @@ and verify a restore into a separate location:
 
 - **PGLite:** `gbrain backup create --output <absolute path>`, restored with
   `gbrain backup restore` ([isolated local backup guide](in-agent-setup.md#6-back-up-the-complete-local-database)).
+  The archive also holds each source's folder as it is on disk and a local attachment store.
 - **Postgres:** a dump of the brain's database, `pg_dump --format=custom --file <dump> --dbname <database>`,
   restored into a new, empty database with `pg_restore --no-owner --dbname <new database> <dump>`;
   `gbrain init --url <new database>` under a separate `GBRAIN_HOME` then opens it with its
   sources, members, tokens, folder rules and facts. `gbrain backup create` refuses on Postgres.
+  The dump holds no files: copy each source's folder and a local attachment store as well.
   The restored brain's sources still name the original's content folders, so keep
   only one of the two brains writing to them. For a planned server cutover using a fresh,
   quiesced dump (including updating or removing `GBRAIN_DIRECT_DATABASE_URL`), follow

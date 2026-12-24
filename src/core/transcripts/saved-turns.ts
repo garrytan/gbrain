@@ -141,6 +141,18 @@ function cutByLedger(ids: ReadonlySet<string>, times: readonly string[], raw: re
   return turn => (ends.get(turn) && (all || alike.get(wordsOf(turn))!.length === 1) ? ends.get(turn)! : turn.text.length);
 }
 
+/** The turns of a page and of the one that was to replace it when only a part of that one was written: what both have counts once. */
+export function turnsOfBoth(a: SavedTurns, b: SavedTurns): SavedTurns {
+  const left = [...a.turns];
+  const more = b.turns.filter(turn => {
+    const at = left.findIndex(one => same(one, turn));
+    if (at >= 0) left.splice(at, 1);
+    return at < 0;
+  });
+  const turns = more.length ? [...a.turns, ...more].sort((x, y) => (x.timestamp < y.timestamp ? -1 : x.timestamp > y.timestamp ? 1 : 0)) : a.turns;
+  return { ...a, ...b, turns, ownerKnown: a.ownerKnown && b.ownerKnown };
+}
+
 // ── Lining up the saved turns with the file's ────────────────────────────────
 
 /** `free`: the file gives the message no time of its own. `chars`: its text without redaction marks. `omitted`: a note stands for the reply (libraries/session-mark.ts); for one of the file, `key` is what the reply said. */

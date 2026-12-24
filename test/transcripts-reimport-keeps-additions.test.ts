@@ -17,7 +17,8 @@ import { materializedPage } from '../src/core/persistence/segmented-apply.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
-import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled, type ArchiveChannel } from '../src/core/transcripts/archive.ts';
+import { buildAcceptedLedgerEntry, writeArchiveLedger } from '../src/core/transcripts/archive-pending.ts';
 import { runTranscriptsIngest, submitTranscriptPart } from '../src/core/transcripts/ingest.ts';
 import { redactSession, renderSessionParts } from '../src/core/transcripts/render.ts';
 import { keepAddedText } from '../src/core/transcripts/saved-page.ts';
@@ -90,9 +91,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(sessionsErrored).toBe(0);
     return pages;
   });
-  const archive = (hour: number, turns: readonly Said[]) => local(() => runTranscriptArchive(engine, {
+  const archive = (hour: number, turns: readonly Said[], channel?: ArchiveChannel) => local(() => runTranscriptArchive(engine, {
     mode: 'run', now: new Date(`2026-12-08T${hour}:00:00Z`), makeContext: context,
-    readers: [staticReader('codex', [conversation('codex', 'thread-13821', turns.map(([minute, role, text]): Turn => [role, at(minute), text]))])],
+    readers: [staticReader('codex', [conversation('codex', 'thread-13821', turns.map(([minute, role, text]): Turn => [role, at(minute), text]), channel)])],
   }));
   const page = async (source: string) => {
     const [row] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = $1 AND type = 'conversation' AND deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%'", [source]);
@@ -237,6 +238,113 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await annotate('conversations');
     expect(await archive(14, after)).toMatchObject({ written: 1, errors: [] });
     await holds('conversations', [...grown, after[1]!]);
+  }, 180_000);
+
+  const GROUP: ArchiveChannel = { chatType: 'group', verified: true };
+  const dayPages = async () => {
+    const rows = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'conversations' AND type = 'conversation' AND deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug");
+    return Promise.all(rows.map(async ({ slug }) => ({ slug, text: (await materializedPage(engine, (await engine.getPage(slug, { sourceId: 'conversations' }))!)).compiled_truth ?? '' })));
+  };
+  /** The run meets an error where it writes or deletes one of these pages. */
+  const failing = async (which: (slug: string) => boolean, run: () => Promise<{ days: Array<{ status: string }> }>) => {
+    const { readPageSnapshot, deletePages } = engine;
+    const check = (slug: string) => { if (which(slug)) throw new Error(`simulated failure at ${slug}`); };
+    // Called with `this`: inside a transaction that is another engine.
+    engine.readPageSnapshot = async function (this: BrainEngine, slug, opts) { if (/submitTranscriptPart|deleteStaleTranscriptPart/.test(new Error().stack ?? '')) check(slug); return readPageSnapshot.call(this, slug, opts); };
+    engine.deletePages = async function (this: BrainEngine, slugs, opts) { slugs.forEach(check); return deletePages.call(this, slugs, opts); };
+    try { expect((await run()).days.map(day => day.status)).toEqual(['error']); } finally { Object.assign(engine, { readPageSnapshot, deletePages }); }
+  };
+
+  test('a day that got a new name while its old page could not be deleted keeps the turns and notes of both, once', async () => {
+    await archive(12, FIRST);
+    await annotate('conversations');
+    const old = (await page('conversations')).slug;
+    const added: Said[] = [[20, 'user', 'Only the new page got this.'], [21, 'assistant', 'And this, after the tool shortened its file.']];
+    await failing(slug => slug === old, () => archive(13, [...FIRST, added[0]!], GROUP));
+    const renamed = (await dayPages()).map(p => p.slug).find(slug => slug !== old)!;
+    expect(renamed).toBeDefined();
+    await call('conversations', 'append_page', { slug: old, text: '\nWritten on the old page.', region: 'truth', request_id: randomUUID() });
+    await call('conversations', 'append_page', { slug: renamed, text: '\nWritten on the new page.', region: 'truth', request_id: randomUUID() });
+    expect(await archive(14, [added[1]!], GROUP)).toMatchObject({ written: 1, errors: [] });
+    expect((await dayPages()).map(p => p.slug)).toEqual([renamed]);
+    const { text, timeline } = await page('conversations');
+    const [above, ...said] = text.split(/^\*\*(?:User|Assistant)\*\* \([^)]*\): /m).map(part => part.trim());
+    expect(said).toEqual([...FIRST, ...added].map(turn => turn[2]));
+    for (const note of [NOTE, 'Written on the old page.', 'Written on the new page.']) expect(above!.split(note)).toHaveLength(2);
+    expect(timeline.split(SUMMARY)).toHaveLength(2);
+    expect((await archive(15, [added[1]!], GROUP)).days.map(day => day.status)).toEqual(['kept']);
+  }, 180_000);
+
+  // Without a writer a page's own write cannot be stopped from here.
+  test.if(managed)('a long day of which only the first page got the new name loses nothing, also when that happens twice', async () => {
+    await engine.setConfig('pages.max_bytes', '32768');
+    const long: Said[] = Array.from({ length: 50 }, (_, i): Said => [i, i % 2 ? 'assistant' : 'user', `Turn ${i} ${'word '.repeat(300)}end`]);
+    await archive(12, long);
+    const old = await dayPages();
+    expect(old.length).toBeGreaterThan(2);
+    await call('conversations', 'append_page', { slug: old[2]!.slug, text: `\n${NOTE}`, region: 'truth', request_id: randomUUID() });
+    const more = (n: number): Said => [50 + n, 'user', `New ${n} after the tool shortened its file.`];
+    const second = (slug: string) => !old.some(p => p.slug === slug) && slug.endsWith('-p2');
+    await failing(second, () => archive(13, [...long, more(0)], GROUP));
+    await failing(second, () => archive(14, [...long.slice(45), more(1)], GROUP));
+    expect(await archive(15, [more(1), more(2)], GROUP)).toMatchObject({ written: 1, errors: [] });
+    const now = await dayPages();
+    expect(now.some(p => old.some(o => o.slug === p.slug))).toBe(false);
+    const text = now.map(p => p.text).join('\n\n');
+    for (const [, , words] of [...long, more(1), more(2)]) expect(text).toContain(words);
+    expect(text.split(NOTE)).toHaveLength(2);
+  }, 180_000);
+
+  const ledgerRow = async () => (await readArchiveLedger(engine, 'conversations'))[0]!;
+  const LOST: Said = [20, 'user', 'Said before the tool shortened its file.'];
+  const NEXT: Said = [30, 'user', 'What comes after?'];
+  /** The day was saved with one message more, but its row in the ledger still waits for that write. */
+  const savedButWaiting = async (requests: string[], channel?: ArchiveChannel) => {
+    await archive(12, FIRST);
+    const before = await ledgerRow();
+    await archive(13, [...FIRST, LOST], channel);
+    await annotate('conversations');
+    await writeArchiveLedger(engine, buildAcceptedLedgerEntry(await ledgerRow(), requests, before, undefined));
+    return before;
+  };
+  const nothingLost = async (...later: Said[]) => {
+    expect(await dayPages()).toHaveLength(1);
+    await holds('conversations', [...FIRST, LOST, NEXT, ...later]);
+  };
+
+  for (const [name, channel] of [['', undefined], [' under a new name', GROUP]] as const) test(`a write that went through${name} although its record is gone loses no turn and no note later`, async () => {
+    await savedButWaiting([randomUUID()], channel);
+    expect((await archive(14, FIRST, channel)).days.map(day => day.status)).toEqual(['kept']);
+    expect(await archive(15, [...FIRST, NEXT], channel)).toMatchObject({ written: 1, errors: [] });
+    await nothingLost();
+    expect((await ledgerRow()).pending).toBeUndefined();
+  }, 180_000);
+
+  test('the same when the next write fails first, or the day has its old name again in between', async () => {
+    const before = await savedButWaiting([randomUUID()], GROUP);
+    const { slug } = await page('conversations');
+    expect(slug).not.toBe(before.slug!);
+    if (managed) await failing(() => true, () => archive(14, [...FIRST, NEXT], GROUP));
+    expect(await archive(15, [...FIRST, NEXT])).toMatchObject({ written: 1, errors: [] });
+    expect((await page('conversations')).slug).toBe(before.slug!);
+    await nothingLost();
+    const last: Said = [40, 'user', 'Good night.'];
+    expect(await archive(16, [...FIRST, NEXT, last], GROUP)).toMatchObject({ written: 1, errors: [] });
+    expect((await page('conversations')).slug).toBe(slug);
+    await nothingLost(last);
+  }, 180_000);
+
+  test('a refused write to a third name does not hide what only the second one has', async () => {
+    const refused = randomUUID();
+    await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state)
+      VALUES ('local_cli', 'synthetic', $1, 'put_page', 'conversations', $2, 'synthetic', 'd', '{}'::jsonb, 0, 0, 'failed')`, [refused, randomUUID()]);
+    const before = await savedButWaiting([refused], GROUP);
+    const { slug: second } = await page('conversations');
+    const row = await ledgerRow();
+    await writeArchiveLedger(engine, { ...row, pending: { ...row.pending!, slug: before.slug!.replace(/[^/]+$/, 'room-00000000-00000000'), stale_slugs: [before.slug!, second] } });
+    expect(await archive(14, [...FIRST, NEXT], { chatType: 'room', verified: true })).toMatchObject({ written: 1, errors: [] });
+    expect((await page('conversations')).slug).toContain('/room-');
+    await nothingLost();
   }, 180_000);
 
   test('a note under the last message of a chat over 1 MiB is no one\'s words after the chat was shortened', async () => {

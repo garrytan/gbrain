@@ -614,14 +614,14 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const later: Turn[] = [...LATE, 'Thanks?'].map((t, i) => [i % 2 ? 'assistant' : 'user', at(20 + i), t]);
     const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:old', list)])];
     await archive(13, reader(turns));
-    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'ids')::text WHERE key LIKE 'transcripts.archive.ledger.%'");
+    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'ids')::text WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
     expect((await readArchiveLedger(engine, 'conversations')).map(l => l.ids)).toEqual([undefined]);
     expect(await archive(14, reader([...turns.slice(2), ...later.slice(0, 2)]))).toMatchObject({ written: 1, errors: [] });
     expect(said(await archived())).toEqual([...EARLY, ...LATE]);
     expect(await archive(15, reader(later))).toMatchObject({ written: 1, errors: [] });
     expect(said(await archived())).toEqual([...EARLY, ...LATE, 'Thanks?']);
     // The chat now has every message the ledger names, and still not the page's first ones.
-    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'ids')::text WHERE key LIKE 'transcripts.archive.ledger.%'");
+    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'ids')::text WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
     const more: Turn[] = [...later, ...Array.from({ length: 9 }, (_, i): Turn => [i % 2 ? 'user' : 'assistant', at(30 + i), `More ${i}.`])];
     for (const [hour, upTo] of [[16, 4], [17, 12]] as const) {
       expect(await archive(hour, reader(more.slice(0, upTo)))).toMatchObject({ written: 1, errors: [] });
@@ -637,7 +637,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     // As flushWrites leaves the row when the coordinator accepts a write that then fails.
     const [row] = await readArchiveLedger(engine, 'conversations');
     const { hash: _hash, complete: _complete, ...rest } = row!;
-    const [key] = await engine.executeRaw<{ key: string }>("SELECT key FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+    const [key] = await engine.executeRaw<{ key: string }>("SELECT key FROM config WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
     await engine.setConfig(key!.key, JSON.stringify({ ...rest, pending: { requests: ['00000000-0000-4000-8000-000000000001'], hash: 'gone', complete: false } }));
     for (const [hour, upTo] of [[14, 1], [15, 6]] as const) {
       expect(await archive(hour, reader([...turns.slice(2), ...more.slice(0, upTo)]))).toMatchObject({ written: 1, errors: [] });
@@ -680,7 +680,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await run(13, [...first, ...second]);
     const marked = said(await archived('2026-12-09'))!;
     for (const value of ['xyz99', 'my secret pass', secret]) expect(await archived('2026-12-09')).not.toContain(value);
-    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'reread')::text WHERE key LIKE 'transcripts.archive.ledger.%'");
+    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'reread')::text WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
     const more: Turn[] = [['user', day(7), 'Deployment2026 succeeded.'], ['user', day(8), 'v2.4.1-hotfix'], ['user', day(9), 'Use postgres16 for the analytics database']];
     expect(await run(14, [second[1]!, second[3]!, second[4]!, second[5]!, second[6]!, ...more])).toMatchObject({ written: 1, errors: [] });
     const page = await archived('2026-12-09');
@@ -915,7 +915,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const later: Turn[] = LATE.map((t, i) => [i % 2 ? 'assistant' : 'user', at(20 + i), t]);
     const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:older', list)])];
     await archive(13, reader(turns));
-    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'ids')::text WHERE key LIKE 'transcripts.archive.ledger.%'");
+    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'ids')::text WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
     await archive(14, reader(later));
     const [row] = await readArchiveLedger(engine, 'conversations');
     const own = later.map(([role, timestamp, text]) => archiveMessageId({ role, timestamp, text }));
