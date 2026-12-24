@@ -42,7 +42,8 @@ function systemTurnOf(event, ctx, a, key, tier, shared) {
     const sender = senderOf(event, ctx);
     const same = !!last && last.asker === asker;
     if (tier === 'owner' && sender === null) chat = same ? last.chat : '';
-    kept = { tier, shared, asker, sender, chat, mixed: !!last && (last.mixed || !same) };
+    const toldApart = !!((ctx && ctx.memoryAudience) || (event && event.memoryAudience)) || (Array.isArray(a.owner_sender_ids) && a.owner_sender_ids.length > 0) || a.require_owner_sender === true;
+    kept = { tier, shared, asker, sender, chat, othersGoals: shared && toldApart, mixed: !!last && (last.mixed || !same) };
     remember(lastUserTurn, key, kept, SESSIONS_MAX);
   } else if (last && last.asker === askerOf(a, last.tier, last.shared) && sameAsker(event, ctx, last, key, chat)) kept = last;
   const turn = kept.asker ? { asker: kept.asker, chat: chat || kept.chat } : null;
@@ -55,7 +56,8 @@ function systemTurnOf(event, ctx, a, key, tier, shared) {
 // True only when OpenClaw's own turn is proven to be work of the chat's last user turn's asker, answered to nobody else:
 // - a finished command: every run it names was that asker's;
 // - a subagent's result: that asker's turn started this subagent run (onSubagentSpawned);
-// - the next step of a goal or plan: it follows a turn of that asker and carries the same sender;
+// - the next step of a goal or plan: it follows a turn of that asker and carries the same sender. OpenClaw doesn't say who
+//   set the goal, so on a session the owner shares with others (othersGoals) the owner's text never goes to one;
 // - a scheduled job, heartbeat or outside event is the owner's own: only while nobody else has written in this chat.
 // Everything else gets nothing: a button click or form (plugin events), a message from another session, an unknown source.
 function sameAsker(event, ctx, last, key, chat) {
@@ -74,7 +76,7 @@ function sameAsker(event, ctx, last, key, chat) {
   const proven = (t) => !!t && t.asker === last.asker && (!chat || chat === t.chat);
   const behind = (id) => proven(turnBehind.get(key + '\0' + id));
   if (trigger === 'cron' || trigger === 'heartbeat' || (internal && JOB_TOOLS.has(tool))) return owner && !relayed && !last.mixed && proven(last);
-  if (internal && NEXT_STEP_TOOLS.has(tool)) return sender === last.sender && proven(latestTurn.get(key));
+  if (internal && NEXT_STEP_TOOLS.has(tool)) return !(owner && last.othersGoals) && sender === last.sender && proven(latestTurn.get(key));
   if ((internal && RUN_TOOLS.has(tool)) || (relayed && tool === 'exec_approval_followup')) {
     const asked = pick('execRequestOwners');
     const runs = [...(Array.isArray(asked) ? asked.map((o) => o && o.runId) : []), ...(prov.runId ? [prov.runId] : [])];

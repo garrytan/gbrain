@@ -607,7 +607,9 @@ one that person wrote from:
   else started never gets the owner's rule or pins, even when the owner wrote last.
 - **A subagent's result** counts for the person whose turn started that subagent.
 - **The next step of a goal or a plan** counts for the person whose turn it
-  follows.
+  follows. OpenClaw doesn't say who set the goal, so where the owner shares a
+  session with others and gbrain tells them apart (`--owner-sender`,
+  `--require-owner-sender` or a memory audience), it never gets the owner's text.
 - **Scheduled jobs, heartbeats and outside events** (`/hooks`) are the owner's own.
   They keep the owner's text after the owner's turn, until somebody else has
   written in that chat.
@@ -618,6 +620,9 @@ plugin doesn't know. A follow-up also gets nothing before the first user turn af
 a gateway restart, for work started before that restart, and when
 `--owner-sender` or `--require-owner-sender` changed since the last user turn.
 Where a turn gets nothing, Claude can lose its earlier thinking once.
+
+If OpenClaw feeds somebody else's message into the owner's running turn, that turn
+already has the owner's text, and so does the result of work it starts.
 
 ### Shared group sessions
 
