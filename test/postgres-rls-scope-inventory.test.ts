@@ -209,10 +209,11 @@ describe('EO4 RLS scope inventory (master)', () => {
     expect(stale).toEqual([]);
 
     // Flag off, a scoped read that did not already need a transaction on
-    // master stays on the pool: no new pool hold (#1794).
+    // master stays on the pool: no new pool hold (#1794). A timeline read with the privacy filter needs one, to run with JIT off (#6276).
     const newHolds = Object.entries(capture.runtime)
       .filter(([k, o]) => scoping[k.slice(0, k.indexOf('#'))] === 'direct' && o.flagOffOpensTransaction
-        && !/^(searchKeyword|searchKeywordChunks|searchTitles|searchVector|listCorpusSample)#/.test(k))
+        && !/^(searchKeyword|searchKeywordChunks|searchTitles|searchVector|listCorpusSample)#/.test(k)
+        && !/^(getTimeline|getTimelineForDate)#(sourceIds\+)?excludePrivate$/.test(k))
       .map(([k]) => k);
     expect(newHolds).toEqual([]);
 

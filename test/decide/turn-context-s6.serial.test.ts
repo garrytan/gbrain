@@ -13,7 +13,7 @@
  * Serial: mutates GBRAIN_HOME and the process-global gateway.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -37,7 +37,7 @@ let prevHome: string | undefined;
 
 /** Reflex resolves nothing (lowercase, indirect reference). */
 const INDIRECT = 'what did the kelp farming founder want before committing?';
-/** Reflex fires on the surname arm (not an identity hit). */
+/** Reflex fires on the surname arm (not an identity hit); surname push is off by default, so this file turns it on. */
 const SURNAME = 'Any update from Glimmerton on the round?';
 /** Reflex fires on the exact-title arm (identity hit). */
 const EXACT = 'Mateo Glimmerton emailed again';
@@ -93,6 +93,8 @@ beforeAll(async () => {
   prevHome = process.env.GBRAIN_HOME;
   home = mkdtempSync(join(tmpdir(), 'gbrain-decide-s6-'));
   process.env.GBRAIN_HOME = home;
+  mkdirSync(join(home, '.gbrain'));
+  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', retrieval_reflex_surname_push: true }));
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();

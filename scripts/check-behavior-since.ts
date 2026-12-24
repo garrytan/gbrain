@@ -32,6 +32,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { build, CHANGELOG_FRAGMENT_DIR, OUT } from './build-behavior-changes.ts';
+import { shownLine } from './lib/check-shown.ts';
 
 export const NOTICE_FILE = 'src/core/behavior-change-notice.ts';
 const POLICY_FILE = '.gstack/ship-policy.json';
@@ -72,6 +73,13 @@ export function main(argv: string[], opts: { cwd?: string; env?: Record<string, 
     log(SEE);
     return 1;
   }
+  const lines = tbdLines(read(NOTICE_FILE));
+  if ('error' in policy && existsSync(join(root, POLICY_FILE)) && lines.length) {
+    log(`FAIL: ${POLICY_FILE} ${policy.error}, so this check cannot tell how the since: 'TBD' row(s) in ${NOTICE_FILE} would be dated.`);
+    log(`Fix:  restore ${POLICY_FILE} from master (git checkout origin/master -- ${POLICY_FILE}), then rerun.`);
+    log(SEE);
+    return 1;
+  }
   const direct = !('error' in policy) && policy.merge === 'direct';
   if (direct && argv.includes('--stamped')) {
     const unfolded = existsSync(join(root, CHANGELOG_FRAGMENT_DIR)) ? readdirSync(join(root, CHANGELOG_FRAGMENT_DIR)).filter((f) => f.endsWith('.md') && f !== 'README.md') : [];
@@ -85,12 +93,13 @@ export function main(argv: string[], opts: { cwd?: string; env?: Record<string, 
       return 1;
     }
   }
-  const lines = tbdLines(read(NOTICE_FILE));
+  const showOnly = () => { if (!argv.includes('--stamped') && !('error' in policy)) log(shownLine('date or move each since: TBD row as the Fix line says, then bun run check:behavior-since')); };
   if (direct && lines.length) {
     log(`FAIL: ${lines.length} BEHAVIOR_CHANGES row(s) in ${NOTICE_FILE} say since: 'TBD' (line ${lines.join(', ')}).`);
     log('Why:  under merge: direct the release writes versions and never edits this file, so a TBD row would never be dated or disclosed.');
     log("Fix:  move a plain-text row to behavior-changes.d/<id>.md and name <!-- behavior-change: <id> --> in your changelog.d fragment; a function row keeps its line as since: releasedIn('<id>') with the same marker (bun run release:unstamp converts a branch).");
     log('See:  behavior-changes.d/README.md');
+    showOnly();
     return 1;
   }
   if (lines.length === 0) {
@@ -103,6 +112,7 @@ export function main(argv: string[], opts: { cwd?: string; env?: Record<string, 
     log("Why:  compareReleases ranks 'TBD' below every release, so a shipped TBD row is never shown by the upgrade notice; the merge-slot stamp must give each row its release.");
     log(`Fix:  run bun run release:restamp (it rewrites every since: 'TBD' to the new VERSION), or replace each since: 'TBD' with since: '${version}' by hand, then rerun bun run check:behavior-since.`);
     log(SEE);
+    showOnly();
     return 1;
   };
 

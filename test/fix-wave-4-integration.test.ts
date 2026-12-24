@@ -52,7 +52,7 @@ import { runRemediate } from '../src/commands/doctor/remediate.ts';
 import { approvedRemediateArgs } from './helpers/remediate-approval.ts';
 import { AUTO_REPAIR_REGISTRY } from '../src/core/repair/registry.ts';
 import { capture } from './helpers/wave-scenarios.ts';
-import { createConnectorFixture, contact, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { asOwnPages, createConnectorFixture, contact, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { addThread, fakeGmail, gmailFetch } from './helpers/connector-holds-fixture.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -126,7 +126,7 @@ test('X4: the v0.32.2 facts adoption on a connector page publishes above the tim
       `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, source, confidence)
        VALUES ($1, $2, 'Adopt example prefers email', 'fact', 'world', 'high', 'from a call', '2026-02-03T00:00:00Z', 'mcp:put_page', 0.9) RETURNING id`, [f.id, slug]));
 
-    const phase = await v0_32_2.phaseBFenceFacts(engine, { yes: true, dryRun: false, noAutopilotInstall: true });
+    const phase = await asOwnPages(engine, f.id, () => v0_32_2.phaseBFenceFacts(engine, { yes: true, dryRun: false, noAutopilotInstall: true }));
     await disposePersistenceConsumer(engine);
     expect(phase).toMatchObject({ name: 'fence_facts', status: 'complete' });
     const [row] = await engine.executeRaw<{ row_num: number | null; expired_at: string | null }>('SELECT row_num, expired_at FROM facts WHERE id=$1', [factId]);

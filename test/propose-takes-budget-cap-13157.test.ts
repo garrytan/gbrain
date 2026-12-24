@@ -1,8 +1,8 @@
 /**
- * #13157: hold persistently truncated or unparseable pages in propose_takes
- * after 3 counted runs via A-25 instead of re-billing them on every dream run,
- * while keeping the 5-page failure-streak halt and systemic breaker active on
- * dead extractor lanes (single-code or mixed output_truncated / malformed).
+ * #13157: a propose_takes reply that was cut off or can't be read was paid for,
+ * so its page is held at once and not paid for again until the page or the
+ * model changes, also when it fails alone, when every page fails, or when the
+ * run is stopped later. The 5-page failure-streak halt stays.
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -17,12 +17,13 @@ import {
   type ChatResult,
 } from '../src/core/ai/gateway.ts';
 import { runCycle } from '../src/core/cycle.ts';
-import { retryFailedProposals } from '../src/core/cycle/propose-takes-failures.ts';
+import { listFailedProposals, retryFailedProposals } from '../src/core/cycle/propose-takes-failures.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const MODEL = 'anthropic:claude-sonnet-5-5';
+const OTHER_MODEL = 'anthropic:claude-opus-5-6';
 const VALID_TAKE_JSON = JSON.stringify([
   { claim_text: 'Acme Example closes its enterprise pilot before Q3', kind: 'bet', holder: 'brain', weight: 0.75 },
 ]);
@@ -136,7 +137,7 @@ const arms = testBackends().map((backend) => ({
 }));
 
 for (const { backend, databaseUrl } of arms) {
-  describe(`#13157 propose_takes 3-run failure hold (${backend})`, () => {
+  describe(`#13157 propose_takes holds a page whose paid reply can't be used (${backend})`, () => {
     async function withBrain(fn: (engine: BrainEngine, home: string) => Promise<void>): Promise<void> {
       const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
       const home = makeHome();
@@ -147,7 +148,7 @@ for (const { backend, databaseUrl } of arms) {
       }
     }
 
-    test('a page truncated at both caps is held after 3 counted runs and stops re-billing', () =>
+    test('a page truncated at both caps is held and stops re-billing', () =>
       withBrain(async (engine, home) => {
         const stub = attachStub((slug) =>
           slug === 'notes/always-cut'
@@ -161,7 +162,7 @@ for (const { backend, databaseUrl } of arms) {
           await runProposeTakesDream(engine, home);
         }
         expect(stub.countFor('notes/healthy')).toBe(1);
-        expect(stub.countFor('notes/always-cut')).toBe(6); // 2 calls x 3 counted runs, then held
+        expect(stub.countFor('notes/always-cut')).toBe(2); // the call and its one retry at the larger cap
 
         const heldRows = await engine.executeRaw<{ claim_text: string }>(
           `SELECT claim_text FROM take_proposals WHERE source_id = 'default' AND page_slug = 'notes/always-cut'`,
@@ -171,9 +172,12 @@ for (const { backend, databaseUrl } of arms) {
         // Releasing with --retry-failed lets a subsequent run re-extract it.
         const released = await retryFailedProposals(engine, 'default', 'notes/always-cut');
         expect(released.released).toEqual(['notes/always-cut']);
+        await runProposeTakesDream(engine, home);
+        await runProposeTakesDream(engine, home);
+        expect(stub.countFor('notes/always-cut')).toBe(4);
       }), 120_000);
 
-    test('a page with an unparseable prose-only reply is held after 3 counted runs and stops re-billing', () =>
+    test('a page with an unparseable prose-only reply is held and stops re-billing', () =>
       withBrain(async (engine, home) => {
         const stub = attachStub((slug) =>
           slug === 'notes/prose-only'
@@ -187,7 +191,7 @@ for (const { backend, databaseUrl } of arms) {
           await runProposeTakesDream(engine, home);
         }
         expect(stub.countFor('notes/healthy')).toBe(1);
-        expect(stub.countFor('notes/prose-only')).toBe(3); // 1 call x 3 counted runs, then held
+        expect(stub.countFor('notes/prose-only')).toBe(1);
 
         const heldRows = await engine.executeRaw<{ claim_text: string }>(
           `SELECT claim_text FROM take_proposals WHERE source_id = 'default' AND page_slug = 'notes/prose-only'`,
@@ -228,155 +232,110 @@ for (const { backend, databaseUrl } of arms) {
         expect(stub.countFor('notes/normal')).toBe(2);
       }), 120_000);
 
-    test('dead extractor lane keeps halting after all pages are recorded and never mass-holds after a single success', () =>
+    for (const [name, reply, code, calls] of [
+      ['cut off', { text: '[{"claim_text":"cut', stopReason: 'length' }, 'output_truncated', 2],
+      ['prose only', { text: 'No JSON array here, prose only.' }, 'malformed', 1],
+    ] as Array<[string, StubReply, string, number]>) {
+      test(`a page that fails alone (${name}) is paid for once, and again only after its text or the model changes`, () =>
+        withBrain(async (engine, home) => {
+          const slug = 'notes/alone';
+          const stub = attachStub(() => reply);
+          const held = () => engine.executeRaw<{ claim_text: string; model_id: string }>(
+            `SELECT claim_text, model_id FROM take_proposals WHERE page_slug = $1`, [slug]);
+          await seedPage(engine, slug, fillerText(2_000));
+
+          const first = await runProposeTakesDream(engine, home);
+          expect(first.status).toBe('warn');
+          expect(first.details.failure_tombstones_written).toBe(1);
+          for (let run = 0; run < 4; run++) {
+            const phase = await runProposeTakesDream(engine, home);
+            expect({ status: phase.status, cached: phase.details.cache_hits }).toEqual({ status: 'ok', cached: 1 });
+          }
+          expect(stub.countFor(slug)).toBe(calls);
+
+          await seedPage(engine, slug, `${fillerText(2_000)}\nA new paragraph.`);
+          for (let run = 0; run < 3; run++) await runProposeTakesDream(engine, home);
+          expect(stub.countFor(slug)).toBe(calls * 2);
+          expect(await held()).toEqual([{ claim_text: `(extraction failed: ${code})`, model_id: MODEL }]);
+
+          configureGateway({ chat_model: OTHER_MODEL, env: { ANTHROPIC_API_KEY: 'sk-ant-test' } });
+          for (let run = 0; run < 3; run++) await runProposeTakesDream(engine, home);
+          expect(stub.countFor(slug)).toBe(calls * 3);
+          expect(await held()).toEqual([{ claim_text: `(extraction failed: ${code})`, model_id: OTHER_MODEL }]);
+        }), 120_000);
+    }
+
+    test('a new model that reads a held page saves its takes and clears the hold', () =>
       withBrain(async (engine, home) => {
-        const stub = attachStub((slug) =>
-          slug === 'notes/one-healthy'
-            ? { text: VALID_TAKE_JSON }
-            : { text: '[{"claim_text":"cut', stopReason: 'length' },
-        );
-        for (let i = 0; i < 12; i++) {
-          await seedPage(engine, `notes/all-cut-${i}`, fillerText(2_000), i + 1);
-        }
-        for (let run = 0; run < 6; run++) {
-          const callsBefore = stub.calls.length;
-          const phase = await runProposeTakesDream(engine, home);
-          expect(phase.status).toBe('fail');
-          expect(phase.details.aborted_failure_streak).toBe(true);
-          expect(phase.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
-          expect(phase.details.failure_tombstones_written).toBe(0);
-          expect(stub.calls.length - callsBefore).toBe(10);
-        }
+        const stub = attachStub(() => ({ text: 'Prose only.' }));
+        await seedPage(engine, 'notes/held', fillerText(2_000));
+        await runProposeTakesDream(engine, home);
+        expect(stub.calls.length).toBe(1);
 
-        await seedPage(engine, 'notes/one-healthy', fillerText(1_000), 0);
-        const run7 = await runProposeTakesDream(engine, home);
-        expect(run7.details.llm_calls_succeeded).toBe(1);
-        expect(run7.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
-        expect(run7.details.failure_tombstones_written).toBe(0);
-
-        for (let run = 0; run < 3; run++) {
-          const callsBefore = stub.calls.length;
-          const phase = await runProposeTakesDream(engine, home);
-          expect(phase.status).toBe('fail');
-          expect(phase.details.aborted_failure_streak).toBe(true);
-          expect(phase.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
-          expect(phase.details.failure_tombstones_written).toBe(0);
-          expect(stub.calls.length - callsBefore).toBe(10);
-        }
-        const heldRows = await engine.executeRaw<{ page_slug: string }>(
-          `SELECT page_slug FROM take_proposals WHERE status = 'rejected'`,
-        );
-        expect(heldRows).toEqual([]);
+        configureGateway({ chat_model: OTHER_MODEL, env: { ANTHROPIC_API_KEY: 'sk-ant-test' } });
+        const healed = attachStub(() => ({ text: VALID_TAKE_JSON, model: OTHER_MODEL }));
+        for (let run = 0; run < 3; run++) await runProposeTakesDream(engine, home);
+        expect(healed.calls.length).toBe(1);
+        const rows = await engine.executeRaw<{ status: string; model_id: string }>('SELECT status, model_id FROM take_proposals');
+        expect(rows).toEqual([{ status: 'pending', model_id: OTHER_MODEL }]);
+        expect(await listFailedProposals(engine, 'default')).toEqual([]);
       }), 120_000);
 
-    test('5+ genuinely truncating pages alongside healthy pages still reach hold after healthy pages are cached', () =>
+    test('a page held in a run that is stopped later is not paid for again', () =>
       withBrain(async (engine, home) => {
-        const stub = attachStub((slug) =>
-          slug.startsWith('notes/dense-')
-            ? { text: '[{"claim_text":"cut', stopReason: 'length' }
-            : { text: VALID_TAKE_JSON },
-        );
-        for (let i = 0; i < 15; i++) {
-          await seedPage(engine, `notes/ok-${i}`, fillerText(800), i);
-        }
-        for (let i = 0; i < 5; i++) {
-          await seedPage(engine, `notes/dense-${i}`, fillerText(2_000), 20 + i);
-        }
-
-        const run1 = await runProposeTakesDream(engine, home);
-        expect(run1.details.llm_calls_succeeded).toBe(15);
-        expect(run1.details.systemic).toBeUndefined();
-
-        const run2 = await runProposeTakesDream(engine, home);
-        expect(run2.details.aborted_failure_streak).toBeFalsy();
-        expect(run2.details.systemic).toBeUndefined();
-
-        const run3 = await runProposeTakesDream(engine, home);
-        expect(run3.details.aborted_failure_streak).toBeFalsy();
-        expect(run3.details.systemic).toBeUndefined();
-        expect(run3.details.failure_tombstones_written).toBe(5);
-
-        const callsBeforeRun4 = stub.calls.length;
-        const run4 = await runProposeTakesDream(engine, home);
-        expect(run4.status).toBe('ok');
-        expect(stub.calls.length - callsBeforeRun4).toBe(0);
+        const stub = attachStub((slug) => {
+          if (slug === 'notes/cut') return { text: '[{"claim_text":"cut', stopReason: 'length' };
+          throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+        });
+        await seedPage(engine, 'notes/cut', fillerText(2_000), 0);
+        await seedPage(engine, 'notes/next', fillerText(2_000), 1);
+        for (let run = 0; run < 3; run++) await runProposeTakesDream(engine, home);
+        expect(stub.countFor('notes/cut')).toBe(2);
       }), 120_000);
 
-    test('mixed output_truncated and malformed dead extractor lane keeps halting after one success and holds no pages', () =>
+    test('when every reply is cut or unreadable, each run halts after 5 new pages and no page is paid for twice', () =>
       withBrain(async (engine, home) => {
         const stub = attachStub((slug) => {
           if (slug === 'notes/one-healthy') return { text: VALID_TAKE_JSON };
-          const idx = Number(slug.split('-').pop());
-          return idx % 2 === 0
+          return Number(slug.split('-').pop()) % 2 === 0
             ? { text: '[{"claim_text":"cut', stopReason: 'length' }
             : { text: 'Here are the extracted takes in prose without any JSON array.' };
         });
-        for (let i = 0; i < 12; i++) {
-          await seedPage(engine, `notes/mixed-bad-${i}`, fillerText(2_000), i + 1);
-        }
-        for (let run = 0; run < 4; run++) {
+        for (let i = 0; i < 12; i++) await seedPage(engine, `notes/bad-${i}`, fillerText(2_000), i + 1);
+        const held: unknown[] = [];
+        for (let run = 0; run < 5; run++) {
           const phase = await runProposeTakesDream(engine, home);
-          expect(phase.status).toBe('fail');
-          expect(phase.details.aborted_failure_streak).toBe(true);
-          expect(phase.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
-          expect(phase.details.failure_tombstones_written).toBe(0);
+          held.push([phase.status, phase.details.aborted_failure_streak === true, phase.details.failure_tombstones_written]);
         }
+        expect(held).toEqual([['fail', true, 5], ['fail', true, 5], ['warn', false, 2], ['ok', false, 0], ['ok', false, 0]]);
+        expect(stub.calls.length).toBe(18);
 
         await seedPage(engine, 'notes/one-healthy', fillerText(1_000), 0);
-        const run5 = await runProposeTakesDream(engine, home);
-        expect(run5.details.llm_calls_succeeded).toBe(1);
-        expect(run5.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
-        expect(run5.details.failure_tombstones_written).toBe(0);
-
-        for (let run = 0; run < 3; run++) {
-          const phase = await runProposeTakesDream(engine, home);
-          expect(phase.status).toBe('fail');
-          expect(phase.details.aborted_failure_streak).toBe(true);
-          expect(phase.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
-          expect(phase.details.failure_tombstones_written).toBe(0);
-        }
-        const heldRows = await engine.executeRaw<{ page_slug: string }>(
-          `SELECT page_slug FROM take_proposals WHERE status = 'rejected'`,
-        );
-        expect(heldRows).toEqual([]);
-        expect(stub.calls.length).toBeGreaterThan(0);
+        const healthy = await runProposeTakesDream(engine, home);
+        expect(healthy.details.proposals_inserted).toBe(1);
+        expect(stub.calls.length).toBe(19);
+        expect((await retryFailedProposals(engine, 'default')).released.length).toBe(12);
       }), 120_000);
 
-    test('a few mixed output_truncated and malformed pages among many healthy pages do not trip breaker and reach hold', () =>
+    test('cut and unreadable pages among healthy ones are held in the same run, without a halt', () =>
       withBrain(async (engine, home) => {
         const stub = attachStub((slug) => {
           if (slug.startsWith('notes/cut-')) return { text: '[{"claim_text":"cut', stopReason: 'length' };
           if (slug.startsWith('notes/prose-')) return { text: 'No JSON array here, prose only.' };
           return { text: VALID_TAKE_JSON };
         });
-        for (let i = 0; i < 12; i++) {
-          await seedPage(engine, `notes/healthy-${i}`, fillerText(800), i);
-        }
-        for (let i = 0; i < 2; i++) {
+        for (let i = 0; i < 4; i++) await seedPage(engine, `notes/healthy-${i}`, fillerText(800), i);
+        for (let i = 0; i < 3; i++) {
           await seedPage(engine, `notes/cut-${i}`, fillerText(2_000), 20 + i);
           await seedPage(engine, `notes/prose-${i}`, fillerText(2_000), 30 + i);
         }
-
         const run1 = await runProposeTakesDream(engine, home);
-        expect(run1.details.llm_calls_succeeded).toBe(12);
+        expect(run1.details).toMatchObject({ llm_calls_succeeded: 4, failure_tombstones_written: 6 });
         expect(run1.details.systemic).toBeUndefined();
         expect(run1.details.aborted_failure_streak).toBeFalsy();
-        expect(run1.details.failure_tombstones_written).toBe(0);
-
-        const run2 = await runProposeTakesDream(engine, home);
-        expect(run2.details.cache_hits).toBe(12);
-        expect(run2.details.systemic).toBeUndefined();
-        expect(run2.details.aborted_failure_streak).toBeFalsy();
-
-        const run3 = await runProposeTakesDream(engine, home);
-        expect(run3.details.systemic).toBeUndefined();
-        expect(run3.details.aborted_failure_streak).toBeFalsy();
-        expect(run3.details.failure_tombstones_written).toBe(4);
-
-        const callsBeforeRun4 = stub.calls.length;
-        const run4 = await runProposeTakesDream(engine, home);
-        expect(run4.status).toBe('ok');
-        expect(stub.calls.length - callsBeforeRun4).toBe(0);
+        const before = stub.calls.length;
+        expect((await runProposeTakesDream(engine, home)).status).toBe('ok');
+        expect(stub.calls.length).toBe(before);
       }), 120_000);
   });
 }
