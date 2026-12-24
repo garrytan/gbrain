@@ -4,6 +4,7 @@
  * a day saved with the shortened text gets the whole one in its place, also when its session has been idle since, and a
  * message the Gateway cannot return whole is reported. Synthetic. PGLite, and Postgres when DATABASE_URL is set.
  */
+import { hostname } from 'node:os';
 import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { ARCHIVE_BACKFILL_STATE_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
@@ -188,11 +189,14 @@ for (const backend of testBackends()) describe(`the archive (${backend})`, () =>
     expect(await archived()).toBe('');
   });
 
-  test('upkeep goes once over the sessions an earlier release archived with shortened messages', async () => {
+  test.each([
+    ['', {}],
+    [', also after a release that read the long Claude Code and Codex sessions there', { through: '2026-11-09', long_files: [hostname()] }],
+  ])('upkeep goes once over the sessions an earlier release archived with shortened messages%s', async (_, done) => {
     const gateway = new Gateway(said('2026-09-01')).shortened();
     await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-08-01', now: NOW, readers: [readerOf(gateway)] });
     await expectShortened();
-    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-10-01T00:00:00.000Z' }));
+    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-10-01T00:00:00.000Z', ...done }));
     gateway.refuses.clear();
     const pass = (at: string) => runArchiveMaintenance(engine, { runner: 'test', now: new Date(at), readers: [readerOf(gateway)] });
     expect((await pass('2026-11-10T09:00:00Z')).record).toMatchObject({ status: 'ok', backfill: { written: 1, done: true } });

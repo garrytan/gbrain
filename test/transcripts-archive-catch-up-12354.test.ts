@@ -74,7 +74,7 @@ for (const backend of testBackends()) describe(`[${backend}] archive maintenance
     // November 2 was still open when it was archived, so it is finished too.
     expect((await pass(MONDAY, sessions)).backfill).toMatchObject({ written: 3, done: true });
     expect(await archivedDays()).toEqual(['2026-11-02', '2026-11-05', '2026-11-08', '2026-11-16']);
-    expect(await state()).toEqual({ done: true, at: '2026-11-02T09:00:00.000Z', through: '2026-11-16', long_files: [hostname()] });
+    expect(await state()).toEqual({ done: true, at: '2026-11-02T09:00:00.000Z', through: '2026-11-16', long_files: [hostname()], long_messages: [hostname()] });
     expect((await pass(MONDAY_LATER, sessions)).backfill).toBeUndefined();
   }, 120_000);
 
