@@ -304,6 +304,8 @@ test/openclaw-context-engine-plugin-slim.test.ts	slim standalone plugins/gbrain-
 test/openclaw-plugin-manifest.test.ts	bundled-skill reference closure (nothing bundled points at a non-bundled skill)	1	readFileSync
 test/openclaw-plugin-manifest.test.ts	plugin membership curation (skills = plugin ∪ exclusions, disjoint)	9	readFileSync
 test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSync
+test/openclaw-plugin.test.ts	setup	2	readFileSync
+test/openclaw-plugin.test.ts	the package	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
 test/openclaw-skill-plugin.test.ts	(file-level)	111	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
