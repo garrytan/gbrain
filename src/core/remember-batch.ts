@@ -11,8 +11,8 @@
  *    the item index, so replaying the same request_id replays each child
  *    (committed children return their receipt, nothing is written twice);
  *  - each item's receipt is compact (status, fact id, entity, the fact it
- *    superseded, similar facts, warnings, and the write state only when it is not
- *    committed); repeated hints appear
+ *    superseded, similar facts, what was not stored as sent, warnings, and the
+ *    write state only when it is not committed); repeated hints appear
  *    once at the top level;
  *  - publication is per item: the response reports each item's status and
  *    `partial: true` when some failed. Replaying the same request_id returns
@@ -114,6 +114,8 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
         ...(out?.persistence !== undefined ? { persistence: out.persistence } : {}), ...(out?.write_through !== undefined ? { write_through: out.write_through } : {}),
         ...(out?.superseded_fact_id !== undefined ? { superseded_fact_id: out.superseded_fact_id } : {}), ...claimColumns(out),
         ...(Array.isArray(out?.similar_facts) ? { similar_facts: out.similar_facts } : {}),
+        // The fact was not stored as sent: a replacement or a share that waits for the owner, a flagged text, a secret taken out.
+        ...Object.fromEntries(['contested', 'held', 'gate', 'secrets_redacted'].flatMap(key => (out?.[key] ? [[key, out[key]]] : []))),
         ...(Array.isArray(out?.warnings) && out.warnings.length ? { warnings: out.warnings } : {}),
         ...(out?.valid_until ? { valid_until: out.valid_until } : {}),
         ...(typeof out?.state === 'string' && out.state !== 'committed' ? { state: out.state, retry_after_ms: out.retry_after_ms ?? null } : {}),

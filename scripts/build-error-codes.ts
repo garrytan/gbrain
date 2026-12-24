@@ -9,6 +9,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { renderErrorCodesCatalogMarkdown, renderErrorCodesMarkdown } from '../src/core/error-docs.ts';
+import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const OUTPUTS: Array<{ rel: string; render: () => string }> = [
@@ -20,11 +21,12 @@ if (process.argv.includes('--check')) {
   const stale: string[] = [];
   for (const { rel, render } of OUTPUTS) {
     let current = '';
-    try { current = readFileSync(join(ROOT, rel), 'utf8'); } catch { /* missing */ }
+    try { current = readFileSync(join(ROOT, rel), 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
     if (current !== render()) stale.push(rel);
   }
   if (stale.length) {
     console.error(`${stale.join(', ')} is stale. Run: bun run build:error-codes`);
+    console.error(shownLine('bun run build:error-codes'));
     process.exit(1);
   }
   console.log('error-codes docs: up to date');

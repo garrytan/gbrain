@@ -540,7 +540,7 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 | `expected_revision` | string | full only | Revision returned by the page read. Required when replacing an existing page unless force is true. Omit both for create-only writes. |
 | `force` | boolean | full only | Explicitly overwrite the current revision. Mutually exclusive with expected_revision; does not bypass authorization or the empty-content guard. |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
-| `content_origin` | string (`user_said`, `tool_output`, `inferred`) | starter (callable: `inferred`, `tool_output` only) | Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). On `starter`, only `inferred` and `tool_output` are accepted (`user_said` is refused off-surface so starter callers can only lower trust tier). |
+| `content_origin` | string (`user_said`, `tool_output`, `inferred`) | starter (callable) | Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). It never raises the trust tier: `tool_output` lowers it, and the other two stay written by an agent. |
 | `fact` | string | starter | The fact to remember, one claim per call. |
 | `items` | object[] | starter | ≤20 of {fact,entity,provenance,kind,ttl,visibility,valid_from,replaces} |
 | `provenance` | string | starter | Where this fact came from (REQUIRED, free text, max 500 chars). Examples: "conversation 2026-06-12", "user said in chat", "import: meeting-notes.md". |

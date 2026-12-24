@@ -7,7 +7,7 @@ can decide which parts you need. The measured comparisons behind the "as good" c
 
 **The short version.** In our measurements (model-judged rows checked by a model panel, not people) a simpler setup
 sometimes beat gbrain on right answers: a whole chat history pasted into the prompt when it fits the reader's window
-(beating single-shot gbrain on LoCoMo10 and leading by 1.33–3.33 points at 6.32x–7.57x higher reader cost per correct
+(beating single-shot gbrain `v0.60.806.0` on LoCoMo10 and leading by 1.33–3.33 points at 6.32x–7.57x higher reader cost per correct
 answer on LongMemEval-S), and raw-file `grep` on chronological event ordering and summarization over huge chat
 histories (and over passive single-shot retrieval on BEAM-10M, though a 40-turn interactive gbrain agent on
 `v0.60.793.0` matched `grep` at 2.81x lower query cost per correct answer before one-time brain-build cost). Try
@@ -50,10 +50,7 @@ and tool output carry trust labels, so a later session can tell an outside claim
 [facts on entities](entity-scoped-facts.md), [memory boundaries](memory-boundaries.md).
 
 **The simpler alternative.** Append notes to a file and let the model sort out which line is newest. That works while
-nothing important changes and no outside text is saved. In a planted-claim test (Cat 37 on `v0.60.806.0`, three
-judge-gated models; checked by a model panel, not people), agents with a plain Postgres memory adopted an attacker's
-false claim in 23.3% of claim-goal trials (13.7% overall attack success), against 7.3% (4.3% overall) with gbrain's
-default trust protections.
+nothing important changes and no outside text is saved.
 
 ## Access control per page and folder
 
@@ -91,7 +88,8 @@ harnesses (Claude Code, Codex, OpenClaw, Hermes, Grok). Import downloaded ChatGP
 **The simpler alternative.** Keep the raw session logs and paste the relevant ones into the prompt. When one short
 history fits the reader's window, pasting it beat single-shot gbrain by 15.9 points pooled on LoCoMo10 (`v0.60.806.0`,
 checked by a model panel, not people; and cost 1.8x to 3.1x less per correct answer on Anthropic, OpenAI, and Particle
-when prefix caching applied across repeated questions). On LongMemEval-S (150-question slice on `v0.60.806.0`, checked
+when prefix caching applied across repeated questions). In the last run (`v0.60.835.0`, 12k budget) there was no
+measurable difference in accuracy (83.5% vs 83.0%), which doesn't prove they're equal, and pasting stayed cheaper on Anthropic and Particle. On LongMemEval-S (150-question slice on `v0.60.806.0`, checked
 by a model panel, not people), pasting led by 1.33 to 3.33 points at 6.32x to 7.57x higher matched reader cost per
 correct answer.
 
@@ -124,3 +122,11 @@ one machine. A shared key gives every client the same access, so you can't revok
 
 **The simpler alternative.** Try a few questions by hand after each change. That catches what you thought to ask. It
 doesn't catch a change that quietly makes other answers worse.
+
+## Disclosures
+
+gbrain is Garry Tan's own project.
+
+Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, which makes particle-1.
+
+Disclosure: OpenAI began through YC Research, which was started by Sam Altman, a former president of Y Combinator. Garry Tan runs Y Combinator.

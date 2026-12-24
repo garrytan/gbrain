@@ -233,6 +233,8 @@ export interface BrainstormOptions {
    * saved instead of landing under a fresh nonce.
    */
   ideaSlug?: string;
+  /** The caller asked for a private idea page; kept in the checkpoint, so a `--resume` saves it private too. */
+  ideaPrivate?: boolean;
 }
 
 /** One idea emitted to the user, with citation transparency (D6). */
@@ -279,6 +281,8 @@ export interface BrainstormResult {
    * resuming a run that already saved one, else the caller's `ideaSlug`.
    */
   idea_slug?: string;
+  /** Set when this run or the one it resumes asked for a private page. */
+  idea_private?: boolean;
   /** Cost actuals (codex r2 #10). */
   cost: {
     estimated_usd: number;
@@ -690,6 +694,12 @@ async function runBrainstormImpl(
     _runBrainstormInner(engine, config, opts, { chatModel, judgeModel, gate }));
 }
 
+/** Whether one of the pages the ideas are made from is hidden from other readers, or holds a row that is. */
+function readsHiddenPage(engine: BrainEngine, close: readonly { page_id?: number }[], far: readonly { page_id: number }[]): Promise<boolean> {
+  const ids = [...close, ...far].flatMap(page => page.page_id === undefined ? [] : [Number(page.page_id)]);
+  return readsHiddenInput(engine, ids.map(id => ({ table: 'pages' as const, id })), 'default', { rawPages: true });
+}
+
 async function _runBrainstormInner(
   engine: BrainEngine,
   config: BrainstormRunConfig,
@@ -877,6 +887,8 @@ async function _runBrainstormInner(
     failed_crosses: prevCheckpoint?.failed_crosses.slice() ?? [],
     judge_done: false,
     idea_slug: prevCheckpoint?.idea_slug ?? opts.ideaSlug,
+    ...(prevCheckpoint?.idea_private || opts.ideaPrivate ? { idea_private: true } : {}),
+    ...(prevCheckpoint?.reads_hidden || activeBiasTags !== null || await readsHiddenPage(engine, closeFull, farResult.pages) ? { reads_hidden: true } : {}),
   };
   let crossesSinceFlush = 0;
   const flush = (): void => {
@@ -1079,8 +1091,7 @@ async function _runBrainstormInner(
     embedding_model: config.embedding_model ?? null,
     ideas,
     close_set: closeFull.map((c) => ({ slug: c.slug, title: c.title })),
-    reads_hidden: activeBiasTags !== null || await readsHiddenInput(engine, [...closeFull.flatMap(c => c.page_id === undefined ? [] : [c.page_id]), ...farResult.pages.map(f => f.page_id)]
-      .map(id => ({ table: 'pages' as const, id: Number(id) })), 'default', { rawPages: true }),
+    reads_hidden: liveCheckpoint.reads_hidden === true || await readsHiddenPage(engine, closeFull, farResult.pages),
     far_set: farResult.pages.map((f) => ({
       slug: f.slug,
       title: f.title,
@@ -1091,6 +1102,7 @@ async function _runBrainstormInner(
     short_of_target: farResult.short_of_target,
     judge_failed: judgeFailed,
     idea_slug: liveCheckpoint.idea_slug,
+    ...(liveCheckpoint.idea_private ? { idea_private: true } : {}),
     cost: {
       estimated_usd: estimate,
       actual_usd: actual,
