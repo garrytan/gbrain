@@ -25,6 +25,7 @@ import { edgePairHash, refreshRelationships } from '../src/core/link-relationshi
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { createSegmentedPage } from './helpers/segmented-page.ts';
@@ -613,6 +614,29 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     await p.purge();
     for (const table of ['takes', 'timeline_entries']) {
       expect(await rows(`SELECT EXISTS (SELECT 1 FROM owner_only_marks m WHERE m.row_table = '${table}' AND m.row_id = t.id::text) AS marked FROM ${table} t WHERE t.page_id = $1`, [p.now])).toEqual([{ marked: true }]);
+    }
+  }, 60_000);
+
+  test('of two equal takes or timeline entries, the one the owner confirmed stays', async () => {
+    for (const confirmed of ['old', 'now'] as const) {
+      const p = await pair();
+      await setText(p.now, fence(['Hires in May']));
+      for (const page of [p.old, p.now]) {
+        await maintenanceTransaction(engine, async tx => {
+          await tx.executeRaw("INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) VALUES ($1, 1, 'Hires in May', 'bet', 'alice-example', 0.4), ($1, 2, 'Ships in May', 'bet', 'alice-example', 0.4)", [page]);
+          await tx.executeRaw("INSERT INTO timeline_entries (page_id, date, source, summary) VALUES ($1, '2024-01-02', 'manual', 'Joined the board')", [page]);
+          if (page === p[confirmed]) await withTrustPromotion(tx, 'user_confirmed', async () => {
+            for (const table of ['takes', 'timeline_entries']) await tx.executeRaw(`UPDATE ${table} SET trust_tier = 'user_confirmed' WHERE page_id = $1`, [page]);
+          });
+        });
+      }
+      const [event] = [await put(p.source, 'events/joined-example', 'event')];
+      await run('UPDATE timeline_entries SET event_page_id = $2 WHERE page_id = $1', [confirmed === 'old' ? p.now : p.old, event]);
+      await p.move();
+      await p.purge();
+      expect(await rows('SELECT row_num AS n, claim, trust_tier AS trust FROM takes WHERE page_id = $1 ORDER BY 1', [p.now])).toEqual([
+        { n: 1, claim: 'Hires in May', trust: 'user_confirmed' }, { n: 2, claim: 'Ships in May', trust: 'user_confirmed' }]);
+      expect(await rows('SELECT summary, trust_tier AS trust, event_page_id::int AS event FROM timeline_entries WHERE page_id = $1', [p.now])).toEqual([{ summary: 'Joined the board', trust: 'user_confirmed', event }]);
     }
   }, 60_000);
 

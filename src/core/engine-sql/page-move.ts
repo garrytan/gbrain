@@ -14,7 +14,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { edgePairHash, refreshRelationships, relationshipKeysForPages } from '../link-relationships.ts';
 import { normalizeWeightForStorage, parseTakesFence, type ParsedTake } from '../takes-fence.ts';
-import { TRUST_TIERS } from '../trust/tier.ts';
+import { compareTrust, storedTrustTier, TRUST_TIERS } from '../trust/tier.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -136,6 +136,9 @@ const IN_OWN_TEXT = "EXISTS (SELECT 1 FROM pages t WHERE t.id = r.page_id AND t.
 /** Which of two answers about the same pair of relationships counts: the owner's, then the judge's, then an open question. */
 const edgeAnswer = (row: string) => `array_position(ARRAY['applied', 'rejected', 'undone', 'reverted_by_user', 'compatible', 'proposed', 'undated_unresolved', 'ambiguous_same_date'], ${row}.status)`;
 const EDGE_OPEN = "status IN ('proposed', 'undated_unresolved', 'ambiguous_same_date')";
+/** The owner's confirmation counts before anything else a row says; `TRUSTED` orders the other tiers. */
+const CONFIRMED_FIRST = "(to_jsonb(r)->>'trust_tier' IS DISTINCT FROM 'user_confirmed')";
+const TRUSTED = `array_position(ARRAY[${TRUST_TIERS.map(tier => `'${tier}'`).join(',')}], to_jsonb(r)->>'trust_tier')`;
 const PENDING_KEY = "CASE WHEN r.status = 'pending' THEN 0 ELSE r.id END";
 
 /** Rows that point at anything by table name and id, for the ids of one table (`pages` or `takes`). */
@@ -166,7 +169,7 @@ const PAGE_ROWS: readonly RowMove[] = [
   { table: 'link_edge_proposals', refs: ['from_page_id', 'a_to_page_id', 'b_to_page_id'], key: ['r.link_type', 'r.evidence_hash'],
     first: edgeAnswer('r'), otherwise: { set: KEY_WITH_ID('evidence_hash') }, ignore: ['created_at', 'updated_at', 'cost_usd'] },
   { table: 'wanted_links', refs: ['origin_page_id'], key: ['r.producer', 'r.ref_kind', 'r.target_source_id', 'r.target_ref'], restated: 'true' },
-  { table: 'timeline_entries', refs: ['page_id'], key: ['r.date', 'md5(r.summary)', 'r.source'], first: "(r.event_page_id IS NULL), (r.detail = '')",
+  { table: 'timeline_entries', refs: ['page_id'], key: ['r.date', 'md5(r.summary)', 'r.source'], first: `${CONFIRMED_FIRST}, (r.event_page_id IS NULL), (r.detail = ''), ${TRUSTED}`,
     restated: `(r.detail = '' OR (r.source = 'markdown' AND ${IN_OWN_TEXT}))`, otherwise: { set: KEY_WITH_ID('source') }, ignore: [...WRITER, 'event_page_id'] },
   // An event page's one entry per day restates that page.
   { table: 'timeline_entries', refs: ['event_page_id'], where: 'r.event_page_id IS NOT NULL', key: ['r.date'], restated: 'true' },
@@ -260,6 +263,7 @@ async function moveRows(tx: Raw, move: RowMove, from: number, to: number): Promi
     if (move.table === 'timeline_entries') {
       for (const row of lost) {
         if (row.differs) continue;
+        if (row.whole.event_page_id != null) await tx.executeRaw('UPDATE timeline_entries SET event_page_id = COALESCE(event_page_id, $2::bigint) WHERE id = $1::bigint', [Number(row.kept_id), Number(row.whole.event_page_id)]);
         for (const about of TIMELINE_ROWS) if (await isPresent(tx, about.table)) await moveRows(tx, about, Number(row.id), Number(row.kept_id));
         await copyOwnerOnlyMark(tx, 'timeline_entries', Number(row.id), Number(row.kept_id));
       }
@@ -300,12 +304,12 @@ async function mergeStatedLinks(tx: Raw, from: number, to: number, transitions: 
 
 interface TakeRow {
   id: number; page_id: number; row_num: number; claim: string; kind: string; holder: string; active: boolean; superseded_by: number | null; resolved: boolean;
-  weight: number; since_date: string | null; until_date: string | null; source: string | null;
+  weight: number; since_date: string | null; until_date: string | null; source: string | null; trust: string | null;
   /** The whole take except its place and bookkeeping, with a date the owner set for it. */
   says: string;
 }
 
-const takesSql = (horizons: boolean) => `SELECT r.id, r.page_id, r.row_num, r.claim, r.kind, r.holder, r.active, r.superseded_by, r.weight, r.since_date, r.until_date, r.source,
+const takesSql = (horizons: boolean) => `SELECT r.id, r.page_id, r.row_num, r.claim, r.kind, r.holder, r.active, r.superseded_by, r.weight, r.since_date, r.until_date, r.source, to_jsonb(r)->>'trust_tier' AS trust,
     (r.resolved_at IS NOT NULL OR r.resolved_quality IS NOT NULL OR r.resolved_outcome IS NOT NULL) AS resolved,
     jsonb_build_array(to_jsonb(r) - ${quoted(['id', 'page_id', 'row_num', 'superseded_by', 'embedding', 'embedding_model', 'embedded_at', 'embedded_text_hash', ...WRITER])},
       ${horizons ? "(SELECT h.horizon_date::text FROM take_horizons h WHERE h.take_id = r.id AND h.basis = 'owner')" : 'NULL'})::text AS says
@@ -342,7 +346,7 @@ async function takesInText(tx: Raw, rows: readonly TakeRow[], textPage: number, 
  * provisional page `from` in the repair, whose file is imported next. Where the text gives a number to a take that has
  * another one now, that take gets it, so the takes step finds every outcome on its own claim. A take of the other page that is
  * also a take of that page stays one take, with what refers to either: when the two are equal, or when one is only a copy
- * of its page's text (no outcome, and nothing refers to it). Any other take whose number is used gets the next free one,
+ * of its page's text (no outcome, not confirmed by the owner, and nothing refers to it). Any other take whose number is used gets the next free one,
  * and citations, decisions and supersessions follow it. Two stay behind on the old page: such a copy of its text whose row
  * the surviving text gives to another take, because an edit in place replaces it too, and a claim that was purged under
  * the surviving page's name, which the database refuses there.
@@ -374,7 +378,7 @@ async function moveTakes(tx: Raw, from: number, to: number, provisional: Provisi
       [rows.map(row => String(row.id))])) byHand.add(Number(row.id));
   }
   const text = await takesInText(tx, rows, textPage, provisional?.text ?? null);
-  const copy = (row: TakeRow) => text.asStored.has(row.id) && !row.resolved && !byHand.has(row.id) && !citing(row).length && !accepted.get(row.page_id)?.includes(row.row_num)
+  const copy = (row: TakeRow) => text.asStored.has(row.id) && !row.resolved && row.trust !== 'user_confirmed' && !byHand.has(row.id) && !citing(row).length && !accepted.get(row.page_id)?.includes(row.row_num)
     && !rows.some(other => other.page_id === row.page_id && other.superseded_by === row.row_num);
   const copies = new Set(rows.filter(copy).map(row => row.id));
   const purged = present.has('take_purges') ? new Set((await tx.executeRaw<{ id: string | number }>(`SELECT r.id FROM takes r, pages p WHERE r.page_id = $1::bigint AND p.id = $2::bigint
@@ -430,7 +434,9 @@ async function moveTakes(tx: Raw, from: number, to: number, provisional: Provisi
   for (const row of guests) {
     const twin = pairs.get(row.id);
     if (!twin) continue;
-    const keepGuest = equal(row, twin) ? row.id < twin.id : copies.has(twin.id) && !copies.has(row.id);
+    // Of two equal takes the more trusted one stays, so what the owner confirmed stays confirmed.
+    const trust = compareTrust(storedTrustTier(row.trust), storedTrustTier(twin.trust));
+    const keepGuest = equal(row, twin) ? trust > 0 || (trust === 0 && row.id < twin.id) : copies.has(twin.id) && !copies.has(row.id);
     const [kept, dropped] = keepGuest ? [row, twin] : [twin, row];
     for (const move of TAKE_ROWS) if (present.has(move.table)) await moveRows(tx, move, dropped.id, kept.id);
     await copyOwnerOnlyMark(tx, 'takes', dropped.id, kept.id);
