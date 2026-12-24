@@ -1,0 +1,62 @@
+[
+  {
+    "claim": "Keeps a rooftop beehive.",
+    "folded": "keeps a rooftop beehive",
+    "visibility": "world",
+    "subject": "people/alice-example",
+    "withdrawn_on": "2026-12-23",
+    "fingerprint": "5d4e3d46ee9cdb4d3b84b1d4fda1a88be346a9e1588142a0facdf166accdd797",
+    "path": ".gbrain/withdrawals/d3/d392bf528bf2eb4bc77bc4883a298c74-2026-12-23.md",
+    "file": "---\nvisibility: world\nsubject: \"people/alice-example\"\nfingerprint: \"5d4e3d46ee9cdb4d3b84b1d4fda1a88be346a9e1588142a0facdf166accdd797\"\nwithdrawn_on: \"2026-12-23\"\n---\n"
+  },
+  {
+    "claim": "Keeps  a \"rooftop\"\tbeehive",
+    "folded": "keeps a rooftop beehive",
+    "visibility": "private",
+    "subject": "*",
+    "withdrawn_on": "2026-12-23",
+    "fingerprint": "5d4e3d46ee9cdb4d3b84b1d4fda1a88be346a9e1588142a0facdf166accdd797",
+    "path": ".gbrain/withdrawals/64/64fa4215a970e00f98a74d490925172f-2026-12-23.md",
+    "file": "---\nvisibility: private\nsubject: \"*\"\nfingerprint: \"5d4e3d46ee9cdb4d3b84b1d4fda1a88be346a9e1588142a0facdf166accdd797\"\nwithdrawn_on: \"2026-12-23\"\n---\n"
+  },
+  {
+    "claim": "Élodie-Example wohnt in KÖLN…",
+    "folded": "élodie example wohnt in köln",
+    "visibility": "world",
+    "subject": "people/élodie-example",
+    "withdrawn_on": "2026-01-02",
+    "fingerprint": "44e022eddbf52aba59276cf912dcde6729f554af397149ce03511759301c92e0",
+    "path": ".gbrain/withdrawals/3d/3dc91afb9399272f9a76c190167fff29-2026-01-02.md",
+    "file": "---\nvisibility: world\nsubject: \"people/élodie-example\"\nfingerprint: \"44e022eddbf52aba59276cf912dcde6729f554af397149ce03511759301c92e0\"\nwithdrawn_on: \"2026-01-02\"\n---\n"
+  },
+  {
+    "claim": "İzmir, ΟΔΥΣΣΕΥΣ, МОСКВА, STRASSE ẞ",
+    "folded": "izmir οδυσσευσ москва strasse ß",
+    "visibility": "world",
+    "subject": "notes/names",
+    "withdrawn_on": "2026-01-02",
+    "fingerprint": "386cd8d595565c709f2d7c30760c1ba90c636f2418e19d133e1ca46589be0469",
+    "path": ".gbrain/withdrawals/a7/a7fb52bf4e1f2a4d9ed97c8cd49b7291-2026-01-02.md",
+    "file": "---\nvisibility: world\nsubject: \"notes/names\"\nfingerprint: \"386cd8d595565c709f2d7c30760c1ba90c636f2418e19d133e1ca46589be0469\"\nwithdrawn_on: \"2026-01-02\"\n---\n"
+  },
+  {
+    "claim": "Pays -5% on C++, C# and .NET 3.5 (e.g. Node.js).",
+    "folded": "pays 5 on c++ c# and .net 3.5 e.g node.js",
+    "visibility": "world",
+    "subject": "companies/acme-example",
+    "withdrawn_on": "2024-02-29",
+    "fingerprint": "821eb8815ed713d0de57b1a706e270910defe40d6ac055d03884ed2290c390f3",
+    "path": ".gbrain/withdrawals/e1/e1e9f73f45c04edf5e9797d28396cd65-2024-02-29.md",
+    "file": "---\nvisibility: world\nsubject: \"companies/acme-example\"\nfingerprint: \"821eb8815ed713d0de57b1a706e270910defe40d6ac055d03884ed2290c390f3\"\nwithdrawn_on: \"2024-02-29\"\n---\n"
+  },
+  {
+    "claim": "a b c　d",
+    "folded": "a b c d",
+    "visibility": "world",
+    "subject": "*",
+    "withdrawn_on": "2026-01-02",
+    "fingerprint": "5099e52f548a2961d2b3575da574d70990ea1f3ed402db4519243b7b7c491465",
+    "path": ".gbrain/withdrawals/35/359e5605d71d6b405642c294376b4c23-2026-01-02.md",
+    "file": "---\nvisibility: world\nsubject: \"*\"\nfingerprint: \"5099e52f548a2961d2b3575da574d70990ea1f3ed402db4519243b7b7c491465\"\nwithdrawn_on: \"2026-01-02\"\n---\n"
+  }
+]
