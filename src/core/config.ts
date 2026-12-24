@@ -360,6 +360,7 @@ export interface GBrainConfig {
    * reverts on the next turn with a config edit, no redeploy.
    */
   retrieval_reflex_lexical_arms?: boolean;
+  retrieval_reflex_surname_push?: boolean; // GST-7076: `true` pushes a page again when a last name is its only match (default off). File-plane only.
   /**
    * 2026-08 fix wave — kill switch for the reflex's volunteer arm (Arm 2:
    * confidence-gated volunteered pages fused after the pointer budget, parity

@@ -191,6 +191,29 @@ for (const kind of testBackends()) describe(`gbrain repair rename-identity (#672
     }
   }), 240_000);
 
+  test('a save of the new file while the pair is carried waits for the next sync: the carry imports the text it placed the rows by', () => withEnv(env, async () => {
+    const s = await classicDowngrade([[1, 'Alpha ships payments']]);
+    const args = ['rename-identity', '--source', s.id, '--slug', 'notes/roadmap'], preview = await repairJson(args);
+    const { updateSlug } = engine.constructor.prototype as BrainEngine;
+    let saves = 0;
+    engine.constructor.prototype.updateSlug = function (this: BrainEngine, ...call: Parameters<BrainEngine['updateSlug']>) {
+      if (!saves++) write(s.root, 'notes/roadmap.md', doc([[1, 'Alpha ships payments']], 'Saved in an editor meanwhile.\n'));
+      return updateSlug.apply(this, call);
+    };
+    try { await repair([...args, '--apply', '--expect', preview.preview_hash, '--yes']); }
+    finally { engine.constructor.prototype.updateSlug = updateSlug; }
+    expect(saves).toBe(1);
+    const carried = (await page(s.id, 'notes/roadmap'))!;
+    expect(carried.id).toBe(s.old.id);
+    expect(carried.compiled_truth).toContain('An added paragraph.');
+    expect(carried.compiled_truth).not.toContain('Saved in an editor');
+    commit(s.root, 'the save');
+    await s.sync();
+    const synced = (await page(s.id, 'notes/roadmap'))!;
+    expect(synced.id).toBe(s.old.id);
+    expect(synced.compiled_truth).toContain('Saved in an editor meanwhile.');
+  }), 240_000);
+
   test('--close releases the purge hold and moves nothing; the purge then takes the old page', () => withEnv(env, async () => {
     const s = await classicDowngrade([]);
     expect((await purgeDeletedPagesCoordinated(engine, 0)).slugs).not.toContain('notes/plan');
