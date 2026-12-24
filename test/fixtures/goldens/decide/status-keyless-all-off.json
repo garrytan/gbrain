@@ -12,14 +12,14 @@
     },
     "egress": {
       "consent": {
-        "candidates": "deny",
-        "conversation": "deny",
-        "facts": "deny",
-        "query": "deny"
+        "candidates": "allow",
+        "conversation": "allow",
+        "facts": "allow",
+        "query": "allow"
       },
       "deny_sources": [],
       "fallback": "none",
-      "private": "deny"
+      "private": "allow"
     },
     "key": {
       "from": null,
