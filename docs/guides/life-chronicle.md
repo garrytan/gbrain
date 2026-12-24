@@ -154,6 +154,9 @@ purged.
    `chronicle_backstop: { "pending": "next_cycle", "daily_remaining": <n> }`.
    A skip carries `chronicle_backstop: { "skipped": "<code>", "why": ..., "fix": ... }`
    (codes below). Ordinary notes have no `chronicle_backstop` field.
+   A tag, link, timeline entry or lint fix before the phase runs keeps the page
+   in the queue. Earlier releases dropped it; `gbrain doctor` names such pages
+   of the last 30 days under `auto_chronicle`, with the backfill that reads them.
 2. Wait for the next autopilot cycle, or run the phase now (paid):
    ```bash
    gbrain dream --phase chronicle
