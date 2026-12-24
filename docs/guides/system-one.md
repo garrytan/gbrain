@@ -32,10 +32,9 @@ from the same reference calibration rows.
 
 What that sends to TypeSafe: transcript windows (conversation text) when a
 dream cycle triages, and fact text when the contradiction sweep runs after
-`extract_facts`. For these two slots only, the key counts as your opt-in for
-that data, including private conversations and private facts. Private and
-derived pages are never sent by these slots, and `decide.egress.deny_sources`
-still applies. Nothing is written to your config: `gbrain decide status`
+`extract_facts`, private conversations and private facts included. These two
+slots don't send pages, and `decide.egress.deny_sources` still applies.
+Nothing is written to your config: `gbrain decide status`
 shows `on (default: Jev key present)` and the opt-out on the next line.
 
 What it costs: in our end-to-end run, dream spend went from $1.50 to $2.60
@@ -82,16 +81,16 @@ TypeSafe Jev probe: resolved jev-1.13.0 (requested typesafe:jev-1.13.0) in 439 m
 Key: TYPESAFE_API_KEY. No brain content was sent.
 Next: gbrain decide probe --query "<a question your brain can answer>"
 $ gbrain decide probe --query "When does Acme Example ship the beta?"
-This sends your query and 2 result snippet(s) to TypeSafe (typesafe:jev-1.13.0) once; 1 private result(s) stay local. Nothing is changed or stored.
+This sends your query and 3 result snippet(s) to TypeSafe (typesafe:jev-1.13.0) once. Nothing is changed or stored.
 Jev jev-1.13.0: 260 ms, $0.000019. Probability = evidence probability; Jev rank = its rerank order.
 today  jev  probability  slug
     1    2       0.08  meetings/2026-09-22-weekly-sync
     2    1       0.93  notes/launch-plan
-    3    -    private  notes/board-prep
+    3    3       0.08  notes/board-prep
 Next: gbrain decide status   (with a key, the slots with a measured win are on by default)
 $ gbrain decide status
 System One (decide): provider none; key: TYPESAFE_API_KEY
-egress: private=deny; consent query=deny candidates=deny facts=deny conversation=deny; deny_sources: none; fallback: none; key default allows: triage (conversation), conflict (facts)
+egress: private=allow; consent query=allow candidates=allow facts=allow conversation=allow; deny_sources: none; fallback: none; on by key default: triage (conversation), conflict (facts)
 ...
   triage         on (default: Jev key present) threshold 0.770 (reference ref:triage-jev-1.13.0-2026-09-30) ~$2.0227/1k transcripts (estimate)
     on by default because a TypeSafe key is present (sends conversation text to TypeSafe); opt out: gbrain decide disable triage
@@ -112,7 +111,7 @@ What each step shows:
    then asks Jev once, in one request, for each result's evidence
    probability and its rerank order, and prints them beside today's order.
    It tells you what it will send and asks first (add `--yes` in scripts).
-   Private pages stay local. It changes nothing and stores nothing. In the
+   It changes nothing and stores nothing. In the
    example, today's search ranks a meeting that repeats the question first,
    and Jev ranks the note with the answer first.
 3. `status` shows each slot's readiness. With the key in place, dream
@@ -216,7 +215,7 @@ lowercase names or indirect references, and suppresses reflex injection when
 the probability is under `decide.slots.recall_needed.suppress_below` (0.10)
 and no exact alias hit exists. It has its own 250 ms deadline inside the
 400 ms turn budget, and the reflex block is never delayed or dropped because
-of it. It sends prompts, so on Jev it needs `decide.egress.private allow`.
+of it. It sends prompts.
 
 ### dream triage (`triage`)
 
@@ -228,9 +227,7 @@ The top windows become the segment map the synthesizer already reads; the
 synthesizer still reads the full transcript. A transcript is rejected only
 when every window was judged. Turning it on does not re-triage anything you
 already triaged. It sends transcripts. With a TypeSafe key it is on by
-default and the key is its opt-in for transcript text
-([Defaults](#defaults-on-with-a-key-for-what-measurably-helps)); turned on
-explicitly on Jev, it needs `decide.egress.private allow`.
+default ([Defaults](#defaults-on-with-a-key-for-what-measurably-helps)).
 
 ### claim support (`grounding`)
 
@@ -245,8 +242,7 @@ quarantine lane as `unsupported_paraphrase`. Coverage uses the distinct content
 words in the selected excerpts together, with the existing 25% floor (or a
 normalized substring hit); evidence omitted from those excerpts does not count.
 Weak coverage records `insufficient_context` and keeps the mechanical result.
-The check can never admit a claim the mechanical checks rejected. On Jev it
-needs `decide.egress.private allow`.
+The check can never admit a claim the mechanical checks rejected.
 
 This broader coverage can require more decision calls. The existing page/phase
 deadlines and budget limits still apply; behavior when off, on timeout or on a
@@ -262,10 +258,8 @@ visibility), and asks whether each pair is a duplicate, a supersede or
 independent. It never supersedes anything by itself: likely supersedes
 become proposals you accept or reject. The first run starts at the newest
 fact, so enabling it never sweeps your whole history silently. With a
-TypeSafe key it is on by default and the key is its opt-in for fact text
-([Defaults](#defaults-on-with-a-key-for-what-measurably-helps)). Turned on
-explicitly, facts default to private, so on Jev it needs
-`decide.egress.private allow`, or route it to an `llm:` provider.
+TypeSafe key it is on by default
+([Defaults](#defaults-on-with-a-key-for-what-measurably-helps)).
 
 The sweep only compares facts that belong to an entity; a fact saved without
 one is skipped as `no_entity`. When `gbrain decide status` shows a large
@@ -326,8 +320,9 @@ Work is queued in the same transaction as the event that creates it: a
 withdrawal (unless `forget` passed `semantic_review: false`), or another
 subsystem's enqueue. Nothing older than turning a kind on is reviewed. A fact
 the contradiction sweep processes also re-queues up to two withdrawn claims it
-may restate. The text of a forgotten private fact is sent only when
-`decide.egress.private` is `allow`; the TypeSafe key alone does not cover it.
+may restate, so the slot's provider receives the text of the forgotten claim.
+`gbrain config set decide.egress.private deny` keeps forgotten private claims
+out of it.
 
 Review proposals list with `r` ids next to supersede proposals:
 
@@ -376,8 +371,8 @@ evidence: requested: on / effective: on
 
 `enable` refuses, writes nothing and exits non-zero when the slot could not
 actually act: no provider, no key, no calibration, a failed precision gate,
-a changed policy, or private egress denied for a slot that sends private
-data. The refusal names the reason, the fix command and the
+a changed policy, or a slot that sends private data while you set
+`decide.egress.private deny`. The refusal names the reason, the fix command and the
 [troubleshooting](#troubleshooting) anchor.
 
 With `decide.provider none` (the default), `enable <slot>` refuses with
@@ -521,24 +516,21 @@ The fail direction per slot is the "If Jev fails or is late" column in
 
 ## Egress rules
 
-One rule covers every path: a provider receives a data class only with your
-consent for that provider.
+A provider you configured may receive the text its slots score, private pages,
+facts and conversations included, like your chat and embedding providers.
+Who may read a page decides what people and agents see, not what your own
+provider processes. What you turn off stays off:
 
-- **Consent** is per data class for TypeSafe: `decide.egress.typesafe.query`,
-  `.candidates`, `.facts` and `.conversation`, each `deny` until `enable`
-  writes `allow` after showing you what leaves. For the reranker, selecting
-  a TypeSafe reranker is the consent for query and candidate text.
-- **Private content** never leaves without `decide.egress.private allow`:
-  pages whose visibility resolves private (including derived pages whose
-  origin is private), facts (private by default) and conversation text
-  (always private). This is why know-to-ask, triage, claim support and the
-  contradiction sweep need it on Jev, and why `enable` refuses them with
-  `egress_private_denied` unless a permitted route exists. The one
-  exception is the key-aware default: a slot that is on only because a
-  TypeSafe key is present (triage, the contradiction sweep) treats the key
-  as consent for its own data class and the private opt-in for its
-  conversation or fact items. It never covers pages, and an explicit
-  `decide.egress.private deny` turns those defaults off.
+- **Data classes**: `decide.egress.typesafe.query`, `.candidates`, `.facts`
+  and `.conversation` are allowed until you set one to `deny`. For the
+  reranker, selecting a TypeSafe reranker decides for query and candidate
+  text.
+- **Private content**: with `decide.egress.private deny`, TypeSafe receives no
+  page whose visibility resolves private (including derived pages whose origin
+  is private), no private fact and no conversation text. That also turns off
+  the key-aware defaults, and `enable` then refuses know-to-ask, triage, claim
+  support and the contradiction sweep on Jev with `egress_private_denied`
+  unless a permitted route exists.
 - **Denied sources**: `decide.egress.deny_sources` (source ids) applies to
   every provider and every path.
 - **`llm:` providers** follow today's chat egress rules: they are providers
@@ -555,7 +547,7 @@ what: [TypeSafe data handling](../ai-providers/typesafe.md#what-never-leaves-the
 
 ```
 System One (decide): provider typesafe:jev-1.13.0; key: TYPESAFE_API_KEY
-egress: private=deny; consent query=allow candidates=allow facts=deny conversation=deny; deny_sources: none; fallback: none
+egress: private=allow; consent query=allow candidates=allow facts=allow conversation=allow; deny_sources: none; fallback: none
 budget: $0.0002 of $1.00 today (remote $0.0000, cap 50%); not covered: S1 on: reranker spend controls (BudgetKind rerank); llm: providers: chat spend controls (BudgetKind chat)
 reranker: voyage:rerank-3-lite (enabled, mode balanced); Jev called: no
 
@@ -703,7 +695,7 @@ cause, a fix command and a link to a row here.
 | <a id="policy_changed"></a>`policy_changed` | The threshold, margin, floors, question version or request shape changed since qualification. | `gbrain decide qualify --slot <slot> --dataset <jsonl>`. |
 | <a id="model_drift"></a>`model_drift` | The provider answered with a different model than the calibration's. Calls run with off behavior. | `gbrain decide calibrations list --slot <slot>`, then adopt a calibration for the new model, or pin the old id. |
 | <a id="egress_private_denied"></a>`egress_private_denied` | The slot sends private content and `decide.egress.private` is `deny`. | `gbrain config set decide.egress.private allow`, or route the slot to an `llm:` provider (`decide.slots.<slot>.provider`) or set `decide.egress_fallback`. |
-| <a id="egress_class_denied"></a>`egress_class_denied` | The data class has no consent for this provider. | `gbrain decide enable <slot>` shows what leaves the machine, then writes consent. |
+| <a id="egress_class_denied"></a>`egress_class_denied` | You turned the data class off for this provider (`decide.egress.typesafe.<class> deny`). | `gbrain decide enable <slot>` shows what leaves the machine, then turns it on again. |
 | <a id="egress_fallback_missing"></a>`egress_fallback_missing` | Items egress refused have no fallback provider. | `gbrain config set decide.egress_fallback llm:<provider:model>`, or accept the fail direction for them. |
 | <a id="split_mismatch"></a>`split_mismatch` | The calibration was built from a different dataset split, or not from the calibrate half only. | `gbrain decide calibrate --slot <slot> --dataset <jsonl>` on the same dataset file. |
 | <a id="pinned_model_unavailable"></a>`pinned_model_unavailable` | The provider no longer serves the pinned model. Calls take the fail direction. | `gbrain config set decide.provider typesafe:<new-id> && gbrain decide calibrations list`, then recalibrate or adopt a reference calibration for the new id. |
