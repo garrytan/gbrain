@@ -14,6 +14,7 @@ import { QUARANTINE_KEY } from '../quarantine.ts';
 import { rederiveRowIdSql } from '../facts/purge-schema.ts';
 import { FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPageMatchSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, factRenamedOriginPageArmsSql, ORIGIN_AUX_TABLES_READABLE_SQL, PAGES_READABLE_SQL, tableReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
 import { withdrawalCoversRowSplitSql } from '../facts/withdrawal-schema.ts';
+import { readLedgerMarksSql } from '../facts/ledger-marks-read.ts';
 import { TrustFloorError } from '../engine-errors.ts';
 import { TRUST_TIER_RANK, isTrustTier, tiersAtOrAbove, trustRankSql, type TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from './policy.ts';
@@ -58,7 +59,7 @@ const ANY_REDERIVE_SQL = 'EXISTS (SELECT 1 FROM needs_rederive elig_nr_any LIMIT
 
 /** A row for each withdrawal that covers the fact, expired or not. */
 export function factWithdrawnArmSql(alias: string): string {
-  const split = withdrawalCoversRowSplitSql('elig_fw', alias);
+  const split = withdrawalCoversRowSplitSql('elig_fw', alias, readLedgerMarksSql('elig_fw', `${alias}.fact`));
   return `SELECT 1 FROM (SELECT gbrain_fact_fingerprint(${alias}.fact) AS fp, gbrain_fact_fingerprint_v1(${alias}.fact) AS fp_v1 OFFSET 0) elig_fp WHERE EXISTS (SELECT 1 FROM fact_withdrawals elig_fw WHERE elig_fw.source_id = ${alias}.source_id AND elig_fw.visibility = ${alias}.visibility AND elig_fw.fact_hash IN (elig_fp.fp, elig_fp.fp_v1) AND (${split.keyed} OR (${split.rowUnbacked} AND ${split.subjectReachesUnbacked})))`;
 }
 

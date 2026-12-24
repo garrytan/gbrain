@@ -42,7 +42,7 @@
  * (`segmented_pages`, `segmented_facts`) and the pages named in a warning.
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
-import { factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
+import { entityWithdrawalSql, factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import type { Page } from '../types.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
@@ -120,7 +120,7 @@ export async function classifyLabelFacts(db: BrainEngine, sourceIds: string[], o
   const rows = await db.executeRaw<CandidateRow>(`
     SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact, f.context, f.entity_slug, f.visibility,
            f.superseded_by IS NOT NULL AS superseded,
-           ${isWithdrawnFactSql({ subjectSql: "(w.subject='*' OR w.subject=f.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })} AS withdrawn,
+           ${isWithdrawnFactSql({ subjectSql: entityWithdrawalSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })} AS withdrawn,
            EXISTS (SELECT 1 FROM facts g WHERE g.superseded_by=f.id) AS referenced,
            EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id=f.id) AS open_loop,
            EXISTS (SELECT 1 FROM facts o WHERE o.source_id=f.source_id AND o.source_markdown_slug=f.source_markdown_slug
@@ -436,7 +436,7 @@ export async function countLabelFacts(db: BrainEngine, sourceIds: string[], cap:
          AND o.source IN ($6, $7) AND o.expired_at IS NULL AND o.context ~ 'extractor_version=[0-9]+$')
        AND f.superseded_by IS NULL AND NOT EXISTS (SELECT 1 FROM facts g WHERE g.superseded_by=f.id)
        AND NOT EXISTS (SELECT 1 FROM open_loops l WHERE l.fact_id=f.id)
-       AND ${notWithdrawnFactSql({ subjectSql: "(w.subject='*' OR w.subject=f.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' })}
+       AND ${notWithdrawnFactSql({ subjectSql: entityWithdrawalSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' })}
      LIMIT $5`, [sourceIds, SEGMENT_SOURCE, `%${EPOCH_SEGMENT_MARKER}%`, LABEL_LINE_SQL, cap + 1, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE]);
   return { count: Math.min(rows.length, cap), capped: rows.length > cap };
 }

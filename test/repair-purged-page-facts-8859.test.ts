@@ -113,7 +113,7 @@ async function edgeCases(engine: BrainEngine) {
     return Number(row!.id);
   };
   const withdrawn = await old('A withdrawn example claim', PURGED);
-  await legacy(engine, "INSERT INTO fact_withdrawals (source_id, visibility, fact_hash) VALUES ('default', 'private', gbrain_fact_fingerprint($1))", ['A withdrawn example claim']);
+  await legacy(engine, "INSERT INTO fact_withdrawals (source_id, visibility, fact_hash, marks) VALUES ('default', 'private', gbrain_fact_fingerprint($1), '*')", ['A withdrawn example claim']);
   const referenced = await old('A replaced example claim', PURGED);
   await fact(engine, 'Its replacement', LIVE, { superseded_by: referenced, source: 'mcp:remember' });
   const looped = await old('An example commitment', PURGED);

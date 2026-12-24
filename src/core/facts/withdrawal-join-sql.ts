@@ -15,9 +15,16 @@
  *    `(source_id, visibility)`-only Merge Anti Join impossible on an unanalyzed
  *    `fact_withdrawals` table. Point lookups and correlated SubPlans pass
  *    `keyMatch: 'equal'` (also the default for `isWithdrawnFactSql`) to keep
- *    the leading `(source_id, visibility)` prefix in `fact_withdrawals_pkey`
+ *    the leading `(source_id, visibility)` prefix in `fact_withdrawals_claim_idx`
  *    Index Cond.
  */
+
+import { readLedgerMarksSql } from './ledger-marks-read.ts';
+
+/** `subjectSql` for a withdrawal `w` of fact `f`'s claim under every subject or the fact's entity. */
+export function entityWithdrawalSql(w: string, f: string): string {
+  return `(${w}.subject = '*' OR ${w}.subject = ${f}.entity_slug) AND ${readLedgerMarksSql(w, `${f}.fact`)}`;
+}
 
 export function factFingerprintsLateralSql(factAlias = 'f', fpAlias = 'fp'): string {
   return `CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(${factAlias}.fact) AS fp, gbrain_fact_fingerprint_v1(${factAlias}.fact) AS fp_v1 OFFSET 0) ${fpAlias}`;
@@ -26,6 +33,7 @@ export function factFingerprintsLateralSql(factAlias = 'f', fpAlias = 'fp'): str
 export interface FactWithdrawalMatchOpts {
   factAlias?: string;
   withdrawalAlias?: string;
+  /** Which subjects and spellings `w` covers: `withdrawalCoversRowSql` or `entityWithdrawalSql`, both of which test the marks. */
   subjectSql: string;
   fpExpr?: string;
   fpV1Expr?: string;
@@ -33,7 +41,7 @@ export interface FactWithdrawalMatchOpts {
   /**
    * Optional constant source_id SQL expression (e.g. '$1') when the outer query
    * already pins `f.source_id = $1`. Emits `w.source_id = <sourceIdExpr>` so
-   * Postgres narrows fact_withdrawals to that single source via its PK prefix
+   * Postgres narrows fact_withdrawals to that single source via that index's prefix
    * without making source_id a join key against `f`.
    */
   sourceIdExpr?: string;
@@ -42,7 +50,7 @@ export interface FactWithdrawalMatchOpts {
    * with IS NOT DISTINCT FROM so w.fact_hash is the sole hash-/merge-joinable
    * equality in multi-row anti-joins.
    * 'equal' (default for isWithdrawnFactSql; explicit opt-in for point UPDATEs
-   * and correlated SubPlans): compares with = so fact_withdrawals_pkey keeps
+   * and correlated SubPlans): compares with = so fact_withdrawals_claim_idx keeps
    * its leading (source_id, visibility) Index Cond.
    */
   keyMatch?: 'distinct' | 'equal';

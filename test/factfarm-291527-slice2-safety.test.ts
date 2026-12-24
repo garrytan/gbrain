@@ -220,9 +220,9 @@ for (const backend of testBackends()) {
       expect(await activeFactsFor(ALICE)).toHaveLength(0);
     });
 
-    test('FF-9d: undoing one of two facts that only differ in a sign is refused, because the withdrawal would end both', async () => {
-      await seedConversationPage('conversations/ff9-collision', 'Clock drift threshold is -5ms and 5ms.');
-      await engine.insertFacts(['Clock drift threshold is -5ms.', 'Clock drift threshold is 5ms.'].map((fact, i) => (
+    test('FF-9d: undoing one of two facts that only differ in a comma is refused, because the withdrawal would end both', async () => {
+      await seedConversationPage('conversations/ff9-collision', 'Clock drift is seen, twice by Bob and seen twice by Bob.');
+      await engine.insertFacts(['Clock drift is seen, twice by Bob.', 'Clock drift is seen twice by Bob.'].map((fact, i) => (
         { entity_slug: NORTHWIND, fact, kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: 'conversations/ff9-collision', row_num: i + 1 })), { source_id: SRC });
       await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
       const ctx = localCtx();
@@ -231,6 +231,19 @@ for (const backend of testBackends()) {
       for (const item of items) expect((await undoItems(engine, ctx, [SRC], [Number(item.id)], 'remove one'))[0]!.status).toBe('refused');
       expect(await activeFactsFor(NORTHWIND)).toHaveLength(2);
       expect(await tombstoneCount()).toBe(0);
+    });
+
+    test('FF-9d: undoing one of two facts that only differ in a sign keeps the other', async () => {
+      await seedConversationPage('conversations/ff9-collision', 'Clock drift threshold is -5ms and 5ms.');
+      await engine.insertFacts(['Clock drift threshold is -5ms.', 'Clock drift threshold is 5ms.'].map((fact, i) => (
+        { entity_slug: NORTHWIND, fact, kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: 'conversations/ff9-collision', row_num: i + 1 })), { source_id: SRC });
+      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
+      const ctx = localCtx();
+      const items = (await readLearned(engine, ctx, { sourceIds: [SRC], limit: 20 })).items.filter(i => i.kind === 'fact_added');
+      expect(items).toHaveLength(2);
+      expect((await undoItems(engine, ctx, [SRC], [Number(items[0]!.id)], 'remove one'))[0]!.status).toBe('undone');
+      expect(await activeFactsFor(NORTHWIND)).toHaveLength(1);
+      expect(items[0]!.text).not.toContain((await activeFactsFor(NORTHWIND))[0]!.fact);
     });
 
     test('FF-9e (remote=true): non-owner remote learned_undo fails closed on duplicate cluster without leaking hidden sibling fact IDs', async () => {
@@ -468,24 +481,15 @@ for (const backend of testBackends()) {
       expect((await publishConv(SRC, 'conversations/drift', [row], { scope: 'full' })).duplicates_skipped).toBe(0);
       expect((await recallActive(BOB)).facts.map(f => f.fact).sort()).toEqual(['Clock drift was -5ms', 'Clock drift was 5ms']);
 
-      const purge = () => call('delete_page', { slug: 'conversations/drift', force: true, purge: true });
-      const [kept] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact = 'Clock drift was 5ms'");
-      const refused = await purge();
-      expect([refused.isError, refused.text.includes(`purge_similar: purging conversations/drift would also remove fact #${kept!.id} `)]).toEqual([true, true]);
-      expect(await tombstoneCount()).toBe(0);
+      expect((await call('delete_page', { slug: 'conversations/drift', force: true, purge: true })).isError).toBe(false);
       await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
       expect((await call('get_page', { slug: BOB })).text).toContain('Clock drift was 5ms');
-      expect((await recallActive(BOB)).facts.map(f => f.fact).sort()).toEqual(['Clock drift was -5ms', 'Clock drift was 5ms']);
-
-      // In other words first, as the refusal says; then the purge removes only the page's own fact.
-      expect((await rememberFor('Clock drift was plus 5ms', BOB, { replaces: String(kept!.id) })).status).toBe('superseded');
-      expect((await purge()).isError).toBe(false);
-      await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
-      expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was plus 5ms']);
+      expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was 5ms']);
+      expect((await call('remember', { fact: 'Clock drift was -5ms', entity: BOB, visibility: 'world', provenance: 'user-manual' })).text).toContain('purged_content');
     });
 
     // Deleting a page for 72 hours expires its facts, and restoring it brings them back unless their claim was forgotten or purged.
-    for (const how of ['purge', 'forget'] as const) test(`a ${how} stops before it takes the opposite fact of a deleted page that can still be restored`, async () => {
+    for (const how of ['purge', 'forget'] as const) test(`a ${how} leaves the opposite fact of a deleted page, which a restore brings back`, async () => {
       const talk = `conversations/drift-${how}`;
       const fence = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Clock drift was -5ms | fact | 1.0 | world | medium | | | manual | |\n';
       await importFromContent(engine, BOB, `---\ntype: person\ntitle: Bob Example\n---\n\nBob Example works on design.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n${fence}<!--- gbrain:facts:end -->\n`, { noEmbed: true, sourceId: SRC });
@@ -498,21 +502,52 @@ for (const backend of testBackends()) {
       expect(await engine.executeRaw('SELECT id FROM facts WHERE id = $1 AND expired_at IS NOT NULL', [kept!.id])).toHaveLength(1);
 
       const take = () => (how === 'purge' ? call('delete_page', { slug: talk, force: true, purge: true }) : call('forget', { id: String(spoken!.id) }));
+      expect((await take()).isError).toBe(false);
+      expect((await call('restore_page', { slug: BOB, force: true })).text).toContain('restored');
+      await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
+      expect((await call('get_page', { slug: BOB })).text).toContain('| Clock drift was -5ms |');
+      expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was -5ms']);
+    });
+
+    test('a forget stops before it takes a fact with another comma from a deleted page that can still be restored', async () => {
+      const talk = 'conversations/drift-comma';
+      const fence = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Clock drift was seen, twice by Bob | fact | 1.0 | world | medium | | | manual | |\n';
+      await importFromContent(engine, BOB, `---\ntype: person\ntitle: Bob Example\n---\n\nBob Example works on design.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n${fence}<!--- gbrain:facts:end -->\n`, { noEmbed: true, sourceId: SRC });
+      await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
+      await seedConversationPage(talk, 'Clock drift was seen twice by Bob');
+      await engine.insertFacts([{ entity_slug: BOB, fact: 'Clock drift was seen twice by Bob', kind: 'fact', visibility: 'world', source: CONV_SOURCE, source_markdown_slug: talk, row_num: 1 }], { source_id: SRC });
+      const [kept, spoken] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts ORDER BY fact = 'Clock drift was seen twice by Bob'");
+      expect((await call('delete_page', { slug: BOB, force: true })).isError).toBe(false);
+      await runExtractFacts(engine, { sourceId: SRC });
+      expect(await engine.executeRaw('SELECT id FROM facts WHERE id = $1 AND expired_at IS NOT NULL', [kept!.id])).toHaveLength(1);
+
+      const take = () => call('forget', { id: String(spoken!.id) });
       const refused = await take();
-      expect([refused.isError, refused.text.includes(`${how === 'purge' ? 'purge' : 'claim'}_similar`), refused.text.includes(`#${kept!.id}`), refused.text.includes(BOB)]).toEqual([true, true, true, true]);
+      expect([refused.isError, refused.text.includes('claim_similar'), refused.text.includes(`#${kept!.id}`), refused.text.includes(BOB)]).toEqual([true, true, true, true]);
       expect(await tombstoneCount()).toBe(0);
       expect(await engine.executeRaw('SELECT 1 FROM fact_withdrawals')).toEqual([]);
 
       expect((await call('restore_page', { slug: BOB, force: true })).text).toContain('restored');
       await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
-      expect((await call('get_page', { slug: BOB })).text).toContain('| Clock drift was -5ms |');
-      expect((await recallActive(BOB)).facts.map(f => f.fact)).toContain('Clock drift was -5ms');
+      expect((await call('get_page', { slug: BOB })).text).toContain('| Clock drift was seen, twice by Bob |');
+      expect(await engine.executeRaw('SELECT id FROM facts WHERE id = $1 AND expired_at IS NULL', [kept!.id])).toHaveLength(1);
 
       // In other words first, as the refusal says; then nothing stands in the way.
-      expect((await rememberFor('Clock drift was minus 5ms', BOB, { replaces: String(kept!.id) })).status).toBe('superseded');
+      expect((await rememberFor('Clock drift was seen two times', BOB, { replaces: String(kept!.id) })).status).toBe('superseded');
       expect((await take()).isError).toBe(false);
       await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
-      expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was minus 5ms']);
+      expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was seen two times']);
+    });
+
+    test('a private fact that was forgotten does not retire the shared one with the other sign when its conversation is read again', async () => {
+      const talk = 'conversations/drift-shared';
+      await seedConversationPage(talk, 'Clock drift was 5ms');
+      const spoken = [{ entity_slug: BOB, fact: 'Clock drift was 5ms', kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE }];
+      await publishConv(SRC, talk, spoken, { scope: 'full' });
+      const { id } = JSON.parse((await call('remember', { fact: 'Clock drift was -5ms', entity: BOB, visibility: 'private', provenance: 'chat' })).text);
+      expect((await call('forget', { id: String(id) })).isError).toBe(false);
+      await publishConv(SRC, talk, [...spoken, { ...spoken[0]!, fact: 'Bob fixed the clock' }], { scope: 'full' });
+      expect((await activeFactsFor(BOB)).map(f => f.fact).sort()).toEqual(['Bob fixed the clock', 'Clock drift was 5ms']);
     });
 
     test('a forgotten fact on a deleted page does not stop the purge of its opposite', async () => {
@@ -521,12 +556,12 @@ for (const backend of testBackends()) {
       await seedConversationPage('conversations/two', 'Clock drift was 5ms');
       const { ids: [first] } = await engine.insertFacts([row('Clock drift was -5ms', 'conversations/one')], { source_id: SRC });
       const { ids: [second] } = await engine.insertFacts([row('Clock drift was 5ms', 'conversations/two')], { source_id: SRC });
-      expect((await call('forget', { id: String(first), also: [String(second)] })).isError).toBe(false);
+      expect((await call('forget', { id: String(first) })).isError).toBe(false);
       expect((await call('delete_page', { slug: 'conversations/one', force: true })).isError).toBe(false);
-      expect((await call('delete_page', { slug: 'conversations/two', force: true, purge: true })).text).not.toContain('purge_similar');
+      expect((await call('delete_page', { slug: 'conversations/two', force: true, purge: true })).isError).toBe(false);
     });
 
-    test('AS-BEFORE-2: recall shows both facts since #13216; repair offers one of them and says that it differs, and since #13216 a forget ends both only when told to', async () => {
+    test('AS-BEFORE-2: recall shows both facts since #13216; repair offers one of them and says that it differs, and a forget ends only the one it names', async () => {
       const seed = async () => {
         await engine.executeRaw('DELETE FROM facts');
         return (await engine.insertFacts(['Clock drift was -5ms', 'Clock drift was 5ms'].map((fact, i) => ({ entity_slug: ALICE, fact, kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: ALICE, row_num: i + 1 })), { source_id: SRC })).ids;
@@ -534,11 +569,10 @@ for (const backend of testBackends()) {
       let ids = await seed();
       expect((await recallActive(ALICE)).facts).toHaveLength(2);
       expect((await findDuplicateFacts(engine, [SRC])).map(g => [g.class, g.retire.length, g.different])).toEqual([['same_entity', 1, [Number(ids[1])]]]);
-      const refused = await call('forget', { id: String(ids[0]) });
-      expect([refused.isError, refused.text.includes('claim_similar')]).toEqual([true, true]);
-      expect(await activeFactsFor(ALICE)).toHaveLength(2);
-      expect((await call('forget', { id: String(ids[0]), also: [String(ids[1])] })).isError).toBe(false);
-      expect(await activeFactsFor(ALICE)).toHaveLength(0);
+      for (const left of [1, 0]) {
+        expect((await call('forget', { id: String(ids[1 - left]) })).isError).toBe(false);
+        expect(await activeFactsFor(ALICE)).toHaveLength(left);
+      }
       await engine.executeRaw('DELETE FROM fact_withdrawals');
       ids = await seed();
       const dry = JSON.parse((await call('purge_fact', { id: ids[0]!, dry_run: true })).text) as Record<string, unknown>;

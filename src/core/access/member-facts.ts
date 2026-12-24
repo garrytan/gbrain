@@ -22,6 +22,7 @@ import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pendin
 import { factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { ACCESS_TABLES_READABLE_SQL, factDerivationInputGuardSql, factDerivationInputPageMatchSql, factDerivationInputPagesExistSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factRenamedOriginPageArmsSql, ORIGIN_AUX_TABLES_READABLE_SQL, pagePolicyColsSql, PAGES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
+import { readLedgerMarksSql } from '../facts/ledger-marks-read.ts';
 import { ownedMemoryPageRowSql, unbackedEntitySql, withdrawalCoversRowSql, withdrawalReachedRowSql } from '../facts/withdrawal-schema.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX, normalizeReaders, SCOPE_PAGE_SLUG } from './principals.ts';
@@ -252,12 +253,12 @@ export function factWithdrawalSubjectSql(alias: string): string {
  * its member saved since, checked against the claims that member reads.
  */
 export function withdrawalCoversFactSql(w: string, f: string): string {
-  return withdrawalCoversRowSql(w, f);
+  return withdrawalCoversRowSql(w, f, undefined, readLedgerMarksSql(w, `${f}.fact`));
 }
 
 /** Whether withdrawal row `w` expired fact `f` when it was made (recordFactWithdrawal's reach), as SQL: every subject ('*'), the fact's entity, any subject but an owned memory page for an unbacked entity, or the owned memory page it sits on. */
 export function withdrawalReachedFactSql(w: string, f: string): string {
-  return withdrawalReachedRowSql(w, f);
+  return withdrawalReachedRowSql(w, f, undefined, readLedgerMarksSql(w, `${f}.fact`));
 }
 
 /** The owned memory page a claim is checked on for withdrawals, or null: `slug` when it is one, so a page-scoped withdrawal applies there alone. */

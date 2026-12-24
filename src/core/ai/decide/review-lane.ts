@@ -35,7 +35,7 @@ import { projectionEligibleSql } from '../../eligibility/sql.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
 import { remoteProvenanceFloorSql, withoutCallerAccess } from '../../search/private-visibility.ts';
-import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../../facts/withdrawal-join-sql.ts';
+import { entityWithdrawalSql, factFingerprintsLateralSql, isWithdrawnFactSql } from '../../facts/withdrawal-join-sql.ts';
 import { flushDecideWrites, hmacRef, listCalibrations, receiptSalt, recentResolvedModels } from './store.ts';
 import { DecideError, partialOf, type ChoiceAnswer, type DecideQuestion, type EvidenceItem } from './types.ts';
 
@@ -164,7 +164,7 @@ export async function requeueWithdrawnAnchorsNear(engine: BrainEngine, sourceId:
       WHERE n.id = $1 AND n.source_id = $2 AND c.expired_at IS NOT NULL
         AND c.embedding IS NOT NULL AND n.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
         AND (1 - (c.embedding <=> n.embedding)) >= $3
-        AND ${isWithdrawnFactSql({ factAlias: 'c', subjectSql: "(w.subject = '*' OR w.subject = c.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })}
+        AND ${isWithdrawnFactSql({ factAlias: 'c', subjectSql: entityWithdrawalSql('w', 'c'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })}
       ORDER BY c.embedding <=> n.embedding, c.id LIMIT 2`, [factId, sourceId, CONFLICT_MIN_COSINE]);
   for (const r of rows) {
     await engine.executeRaw(`INSERT INTO decide_review_queue(kind,source_id,a_ref) VALUES ('withdraw',$1,$2)

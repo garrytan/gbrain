@@ -144,7 +144,8 @@ function buildVisibilityClause(opts: {
   return { sql: parts.join(' '), params };
 }
 
-const NOT_WITHDRAWN_SQL = notWithdrawnFactSql({
+/** Built per read, not at load: its text depends on the brain's schema version (ledger-marks-read.ts). */
+const notWithdrawnSql = () => notWithdrawnFactSql({
   subjectSql: withdrawalCoversFactSql('w', 'f'),
   sourceIdExpr: '$1',
   fpExpr: 'fp.fp',
@@ -212,7 +213,7 @@ export async function findCrossEntityDuplicates(
          AND (f.valid_until IS NULL OR f.valid_until > now())
          AND gbrain_fact_fingerprint(f.fact) = gbrain_fact_fingerprint($4)
          AND f.source != ALL($5::text[])
-         AND ${NOT_WITHDRAWN_SQL}
+         AND ${notWithdrawnSql()}
          ${visExact.sql}
        ORDER BY f.id DESC
        LIMIT ${EXACT_CANDIDATE_LIMIT}`,
@@ -289,7 +290,7 @@ export async function findCrossEntityDuplicates(
          AND vector_dims(f.embedding) = $5
          AND (f.embedding <=> $7::vector) <= ${COARSE_DISTANCE_CEILING}
          AND f.source != ALL($6::text[])
-         AND ${NOT_WITHDRAWN_SQL}
+         AND ${notWithdrawnSql()}
          ${visSemantic.sql}
        ORDER BY 1 - (f.embedding <=> $7::vector) DESC, f.id DESC
        LIMIT ${SEMANTIC_CANDIDATE_LIMIT}`,

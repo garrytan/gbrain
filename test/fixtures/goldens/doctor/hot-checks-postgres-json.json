@@ -1595,7 +1595,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1604 column(s) verified against live schema",
+            "message": "1610 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -7786,7 +7786,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1604 column(s) verified against live schema",
+            "message": "1610 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"

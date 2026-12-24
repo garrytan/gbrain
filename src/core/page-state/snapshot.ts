@@ -1,4 +1,5 @@
 import { fenceClaimHashes, overlayWithdrawalBody } from '../facts/withdrawal-overlay.ts';
+import { ledgerMarksColumnSql } from '../facts/withdrawal-schema.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import type { ReadQuery } from '../search/read-enrichment.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -6,6 +7,9 @@ import { pageHasMarkedTakeSql } from '../eligibility/sql.ts';
 import { rowToPage } from '../utils.ts';
 import type { GlobalPurgeMarker, PageSnapshot, PageSnapshotOptions, PageWithdrawal } from './types.ts';
 import { PageSnapshotAmbiguousError, REVISION_BACKFILL_PENDING } from './types.ts';
+
+/** A PageWithdrawal as JSON from a ledger subquery's `visibility`, `fact_hash`, `marks` and `at`. A row that covers every spelling carries no marks, so its JSON is what it was before v361. */
+export const ledgerRowSql = (extra = '') => `(jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'withdrawn_at',at${extra && `,${extra}`}) || CASE WHEN marks='*' THEN '{}'::jsonb ELSE jsonb_build_object('marks',marks) END)`;
 
 /**
  * Subject-'*' fact purges that name a fence row of the given DB-normalized
@@ -24,10 +28,9 @@ export async function resolveGlobalPurges(query: ReadQuery, sourceId: string, ma
   if (!marker || marker.count <= 0) return [];
   const hashes = fenceClaimHashes(normalizedTexts);
   if (!hashes.length) return [];
-  const rows = await query<{ w: PageWithdrawal }>(`SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,
-      'withdrawn_at',min(purged_at),'purged',true) AS w
-    FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[]) ${marker.world_only ? "AND visibility='world'" : ''}
-    GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`, [sourceId, hashes]);
+  const rows = await query<{ w: PageWithdrawal }>(`SELECT ${ledgerRowSql("'purged',true")} AS w
+    FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql('fact_purges')} AS marks,min(purged_at) AS at FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[]) ${marker.world_only ? "AND visibility='world'" : ''}
+      GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks`, [sourceId, hashes]);
   return rows.map(r => typeof r.w === 'string' ? JSON.parse(r.w) as PageWithdrawal : r.w);
 }
 
@@ -42,11 +45,10 @@ export async function resolveGlobalWithdrawals(query: ReadQuery, sourceId: strin
   if (!marker || marker.count <= 0) return [];
   const hashes = fenceClaimHashes(normalizedTexts);
   if (!hashes.length) return [];
-  const rows = await query<{ w: PageWithdrawal }>(`SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,
-      'withdrawn_at',min(withdrawn_at)) AS w
-    FROM fact_withdrawals WHERE source_id=$1 AND visibility IN (${marker.world_only ? "'world'" : "'private','world'"})
+  const rows = await query<{ w: PageWithdrawal }>(`SELECT ${ledgerRowSql()} AS w
+    FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql('fact_withdrawals')} AS marks,min(withdrawn_at) AS at FROM fact_withdrawals WHERE source_id=$1 AND visibility IN (${marker.world_only ? "'world'" : "'private','world'"})
       AND subject='*' AND fact_hash=ANY($2::text[])
-    GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`, [sourceId, hashes]);
+      GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks`, [sourceId, hashes]);
   return rows.map(r => typeof r.w === 'string' ? JSON.parse(r.w) as PageWithdrawal : r.w);
 }
 
@@ -59,8 +61,8 @@ function earlierTimestamp(a: string, b: string): string {
 /**
  * Merge a page's own withdrawals and purges with resolved subject-'*' rows,
  * keeping the earlier `withdrawn_at` when both page-scoped and '*'-scoped
- * withdrawals name the same `(visibility, fact_hash)`, ordered by visibility
- * then fact_hash with purge tombstones after withdrawals.
+ * withdrawals name the same `(visibility, fact_hash, marks)`, ordered by visibility,
+ * fact_hash and marks with purge tombstones after withdrawals.
  */
 export function mergeResolvedWithdrawals(own: PageWithdrawal[], globalWithdrawals: PageWithdrawal[], globalPurges: PageWithdrawal[]): PageWithdrawal[] {
   if (!globalWithdrawals.length) return globalPurges.length ? [...own, ...globalPurges] : own;
@@ -68,16 +70,17 @@ export function mergeResolvedWithdrawals(own: PageWithdrawal[], globalWithdrawal
   const ownPurged: PageWithdrawal[] = [];
   for (const w of own) {
     if (w.purged) { ownPurged.push(w); continue; }
-    byKey.set(`${w.visibility}\u0000${w.fact_hash}`, w);
+    byKey.set(`${w.visibility}\u0000${w.fact_hash}\u0000${w.marks ?? '*'}`, w);
   }
   for (const gw of globalWithdrawals) {
-    const key = `${gw.visibility}\u0000${gw.fact_hash}`;
+    const key = `${gw.visibility}\u0000${gw.fact_hash}\u0000${gw.marks ?? '*'}`;
     const prev = byKey.get(key);
     byKey.set(key, prev ? { ...prev, withdrawn_at: earlierTimestamp(prev.withdrawn_at, gw.withdrawn_at) } : gw);
   }
   const merged = [...byKey.values()].sort((a, b) =>
     a.visibility < b.visibility ? -1 : a.visibility > b.visibility ? 1
-      : a.fact_hash < b.fact_hash ? -1 : a.fact_hash > b.fact_hash ? 1 : 0);
+      : a.fact_hash < b.fact_hash ? -1 : a.fact_hash > b.fact_hash ? 1
+        : (a.marks ?? '*') < (b.marks ?? '*') ? -1 : (a.marks ?? '*') > (b.marks ?? '*') ? 1 : 0);
   return [...merged, ...ownPurged, ...globalPurges];
 }
 
@@ -178,14 +181,14 @@ async function readSnapshotStatement(query: ReadQuery, slug: string, opts?: Page
       THEN (SELECT string_agg(regexp_replace(lower(line), '[[:space:]]+', ' ', 'g'), chr(10) ORDER BY ord)
         FROM unnest(string_to_array(p.timeline,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_timeline
     FROM chosen p
-    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',w.visibility,'fact_hash',w.fact_hash,'withdrawn_at',w.withdrawn_at)
-      ORDER BY w.visibility,w.fact_hash) FROM (SELECT visibility,fact_hash,min(withdrawn_at) AS withdrawn_at
+    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(${ledgerRowSql()}
+      ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql('fact_withdrawals')} AS marks,min(withdrawn_at) AS at
         FROM fact_withdrawals WHERE source_id=p.source_id AND visibility IN (${opts?.excludePrivate ? "'world'" : "'private','world'"}) AND subject=p.slug
-        GROUP BY visibility,fact_hash) w), '[]'::jsonb)
-      || COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',x.visibility,'fact_hash',x.fact_hash,'withdrawn_at',x.purged_at,'purged',true)
-        ORDER BY x.visibility,x.fact_hash) FROM (SELECT visibility,fact_hash,min(purged_at) AS purged_at
+        GROUP BY 1,2,3) l), '[]'::jsonb)
+      || COALESCE((SELECT jsonb_agg(${ledgerRowSql("'purged',true")}
+        ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql('fact_purges')} AS marks,min(purged_at) AS at
           FROM fact_purges WHERE source_id=p.source_id AND subject=p.slug
-          ${opts?.excludePrivate ? "AND visibility='world'" : ''} GROUP BY visibility,fact_hash) x), '[]'::jsonb) AS snapshot_withdrawals,
+          ${opts?.excludePrivate ? "AND visibility='world'" : ''} GROUP BY 1,2,3) l), '[]'::jsonb) AS snapshot_withdrawals,
       (SELECT jsonb_build_object('count',count(*),'latest',max(gw.withdrawn_at)) FROM fact_withdrawals gw WHERE gw.source_id=p.source_id
         AND gw.visibility IN (${opts?.excludePrivate ? "'world'" : "'private','world'"}) AND gw.subject='*') AS snapshot_global_withdrawals,
       (SELECT jsonb_build_object('count',count(*),'latest',max(g.purged_at)) FROM fact_purges g WHERE g.source_id=p.source_id AND g.subject='*'

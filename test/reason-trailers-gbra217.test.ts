@@ -544,7 +544,7 @@ describe('A7: a claim whose spacing a stored reason folded', () => {
       expect((await reasonsOf(engine, s.id, 'notes/a')).reasons).toEqual([`Changed after ${folded} leaked.`]);
       const [row] = await engine.executeRaw<PurgeTarget>(`INSERT INTO facts(source_id,fact,entity_slug,visibility,source,source_markdown_slug,row_num)
         VALUES ($1,$2,NULL,'world','test',NULL,1) RETURNING id,source_id,visibility,fact,entity_slug,source_markdown_slug,
-        gbrain_fact_fingerprint(fact) AS fact_hash,embedding::text AS embedding,embedding_model`, [s.id, claim]);
+        gbrain_fact_fingerprint(fact) AS fact_hash,gbrain_fact_marks(fact) AS marks,embedding::text AS embedding,embedding_model`, [s.id, claim]);
       const target = { ...row!, id: Number(row!.id) };
       expect(target.fact).toBe(claim);
       const effect = await gitEffect(engine, s.id, 'queued', { version: 2, commit_line: `notes/a.md: Changed after ${folded} leaked.`,
@@ -572,7 +572,7 @@ describe('A7: a claim whose spacing a stored reason folded', () => {
       expect((second.outcome ?? second).reason_recorded).toMatchObject({ reason: `Board asked because ${folded} leaked.`, git: 'no_repository' });
       const [held] = await engine.executeRaw<PurgeTarget>(`INSERT INTO facts(source_id,fact,entity_slug,visibility,source,source_markdown_slug,row_num)
         VALUES ('default',$1,NULL,'world','test',NULL,1) RETURNING id,source_id,visibility,fact,entity_slug,source_markdown_slug,
-        gbrain_fact_fingerprint(fact) AS fact_hash,embedding::text AS embedding,embedding_model`, [claim]);
+        gbrain_fact_fingerprint(fact) AS fact_hash,gbrain_fact_marks(fact) AS marks,embedding::text AS embedding,embedding_model`, [claim]);
       const heldTarget = { ...held!, id: Number(held!.id) };
       const heldPlan = await planFactPurge(engine, heldTarget, false);
       expect(heldPlan.requests).toHaveLength(1);

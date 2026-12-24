@@ -50,7 +50,7 @@ export async function readSourceLocalPath(exec: Raw, sourceId: string): Promise<
 
 export async function readFactWithdrawalClaim(exec: Raw, spec: FactWithdrawalClaimSpec): Promise<FactWithdrawalClaim | null> {
   const [row] = await rows<FactWithdrawalClaim>(exec,
-    sqlFragment`SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,${trustedSql(factWithdrawalSubjectSql('facts'))} AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=${spec.id} AND source_id=${spec.sourceId}
+    sqlFragment`SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,gbrain_fact_marks(fact) AS marks,${trustedSql(factWithdrawalSubjectSql('facts'))} AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=${spec.id} AND source_id=${spec.sourceId}
       AND NOT ${trustedSql(outcomeMarkerSql('facts'))} AND (${spec.worldOnly}::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=${spec.memberPage}::text))${trustedSql(spec.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : '')}${trustedSql(spec.lock ? ' FOR UPDATE' : '')}`);
   return row ?? null;
 }

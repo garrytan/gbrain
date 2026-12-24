@@ -62,7 +62,7 @@ import type { GBrainConfig } from '../config.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql } from '../access/member-facts.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { projectionEligibleSql, REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
@@ -70,7 +70,6 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
-import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, mergeGateTally, type GateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
@@ -132,6 +131,7 @@ import {
   type FactsReconcileDrainOpts,
   type FactsReconcileOutcome,
 } from '../facts/reconcile-watermark.ts';
+import { ledgerMarksSql } from '../facts/withdrawal-schema.ts';
 
 
 
@@ -365,7 +365,7 @@ async function filterPurgedExtractedFacts(
     }));
     const purged = await db.executeRaw<{ row_num: number }>(
       `WITH incoming AS MATERIALIZED (
-        SELECT i.row_num, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.claim) AS fp
+        SELECT i.row_num, i.visibility, i.entity_slug, i.claim, gbrain_fact_fingerprint(i.claim) AS fp
           FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer, claim text, visibility text, entity_slug text)
       )
       SELECT DISTINCT incoming.row_num
@@ -374,6 +374,7 @@ async function filterPurgedExtractedFacts(
           ON p.source_id = $1
          AND p.visibility = incoming.visibility
          AND p.fact_hash = incoming.fp
+         AND ${ledgerMarksSql('p', 'incoming.claim')}
          AND (p.subject IN ('*', $3::text) OR (incoming.entity_slug IS NOT NULL AND p.subject = incoming.entity_slug))`,
       [sourceId, JSON.stringify(payload), slug],
     );
@@ -406,7 +407,7 @@ async function filterRederiveHiddenInserts(
   }));
   const hidden = await db.executeRaw<{ row_num: number }>(
     `WITH incoming AS MATERIALIZED (
-      SELECT i.row_num, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.claim) AS fp
+      SELECT i.row_num, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_marks(i.claim) AS marks
         FROM jsonb_to_recordset($3::text::jsonb) AS i(row_num integer, claim text, visibility text, entity_slug text)
     )
     SELECT DISTINCT incoming.row_num
@@ -415,6 +416,7 @@ async function filterRederiveHiddenInserts(
         ON f.source_id = $1
        AND f.source_markdown_slug = $2
        AND gbrain_fact_fingerprint(f.fact) = incoming.fp
+       AND gbrain_fact_marks_cover(incoming.marks, gbrain_fact_marks(f.fact))
       LEFT JOIN pages p
         ON p.source_id = $1
        AND p.slug = $2
@@ -434,6 +436,7 @@ async function filterRederiveHiddenInserts(
                 WHERE fp.source_id = f.source_id
                   AND fp.visibility = f.visibility
                   AND fp.fact_hash = gbrain_fact_fingerprint(f.fact)
+                  AND ${ledgerMarksSql('fp', 'f.fact')}
                   AND (fp.subject IN ('*', $2::text) OR (incoming.entity_slug IS NOT NULL AND fp.subject = incoming.entity_slug))
              )
            )
@@ -445,6 +448,7 @@ async function filterRederiveHiddenInserts(
            AND live.visibility = incoming.visibility
            AND live.expired_at IS NULL
            AND gbrain_fact_fingerprint(live.fact) = incoming.fp
+           AND gbrain_fact_marks(live.fact) = incoming.marks
            AND ${REDERIVE_READABLE_SQL}
            AND NOT EXISTS (
              SELECT 1 FROM needs_rederive nr2
@@ -673,6 +677,7 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
               WHERE p.source_id = f.source_id
                 AND p.visibility IN (f.visibility, u.visibility)
                 AND p.fact_hash = gbrain_fact_fingerprint(f.fact)
+                AND ${ledgerMarksSql('p', 'f.fact')}
                 AND (
                   p.subject IN ('*', $3::text)
                   OR (f.entity_slug IS NOT NULL AND p.subject = f.entity_slug)

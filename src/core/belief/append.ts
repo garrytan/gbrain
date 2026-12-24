@@ -10,6 +10,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { OWNER_TIER_FLOOR, TRUST_TIER_RANK, isTrustTier } from '../trust/tier.ts';
 import { CARRYING_FIELDS, REDACTION_MARKER, canonicalJson, eventKeyHex, fieldHash, valueHash } from './keys.ts';
+import { ledgerMarksSql } from '../facts/withdrawal-schema.ts';
 
 export type BeliefOrigin = 'live' | 'unmanaged' | 'baseline' | 'backfill' | 'reconcile';
 export interface BeliefEventDraft {
@@ -73,14 +74,19 @@ export function orderDrafts(drafts: BeliefEventDraft[]): BeliefEventDraft[] {
 const isOwnerWrite = (ctx: AppendContext) => ctx.ownerEdit === true && ctx.remote === false && isTrustTier(ctx.writerTier)
   && TRUST_TIER_RANK[ctx.writerTier] >= TRUST_TIER_RANK[OWNER_TIER_FLOOR];
 
-/** Tombstoned fingerprints among the drafts' asserting events (fact_purges/take_purges match rules, subject '*' included). */
+const claimText = (d: BeliefEventDraft) => (d.value?.fact ?? d.value?.claim ?? null) as string | null;
+
+/** Tombstoned claims (fingerprint, `|`, text) among the drafts' asserting events (fact_purges/take_purges match rules, subject '*' included). */
 async function tombstoned(tx: BrainEngine, sourceId: string, drafts: BeliefEventDraft[]): Promise<Set<string>> {
   const facts = drafts.filter(d => d.subjectKind === 'fact' && d.claimFp && ASSERTING.test(d.eventType));
   const takes = drafts.filter(d => d.subjectKind === 'take' && d.claimFp && ASSERTING.test(d.eventType));
   if (!facts.length && !takes.length) return new Set();
-  const rows = await tx.executeRaw<{ fp: string }>(`SELECT fact_hash AS fp FROM fact_purges WHERE source_id = $1 AND fact_hash = ANY($2::text[])
-    UNION SELECT claim_hash AS fp FROM take_purges WHERE source_id = $1 AND claim_hash = ANY($3::text[])`,
-  [sourceId, facts.map(d => d.claimFp!), takes.map(d => d.claimFp!)]);
+  const claims = (of: BeliefEventDraft[]) => JSON.stringify(of.map(d => ({ fp: d.claimFp, claim: claimText(d) })));
+  const rows = await tx.executeRaw<{ fp: string }>(`SELECT p.fact_hash || '|' || COALESCE(d.claim, '') AS fp FROM jsonb_to_recordset($2::text::jsonb) d(fp text, claim text)
+      JOIN fact_purges p ON p.source_id = $1 AND p.fact_hash = d.fp AND (d.claim IS NULL OR ${ledgerMarksSql('p', 'd.claim')})
+    UNION SELECT p.claim_hash || '|' || COALESCE(d.claim, '') FROM jsonb_to_recordset($3::text::jsonb) d(fp text, claim text)
+      JOIN take_purges p ON p.source_id = $1 AND p.claim_hash = d.fp AND (d.claim IS NULL OR ${ledgerMarksSql('p', 'd.claim')})`,
+  [sourceId, claims(facts), claims(takes)]);
   return new Set(rows.map(r => r.fp));
 }
 
@@ -160,7 +166,7 @@ export async function appendBeliefEvents(tx: BrainEngine, input: BeliefEventDraf
   const { redacted: redactions, released } = ctx.purgesPossible === false ? { redacted: new Map<BeliefEventDraft, string[]>(), released: [] }
     : await applyRedactions(tx, sourceId, ordered, ctx);
   const rows = [...ordered, ...(dropReleaseEvents ? [] : released)].map((d, ord) => {
-    const purged = d.purged === true || (!!d.claimFp && purgedFps.has(d.claimFp) && ASSERTING.test(d.eventType));
+    const purged = d.purged === true || (!!d.claimFp && purgedFps.has(`${d.claimFp}|${claimText(d) ?? ''}`) && ASSERTING.test(d.eventType));
     const value = purged ? null : d.value;
     return {
       event_key: eventKeyHex(ctx.publicationId, d.subjectKey, d.eventType), source_id: d.sourceId, source_incarnation: d.incarnation,

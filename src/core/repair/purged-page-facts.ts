@@ -38,7 +38,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
-import { factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
+import { entityWithdrawalSql, factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan } from './core.ts';
 
 export const PURGED_PAGE_FACTS_INTENT = 'managed_maintenance_expire_purged_page_facts';
@@ -73,7 +73,7 @@ const CANDIDATE_WHERE = `f.source_id = ANY($1::text[]) AND f.expired_at IS NULL 
      AND ${HEAD} <> '' AND ${HEAD} !~ '[[:space:]]' AND (strpos(${HEAD}, '/') > 0 OR ${PURGED_SQL})
      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = ${HEAD})`;
 const EXCLUDED_SQL = {
-  withdrawn: isWithdrawnFactSql({ subjectSql: "(w.subject = '*' OR w.subject = f.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' }),
+  withdrawn: isWithdrawnFactSql({ subjectSql: entityWithdrawalSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' }),
   superseded: 'f.superseded_by IS NOT NULL',
   referenced: 'EXISTS (SELECT 1 FROM facts g WHERE g.superseded_by = f.id)',
   open_loop: 'EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id = f.id)',
@@ -113,7 +113,7 @@ export async function countPurgedPageFacts(db: BrainEngine, sourceIds: string[],
     SELECT f.id, f.source_id, f.fact, f.context, f.entity_slug, f.visibility, f.superseded_by, f.created_at FROM facts f
      WHERE f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.source_markdown_slug IS NULL AND f.source IN (${SOURCES})
        AND ${HEAD} <> '' AND ${HEAD} !~ '[[:space:]]' AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = ${HEAD}))
-    SELECT ${PURGED_SQL} AS purged FROM f ${factFingerprintsLateralSql('f', 'fp')} WHERE (strpos(${HEAD}, '/') > 0 OR ${PURGED_SQL}) AND ${notWithdrawnFactSql({ subjectSql: "(w.subject = '*' OR w.subject = f.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' })} AND NOT (${EXCLUDED_SQL.superseded} OR ${EXCLUDED_SQL.referenced} OR ${EXCLUDED_SQL.open_loop}) LIMIT $2`,
+    SELECT ${PURGED_SQL} AS purged FROM f ${factFingerprintsLateralSql('f', 'fp')} WHERE (strpos(${HEAD}, '/') > 0 OR ${PURGED_SQL}) AND ${notWithdrawnFactSql({ subjectSql: entityWithdrawalSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' })} AND NOT (${EXCLUDED_SQL.superseded} OR ${EXCLUDED_SQL.referenced} OR ${EXCLUDED_SQL.open_loop}) LIMIT $2`,
     [sourceIds, cap + 1]);
   const kept = rows.slice(0, cap);
   return { evidenced: kept.filter(r => r.purged).length, ambiguous: kept.filter(r => !r.purged).length, capped: rows.length > cap };

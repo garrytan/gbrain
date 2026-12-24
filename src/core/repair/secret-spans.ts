@@ -178,7 +178,7 @@ export function deleteChunksByIds(engine: BrainEngine, ids: number[]): Promise<u
 
 export function setRedactedPageFields(engine: BrainEngine, page: PageRow & { id: number }, title: string | null, frontmatter: Json, compiled: string, timeline: string): Promise<unknown[]> {
   requireLegacyPart5Sql(engine, 'setRedactedPageFields');
-  return engine.executeRaw('UPDATE pages SET title=$2,frontmatter=$3::text::jsonb,compiled_truth=$4,timeline=$5,content_hash=$6,updated_at=now() WHERE id=$1',
+  return engine.executeRaw(`UPDATE pages SET title=$2,frontmatter=$3::text::jsonb,compiled_truth=$4,timeline=$5,content_hash=$6,updated_at=CASE WHEN set_config('gbrain.ledger_marks','1',true)='1' THEN now() END WHERE id=$1`,
     [page.id, title, JSON.stringify(frontmatter), compiled, timeline, contentHash({ title, type: page.type, compiled_truth: compiled, timeline, frontmatter, tags: page.tags } as never)]);
 }
 

@@ -30,7 +30,7 @@ export interface QueuedPagePurgeRow { id: string; slug: string; page_id: number 
 
 export interface PurgePageBodyRow { content_hash: string | null; body_generation: number }
 
-export interface PageMirrorFactRow { fact_hash: string; visibility: string; subject: string }
+export interface PageMirrorFactRow { fact_hash: string; marks: string; visibility: string; subject: string }
 
 export interface PageCascadeCounts { chunks: number; versions: number; takes: number; timeline: number }
 
@@ -75,8 +75,8 @@ export async function deletePurgedPageFacts(engine: RawSql, sourceId: string, sl
 }
 
 export async function insertPageFactPurges(engine: RawSql, sourceId: string, slug: string, requestId: string, actor: string): Promise<void> {
-  const { text } = renderFragment(sqlFragment`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
-    SELECT DISTINCT source_id,visibility,COALESCE(entity_slug,'*'),gbrain_fact_fingerprint(fact),${trustedSql(P.p3)}::uuid,${trustedSql(P.p4)},'page purge'
+  const { text } = renderFragment(sqlFragment`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,marks,request_id,actor,reason)
+    SELECT DISTINCT source_id,visibility,COALESCE(entity_slug,'*'),gbrain_fact_fingerprint(fact),gbrain_fact_marks(fact),${trustedSql(P.p3)}::uuid,${trustedSql(P.p4)},'page purge'
     FROM facts WHERE source_id=${trustedSql(P.p1)} AND ${trustedSql(pageFactsSql())} AND NOT ${trustedSql(outcomeMarkerSql('facts'))} ON CONFLICT DO NOTHING`);
   await engine.executeRaw(text, [sourceId, slug, requestId, actor]);
 }
@@ -92,11 +92,11 @@ export async function readPurgePageBody(engine: RawSql, pageId: number): Promise
 }
 
 export async function listPageMirrorFacts(engine: RawSql, sourceId: string, slug: string): Promise<PageMirrorFactRow[]> {
-  const { text } = renderFragment(sqlFragment`SELECT DISTINCT gbrain_fact_fingerprint(fact) AS fact_hash,
+  const { text } = renderFragment(sqlFragment`SELECT DISTINCT gbrain_fact_fingerprint(fact) AS fact_hash, gbrain_fact_marks(fact) AS marks,
     visibility, COALESCE(entity_slug,'*') AS subject FROM facts WHERE source_id=${trustedSql(P.p1)} AND ${trustedSql(pageFactsSql())} AND NOT ${trustedSql(outcomeMarkerSql('facts'))}`);
   const rows = await engine.executeRaw<PageMirrorFactRow>(text, [sourceId, slug]);
-  return rows.map(r => ({ fact_hash: r.fact_hash, visibility: r.visibility, subject: r.subject }))
-    .sort((a, b) => byText(a.fact_hash, b.fact_hash) || byText(a.visibility, b.visibility) || byText(a.subject, b.subject));
+  return rows.map(r => ({ fact_hash: r.fact_hash, marks: r.marks, visibility: r.visibility, subject: r.subject }))
+    .sort((a, b) => byText(a.fact_hash, b.fact_hash) || byText(a.marks, b.marks) || byText(a.visibility, b.visibility) || byText(a.subject, b.subject));
 }
 
 export async function listPageMirrorTakeHashes(engine: RawSql, pageId: number): Promise<string[]> {

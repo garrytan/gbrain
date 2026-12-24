@@ -67,7 +67,7 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
     const linked = await runScoped(() => tx.executeRaw<{ id: number; entity_slug: string }>(`SELECT l.id,l.entity_slug FROM facts u
       JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
         AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
-        AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
+        AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact) AND gbrain_fact_marks_cover(gbrain_fact_marks(u.fact), gbrain_fact_marks(l.fact))
       WHERE u.id=$1 AND u.source_id=$2 AND ${projectionEligibleSql('facts', 'l', undefined)} AND ($3::boolean=false OR l.visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('l')} AND ${remoteEntityFloorSql('l', true)}` : ''}
       ORDER BY l.id LIMIT 5`, [id, sourceId, remote]));
     if (linked.length) {
@@ -83,11 +83,11 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
       ? `(${projectionEligibleSql('facts', 'l', undefined)} AND ${remoteProvenanceFloorSql('l')} AND ${remoteEntityFloorSql('l', true)})`
       : `(${projectionEligibleSql('facts', 'l', undefined)})`;
     return tx.executeRaw(`SELECT 1 FROM facts u
-    CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject) q
+    CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject, gbrain_fact_marks(u.fact) AS marks) q
     JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.id<>u.id AND l.expired_at IS NULL
       AND (((u.entity_slug IS NULL OR ${unbackedEntitySql('u')} OR l.entity_slug=u.entity_slug) AND (l.valid_until IS NULL OR l.valid_until > now()))
         OR ${withdrawalReachedFactSql('q', 'l')})
-      AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
+      AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact) AND gbrain_fact_marks_cover(q.marks, gbrain_fact_marks(l.fact))
     WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR (${withdrawnFactHiddenSql('l')} AND NOT ${visibleCopy})) LIMIT 1`, [id, sourceId]);
   });
   if (hidden.length) throw claimActiveElsewhere(id);
@@ -100,7 +100,7 @@ const claimActiveElsewhere = (id: number) => verbError('invalid_params',
 /** The same refusal for a member's forget on its own page: every copy that withdrawal would end must be one the member reads there. */
 export async function refuseMemberForgetReachingOtherCopies(tx: BrainEngine, sourceId: string, id: number, excludePrivate: boolean, ownPage: string, storedAuthority?: WriteAuthority): Promise<void> {
   const reached = await tx.executeRaw<{ id: number }>(`SELECT l.id FROM facts u
-    CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject) q
+    CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject, gbrain_fact_marks(u.fact) AS marks) q
     JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.id<>u.id AND l.expired_at IS NULL
       AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact) AND ${withdrawalReachedFactSql('q', 'l')}
     WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR ${withdrawnFactHiddenSql('l')})`, [id, sourceId]);
@@ -116,7 +116,7 @@ export async function refuseMemberForgetReachingOtherCopies(tx: BrainEngine, sou
  */
 export async function moreTrustedCopyTier(tx: BrainEngine, sourceId: string, id: number): Promise<TrustTier | null> {
   const copies = await tx.executeRaw<{ trust_tier: string }>(`SELECT DISTINCT facts.trust_tier FROM facts u
-    CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject) q
+    CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject, gbrain_fact_marks(u.fact) AS marks) q
     JOIN facts ON facts.source_id=u.source_id AND facts.visibility=u.visibility AND facts.id<>u.id AND facts.expired_at IS NULL
       AND gbrain_fact_fingerprint(facts.fact)=gbrain_fact_fingerprint(u.fact)
       AND ${withdrawalReachedFactSql('q', 'facts')}
@@ -134,7 +134,7 @@ export async function storedOwnerReader(engine: BrainEngine, authority: WriteAut
 }
 
 /**
- * A withdrawal ends every active fact with the claim's fingerprint, which ignores case and punctuation. An undo is about
+ * A withdrawal ends every active fact with the claim's fingerprint and signs, and those ignore case and other punctuation. An undo is about
  * one learned fact, so it is refused while another active fact would end with it. It names none of them: the reader may not see them.
  */
 export async function refuseUndoReachingOtherFacts(tx: BrainEngine, sourceId: string, id: number): Promise<void> {
@@ -145,9 +145,9 @@ export async function refuseUndoReachingOtherFacts(tx: BrainEngine, sourceId: st
 }
 
 /**
- * #13216: the fingerprint of a withdrawal ignores case and punctuation, so forgetting "is -5 degrees" would also end "is
- * 5 degrees", which a page save now keeps beside it. A forget is refused while it would end an active fact with other
- * text, unless the caller names each of them in `also`. `reads` limits a remote caller to the facts it can read: any other is not named, and `also` does not reach it.
+ * #13216: a withdrawal ignores case and all punctuation but signs (facts/claim-marks.ts), so forgetting "said no, more
+ * tests" would also end "said no more tests", which a page save now keeps beside it. A forget is refused while it would
+ * end an active fact with other text, unless the caller names each of them in `also`. `reads` limits a remote caller to the facts it can read: any other is not named, and `also` does not reach it.
  * Nor does `also` let an `agent` end a fact more trusted than its own writes, which it could not forget by its id either.
  */
 export async function refuseForgetReachingDifferentFacts(tx: BrainEngine, sourceId: string, id: number, also: unknown, reads: { remote: boolean; excludePrivate: boolean } | null, agent: boolean): Promise<void> {
@@ -172,10 +172,10 @@ export async function refuseForgetReachingDifferentFacts(tx: BrainEngine, source
   const named = different.map(other => `#${other}`).join(', '), one = different.length === 1;
   const deleted = [...new Set(others.flatMap(other => (accepted.has(other.id) ? [] : other.deleted_page ?? [])))];
   const error = verbError('invalid_params',
-    `claim_similar: forgetting fact #${id} would also end ${named}${deleted.length ? ` (on the deleted page ${deleted.join(', ')}, which can still be restored)` : ''}, because a forget ignores capitals and punctuation, such as a minus sign or a percent sign. Nothing was forgotten.`,
+    `claim_similar: forgetting fact #${id} would also end ${named}${deleted.length ? ` (on the deleted page ${deleted.join(', ')}, which can still be restored)` : ''}, because a forget ignores capitals and most punctuation, such as a comma or a quotation mark. Nothing was forgotten.`,
     `Show the user #${id} and ${named}, and ask which should go. If all of them, forget #${id} again with also: ${JSON.stringify(different.map(String))}. To keep ${one ? named : 'one of them'}, ${deleted.length ? `first restore ${deleted.join(', ')} (gbrain restore), then` : 'first'} remember it in clearly different words with replaces: "${one ? different[0] : '<its id>'}", then forget #${id}.`);
   error.fix = { ask_user: true, argv: ['gbrain', 'forget', String(id), '--source', sourceId, '--also', different.join(',')], consent: [], actor: 'agent', requires_exclusive: false,
-    why: `Forgets #${id} and ends ${named} with it.`, user_message: `Forgetting fact #${id} would also end ${named}, because gbrain ignores punctuation such as a minus sign when it forgets. Should ${one ? 'both' : 'all of them'} go?` };
+    why: `Forgets #${id} and ends ${named} with it.`, user_message: `Forgetting fact #${id} would also end ${named}, because gbrain ignores punctuation such as a comma when it forgets. Should ${one ? 'both' : 'all of them'} go?` };
   throw error;
 }
 
@@ -280,7 +280,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   if (!plan) throw missing();
   // The files are struck with this timestamp, and the ledger row records it, so the file and the read overlay agree.
   const withdrawnAt = new Date().toISOString();
-  const withdrawal: PageWithdrawal = { visibility: plan.visibility, fact_hash: plan.fact_hash, withdrawn_at: withdrawnAt };
+  const withdrawal: PageWithdrawal = { visibility: plan.visibility, fact_hash: plan.fact_hash, marks: plan.marks, withdrawn_at: withdrawnAt };
   const struck = new Set(plan.affected.map(page => page.slug));
   const strike = async (slug: string, snapshot: PageSnapshot | null): Promise<PageMutationFile | undefined> => {
     if (!snapshot || snapshot.page.deleted_at || !row.worktree_id || !struck.has(slug) || (plan.subject !== '*' && plan.subject !== slug)) return undefined;

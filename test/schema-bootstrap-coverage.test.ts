@@ -251,6 +251,10 @@ const REQUIRED_BOOTSTRAP_COVERAGE: ForwardReference[] = [
   // columns, which only v333 adds to a brain at v227-v333.
   { kind: 'column', table: 'write_gate_holds', column: 'page_id' },
   { kind: 'column', table: 'write_gate_holds', column: 'page_candidates' },
+  // v361: the ledger guards and the older forget and purge statements that a migration below v361 re-runs name marks
+  { kind: 'column', table: 'fact_withdrawals', column: 'marks' },
+  { kind: 'column', table: 'fact_purges', column: 'marks' },
+  { kind: 'column', table: 'take_purges', column: 'marks' },
 ];
 
 test('applyForwardReferenceBootstrap covers every forward reference declared in REQUIRED_BOOTSTRAP_COVERAGE', async () => {
@@ -390,6 +394,10 @@ test('applyForwardReferenceBootstrap covers every forward reference declared in 
       -- partial dedupe indexes name them, so bootstrap must re-add both before the replay.
       ALTER TABLE write_gate_holds DROP COLUMN IF EXISTS page_id;
       ALTER TABLE write_gate_holds DROP COLUMN IF EXISTS page_candidates;
+      -- v361 strip: an older brain's withdrawal and purge ledgers have no marks column.
+      ALTER TABLE fact_withdrawals DROP COLUMN IF EXISTS marks CASCADE;
+      ALTER TABLE fact_purges DROP COLUMN IF EXISTS marks CASCADE;
+      ALTER TABLE take_purges DROP COLUMN IF EXISTS marks CASCADE;
     `);
 
     // Note: we don't strip sources.archived* here because they're inline in the
@@ -514,6 +522,10 @@ test('after bootstrap, PGLITE_SCHEMA_SQL replays without crashing on missing for
       -- partial dedupe indexes name them, so bootstrap must re-add both before the replay.
       ALTER TABLE write_gate_holds DROP COLUMN IF EXISTS page_id;
       ALTER TABLE write_gate_holds DROP COLUMN IF EXISTS page_candidates;
+      -- v361 strip: an older brain's withdrawal and purge ledgers have no marks column.
+      ALTER TABLE fact_withdrawals DROP COLUMN IF EXISTS marks CASCADE;
+      ALTER TABLE fact_purges DROP COLUMN IF EXISTS marks CASCADE;
+      ALTER TABLE take_purges DROP COLUMN IF EXISTS marks CASCADE;
 
       -- WP4 (v127) strip: surface columns + the wedge-signal index; replay
       -- must succeed from the pre-v127 shape.

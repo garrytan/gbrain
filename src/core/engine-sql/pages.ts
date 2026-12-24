@@ -188,7 +188,8 @@ export async function putPage(
         timeline = EXCLUDED.timeline,
         frontmatter = EXCLUDED.frontmatter,
         content_hash = EXCLUDED.content_hash,
-        updated_at = now(),
+        -- This write tells forgotten claims apart by their signs (facts/claim-marks.ts UNSIGNED_PAGE_WRITE_SQL).
+        updated_at = CASE WHEN set_config('gbrain.ledger_marks','1',true)='1' THEN now() END,
         deleted_at = NULL,
         effective_date        = COALESCE(EXCLUDED.effective_date,        pages.effective_date),
         effective_date_source = COALESCE(EXCLUDED.effective_date_source, pages.effective_date_source),
@@ -450,7 +451,7 @@ export async function refreshPageBody(
           timeline = ${timeline},
           content_hash = ${contentHash},
           chunker_version = ${trustedSql(bodyWriteChunkVersion('$1', '$2'))},
-          updated_at = now()
+          updated_at = CASE WHEN set_config('gbrain.ledger_marks','1',true)='1' THEN now() END
       WHERE source_id = ${sourceId}
         AND slug = ${slug}
         AND deleted_at IS NULL

@@ -519,6 +519,7 @@ test/facts-survive-serve-exit-13122.test.ts
 test/facts-table-note.test.ts
 test/facts-takes-own-text-13031.test.ts
 test/facts-unknown-event-date-10288.test.ts
+test/facts/forget-signs.test.ts
 test/facts/idf-veto-integration.test.ts
 test/facts/number-marks-13216.test.ts
 test/facts/real-change-ends-old-fact-13216.test.ts
@@ -832,6 +833,7 @@ test/migration-persistence-foreground-committed-index.test.ts
 test/migration-persistence-request-id-index.test.ts
 test/migration-persistence-request-slug-index.test.ts
 test/migration-persistence-request-window-indexes.test.ts
+test/migration-v361-ledger-marks.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/mount-init-safety-wave-part3.serial.test.ts

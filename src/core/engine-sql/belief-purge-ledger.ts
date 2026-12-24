@@ -9,7 +9,7 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import { privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
-import { REDACT_PURGED_KEYS_LEGACY_SQL } from '../belief/legacy-fingerprint.ts';
+import { REDACT_PURGED_KEYS_LEGACY_SQL, REDACT_PURGED_KEYS_SQL } from '../belief/legacy-fingerprint.ts';
 
 /** `redactPurgedBeliefKeys`' argument. `legacyClaims`: the purged claims that may have a pre-v353 fingerprint. */
 export interface RedactPurgedKeysInput { sourceId: string; claimFps: readonly string[]; lifetimes: readonly string[]; legacyClaims: readonly string[] }
@@ -44,11 +44,6 @@ export async function listMissingPreimages(exec: LegacyUnscopedRead, pageIds: re
   [[...pageIds], [...revisions]]);
   return rows.map(r => Number(r.i));
 }
-
-const REDACT_PURGED_KEYS_SQL = `UPDATE belief_events SET value = NULL, value_hash = NULL, prior_hash = NULL, purged = true
-    WHERE source_id = $1 AND ((subject_kind IN ('fact','take') AND (claim_fp = ANY($2::text[])))
-        OR page_lifetime = ANY($3::uuid[]))
-      AND (purged = false OR value IS NOT NULL OR prior_hash IS NOT NULL) RETURNING id`;
 
 /**
  * Clears the recorded value of the source's fact and take events with one of the fingerprints, and of every event of

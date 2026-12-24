@@ -1,8 +1,8 @@
 /**
  * The typed withdrawal check on a malformed facts fence (src/core/engine-sql/withdrawal-fence.ts) sends Postgres the
  * statement text and binds assertPreparedFactWithdrawals (src/core/facts/withdrawal.ts) sent through `executeRaw`
- * before it was a member. A drift here changes a query plan or a result on Postgres alone, which PGLite parity cannot
- * see.
+ * before it was a member, plus the comparison of the spelling a withdrawal names. A drift here changes a query plan or
+ * a result on Postgres alone, which PGLite parity cannot see.
  *
  * Protects: the member's recorded text and params equal the old raw statement byte for byte, with the claims bound as
  * one JSON text of `{claim, visibility}` objects between the source and the subject, and no statement for no claims.
@@ -20,12 +20,12 @@ function recordingEngine() {
   return { engine, statements: () => fake.statements().map(s => ({ text: s.text, params: s.params })) };
 }
 
-const OLD_TEXT = `WITH incoming AS MATERIALIZED (SELECT i.visibility, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v1(i.claim) AS fp_v1
+const OLD_TEXT = `WITH incoming AS MATERIALIZED (SELECT i.visibility, i.claim, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v1(i.claim) AS fp_v1
       FROM jsonb_to_recordset($2::text::jsonb) i(claim text,visibility text))
     SELECT 1 FROM incoming
-    JOIN (SELECT source_id,visibility,subject,fact_hash FROM fact_withdrawals WHERE source_id=$1
-      UNION ALL SELECT source_id,visibility,subject,fact_hash FROM fact_purges WHERE source_id=$1) w
-      ON w.source_id=$1 AND w.fact_hash IN (incoming.fp,incoming.fp_v1)
+    JOIN (SELECT source_id,visibility,subject,fact_hash,marks FROM fact_withdrawals WHERE source_id=$1
+      UNION ALL SELECT source_id,visibility,subject,fact_hash,marks FROM fact_purges WHERE source_id=$1) w
+      ON w.source_id=$1 AND w.fact_hash IN (incoming.fp,incoming.fp_v1) AND (w.marks = '*' OR gbrain_fact_marks_cover(w.marks, gbrain_fact_marks(incoming.claim)))
       AND (incoming.visibility IS NULL OR w.visibility=incoming.visibility)
       AND ($3::text IS NULL OR w.subject = '*' OR w.subject = $3::text) LIMIT 1`;
 

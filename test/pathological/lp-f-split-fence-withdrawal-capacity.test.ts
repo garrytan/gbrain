@@ -92,6 +92,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`a purge fro
           entity_slug: slug,
           source_markdown_slug: slug,
           fact_hash: hash,
+          marks: '',
           embedding: null,
           embedding_model: null,
         };

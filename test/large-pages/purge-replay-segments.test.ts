@@ -111,7 +111,7 @@ for (const kind of testBackends()) {
       expect(await carryingTexts()).toBeGreaterThan(0);
 
       const [target] = await engine.executeRaw<PurgeTarget>(`SELECT id,source_id,visibility,fact,entity_slug,source_markdown_slug,
-        gbrain_fact_fingerprint(fact) AS fact_hash,embedding::text AS embedding,embedding_model FROM facts WHERE id=$1`, [fact!.id]);
+        gbrain_fact_fingerprint(fact) AS fact_hash,gbrain_fact_marks(fact) AS marks,embedding::text AS embedding,embedding_model FROM facts WHERE id=$1`, [fact!.id]);
       const purged = { ...target!, id: Number(target!.id) };
       const plan = await planFactPurge(engine, purged, false);
       const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");

@@ -342,7 +342,7 @@ src/core/belief/ledger.ts	execute_raw	1
 src/core/belief/lifetimes.ts	execute_raw	6
 src/core/belief/page-at-time.ts	execute_raw	8
 src/core/belief/preimages.ts	execute_raw	2
-src/core/belief/purge-mirror.ts	execute_raw	19
+src/core/belief/purge-mirror.ts	execute_raw	21	+2 #13216: two catalog probes for the ledgers' marks column, because a restore and its pre-restore database can predate v361 and no migration has run there yet
 src/core/belief/purge.ts	execute_raw	19
 src/core/belief/retier.ts	execute_raw	3
 src/core/belief/state.ts	execute_raw	4
@@ -887,7 +887,7 @@ src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
 src/core/persistence/page-mutations.ts	execute_raw	4
 src/core/persistence/page-prepare.ts	execute_raw	11
-src/core/persistence/page-purge.ts	execute_raw	32	+1 #13216: facts on other pages that differ from a purged one only in a sign (compared by claimMarks, which is TypeScript); +1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
+src/core/persistence/page-purge.ts	execute_raw	32	+1 #13216: facts on other pages that a purge could not tell from a purged one (compared by claimMarks, which is TypeScript); +1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
 src/core/persistence/page-upload.ts	execute_raw	16
 src/core/persistence/page-visibility.ts	execute_raw	10
 src/core/persistence/parked-groups.ts	execute_raw	1

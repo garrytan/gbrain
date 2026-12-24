@@ -5944,6 +5944,194 @@ BEGIN
 END $fn$`;
 });
 
+// src/core/facts/claim-marks.ts
+function ledgerMarks(claim) {
+  if (claim.length > LIMIT && [...claim].length > LIMIT)
+    return "*";
+  const text = ` ${claim} `.replace(JS.space, " ").replace(/\u2013/g, "-").replace(/\u2015/g, "—").replace(JS.arrow, "\x02").replace(JS.bracket, "\x02$1\x02");
+  const words = [...text.matchAll(JS.piece)].filter((piece) => piece[0] !== "").map(([, gap, word]) => ({ gap, word, number: is("number", word) }));
+  let marks = "", units = "", start = 0;
+  let pending = "";
+  for (const [i, { gap, word, number }] of words.entries()) {
+    if (!number)
+      continue;
+    const previous = words[i - 1], next = words[i + 1];
+    const short = previous !== undefined && is("short", previous.word);
+    const code = previous !== undefined && (is("code", previous.word) || is("dollar", previous.word) && (gap.startsWith("$") || previous.gap.includes("$")));
+    const before = code ? previous.gap + gap.replace(/^ +/, "") : gap;
+    const after = next?.gap ?? "";
+    const compared = before.includes("\x02") || before.includes("<") && before.includes(">") || /[<>].*[^<>!]=|=.*[<>]/.test(before) || short && !code && /[<>\u0002][^ ]{0,3} ?$/.test(previous.gap) ? ":" : before.includes("!=") ? "!" : /[<>]=?/.exec(before)?.[0] ?? "";
+    const sign = is("amount", word) && is("minus", before) && !(code && gap.startsWith("-")) && !(previous?.number && /^[$%]*-/.test(gap)) ? before.includes("—") ? "--" : "-" : is("dash", before) || previous?.number && gap.startsWith("—") || short && !code && /[-(][^ ]{0,3} ?$/.test(previous.gap) || is("loss", before) || is("after", after) ? "?" : before.includes("—") ? "~" : "";
+    if (!previous?.number) {
+      start = i + 1;
+      units = unitsOf(before);
+    }
+    pending += `${compared && `${i + 1}${compared} `}${sign && `${i + 1}${sign} `}`;
+    units += next && !next.number && next.word && is("ticker", after) ? `${unitsOf(after)}*` : unitsOf(after);
+    if (next?.number)
+      continue;
+    units = units.includes("*") ? "*" : units.replace(/([$%])\1+/g, "$1");
+    marks += `${units && `${start}${units} `}${pending}`;
+    pending = "";
+  }
+  return marks;
+}
+function marksCover(a, b) {
+  if (a === "*" || b === "*" || a === b)
+    return true;
+  const [left, right] = [a, b].map((marks) => marks.split(" ").filter(Boolean));
+  const fits = (marks, other) => marks.every((mark) => {
+    const [place, sign] = [mark.replace(/[^0-9]+$/, ""), mark.replace(/^[0-9]+/, "")];
+    if (/^[?:~*]$/.test(sign))
+      return true;
+    if (!/[$%]/.test(sign))
+      return [mark, ...(sign === "-" ? ["--", "?", "~"] : sign === "--" ? ["-", "?"] : [":"]).map((held) => `${place}${held}`)].some((held) => other.includes(held));
+    const units = other.filter((held) => /[$%*]$/.test(held));
+    return units.find((held) => held.replace(/[^0-9]+$/, "") === place) === undefined ? [...sign].every((unit) => units.some((held) => held.includes(unit))) : units.includes(mark) || units.includes(`${place}*`);
+  });
+  return fits(left, right) && fits(right, left);
+}
+var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", SPACES = "\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff", CURRENCY = "\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6", LIMIT = 4000, EITHER = "\\u0002", classOf = (chars) => chars.replace(/[\\\]\[^-]/g, "\\$&").replace(/[^\0-\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`), BREAK, RE, JS, is = (name, text) => text.search(JS[name]) >= 0, unitsOf = (text) => text.replace(/[^$%]/g, ""), sqlText = (value) => `'${value.replace(/'/g, "''")}'`, has = (name, text) => `${text} ~ ${sqlText(RE[name])}`, unitsSql = (text) => `pg_catalog.regexp_replace(${text}, '[^$%]', '', 'g')`, MARKS_FUNCTION_SQL, conflictSql = (x, y) => `EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>=!$%') AS place FROM pg_catalog.unnest(${x}) mark WHERE mark <> '' AND mark !~ '[?:~*]$') m
+          WHERE CASE WHEN m.mark !~ '[$%]$' THEN m.mark <> ALL(${y}) AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(CASE WHEN m.mark ~ '--$' THEN ARRAY['-', '?'] WHEN m.mark ~ '-$' THEN ARRAY['--', '?', '~'] ELSE ARRAY[':'] END) held WHERE m.place || held = ANY(${y}))
+            WHEN EXISTS (SELECT 1 FROM pg_catalog.unnest(${y}) held WHERE held ~ '[$%*]$' AND pg_catalog.rtrim(held, '$%*') = m.place) THEN m.mark <> ALL(${y}) AND m.place || '*' <> ALL(${y})
+            ELSE EXISTS (SELECT 1 FROM (VALUES ('$'), ('%')) unit(sign) WHERE pg_catalog.strpos(m.mark, unit.sign) > 0 AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(${y}) held WHERE pg_catalog.strpos(held, unit.sign) > 0)) END)`, COVER_FUNCTION_SQL, LEDGER_ID_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_ledger_claim_id(source_id TEXT, visibility TEXT, subject TEXT, claim_hash TEXT, marks TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
+      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(visibility || ' ' || claim_hash || ' ' || marks || pg_catalog.chr(10) || source_id || pg_catalog.chr(10) || subject, pg_catalog.getdatabaseencoding())), 'hex')
+    $fn$`, FACT_MARKS_FUNCTION_STATEMENTS, FACT_MARKS_FUNCTION_SQL, LEDGERS, ledgerIdColumnSql = (table) => `claim_id TEXT NOT NULL GENERATED ALWAYS AS (gbrain_ledger_claim_id(source_id, ${table === "take_purges" ? "'', subject, claim_hash" : "visibility, subject, fact_hash"}, marks)) STORED`, keyWithMarksSql = ([table, columns]) => `
+ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${ledgerIdColumnSql(table)};
+DO $key$
+DECLARE old_key TEXT;
+BEGIN
+  SELECT c.conname INTO old_key FROM pg_constraint c WHERE c.conrelid = '${table}'::regclass AND c.contype = 'p';
+  IF old_key IS NULL OR NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+    WHERE c.conrelid = '${table}'::regclass AND c.contype = 'p' AND a.attname = 'claim_id') THEN
+    IF old_key IS NOT NULL THEN EXECUTE format('ALTER TABLE ${table} DROP CONSTRAINT %I', old_key); END IF;
+    ALTER TABLE ${table} ADD CONSTRAINT ${table}_pkey PRIMARY KEY (claim_id);
+  END IF;
+END $key$;
+CREATE INDEX IF NOT EXISTS ${table}_claim_idx ON ${table} (source_id, ${columns});`, FACT_WITHDRAWALS_KEY_SQL, UNMARKED_WITHDRAWAL_SQL = `
+CREATE OR REPLACE FUNCTION gbrain_mark_unmarked_withdrawal() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility
+        AND w.fact_hash = NEW.fact_hash AND w.subject IN ('*', NEW.subject) AND w.marks <> '*')
+      AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility
+        AND w.fact_hash = NEW.fact_hash AND w.subject IN ('*', NEW.subject) AND w.marks = '*') THEN
+      RAISE EXCEPTION 'writer_upgrade_required: a claim that differs only in its signs is already forgotten here, and this gbrain cannot tell the two apart; upgrade it, then forget the claim again' USING ERRCODE = '42501';
+    END IF;
+    NEW.marks := '*';
+    RETURN NEW;
+  END
+  $fn$;
+ALTER TABLE fact_withdrawals ALTER COLUMN marks DROP DEFAULT;
+DROP TRIGGER IF EXISTS fact_withdrawals_mark_unmarked ON fact_withdrawals;
+CREATE TRIGGER fact_withdrawals_mark_unmarked BEFORE INSERT ON fact_withdrawals
+  FOR EACH ROW WHEN (NEW.marks IS NULL) EXECUTE FUNCTION gbrain_mark_unmarked_withdrawal();`, tableLinesSql = (body) => `SELECT btrim(regexp_replace(line, '\\s+', ' ', 'g')) AS line
+            FROM regexp_matches(${body}, '<!--- gbrain:(?:facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence CROSS JOIN LATERAL unnest(string_to_array(fence[1], E'\\n')) AS line`, rowClaimsSql = (line) => `(SELECT gbrain_fact_fingerprint(regexp_replace(regexp_replace(regexp_replace(replace(cell, '\\|', '|'), '<br\\s*/?>', E'\\n', 'gi'),
+            'gbrain&#58;((?:facts|takes):(?:begin|end))', 'gbrain:\\1', 'g'), 'gbrain&amp;((?:amp;)*#58;(?:facts|takes):(?:begin|end))', 'gbrain&\\1', 'g'))
+          FROM regexp_matches(${line}, '((?:\\\\[|]|[^|])+)', 'g') AS part CROSS JOIN LATERAL regexp_replace(part[1], '^${RE.space}|${RE.space}$', '', 'g') AS cell WHERE cell !~ '^~~.+~~$')`, UNSIGNED_PAGE_WRITE_SQL, FACT_LEDGER_MARKS_SQL;
+var init_claim_marks = __esm(() => {
+  BREAK = classOf(FINGERPRINT_PUNCTUATION) + SPACES + EITHER;
+  RE = {
+    space: `[${SPACES}]+`,
+    arrow: "<-+ |[-=]+>|<[<>]+|>>+",
+    bracket: "<([^<>]{0,200}[^<> ,;/(])>",
+    piece: `((?:[${BREAK}]|\\.(?=[${BREAK}.]|$))*)((?:[^${BREAK}.]|\\.(?![${BREAK}.]|$))+|$)`,
+    number: "^[^A-Za-z0-9]{0,3}[0-9]",
+    amount: `^[${CURRENCY}]?\\.?[0-9]`,
+    code: "^([Uu][Ss][Dd]|[Ee][Uu][Rr]|[Gg][Bb][Pp]|[Jj][Pp][Yy]|[Cc][Hh][Ff]|[Cc][Aa][Dd]|[Aa][Uu][Dd]|[Nn][Zz][Dd]|[Cc][Nn][Yy]|[Hh][Kk][Dd]|[Ss][Gg][Dd]|[Ii][Nn][Rr]|[Kk][Rr][Ww]|[Bb][Rr][Ll]|[Mm][Xx][Nn]|[Ss][Ee][Kk]|[Nn][Oo][Kk]|[Dd][Kk][Kk]|[Pp][Ll][Nn]|[Cc][Zz][Kk]|[Hh][Uu][Ff]|[Ii][Ll][Ss]|[Zz][Aa][Rr])$",
+    short: "^[A-Za-z]{1,4}$",
+    minus: "[^-\\u2014/]-([$] ?)?$",
+    dash: "-|\\u2014[^ ]*$",
+    loss: "[(][^ ]* ?$",
+    after: "^[%$]?-([ .,;:)]|$)",
+    dollar: "^([Uu][Ss]|[Aa][Uu]|[Cc][Aa]|[Nn][Zz]|[Hh][Kk]|[Ss][Gg]|[Nn][Tt]|[Mm][Xx])$",
+    ticker: "[^$%]+[$][^$% ]*$"
+  };
+  JS = Object.fromEntries(Object.entries(RE).map(([name, source]) => [name, new RegExp(source, "gu")]));
+  MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
+      SELECT CASE WHEN pg_catalog.getdatabaseencoding() <> 'UTF8' OR pg_catalog.char_length(claim) > ${LIMIT} THEN '*' ELSE (
+        WITH piece AS (
+          SELECT p.ord, p.part[1] AS gap, p.part[2] AS word, ${has("number", "p.part[2]")} AS number
+          FROM pg_catalog.regexp_matches(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.regexp_replace(' ' || claim || ' ', ${sqlText(RE.space)}, ' ', 'g'), '–―', '-—'),
+            ${sqlText(RE.arrow)}, pg_catalog.chr(2), 'g'), ${sqlText(RE.bracket)}, pg_catalog.chr(2) || '\\1' || pg_catalog.chr(2), 'g'), ${sqlText(RE.piece)}, 'g') WITH ORDINALITY AS p(part, ord)
+          WHERE p.part[1] <> '' OR p.part[2] <> ''
+        ), near AS (
+          SELECT ord, gap, word, number, COALESCE(pg_catalog.lag(word) OVER w, '') AS last_word, COALESCE(pg_catalog.lag(gap) OVER w, '') AS last_gap,
+            COALESCE(pg_catalog.lag(number) OVER w, false) AS follows, COALESCE(pg_catalog.lead(gap) OVER w, '') AS after, COALESCE(pg_catalog.lead(number) OVER w, false) AS leads, COALESCE(pg_catalog.lead(word) OVER w, '') AS next_word
+          FROM piece WINDOW w AS (ORDER BY ord)
+        ), coded AS (
+          SELECT *, ${has("short", "last_word")} AS short, ${has("code", "last_word")} OR (${has("dollar", "last_word")} AND (pg_catalog.left(gap, 1) = '$' OR pg_catalog.strpos(last_gap, '$') > 0)) AS code
+          FROM near WHERE number
+        ), read AS (
+          SELECT *, CASE WHEN code THEN last_gap || pg_catalog.ltrim(gap, ' ') ELSE gap END AS before,
+            pg_catalog.sum(CASE WHEN follows THEN 0 ELSE 1 END) OVER (ORDER BY ord) AS run
+          FROM coded
+        ), marked AS (
+          SELECT ord, run,
+            CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR before ~ '[<>].*[^<>!]=|=.*[<>]' OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3} ?$') THEN ':'
+              WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' ELSE COALESCE(pg_catalog.substring(before, '[<>]=?'), '') END AS compared,
+            CASE WHEN ${has("amount", "word")} AND ${has("minus", "before")} AND NOT (code AND pg_catalog.left(gap, 1) = '-') AND NOT (follows AND gap ~ '^[$%]*-') THEN CASE WHEN pg_catalog.strpos(before, '—') > 0 THEN '--' ELSE '-' END
+              WHEN ${has("dash", "before")} OR (follows AND pg_catalog.left(gap, 1) = '—') OR (short AND NOT code AND last_gap ~ '[-(][^ ]{0,3} ?$')
+                OR ${has("loss", "before")} OR ${has("after", "after")} THEN '?' WHEN pg_catalog.strpos(before, '—') > 0 THEN '~' ELSE '' END AS sign,
+            CASE WHEN follows THEN '' ELSE ${unitsSql("before")} END || ${unitsSql("after")} || CASE WHEN next_word <> '' AND NOT leads AND ${has("ticker", "after")} THEN '*' ELSE '' END AS unit
+          FROM read
+        ), runs AS (
+          SELECT run, pg_catalog.min(ord)::text AS start, CASE WHEN pg_catalog.bool_or(unit ~ '[*]$') THEN '*' ELSE pg_catalog.regexp_replace(pg_catalog.string_agg(unit, '' ORDER BY ord), '([$%])\\1+', '\\1', 'g') END AS units,
+            pg_catalog.string_agg(CASE WHEN compared = '' THEN '' ELSE ord::text || compared || ' ' END || CASE WHEN sign = '' THEN '' ELSE ord::text || sign || ' ' END, '' ORDER BY ord) AS signs
+          FROM marked GROUP BY run
+        ) SELECT COALESCE(pg_catalog.string_agg(CASE WHEN units = '' THEN '' ELSE start || units || ' ' END || signs, '' ORDER BY run), '') FROM runs) END
+    $fn$`;
+  COVER_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks_cover(a TEXT, b TEXT) RETURNS BOOLEAN
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
+      SELECT a = '*' OR b = '*' OR a = b OR (SELECT NOT (${conflictSql("s.x", "s.y")}
+        OR ${conflictSql("s.y", "s.x")}) FROM (SELECT pg_catalog.string_to_array(a, ' ') AS x, pg_catalog.string_to_array(b, ' ') AS y) s)
+    $fn$`;
+  FACT_MARKS_FUNCTION_STATEMENTS = [LEDGER_ID_FUNCTION_SQL, MARKS_FUNCTION_SQL, COVER_FUNCTION_SQL];
+  FACT_MARKS_FUNCTION_SQL = FACT_MARKS_FUNCTION_STATEMENTS.join(`;
+`);
+  LEDGERS = [["fact_withdrawals", "visibility, subject, fact_hash"], ["fact_purges", "visibility, subject, fact_hash"], ["take_purges", "subject, claim_hash"]];
+  FACT_WITHDRAWALS_KEY_SQL = keyWithMarksSql(LEDGERS[0]);
+  UNSIGNED_PAGE_WRITE_SQL = `
+CREATE OR REPLACE FUNCTION gbrain_keep_signed_claims() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+  DECLARE signed TEXT[];
+  BEGIN
+    IF COALESCE(current_setting('gbrain.ledger_marks', true), '') = '1' OR NEW.deleted_at IS NOT NULL
+      OR (NEW.content_hash IS NOT DISTINCT FROM OLD.content_hash AND NEW.body_generation IS NOT DISTINCT FROM OLD.body_generation) THEN RETURN NEW; END IF;
+    signed := ARRAY(SELECT fact_hash FROM fact_purges WHERE source_id = OLD.source_id AND marks <> '*'
+      UNION SELECT fact_hash FROM fact_withdrawals WHERE source_id = OLD.source_id AND marks <> '*'
+      UNION SELECT claim_hash FROM take_purges WHERE source_id = OLD.source_id AND marks <> '*');
+    IF signed = '{}' THEN RETURN NEW; END IF;
+    IF EXISTS (SELECT 1 FROM (${tableLinesSql("COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, '')")}
+          EXCEPT ALL ${tableLinesSql("COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, '')")}) gone
+        CROSS JOIN LATERAL ${rowClaimsSql("gone.line")} AS claims(hash) WHERE claims.hash = ANY(signed))
+      OR ('segmented' IN (OLD.body_storage, NEW.body_storage) AND NEW.body_generation IS DISTINCT FROM OLD.body_generation AND (EXISTS (SELECT 1 FROM facts f
+        WHERE f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) = ANY(signed))
+        OR EXISTS (SELECT 1 FROM takes t WHERE t.page_id = OLD.id AND t.active AND gbrain_fact_fingerprint(t.claim) = ANY(signed)))) THEN
+      RAISE EXCEPTION 'writer_upgrade_required: this page holds a fact that differs only in its signs from a forgotten or purged one, and this gbrain would remove both; upgrade it, then save the page again' USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END
+  $fn$;
+DROP TRIGGER IF EXISTS pages_keep_signed_claims ON pages;
+CREATE TRIGGER pages_keep_signed_claims BEFORE UPDATE ON pages
+  FOR EACH ROW EXECUTE FUNCTION gbrain_keep_signed_claims();`;
+  FACT_LEDGER_MARKS_SQL = `
+-- The order a page save takes them in, so that one from a server still running waits instead of deadlocking.
+DO $lock$ BEGIN
+  LOCK TABLE pages IN SHARE ROW EXCLUSIVE MODE;
+  LOCK TABLE fact_withdrawals, fact_purges, take_purges IN ACCESS EXCLUSIVE MODE;
+END $lock$;
+${FACT_MARKS_FUNCTION_SQL};
+${LEDGERS.map(keyWithMarksSql).join("")}
+${UNMARKED_WITHDRAWAL_SQL}
+${UNSIGNED_PAGE_WRITE_SQL}
+`;
+});
+
 // src/core/facts/withdrawal-schema.ts
 function normalizeLoweredClaim(claim) {
   let out = "";
@@ -5961,24 +6149,31 @@ function ownedMemorySubjectSql(subject) {
 function ownedMemoryPageRowSql(r) {
   return `(starts_with(COALESCE(${r}.source_markdown_slug, ''), 'memory/members/') OR COALESCE(${r}.source_markdown_slug, '') = 'memory/scope')`;
 }
-function withdrawalReachedRowSql(w, f, unbacked = unbackedEntitySql(f)) {
-  return `(${w}.subject = '*' OR ${w}.subject = COALESCE(${f}.entity_slug, '*') OR (${unbacked} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)}) OR (${ownedMemoryPageRowSql(f)} AND ${w}.subject = ${f}.source_markdown_slug))`;
+function ledgerMarksSql(l, text) {
+  return `(${l}.marks = '*' OR gbrain_fact_marks_cover(${l}.marks, gbrain_fact_marks(${text})))`;
 }
-function withdrawalCoversRowSql(w, f, unbacked = unbackedEntitySql(f)) {
-  return `(CASE WHEN starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') THEN ${w}.subject = ${f}.source_markdown_slug
-    ELSE ${withdrawalReachedRowSql(w, f, unbacked)} END)`;
+function ledgerMarksColumnSql(alias) {
+  return `COALESCE(to_jsonb(${alias})->>'marks', '*')`;
 }
-function withdrawalCoversRowSplitSql(w, f) {
-  const keyedArms = withdrawalCoversRowSql(w, f, "false");
+function withdrawalReachedRowSql(w, f, unbacked = unbackedEntitySql(f), marks = ledgerMarksSql(w, `${f}.fact`)) {
+  return `(${marks} AND (${w}.subject = '*' OR ${w}.subject = COALESCE(${f}.entity_slug, '*') OR (${unbacked} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)}) OR (${ownedMemoryPageRowSql(f)} AND ${w}.subject = ${f}.source_markdown_slug)))`;
+}
+function withdrawalCoversRowSql(w, f, unbacked = unbackedEntitySql(f), marks = ledgerMarksSql(w, `${f}.fact`)) {
+  return `(${marks} AND CASE WHEN starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') THEN ${w}.subject = ${f}.source_markdown_slug
+    ELSE ${withdrawalReachedRowSql(w, f, unbacked, "true")} END)`;
+}
+function withdrawalCoversRowSplitSql(w, f, marks = ledgerMarksSql(w, `${f}.fact`)) {
+  const keyedArms = withdrawalCoversRowSql(w, f, "false", "true");
   return {
-    keyed: `(${w}.subject = ANY(ARRAY['*', COALESCE(${f}.entity_slug, '*'), ${f}.source_markdown_slug]) AND ${keyedArms})`,
+    keyed: `(${marks} AND ${w}.subject = ANY(ARRAY['*', COALESCE(${f}.entity_slug, '*'), ${f}.source_markdown_slug]) AND ${keyedArms})`,
     rowUnbacked: `(NOT starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') AND ${unbackedEntitySql(f)})`,
-    subjectReachesUnbacked: `(NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`
+    subjectReachesUnbacked: `(${marks} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`
   };
 }
-var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
+var NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, FACT_WITHDRAWALS_TABLE_SQL, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
 var init_withdrawal_schema = __esm(() => {
   init_derived_state_maintainers();
+  init_claim_marks();
   NORMALIZE_CLAIM_SQL = `pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '${FINGERPRINT_PUNCTUATION.replace(/'/g, "''")}', '${" ".repeat([...FINGERPRINT_PUNCTUATION].length)}'), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|$)', ' ', 'g'), ' +', ' ', 'g'), ' ')`;
   FACT_FINGERPRINT_FUNCTION_STATEMENTS = [
     `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint_v1(claim TEXT) RETURNS TEXT
@@ -6011,40 +6206,45 @@ var init_withdrawal_schema = __esm(() => {
     END
     $fn$`;
   FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
+    LEDGER_ID_FUNCTION_SQL,
     `CREATE TABLE IF NOT EXISTS fact_withdrawals (
     source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
     visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
     subject TEXT NOT NULL DEFAULT '*',
     fact_hash TEXT NOT NULL,
+    marks TEXT NOT NULL DEFAULT '*',
     withdrawn_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (source_id, visibility, subject, fact_hash)
+    ${ledgerIdColumnSql("fact_withdrawals")},
+    PRIMARY KEY (claim_id)
   )`,
     ...FACT_FINGERPRINT_FUNCTION_STATEMENTS,
+    ...FACT_MARKS_FUNCTION_STATEMENTS,
     FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL,
     `DROP TRIGGER IF EXISTS facts_preserve_withdrawal ON facts`,
     `CREATE TRIGGER facts_preserve_withdrawal BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON facts
     FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`
   ];
+  FACT_WITHDRAWALS_TABLE_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.slice(0, 2).join(`;
+`) + ";";
   FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(`;
 `) + `;
 `;
   FACT_WITHDRAWAL_SUBJECT_SQL = `ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT '*';
-ALTER TABLE fact_withdrawals DROP CONSTRAINT IF EXISTS fact_withdrawals_pkey;
-ALTER TABLE fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash);
+${FACT_MARKS_FUNCTION_SQL};${FACT_WITHDRAWALS_KEY_SQL}
 ` + FACT_WITHDRAWAL_SCHEMA_SQL;
   FACT_WITHDRAWAL_NORMALIZED_SQL = FACT_WITHDRAWAL_SCHEMA_SQL + `
-INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
-  SELECT DISTINCT w.source_id, w.visibility, w.subject, gbrain_fact_fingerprint(f.fact), w.withdrawn_at
+INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, marks, withdrawn_at)
+  SELECT DISTINCT w.source_id, w.visibility, w.subject, gbrain_fact_fingerprint(f.fact), w.marks, w.withdrawn_at
   FROM fact_withdrawals w JOIN facts f ON f.source_id = w.source_id AND f.visibility = w.visibility
     AND gbrain_fact_fingerprint_v1(f.fact) = w.fact_hash
   ON CONFLICT DO NOTHING;
 DROP INDEX IF EXISTS idx_facts_withdrawal_fingerprint;
 CREATE INDEX idx_facts_withdrawal_fingerprint ON facts (source_id, visibility, gbrain_fact_fingerprint(fact));
 UPDATE facts f SET expired_at = w.withdrawn_at, valid_until = LEAST(COALESCE(f.valid_until, w.withdrawn_at), w.withdrawn_at)
-  FROM (SELECT source_id, visibility, subject, fact_hash, min(withdrawn_at) AS withdrawn_at FROM fact_withdrawals
-    GROUP BY source_id, visibility, subject, fact_hash) w
+  FROM (SELECT source_id, visibility, subject, fact_hash, marks, min(withdrawn_at) AS withdrawn_at FROM fact_withdrawals
+    GROUP BY source_id, visibility, subject, fact_hash, marks) w
   WHERE f.expired_at IS NULL AND f.source_id = w.source_id AND f.visibility = w.visibility
-    AND (w.subject = '*' OR w.subject = f.entity_slug) AND gbrain_fact_fingerprint(f.fact) = w.fact_hash;
+    AND (w.subject = '*' OR w.subject = f.entity_slug) AND gbrain_fact_fingerprint(f.fact) = w.fact_hash AND ${ledgerMarksSql("w", "f.fact")};
 `;
 });
 
@@ -6057,6 +6257,7 @@ var RLS = (table) => `DO $rls$ BEGIN
 END $rls$;`, MEMORY_PURGE_SCHEMA_SQL, rederiveRowIdSql = (alias) => `CASE WHEN ${alias}.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (${alias}.derived_id ~ '^[1-9][0-9]{18}$' AND ${alias}.derived_id <= '9223372036854775807') THEN ${alias}.derived_id::bigint END`, FACT_PURGES_SUBJECT_INDEX, FACT_PURGES_ALL_SUBJECTS_INDEX, FACT_PURGE_LOOKUP_INDEX_SQL, REFUSE_PURGED_FACT_FUNCTION_SQL, REFUSE_PURGED_TAKE_FUNCTION_SQL, REFUSE_PURGED_PAGE_FUNCTION_SQL, MEMORY_PURGE_GUARD_SQL;
 var init_purge_schema = __esm(() => {
   init_derived_state_maintainers();
+  init_claim_marks();
   init_withdrawal_schema();
   MEMORY_PURGE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS fact_purges (
@@ -6064,20 +6265,24 @@ CREATE TABLE IF NOT EXISTS fact_purges (
   visibility  TEXT NOT NULL CHECK (visibility IN ('private','world')),
   subject     TEXT NOT NULL DEFAULT '*',
   fact_hash   TEXT NOT NULL,
+  marks       TEXT NOT NULL DEFAULT '*',
   request_id  UUID,
   actor       TEXT,
   reason      TEXT,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, visibility, subject, fact_hash)
+  ${ledgerIdColumnSql("fact_purges")},
+  PRIMARY KEY (claim_id)
 );
 ${RLS("fact_purges")}
 CREATE TABLE IF NOT EXISTS take_purges (
   source_id   TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
   subject     TEXT NOT NULL DEFAULT '*',
   claim_hash  TEXT NOT NULL,
+  marks       TEXT NOT NULL DEFAULT '*',
   request_id  UUID,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, subject, claim_hash)
+  ${ledgerIdColumnSql("take_purges")},
+  PRIMARY KEY (claim_id)
 );
 ${RLS("take_purges")}
 CREATE TABLE IF NOT EXISTS page_purges (
@@ -6133,7 +6338,7 @@ ${FACT_PURGES_ALL_SUBJECTS_INDEX.sql};
     IF EXISTS (SELECT 1 FROM fact_purges
       WHERE source_id = NEW.source_id AND visibility = NEW.visibility
         AND (subject = '*' OR subject = NEW.entity_slug OR ${unbackedEntitySql("NEW")})
-        AND fact_hash = gbrain_fact_fingerprint(NEW.fact)) THEN
+        AND fact_hash = gbrain_fact_fingerprint(NEW.fact) AND ${ledgerMarksSql("fact_purges", "NEW.fact")}) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'facts', 'hash8', left(gbrain_fact_fingerprint(NEW.fact), 8))::text;
@@ -6150,7 +6355,7 @@ ${FACT_PURGES_ALL_SUBJECTS_INDEX.sql};
     SELECT p.source_id, p.slug INTO src, subj FROM pages p WHERE p.id = NEW.page_id;
     IF src IS NOT NULL AND EXISTS (SELECT 1 FROM take_purges
       WHERE source_id = src AND (subject = '*' OR subject = subj)
-        AND claim_hash = gbrain_fact_fingerprint(NEW.claim)) THEN
+        AND claim_hash = gbrain_fact_fingerprint(NEW.claim) AND ${ledgerMarksSql("take_purges", "NEW.claim")}) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this take claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'takes', 'hash8', left(gbrain_fact_fingerprint(NEW.claim), 8))::text;
@@ -9061,6 +9266,17 @@ var init_entity_salience = __esm(() => {
   PURE_HIRAGANA_RE = /^[぀-ゟ]+$/u;
 });
 
+// src/core/facts/ledger-marks-read.ts
+function readLedgerMarksSql(l, text) {
+  const schema = readSchemaVersion();
+  return schema !== undefined && schema < LEDGER_MARKS_SINCE ? "true" : ledgerMarksSql(l, text);
+}
+var LEDGER_MARKS_SINCE = 361;
+var init_ledger_marks_read = __esm(() => {
+  init_private_visibility();
+  init_withdrawal_schema();
+});
+
 // src/core/engine-errors.ts
 var TrustFloorError;
 var init_engine_errors = __esm(() => {
@@ -9085,7 +9301,7 @@ function trustFloorSql(alias, floor) {
   return tiers.length === 6 ? "TRUE" : `${alias}.trust_tier IN (${tierListSql(tiers)})`;
 }
 function factWithdrawnArmSql(alias) {
-  const split = withdrawalCoversRowSplitSql("elig_fw", alias);
+  const split = withdrawalCoversRowSplitSql("elig_fw", alias, readLedgerMarksSql("elig_fw", `${alias}.fact`));
   return `SELECT 1 FROM (SELECT gbrain_fact_fingerprint(${alias}.fact) AS fp, gbrain_fact_fingerprint_v1(${alias}.fact) AS fp_v1 OFFSET 0) elig_fp WHERE EXISTS (SELECT 1 FROM fact_withdrawals elig_fw WHERE elig_fw.source_id = ${alias}.source_id AND elig_fw.visibility = ${alias}.visibility AND elig_fw.fact_hash IN (elig_fp.fp, elig_fp.fp_v1) AND (${split.keyed} OR (${split.rowUnbacked} AND ${split.subjectReachesUnbacked})))`;
 }
 function factWithdrawnClauseSql(alias) {
@@ -9203,6 +9419,7 @@ var init_sql = __esm(() => {
   init_purge_schema();
   init_provenance_slug_sql();
   init_withdrawal_schema();
+  init_ledger_marks_read();
   init_engine_errors();
   init_tier();
   ACTIVATION_REASON_FAMILIES = ["standing_instruction", "override", "exfiltration", "credential"];
@@ -11891,14 +12108,25 @@ function strikeFactsFenceRows(blockText, strikeRows) {
   return FACTS_FENCE_BEGIN + kept.join(`
 `) + FACTS_FENCE_END;
 }
+function coveringRow(rows, claim) {
+  if (!rows)
+    return;
+  let marks, found;
+  for (const w of rows) {
+    if (w.marks !== undefined && !marksCover(w.marks, marks ??= ledgerMarks(claim)))
+      continue;
+    if (!found?.purged)
+      found = w;
+  }
+  return found;
+}
 function overlayWithdrawalBody(body, normalizedBody, withdrawals) {
   if (!withdrawals.length || !body.includes("gbrain:facts:begin"))
     return body;
   const ledger = new Map;
   for (const w of withdrawals) {
     const key = `${w.visibility}:${w.fact_hash}`;
-    if (!ledger.get(key)?.purged)
-      ledger.set(key, w);
+    ledger.set(key, [...ledger.get(key) ?? [], w]);
   }
   const blocks = withdrawalFenceBlocks(body), normalized = withdrawalFenceBlocks(normalizedBody);
   for (let i = blocks.length - 1;i >= 0; i--) {
@@ -11912,7 +12140,7 @@ function overlayWithdrawalBody(body, normalizedBody, withdrawals) {
       const claim = claims.get(f.rowNum);
       if (claim === undefined)
         continue;
-      const entry = ledger.get(`${f.visibility}:${createHash2("sha256").update(normalizeLoweredClaim(claim)).digest("hex")}`) ?? ledger.get(`${f.visibility}:${createHash2("sha256").update(claim).digest("hex")}`);
+      const entry = coveringRow(ledger.get(`${f.visibility}:${createHash2("sha256").update(normalizeLoweredClaim(claim)).digest("hex")}`), f.claim) ?? coveringRow(ledger.get(`${f.visibility}:${createHash2("sha256").update(claim).digest("hex")}`), f.claim);
       if (entry?.purged)
         drop.add(f.rowNum);
       else if (entry)
@@ -11935,6 +12163,7 @@ var init_withdrawal_overlay = __esm(() => {
   init_fence_shared();
   init_contract();
   init_withdrawal_schema();
+  init_claim_marks();
   WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 1e4, batch: 128, matchRows: 16384, matchBytes: 8 * 1024 * 1024 };
   READER = { reader: true };
 });
@@ -11944,6 +12173,7 @@ var init_purge_overlay = __esm(() => {
   init_fence_scan();
   init_fence_shared();
   init_takes_fence();
+  init_withdrawal_schema();
   init_withdrawal_overlay();
 });
 
@@ -12046,6 +12276,7 @@ var init_lifetimes = () => {};
 var init_append = __esm(() => {
   init_tier();
   init_keys();
+  init_withdrawal_schema();
 });
 
 // src/core/belief/preimages.ts
@@ -14395,6 +14626,7 @@ var init_member_facts = __esm(() => {
   init_private_fact_pages();
   init_basename_dirs();
   init_provenance_slug_sql();
+  init_ledger_marks_read();
   init_withdrawal_schema();
   init_principals();
   init_contract();
@@ -14408,17 +14640,6 @@ var init_links_fence = __esm(() => {
   init_fence_scan();
   MANAGED_LINK_SOURCES = ["markdown", "frontmatter", "mentions", "wikilink-resolved", "mcp-remote-mention"];
 });
-
-// src/core/write-gate-binding.ts
-function holdAppliesToPageSql(h, pageId, slug) {
-  const reached = `EXISTS (${holdReachCte(h)} SELECT 1 FROM reach WHERE reach.s = ${slug})`;
-  return `(${h}.page_id = ${pageId} OR (${h}.page_id IS NULL AND (${h}.slug = ${slug} OR ${pageId} = ANY(COALESCE(${h}.page_candidates, '{}'::bigint[])) OR ${reached})))`;
-}
-function holdReachCte(h) {
-  return `WITH RECURSIVE reach(s) AS (SELECT ${h}.slug UNION SELECT n.t FROM reach x JOIN LATERAL (
-      SELECT a.canonical_slug AS t FROM slug_aliases a WHERE a.source_id = ${h}.source_id AND a.alias_slug = x.s
-      UNION SELECT r.new_slug FROM slug_rename_history r WHERE r.source_id = ${h}.source_id AND r.old_slug = x.s) n ON true)`;
-}
 
 // src/core/eligibility/fence-overlay.ts
 import { AsyncLocalStorage as AsyncLocalStorage10 } from "node:async_hooks";
@@ -14436,19 +14657,8 @@ function fenceRowHoldTexts(row) {
 function heldNarrowerAdmitExclusionSql(alias) {
   return `${alias}.visibility <> 'world' AND NOT ${memberFactAdmitSql(alias)} AND NOT ${grantedPrivateFactSql(alias)}`;
 }
-function heldNarrowerByRowSql(sourceId, slug, rowNum) {
-  return `EXISTS (SELECT 1 FROM facts hr WHERE ${heldNarrowerSql("hr", sourceId, slug)} AND hr.row_num = ${rowNum})`;
-}
-function heldNarrowerByClaimSql(sourceId, slug, claim, partial = "false") {
-  return `EXISTS (SELECT 1 FROM facts hc WHERE ${heldNarrowerSql("hc", sourceId, slug)} AND ${heldStatesSql("hc", claim, partial)})`;
-}
 function heldWorldEligibleClaimSql(sourceId, slug, claim, partial = "false") {
   return `EXISTS (SELECT 1 FROM facts hw WHERE ${heldPageSql("hw", sourceId, slug)} AND hw.visibility = 'world' AND (hw.valid_until IS NULL OR hw.valid_until > now()) AND ${projectionEligibleSql("facts", "hw", undefined)} AND ${factOriginAllowedInSourceSql("hw", { requireUnrestrictedEntity: true })} AND ${heldStatesSql("hw", claim, partial)})`;
-}
-function heldRowSql(sourceId, slug, rowNum, claim, partial = "false") {
-  return `(${heldNarrowerByRowSql(sourceId, slug, rowNum)}
-    OR (${heldNarrowerByClaimSql(sourceId, slug, claim, partial)}
-      AND NOT ${heldWorldEligibleClaimSql(sourceId, slug, claim, partial)}))`;
 }
 async function loadFenceChunkOverlay(engine, page, opts = {}) {
   const rows = [...worldFenceRows(page.compiled_truth), ...worldFenceRows(page.timeline)];
@@ -14491,20 +14701,7 @@ async function loadFenceChunkOverlay(engine, page, opts = {}) {
 async function heldRowsForCaller(engine, remote, page) {
   return worldOnlyFacts(remote) ? (await loadFenceChunkOverlay(engine, page, { hideHeld: true }))?.held : undefined;
 }
-var FENCE_TRUST_ORIGIN = "facts-fence", MARKERS, pendingRows, gateHoldFingerprint = (texts) => holdFingerprint("fact", texts), factHoldFingerprint, heldPageSql = (a, sourceId, slug) => `${a}.source_id = ${sourceId} AND ${a}.source_markdown_slug = ${slug} AND ${a}.expired_at IS NULL`, heldNarrowerSql = (a, sourceId, slug) => `${heldPageSql(a, sourceId, slug)} AND ${heldNarrowerAdmitExclusionSql(a)}`, heldStatesSql = (a, claim, partial = "false") => `(CASE WHEN ${partial} THEN strpos(${a}.fact, ${claim}) > 0 ELSE ${a}.fact = ${claim} END)`, OVERLAY_SQL = (held, hideHeld = false) => `WITH incoming AS MATERIALIZED (
-    SELECT i.row_num, i.claim, i.visibility, i.fp FROM jsonb_to_recordset($3::text::jsonb) AS i(row_num integer, claim text, visibility text, fp text))
-  SELECT incoming.row_num,
-    (SELECT p.trust_tier FROM pages p WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL LIMIT 1) AS page_tier,
-    (SELECT f.trust_tier FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.row_num=incoming.row_num
-      ORDER BY f.id DESC LIMIT 1) AS row_tier,
-    (SELECT ${activationSuppressedSql("facts", "f")} FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.row_num=incoming.row_num
-      ORDER BY f.id DESC LIMIT 1) AS row_flagged,
-    EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.source_id=$1 AND fp.visibility=incoming.visibility
-      AND fp.fact_hash=gbrain_fact_fingerprint(incoming.claim) AND (fp.subject='*' OR fp.subject=$2)) AS purged,
-    ${held ? `EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.kind='fact' AND h.source_id=$1
-      AND h.status='held' AND h.fingerprint=incoming.fp AND ${holdAppliesToPageSql("h", "(SELECT p.id FROM pages p WHERE p.source_id=$1 AND p.slug=$2)", "$2")})` : "false"} AS held,
-    ${hideHeld ? heldRowSql("$1", "$2", "incoming.row_num", "incoming.claim") : "false"} AS narrower
-  FROM incoming`, OVERLAY_SQL_WITH_HOLDS, OVERLAY_SQL_WITHOUT_HOLDS, BODY_EXCERPT_LINK_SOURCES;
+var FENCE_TRUST_ORIGIN = "facts-fence", MARKERS, pendingRows, gateHoldFingerprint = (texts) => holdFingerprint("fact", texts), factHoldFingerprint, heldPageSql = (a, sourceId, slug) => `${a}.source_id = ${sourceId} AND ${a}.source_markdown_slug = ${slug} AND ${a}.expired_at IS NULL`, heldStatesSql = (a, claim, partial = "false") => `(CASE WHEN ${partial} THEN strpos(${a}.fact, ${claim}) > 0 ELSE ${a}.fact = ${claim} END)`, BODY_EXCERPT_LINK_SOURCES;
 var init_fence_overlay = __esm(() => {
   init_facts_fence();
   init_purge_overlay();
@@ -14520,8 +14717,6 @@ var init_fence_overlay = __esm(() => {
   MARKERS = new Map(TRUST_TIERS.flatMap((tier) => [false, true].map((unconfirmed) => [fenceTrustMarker(tier, unconfirmed), { tier, unconfirmed }])));
   pendingRows = new AsyncLocalStorage10;
   factHoldFingerprint = gateHoldFingerprint;
-  OVERLAY_SQL_WITH_HOLDS = OVERLAY_SQL(true);
-  OVERLAY_SQL_WITHOUT_HOLDS = OVERLAY_SQL(false);
   BODY_EXCERPT_LINK_SOURCES = [...MANAGED_LINK_SOURCES.filter((s) => s !== "frontmatter"), "google-loops"];
 });
 // src/core/page-window/document.ts
@@ -14561,10 +14756,9 @@ async function resolveGlobalPurges(query, sourceId, marker, normalizedTexts) {
   const hashes = fenceClaimHashes(normalizedTexts);
   if (!hashes.length)
     return [];
-  const rows = await query(`SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,
-      'withdrawn_at',min(purged_at),'purged',true) AS w
-    FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[]) ${marker.world_only ? "AND visibility='world'" : ""}
-    GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`, [sourceId, hashes]);
+  const rows = await query(`SELECT ${ledgerRowSql("'purged',true")} AS w
+    FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_purges")} AS marks,min(purged_at) AS at FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[]) ${marker.world_only ? "AND visibility='world'" : ""}
+      GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks`, [sourceId, hashes]);
   return rows.map((r) => typeof r.w === "string" ? JSON.parse(r.w) : r.w);
 }
 async function resolveGlobalWithdrawals(query, sourceId, marker, normalizedTexts) {
@@ -14573,11 +14767,10 @@ async function resolveGlobalWithdrawals(query, sourceId, marker, normalizedTexts
   const hashes = fenceClaimHashes(normalizedTexts);
   if (!hashes.length)
     return [];
-  const rows = await query(`SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,
-      'withdrawn_at',min(withdrawn_at)) AS w
-    FROM fact_withdrawals WHERE source_id=$1 AND visibility IN (${marker.world_only ? "'world'" : "'private','world'"})
+  const rows = await query(`SELECT ${ledgerRowSql()} AS w
+    FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_withdrawals")} AS marks,min(withdrawn_at) AS at FROM fact_withdrawals WHERE source_id=$1 AND visibility IN (${marker.world_only ? "'world'" : "'private','world'"})
       AND subject='*' AND fact_hash=ANY($2::text[])
-    GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`, [sourceId, hashes]);
+      GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks`, [sourceId, hashes]);
   return rows.map((r) => typeof r.w === "string" ? JSON.parse(r.w) : r.w);
 }
 function earlierTimestamp(a, b) {
@@ -14596,14 +14789,14 @@ function mergeResolvedWithdrawals(own, globalWithdrawals, globalPurges) {
       ownPurged.push(w);
       continue;
     }
-    byKey.set(`${w.visibility}\x00${w.fact_hash}`, w);
+    byKey.set(`${w.visibility}\x00${w.fact_hash}\x00${w.marks ?? "*"}`, w);
   }
   for (const gw of globalWithdrawals) {
-    const key = `${gw.visibility}\x00${gw.fact_hash}`;
+    const key = `${gw.visibility}\x00${gw.fact_hash}\x00${gw.marks ?? "*"}`;
     const prev = byKey.get(key);
     byKey.set(key, prev ? { ...prev, withdrawn_at: earlierTimestamp(prev.withdrawn_at, gw.withdrawn_at) } : gw);
   }
-  const merged = [...byKey.values()].sort((a, b) => a.visibility < b.visibility ? -1 : a.visibility > b.visibility ? 1 : a.fact_hash < b.fact_hash ? -1 : a.fact_hash > b.fact_hash ? 1 : 0);
+  const merged = [...byKey.values()].sort((a, b) => a.visibility < b.visibility ? -1 : a.visibility > b.visibility ? 1 : a.fact_hash < b.fact_hash ? -1 : a.fact_hash > b.fact_hash ? 1 : (a.marks ?? "*") < (b.marks ?? "*") ? -1 : (a.marks ?? "*") > (b.marks ?? "*") ? 1 : 0);
   return [...merged, ...ownPurged, ...globalPurges];
 }
 function parseGlobalMarker(raw, worldOnly) {
@@ -14681,14 +14874,14 @@ async function readSnapshotStatement(query, slug, opts) {
       THEN (SELECT string_agg(regexp_replace(lower(line), '[[:space:]]+', ' ', 'g'), chr(10) ORDER BY ord)
         FROM unnest(string_to_array(p.timeline,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_timeline
     FROM chosen p
-    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',w.visibility,'fact_hash',w.fact_hash,'withdrawn_at',w.withdrawn_at)
-      ORDER BY w.visibility,w.fact_hash) FROM (SELECT visibility,fact_hash,min(withdrawn_at) AS withdrawn_at
+    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(${ledgerRowSql()}
+      ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_withdrawals")} AS marks,min(withdrawn_at) AS at
         FROM fact_withdrawals WHERE source_id=p.source_id AND visibility IN (${opts?.excludePrivate ? "'world'" : "'private','world'"}) AND subject=p.slug
-        GROUP BY visibility,fact_hash) w), '[]'::jsonb)
-      || COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',x.visibility,'fact_hash',x.fact_hash,'withdrawn_at',x.purged_at,'purged',true)
-        ORDER BY x.visibility,x.fact_hash) FROM (SELECT visibility,fact_hash,min(purged_at) AS purged_at
+        GROUP BY 1,2,3) l), '[]'::jsonb)
+      || COALESCE((SELECT jsonb_agg(${ledgerRowSql("'purged',true")}
+        ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_purges")} AS marks,min(purged_at) AS at
           FROM fact_purges WHERE source_id=p.source_id AND subject=p.slug
-          ${opts?.excludePrivate ? "AND visibility='world'" : ""} GROUP BY visibility,fact_hash) x), '[]'::jsonb) AS snapshot_withdrawals,
+          ${opts?.excludePrivate ? "AND visibility='world'" : ""} GROUP BY 1,2,3) l), '[]'::jsonb) AS snapshot_withdrawals,
       (SELECT jsonb_build_object('count',count(*),'latest',max(gw.withdrawn_at)) FROM fact_withdrawals gw WHERE gw.source_id=p.source_id
         AND gw.visibility IN (${opts?.excludePrivate ? "'world'" : "'private','world'"}) AND gw.subject='*') AS snapshot_global_withdrawals,
       (SELECT jsonb_build_object('count',count(*),'latest',max(g.purged_at)) FROM fact_purges g WHERE g.source_id=p.source_id AND g.subject='*'
@@ -14724,8 +14917,10 @@ async function readSnapshotStatement(query, slug, opts) {
     ...isSegmentedPage(page) ? { bodyGeneration: Number(row.body_generation) } : {}
   };
 }
+var ledgerRowSql = (extra = "") => `(jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'withdrawn_at',at${extra && `,${extra}`}) || CASE WHEN marks='*' THEN '{}'::jsonb ELSE jsonb_build_object('marks',marks) END)`;
 var init_snapshot = __esm(() => {
   init_withdrawal_overlay();
+  init_withdrawal_schema();
   init_private_visibility();
   init_page_shape();
   init_sql();
@@ -14739,11 +14934,11 @@ async function resolveBatchGlobalRows(query, table, hashesBySource) {
   for (const [sourceId, hashes] of hashesBySource) {
     if (!hashes.size)
       continue;
-    const sql = table === "fact_withdrawals" ? `SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'withdrawn_at',min(withdrawn_at)) AS w
-          FROM fact_withdrawals WHERE source_id=$1 AND visibility IN ('private','world') AND subject='*' AND fact_hash=ANY($2::text[])
-          GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash` : `SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'withdrawn_at',min(purged_at),'purged',true) AS w
-          FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[])
-          GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`;
+    const sql = table === "fact_withdrawals" ? `SELECT ${ledgerRowSql()} AS w
+          FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_withdrawals")} AS marks,min(withdrawn_at) AS at FROM fact_withdrawals WHERE source_id=$1 AND visibility IN ('private','world') AND subject='*' AND fact_hash=ANY($2::text[])
+          GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks` : `SELECT ${ledgerRowSql("'purged',true")} AS w
+          FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_purges")} AS marks,min(purged_at) AS at FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[])
+          GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks`;
     const rows = await query(sql, [sourceId, [...hashes]]);
     out.set(sourceId, rows.map((r) => typeof r.w === "string" ? JSON.parse(r.w) : r.w));
   }
@@ -14783,14 +14978,14 @@ async function readPageSnapshotsBatch(query, refs, opts = {}) {
         FROM unnest(string_to_array(p.timeline,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_timeline
     FROM chosen p
     LEFT JOIN source_markers sm ON sm.source_id = p.source_id
-    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',w.visibility,'fact_hash',w.fact_hash,'withdrawn_at',w.withdrawn_at)
-      ORDER BY w.visibility,w.fact_hash) FROM (SELECT visibility,fact_hash,min(withdrawn_at) AS withdrawn_at
+    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(${ledgerRowSql()}
+      ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_withdrawals")} AS marks,min(withdrawn_at) AS at
         FROM fact_withdrawals WHERE source_id=p.source_id AND visibility IN ('private','world') AND subject=p.slug
-        GROUP BY visibility,fact_hash) w), '[]'::jsonb)
-      || COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',x.visibility,'fact_hash',x.fact_hash,'withdrawn_at',x.purged_at,'purged',true)
-        ORDER BY x.visibility,x.fact_hash) FROM (SELECT visibility,fact_hash,min(purged_at) AS purged_at
+        GROUP BY 1,2,3) l), '[]'::jsonb)
+      || COALESCE((SELECT jsonb_agg(${ledgerRowSql("'purged',true")}
+        ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql("fact_purges")} AS marks,min(purged_at) AS at
           FROM fact_purges WHERE source_id=p.source_id AND subject=p.slug
-          GROUP BY visibility,fact_hash) x), '[]'::jsonb) AS snapshot_withdrawals) wd
+          GROUP BY 1,2,3) l), '[]'::jsonb) AS snapshot_withdrawals) wd
     ORDER BY p.batch_n`, [refs.map((r) => r.slug), refs.map((r) => r.sourceId), opts.maxBytes ?? PAGE_SNAPSHOT_BATCH_MAX_BYTES, opts.includeDeleted === true]);
   const weighedIds = rows.filter((r) => r.id != null && (Number(r.emotional_weight ?? 0) !== 0 || r.salience_touched_at != null)).map((r) => Number(r.id));
   let maskedIds = null;
@@ -14877,6 +15072,7 @@ async function readPageSnapshotsBatch(query, refs, opts = {}) {
 var PAGE_SNAPSHOT_BATCH_MAX_BYTES, pageSnapshotKey = (sourceId, slug) => `${sourceId}\x00${slug}`;
 var init_page_snapshot_batch = __esm(() => {
   init_withdrawal_overlay();
+  init_withdrawal_schema();
   init_snapshot();
   init_types4();
   init_page_shape();
@@ -21070,6 +21266,17 @@ var init_exact_scan = __esm(() => {
   init_retry_matcher();
   init_safe_chunks();
 });
+
+// src/core/write-gate-binding.ts
+function holdAppliesToPageSql(h, pageId, slug) {
+  const reached = `EXISTS (${holdReachCte(h)} SELECT 1 FROM reach WHERE reach.s = ${slug})`;
+  return `(${h}.page_id = ${pageId} OR (${h}.page_id IS NULL AND (${h}.slug = ${slug} OR ${pageId} = ANY(COALESCE(${h}.page_candidates, '{}'::bigint[])) OR ${reached})))`;
+}
+function holdReachCte(h) {
+  return `WITH RECURSIVE reach(s) AS (SELECT ${h}.slug UNION SELECT n.t FROM reach x JOIN LATERAL (
+      SELECT a.canonical_slug AS t FROM slug_aliases a WHERE a.source_id = ${h}.source_id AND a.alias_slug = x.s
+      UNION SELECT r.new_slug FROM slug_rename_history r WHERE r.source_id = ${h}.source_id AND r.old_slug = x.s) n ON true)`;
+}
 // src/core/search/read-policy-sql.ts
 function pageReadFilter(alias, scope, params, live = false) {
   const clauses = [];
@@ -21186,7 +21393,7 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
     (SELECT ${flagged} FROM facts f WHERE f.source_id = v.source_id AND f.source_markdown_slug = v.slug AND f.row_num = i.row_num
       ORDER BY f.id DESC LIMIT 1) AS row_flagged,
     EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.source_id = v.source_id AND fp.visibility = i.visibility
-      AND fp.fact_hash = gbrain_fact_fingerprint(i.claim) AND (fp.subject = '*' OR fp.subject = v.slug)) AS purged,
+      AND fp.fact_hash = gbrain_fact_fingerprint(i.claim) AND (fp.subject = '*' OR fp.subject = v.slug) AND ${trustedSql(readLedgerMarksSql("fp", "i.claim"))}) AS purged,
     EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.kind = 'fact' AND h.source_id = v.source_id
       AND h.status = 'held' AND h.fingerprint = i.fp
       AND ${trustedSql(holdAppliesToPageSql("h", "(SELECT p.id FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug)", "v.slug"))}) AS held,
@@ -21243,6 +21450,7 @@ var init_cli_reads_ops = __esm(() => {
   init_sql();
   init_sql();
   init_fence_overlay();
+  init_ledger_marks_read();
   init_safe_chunks();
   init_private_visibility();
   init_fragment();

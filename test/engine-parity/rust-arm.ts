@@ -122,6 +122,12 @@ export const DIVERGENCE_NORMALIZERS: Record<string, (value: unknown) => unknown>
     }
     return value;
   },
+  // The Rust ledgers keep no signs of a claim yet (#13216), so its claims say '*', every spelling, where the SQL engines name the signs.
+  'claim-signs': (value) => {
+    if (Array.isArray(value)) return value.map((item) => DIVERGENCE_NORMALIZERS['claim-signs']!(item));
+    if (value === null || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'marks').map(([key, item]) => [key, DIVERGENCE_NORMALIZERS['claim-signs']!(item)]));
+  },
 };
 
 const DIVERGENCE_DIR = join(import.meta.dir, '..', 'rust-expected-divergence');

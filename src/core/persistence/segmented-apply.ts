@@ -204,7 +204,7 @@ export async function applySegmentedBody(tx: BrainEngine, input: SegmentedApplyI
 export async function demoteSegmentedPage(tx: Pick<BrainEngine, 'executeRaw'>, pageId: number): Promise<void> {
   await tx.executeRaw(`UPDATE page_body_manifest SET gen_to=(SELECT body_generation+1 FROM pages WHERE id=$1)
     WHERE page_id=$1 AND gen_to IS NULL AND staging_id IS NULL`, [pageId]);
-  await tx.executeRaw(`UPDATE pages SET body_storage='inline', compiled_truth='', timeline='', truth_lead=NULL, timeline_lead=NULL,
+  await tx.executeRaw(`UPDATE pages SET body_storage='inline', compiled_truth=CASE WHEN set_config('gbrain.ledger_marks','1',true)='1' THEN '' END, timeline='', truth_lead=NULL, timeline_lead=NULL,
     body_bytes=NULL, truth_bytes=NULL, body_lines=NULL, segment_count=NULL, segmenter_version=NULL, body_flags=NULL,
     body_generation=body_generation+1 WHERE id=$1 AND body_storage='segmented'`, [pageId]);
   await tx.executeRaw('DELETE FROM content_chunks WHERE page_id=$1 AND occurrence_id IS NOT NULL', [pageId]);

@@ -41,12 +41,12 @@ const subjectOf = (subject: string) => sqlFragment`(SELECT ${subject}::text AS s
 
 export interface PurgeTargetRow {
   id: number; source_id: string; visibility: 'private' | 'world'; fact: string; entity_slug: string | null;
-  source_markdown_slug: string | null; fact_hash: string; embedding: string | null; embedding_model: string | null;
+  source_markdown_slug: string | null; fact_hash: string; marks: string; embedding: string | null; embedding_model: string | null;
 }
 
 /** verifyFactPurge: the rows of the claim's fingerprint the purge's scope leaves, outcome markers apart. */
-export async function countFactFingerprintLeftovers(raw: EngineRawRead, sourceId: string, factHash: string, visibility: string, subject: string): Promise<number> {
-  const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n FROM facts WHERE source_id=${sourceId} AND gbrain_fact_fingerprint(fact)=${factHash}
+export async function countFactFingerprintLeftovers(raw: EngineRawRead, sourceId: string, factHash: string, visibility: string, subject: string, marks = '*'): Promise<number> {
+  const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n FROM facts WHERE source_id=${sourceId} AND gbrain_fact_fingerprint(fact)=${factHash} AND (${marks}::text='*' OR gbrain_fact_marks_cover(${marks}::text, gbrain_fact_marks(fact)))
     AND NOT (visibility=${visibility} AND (${subject}::text='*' OR entity_slug=${subject}::text)) AND NOT ${trustedSql(outcomeMarkerSql('facts'))}`);
   const [other] = await raw<{ n: number }>(text, params);
   return Number(other?.n ?? 0);
@@ -55,16 +55,16 @@ export async function countFactFingerprintLeftovers(raw: EngineRawRead, sourceId
 /** purge_fact: the live fact row `id` of the source (a checkpoint row is not a fact), with its fingerprint and stored vector text. */
 export async function loadPurgeTarget(raw: EngineRawRead, id: number, sourceId: string): Promise<PurgeTargetRow | null> {
   const { text, params } = renderFragment(sqlFragment`SELECT id,source_id,visibility,fact,entity_slug,source_markdown_slug,
-      gbrain_fact_fingerprint(fact) AS fact_hash,embedding::text AS embedding,embedding_model
+      gbrain_fact_fingerprint(fact) AS fact_hash,gbrain_fact_marks(fact) AS marks,embedding::text AS embedding,embedding_model
     FROM facts WHERE id=${id} AND source_id=${sourceId} AND NOT ${trustedSql(outcomeMarkerSql('facts'))}`);
   const [row] = await raw<PurgeTargetRow>(text, params);
   return row ? { ...row, id: Number(row.id) } : null;
 }
 
-/** planFactPurge: the ids a purge of the fingerprint removes, in id order; `subject` '*' is every subject, an unbacked name key always matches. */
-export async function planFactPurgeIds(raw: EngineRawRead, sourceId: string, visibility: string, factHash: string, subject: string): Promise<Array<{ id: number }>> {
+/** planFactPurge: the ids a purge of the fingerprint and marks ('*' for every spelling) removes, in id order; `subject` '*' is every subject, an unbacked name key always matches. */
+export async function planFactPurgeIds(raw: EngineRawRead, sourceId: string, visibility: string, factHash: string, subject: string, marks = '*'): Promise<Array<{ id: number }>> {
   const { text, params } = renderFragment(sqlFragment`SELECT id FROM facts WHERE source_id=${sourceId} AND visibility=${visibility}
-    AND gbrain_fact_fingerprint(fact)=${factHash} AND (${subject}::text='*' OR entity_slug=${subject}::text OR ${trustedSql(unbackedEntitySql('facts'))})
+    AND gbrain_fact_fingerprint(fact)=${factHash} AND (${marks}::text='*' OR gbrain_fact_marks_cover(${marks}::text, gbrain_fact_marks(fact))) AND (${subject}::text='*' OR entity_slug=${subject}::text OR ${trustedSql(unbackedEntitySql('facts'))})
     AND NOT ${trustedSql(outcomeMarkerSql('facts'))} ORDER BY id`);
   return (await raw<{ id: number | string | bigint }>(text, params)).map(r => ({ id: Number(r.id) }));
 }
@@ -291,9 +291,9 @@ export async function listHeldFenceFactRows(raw: EngineRawRead, sourceId: string
 }
 
 /** planFactWithdrawal: the page keys (the fence page, else the entity) of the live facts a withdrawal of the claim under `subject` expires; no order. */
-export async function listWithdrawalSlugs(raw: EngineRawRead, sourceId: string, visibility: string, factHash: string, subject: string): Promise<Array<{ slug: string }>> {
+export async function listWithdrawalSlugs(raw: EngineRawRead, sourceId: string, visibility: string, factHash: string, subject: string, marks = '*'): Promise<Array<{ slug: string }>> {
   const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts CROSS JOIN ${subjectOf(subject)}
-    WHERE source_id=${sourceId} AND visibility=${visibility} AND gbrain_fact_fingerprint(fact)=${factHash} AND (q.subject='*' OR entity_slug=q.subject OR (${trustedSql(unbackedEntitySql('facts'))} AND NOT ${trustedSql(ownedMemorySubjectSql('q.subject'))}) OR (${trustedSql(onOwnedMemoryPageSql('facts'))} AND source_markdown_slug=q.subject)) AND expired_at IS NULL
+    WHERE source_id=${sourceId} AND visibility=${visibility} AND gbrain_fact_fingerprint(fact)=${factHash} AND (${marks}::text='*' OR gbrain_fact_marks_cover(${marks}::text, gbrain_fact_marks(fact))) AND (q.subject='*' OR entity_slug=q.subject OR (${trustedSql(unbackedEntitySql('facts'))} AND NOT ${trustedSql(ownedMemorySubjectSql('q.subject'))}) OR (${trustedSql(onOwnedMemoryPageSql('facts'))} AND source_markdown_slug=q.subject)) AND expired_at IS NULL
       AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL`);
   return raw<{ slug: string }>(text, params);
 }
@@ -311,14 +311,14 @@ export async function listDerivedRows(raw: EngineRawRead, frontier: ReadonlyArra
 /** recordFactWithdrawal: expires every live fact of the claim under `subject` now, closing its valid time at now; the ids it expired. */
 /** A fact purge tombstone, the row purge_fact writes into `fact_purges`. */
 export interface FactPurgeInsert {
-  sourceId: string; visibility: string; subject: string; factHash: string;
+  sourceId: string; visibility: string; subject: string; factHash: string; marks?: string;
   requestId: string | null; actor: string | null; reason: string | null;
 }
 
-/** purge_fact: stores the tombstone; false when one already holds the same (source, visibility, subject, fingerprint). */
+/** purge_fact: stores the tombstone; false when one already holds the same (source, visibility, subject, fingerprint, marks). */
 export async function insertFactPurge(raw: EngineRawRead, row: FactPurgeInsert): Promise<boolean> {
-  const rows = await raw<{ inserted: number }>(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason) VALUES ($1,$2,$3,$4,$5::uuid,$6,$7) ON CONFLICT DO NOTHING RETURNING 1 AS inserted`,
-    [row.sourceId, row.visibility, row.subject, row.factHash, row.requestId, row.actor, row.reason]);
+  const rows = await raw<{ inserted: number }>(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason,marks) VALUES ($1,$2,$3,$4,$5::uuid,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING 1 AS inserted`,
+    [row.sourceId, row.visibility, row.subject, row.factHash, row.requestId, row.actor, row.reason, row.marks ?? '*']);
   return rows.length > 0;
 }
 
@@ -337,22 +337,22 @@ export async function upsertPagePurges(raw: EngineRawRead, row: PagePurgeUpsert)
  * the same subject. `requestId` is the purge request the tombstones answer to, or null.
  */
 export type TakePurgeInsert = { sourceId: string; subject: string; requestId: string | null }
-  & ({ claimHash: string; pageId?: undefined } | { pageId: number; claimHash?: undefined });
+  & ({ claimHash: string; marks?: string; pageId?: undefined } | { pageId: number; claimHash?: undefined });
 
 /** The take tombstone writer: stores it (or one per distinct take claim of the page); false when every one already exists, or the page has no takes. */
 export async function insertTakePurge(raw: EngineRawRead, row: TakePurgeInsert): Promise<boolean> {
   const rows = row.pageId === undefined
-    ? await raw<{ inserted: number }>(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id) VALUES ($1,$2,$3,$4::uuid) ON CONFLICT DO NOTHING RETURNING 1 AS inserted`,
-      [row.sourceId, row.subject, row.claimHash, row.requestId])
-    : await raw<{ inserted: number }>(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id)
-      SELECT DISTINCT $1,$2,gbrain_fact_fingerprint(claim),$4::uuid FROM takes WHERE page_id=$3 ON CONFLICT DO NOTHING RETURNING 1 AS inserted`,
+    ? await raw<{ inserted: number }>(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id,marks) VALUES ($1,$2,$3,$4::uuid,$5) ON CONFLICT DO NOTHING RETURNING 1 AS inserted`,
+      [row.sourceId, row.subject, row.claimHash, row.requestId, row.marks ?? '*'])
+    : await raw<{ inserted: number }>(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id,marks)
+      SELECT DISTINCT $1,$2,gbrain_fact_fingerprint(claim),$4::uuid,gbrain_fact_marks(claim) FROM takes WHERE page_id=$3 ON CONFLICT DO NOTHING RETURNING 1 AS inserted`,
     [row.sourceId, row.subject, row.pageId, row.requestId]);
   return rows.length > 0;
 }
 
 export async function expireFactsByWithdrawal(raw: EngineRawRead, sourceId: string, visibility: string, fact: string, subject: string): Promise<Array<{ id: number }>> {
   const { text, params } = renderFragment(sqlFragment`UPDATE facts SET expired_at=now(),valid_until=LEAST(COALESCE(valid_until,now()),now()) FROM ${subjectOf(subject)}
-    WHERE facts.source_id=${sourceId} AND facts.visibility=${visibility} AND gbrain_fact_fingerprint(facts.fact)=gbrain_fact_fingerprint(${fact})
+    WHERE facts.source_id=${sourceId} AND facts.visibility=${visibility} AND gbrain_fact_fingerprint(facts.fact)=gbrain_fact_fingerprint(${fact}) AND gbrain_fact_marks_cover(gbrain_fact_marks(${fact}), gbrain_fact_marks(facts.fact))
       AND (q.subject='*' OR facts.entity_slug=q.subject OR (${trustedSql(unbackedEntitySql('facts'))} AND NOT ${trustedSql(ownedMemorySubjectSql('q.subject'))}) OR (${trustedSql(onOwnedMemoryPageSql('facts'))} AND facts.source_markdown_slug=q.subject)) AND facts.expired_at IS NULL RETURNING facts.id`);
   return raw<{ id: number }>(text, params);
 }
@@ -676,11 +676,11 @@ export async function listPurgeEffects(raw: EngineRawRead, requestId: string): P
 }
 
 /** purgeCompletion: the facts and takes that still carry the purged claim's fingerprint under `subject` ('*' for any), outcome markers apart. */
-export async function countPurgeFingerprintResidue(raw: EngineRawRead, sourceId: string, factHash: string, subject: string): Promise<{ facts: number; takes: number }> {
+export async function countPurgeFingerprintResidue(raw: EngineRawRead, sourceId: string, factHash: string, subject: string, marks = '*'): Promise<{ facts: number; takes: number }> {
   const { text } = renderFragment(sqlFragment`SELECT
-      (SELECT count(*)::int FROM facts WHERE source_id=${trustedSql(P.p1)} AND gbrain_fact_fingerprint(fact)=${trustedSql(P.p2)} AND (${trustedSql(P.p3)}='*' OR entity_slug=${trustedSql(P.p3)}) AND NOT ${trustedSql(outcomeMarkerSql('facts'))}) AS facts,
-      (SELECT count(*)::int FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=${trustedSql(P.p1)} AND gbrain_fact_fingerprint(k.claim)=${trustedSql(P.p2)} AND (${trustedSql(P.p3)}='*' OR p.slug=${trustedSql(P.p3)})) AS takes`);
-  const [probe] = await raw<{ facts: number; takes: number }>(text, [sourceId, factHash, subject]);
+      (SELECT count(*)::int FROM facts WHERE source_id=${trustedSql(P.p1)} AND gbrain_fact_fingerprint(fact)=${trustedSql(P.p2)} AND (${trustedSql(P.p4)}::text='*' OR gbrain_fact_marks_cover(${trustedSql(P.p4)}::text, gbrain_fact_marks(fact))) AND (${trustedSql(P.p3)}='*' OR entity_slug=${trustedSql(P.p3)}) AND NOT ${trustedSql(outcomeMarkerSql('facts'))}) AS facts,
+      (SELECT count(*)::int FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=${trustedSql(P.p1)} AND gbrain_fact_fingerprint(k.claim)=${trustedSql(P.p2)} AND (${trustedSql(P.p4)}::text='*' OR gbrain_fact_marks_cover(${trustedSql(P.p4)}::text, gbrain_fact_marks(k.claim))) AND (${trustedSql(P.p3)}='*' OR p.slug=${trustedSql(P.p3)})) AS takes`);
+  const [probe] = await raw<{ facts: number; takes: number }>(text, [sourceId, factHash, subject, marks]);
   return { facts: Number(probe?.facts ?? 0), takes: Number(probe?.takes ?? 0) };
 }
 
@@ -786,7 +786,7 @@ export async function listPagesForPurgeRewrite(raw: EngineRawRead, sourceId: str
 
 /** rewritePageBodies: Stores a page's body with the purged fence rows dropped, its content hash, and voids its text projection and embedding signature. Writes pages; run it in the purge transaction. */
 export async function updatePageBodyForPurge(raw: EngineRawRead, sourceId: string, pageId: number, compiled: string, timeline: string, hash: string): Promise<void> {
-  await raw(`UPDATE pages SET compiled_truth=$3,timeline=$4,content_hash=$5,updated_at=now(),text_projection_revision=NULL,embedding_signature=NULL
+  await raw(`UPDATE pages SET compiled_truth=$3,timeline=$4,content_hash=$5,updated_at=CASE WHEN set_config('gbrain.ledger_marks','1',true)='1' THEN now() END,text_projection_revision=NULL,embedding_signature=NULL
       WHERE source_id=$1 AND id=$2`, [sourceId, pageId, compiled, timeline, hash]);
 }
 
@@ -847,11 +847,11 @@ export async function lockPurgeSource(raw: EngineRawRead, sourceId: string): Pro
 }
 
 /** submitPurgeFactMutation: Stores a purge tombstone for each holding page that holds one of the facts about an entity with no page of its own, none twice. Writes fact_purges; run it in the purge transaction. */
-export async function insertHoldingPagePurges(raw: EngineRawRead, sourceId: string, visibility: string, factHash: string, requestId: string, actor: string, reason: string | null, factIds: number[]): Promise<void> {
-  const { text } = renderFragment(sqlFragment`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
-        SELECT DISTINCT ${trustedSql(P.p1)}::text,${trustedSql(P.p2)}::text,f.source_markdown_slug,${trustedSql(P.p3)}::text,${trustedSql(P.p4)}::uuid,${trustedSql(P.p5)}::text,${trustedSql(P.p6)}::text FROM facts f
+export async function insertHoldingPagePurges(raw: EngineRawRead, sourceId: string, visibility: string, factHash: string, requestId: string, actor: string, reason: string | null, factIds: number[], marks = '*'): Promise<void> {
+  const { text } = renderFragment(sqlFragment`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason,marks)
+        SELECT DISTINCT ${trustedSql(P.p1)}::text,${trustedSql(P.p2)}::text,f.source_markdown_slug,${trustedSql(P.p3)}::text,${trustedSql(P.p4)}::uuid,${trustedSql(P.p5)}::text,${trustedSql(P.p6)}::text,${trustedSql(P.p8)}::text FROM facts f
           WHERE f.id=ANY(${trustedSql(P.p7)}::bigint[]) AND f.source_id=${trustedSql(P.p1)} AND ${trustedSql(holdingSlugSql('f.source_markdown_slug'))} AND f.entity_slug IS NOT NULL ON CONFLICT DO NOTHING`);
-  await raw(text, [sourceId, visibility, factHash, requestId, actor, reason, factIds]);
+  await raw(text, [sourceId, visibility, factHash, requestId, actor, reason, factIds, marks]);
 }
 
 /** submitPurgeFactMutation: Deletes the takes with these ids; how many. Writes takes; run it in the purge transaction. */
@@ -886,9 +886,9 @@ export async function deletePurgeOpenLoops(raw: EngineRawRead, sourceId: string,
 }
 
 /** submitPurgeFactMutation: Deletes the source's held writes whose fact or claim text has the fingerprint; the ids deleted. Writes write_gate_holds; run it in the purge transaction. */
-export async function deletePurgeWriteGateHolds(raw: EngineRawRead, sourceId: string, factHash: string): Promise<string[]> {
+export async function deletePurgeWriteGateHolds(raw: EngineRawRead, sourceId: string, factHash: string, marks = '*'): Promise<string[]> {
   return (await raw<{ id: string }>(`DELETE FROM write_gate_holds WHERE source_id=$1
-          AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', ''))=$2 RETURNING id::text AS id`, [sourceId, factHash])).map(r => r.id);
+          AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', ''))=$2 AND ($3::text='*' OR gbrain_fact_marks_cover($3::text, gbrain_fact_marks(COALESCE(payload->>'fact', payload->>'claim', '')))) RETURNING id::text AS id`, [sourceId, factHash, marks])).map(r => r.id);
 }
 
 /** submitPurgeFactMutation: Deletes the gate receipts that name one of the facts, takes or held writes (ids as text); how many. Writes write_gate_receipts; run it in the purge transaction. */
@@ -898,8 +898,8 @@ export async function deletePurgeWriteGateReceipts(raw: EngineRawRead, factIds: 
 }
 
 /** submitPurgeFactMutation: Deletes the source's take proposals whose claim text has the fingerprint; how many. Writes take_proposals; run it in the purge transaction. */
-export async function deletePurgeTakeProposals(raw: EngineRawRead, sourceId: string, factHash: string): Promise<number> {
-  return (await raw(`DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 RETURNING 1`, [sourceId, factHash])).length;
+export async function deletePurgeTakeProposals(raw: EngineRawRead, sourceId: string, factHash: string, marks = '*'): Promise<number> {
+  return (await raw(`DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 AND ($3::text='*' OR gbrain_fact_marks_cover($3::text, gbrain_fact_marks(claim_text))) RETURNING 1`, [sourceId, factHash, marks])).length;
 }
 
 /** submitPurgeFactMutation: Blanks the base text of the source's core edit notices that quote the lowered fact; how many. Writes core_edit_notices; run it in the purge transaction. */

@@ -39,6 +39,7 @@ import { assertPersistenceAccepting } from '../persistence/service.ts';
 import { declareDurablePersistence } from '../persistence/protocol.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
+import { claimKey } from './claim-marks.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { requestAttribution } from '../persistence/attribution.ts';
 import { isTerminal, principalKey, type WriteRequest } from '../persistence/model.ts';
@@ -68,10 +69,10 @@ const PURGE_TERMINAL_RESERVATION = 64 * 1024;
 
 export interface PurgeTarget {
   id: number; source_id: string; visibility: 'private' | 'world'; fact: string; entity_slug: string | null;
-  source_markdown_slug: string | null; fact_hash: string; embedding: string | null; embedding_model: string | null;
+  source_markdown_slug: string | null; fact_hash: string; marks: string; embedding: string | null; embedding_model: string | null;
 }
 
-/** The scope a purge covers: every same-fingerprint fact row in the source, visibility and subject. */
+/** The scope a purge covers: every fact row with the same fingerprint and signs in the source, visibility and subject. */
 export interface PurgePlan {
   subject: string;
   factIds: number[];
@@ -108,7 +109,7 @@ function notFound(rawId: string): OperationError {
 
 async function loadTarget(engine: BrainEngine, id: number, sourceId: string): Promise<PurgeTarget | null> {
   const [row] = await engine.executeRaw<PurgeTarget>(`SELECT id,source_id,visibility,fact,entity_slug,source_markdown_slug,
-      gbrain_fact_fingerprint(fact) AS fact_hash,embedding::text AS embedding,embedding_model
+      gbrain_fact_fingerprint(fact) AS fact_hash,gbrain_fact_marks(fact) AS marks,embedding::text AS embedding,embedding_model
     FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${outcomeMarkerSql('facts')}`, [id, sourceId]);
   return row ? { ...row, id: Number(row.id) } : null;
 }
@@ -174,14 +175,14 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al
   const unbacked = !allSubjects && !!target.entity_slug && !target.entity_slug.includes('/') && (await engine.executeRaw(
     'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [target.source_id, target.entity_slug])).length === 0;
   const subject = allSubjects || unbacked ? '*' : target.entity_slug ?? '*';
-  const facts = await engine.planFactPurgeIds(target.source_id, target.visibility, target.fact_hash, subject);
+  const facts = await engine.planFactPurgeIds(target.source_id, target.visibility, target.fact_hash, subject, target.marks);
   const factIds = facts.map(f => Number(f.id));
   const takes = (await engine.executeRaw<{ id: number; page_id: number }>(`SELECT DISTINCT k.id,k.page_id FROM takes k JOIN pages p ON p.id=k.page_id
     WHERE p.source_id=$1 AND (k.id IN (SELECT consolidated_into FROM facts WHERE id=ANY($2::bigint[]) AND consolidated_into IS NOT NULL)
-      OR (gbrain_fact_fingerprint(k.claim)=$3 AND ($4='*' OR p.slug=$4))) ORDER BY k.id`,
-  [target.source_id, factIds, target.fact_hash, subject])).map(t => ({ id: Number(t.id), page_id: Number(t.page_id) }));
+      OR (gbrain_fact_fingerprint(k.claim)=$3 AND gbrain_fact_marks_cover($5, gbrain_fact_marks(k.claim)) AND ($4='*' OR p.slug=$4))) ORDER BY k.id`,
+  [target.source_id, factIds, target.fact_hash, subject, target.marks])).map(t => ({ id: Number(t.id), page_id: Number(t.page_id) }));
   const discovered = await discoverWithdrawalTargets(engine, target.source_id,
-    [{ visibility: target.visibility, fact_hash: target.fact_hash, subject, claim: target.fact }]).catch(withdrawalDiscoveryFailure);
+    [{ visibility: target.visibility, fact_hash: target.fact_hash, marks: target.marks, subject, claim: target.fact }]).catch(withdrawalDiscoveryFailure);
   const known = new Set(discovered.map(p => p.page_id));
   const extra = takes.map(t => t.page_id).filter(id => !known.has(id));
   const takePages = extra.length ? await engine.executeRaw<{ slug: string; page_id: number; revision: string }>(
@@ -309,7 +310,7 @@ export async function rewritePageBodies(
     if (preimage) await createPageVersion(tx, page.slug, sourceId, preimage);
     const hash = contentHash({ ...page, compiled_truth: compiled, timeline, tags: row.purge_tags as string[] });
     // #5575 ENG-1: dropping a fence row is a gbrain-managed fence edit, not authorship: the page keeps its tier and origin.
-    await withPageTierKept(tx, { sourceId, slug: page.slug }, () => tx.executeRaw(`UPDATE pages SET compiled_truth=$3,timeline=$4,content_hash=$5,updated_at=now(),text_projection_revision=NULL,embedding_signature=NULL
+    await withPageTierKept(tx, { sourceId, slug: page.slug }, () => tx.executeRaw(`UPDATE pages SET compiled_truth=$3,timeline=$4,content_hash=$5,updated_at=CASE WHEN set_config('gbrain.ledger_marks','1',true)='1' THEN now() END,text_projection_revision=NULL,embedding_signature=NULL
       WHERE source_id=$1 AND id=$2`, [sourceId, page.id, compiled, timeline, hash]));
     out.rewritten.push(page.slug);
   }
@@ -609,16 +610,16 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       noteBelief({ kind: 'purged', table: 'takes', ids: plan.takes.map(t => t.id), request: admitted.id });
       // Derived rows are hidden while their evidence still exists.
       const derived = await hideDerivedRows(tx, plan.derived.rows, { sourceId: p.sourceId, requestId: admitted.id, reason: `purge:${token}` });
-      await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
-        VALUES ($1,$2,$3,$4,$5::uuid,$6,$7) ON CONFLICT DO NOTHING`,
-      [p.sourceId, current.visibility, plan.subject, current.fact_hash, admitted.id, `${principal.kind}:${principal.id}`, p.reason]);
+      await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason,marks)
+        VALUES ($1,$2,$3,$4,$5::uuid,$6,$7,$8) ON CONFLICT DO NOTHING`,
+      [p.sourceId, current.visibility, plan.subject, current.fact_hash, admitted.id, `${principal.kind}:${principal.id}`, p.reason, current.marks]);
       // GST-2492: a fact a holding page holds for an entity with no page is purged from that holding page as well.
-      if (plan.subject !== '*') await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
-        SELECT DISTINCT $1::text,$2::text,f.source_markdown_slug,$3::text,$4::uuid,$5::text,$6::text FROM facts f
+      if (plan.subject !== '*') await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason,marks)
+        SELECT DISTINCT $1::text,$2::text,f.source_markdown_slug,$3::text,$4::uuid,$5::text,$6::text,$8::text FROM facts f
           WHERE f.id=ANY($7::bigint[]) AND f.source_id=$1 AND ${holdingSlugSql('f.source_markdown_slug')} AND f.entity_slug IS NOT NULL ON CONFLICT DO NOTHING`,
-      [p.sourceId, current.visibility, current.fact_hash, admitted.id, `${principal.kind}:${principal.id}`, p.reason, plan.factIds]);
-      await tx.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id) VALUES ($1,$2,$3,$4::uuid) ON CONFLICT DO NOTHING`,
-        [p.sourceId, plan.subject, current.fact_hash, admitted.id]);
+      [p.sourceId, current.visibility, current.fact_hash, admitted.id, `${principal.kind}:${principal.id}`, p.reason, plan.factIds, current.marks]);
+      await tx.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id,marks) VALUES ($1,$2,$3,$4::uuid,$5) ON CONFLICT DO NOTHING`,
+        [p.sourceId, plan.subject, current.fact_hash, admitted.id, current.marks]);
       const takes = plan.takes.length ? (await tx.executeRaw('DELETE FROM takes WHERE id=ANY($1::bigint[]) RETURNING id', [plan.takes.map(t => t.id)])).length : 0;
       const ids = plan.factIds;
       const review = (await tx.executeRaw(`DELETE FROM decide_review_queue WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[])) RETURNING 1`, [p.sourceId, ids.map(String)])).length
@@ -629,11 +630,11 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const loops = (await tx.executeRaw('DELETE FROM open_loops WHERE source_id=$1 AND fact_id=ANY($2::bigint[]) RETURNING 1', [p.sourceId, ids])).length;
       // #5575: held writes carrying the claim (fact text or take claim) and the gate receipts naming purged rows or those holds.
       const holdIds = (await tx.executeRaw<{ id: string }>(`DELETE FROM write_gate_holds WHERE source_id=$1
-          AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', ''))=$2 RETURNING id::text AS id`, [p.sourceId, current.fact_hash])).map(r => r.id);
+          AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', ''))=$2 AND gbrain_fact_marks_cover($3, gbrain_fact_marks(COALESCE(payload->>'fact', payload->>'claim', ''))) RETURNING id::text AS id`, [p.sourceId, current.fact_hash, current.marks])).map(r => r.id);
       const gateReceipts = (await tx.executeRaw(`DELETE FROM write_gate_receipts WHERE (target_table='facts' AND target_id=ANY($1::text[]))
           OR (target_table='takes' AND target_id=ANY($2::text[])) OR (target_table='write_gate_holds' AND target_id=ANY($3::text[])) RETURNING 1`,
         [ids.map(String), plan.takes.map(t => String(t.id)), holdIds])).length;
-      const proposals = (await tx.executeRaw('DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 RETURNING 1', [p.sourceId, current.fact_hash])).length;
+      const proposals = (await tx.executeRaw('DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 AND gbrain_fact_marks_cover($3, gbrain_fact_marks(claim_text)) RETURNING 1', [p.sourceId, current.fact_hash, current.marks])).length;
       const notices = (await tx.executeRaw(`UPDATE core_edit_notices SET base_text=NULL WHERE source_id=$1 AND strpos(lower(base_text),$2)>0 RETURNING 1`,
         [p.sourceId, current.fact.toLowerCase()])).length;
       const facts = (await tx.executeRaw('DELETE FROM facts WHERE id=ANY($1::bigint[]) AND source_id=$2 RETURNING id', [ids, p.sourceId])).length;
@@ -674,7 +675,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       derivedHidden = derived;
       });
       ledger = ledgerPresent ? await ledgerLookup(async () => ({
-        purged_events: await redactPurgedKeys(tx, { sourceId: p.sourceId, claimFps: [current.fact_hash], lifetimes: [] }),
+        purged_events: await redactPurgedKeys(tx, { sourceId: p.sourceId, claimFps: [claimKey(current)], lifetimes: [] }),
         redacted_fields: await redactCarryingFields(tx, { sourceId: p.sourceId, request: admitted.id, claims: [current.fact] }),
         live_carriers: await registerLiveCarriers(tx, { sourceId: p.sourceId, request: admitted.id, claims: [current.fact] }),
         version_carriers: await registerVersionCarriers(tx, { sourceId: p.sourceId, request: admitted.id, claims: [current.fact], versionIds: prose.map(v => v.version_id) }),
@@ -685,8 +686,8 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
             targets: derivedTargets, truncated: walk === 'truncated' }), current.id, p.sourceId), null) : null;
       counts.belief_events = ledger ? ledger.purged_events + ledger.redacted_fields.length : 0;
       appendPurgeIntent({ request: admitted.id, request_id: p.requestId, source_id: p.sourceId, source_incarnation: source.incarnation, scope: 'fact',
-        purge_epoch: epoch, facts: [{ fact_hash: current.fact_hash, visibility: current.visibility, subject: plan.subject }], takes: [], lifetimes: [] });
-      return completeWrite(tx, admitted, 'committed', { purge: { fact_id: p.id, hash8: token, fact_hash: current.fact_hash, subject: plan.subject,
+        purge_epoch: epoch, facts: [{ fact_hash: current.fact_hash, marks: current.marks, visibility: current.visibility, subject: plan.subject }], takes: [], lifetimes: [] });
+      return completeWrite(tx, admitted, 'committed', { purge: { fact_id: p.id, hash8: token, fact_hash: current.fact_hash, marks: current.marks, subject: plan.subject,
         visibility: current.visibility, removed: counts, derived: { ...derivedHidden, truncated: plan.derived.truncated }, pages: rewritten.length,
         ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, version_carriers: ledger.version_carriers?.length ?? 0, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}) },
         persistence: { mode: 'database' } });

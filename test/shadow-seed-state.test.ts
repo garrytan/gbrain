@@ -133,7 +133,9 @@ describe('shadow seed of the identity, link, purge and token relations from PGLi
       expect(record.relations[relation]?.dropped, relation).toBe(0);
     }
     expect(record.relations.entity_identities?.unmapped_columns).toEqual(['id']);
-    for (const relation of STATE_RELATIONS.filter(r => r !== 'entity_identities')) expect(record.relations[relation]?.unmapped_columns, relation).toEqual([]);
+    // The store keeps no signs: it treats a purge as covering every spelling of the claim.
+    expect(record.relations.fact_purges?.unmapped_columns).toEqual(['marks']);
+    for (const relation of STATE_RELATIONS.filter(r => r !== 'entity_identities' && r !== 'fact_purges')) expect(record.relations[relation]?.unmapped_columns, relation).toEqual([]);
     expect(record.losses.values.token_without_created_at).toBeUndefined();
   }, 60_000);
 

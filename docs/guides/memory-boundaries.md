@@ -534,13 +534,24 @@ can save that claim again until it is forgotten there. A fact saved without an
 entity is a row of the `memory/unattributed` page, so its withdrawal has a file
 too.
 
-A forget matches the claim without regard to capitals and punctuation. If another
-fact differs only there, such as "is 5 degrees" beside "is -5 degrees", the forget
-stops, changes nothing and names that fact's id. To end both, run it
-again with those ids, `gbrain forget <id> --also <id,id>` (`also` in the tools).
-To keep the other fact, first save it in other words with `remember` and
-`replaces`, such as "is plus 5 degrees". Once "is -5 degrees" is forgotten, "is 5
-degrees" counts as forgotten too: `remember` refuses it.
+A forget matches the claim without regard to capitals and most punctuation. A sign
+counts: a minus that touches the number after it, `<` or `>` before a number, `$`
+and `%`. A dash that may be a hyphen ("was-5", "Q3 - 5%") covers both. So
+forgetting "is -5 degrees" leaves "is 5 degrees" alone, and that can still be saved. A claim forgotten or purged before migration v361 stays forgotten
+with either sign, because gbrain did not record then which one was meant.
+
+If another fact differs only in other punctuation, such as "said no, more tests are
+needed" beside "said no more tests are needed", the forget stops, changes nothing
+and names that fact's id. To end both, run it again with those ids,
+`gbrain forget <id> --also <id,id>` (`also` in the tools). To keep the other fact,
+first save it in other words with `remember` and `replaces`.
+
+While servers of different versions share one database, one from before v361 cannot
+tell the signs apart. What it forgets counts for both, and so does what was
+forgotten about an entity that it renames, and it treats a claim whose
+opposite was forgotten as forgotten too. If it is asked to forget "is 5 degrees"
+after "is -5 degrees" was forgotten, or to save a page that holds "is 5 degrees"
+and would lose it, it fails and saves nothing; upgrade it, then try again.
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
 pages, the sweep) skips a candidate whose exact claim was forgotten in that
@@ -570,7 +581,7 @@ receipt. It is a separate operation (`purge_fact`), never a mode of the
 **Say to your agent:** *"I saved a secret by mistake. Show me what purging fact
 42 would remove, then purge it once I confirm."* The agent runs
 `gbrain forget 42 --purge --dry-run` and hands the purge itself to you.
-A purge also ignores capitals and punctuation; the dry run names every other fact
+A purge also ignores capitals and all punctuation but signs; the dry run names every other fact
 it would remove whose text differs, so check those before you confirm.
 
 What one purge does, in one transaction:
@@ -638,9 +649,9 @@ knows the claim can confirm it was purged. It never reveals what an unknown
 claim said.
 
 A page purge stops with `purge_similar`, and changes nothing, when another page
-holds a fact about the same entity that differs from one of its facts only in a
-sign, such as "is 5 degrees" beside "is -5 degrees". It names that fact; to keep
-it, save it in other words first, as above.
+holds a fact about the same entity that it cannot tell from one of its own but that
+may mean something else, such as "is rated BBB" beside "is rated BBB-". It names
+that fact; to keep it, save it in other words first, as above.
 
 `gbrain delete <slug> --purge` purges a whole page the same way: facts filed on
 it (tombstoned), its takes, take proposals, open loops, core notices, stored

@@ -546,7 +546,12 @@ upgrade fall back to the source's whole withdrawal ledger (at most 256 claims).
 
 Fingerprints fold case, whitespace and punctuation (migration v174), so a
 punctuation or casing variant re-extracted from unchanged prose stays
-withdrawn. Symbols that carry meaning in names are kept: `+`, `#` and
+withdrawn. Since migration v361 each row also keeps the claim's signs (`marks`: a
+minus that touches the number after it, `<` or `>` before a number, `$`, `%`), and
+covers only a claim with the same ones, where a dash that may be a hyphen agrees
+with either; a row from before that, or from an older
+gbrain on the same database, has `marks = '*'` and covers every spelling.
+Symbols that carry meaning in names are kept: `+`, `#` and
 in-word dots, so "C++", "C#", ".NET" and "Node.js" stay distinct from
 "C", "NET" and "Nodejs"; a dot folds only when a space, another dot or the
 end of the claim follows it. Rows recorded before v174 keep their exact fingerprint and keep

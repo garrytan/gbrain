@@ -28,7 +28,8 @@
  * Postgres can bind the batch's sources for RLS (`engine.readPageSnapshotsBatch`).
  */
 import { fenceClaimHashes, overlayWithdrawalBody } from './facts/withdrawal-overlay.ts';
-import { mergeResolvedWithdrawals, parseGlobalMarker, readPageSnapshot } from './page-state/snapshot.ts';
+import { ledgerMarksColumnSql } from './facts/withdrawal-schema.ts';
+import { ledgerRowSql, mergeResolvedWithdrawals, parseGlobalMarker, readPageSnapshot } from './page-state/snapshot.ts';
 import type { GlobalPurgeMarker, PageSnapshot, PageWithdrawal } from './page-state/types.ts';
 import { REVISION_BACKFILL_PENDING } from './page-state/types.ts';
 import type { ReadQuery } from './search/read-enrichment.ts';
@@ -56,12 +57,12 @@ async function resolveBatchGlobalRows(
   for (const [sourceId, hashes] of hashesBySource) {
     if (!hashes.size) continue;
     const sql = table === 'fact_withdrawals'
-      ? `SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'withdrawn_at',min(withdrawn_at)) AS w
-          FROM fact_withdrawals WHERE source_id=$1 AND visibility IN ('private','world') AND subject='*' AND fact_hash=ANY($2::text[])
-          GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`
-      : `SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'withdrawn_at',min(purged_at),'purged',true) AS w
-          FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[])
-          GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`;
+      ? `SELECT ${ledgerRowSql()} AS w
+          FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql('fact_withdrawals')} AS marks,min(withdrawn_at) AS at FROM fact_withdrawals WHERE source_id=$1 AND visibility IN ('private','world') AND subject='*' AND fact_hash=ANY($2::text[])
+          GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks`
+      : `SELECT ${ledgerRowSql("'purged',true")} AS w
+          FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql('fact_purges')} AS marks,min(purged_at) AS at FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[])
+          GROUP BY 1,2,3) l ORDER BY visibility,fact_hash,marks`;
     const rows = await query<{ w: PageWithdrawal }>(sql, [sourceId, [...hashes]]);
     out.set(sourceId, rows.map(r => typeof r.w === 'string' ? JSON.parse(r.w) as PageWithdrawal : r.w));
   }
@@ -105,14 +106,14 @@ export async function readPageSnapshotsBatch(
         FROM unnest(string_to_array(p.timeline,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_timeline
     FROM chosen p
     LEFT JOIN source_markers sm ON sm.source_id = p.source_id
-    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',w.visibility,'fact_hash',w.fact_hash,'withdrawn_at',w.withdrawn_at)
-      ORDER BY w.visibility,w.fact_hash) FROM (SELECT visibility,fact_hash,min(withdrawn_at) AS withdrawn_at
+    CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(${ledgerRowSql()}
+      ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql('fact_withdrawals')} AS marks,min(withdrawn_at) AS at
         FROM fact_withdrawals WHERE source_id=p.source_id AND visibility IN ('private','world') AND subject=p.slug
-        GROUP BY visibility,fact_hash) w), '[]'::jsonb)
-      || COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',x.visibility,'fact_hash',x.fact_hash,'withdrawn_at',x.purged_at,'purged',true)
-        ORDER BY x.visibility,x.fact_hash) FROM (SELECT visibility,fact_hash,min(purged_at) AS purged_at
+        GROUP BY 1,2,3) l), '[]'::jsonb)
+      || COALESCE((SELECT jsonb_agg(${ledgerRowSql("'purged',true")}
+        ORDER BY visibility,fact_hash,marks) FROM (SELECT visibility,fact_hash,${ledgerMarksColumnSql('fact_purges')} AS marks,min(purged_at) AS at
           FROM fact_purges WHERE source_id=p.source_id AND subject=p.slug
-          GROUP BY visibility,fact_hash) x), '[]'::jsonb) AS snapshot_withdrawals) wd
+          GROUP BY 1,2,3) l), '[]'::jsonb) AS snapshot_withdrawals) wd
     ORDER BY p.batch_n`,
   [refs.map(r => r.slug), refs.map(r => r.sourceId), opts.maxBytes ?? PAGE_SNAPSHOT_BATCH_MAX_BYTES, opts.includeDeleted === true]);
   const weighedIds = rows

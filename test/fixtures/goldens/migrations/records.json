@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 355,
+    "count": 356,
     "gaps": [
       17,
       18,
@@ -129,7 +129,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 360,
+    "latest": 361,
     "records": [
       {
         "handler": {
@@ -2284,8 +2284,8 @@
         "idempotent": true,
         "name": "durable_fact_withdrawals",
         "sql": {
-          "length": 5007,
-          "sha256": "9c1e9eb4c371b0c39da7cb7b331c6b3eb54c52441bd07bbd38da981d744395ed"
+          "length": 8581,
+          "sha256": "4fdd5d197bf4c54744fe9397adb0c90a6b4282ee1e04a4a9024ea85b87830868"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -2597,8 +2597,8 @@
         "idempotent": true,
         "name": "fact_withdrawal_subject",
         "sql": {
-          "length": 4979,
-          "sha256": "96ef412555082d859f13d57f599a20fd71775d64b355d4904f7e29752c114523"
+          "length": 8419,
+          "sha256": "96b35f4edcc6b0fd7711c07379a49da96c377b700cde5109db863943813be02c"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -2681,8 +2681,8 @@
         "idempotent": true,
         "name": "fact_withdrawal_normalized_fingerprint",
         "sql": {
-          "length": 5723,
-          "sha256": "66176b8945fe4031a3033e480f95a0e1ae931fb7d51f34637c76f3771629eea1"
+          "length": 9158,
+          "sha256": "c86396d0521f65530643350a1945d6bf50941b40e7936ff32192e511de24b4d3"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -3525,8 +3525,8 @@
         "idempotent": true,
         "name": "memory_purge",
         "sql": {
-          "length": 10927,
-          "sha256": "a5a8deb021f333f1e2f8fdd9bf54d951bb06ea8b938b024620393c72e725d33a"
+          "length": 11186,
+          "sha256": "40063975da7eccef88473793f0f46f7d013e602dbd9b9094ea113525adb13727"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -4279,8 +4279,8 @@
         "idempotent": true,
         "name": "set_based_fact_insert_guards",
         "sql": {
-          "length": 14170,
-          "sha256": "b6270c32ed9ea500342bb3d71da6c8d582bcd0e7ed061a83b8b5ccb6817252fb"
+          "length": 14403,
+          "sha256": "92b8cf3718143a58a0493fe847cd6214bac6255dfa5bbb8f15f99ecefd39fb3d"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -4587,8 +4587,8 @@
         "idempotent": true,
         "name": "outcome_markers_skip_purge_guard",
         "sql": {
-          "length": 8146,
-          "sha256": "21aedc9fc8a387aed8570db5285c3572375e1ad9325b5031464d3abc96d7a675"
+          "length": 8379,
+          "sha256": "1657d3d3f9fc579a143e287f1a3cf28f2d3c37bfc8e5a782b4b7215162a402c4"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -5038,8 +5038,8 @@
         "idempotent": true,
         "name": "member_page_withdrawal_scope",
         "sql": {
-          "length": 10910,
-          "sha256": "e178708a3523ddc69660605aaa001701e1427217cf3f8fb74c99dc59fe5b2a8c"
+          "length": 11215,
+          "sha256": "f891948a2d46b2b8a75579a7070e67b08a863370a6b2d37c715eb55cb1c4a7de"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -5984,6 +5984,25 @@
         "transaction": "absent",
         "verify": "absent",
         "version": 360
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "failClosedLedgerGuards"
+          ],
+          "sha256": "f4f840744bfb7ea1acdbf7b717fa571b337204b3b6c44116f4f7090bc4b4096c"
+        },
+        "idempotent": true,
+        "name": "fact_ledger_marks",
+        "sql": {
+          "length": 6636,
+          "sha256": "61e30bef96796d9715d3747e05845df0ae65256a81cc56f740e3323297c2a794"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 361
       }
     ],
     "versions": [
@@ -6341,7 +6360,8 @@
       357,
       358,
       359,
-      360
+      360,
+      361
     ]
   },
   "normalizer": "migrations-record-v1"

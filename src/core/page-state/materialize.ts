@@ -23,7 +23,7 @@ export async function materializePageSnapshot(engine: BrainEngine, snapshot: Pag
     if (!current || current.sourceIncarnation !== snapshot.sourceIncarnation) throw new Error('Page source incarnation changed');
     assertInlineBody(current.page, 'materializePageSnapshot');
     const previous = await tx.executeRaw<{ revision: string | null }>("SELECT current_setting('gbrain.materializing_revision',true) AS revision");
-    await tx.executeRaw("SELECT set_config('gbrain.materializing_revision',$1,true)", [current.revision]);
+    await tx.executeRaw("SELECT set_config('gbrain.materializing_revision',$1,true),set_config('gbrain.ledger_marks','1',true)", [current.revision]);
     // Only database-derived canonical bytes may use the bypass. Callers cannot
     // smuggle arbitrary content in the supplied snapshot at an old revision.
     const page = current.page;

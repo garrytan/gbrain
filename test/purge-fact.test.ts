@@ -287,12 +287,12 @@ describe('purge_fact', () => {
       const target = {
         id: Number(fTarget.id), source_id: 'default', visibility: 'world' as const, fact: claim,
         entity_slug: 'people/slice2-alice-example', source_markdown_slug: null,
-        fact_hash: factHash!, embedding: null, embedding_model: null,
+        fact_hash: factHash!, marks: '', embedding: null, embedding_model: null,
       };
       const markerTarget = {
         id: Number(fLiteralComplete.id), source_id: 'default', visibility: 'world' as const, fact: 'EXTRACTION_COMPLETE',
         entity_slug: 'people/slice2-alice-example', source_markdown_slug: null,
-        fact_hash: completeHash!, embedding: null, embedding_model: null,
+        fact_hash: completeHash!, marks: '', embedding: null, embedding_model: null,
       };
 
       const planCalls: Array<[string, string, string, string]> = [];
@@ -300,9 +300,9 @@ describe('purge_fact', () => {
       const spy = new Proxy(engine, {
         get(orig, prop, receiver) {
           if (prop === 'planFactPurgeIds') {
-            return (sourceId: string, visibility: string, hash: string, subject: string) => {
+            return (sourceId: string, visibility: string, hash: string, subject: string, marks?: string) => {
               planCalls.push([sourceId, visibility, hash, subject]);
-              return orig.planFactPurgeIds(sourceId, visibility, hash, subject);
+              return orig.planFactPurgeIds(sourceId, visibility, hash, subject, marks);
             };
           }
           if (prop === 'executeRaw') {

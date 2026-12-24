@@ -47,20 +47,20 @@ export async function listExportPageKeys(tx: Raw, q: ExportPageKeyQuery): Promis
 /** The bytes of the source's withdrawal ledger as the export sizes it: each row's jsonb text plus a separator, plus the brackets. */
 export async function readExportWithdrawalLedgerBytes(tx: Raw, sourceId: string): Promise<number> {
   const [size] = await tx.executeRaw<{ bytes: number }>(`SELECT COALESCE(sum(octet_length(
-    jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'withdrawn_at',withdrawn_at,'subject',subject)::text)+1),0)+2 AS bytes
+    jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'marks',COALESCE(to_jsonb(fact_withdrawals)->>'marks', '*'),'withdrawn_at',withdrawn_at,'subject',subject)::text)+1),0)+2 AS bytes
     FROM fact_withdrawals WHERE source_id=$1`, [sourceId]);
   return Number(size!.bytes);
 }
 
 /** One row of the export's withdrawal ledger: a withdrawal, or a purge tombstone (`purged`), which drops its fact row. */
-export interface ExportWithdrawalRow { visibility: string; fact_hash: string; withdrawn_at: Date; subject: string; purged: boolean }
+export interface ExportWithdrawalRow { visibility: string; fact_hash: string; marks: string; withdrawn_at: Date; subject: string; purged: boolean }
 
 /** The source's withdrawals and purge tombstones, by visibility, fact hash and subject. */
 export async function listExportWithdrawals(tx: Raw, sourceId: string): Promise<ExportWithdrawalRow[]> {
-  return tx.executeRaw<ExportWithdrawalRow>(`SELECT visibility,fact_hash,withdrawn_at,subject,false AS purged
+  return tx.executeRaw<ExportWithdrawalRow>(`SELECT visibility,fact_hash,COALESCE(to_jsonb(fact_withdrawals)->>'marks', '*') AS marks,withdrawn_at,subject,false AS purged
     FROM fact_withdrawals WHERE source_id=$1
-    UNION ALL SELECT visibility,fact_hash,purged_at,subject,true FROM fact_purges WHERE source_id=$1
-    ORDER BY visibility,fact_hash,subject`, [sourceId]);
+    UNION ALL SELECT visibility,fact_hash,COALESCE(to_jsonb(fact_purges)->>'marks', '*'),purged_at,subject,true FROM fact_purges WHERE source_id=$1
+    ORDER BY visibility,fact_hash,subject,marks`, [sourceId]);
 }
 
 /** A page the export writes, with its tags in tag order. */

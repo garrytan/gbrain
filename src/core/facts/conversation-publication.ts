@@ -99,7 +99,7 @@ import { sourceWindowKey, type SourceWindow } from '../page-body/derivations.ts'
 import { bytesToHex, clearWholePageProgress, hexToBytes, hydrateStagedFactRow, isValidStagedSegmentOutput, upsertWholePageDerivationsSafe, validateManagedSegmentsPublication, validateManagedWholePageProgress, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, wholePageProgressDerivationInput, wholePageStagedDerivationInput, type BudgetCutPage, type ManagedWholePageProgress, type StagedSegmentEntry } from './conversation-page-progress.ts';
 import { findCaptureDuplicate } from './capture-dedup.ts';
 import { normalizeSlot } from './slots.ts';
-import { unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
+import { ledgerMarksSql, unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
 import { CONVERSATION_SLOT_SQL, valueHash } from '../chronicle/ontology.ts';
 
 export const CONVERSATION_FACTS_INTENT = 'managed_maintenance_conversation_facts';
@@ -645,7 +645,7 @@ export async function filterPurgedStagedSegments(
   const matches = await tx.executeRaw<{ ord: number | string }>(
     `SELECT n.ord FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS n(fact, entity_slug, ord)
      WHERE EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1
-       AND (p.subject IN ('*', n.entity_slug) OR n.entity_slug IS NULL OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact))`,
+       AND (p.subject IN ('*', n.entity_slug) OR n.entity_slug IS NULL OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact) AND ${ledgerMarksSql('p', 'n.fact')})`,
     [
       sourceId,
       relinked.map((r) => ensureWellFormed(r.fact)),
@@ -881,7 +881,7 @@ async function blockedConversationClaims(tx: BrainEngine, sourceId: string, slug
         AND ${withdrawalCoversRowSql('w', 'n', unbacked)} AND w.fact_hash IN (gbrain_fact_fingerprint(n.fact), gbrain_fact_fingerprint_v1(n.fact))`;
   const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_withdrawn: boolean; is_guarded: boolean; superseded_facts: string[] | null }>(`SELECT n.ord,
       EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1
-        AND (p.subject IN ('*', n.entity_slug) OR ${anySubject}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
+        AND (p.subject IN ('*', n.entity_slug) OR ${anySubject}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact) AND ${ledgerMarksSql('p', 'n.fact')}) AS is_purged,
       EXISTS (${withdrawals("w.visibility IN ('private', 'world')", anySubject)}) AS is_withdrawn,
       EXISTS (${withdrawals('w.visibility=n.visibility', unbackedEntitySql('n', '$1'))}) AS is_guarded,
       ARRAY(SELECT f.fact FROM facts f

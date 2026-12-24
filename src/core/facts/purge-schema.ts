@@ -4,7 +4,7 @@
  * by fresh-install DDL.
  *
  * - `fact_purges`: a text-free tombstone per purged claim fingerprint
- *   (gbrain_fact_fingerprint), keyed like `fact_withdrawals`. The facts
+ *   (gbrain_fact_fingerprint) and its marks, keyed like `fact_withdrawals`. The facts
  *   guard raises typed `purged_content` for a matching insert or claim
  *   update, whatever its expired_at, so `INSERT ... RETURNING` callers never
  *   see zero rows silently.
@@ -25,7 +25,8 @@
  */
 
 import { requireLedgerPoliciesSql } from '../derived-state-maintainers.ts';
-import { unbackedEntitySql } from './withdrawal-schema.ts';
+import { ledgerIdColumnSql } from './claim-marks.ts';
+import { ledgerMarksSql, unbackedEntitySql } from './withdrawal-schema.ts';
 
 const RLS = (table: string) => `DO $rls$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
@@ -40,20 +41,24 @@ CREATE TABLE IF NOT EXISTS fact_purges (
   visibility  TEXT NOT NULL CHECK (visibility IN ('private','world')),
   subject     TEXT NOT NULL DEFAULT '*',
   fact_hash   TEXT NOT NULL,
+  marks       TEXT NOT NULL DEFAULT '*',
   request_id  UUID,
   actor       TEXT,
   reason      TEXT,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, visibility, subject, fact_hash)
+  ${ledgerIdColumnSql('fact_purges')},
+  PRIMARY KEY (claim_id)
 );
 ${RLS('fact_purges')}
 CREATE TABLE IF NOT EXISTS take_purges (
   source_id   TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
   subject     TEXT NOT NULL DEFAULT '*',
   claim_hash  TEXT NOT NULL,
+  marks       TEXT NOT NULL DEFAULT '*',
   request_id  UUID,
   purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, subject, claim_hash)
+  ${ledgerIdColumnSql('take_purges')},
+  PRIMARY KEY (claim_id)
 );
 ${RLS('take_purges')}
 CREATE TABLE IF NOT EXISTS page_purges (
@@ -170,7 +175,7 @@ export const REFUSE_PURGED_FACT_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrai
     IF EXISTS (SELECT 1 FROM fact_purges
       WHERE source_id = NEW.source_id AND visibility = NEW.visibility
         AND (subject = '*' OR subject = NEW.entity_slug OR ${unbackedEntitySql('NEW')})
-        AND fact_hash = gbrain_fact_fingerprint(NEW.fact)) THEN
+        AND fact_hash = gbrain_fact_fingerprint(NEW.fact) AND ${ledgerMarksSql('fact_purges', 'NEW.fact')}) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'facts', 'hash8', left(gbrain_fact_fingerprint(NEW.fact), 8))::text;
@@ -187,7 +192,7 @@ export const REFUSE_PURGED_TAKE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrai
     SELECT p.source_id, p.slug INTO src, subj FROM pages p WHERE p.id = NEW.page_id;
     IF src IS NOT NULL AND EXISTS (SELECT 1 FROM take_purges
       WHERE source_id = src AND (subject = '*' OR subject = subj)
-        AND claim_hash = gbrain_fact_fingerprint(NEW.claim)) THEN
+        AND claim_hash = gbrain_fact_fingerprint(NEW.claim) AND ${ledgerMarksSql('take_purges', 'NEW.claim')}) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this take claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'takes', 'hash8', left(gbrain_fact_fingerprint(NEW.claim), 8))::text;
