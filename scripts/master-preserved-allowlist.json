@@ -754,5 +754,32 @@
     "headMode": "100644",
     "masterCommit": "63841be09ec930359af69120d1c2763d54789637",
     "reason": "#14438 puts this back to its v0.60.886.0 version on purpose until that release is stable."
+  },
+  {
+    "path": ".github/workflows/rust-next.yml",
+    "masterBlob": "bc3c2467af7189ce77dfc10e8411326359e21fce",
+    "masterMode": "100644",
+    "headBlob": "6b16c0f497fb4c7892d9399185b0719ae586b000",
+    "headMode": "100644",
+    "masterCommit": "a8a20373082f596119a0fd909444bd90261d94ba",
+    "reason": "v0.60.886.0 is stable, so this goes back to its #13453 version on purpose. #14438 was temporary."
+  },
+  {
+    "path": "test/scripts/rust-next-workflow.test.ts",
+    "masterBlob": "c97354ae9179c5d87e0a3a0f256458971bc84849",
+    "masterMode": "100644",
+    "headBlob": "7877dc5ac57e5086162444da354f854d897210e1",
+    "headMode": "100644",
+    "masterCommit": "a8a20373082f596119a0fd909444bd90261d94ba",
+    "reason": "v0.60.886.0 is stable, so this goes back to its #13453 version on purpose. #14438 was temporary."
+  },
+  {
+    "path": "changelog.d/rust-next-workflow-as-released.md",
+    "masterBlob": "63163803abeddddb4286c3ebcc973745b497b188",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "a8a20373082f596119a0fd909444bd90261d94ba",
+    "reason": "v0.60.886.0 is stable, so the note about the temporary #14438 goes away with it."
   }
 ]

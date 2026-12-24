@@ -11,12 +11,18 @@ on:
     paths:
       - 'rust-next/stage1-integrated/**'
       - 'rust-next/Cargo.toml'
+      - 'src/cli/rust-next/**'
+      - 'src/core/rust-next/**'
+      - 'test/rust-next-query*.test.ts'
       - '.github/workflows/rust-next.yml'
   push:
     branches: [master]
     paths:
       - 'rust-next/stage1-integrated/**'
       - 'rust-next/Cargo.toml'
+      - 'src/cli/rust-next/**'
+      - 'src/core/rust-next/**'
+      - 'test/rust-next-query*.test.ts'
       - '.github/workflows/rust-next.yml'
   workflow_dispatch:
 
@@ -32,7 +38,7 @@ jobs:
     name: Linux x86_64 pure-safe build, clippy, tests & strace durability
     # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
     runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest' }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -97,15 +103,38 @@ jobs:
           echo "Pure-safe workspace check PASS"
       - name: Clippy (-D warnings)
         working-directory: rust-next/stage1-integrated
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run full release test suite (including Linux strace fsync durability proof)
         working-directory: rust-next/stage1-integrated
-        run: cargo test --workspace --release --locked
+        run: |
+          cargo test --workspace --release --locked
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Ask the real engine through gbrain query
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The command from the guide, word for word.
+          command="$(grep -E '^cargo build .* --bin gbrain-engine$' docs/reference/engines-internals.md)"
+          test "$(wc -l <<< "$command")" = 1
+          $command
+          export GBRAIN_TEST_RUST_NEXT_BIN="$GITHUB_WORKSPACE/rust-next/stage1-integrated/target/release/gbrain-engine"
+          bash scripts/run-with-receipt.sh rust-next query-engine -- bun test --timeout=600000 test/rust-next-query-engine.test.ts
+          bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" rust-next
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
 
   macos-26-arm64-fullfsync:
     name: macOS 26 arm64 build & F_FULLFSYNC file+dir runtime proof
     runs-on: macos-26
-    timeout-minutes: 25
+    # Every save waits for the disk here, and the store's tests save many thousands of times.
+    timeout-minutes: 60
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -145,7 +174,8 @@ jobs:
             rust-next-s1-${{ runner.os }}-${{ runner.arch }}-
       - name: Clippy (-D warnings) on aarch64-apple-darwin
         working-directory: rust-next/stage1-integrated
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Prove APFS F_FULLFSYNC file and directory durability at runtime
         working-directory: rust-next/stage1-integrated
         shell: bash
@@ -156,4 +186,5 @@ jobs:
           grep -q 'test result: ok\. 1 passed; 0 failed' <<< "$out"
       - name: Run full release test suite on macos-26
         working-directory: rust-next/stage1-integrated
-        run: cargo test --workspace --release --locked
+        run: |
+          cargo test --workspace --release --locked
