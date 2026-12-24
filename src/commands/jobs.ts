@@ -544,6 +544,8 @@ export async function registerBuiltinHandlers(
   registerBuiltinJob(worker, engine, 'extract-conversation-facts', makeExtractConversationFactsHandler(engine));
   registerBuiltinJob(worker, engine, 'chronicle_extract', makeChronicleExtractHandler(engine));
   registerBuiltinJob(worker, engine, 'loops_extract', makeLoopsExtractHandler(engine));
+  // Filling thin pages is gone: a job an older version queued finishes here without doing anything, instead of waiting forever.
+  worker.register('enrich', async () => ({ status: 'skipped', reason: 'feature_removed' }));
   worker.register('lint-fix', makeLintFixHandler(engine));
   worker.register('integrity-auto', integrityAutoHandler);
   worker.register('sync-retry-failed', makeSyncRetryFailedHandler(engine));
@@ -655,8 +657,6 @@ export async function registerBuiltinHandlers(
   });
 
   worker.register('extract-ner', makeExtractNerHandler(engine));
-  // Filling thin pages is gone: a job an older version queued finishes here without doing anything, instead of waiting forever.
-  worker.register('enrich', async () => ({ status: 'skipped', reason: 'feature_removed' }));
   registerBuiltinJob(worker, engine, 'extract-takes-from-pages', makeExtractTakesFromPagesHandler(engine));
   worker.register('extract-timeline-from-meetings', makeExtractTimelineFromMeetingsHandler(engine));
   registerBuiltinJob(worker, engine, 'embed-catch-up', makeEmbedCatchUpHandler(engine));

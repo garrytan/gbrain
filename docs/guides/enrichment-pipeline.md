@@ -21,7 +21,7 @@ the agent:
    that source.
 5. Saves with `edit_page`, which changes only the lines it names.
 
-Pages that `gbrain enrich` filled in earlier versions stay as they are, and
+Pages that earlier versions filled stay as they are, and
 `gbrain learned-undo` still undoes the ones the note lists.
 
 ## Implementation

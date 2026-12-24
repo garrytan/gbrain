@@ -1331,6 +1331,7 @@ test/takes-graded-in-database-12355.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts
 test/terminal-failures-scale-11104.test.ts
+test/thin-page-filling-removed.test.ts
 test/think-remote-model.test.ts
 test/think-save-managed.test.ts
 test/timeline-chunk-reuse.test.ts
