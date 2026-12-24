@@ -75,7 +75,7 @@ function invoker(engine: BrainEngine | (() => Promise<BrainEngine>), source: str
 type Report = { items?: unknown[]; store: string; status: string; removed?: number; remaining?: number; reason?: string; detail?: string };
 
 type Statement = { store: string; id?: number; about?: string | null; page?: string | null; row?: number; date?: string; same_text: boolean; text?: string };
-const STATEMENT_NOUN: Record<string, string> = { facts: 'fact', takes: 'take', write_gate_holds: 'held write', take_proposals: 'proposed take', open_loops: 'open loop', timeline_entries: 'timeline entry', facts_table: 'facts table row', takes_table: 'takes table row' };
+const STATEMENT_NOUN: Record<string, string> = { facts: 'fact', takes: 'take', write_gate_holds: 'held write', take_proposals: 'proposed take', open_loops: 'open loop', timeline_entries: 'timeline entry', kept_facts: 'fact in kept copy', kept_takes: 'take in kept copy', kept_timeline_entries: 'timeline entry in kept copy', kept_facts_table: 'facts table row in kept copy', kept_takes_table: 'takes table row in kept copy', facts_table: 'facts table row', takes_table: 'takes table row' };
 
 /** One line with every control and text-direction character spelled out: stored text (a slug, a table's date cell) must not hide or move what the user reads before confirming. */
 const visibleLine = (line: string) => line.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => `\\u{${c.codePointAt(0)!.toString(16)}}`);

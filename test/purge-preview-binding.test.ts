@@ -17,11 +17,12 @@ import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { operations } from '../src/core/operations.ts';
 import { runForget } from '../src/commands/recall.ts';
-import { runForgetPurge, type PurgeCliIo } from '../src/commands/forget-purge.ts';
+import { renderPurgeReceipt, runForgetPurge, type PurgeCliIo } from '../src/commands/forget-purge.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { keptBrain, note, PAGE, type KeptBrain } from './helpers/kept-brain.ts';
 import { openTwinBrain } from './helpers/segmented-twins.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -360,3 +361,69 @@ for (const kind of testBackends()) test(`${kind}: a table row of a page stored i
     }
   } finally { await brain.close(); }
 }, 600_000);
+
+/** Alice's fact, and a deleted page whose copy will hold Bob's fact, a take, a timeline entry of Alice's fact and a table row, each worded its own way. */
+const deletedPageWithOthers = async (at: KeptBrain): Promise<number> => {
+  await at.put(SLUG, '---\ntitle: Alice Example\ntype: person\n---\n# Alice Example');
+  await at.put(PAGE, note('The plan.'));
+  const page = await at.id(PAGE);
+  const fact = await at.raw(async () => {
+    const alice = await at.engine.insertFact({ fact: EARLY, kind: 'fact', source: 'test', entity_slug: SLUG } as never, { source_id: 'default' });
+    const bob = await at.engine.insertFact({ fact: LATE, kind: 'fact', source: 'test', entity_slug: 'people/bob-example', visibility: 'private', valid_from: new Date('2026-04-02T00:00:00Z') } as never, { source_id: 'default' });
+    await at.engine.executeRaw('UPDATE facts SET source_markdown_slug = $2 WHERE id = $1', [bob.id, PAGE]);
+    await at.engine.addTakesBatch([{ page_id: page, row_num: 3, claim: 'clock drift was 5ms!', kind: 'take', holder: 'people/bob-example', weight: 0.7 }]);
+    await at.engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, '2026-04-20', 'test', 'Bob measured the clock again', $2)`, [page, `fact_id=${alice.id}`]);
+    return Number(alice.id);
+  });
+  await at.remove(PAGE);
+  return fact;
+};
+const inCopies = async (at: KeptBrain) => (await at.engine.executeRaw<{ text: string }>(`SELECT COALESCE(data->>'fact', data->>'claim', data->>'summary') AS text FROM kept_page_rows WHERE tbl IN ('facts', 'takes', 'timeline_entries') ORDER BY 1`)).map(r => r.text).sort();
+const OTHERS = [LATE, 'clock drift was 5ms!', 'Bob measured the clock again'].sort();
+
+for (const kind of testBackends()) for (const managed of [true, false]) {
+  const on = `${kind}, managed writing ${managed ? 'on' : 'off'}`;
+  test(`${on}: the dry run lists what goes from the kept copy of a deleted page`, () => keptBrain(kind, managed, async at => {
+    const id = await deletedPageWithOthers(at);
+    await at.night();
+    expect(await inCopies(at)).toEqual(OTHERS);
+    const [copy] = await at.copies(PAGE);
+    const dry = await at.call('purge_fact', { id, dry_run: true });
+    const kept = (dry.would_delete as Array<{ store: string }>).filter(s => s.store.startsWith('kept_'));
+    expect(kept).toHaveLength(3);
+    expect(kept).toEqual(expect.arrayContaining([
+      { store: 'kept_facts', id: copy!.id, about: 'people/bob-example', page: PAGE, date: '2026-04-02', same_text: false, text: LATE },
+      { store: 'kept_takes', id: copy!.id, about: null, page: PAGE, row: 3, same_text: false, text: 'clock drift was 5ms!' },
+      { store: 'kept_timeline_entries', id: copy!.id, about: null, page: PAGE, date: '2026-04-20', same_text: false, text: 'Bob measured the clock again' },
+    ]));
+    expect(renderPurgeReceipt(dry)).toContain(`fact in kept copy #${copy!.id} about people/bob-example on ${PAGE} dated 2026-04-02: DIFFERENT TEXT "${LATE}"`);
+    await at.call('purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+    expect(await inCopies(at)).toEqual([]);
+  }), 240_000);
+
+  test(`${on}: a copy made after the dry run refuses the purge and loses nothing`, () => keptBrain(kind, managed, async at => {
+    const id = await deletedPageWithOthers(at);
+    const dry = await at.call('purge_fact', { id, dry_run: true });
+    await at.night();
+    const seen = await at.call('purge_fact', { id, dry_run: true });
+    await expect(at.call('purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision })).rejects.toMatchObject({ code: 'revision_conflict' });
+    expect(await inCopies(at)).toEqual(OTHERS);
+    expect((seen.would_delete as Array<{ store: string }>).filter(s => s.store.startsWith('kept_'))).toHaveLength(3);
+  }), 240_000);
+
+  test(`${on}: a table row that only a kept copy's text holds is listed too, and a new copy changes the revision`, () => keptBrain(kind, managed, async at => {
+    await at.put(SLUG, page([EARLY]));
+    const fact = async () => Number((await at.raw(() => at.engine.insertFact({ fact: EARLY, kind: 'fact', source: 'test', entity_slug: SLUG, visibility: 'world' } as never, { source_id: 'default' }))).id);
+    await at.put(SLUG, page([EARLY, LATE]));
+    await at.remove(SLUG);
+    const id = await fact(), before = await at.call('purge_fact', { id, dry_run: true });
+    await at.raw(() => at.engine.executeRaw('DELETE FROM facts WHERE id <> $1', [id]));
+    await at.night();
+    const [copy] = await at.copies(SLUG);
+    const dry = await at.call('purge_fact', { id, dry_run: true });
+    expect(dry.would_delete).toContainEqual({ store: 'kept_facts_table', id: copy!.id, about: null, page: SLUG, row: 2, same_text: false, text: LATE });
+    expect(dry.expected_revision).not.toBe(before.expected_revision);
+    await at.call('purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+    expect(JSON.stringify((await at.copies(SLUG))[0]!.rows.pages)).not.toContain('5ms');
+  }), 240_000);
+}
